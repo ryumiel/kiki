@@ -9,8 +9,12 @@
     "start": "node dist/index.js",
     "generate:contracts": "node ../scripts/generate-contracts.js"
   },
+  "dependencies": {
+    "ws": "^8.17.0"
+  },
   "devDependencies": {
     "@types/node": "^20.11.0",
+    "@types/ws": "^8.5.12",
     "ts-node": "^10.9.2",
     "typescript": "^5.5.4"
   }

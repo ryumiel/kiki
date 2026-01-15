@@ -1,15 +1,5 @@
-type ToolRequest = {
-  intent: string;
-  payload?: Record<string, unknown>;
-};
+import { startAgentServer } from "./transport/ws.js";
 
-const start = (): void => {
-  const startupRequest: ToolRequest = {
-    intent: "CORE.INIT",
-  };
+const port = Number(process.env.AGENT_WS_PORT ?? "7210");
 
-  console.log("Agent service placeholder. Wire LiveKit here.");
-  console.log("Example request:", startupRequest);
-};
-
-start();
+startAgentServer({ port });

@@ -1,0 +1,85 @@
+import { randomUUID } from "crypto";
+import { WebSocketServer } from "ws";
+
+import { recognizeIntent } from "../agent/intent.js";
+import { CONTRACT_VERSION, ToolRequest, ToolResponse } from "../contracts/index.js";
+
+export type AgentEnvelope =
+  | { type: "handshake"; version: string; role: "agent" | "core" }
+  | { type: "tool_request"; payload: ToolRequest }
+  | { type: "tool_response"; payload: ToolResponse }
+  | { type: "transcript"; text: string };
+
+export type AgentServerOptions = {
+  port: number;
+};
+
+const isHandshake = (message: AgentEnvelope): message is AgentEnvelope & { type: "handshake" } =>
+  message.type === "handshake";
+
+const isToolRequest = (message: AgentEnvelope): message is AgentEnvelope & { type: "tool_request" } =>
+  message.type === "tool_request";
+
+const isTranscript = (message: AgentEnvelope): message is AgentEnvelope & { type: "transcript" } =>
+  message.type === "transcript";
+
+export const startAgentServer = ({ port }: AgentServerOptions): void => {
+  const server = new WebSocketServer({ port });
+
+  server.on("connection", (socket) => {
+    const handshake: AgentEnvelope = {
+      type: "handshake",
+      version: CONTRACT_VERSION,
+      role: "agent",
+    };
+
+    socket.send(JSON.stringify(handshake));
+
+    socket.on("message", (data) => {
+      const payload = JSON.parse(data.toString()) as AgentEnvelope;
+
+      if (isHandshake(payload) && payload.version !== CONTRACT_VERSION) {
+        socket.close(1008, "Version mismatch");
+        return;
+      }
+
+      if (isTranscript(payload)) {
+        const match = recognizeIntent(payload.text);
+
+        if (match) {
+          const request: ToolRequest = {
+            version: CONTRACT_VERSION,
+            intent: match.intent,
+            payload: {
+              transcript: payload.text,
+              confidence: match.confidence,
+            },
+            contextId: "voice",
+            traceId: randomUUID(),
+            timestamp: new Date().toISOString(),
+          };
+
+          socket.send(
+            JSON.stringify({ type: "tool_request", payload: request } satisfies AgentEnvelope)
+          );
+        }
+
+        return;
+      }
+
+      if (isToolRequest(payload)) {
+        const response: ToolResponse = {
+          version: CONTRACT_VERSION,
+          executed: false,
+          blockedReason: "NOT_IMPLEMENTED",
+          traceId: payload.payload.traceId,
+          timestamp: new Date().toISOString(),
+        };
+
+        socket.send(JSON.stringify({ type: "tool_response", payload: response } satisfies AgentEnvelope));
+      }
+    });
+  });
+
+  console.log(`Agent WS server listening on :${port}`);
+};
