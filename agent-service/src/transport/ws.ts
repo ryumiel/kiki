@@ -28,6 +28,9 @@ const isTranscript = (message: AgentEnvelope): message is AgentEnvelope & { type
 const isHealth = (message: AgentEnvelope): message is AgentEnvelope & { type: "health" } =>
   message.type === "health";
 
+const isToolResponse = (message: AgentEnvelope): message is AgentEnvelope & { type: "tool_response" } =>
+  message.type === "tool_response";
+
 export const startAgentServer = ({ port }: AgentServerOptions): void => {
   const server = new WebSocketServer({ port });
 
@@ -98,6 +101,12 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
         };
 
         socket.send(JSON.stringify({ type: "tool_response", payload: response } satisfies AgentEnvelope));
+        return;
+      }
+
+      if (isToolResponse(payload)) {
+        const status = payload.payload.executed ? "executed" : "blocked";
+        console.log(`Tool response received (${status})`, payload.payload);
       }
     });
   });
