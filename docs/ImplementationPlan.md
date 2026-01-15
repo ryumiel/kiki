@@ -68,6 +68,6 @@
 - [x] Step 4: Agent service foundation
 - [x] Step 5: Overlay payloads
 - [x] Step 6: Comms + checklist data
-- [ ] Step 7: Integration & telemetry
+- [x] Step 7: Integration & telemetry
 - [ ] Step 8: Testing harness
 - [ ] Step 9: Build/run scripts

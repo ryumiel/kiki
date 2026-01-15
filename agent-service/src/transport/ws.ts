@@ -8,7 +8,9 @@ export type AgentEnvelope =
   | { type: "handshake"; version: string; role: "agent" | "core" }
   | { type: "tool_request"; payload: ToolRequest }
   | { type: "tool_response"; payload: ToolResponse }
-  | { type: "transcript"; text: string };
+  | { type: "transcript"; text: string }
+  | { type: "health"; timestamp: string }
+  | { type: "health_ack"; timestamp: string };
 
 export type AgentServerOptions = {
   port: number;
@@ -22,6 +24,9 @@ const isToolRequest = (message: AgentEnvelope): message is AgentEnvelope & { typ
 
 const isTranscript = (message: AgentEnvelope): message is AgentEnvelope & { type: "transcript" } =>
   message.type === "transcript";
+
+const isHealth = (message: AgentEnvelope): message is AgentEnvelope & { type: "health" } =>
+  message.type === "health";
 
 export const startAgentServer = ({ port }: AgentServerOptions): void => {
   const server = new WebSocketServer({ port });
@@ -64,6 +69,16 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
           );
         }
 
+        return;
+      }
+
+      if (isHealth(payload)) {
+        const response: AgentEnvelope = {
+          type: "health_ack",
+          timestamp: new Date().toISOString(),
+        };
+
+        socket.send(JSON.stringify(response));
         return;
       }
 

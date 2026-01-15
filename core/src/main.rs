@@ -6,6 +6,7 @@ mod logging;
 mod overlay;
 mod rules;
 mod tool_bridge;
+mod transport;
 
 fn main() {
     let ingest = ingest::IngestCoordinator::new();
@@ -26,6 +27,8 @@ fn main() {
         timestamp: None,
     };
     let _result = tool_bridge.execute(&snapshot, tool_request);
+
+    let _agent_client = transport::AgentClient::new("ws://127.0.0.1:7210");
 
     let overlay = overlay::Overlay::new();
     overlay.render_card(overlay::OverlayCard::executed(
