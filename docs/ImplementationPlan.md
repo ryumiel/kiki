@@ -1,0 +1,73 @@
+# Implementation Plan
+
+> Status: Draft, approved baseline.
+> This plan tracks the Option A scaffold with Node/TypeScript agent, JSON contracts,
+> WebSocket transport, schema-driven types, and payload-only overlay.
+
+## Defaults locked in
+
+- Contracts: JSON schemas + generated TypeScript/Rust types
+- Transport: WebSocket with JSON messages
+- Codegen: schema-driven
+- Overlay: payload-only scaffold (no UI implementation yet)
+
+## Plan
+
+1. Contracts & schemas
+   - Add JSON schemas for tool request/response and overlay payloads.
+   - Add versioning and compatibility notes.
+   - Keep intent catalog and blocked reasons as canonical enums.
+
+2. Type generation
+   - Generate TypeScript types in `agent-service/src/contracts/`.
+   - Generate Rust types in `core/src/contracts/`.
+   - Add a sync command to prevent drift.
+
+3. Rust core foundation
+   - Expand `ContextSnapshot` with required fields.
+   - Implement phase heuristics.
+   - Add rule engine gating and cooldown logic.
+   - Enforce allowlisted tool execution with blocked reasons.
+
+4. Agent service foundation
+   - Implement WebSocket client/server for core↔agent messages.
+   - Add handshake and version checks.
+   - Add intent recognition stub + tool call dispatch.
+
+5. Overlay payloads
+   - Define overlay payload models (subtitle, comms card, checklist widget).
+   - Serialize payloads from core and emit to logs.
+   - Add “why blocked” explanation fields.
+
+6. Comms + checklist data
+   - Convert spec sheets into machine-readable intent/checklist definitions.
+   - Implement rubric + templating skeletons on the agent side.
+   - Implement checklist runtime on the core side.
+
+7. Integration & telemetry
+   - Route WS messages between core and agent.
+   - Add trace IDs and latency timestamps.
+   - Implement a health check.
+
+8. Testing harness
+   - Core: snapshot simulator + expected outcomes.
+   - Agent: transcript simulator + expected tool requests.
+   - Golden tests for blocked reasons and gating.
+
+9. Build/run scripts
+   - Add dev scripts for both services.
+   - Document local run sequence.
+   - Add optional CI checks.
+
+## Progress
+
+- [x] Option A scaffold created (core + agent + shared contracts + docs).
+- [ ] Step 1: Contracts & schemas
+- [ ] Step 2: Type generation
+- [ ] Step 3: Rust core foundation
+- [ ] Step 4: Agent service foundation
+- [ ] Step 5: Overlay payloads
+- [ ] Step 6: Comms + checklist data
+- [ ] Step 7: Integration & telemetry
+- [ ] Step 8: Testing harness
+- [ ] Step 9: Build/run scripts

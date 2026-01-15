@@ -12,6 +12,7 @@
 - Commit titles should be <= 70 chars; body lines <= 90 chars.
 - Match existing formatting and style in each subproject.
 - Avoid adding unrelated dependencies.
+- Keep `docs/ImplementationPlan.md` updated with progress.
 
 ## Common Commands
 
