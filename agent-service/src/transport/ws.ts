@@ -43,9 +43,15 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
     socket.on("message", (data) => {
       const payload = JSON.parse(data.toString()) as AgentEnvelope;
 
-      if (isHandshake(payload) && payload.version !== CONTRACT_VERSION) {
-        socket.close(1008, "Version mismatch");
-        return;
+      if (isHandshake(payload)) {
+        if (payload.version !== CONTRACT_VERSION) {
+          socket.close(1008, "Version mismatch");
+          return;
+        }
+        if (payload.role !== "core") {
+          socket.close(1008, "Unexpected role");
+          return;
+        }
       }
 
       if (isTranscript(payload)) {
