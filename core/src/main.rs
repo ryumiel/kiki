@@ -1,4 +1,5 @@
 mod context;
+mod contracts;
 mod ingest;
 mod logging;
 mod overlay;
@@ -24,6 +25,7 @@ fn main() {
     let logger = logging::EventLogger::new();
     logger.record("core_initialized");
 
+    let _contract_version = contracts::CONTRACT_VERSION;
     let summary = snapshot.summary();
     println!(
         "Core ready: phase={:?}, radio_selected={}",
