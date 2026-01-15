@@ -59,6 +59,12 @@
    - Document local run sequence.
    - Add optional CI checks.
 
+## Local Run
+
+- Core: `cargo run -p naval-aviation-core`
+- Agent: `npm install` then `npm run dev` in `agent-service`
+- Simulate agent transcripts: `npm run simulate:transcripts` in `agent-service`
+
 ## Progress
 
 - [x] Option A scaffold created (core + agent + shared contracts + docs).
@@ -70,4 +76,4 @@
 - [x] Step 6: Comms + checklist data
 - [x] Step 7: Integration & telemetry
 - [x] Step 8: Testing harness
-- [ ] Step 9: Build/run scripts
+- [x] Step 9: Build/run scripts
