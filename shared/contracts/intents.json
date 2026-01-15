@@ -1,4 +1,5 @@
 {
+  "version": "0.1.0",
   "comms": [
     "COMMS.TANKER_REQUEST_REFUEL",
     "COMMS.BALL_CALL",

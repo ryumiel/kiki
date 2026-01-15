@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OverlayPayload",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "subtitle"
+        },
+        "text": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "warning", "error"]
+        },
+        "traceId": {
+          "type": "string"
+        }
+      },
+      "required": ["version", "kind", "text"]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "comms_card"
+        },
+        "recipient": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["executed", "blocked"]
+        },
+        "correctedLine": {
+          "type": "string"
+        },
+        "blockedReason": {
+          "type": "string"
+        },
+        "traceId": {
+          "type": "string"
+        }
+      },
+      "required": ["version", "kind", "recipient", "intent", "status"]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "checklist"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed", "aborted"]
+        },
+        "currentStep": {
+          "type": "string"
+        },
+        "nextStep": {
+          "type": "string"
+        },
+        "traceId": {
+          "type": "string"
+        }
+      },
+      "required": ["version", "kind", "title", "status", "currentStep"]
+    }
+  ]
+}

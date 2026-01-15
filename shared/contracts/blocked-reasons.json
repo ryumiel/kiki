@@ -1,4 +1,5 @@
 {
+  "version": "0.1.0",
   "blockedReasons": [
     "RADIO_NOT_SELECTED",
     "FREQ_MISMATCH",
