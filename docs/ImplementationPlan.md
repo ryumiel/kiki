@@ -66,6 +66,11 @@
 - Validate contracts: `npm run validate:contracts` in `agent-service`
 - Simulate agent transcripts: `npm run simulate:transcripts` in `agent-service`
 
+## Validation Notes
+
+- `npm run validate:contracts` passes with Ajv 2020 draft.
+- `cargo check -p naval-aviation-core` passes with unused/deprecated warnings.
+
 ## Progress
 
 - [x] Option A scaffold created (core + agent + shared contracts + docs).
