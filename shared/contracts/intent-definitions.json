@@ -1,0 +1,161 @@
+{
+  "version": "0.1.0",
+  "intents": [
+    {
+      "id": "COMMS.TANKER_REQUEST_REFUEL",
+      "category": "comms",
+      "triggers": ["request refuel", "approaching for refuel"],
+      "goldLines": {
+        "dcs": "{TANKER}, {CALLSIGN}, request refuel."
+      },
+      "slots": {
+        "required": ["tanker_callsign"],
+        "recommended": ["own_callsign"],
+        "optional": ["fuel_state"]
+      }
+    },
+    {
+      "id": "COMMS.BALL_CALL",
+      "category": "comms",
+      "triggers": ["ball", "call the ball"],
+      "goldLines": {
+        "dcs": "{CARRIER}, {CALLSIGN}, ball, {FUEL_STATE}."
+      },
+      "slots": {
+        "required": ["carrier_name", "own_callsign"],
+        "recommended": ["fuel_state"],
+        "optional": []
+      }
+    },
+    {
+      "id": "COMMS.MARSHAL_CHECKIN",
+      "category": "comms",
+      "triggers": ["marshal, inbound", "marshal check in"],
+      "goldLines": {
+        "dcs": "{CARRIER}, {CALLSIGN}, marshal, {ALTITUDE}."
+      },
+      "slots": {
+        "required": ["carrier_name", "own_callsign"],
+        "recommended": ["altitude"],
+        "optional": ["fuel_state"]
+      }
+    },
+    {
+      "id": "COMMS.TANKER_READY_PRECONTACT",
+      "category": "comms",
+      "triggers": ["ready precontact", "ready"],
+      "goldLines": {
+        "dcs": "{TANKER}, {CALLSIGN}, ready precontact."
+      },
+      "slots": {
+        "required": ["tanker_callsign"],
+        "recommended": ["own_callsign", "position"],
+        "optional": ["fuel_state"]
+      }
+    },
+    {
+      "id": "COMMS.TANKER_DISCONNECT",
+      "category": "comms",
+      "triggers": ["disconnect", "abort refueling", "breakaway"],
+      "goldLines": {
+        "dcs": "{TANKER}, {CALLSIGN}, disconnecting."
+      },
+      "slots": {
+        "required": ["tanker_callsign", "command"],
+        "recommended": ["own_callsign"],
+        "optional": ["reason"]
+      }
+    },
+    {
+      "id": "COMMS.AWACS_DECLARE",
+      "category": "comms",
+      "triggers": ["declare", "bogey dope"],
+      "goldLines": {
+        "dcs": "{AWACS}, {CALLSIGN}, declare {TARGET}."
+      },
+      "slots": {
+        "required": ["awacs_callsign"],
+        "recommended": ["target_reference", "own_callsign"],
+        "optional": ["altitude_filter"]
+      }
+    },
+    {
+      "id": "COMMS.AWACS_PICTURE",
+      "category": "comms",
+      "triggers": ["picture", "request picture"],
+      "goldLines": {
+        "dcs": "{AWACS}, {CALLSIGN}, request picture."
+      },
+      "slots": {
+        "required": ["awacs_callsign"],
+        "recommended": ["own_callsign"],
+        "optional": ["scope"]
+      }
+    },
+    {
+      "id": "COMMS.ATC_INBOUND",
+      "category": "comms",
+      "triggers": ["inbound", "request recovery"],
+      "goldLines": {
+        "dcs": "{CARRIER}, {CALLSIGN}, inbound, state {FUEL_STATE}."
+      },
+      "slots": {
+        "required": ["carrier_name", "own_callsign"],
+        "recommended": ["fuel_state"],
+        "optional": ["case", "position"]
+      }
+    },
+    {
+      "id": "COMMS.CASE_I_INITIAL",
+      "category": "comms",
+      "triggers": ["initial", "see you at 10"],
+      "goldLines": {
+        "dcs": "{CARRIER}, {CALLSIGN}, initial."
+      },
+      "slots": {
+        "required": ["carrier_name", "own_callsign"],
+        "recommended": [],
+        "optional": ["side"]
+      }
+    },
+    {
+      "id": "COMMS.TOWER_TAKEOFF_REQUEST",
+      "category": "comms",
+      "triggers": ["request takeoff", "ready for departure"],
+      "goldLines": {
+        "dcs": "{TOWER}, {CALLSIGN}, request takeoff."
+      },
+      "slots": {
+        "required": ["atc_unit_name", "own_callsign"],
+        "recommended": ["runway"],
+        "optional": ["holding_short"]
+      }
+    },
+    {
+      "id": "COMMS.WINGMAN_REJOIN",
+      "category": "comms",
+      "triggers": ["rejoin", "form up"],
+      "goldLines": {
+        "dcs": "{RECIPIENT}, rejoin."
+      },
+      "slots": {
+        "required": ["recipient"],
+        "recommended": ["side"],
+        "optional": ["position"]
+      }
+    },
+    {
+      "id": "COMMS.WINGMAN_ENGAGE_BANDITS",
+      "category": "comms",
+      "triggers": ["engage bandits", "cover me"],
+      "goldLines": {
+        "dcs": "{RECIPIENT}, engage bandits."
+      },
+      "slots": {
+        "required": ["recipient", "command"],
+        "recommended": [],
+        "optional": ["target_reference"]
+      }
+    }
+  ]
+}

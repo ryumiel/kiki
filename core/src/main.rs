@@ -1,3 +1,4 @@
+mod checklists;
 mod context;
 mod contracts;
 mod ingest;
@@ -9,6 +10,8 @@ mod tool_bridge;
 fn main() {
     let ingest = ingest::IngestCoordinator::new();
     let snapshot = ingest.ingest_snapshot();
+
+    let _checklists = checklists::load_definitions();
 
     let mut rules = rules::RuleEngine::new();
     let _outcomes = rules.evaluate(&snapshot);

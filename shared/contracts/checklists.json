@@ -1,0 +1,67 @@
+{
+  "version": "0.1.0",
+  "checklists": [
+    {
+      "id": "CHK.STARTUP",
+      "title": "Startup",
+      "steps": [
+        "Parking brake — SET",
+        "Battery / power — ON",
+        "Oxygen — ON",
+        "Fuel pumps/boost — AS REQUIRED",
+        "Engine start (Right) — START / STABILIZE",
+        "Engine start (Left) — START / STABILIZE",
+        "Generators — ON",
+        "Avionics — ON / SET",
+        "Radios — PRESET / FREQ SET",
+        "INS / alignment — AS REQUIRED",
+        "Flight controls — CHECK",
+        "Brief — COMPLETE"
+      ]
+    },
+    {
+      "id": "CHK.TAKEOFF",
+      "title": "Takeoff",
+      "steps": [
+        "Trim — SET",
+        "Flaps / slats — SET (TAKEOFF)",
+        "Stabilator / controls — FREE & CORRECT",
+        "Instruments — CHECK",
+        "Radios — SET / TOWER",
+        "Lights — AS REQUIRED",
+        "Transponder / IFF — AS REQUIRED",
+        "Hook — UP",
+        "Canopy — CLOSED/LOCKED",
+        "Final: Ready — CONFIRM"
+      ]
+    },
+    {
+      "id": "CHK.LANDING",
+      "title": "Landing",
+      "steps": [
+        "Fuel state — CHECK",
+        "Hook — DOWN",
+        "Gear — DOWN",
+        "Flaps — FULL",
+        "DLC — ARM / AS REQUIRED",
+        "Speed / AOA — ON-SPEED",
+        "Radios — LSO/TOWER SET",
+        "Final call — PREP"
+      ]
+    },
+    {
+      "id": "CHK.REFUEL",
+      "title": "Refuel",
+      "steps": [
+        "Radio — TANKER SET",
+        "Lights — AS REQUIRED",
+        "Master arm — AS REQUIRED",
+        "Probe/Door — AS REQUIRED",
+        "Stabilize — OBSERVATION",
+        "Ready precontact — CALL",
+        "Closure — CONTROL",
+        "Disconnect — PLAN"
+      ]
+    }
+  ]
+}
