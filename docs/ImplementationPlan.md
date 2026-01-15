@@ -63,6 +63,7 @@
 
 - Core: `cargo run -p naval-aviation-core`
 - Agent: `npm install` then `npm run dev` in `agent-service`
+- Validate contracts: `npm run validate:contracts` in `agent-service`
 - Simulate agent transcripts: `npm run simulate:transcripts` in `agent-service`
 
 ## Progress
@@ -77,3 +78,10 @@
 - [x] Step 7: Integration & telemetry
 - [x] Step 8: Testing harness
 - [x] Step 9: Build/run scripts
+
+## Follow-up Plan
+
+- [x] Add CI workflow for core and agent builds.
+- [x] Validate intent and checklist contract data.
+- [x] Scaffold LiveKit config module.
+- [x] Harden WebSocket handshakes and health checks.
