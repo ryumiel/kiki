@@ -1,13 +1,13 @@
 const fs = require("fs");
 const path = require("path");
-const Ajv = require("ajv");
+const Ajv2020 = require("ajv/dist/2020");
 
 const rootDir = path.resolve(__dirname, "../..");
 const contractsDir = path.join(rootDir, "shared", "contracts");
 
 const loadJson = (file) => JSON.parse(fs.readFileSync(path.join(contractsDir, file), "utf8"));
 
-const ajv = new Ajv({ allErrors: true });
+const ajv = new Ajv2020({ allErrors: true });
 
 const validateFile = (schemaFile, dataFile) => {
   const schema = loadJson(schemaFile);
