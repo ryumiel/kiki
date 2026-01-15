@@ -1,0 +1,13 @@
+use crate::context::ContextSnapshot;
+
+pub struct IngestCoordinator;
+
+impl IngestCoordinator {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn ingest_snapshot(&self) -> ContextSnapshot {
+        ContextSnapshot::default()
+    }
+}

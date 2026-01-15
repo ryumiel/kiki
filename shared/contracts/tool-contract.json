@@ -1,0 +1,11 @@
+{
+  "request": {
+    "intent": "string",
+    "payload": "object",
+    "contextId": "string"
+  },
+  "response": {
+    "executed": "boolean",
+    "blockedReason": "string | null"
+  }
+}

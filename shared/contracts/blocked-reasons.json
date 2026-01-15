@@ -1,0 +1,10 @@
+{
+  "blockedReasons": [
+    "RADIO_NOT_SELECTED",
+    "FREQ_MISMATCH",
+    "RECIPIENT_NOT_AVAILABLE",
+    "LOW_CONFIDENCE",
+    "COOLDOWN_ACTIVE",
+    "KILL_SWITCH_ENABLED"
+  ]
+}
