@@ -8,7 +8,9 @@ export const BLOCKED_REASONS = [
   "RECIPIENT_NOT_AVAILABLE",
   "LOW_CONFIDENCE",
   "COOLDOWN_ACTIVE",
-  "KILL_SWITCH_ENABLED"
+  "KILL_SWITCH_ENABLED",
+  "INTENT_NOT_ALLOWLISTED",
+  "NOT_IMPLEMENTED"
 ] as const;
 export type BlockedReason = (typeof BLOCKED_REASONS)[number];
 

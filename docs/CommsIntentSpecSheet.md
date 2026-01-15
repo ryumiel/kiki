@@ -26,6 +26,8 @@
 * `LOW_CONFIDENCE`
 * `COOLDOWN_ACTIVE`
 * `KILL_SWITCH_ENABLED`
+* `INTENT_NOT_ALLOWLISTED`
+* `NOT_IMPLEMENTED`
 
 ### Automation policy (default)
 

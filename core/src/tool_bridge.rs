@@ -1,33 +1,46 @@
+use std::collections::HashSet;
+
 use crate::context::ContextSnapshot;
+use crate::contracts;
 
-pub struct ToolBridge;
-
-pub struct ToolRequest {
-    pub intent: String,
-}
-
-pub struct ToolResult {
-    pub executed: bool,
-    pub reason: Option<String>,
-}
-
-impl ToolRequest {
-    pub fn new(intent: &str) -> Self {
-        Self {
-            intent: intent.to_string(),
-        }
-    }
+pub struct ToolBridge {
+    allowlist: HashSet<String>,
 }
 
 impl ToolBridge {
     pub fn new() -> Self {
-        Self
+        let mut allowlist = HashSet::new();
+
+        for intent in contracts::COMMS_INTENTS {
+            allowlist.insert(intent.to_string());
+        }
+        for intent in contracts::CHECKLIST_INTENTS {
+            allowlist.insert(intent.to_string());
+        }
+        for intent in contracts::SYSTEM_INTENTS {
+            allowlist.insert(intent.to_string());
+        }
+
+        Self { allowlist }
     }
 
-    pub fn execute(&self, _snapshot: &ContextSnapshot, _request: ToolRequest) -> ToolResult {
-        ToolResult {
+    pub fn execute(
+        &self,
+        _snapshot: &ContextSnapshot,
+        request: contracts::ToolRequest,
+    ) -> contracts::ToolResponse {
+        let allowlisted = self.allowlist.contains(request.intent.as_str());
+
+        contracts::ToolResponse {
+            version: request.version,
             executed: false,
-            reason: Some("NOT_IMPLEMENTED".to_string()),
+            blocked_reason: if allowlisted {
+                Some("NOT_IMPLEMENTED".to_string())
+            } else {
+                Some("INTENT_NOT_ALLOWLISTED".to_string())
+            },
+            trace_id: request.trace_id,
+            timestamp: request.timestamp,
         }
     }
 }

@@ -64,7 +64,7 @@
 - [x] Option A scaffold created (core + agent + shared contracts + docs).
 - [x] Step 1: Contracts & schemas
 - [x] Step 2: Type generation
-- [ ] Step 3: Rust core foundation
+- [x] Step 3: Rust core foundation
 - [ ] Step 4: Agent service foundation
 - [ ] Step 5: Overlay payloads
 - [ ] Step 6: Comms + checklist data

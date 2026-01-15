@@ -4,13 +4,15 @@ use serde_json::Value;
 
 pub const CONTRACT_VERSION: &str = "0.1.0";
 
-pub const BLOCKED_REASONS: [&str; 6] = [
+pub const BLOCKED_REASONS: [&str; 8] = [
     "RADIO_NOT_SELECTED",
     "FREQ_MISMATCH",
     "RECIPIENT_NOT_AVAILABLE",
     "LOW_CONFIDENCE",
     "COOLDOWN_ACTIVE",
-    "KILL_SWITCH_ENABLED"
+    "KILL_SWITCH_ENABLED",
+    "INTENT_NOT_ALLOWLISTED",
+    "NOT_IMPLEMENTED"
 ];
 
 pub const COMMS_INTENTS: [&str; 12] = [

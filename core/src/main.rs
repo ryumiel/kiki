@@ -10,11 +10,19 @@ fn main() {
     let ingest = ingest::IngestCoordinator::new();
     let snapshot = ingest.ingest_snapshot();
 
-    let rules = rules::RuleEngine::new();
+    let mut rules = rules::RuleEngine::new();
     let _outcomes = rules.evaluate(&snapshot);
 
     let tool_bridge = tool_bridge::ToolBridge::new();
-    let _result = tool_bridge.execute(&snapshot, tool_bridge::ToolRequest::new("CORE.INIT"));
+    let tool_request = contracts::ToolRequest {
+        version: contracts::CONTRACT_VERSION.to_string(),
+        intent: "SYS.RESET_SEAT_POSITION".to_string(),
+        payload: None,
+        context_id: "local".to_string(),
+        trace_id: None,
+        timestamp: None,
+    };
+    let _result = tool_bridge.execute(&snapshot, tool_request);
 
     let overlay = overlay::Overlay::new();
     overlay.render_card(overlay::OverlayCard::status(
@@ -28,7 +36,7 @@ fn main() {
     let _contract_version = contracts::CONTRACT_VERSION;
     let summary = snapshot.summary();
     println!(
-        "Core ready: phase={:?}, radio_selected={}",
-        summary.phase, summary.has_radio
+        "Core ready: phase={:?}, confidence={:.2}, radio_selected={}",
+        summary.phase, summary.phase_confidence, summary.has_radio
     );
 }

@@ -8,6 +8,8 @@ impl IngestCoordinator {
     }
 
     pub fn ingest_snapshot(&self) -> ContextSnapshot {
-        ContextSnapshot::default()
+        let mut snapshot = ContextSnapshot::default();
+        snapshot.update_phase();
+        snapshot
     }
 }

@@ -124,7 +124,8 @@ These are references and *not* mandates; they inform feasibility and design patt
 When automation is refused:
 
 * `RADIO_NOT_SELECTED`, `FREQ_MISMATCH`, `RECIPIENT_NOT_AVAILABLE`,
-* `LOW_CONFIDENCE`, `COOLDOWN_ACTIVE`, `KILL_SWITCH_ENABLED`
+* `LOW_CONFIDENCE`, `COOLDOWN_ACTIVE`, `KILL_SWITCH_ENABLED`,
+* `INTENT_NOT_ALLOWLISTED`, `NOT_IMPLEMENTED`
 
 ### 5.3 Intent catalog (first 20)
 
