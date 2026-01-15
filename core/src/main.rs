@@ -5,6 +5,7 @@ mod ingest;
 mod logging;
 mod overlay;
 mod rules;
+mod sim;
 mod tool_bridge;
 mod transport;
 
@@ -13,6 +14,7 @@ fn main() {
     let snapshot = ingest.ingest_snapshot();
 
     let _checklists = checklists::load_definitions();
+    let _harness_outcomes = sim::run_snapshot_harness();
 
     let mut rules = rules::RuleEngine::new();
     let _outcomes = rules.evaluate(&snapshot);
