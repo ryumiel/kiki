@@ -8,6 +8,8 @@
 ## Conventions
 
 - Prefer small, focused commits and scoped changes.
+- Use Conventional Commits with a detailed description.
+- Commit titles should be <= 70 chars; body lines <= 90 chars.
 - Match existing formatting and style in each subproject.
 - Avoid adding unrelated dependencies.
 
