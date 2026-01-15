@@ -16,6 +16,7 @@ pub enum AgentEnvelope {
     Handshake { version: String, role: String },
     ToolRequest { payload: ToolRequest },
     ToolResponse { payload: ToolResponse },
+    Transcript { text: String },
     Health { timestamp: String },
     HealthAck { timestamp: String },
 }
@@ -31,6 +32,10 @@ pub struct AgentClient {
     url: Url,
 }
 
+pub struct AgentSession {
+    socket: WebSocket<MaybeTlsStream<TcpStream>>,
+}
+
 impl AgentClient {
     pub fn new(url: &str) -> Result<Self, url::ParseError> {
         Ok(Self {
@@ -38,21 +43,21 @@ impl AgentClient {
         })
     }
 
-    pub fn connect_and_handshake(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let _socket = self.open_socket()?;
-        Ok(())
+    pub fn open_session(&self) -> Result<AgentSession, Box<dyn std::error::Error>> {
+        let socket = self.open_socket()?;
+        Ok(AgentSession { socket })
     }
 
     pub fn send_health_check(&self) -> Result<HealthStatus, Box<dyn std::error::Error>> {
-        let mut socket = self.open_socket()?;
+        let mut session = self.open_session()?;
         let sent_at = now_timestamp();
         let start = Instant::now();
         let health = AgentEnvelope::Health {
             timestamp: sent_at.clone(),
         };
 
-        socket.send(Message::Text(serde_json::to_string(&health)?))?;
-        let response = read_envelope(&mut socket)?;
+        session.send_envelope(health)?;
+        let response = session.read_envelope()?;
 
         match response {
             AgentEnvelope::HealthAck { timestamp } => Ok(HealthStatus {
@@ -97,7 +102,7 @@ impl AgentClient {
             version: CONTRACT_VERSION.to_string(),
             role: "core".to_string(),
         };
-        socket.send(Message::Text(serde_json::to_string(&handshake)?))?;
+        write_envelope(&mut socket, &handshake)?;
 
         Ok(socket)
     }
@@ -128,16 +133,56 @@ impl AgentClient {
     }
 }
 
+impl AgentSession {
+    pub fn send_transcript(&mut self, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let payload = AgentEnvelope::Transcript {
+            text: text.to_string(),
+        };
+        self.send_envelope(payload)
+    }
+
+    pub fn receive_tool_request(&mut self) -> Result<ToolRequest, Box<dyn std::error::Error>> {
+        match self.read_envelope()? {
+            AgentEnvelope::ToolRequest { payload } => Ok(payload),
+            _ => Err("Expected tool request".into()),
+        }
+    }
+
+    pub fn send_tool_response(
+        &mut self,
+        response: ToolResponse,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.send_envelope(AgentEnvelope::ToolResponse { payload: response })
+    }
+
+    fn send_envelope(&mut self, envelope: AgentEnvelope) -> Result<(), Box<dyn std::error::Error>> {
+        write_envelope(&mut self.socket, &envelope)
+    }
+
+    fn read_envelope(&mut self) -> Result<AgentEnvelope, Box<dyn std::error::Error>> {
+        read_envelope(&mut self.socket)
+    }
+}
+
 fn read_envelope(
     socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
 ) -> Result<AgentEnvelope, Box<dyn std::error::Error>> {
-    let message = socket.read_message()?;
+    let message = socket.read()?;
     let text = match message {
         Message::Text(text) => text,
         _ => return Err("Unexpected websocket message".into()),
     };
 
     Ok(serde_json::from_str(&text)?)
+}
+
+fn write_envelope(
+    socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    envelope: &AgentEnvelope,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let payload = serde_json::to_string(envelope)?;
+    socket.send(Message::Text(payload))?;
+    Ok(())
 }
 
 fn now_timestamp() -> String {

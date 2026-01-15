@@ -30,7 +30,15 @@ fn main() {
     };
     let _result = tool_bridge.execute(&snapshot, tool_request);
 
-    let _agent_client = transport::AgentClient::new("ws://127.0.0.1:7210");
+    if let Ok(agent_client) = transport::AgentClient::new("ws://127.0.0.1:7210") {
+        if let Ok(mut session) = agent_client.open_session() {
+            let _ = session.send_transcript("Texaco, Sniper 3, request refuel");
+            if let Ok(tool_request) = session.receive_tool_request() {
+                let response = tool_bridge.execute(&snapshot, tool_request);
+                let _ = session.send_tool_response(response);
+            }
+        }
+    }
 
     let overlay = overlay::Overlay::new();
     overlay.render_card(overlay::OverlayCard::executed(
