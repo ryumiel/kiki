@@ -90,3 +90,9 @@
 - [x] Validate intent and checklist contract data.
 - [x] Scaffold LiveKit config module.
 - [x] Harden WebSocket handshakes and health checks.
+
+## Phase 2: IPC and Tool Execution
+
+- [x] Send transcript payloads from core to agent.
+- [x] Receive tool requests and return tool responses.
+- [x] Log tool responses on the agent side.
