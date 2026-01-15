@@ -25,10 +25,11 @@ fn main() {
     let _result = tool_bridge.execute(&snapshot, tool_request);
 
     let overlay = overlay::Overlay::new();
-    overlay.render_card(overlay::OverlayCard::status(
-        "Core Initialized",
-        overlay::CardStatus::Executed,
+    overlay.render_card(overlay::OverlayCard::executed(
+        "System",
+        "SYS.RESET_SEAT_POSITION",
     ));
+    overlay.render_subtitle("Core initialized", contracts::OverlaySeverity::Info);
 
     let logger = logging::EventLogger::new();
     logger.record("core_initialized");
