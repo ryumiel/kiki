@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "generate:contracts": "node ../scripts/generate-contracts.js",
+    "validate:contracts": "node scripts/validate-contracts.js",
     "simulate:transcripts": "node -r ts-node/register src/sim/transcript.ts"
   },
   "dependencies": {
@@ -16,6 +17,7 @@
   "devDependencies": {
     "@types/node": "^20.11.0",
     "@types/ws": "^8.5.12",
+    "ajv": "^8.12.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.5.4"
   }
