@@ -1,5 +1,4 @@
 import { readFileSync } from "fs";
-import { fileURLToPath } from "url";
 import path from "path";
 
 type ChecklistDefinition = {
@@ -13,7 +12,7 @@ type ChecklistDefinitionFile = {
   checklists: ChecklistDefinition[];
 };
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const repoRoot = path.resolve(__dirname, "../../..");
 const checklistsPath = path.join(repoRoot, "shared", "contracts", "checklists.json");
 
 export const loadChecklists = (): ChecklistDefinitionFile => {

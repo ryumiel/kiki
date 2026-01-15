@@ -1,5 +1,5 @@
-import { Intent } from "../contracts/index.js";
-import { loadIntentDefinitions } from "../data/intent-definitions.js";
+import { Intent } from "../contracts/index";
+import { loadIntentDefinitions } from "../data/intent-definitions";
 
 type IntentMatch = {
   intent: Intent;

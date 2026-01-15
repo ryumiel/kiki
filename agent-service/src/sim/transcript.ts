@@ -1,7 +1,7 @@
-import { recognizeIntent } from "../agent/intent.js";
-import { gradeIntent } from "../agent/grading.js";
-import { renderGoldLine } from "../agent/templates.js";
-import { loadIntentDefinitions } from "../data/intent-definitions.js";
+import { recognizeIntent } from "../agent/intent";
+import { gradeIntent } from "../agent/grading";
+import { renderGoldLine } from "../agent/templates";
+import { loadIntentDefinitions } from "../data/intent-definitions";
 
 const { intents } = loadIntentDefinitions();
 const intentIndex = new Map(intents.map((definition) => [definition.id, definition]));

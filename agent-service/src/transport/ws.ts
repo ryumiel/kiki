@@ -1,8 +1,8 @@
 import { randomUUID } from "crypto";
 import { WebSocketServer } from "ws";
 
-import { recognizeIntent } from "../agent/intent.js";
-import { CONTRACT_VERSION, ToolRequest, ToolResponse } from "../contracts/index.js";
+import { recognizeIntent } from "../agent/intent";
+import { CONTRACT_VERSION, ToolRequest, ToolResponse } from "../contracts/index";
 
 export type AgentEnvelope =
   | { type: "handshake"; version: string; role: "agent" | "core" }

@@ -1,4 +1,4 @@
-import { IntentDefinition } from "../data/intent-definitions.js";
+import { IntentDefinition } from "../data/intent-definitions";
 
 export type SlotValues = Record<string, string>;
 

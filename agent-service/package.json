@@ -2,13 +2,13 @@
   "name": "agent-service",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
+  "type": "commonjs",
   "scripts": {
-    "dev": "node --loader ts-node/esm src/index.ts",
+    "dev": "node -r ts-node/register src/index.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "generate:contracts": "node ../scripts/generate-contracts.js",
-    "simulate:transcripts": "node --loader ts-node/esm src/sim/transcript.ts"
+    "simulate:transcripts": "node -r ts-node/register src/sim/transcript.ts"
   },
   "dependencies": {
     "ws": "^8.17.0"

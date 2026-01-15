@@ -1,8 +1,7 @@
 import { readFileSync } from "fs";
-import { fileURLToPath } from "url";
 import path from "path";
 
-import { Intent } from "../contracts/index.js";
+import { Intent } from "../contracts/index";
 
 type SlotDefinitions = {
   required: string[];
@@ -23,7 +22,7 @@ type IntentDefinitionFile = {
   intents: IntentDefinition[];
 };
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const repoRoot = path.resolve(__dirname, "../../..");
 const intentsPath = path.join(repoRoot, "shared", "contracts", "intent-definitions.json");
 
 export const loadIntentDefinitions = (): IntentDefinitionFile => {
