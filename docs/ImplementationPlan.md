@@ -102,3 +102,8 @@
 
 - [x] Add runtime schema validators for tool payloads.
 - [x] Validate tool requests and responses in agent transport.
+
+## Phase 4: Tool Execution + LiveKit Wiring
+
+- [x] Emit overlay cards for tool execution results.
+- [x] Attempt LiveKit connection when config is present.
