@@ -1,4 +1,6 @@
 import Ajv2020 from "ajv/dist/2020";
+import addFormats from "ajv-formats";
+import type { ErrorObject } from "ajv";
 
 const { loadSchema } = require("../../scripts/load-schema");
 
@@ -9,11 +11,12 @@ export type ToolSchemaValidator = {
   responseErrors: () => string[];
 };
 
-const formatErrors = (errors: Ajv2020.ErrorObject[] | null | undefined): string[] =>
+const formatErrors = (errors: ErrorObject[] | null | undefined): string[] =>
   errors?.map((error) => `${error.instancePath} ${error.message}`) ?? [];
 
 export const createToolSchemaValidator = (): ToolSchemaValidator => {
   const ajv = new Ajv2020({ allErrors: true });
+  addFormats(ajv);
   const requestSchema = loadSchema("tool-request.schema.json");
   const responseSchema = loadSchema("tool-response.schema.json");
 

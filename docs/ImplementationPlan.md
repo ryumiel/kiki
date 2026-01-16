@@ -65,6 +65,7 @@
 - Agent: `npm install` then `npm run dev` in `agent-service`
 - Validate contracts: `npm run validate:contracts` in `agent-service`
 - Simulate agent transcripts: `npm run simulate:transcripts` in `agent-service`
+- IPC smoke test: `powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1`
 
 ## Validation Notes
 

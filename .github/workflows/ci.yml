@@ -32,3 +32,5 @@ jobs:
       - name: Simulate transcripts
         run: npm run simulate:transcripts
         working-directory: agent-service
+      - name: IPC smoke test
+        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
