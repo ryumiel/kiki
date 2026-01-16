@@ -30,22 +30,28 @@ fn main() {
     };
     let _result = tool_bridge.execute(&snapshot, tool_request);
 
-    if let Ok(agent_client) = transport::AgentClient::new("ws://127.0.0.1:7210") {
-        if let Ok(mut session) = agent_client.open_session() {
-            let _ = session.send_transcript("Texaco, Sniper 3, request refuel");
-            if let Ok(tool_request) = session.receive_tool_request() {
-                let response = tool_bridge.execute(&snapshot, tool_request);
-                let _ = session.send_tool_response(response);
-            }
-        }
-    }
-
     let overlay = overlay::Overlay::new();
     overlay.render_card(overlay::OverlayCard::executed(
         "System",
         "SYS.RESET_SEAT_POSITION",
     ));
     overlay.render_subtitle("Core initialized", contracts::OverlaySeverity::Info);
+
+    if let Ok(agent_client) = transport::AgentClient::new("ws://127.0.0.1:7210") {
+        if let Ok(mut session) = agent_client.open_session() {
+            let _ = session.send_transcript("Texaco, Sniper 3, request refuel");
+            if let Ok(tool_request) = session.receive_tool_request() {
+                let intent = tool_request.intent.clone();
+                let response = tool_bridge.execute(&snapshot, tool_request);
+                if response.executed {
+                    overlay.render_card(overlay::OverlayCard::executed("Agent", &intent));
+                } else if let Some(reason) = response.blocked_reason.as_deref() {
+                    overlay.render_card(overlay::OverlayCard::blocked("Agent", &intent, reason));
+                }
+                let _ = session.send_tool_response(response);
+            }
+        }
+    }
 
     let logger = logging::EventLogger::new();
     logger.record("core_initialized");
