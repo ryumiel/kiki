@@ -96,3 +96,8 @@
 - [x] Send transcript payloads from core to agent.
 - [x] Receive tool requests and return tool responses.
 - [x] Log tool responses on the agent side.
+
+## Phase 3: Tool Contract Enforcement
+
+- [x] Add runtime schema validators for tool payloads.
+- [x] Validate tool requests and responses in agent transport.
