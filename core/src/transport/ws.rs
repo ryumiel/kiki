@@ -8,7 +8,7 @@ use tungstenite::{connect, Message, WebSocket};
 use url::Url;
 use uuid::Uuid;
 
-use crate::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
+use crate::contracts::{ToolRequest, ToolResponse, ToolSchemaValidator, CONTRACT_VERSION};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -28,24 +28,37 @@ pub struct HealthStatus {
     pub round_trip_ms: Option<u128>,
 }
 
+#[derive(Debug, Clone)]
+pub struct LatencyReport {
+    pub intent: String,
+    pub trace_id: Option<String>,
+    pub round_trip_ms: u128,
+}
+
 pub struct AgentClient {
     url: Url,
+    validator: ToolSchemaValidator,
 }
 
 pub struct AgentSession {
     socket: WebSocket<MaybeTlsStream<TcpStream>>,
+    validator: ToolSchemaValidator,
 }
 
 impl AgentClient {
     pub fn new(url: &str) -> Result<Self, url::ParseError> {
         Ok(Self {
             url: Url::parse(url)?,
+            validator: ToolSchemaValidator::new(),
         })
     }
 
     pub fn open_session(&self) -> Result<AgentSession, Box<dyn std::error::Error>> {
         let socket = self.open_socket()?;
-        Ok(AgentSession { socket })
+        Ok(AgentSession {
+            socket,
+            validator: ToolSchemaValidator::new(),
+        })
     }
 
     pub fn send_health_check(&self) -> Result<HealthStatus, Box<dyn std::error::Error>> {
@@ -66,6 +79,39 @@ impl AgentClient {
                 round_trip_ms: Some(start.elapsed().as_millis()),
             }),
             _ => Err("Unexpected health response".into()),
+        }
+    }
+
+    pub fn send_tool_request_with_latency(
+        &self,
+        intent: &str,
+        context_id: &str,
+    ) -> Result<(ToolResponse, LatencyReport), Box<dyn std::error::Error>> {
+        let mut session = self.open_session()?;
+        let request = self.build_tool_request(intent, context_id);
+        if let Err(errors) = self.validator.validate_request_struct(&request) {
+            return Err(format!("Tool request schema errors: {}", errors.join(", ")).into());
+        }
+
+        let start = Instant::now();
+        session.send_envelope(AgentEnvelope::ToolRequest { payload: request })?;
+        let response = session.read_envelope()?;
+
+        match response {
+            AgentEnvelope::ToolResponse { payload } => {
+                if let Err(errors) = session.validator.validate_response_struct(&payload) {
+                    return Err(
+                        format!("Tool response schema errors: {}", errors.join(", ")).into(),
+                    );
+                }
+                let report = LatencyReport {
+                    intent: intent.to_string(),
+                    trace_id: payload.trace_id.clone(),
+                    round_trip_ms: start.elapsed().as_millis(),
+                };
+                Ok((payload, report))
+            }
+            _ => Err("Unexpected tool response".into()),
         }
     }
 
@@ -143,7 +189,12 @@ impl AgentSession {
 
     pub fn receive_tool_request(&mut self) -> Result<ToolRequest, Box<dyn std::error::Error>> {
         match self.read_envelope()? {
-            AgentEnvelope::ToolRequest { payload } => Ok(payload),
+            AgentEnvelope::ToolRequest { payload } => {
+                if let Err(errors) = self.validator.validate_request_struct(&payload) {
+                    return Err(format!("Tool request schema errors: {}", errors.join(", ")).into());
+                }
+                Ok(payload)
+            }
             _ => Err("Expected tool request".into()),
         }
     }
@@ -152,6 +203,9 @@ impl AgentSession {
         &mut self,
         response: ToolResponse,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        if let Err(errors) = self.validator.validate_response_struct(&response) {
+            return Err(format!("Tool response schema errors: {}", errors.join(", ")).into());
+        }
         self.send_envelope(AgentEnvelope::ToolResponse { payload: response })
     }
 

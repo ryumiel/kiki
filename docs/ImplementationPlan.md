@@ -66,6 +66,7 @@
 - Validate contracts: `npm run validate:contracts` in `agent-service`
 - Simulate agent transcripts: `npm run simulate:transcripts` in `agent-service`
 - IPC smoke test: `powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1`
+- Core schema check: `cargo check -p naval-aviation-core`
 
 ## Validation Notes
 
@@ -116,19 +117,19 @@
 
 ## Phase 6: IPC Contract Hardening
 
-- [ ] Validate tool payloads in core transport.
-- [ ] Add trace IDs + latency logging for IPC.
+- [x] Validate tool payloads in core transport.
+- [x] Add trace IDs + latency logging for IPC.
 
 ## Phase 7: Checklist Runtime Integration
 
-- [ ] Wire checklist state machine to rule outcomes.
-- [ ] Emit checklist overlay payloads.
+- [x] Wire checklist state machine to rule outcomes.
+- [x] Emit checklist overlay payloads.
 
 ## Phase 8: LiveKit Minimal Lifecycle
 
-- [ ] Log LiveKit connection status and expose health.
+- [x] Log LiveKit connection status and expose health.
 
 ## Phase 9: Observability + Docs
 
-- [ ] Standardize intent/tool logging format.
-- [ ] Update docs with new flows and run commands.
+- [x] Standardize intent/tool logging format.
+- [x] Update docs with new flows and run commands.
