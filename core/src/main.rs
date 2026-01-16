@@ -42,11 +42,25 @@ fn main() {
             let _ = session.send_transcript("Texaco, Sniper 3, request refuel");
             if let Ok(tool_request) = session.receive_tool_request() {
                 let intent = tool_request.intent.clone();
+                let corrected_line = tool_request
+                    .payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("correctedLine"))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string);
                 let response = tool_bridge.execute(&snapshot, tool_request);
                 if response.executed {
-                    overlay.render_card(overlay::OverlayCard::executed("Agent", &intent));
+                    let mut card = overlay::OverlayCard::executed("Agent", &intent);
+                    if let Some(line) = &corrected_line {
+                        card = card.with_corrected_line(line);
+                    }
+                    overlay.render_card(card);
                 } else if let Some(reason) = response.blocked_reason.as_deref() {
-                    overlay.render_card(overlay::OverlayCard::blocked("Agent", &intent, reason));
+                    let mut card = overlay::OverlayCard::blocked("Agent", &intent, reason);
+                    if let Some(line) = &corrected_line {
+                        card = card.with_corrected_line(line);
+                    }
+                    overlay.render_card(card);
                 }
                 let _ = session.send_tool_response(response);
             }

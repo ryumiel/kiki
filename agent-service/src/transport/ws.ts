@@ -69,6 +69,8 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
             payload: {
               transcript: payload.text,
               confidence: match.confidence,
+              slots: match.slots,
+              correctedLine: match.correctedLine,
             },
             contextId: "voice",
             traceId: randomUUID(),

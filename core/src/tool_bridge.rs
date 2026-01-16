@@ -26,21 +26,45 @@ impl ToolBridge {
 
     pub fn execute(
         &self,
-        _snapshot: &ContextSnapshot,
+        snapshot: &ContextSnapshot,
         request: contracts::ToolRequest,
     ) -> contracts::ToolResponse {
         let allowlisted = self.allowlist.contains(request.intent.as_str());
 
+        let blocked_reason = if !allowlisted {
+            Some("INTENT_NOT_ALLOWLISTED".to_string())
+        } else if request.intent.starts_with("COMMS.") {
+            self.evaluate_comms(snapshot)
+        } else {
+            Some("NOT_IMPLEMENTED".to_string())
+        };
+
+        let executed = blocked_reason.is_none();
+
         contracts::ToolResponse {
             version: request.version,
-            executed: false,
-            blocked_reason: if allowlisted {
-                Some("NOT_IMPLEMENTED".to_string())
-            } else {
-                Some("INTENT_NOT_ALLOWLISTED".to_string())
-            },
+            executed,
+            blocked_reason,
             trace_id: request.trace_id,
             timestamp: request.timestamp,
         }
+    }
+
+    fn evaluate_comms(&self, snapshot: &ContextSnapshot) -> Option<String> {
+        let radio_selected = snapshot
+            .radio
+            .as_ref()
+            .map(|radio| radio.is_selected())
+            .unwrap_or(false);
+
+        if !radio_selected {
+            return Some("RADIO_NOT_SELECTED".to_string());
+        }
+
+        if snapshot.phase_confidence < 0.4 {
+            return Some("LOW_CONFIDENCE".to_string());
+        }
+
+        None
     }
 }

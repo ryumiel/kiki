@@ -107,3 +107,28 @@
 
 - [x] Emit overlay cards for tool execution results.
 - [x] Attempt LiveKit connection when config is present.
+
+## Phase 5: Tool Gating + Slot Extraction (Comms-first)
+
+- [x] Add regex slot extraction for comms intents.
+- [x] Mock recipient/radio availability in core gating.
+- [x] Emit blocked reasons and corrected lines on comms cards.
+
+## Phase 6: IPC Contract Hardening
+
+- [ ] Validate tool payloads in core transport.
+- [ ] Add trace IDs + latency logging for IPC.
+
+## Phase 7: Checklist Runtime Integration
+
+- [ ] Wire checklist state machine to rule outcomes.
+- [ ] Emit checklist overlay payloads.
+
+## Phase 8: LiveKit Minimal Lifecycle
+
+- [ ] Log LiveKit connection status and expose health.
+
+## Phase 9: Observability + Docs
+
+- [ ] Standardize intent/tool logging format.
+- [ ] Update docs with new flows and run commands.
