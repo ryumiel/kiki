@@ -1,0 +1,47 @@
+use crate::checklists::{ChecklistRuntime, ChecklistStatus};
+use crate::context::ContextSnapshot;
+
+pub struct ChecklistEngine {
+    runtime: ChecklistRuntime,
+}
+
+impl ChecklistEngine {
+    pub fn new() -> Self {
+        Self {
+            runtime: ChecklistRuntime::new(),
+        }
+    }
+
+    pub fn maybe_start(&mut self, snapshot: &ContextSnapshot, checklist_id: &str) {
+        if self.runtime.active.is_some() {
+            return;
+        }
+
+        if let Some(definition) = crate::checklists::find_definition(checklist_id) {
+            self.runtime.start(definition);
+            if snapshot.phase_confidence < 0.4 {
+                self.runtime.abort();
+            }
+        }
+    }
+
+    pub fn advance(&mut self) {
+        self.runtime.advance();
+    }
+
+    pub fn status(&self) -> Option<ChecklistStatus> {
+        self.runtime.active.as_ref().map(|state| state.status)
+    }
+
+    pub fn current_step(&self) -> Option<&str> {
+        self.runtime.current_step()
+    }
+
+    pub fn next_step(&self) -> Option<&str> {
+        self.runtime
+            .active
+            .as_ref()
+            .and_then(|state| state.definition.steps.get(state.current_index + 1))
+            .map(String::as_str)
+    }
+}

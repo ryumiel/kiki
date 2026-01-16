@@ -14,12 +14,20 @@ fn main() {
     let snapshot = ingest.ingest_snapshot();
 
     let _checklists = checklists::load_definitions();
+    let mut checklist_engine = checklists::runner::ChecklistEngine::new();
     let _harness_outcomes = sim::run_snapshot_harness();
 
     let mut rules = rules::RuleEngine::new();
-    let _outcomes = rules.evaluate(&snapshot);
+    let outcomes = rules.evaluate(&snapshot);
+
+    for outcome in outcomes {
+        if let rules::RuleOutcome::ChecklistSuggested(id) = outcome {
+            checklist_engine.maybe_start(&snapshot, &id);
+        }
+    }
 
     let tool_bridge = tool_bridge::ToolBridge::new();
+    let overlay = overlay::Overlay::new();
     let tool_request = contracts::ToolRequest {
         version: contracts::CONTRACT_VERSION.to_string(),
         intent: "SYS.RESET_SEAT_POSITION".to_string(),
@@ -30,7 +38,6 @@ fn main() {
     };
     let _result = tool_bridge.execute(&snapshot, tool_request);
 
-    let overlay = overlay::Overlay::new();
     overlay.render_card(overlay::OverlayCard::executed(
         "System",
         "SYS.RESET_SEAT_POSITION",
@@ -62,8 +69,35 @@ fn main() {
                     }
                     overlay.render_card(card);
                 }
+                let logger = logging::EventLogger::new();
+                logger.record_tool(logging::ToolLog {
+                    intent: &intent,
+                    executed: response.executed,
+                    blocked_reason: response.blocked_reason.as_deref(),
+                    trace_id: response.trace_id.as_deref(),
+                });
+                if let Some(trace_id) = response.trace_id.as_deref() {
+                    println!("IPC tool response trace_id={}", trace_id);
+                }
                 let _ = session.send_tool_response(response);
             }
+        }
+    }
+
+    if let Some(status) = checklist_engine.status() {
+        if let Some(step) = checklist_engine.current_step() {
+            let overlay_status = match status {
+                checklists::ChecklistStatus::Active => contracts::ChecklistStatus::Active,
+                checklists::ChecklistStatus::Completed => contracts::ChecklistStatus::Completed,
+                checklists::ChecklistStatus::Aborted => contracts::ChecklistStatus::Aborted,
+                checklists::ChecklistStatus::Inactive => contracts::ChecklistStatus::Aborted,
+            };
+            overlay.render_checklist(
+                "Landing",
+                overlay_status,
+                step,
+                checklist_engine.next_step(),
+            );
         }
     }
 

@@ -1,3 +1,5 @@
+pub mod runner;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +33,13 @@ pub struct ChecklistState {
 #[derive(Debug, Default)]
 pub struct ChecklistRuntime {
     pub active: Option<ChecklistState>,
+}
+
+pub fn find_definition(checklist_id: &str) -> Option<ChecklistDefinition> {
+    load_definitions()
+        .checklists
+        .into_iter()
+        .find(|definition| definition.id == checklist_id)
 }
 
 impl ChecklistRuntime {
@@ -80,4 +89,8 @@ pub fn load_definitions() -> ChecklistFile {
         version: "unknown".to_string(),
         checklists: Vec::new(),
     })
+}
+
+pub fn load_runtime() -> ChecklistRuntime {
+    ChecklistRuntime::new()
 }
