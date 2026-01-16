@@ -3,6 +3,7 @@ import { WebSocketServer } from "ws";
 
 import { recognizeIntent } from "../agent/intent";
 import { CONTRACT_VERSION, ToolRequest, ToolResponse } from "../contracts/index";
+import { createToolSchemaValidator } from "../validation/tool-schema";
 
 export type AgentEnvelope =
   | { type: "handshake"; version: string; role: "agent" | "core" }
@@ -33,6 +34,7 @@ const isToolResponse = (message: AgentEnvelope): message is AgentEnvelope & { ty
 
 export const startAgentServer = ({ port }: AgentServerOptions): void => {
   const server = new WebSocketServer({ port });
+  const validator = createToolSchemaValidator();
 
   server.on("connection", (socket) => {
     const handshake: AgentEnvelope = {
@@ -73,6 +75,11 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
             timestamp: new Date().toISOString(),
           };
 
+          if (!validator.validateRequest(request)) {
+            console.warn("Tool request failed validation", validator.requestErrors());
+            return;
+          }
+
           socket.send(
             JSON.stringify({ type: "tool_request", payload: request } satisfies AgentEnvelope)
           );
@@ -92,6 +99,11 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
       }
 
       if (isToolRequest(payload)) {
+        if (!validator.validateRequest(payload.payload)) {
+          console.warn("Incoming tool request failed validation", validator.requestErrors());
+          return;
+        }
+
         const response: ToolResponse = {
           version: CONTRACT_VERSION,
           executed: false,
@@ -100,11 +112,21 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
           timestamp: new Date().toISOString(),
         };
 
+        if (!validator.validateResponse(response)) {
+          console.warn("Tool response failed validation", validator.responseErrors());
+          return;
+        }
+
         socket.send(JSON.stringify({ type: "tool_response", payload: response } satisfies AgentEnvelope));
         return;
       }
 
       if (isToolResponse(payload)) {
+        if (!validator.validateResponse(payload.payload)) {
+          console.warn("Incoming tool response failed validation", validator.responseErrors());
+          return;
+        }
+
         const status = payload.payload.executed ? "executed" : "blocked";
         console.log(`Tool response received (${status})`, payload.payload);
       }
