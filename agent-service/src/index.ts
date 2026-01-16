@@ -7,9 +7,15 @@ const port = Number(process.env.AGENT_WS_PORT ?? "7210");
 const liveKitConfig = loadLiveKitConfig();
 if (liveKitConfig) {
   const client = new LiveKitClient(liveKitConfig);
-  client.connect().catch((error) => {
-    console.warn("LiveKit connection failed", error);
-  });
+  client
+    .connect()
+    .then(() => {
+      const status = client.getStatus();
+      console.log("LiveKit status", status);
+    })
+    .catch((error) => {
+      console.warn("LiveKit connection failed", error);
+    });
 } else {
   console.log("LiveKit config not set; skipping connection.");
 }
