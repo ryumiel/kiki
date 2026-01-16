@@ -1,3 +1,7 @@
+mod events;
+
+pub use events::ToolLog;
+
 pub struct EventLogger;
 
 impl EventLogger {
@@ -5,5 +9,12 @@ impl EventLogger {
         Self
     }
 
-    pub fn record(&self, _event: &str) {}
+    pub fn record(&self, event: &str) {
+        println!("LOG {}", event);
+    }
+
+    pub fn record_tool(&self, log: ToolLog<'_>) {
+        let payload = events::format_tool_log(log);
+        self.record(&payload);
+    }
 }
