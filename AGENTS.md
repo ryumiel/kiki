@@ -19,3 +19,10 @@
 - Rust build: `cargo build`
 - Agent install: `npm install` (in `agent-service/`)
 - Agent dev: `npm run dev` (in `agent-service/`)
+
+## Windows Toolchain Notes
+
+- Use VS Dev Shell for Rust builds to avoid Git `link.exe`.
+- Locate VS with `vswhere` and launch:
+  - `$vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath`
+  - `& "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation`
