@@ -8,6 +8,7 @@ type IntentMatch = {
   confidence: number;
   slots: SlotValues;
   correctedLine: string;
+  missingSlots: string[];
 };
 
 const intentDefinitions = loadIntentDefinitions().intents;
@@ -24,11 +25,16 @@ export const recognizeIntent = (transcript: string): IntentMatch | null => {
   }
 
   const slots = extractSlots(transcript, match);
+  const missingSlots = match.slots.required.filter((slot) => !slots[slot]);
+  if (missingSlots.length > 0) {
+    console.warn(`Missing required slots for ${match.id}`, missingSlots);
+  }
 
   return {
     intent: match.id,
     confidence: 0.75,
     slots,
     correctedLine: renderGoldLine(match, slots),
+    missingSlots,
   };
 };

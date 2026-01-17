@@ -71,6 +71,7 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
               confidence: match.confidence,
               slots: match.slots,
               correctedLine: match.correctedLine,
+              missingSlots: match.missingSlots,
             },
             contextId: "voice",
             traceId: randomUUID(),

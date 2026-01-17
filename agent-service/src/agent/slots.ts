@@ -14,6 +14,16 @@ const extractCallsign = (transcript: string): string | null => {
   return match ? titleCase(match[0]) : null;
 };
 
+const extractAltitude = (normalized: string): string | null => {
+  const match = normalized.match(/\b(angels|altitude)\s+(\d+(?:\.\d+)?)\b/);
+  return match ? match[2] : null;
+};
+
+const extractRange = (normalized: string): string | null => {
+  const match = normalized.match(/\b(\d+(?:\.\d+)?)\s*(nm|miles)\b/);
+  return match ? `${match[1]}${match[2]}` : null;
+};
+
 const extractFuelState = (normalized: string): string | null => {
   const match = normalized.match(/\bstate\s+(\d+(?:\.\d+)?)\b/);
   return match ? match[1] : null;
@@ -62,6 +72,16 @@ export const extractSlots = (transcript: string, definition: IntentDefinition): 
 
   if (normalized.includes("carrier") || normalized.includes("mother") || normalized.includes("marshal")) {
     slots.carrier_name = normalized.includes("marshal") ? "Marshal" : "Carrier";
+  }
+
+  const altitude = extractAltitude(normalized);
+  if (altitude) {
+    slots.altitude = altitude;
+  }
+
+  const range = extractRange(normalized);
+  if (range) {
+    slots.range = range;
   }
 
   const recipient = extractRecipient(normalized);
