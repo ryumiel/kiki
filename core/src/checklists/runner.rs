@@ -25,6 +25,18 @@ impl ChecklistEngine {
         }
     }
 
+    pub fn advance_if_confident(&mut self, snapshot: &ContextSnapshot) {
+        if snapshot.phase_confidence < 0.6 {
+            return;
+        }
+
+        if let Some(state) = &self.runtime.active {
+            if state.status == ChecklistStatus::Active {
+                self.runtime.advance();
+            }
+        }
+    }
+
     pub fn status(&self) -> Option<ChecklistStatus> {
         self.runtime.active.as_ref().map(|state| state.status)
     }
