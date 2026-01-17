@@ -25,6 +25,7 @@ fn main() {
             checklist_engine.maybe_start(&snapshot, &id);
         }
     }
+    checklist_engine.advance_if_confident(&snapshot);
 
     let tool_bridge = tool_bridge::ToolBridge::new();
     let overlay = overlay::Overlay::new();

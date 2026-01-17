@@ -81,6 +81,12 @@ impl AgentClient {
                     trace_id: payload.trace_id.clone(),
                     round_trip_ms: start.elapsed().as_millis(),
                 };
+                println!(
+                    "IPC latency_ms={} intent={} trace_id={}",
+                    report.round_trip_ms,
+                    report.intent,
+                    report.trace_id.as_deref().unwrap_or("none")
+                );
                 Ok((payload, report))
             }
             _ => Err("Unexpected tool response".into()),

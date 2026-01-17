@@ -34,7 +34,7 @@ impl ToolBridge {
         let blocked_reason = if !allowlisted {
             Some("INTENT_NOT_ALLOWLISTED".to_string())
         } else if request.intent.starts_with("COMMS.") {
-            self.evaluate_comms(snapshot)
+            self.evaluate_comms(snapshot, &request)
         } else {
             Some("NOT_IMPLEMENTED".to_string())
         };
@@ -50,7 +50,11 @@ impl ToolBridge {
         }
     }
 
-    fn evaluate_comms(&self, snapshot: &ContextSnapshot) -> Option<String> {
+    fn evaluate_comms(
+        &self,
+        snapshot: &ContextSnapshot,
+        request: &contracts::ToolRequest,
+    ) -> Option<String> {
         let radio_selected = snapshot
             .radio
             .as_ref()
@@ -63,6 +67,17 @@ impl ToolBridge {
 
         if snapshot.phase_confidence < 0.4 {
             return Some("LOW_CONFIDENCE".to_string());
+        }
+
+        if let Some(payload) = request.payload.as_ref() {
+            if let Some(missing) = payload
+                .get("missingSlots")
+                .and_then(|value| value.as_array())
+            {
+                if !missing.is_empty() {
+                    return Some("MISSING_SLOTS".to_string());
+                }
+            }
         }
 
         None

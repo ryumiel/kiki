@@ -8,7 +8,7 @@ pub use schema::ToolSchemaValidator;
 
 pub const CONTRACT_VERSION: &str = "0.1.0";
 
-pub const BLOCKED_REASONS: [&str; 8] = [
+pub const BLOCKED_REASONS: [&str; 10] = [
     "RADIO_NOT_SELECTED",
     "FREQ_MISMATCH",
     "RECIPIENT_NOT_AVAILABLE",
@@ -17,6 +17,8 @@ pub const BLOCKED_REASONS: [&str; 8] = [
     "KILL_SWITCH_ENABLED",
     "INTENT_NOT_ALLOWLISTED",
     "NOT_IMPLEMENTED",
+    "INVALID_PAYLOAD",
+    "MISSING_SLOTS",
 ];
 
 pub const COMMS_INTENTS: [&str; 12] = [
