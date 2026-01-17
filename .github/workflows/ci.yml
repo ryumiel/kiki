@@ -34,3 +34,5 @@ jobs:
         working-directory: agent-service
       - name: IPC smoke test
         run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
+      - name: IPC smoke retry
+        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
