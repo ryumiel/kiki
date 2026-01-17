@@ -22,13 +22,6 @@ pub enum AgentEnvelope {
 }
 
 #[derive(Debug, Clone)]
-pub struct HealthStatus {
-    pub sent_at: String,
-    pub ack_at: Option<String>,
-    pub round_trip_ms: Option<u128>,
-}
-
-#[derive(Debug, Clone)]
 pub struct LatencyReport {
     pub intent: String,
     pub trace_id: Option<String>,
@@ -59,27 +52,6 @@ impl AgentClient {
             socket,
             validator: ToolSchemaValidator::new(),
         })
-    }
-
-    pub fn send_health_check(&self) -> Result<HealthStatus, Box<dyn std::error::Error>> {
-        let mut session = self.open_session()?;
-        let sent_at = now_timestamp();
-        let start = Instant::now();
-        let health = AgentEnvelope::Health {
-            timestamp: sent_at.clone(),
-        };
-
-        session.send_envelope(health)?;
-        let response = session.read_envelope()?;
-
-        match response {
-            AgentEnvelope::HealthAck { timestamp } => Ok(HealthStatus {
-                sent_at,
-                ack_at: Some(timestamp),
-                round_trip_ms: Some(start.elapsed().as_millis()),
-            }),
-            _ => Err("Unexpected health response".into()),
-        }
     }
 
     pub fn send_tool_request_with_latency(

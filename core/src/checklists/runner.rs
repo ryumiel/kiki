@@ -25,10 +25,6 @@ impl ChecklistEngine {
         }
     }
 
-    pub fn advance(&mut self) {
-        self.runtime.advance();
-    }
-
     pub fn status(&self) -> Option<ChecklistStatus> {
         self.runtime.active.as_ref().map(|state| state.status)
     }
