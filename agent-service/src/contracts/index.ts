@@ -10,7 +10,9 @@ export const BLOCKED_REASONS = [
   "COOLDOWN_ACTIVE",
   "KILL_SWITCH_ENABLED",
   "INTENT_NOT_ALLOWLISTED",
-  "NOT_IMPLEMENTED"
+  "NOT_IMPLEMENTED",
+  "INVALID_PAYLOAD",
+  "MISSING_SLOTS"
 ] as const;
 export type BlockedReason = (typeof BLOCKED_REASONS)[number];
 
