@@ -68,6 +68,11 @@
 - IPC smoke test: `powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1`
 - Core schema check: `cargo check -p naval-aviation-core`
 
+## Troubleshooting
+
+- If Rust builds fail, launch `scripts/run-ipc-smoke.ps1` to use VS Dev Shell.
+- Ensure MSVC build tools are installed to avoid `link.exe` conflicts.
+
 ## Validation Notes
 
 - `npm run validate:contracts` passes with Ajv 2020 draft.
@@ -133,3 +138,31 @@
 
 - [x] Standardize intent/tool logging format.
 - [x] Update docs with new flows and run commands.
+
+## Phase 10: Core/Agent IPC Robustness
+
+- [x] Add graceful handling for invalid tool payloads (log + block reason).
+- [x] Standardize core ↔ agent message envelope logging.
+
+## Phase 11: Slot Extraction Enhancements
+
+- [x] Expand regex rules for callsigns and numeric cues.
+- [x] Validate required slots before tool request send.
+- [x] Provide missing-slot payloads for UX.
+
+## Phase 12: Checklist Execution Logic
+
+- [x] Auto-advance checklist steps with telemetry.
+- [x] Accept voice-driven checklist commands.
+- [x] Emit checklist overlay updates on step change.
+
+## Phase 13: LiveKit Health + Telemetry
+
+- [x] Expose connection health status.
+- [x] Add periodic health ping logs.
+
+## Phase 14: Documentation + CI Harden
+
+- [x] Document slot rules and checklist flow.
+- [x] Add troubleshooting notes for Windows toolchain.
+- [x] Add IPC smoke retry logic in CI.
