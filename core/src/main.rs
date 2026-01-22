@@ -1,6 +1,7 @@
 mod checklists;
 mod context;
 mod contracts;
+mod dcs_bios;
 mod ingest;
 mod logging;
 mod overlay;
