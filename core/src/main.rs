@@ -28,7 +28,7 @@ fn main() {
     }
     checklist_engine.advance_if_confident(&snapshot);
 
-    let tool_bridge = tool_bridge::ToolBridge::new();
+    let mut tool_bridge = tool_bridge::ToolBridge::new();
     let overlay = overlay::Overlay::new();
     let tool_request = contracts::ToolRequest {
         version: contracts::CONTRACT_VERSION.to_string(),
