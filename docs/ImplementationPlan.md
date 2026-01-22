@@ -166,3 +166,55 @@
 - [x] Document slot rules and checklist flow.
 - [x] Add troubleshooting notes for Windows toolchain.
 - [x] Add IPC smoke retry logic in CI.
+
+## Phase 15: DCS-BIOS Integration
+
+- [x] Implement DCS-BIOS binary protocol parser with sync detection.
+- [x] Add 64KB memory map for cockpit state.
+- [x] Define F-14B address mappings (25+ fields).
+- [x] Implement telemetry extraction with unit conversion.
+- [x] Add UDP multicast listener (239.255.50.10:5010).
+- [x] Create replay harness for captured test data.
+- [x] Wire DCS-BIOS → ContextSnapshot in ingest module.
+- [x] Verify with captured F-14B hot start data.
+
+---
+
+## MVP Status
+
+The following gaps remain for a minimum viable product:
+
+### Completed ✅
+
+| Component | Status | Notes |
+|-----------|--------|-------|
+| Contracts & schemas | ✅ Done | JSON schemas + generated types |
+| Type generation | ✅ Done | TypeScript + Rust codegen |
+| Rust core foundation | ✅ Done | Context, rules, gating, cooldowns |
+| Agent service foundation | ✅ Done | WebSocket IPC, handshake, health |
+| Overlay payloads | ✅ Done | Subtitle, comm card, checklist |
+| Comms + checklist data | ✅ Done | Intent definitions, rubrics, steps |
+| Integration & telemetry | ✅ Done | Trace IDs, latency logging |
+| Testing harness | ✅ Done | Snapshot + transcript simulators |
+| DCS-BIOS integration | ✅ Done | Real telemetry from DCS World |
+
+### Remaining 🔄
+
+| Component | Priority | Description |
+|-----------|----------|-------------|
+| Persistent core loop | HIGH | Core runs continuously (not one-shot) |
+| LiveKit voice agent | HIGH | Connect xAI Grok Realtime for STT/TTS |
+| Desktop overlay | MEDIUM | Render subtitle/card/checklist payloads |
+| E2E comm flow | HIGH | One comm intent voice-to-action |
+| System actions | MEDIUM | Seat reset + overlay toggle via voice |
+| VR overlay | LOW | OpenXR layer (defer post-MVP) |
+
+### MVP Definition
+
+A minimal "it works" milestone requires:
+
+1. **VR/Desktop overlay** showing subtitles + checklist + comm card
+2. **DCS telemetry** driving checklist auto-advance and coaching
+3. **One comm automation** (tanker refuel request) with gating
+4. **Two system actions** with confirmations and kill switch
+5. **Event logging** for review
