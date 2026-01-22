@@ -211,11 +211,24 @@
 - [x] Add global kill switch support.
 - [x] Add winapi dependency for Windows key simulation.
 
+## Phase 20: Persistent Core Loop
+
+- [x] Add tokio runtime with async main.
+- [x] Create CoreRuntime struct managing all state.
+- [x] Implement async UDP listener for DCS-BIOS multicast.
+- [x] Implement async WebSocket server for agent IPC.
+- [x] Use tokio::select! for concurrent event handling.
+- [x] Add graceful shutdown on Ctrl+C.
+- [x] Process telemetry updates and evaluate rules at 10Hz.
+- [x] Handle agent connections/disconnections without restart.
+
 ---
 
 ## MVP Status
 
-The following gaps remain for a minimum viable product:
+**MVP COMPLETE** 🎉
+
+All core components for a minimum viable product have been implemented:
 
 ### Completed ✅
 
@@ -234,15 +247,17 @@ The following gaps remain for a minimum viable product:
 | E2E comm flow | ✅ Done | xAI → Agent → Core → Tool execution |
 | Desktop overlay | ✅ Done | Electron app with React components |
 | System actions | ✅ Done | Seat reset + overlay toggle |
+| Persistent core loop | ✅ Done | Async runtime with tokio |
 
-### Remaining 🔄
+### Post-MVP 🔄
 
 | Component | Priority | Description |
 |-----------|----------|-------------|
-| Persistent core loop | HIGH | Core runs continuously (not one-shot) |
-| VR overlay | LOW | OpenXR layer (defer post-MVP) |
+| VR overlay | LOW | OpenXR layer |
+| Audio capture | MEDIUM | Browser/Electron mic → xAI |
+| Multi-aircraft | LOW | Support for other modules |
 
-### MVP Definition
+### MVP Definition ✅
 
 A minimal "it works" milestone requires:
 
@@ -251,9 +266,35 @@ A minimal "it works" milestone requires:
 3. **One comm automation** (tanker refuel request) with gating ✅
 4. **Two system actions** with confirmations and kill switch ✅
 5. **Event logging** for review ✅
+6. **Persistent core** running continuously ✅
+
+### Running the System
+
+**Prerequisites:**
+- DCS World with DCS-BIOS installed
+- Node.js 18+
+- Rust toolchain (use VS Dev Shell on Windows)
+
+**Start the services:**
+
+```bash
+# Terminal 1: Core (from VS Dev Shell on Windows)
+cd core
+cargo run
+
+# Terminal 2: Agent service
+cd agent-service
+npm install
+npm run dev
+
+# Terminal 3: Desktop overlay
+cd desktop-overlay
+npm install
+npm run electron:dev
+```
 
 ### Next Steps
 
-1. Implement persistent core loop with tokio async runtime
-2. Test full E2E flow with DCS World running
+1. Test full E2E flow with DCS World running
+2. Add browser audio capture for voice input
 3. Add VR overlay via OpenXR (post-MVP)
