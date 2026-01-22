@@ -12,6 +12,7 @@
     "simulate:transcripts": "node -r ts-node/register src/sim/transcript.ts"
   },
   "dependencies": {
+    "dotenv": "^16.4.0",
     "ws": "^8.17.0"
   },
   "devDependencies": {
