@@ -1,3 +1,4 @@
-mod ws;
+pub mod ws;
 
 pub use ws::AgentClient;
+pub use ws::AgentEnvelope;

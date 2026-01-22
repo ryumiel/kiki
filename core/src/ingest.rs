@@ -58,6 +58,12 @@ impl IngestCoordinator {
     pub fn current_telemetry(&self) -> F14Telemetry {
         F14Telemetry::extract_from_memory(self.parser.memory())
     }
+
+    pub fn update_from_telemetry(&self, telemetry: &F14Telemetry) -> ContextSnapshot {
+        let mut snapshot = Self::telemetry_to_snapshot(telemetry);
+        snapshot.update_phase();
+        snapshot
+    }
 }
 
 impl Default for IngestCoordinator {

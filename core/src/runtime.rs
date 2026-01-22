@@ -1,0 +1,321 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::{broadcast, mpsc, RwLock};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::checklists::runner::ChecklistEngine;
+use crate::context::ContextSnapshot;
+use crate::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
+use crate::dcs_bios::{DcsBiosParser, F14Telemetry};
+use crate::ingest::IngestCoordinator;
+use crate::logging::EventLogger;
+use crate::overlay::{Overlay, OverlayCard};
+use crate::rules::RuleEngine;
+use crate::tool_bridge::ToolBridge;
+use crate::transport::AgentEnvelope;
+
+const DCS_BIOS_MULTICAST: &str = "239.255.50.10";
+const DCS_BIOS_PORT: u16 = 5010;
+const WS_SERVER_PORT: u16 = 7200;
+const RULE_EVAL_INTERVAL_MS: u64 = 100;
+
+pub struct CoreRuntime {
+    parser: DcsBiosParser,
+    ingest: IngestCoordinator,
+    rules: RuleEngine,
+    tool_bridge: ToolBridge,
+    checklist_engine: ChecklistEngine,
+    overlay: Overlay,
+    logger: EventLogger,
+    snapshot: ContextSnapshot,
+    last_rule_eval: Instant,
+}
+
+impl CoreRuntime {
+    pub fn new() -> Self {
+        let ingest = IngestCoordinator::new();
+        let snapshot = ingest.ingest_snapshot();
+
+        Self {
+            parser: DcsBiosParser::new(),
+            ingest,
+            rules: RuleEngine::new(),
+            tool_bridge: ToolBridge::new(),
+            checklist_engine: ChecklistEngine::new(),
+            overlay: Overlay::new(),
+            logger: EventLogger::new(),
+            snapshot,
+            last_rule_eval: Instant::now(),
+        }
+    }
+
+    pub fn process_telemetry(&mut self, data: &[u8]) {
+        self.parser.process_bytes(data);
+        let telemetry = F14Telemetry::extract_from_memory(self.parser.memory());
+        self.snapshot = self.ingest.update_from_telemetry(&telemetry);
+
+        if self.last_rule_eval.elapsed() >= Duration::from_millis(RULE_EVAL_INTERVAL_MS) {
+            self.evaluate_rules();
+            self.last_rule_eval = Instant::now();
+        }
+    }
+
+    fn evaluate_rules(&mut self) {
+        let outcomes = self.rules.evaluate(&self.snapshot);
+
+        for outcome in outcomes {
+            if let crate::rules::RuleOutcome::ChecklistSuggested(id) = outcome {
+                self.checklist_engine.maybe_start(&self.snapshot, &id);
+            }
+        }
+
+        self.checklist_engine.advance_if_confident(&self.snapshot);
+    }
+
+    pub fn process_tool_request(&mut self, request: ToolRequest) -> ToolResponse {
+        let intent = request.intent.clone();
+        let trace_id = request.trace_id.clone();
+
+        let response = self.tool_bridge.execute(&self.snapshot, request);
+
+        if response.executed {
+            self.overlay
+                .render_card(OverlayCard::executed("Agent", &intent));
+        } else if let Some(reason) = response.blocked_reason.as_deref() {
+            self.overlay
+                .render_card(OverlayCard::blocked("Agent", &intent, reason));
+        }
+
+        self.logger.record_tool(crate::logging::ToolLog {
+            intent: &intent,
+            executed: response.executed,
+            blocked_reason: response.blocked_reason.as_deref(),
+            trace_id: trace_id.as_deref(),
+        });
+
+        response
+    }
+
+    pub fn get_snapshot(&self) -> &ContextSnapshot {
+        &self.snapshot
+    }
+}
+
+pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    println!("[Core] Starting Naval Aviation Core...");
+
+    let runtime = Arc::new(RwLock::new(CoreRuntime::new()));
+    let (shutdown_tx, _) = broadcast::channel::<()>(1);
+
+    let udp_runtime = runtime.clone();
+    let udp_shutdown = shutdown_tx.subscribe();
+    let udp_handle = tokio::spawn(run_udp_listener(udp_runtime, udp_shutdown));
+
+    let ws_runtime = runtime.clone();
+    let ws_shutdown = shutdown_tx.subscribe();
+    let ws_handle = tokio::spawn(run_ws_server(ws_runtime, ws_shutdown));
+
+    println!("[Core] Ready. Press Ctrl+C to stop.");
+
+    tokio::signal::ctrl_c().await?;
+    println!("\n[Core] Shutting down...");
+
+    let _ = shutdown_tx.send(());
+
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let _ = udp_handle.await;
+        let _ = ws_handle.await;
+    })
+    .await;
+
+    println!("[Core] Shutdown complete.");
+    Ok(())
+}
+
+async fn run_udp_listener(
+    runtime: Arc<RwLock<CoreRuntime>>,
+    mut shutdown: broadcast::Receiver<()>,
+) {
+    let bind_addr: SocketAddr = format!("0.0.0.0:{}", DCS_BIOS_PORT).parse().unwrap();
+
+    let socket = match UdpSocket::bind(bind_addr).await {
+        Ok(s) => s,
+        Err(e) => {
+            println!("[UDP] Failed to bind: {}. DCS-BIOS telemetry disabled.", e);
+            return;
+        }
+    };
+
+    let multicast_addr: std::net::Ipv4Addr = DCS_BIOS_MULTICAST.parse().unwrap();
+    if let Err(e) = socket.join_multicast_v4(multicast_addr, std::net::Ipv4Addr::UNSPECIFIED) {
+        println!("[UDP] Failed to join multicast: {}. Continuing anyway.", e);
+    }
+
+    println!(
+        "[UDP] Listening for DCS-BIOS on {}:{}",
+        DCS_BIOS_MULTICAST, DCS_BIOS_PORT
+    );
+
+    let mut buf = [0u8; 4096];
+    let mut packet_count: u64 = 0;
+
+    loop {
+        tokio::select! {
+            result = socket.recv_from(&mut buf) => {
+                match result {
+                    Ok((len, _)) => {
+                        let mut rt = runtime.write().await;
+                        rt.process_telemetry(&buf[..len]);
+                        packet_count += 1;
+
+                        if packet_count % 1000 == 0 {
+                            let snapshot = rt.get_snapshot();
+                            println!(
+                                "[UDP] {} packets | Phase: {:?} | IAS: {:.0} kts",
+                                packet_count,
+                                snapshot.phase,
+                                snapshot.summary().phase_confidence * 100.0
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        println!("[UDP] Receive error: {}", e);
+                    }
+                }
+            }
+            _ = shutdown.recv() => {
+                println!("[UDP] Shutting down listener.");
+                break;
+            }
+        }
+    }
+}
+
+async fn run_ws_server(
+    runtime: Arc<RwLock<CoreRuntime>>,
+    mut shutdown: broadcast::Receiver<()>,
+) {
+    let addr: SocketAddr = format!("127.0.0.1:{}", WS_SERVER_PORT).parse().unwrap();
+
+    let listener = match TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            println!("[WS] Failed to bind: {}. Agent IPC disabled.", e);
+            return;
+        }
+    };
+
+    println!("[WS] Server listening on ws://{}", addr);
+
+    loop {
+        tokio::select! {
+            result = listener.accept() => {
+                match result {
+                    Ok((stream, peer)) => {
+                        println!("[WS] Agent connected from {}", peer);
+                        let conn_runtime = runtime.clone();
+                        let conn_shutdown = shutdown.resubscribe();
+                        tokio::spawn(handle_agent_connection(stream, conn_runtime, conn_shutdown));
+                    }
+                    Err(e) => {
+                        println!("[WS] Accept error: {}", e);
+                    }
+                }
+            }
+            _ = shutdown.recv() => {
+                println!("[WS] Shutting down server.");
+                break;
+            }
+        }
+    }
+}
+
+async fn handle_agent_connection(
+    stream: tokio::net::TcpStream,
+    runtime: Arc<RwLock<CoreRuntime>>,
+    mut shutdown: broadcast::Receiver<()>,
+) {
+    let ws_stream = match tokio_tungstenite::accept_async(stream).await {
+        Ok(ws) => ws,
+        Err(e) => {
+            println!("[WS] Handshake failed: {}", e);
+            return;
+        }
+    };
+
+    let (mut write, mut read) = ws_stream.split();
+
+    let handshake = AgentEnvelope::Handshake {
+        version: CONTRACT_VERSION.to_string(),
+        role: "core".to_string(),
+    };
+    let handshake_json = serde_json::to_string(&handshake).unwrap();
+    if write.send(Message::Text(handshake_json)).await.is_err() {
+        return;
+    }
+
+    let (response_tx, mut response_rx) = mpsc::channel::<String>(32);
+
+    let write_task = tokio::spawn(async move {
+        while let Some(msg) = response_rx.recv().await {
+            if write.send(Message::Text(msg)).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    loop {
+        tokio::select! {
+            msg = read.next() => {
+                match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(envelope) = serde_json::from_str::<AgentEnvelope>(&text) {
+                            match envelope {
+                                AgentEnvelope::Handshake { version, role } => {
+                                    if version != CONTRACT_VERSION {
+                                        println!("[WS] Version mismatch: {} vs {}", version, CONTRACT_VERSION);
+                                        break;
+                                    }
+                                    println!("[WS] Agent handshake: role={}", role);
+                                }
+                                AgentEnvelope::ToolRequest { payload } => {
+                                    let mut rt = runtime.write().await;
+                                    let response = rt.process_tool_request(payload);
+                                    let response_envelope = AgentEnvelope::ToolResponse { payload: response };
+                                    let response_json = serde_json::to_string(&response_envelope).unwrap();
+                                    let _ = response_tx.send(response_json).await;
+                                }
+                                AgentEnvelope::Health { timestamp } => {
+                                    let ack = AgentEnvelope::HealthAck { timestamp };
+                                    let ack_json = serde_json::to_string(&ack).unwrap();
+                                    let _ = response_tx.send(ack_json).await;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => {
+                        println!("[WS] Agent disconnected.");
+                        break;
+                    }
+                    Some(Err(e)) => {
+                        println!("[WS] Read error: {}", e);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            _ = shutdown.recv() => {
+                println!("[WS] Connection shutdown.");
+                break;
+            }
+        }
+    }
+
+    drop(response_tx);
+    let _ = write_task.await;
+}
