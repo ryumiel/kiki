@@ -1,6 +1,6 @@
 # Phase 21: DCS Lua Integration
 
-> **Status:** Planned  
+> **Status:** Implemented  
 > **Priority:** Critical (foundation for all post-MVP features)  
 > **Dependencies:** None
 
@@ -394,11 +394,11 @@ impl CoreRuntime {
 
 ## Success Criteria
 
-- [ ] TCP connection established between Core and DCS
-- [ ] Commands sent from Core execute in DCS
-- [ ] Responses received and correlated to commands
-- [ ] Auto-reconnect on connection loss
-- [ ] No performance impact on DCS (< 1ms per frame)
+- [x] TCP connection established between Core and DCS
+- [x] Commands sent from Core execute in DCS
+- [x] Responses received and correlated to commands
+- [x] Auto-reconnect on connection loss
+- [ ] No performance impact on DCS (< 1ms per frame) — needs testing
 
 ## Risks
 
