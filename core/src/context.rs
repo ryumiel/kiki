@@ -118,3 +118,148 @@ impl ContextSnapshot {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot_with(wow: bool, ias: f32, gear: bool, flaps: Option<&str>) -> ContextSnapshot {
+        ContextSnapshot {
+            timestamp: None,
+            kinematics: Kinematics {
+                indicated_airspeed_kt: Some(ias),
+                altitude_ft: None,
+                vertical_speed_fpm: None,
+                angle_of_attack: None,
+            },
+            config: AircraftConfig {
+                weight_on_wheels: Some(wow),
+                gear_down: Some(gear),
+                flaps_position: flaps.map(String::from),
+                hook_down: None,
+                dlc_armed: None,
+            },
+            radio: None,
+            phase: FlightPhase::Startup,
+            phase_confidence: 0.0,
+        }
+    }
+
+    #[test]
+    fn test_startup_wow_low_speed() {
+        let mut s = snapshot_with(true, 0.0, true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Startup);
+        assert!(s.phase_confidence >= 0.7);
+    }
+
+    #[test]
+    fn test_taxi_wow_medium_speed() {
+        let mut s = snapshot_with(true, 20.0, true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Taxi);
+    }
+
+    #[test]
+    fn test_takeoff_wow_high_speed() {
+        let mut s = snapshot_with(true, 120.0, true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Takeoff);
+    }
+
+    #[test]
+    fn test_enroute_airborne_clean() {
+        let mut s = snapshot_with(false, 300.0, false, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Enroute);
+    }
+
+    #[test]
+    fn test_approach_airborne_gear_down() {
+        let mut s = snapshot_with(false, 150.0, true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Approach);
+    }
+
+    #[test]
+    fn test_approach_airborne_flaps_extended() {
+        let mut s = snapshot_with(false, 150.0, false, Some("FULL"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Approach);
+    }
+
+    #[test]
+    fn test_approach_gear_and_flaps() {
+        let mut s = snapshot_with(false, 130.0, true, Some("HALF"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Approach);
+    }
+
+    #[test]
+    fn test_taxi_boundary_39kt() {
+        let mut s = snapshot_with(true, 39.0, true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Taxi);
+    }
+
+    #[test]
+    fn test_takeoff_boundary_40kt() {
+        let mut s = snapshot_with(true, 40.0, true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Takeoff);
+    }
+
+    #[test]
+    fn test_startup_boundary_5kt() {
+        let mut s = snapshot_with(true, 4.9, true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Startup);
+
+        let mut s2 = snapshot_with(true, 5.0, true, Some("UP"));
+        s2.update_phase();
+        assert_eq!(s2.phase, FlightPhase::Taxi);
+    }
+
+    #[test]
+    fn test_default_snapshot_is_startup() {
+        let s = ContextSnapshot::default();
+        assert_eq!(s.phase, FlightPhase::Startup);
+    }
+
+    #[test]
+    fn test_missing_data_defaults_to_enroute() {
+        let mut s = ContextSnapshot::default();
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Enroute);
+    }
+
+    #[test]
+    fn test_radio_is_selected() {
+        let radio = RadioState {
+            selected: Some("UHF".to_string()),
+            frequency_mhz: Some(251.0),
+        };
+        assert!(radio.is_selected());
+
+        let no_radio = RadioState {
+            selected: None,
+            frequency_mhz: None,
+        };
+        assert!(!no_radio.is_selected());
+    }
+
+    #[test]
+    fn test_summary_captures_state() {
+        let mut s = snapshot_with(false, 300.0, false, Some("UP"));
+        s.radio = Some(RadioState {
+            selected: Some("VHF".to_string()),
+            frequency_mhz: None,
+        });
+        s.update_phase();
+
+        let summary = s.summary();
+        assert_eq!(summary.phase, FlightPhase::Enroute);
+        assert!(summary.has_radio);
+        assert!(summary.phase_confidence > 0.0);
+    }
+}

@@ -94,3 +94,158 @@ pub fn load_definitions() -> ChecklistFile {
 pub fn load_runtime() -> ChecklistRuntime {
     ChecklistRuntime::new()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_definition(id: &str, steps: Vec<&str>) -> ChecklistDefinition {
+        ChecklistDefinition {
+            id: id.to_string(),
+            title: format!("{} Checklist", id),
+            steps: steps.into_iter().map(String::from).collect(),
+        }
+    }
+
+    #[test]
+    fn test_runtime_starts_inactive() {
+        let runtime = ChecklistRuntime::new();
+        assert!(runtime.active.is_none());
+        assert!(runtime.current_step().is_none());
+    }
+
+    #[test]
+    fn test_start_activates_checklist() {
+        let mut runtime = ChecklistRuntime::new();
+        let def = make_definition("TEST", vec!["Step 1", "Step 2", "Step 3"]);
+
+        runtime.start(def);
+
+        assert!(runtime.active.is_some());
+        let state = runtime.active.as_ref().unwrap();
+        assert_eq!(state.status, ChecklistStatus::Active);
+        assert_eq!(state.current_index, 0);
+    }
+
+    #[test]
+    fn test_current_step_returns_first_step() {
+        let mut runtime = ChecklistRuntime::new();
+        let def = make_definition("TEST", vec!["Gear Down", "Flaps Full"]);
+
+        runtime.start(def);
+
+        assert_eq!(runtime.current_step(), Some("Gear Down"));
+    }
+
+    #[test]
+    fn test_advance_moves_to_next_step() {
+        let mut runtime = ChecklistRuntime::new();
+        let def = make_definition("TEST", vec!["Step 1", "Step 2", "Step 3"]);
+
+        runtime.start(def);
+        assert_eq!(runtime.current_step(), Some("Step 1"));
+
+        runtime.advance();
+        assert_eq!(runtime.current_step(), Some("Step 2"));
+
+        runtime.advance();
+        assert_eq!(runtime.current_step(), Some("Step 3"));
+    }
+
+    #[test]
+    fn test_advance_past_last_step_completes() {
+        let mut runtime = ChecklistRuntime::new();
+        let def = make_definition("TEST", vec!["Only Step"]);
+
+        runtime.start(def);
+        assert_eq!(
+            runtime.active.as_ref().unwrap().status,
+            ChecklistStatus::Active
+        );
+
+        runtime.advance();
+        assert_eq!(
+            runtime.active.as_ref().unwrap().status,
+            ChecklistStatus::Completed
+        );
+    }
+
+    #[test]
+    fn test_abort_sets_aborted_status() {
+        let mut runtime = ChecklistRuntime::new();
+        let def = make_definition("TEST", vec!["Step 1", "Step 2"]);
+
+        runtime.start(def);
+        runtime.abort();
+
+        assert_eq!(
+            runtime.active.as_ref().unwrap().status,
+            ChecklistStatus::Aborted
+        );
+    }
+
+    #[test]
+    fn test_advance_on_empty_runtime_is_safe() {
+        let mut runtime = ChecklistRuntime::new();
+        runtime.advance();
+        assert!(runtime.active.is_none());
+    }
+
+    #[test]
+    fn test_abort_on_empty_runtime_is_safe() {
+        let mut runtime = ChecklistRuntime::new();
+        runtime.abort();
+        assert!(runtime.active.is_none());
+    }
+
+    #[test]
+    fn test_multi_step_completion() {
+        let mut runtime = ChecklistRuntime::new();
+        let def = make_definition(
+            "LANDING",
+            vec!["Gear - DOWN", "Flaps - FULL", "Hook - DOWN", "DLC - ON"],
+        );
+
+        runtime.start(def);
+
+        for i in 0..3 {
+            assert_eq!(
+                runtime.active.as_ref().unwrap().status,
+                ChecklistStatus::Active
+            );
+            assert_eq!(runtime.active.as_ref().unwrap().current_index, i);
+            runtime.advance();
+        }
+
+        runtime.advance();
+        assert_eq!(
+            runtime.active.as_ref().unwrap().status,
+            ChecklistStatus::Completed
+        );
+    }
+
+    #[test]
+    fn test_find_definition_returns_known_checklist() {
+        let def = find_definition("CHK.LANDING");
+        assert!(def.is_some());
+        let def = def.unwrap();
+        assert_eq!(def.id, "CHK.LANDING");
+        assert!(!def.steps.is_empty());
+    }
+
+    #[test]
+    fn test_find_definition_returns_none_for_unknown() {
+        let def = find_definition("UNKNOWN.CHECKLIST");
+        assert!(def.is_none());
+    }
+
+    #[test]
+    fn test_load_definitions_has_expected_checklists() {
+        let file = load_definitions();
+        assert!(!file.checklists.is_empty());
+
+        let ids: Vec<&str> = file.checklists.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids.contains(&"CHK.LANDING"));
+        assert!(ids.contains(&"CHK.STARTUP"));
+    }
+}

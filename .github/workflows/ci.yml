@@ -2,37 +2,110 @@ name: CI
 
 on:
   push:
+    branches: [main, master]
   pull_request:
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  core:
+  rust-tests:
+    name: Rust Tests
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
       - name: Cargo check
         run: cargo check -p naval-aviation-core
 
-  agent-service:
-    runs-on: windows-latest
+      - name: Cargo test
+        run: cargo test -p naval-aviation-core --verbose
+
+  typescript-tests:
+    name: TypeScript Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-service
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: 'npm'
+          cache-dependency-path: agent-service/package-lock.json
+
       - name: Install dependencies
         run: npm ci
-        working-directory: agent-service
-      - name: Build
+
+      - name: Type check
         run: npm run build
+
+      - name: Run tests
+        run: npm test
+
+  contract-validation:
+    name: Contract Validation
+    runs-on: ubuntu-latest
+    defaults:
+      run:
         working-directory: agent-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: agent-service/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
       - name: Validate contracts
         run: npm run validate:contracts
-        working-directory: agent-service
+
       - name: Simulate transcripts
         run: npm run simulate:transcripts
+
+  ipc-smoke:
+    name: IPC Smoke Test
+    runs-on: windows-latest
+    needs: [rust-tests, typescript-tests]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install agent dependencies
+        run: npm ci
         working-directory: agent-service
+
+      - name: Build agent
+        run: npm run build
+        working-directory: agent-service
+
       - name: IPC smoke test
         run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
+
       - name: IPC smoke retry
+        if: failure()
         run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1

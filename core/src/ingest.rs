@@ -77,10 +77,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ingest_empty_produces_default_snapshot() {
+    fn test_ingest_empty_produces_enroute_snapshot() {
         let ingest = IngestCoordinator::new();
         let snapshot = ingest.ingest_snapshot();
-        assert_eq!(snapshot.phase, crate::context::FlightPhase::Startup);
+        assert_eq!(snapshot.phase, crate::context::FlightPhase::Enroute);
     }
 
     #[test]

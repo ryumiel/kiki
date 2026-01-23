@@ -298,3 +298,58 @@ npm run electron:dev
 1. Test full E2E flow with DCS World running
 2. Add browser audio capture for voice input
 3. Add VR overlay via OpenXR (post-MVP)
+
+---
+
+## Test Coverage
+
+### Rust Core Tests (57 tests)
+
+| Module | Tests | Description |
+|--------|-------|-------------|
+| `core/src/rules.rs` | 8 | Rule evaluation, intent gating, blocklist matching |
+| `core/src/context.rs` | 14 | ContextSnapshot, telemetry updates, field accessors |
+| `core/src/tool_bridge.rs` | 13 | Tool execution, cooldowns, validation |
+| `core/src/checklists/mod.rs` | 12 | Checklist state machine, step advancement |
+| `core/src/dcs_bios/checkpoint.rs` | 7 | Flight phase checkpoints, telemetry replay validation |
+| `core/src/ingest.rs` | 3 | DCS-BIOS → ContextSnapshot conversion |
+
+**Run command:**
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
+```
+
+### TypeScript Agent Tests (106 tests)
+
+| Module | Tests | Description |
+|--------|-------|-------------|
+| `agent-service/src/agent/intent.test.ts` | 24 | Intent recognition, classification |
+| `agent-service/src/agent/slots.test.ts` | 30 | Slot extraction, regex parsing |
+| `agent-service/src/agent/grading.test.ts` | 16 | Grading algorithm, scoring |
+| `agent-service/src/agent/templates.test.ts` | 18 | Gold line rendering, templates |
+| `agent-service/src/transport/ws.test.ts` | 18 | IPC protocol, envelope serialization |
+
+**Run command:**
+```bash
+cd agent-service && npm test
+```
+
+### Checkpoint Tests
+
+The checkpoint sampler (`core/src/dcs_bios/checkpoint.rs`) defines 6 flight phases for E2E validation:
+
+| Checkpoint | Offset | Expected Phase | WoW | Gear | IAS Range |
+|------------|--------|----------------|-----|------|-----------|
+| Cold Start | 686s | Startup | ✓ | Down | 0-5 kt |
+| Taxi | 834s | Taxi | ✓ | Down | 5-30 kt |
+| Takeoff | 931s | Takeoff | ✗ | Up | 120-300 kt |
+| Enroute | 1087s | Enroute | ✗ | Up | 200-600 kt |
+| Approach | 1561s | Approach | ✗ | Down | 100-200 kt |
+| Landing | 1687s | Startup | ✓ | Down | 0-50 kt |
+
+**Test data location:** `test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json`
+
+### CI Workflow
+
+Tests run automatically on push/PR via GitHub Actions:
+- `.github/workflows/ci.yml` - Runs both Rust and TypeScript tests

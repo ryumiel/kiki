@@ -10,7 +10,6 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::checklists::runner::ChecklistEngine;
 use crate::context::ContextSnapshot;
 use crate::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
-use crate::dcs_bios::{DcsBiosParser, F14Telemetry};
 use crate::ingest::IngestCoordinator;
 use crate::logging::EventLogger;
 use crate::overlay::{Overlay, OverlayCard};
@@ -24,7 +23,6 @@ const WS_SERVER_PORT: u16 = 7200;
 const RULE_EVAL_INTERVAL_MS: u64 = 100;
 
 pub struct CoreRuntime {
-    parser: DcsBiosParser,
     ingest: IngestCoordinator,
     rules: RuleEngine,
     tool_bridge: ToolBridge,
@@ -41,7 +39,6 @@ impl CoreRuntime {
         let snapshot = ingest.ingest_snapshot();
 
         Self {
-            parser: DcsBiosParser::new(),
             ingest,
             rules: RuleEngine::new(),
             tool_bridge: ToolBridge::new(),
@@ -54,9 +51,8 @@ impl CoreRuntime {
     }
 
     pub fn process_telemetry(&mut self, data: &[u8]) {
-        self.parser.process_bytes(data);
-        let telemetry = F14Telemetry::extract_from_memory(self.parser.memory());
-        self.snapshot = self.ingest.update_from_telemetry(&telemetry);
+        self.ingest.process_dcs_bios_packet(data);
+        self.snapshot = self.ingest.ingest_snapshot();
 
         if self.last_rule_eval.elapsed() >= Duration::from_millis(RULE_EVAL_INTERVAL_MS) {
             self.evaluate_rules();

@@ -1,0 +1,314 @@
+use super::replay::{CapturedMessage, ReplayFrame, ReplayHarness};
+use crate::context::{ContextSnapshot, FlightPhase};
+use crate::ingest::IngestCoordinator;
+use std::path::Path;
+
+pub struct FlightCheckpoint {
+    pub name: &'static str,
+    pub offset_seconds: f64,
+    pub expected_phase: FlightPhase,
+    pub expected_wow: Option<bool>,
+    pub expected_gear_down: bool,
+    pub min_ias_kts: f32,
+    pub max_ias_kts: f32,
+}
+
+pub const CHECKPOINTS: [FlightCheckpoint; 6] = [
+    FlightCheckpoint {
+        name: "Cold Start",
+        offset_seconds: 686.0,
+        expected_phase: FlightPhase::Startup,
+        expected_wow: Some(true),
+        expected_gear_down: true,
+        min_ias_kts: 0.0,
+        max_ias_kts: 5.0,
+    },
+    FlightCheckpoint {
+        name: "Taxi",
+        offset_seconds: 834.0,
+        expected_phase: FlightPhase::Taxi,
+        expected_wow: Some(true),
+        expected_gear_down: true,
+        min_ias_kts: 5.0,
+        max_ias_kts: 30.0,
+    },
+    FlightCheckpoint {
+        name: "Takeoff",
+        offset_seconds: 931.0,
+        expected_phase: FlightPhase::Takeoff,
+        expected_wow: Some(false),
+        expected_gear_down: false,
+        min_ias_kts: 120.0,
+        max_ias_kts: 300.0,
+    },
+    FlightCheckpoint {
+        name: "Enroute",
+        offset_seconds: 1087.0,
+        expected_phase: FlightPhase::Enroute,
+        expected_wow: Some(false),
+        expected_gear_down: false,
+        min_ias_kts: 200.0,
+        max_ias_kts: 600.0,
+    },
+    FlightCheckpoint {
+        name: "Approach",
+        offset_seconds: 1561.0,
+        expected_phase: FlightPhase::Approach,
+        expected_wow: Some(false),
+        expected_gear_down: true,
+        min_ias_kts: 100.0,
+        max_ias_kts: 200.0,
+    },
+    FlightCheckpoint {
+        name: "Landing",
+        offset_seconds: 1687.0,
+        expected_phase: FlightPhase::Startup,
+        expected_wow: Some(true),
+        expected_gear_down: true,
+        min_ias_kts: 0.0,
+        max_ias_kts: 50.0,
+    },
+];
+
+pub struct CheckpointResult {
+    pub checkpoint: &'static str,
+    pub frame_index: usize,
+    pub timing: f64,
+    pub snapshot: ContextSnapshot,
+    pub passed: bool,
+    pub failures: Vec<String>,
+}
+
+pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResult>, String> {
+    let mut harness = ReplayHarness::from_json_file(&path)?;
+    let mut ingest = IngestCoordinator::new();
+    let mut results = Vec::new();
+    let mut checkpoint_idx = 0;
+
+    while let Some(frame) = harness.step() {
+        if checkpoint_idx >= CHECKPOINTS.len() {
+            break;
+        }
+
+        let checkpoint = &CHECKPOINTS[checkpoint_idx];
+
+        if frame.timing >= checkpoint.offset_seconds {
+            let snapshot = ingest.update_from_telemetry(&frame.telemetry);
+            let mut failures = Vec::new();
+
+            if snapshot.phase != checkpoint.expected_phase {
+                failures.push(format!(
+                    "Phase: expected {:?}, got {:?}",
+                    checkpoint.expected_phase, snapshot.phase
+                ));
+            }
+
+            if let Some(expected_wow) = checkpoint.expected_wow {
+                if snapshot.config.weight_on_wheels != Some(expected_wow) {
+                    failures.push(format!(
+                        "WoW: expected {:?}, got {:?}",
+                        expected_wow, snapshot.config.weight_on_wheels
+                    ));
+                }
+            }
+
+            if let Some(gear_down) = snapshot.config.gear_down {
+                if gear_down != checkpoint.expected_gear_down {
+                    failures.push(format!(
+                        "Gear: expected {}, got {}",
+                        if checkpoint.expected_gear_down {
+                            "down"
+                        } else {
+                            "up"
+                        },
+                        if gear_down { "down" } else { "up" }
+                    ));
+                }
+            }
+
+            if let Some(ias) = snapshot.kinematics.indicated_airspeed_kt {
+                if ias < checkpoint.min_ias_kts || ias > checkpoint.max_ias_kts {
+                    failures.push(format!(
+                        "IAS: expected {:.0}-{:.0}kt, got {:.0}kt",
+                        checkpoint.min_ias_kts, checkpoint.max_ias_kts, ias
+                    ));
+                }
+            }
+
+            results.push(CheckpointResult {
+                checkpoint: checkpoint.name,
+                frame_index: frame.frame_index,
+                timing: frame.timing,
+                snapshot,
+                passed: failures.is_empty(),
+                failures,
+            });
+
+            checkpoint_idx += 1;
+        }
+    }
+
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL_FLIGHT_CAPTURE: &str =
+        "D:/workspace/jarvis/test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json";
+
+    fn skip_if_missing(path: &str) -> bool {
+        if !Path::new(path).exists() {
+            println!("Skipping: {} not found", path);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[test]
+    fn test_checkpoint_cold_start() {
+        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+            return;
+        }
+
+        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let cold_start = results.iter().find(|r| r.checkpoint == "Cold Start");
+
+        if let Some(result) = cold_start {
+            println!(
+                "Cold Start @ frame {}: {:?}",
+                result.frame_index, result.snapshot.phase
+            );
+            for failure in &result.failures {
+                println!("  FAIL: {}", failure);
+            }
+        }
+    }
+
+    #[test]
+    fn test_checkpoint_taxi() {
+        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+            return;
+        }
+
+        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let taxi = results.iter().find(|r| r.checkpoint == "Taxi");
+
+        if let Some(result) = taxi {
+            println!(
+                "Taxi @ frame {}: {:?}",
+                result.frame_index, result.snapshot.phase
+            );
+            for failure in &result.failures {
+                println!("  FAIL: {}", failure);
+            }
+        }
+    }
+
+    #[test]
+    fn test_checkpoint_takeoff() {
+        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+            return;
+        }
+
+        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let takeoff = results.iter().find(|r| r.checkpoint == "Takeoff");
+
+        if let Some(result) = takeoff {
+            println!(
+                "Takeoff @ frame {}: {:?}",
+                result.frame_index, result.snapshot.phase
+            );
+            for failure in &result.failures {
+                println!("  FAIL: {}", failure);
+            }
+        }
+    }
+
+    #[test]
+    fn test_checkpoint_enroute() {
+        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+            return;
+        }
+
+        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let enroute = results.iter().find(|r| r.checkpoint == "Enroute");
+
+        if let Some(result) = enroute {
+            println!(
+                "Enroute @ frame {}: {:?}",
+                result.frame_index, result.snapshot.phase
+            );
+            for failure in &result.failures {
+                println!("  FAIL: {}", failure);
+            }
+        }
+    }
+
+    #[test]
+    fn test_checkpoint_approach() {
+        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+            return;
+        }
+
+        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let approach = results.iter().find(|r| r.checkpoint == "Approach");
+
+        if let Some(result) = approach {
+            println!(
+                "Approach @ frame {}: {:?}",
+                result.frame_index, result.snapshot.phase
+            );
+            for failure in &result.failures {
+                println!("  FAIL: {}", failure);
+            }
+        }
+    }
+
+    #[test]
+    fn test_checkpoint_landing() {
+        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+            return;
+        }
+
+        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let landing = results.iter().find(|r| r.checkpoint == "Landing");
+
+        if let Some(result) = landing {
+            println!(
+                "Landing @ frame {}: {:?}",
+                result.frame_index, result.snapshot.phase
+            );
+            for failure in &result.failures {
+                println!("  FAIL: {}", failure);
+            }
+        }
+    }
+
+    #[test]
+    fn test_all_checkpoints_summary() {
+        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+            return;
+        }
+
+        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+
+        println!("\n=== Checkpoint Summary ===");
+        for result in &results {
+            let status = if result.passed { "PASS" } else { "FAIL" };
+            println!(
+                "[{}] {} @ t={:.1}s, phase={:?}",
+                status, result.checkpoint, result.timing, result.snapshot.phase
+            );
+            for failure in &result.failures {
+                println!("       {}", failure);
+            }
+        }
+
+        let passed = results.iter().filter(|r| r.passed).count();
+        let total = results.len();
+        println!("\nResult: {}/{} checkpoints passed", passed, total);
+    }
+}

@@ -5,12 +5,14 @@
 //! - Extracting F-14B telemetry values from the memory map
 //! - Converting raw values to meaningful units
 
+mod checkpoint;
 mod f14_addresses;
 mod parser;
 mod replay;
 mod telemetry;
 mod udp;
 
+pub use checkpoint::{run_checkpoint_test, CheckpointResult, FlightCheckpoint, CHECKPOINTS};
 pub use f14_addresses::F14Addresses;
 pub use parser::DcsBiosParser;
 pub use replay::{run_replay_test, ReplayHarness};

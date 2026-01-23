@@ -53,4 +53,155 @@ impl RuleEngine {
 
         next_allowed
     }
+
+    /// Reset all cooldowns (useful for testing)
+    #[cfg(test)]
+    pub fn reset_cooldowns(&mut self) {
+        self.cooldowns.clear();
+    }
+}
+
+impl Default for RuleEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::{AircraftConfig, ContextSnapshot, FlightPhase, Kinematics};
+    use std::thread::sleep;
+
+    fn make_snapshot(phase: FlightPhase) -> ContextSnapshot {
+        ContextSnapshot {
+            timestamp: None,
+            kinematics: Kinematics::default(),
+            config: AircraftConfig::default(),
+            radio: None,
+            phase,
+            phase_confidence: 0.8,
+        }
+    }
+
+    #[test]
+    fn test_approach_triggers_landing_checklist() {
+        let mut engine = RuleEngine::new();
+        let snapshot = make_snapshot(FlightPhase::Approach);
+
+        let outcomes = engine.evaluate(&snapshot);
+
+        assert_eq!(outcomes.len(), 1);
+        match &outcomes[0] {
+            RuleOutcome::ChecklistSuggested(id) => assert_eq!(id, "CHK.LANDING"),
+            _ => panic!("Expected ChecklistSuggested"),
+        }
+    }
+
+    #[test]
+    fn test_refuel_triggers_callout() {
+        let mut engine = RuleEngine::new();
+        let snapshot = make_snapshot(FlightPhase::Refuel);
+
+        let outcomes = engine.evaluate(&snapshot);
+
+        assert_eq!(outcomes.len(), 1);
+        match &outcomes[0] {
+            RuleOutcome::Callout(msg) => {
+                assert!(msg.contains("stable closure"));
+            }
+            _ => panic!("Expected Callout"),
+        }
+    }
+
+    #[test]
+    fn test_startup_triggers_nothing() {
+        let mut engine = RuleEngine::new();
+        let snapshot = make_snapshot(FlightPhase::Startup);
+
+        let outcomes = engine.evaluate(&snapshot);
+
+        assert!(outcomes.is_empty());
+    }
+
+    #[test]
+    fn test_enroute_triggers_nothing() {
+        let mut engine = RuleEngine::new();
+        let snapshot = make_snapshot(FlightPhase::Enroute);
+
+        let outcomes = engine.evaluate(&snapshot);
+
+        assert!(outcomes.is_empty());
+    }
+
+    #[test]
+    fn test_cooldown_prevents_duplicate_trigger() {
+        let mut engine = RuleEngine::new();
+        let snapshot = make_snapshot(FlightPhase::Approach);
+
+        // First evaluation should trigger
+        let outcomes1 = engine.evaluate(&snapshot);
+        assert_eq!(outcomes1.len(), 1);
+
+        // Immediate second evaluation should NOT trigger (cooldown active)
+        let outcomes2 = engine.evaluate(&snapshot);
+        assert!(outcomes2.is_empty());
+    }
+
+    #[test]
+    fn test_cooldown_expires_allows_retrigger() {
+        let mut engine = RuleEngine::new();
+        let snapshot = make_snapshot(FlightPhase::Refuel);
+
+        // First trigger
+        let outcomes1 = engine.evaluate(&snapshot);
+        assert_eq!(outcomes1.len(), 1);
+
+        // Wait for cooldown to expire (refuel is 15s, but we'll test the mechanism)
+        // For unit test, we reset cooldowns to simulate time passage
+        engine.reset_cooldowns();
+
+        // Should trigger again
+        let outcomes2 = engine.evaluate(&snapshot);
+        assert_eq!(outcomes2.len(), 1);
+    }
+
+    #[test]
+    fn test_different_phases_have_independent_cooldowns() {
+        let mut engine = RuleEngine::new();
+
+        // Trigger approach checklist
+        let approach = make_snapshot(FlightPhase::Approach);
+        let outcomes1 = engine.evaluate(&approach);
+        assert_eq!(outcomes1.len(), 1);
+
+        // Trigger refuel callout (different rule, should not be blocked)
+        let refuel = make_snapshot(FlightPhase::Refuel);
+        let outcomes2 = engine.evaluate(&refuel);
+        assert_eq!(outcomes2.len(), 1);
+    }
+
+    #[test]
+    fn test_all_phases_coverage() {
+        let mut engine = RuleEngine::new();
+
+        let phases = [
+            FlightPhase::Startup,
+            FlightPhase::Taxi,
+            FlightPhase::Takeoff,
+            FlightPhase::Enroute,
+            FlightPhase::Bfm,
+            FlightPhase::Refuel,
+            FlightPhase::Approach,
+            FlightPhase::Landing,
+            FlightPhase::Shutdown,
+        ];
+
+        for phase in phases {
+            let snapshot = make_snapshot(phase);
+            // Should not panic for any phase
+            let _ = engine.evaluate(&snapshot);
+            engine.reset_cooldowns();
+        }
+    }
 }

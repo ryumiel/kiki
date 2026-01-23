@@ -1,0 +1,317 @@
+import { describe, it, expect } from "vitest";
+import { randomUUID } from "crypto";
+import {
+  CONTRACT_VERSION,
+  ToolRequest,
+  ToolResponse,
+  Intent,
+  BLOCKED_REASONS,
+  COMMS_INTENTS,
+} from "../contracts/index";
+
+type AgentEnvelope =
+  | { type: "handshake"; version: string; role: "agent" | "core" }
+  | { type: "tool_request"; payload: ToolRequest }
+  | { type: "tool_response"; payload: ToolResponse }
+  | { type: "transcript"; text: string }
+  | { type: "health"; timestamp: string }
+  | { type: "health_ack"; timestamp: string };
+
+const parseEnvelope = (json: string): AgentEnvelope => JSON.parse(json);
+const serializeEnvelope = (envelope: AgentEnvelope): string => JSON.stringify(envelope);
+
+describe("IPC Protocol", () => {
+  describe("envelope serialization", () => {
+    it("serializes handshake envelope", () => {
+      const envelope: AgentEnvelope = {
+        type: "handshake",
+        version: CONTRACT_VERSION,
+        role: "agent",
+      };
+
+      const json = serializeEnvelope(envelope);
+      const parsed = parseEnvelope(json);
+
+      expect(parsed.type).toBe("handshake");
+      expect(parsed).toHaveProperty("version", CONTRACT_VERSION);
+      expect(parsed).toHaveProperty("role", "agent");
+    });
+
+    it("serializes tool_request envelope", () => {
+      const traceId = randomUUID();
+      const envelope: AgentEnvelope = {
+        type: "tool_request",
+        payload: {
+          version: CONTRACT_VERSION,
+          intent: "COMMS.TANKER_REQUEST_REFUEL",
+          contextId: "test",
+          traceId,
+          timestamp: new Date().toISOString(),
+        },
+      };
+
+      const json = serializeEnvelope(envelope);
+      const parsed = parseEnvelope(json);
+
+      expect(parsed.type).toBe("tool_request");
+      if (parsed.type === "tool_request") {
+        expect(parsed.payload.intent).toBe("COMMS.TANKER_REQUEST_REFUEL");
+        expect(parsed.payload.traceId).toBe(traceId);
+      }
+    });
+
+    it("serializes tool_response envelope", () => {
+      const envelope: AgentEnvelope = {
+        type: "tool_response",
+        payload: {
+          version: CONTRACT_VERSION,
+          executed: true,
+          traceId: randomUUID(),
+          timestamp: new Date().toISOString(),
+        },
+      };
+
+      const json = serializeEnvelope(envelope);
+      const parsed = parseEnvelope(json);
+
+      expect(parsed.type).toBe("tool_response");
+      if (parsed.type === "tool_response") {
+        expect(parsed.payload.executed).toBe(true);
+      }
+    });
+
+    it("serializes transcript envelope", () => {
+      const envelope: AgentEnvelope = {
+        type: "transcript",
+        text: "Texaco, Viper 1, request refuel",
+      };
+
+      const json = serializeEnvelope(envelope);
+      const parsed = parseEnvelope(json);
+
+      expect(parsed.type).toBe("transcript");
+      if (parsed.type === "transcript") {
+        expect(parsed.text).toBe("Texaco, Viper 1, request refuel");
+      }
+    });
+
+    it("serializes health envelope", () => {
+      const timestamp = new Date().toISOString();
+      const envelope: AgentEnvelope = {
+        type: "health",
+        timestamp,
+      };
+
+      const json = serializeEnvelope(envelope);
+      const parsed = parseEnvelope(json);
+
+      expect(parsed.type).toBe("health");
+      if (parsed.type === "health") {
+        expect(parsed.timestamp).toBe(timestamp);
+      }
+    });
+
+    it("serializes health_ack envelope", () => {
+      const envelope: AgentEnvelope = {
+        type: "health_ack",
+        timestamp: new Date().toISOString(),
+      };
+
+      const json = serializeEnvelope(envelope);
+      const parsed = parseEnvelope(json);
+
+      expect(parsed.type).toBe("health_ack");
+    });
+  });
+
+  describe("contract compliance", () => {
+    it("uses correct contract version", () => {
+      expect(CONTRACT_VERSION).toBe("0.1.0");
+    });
+
+    it("includes all comms intents", () => {
+      const expectedIntents = [
+        "COMMS.TANKER_REQUEST_REFUEL",
+        "COMMS.BALL_CALL",
+        "COMMS.MARSHAL_CHECKIN",
+        "COMMS.TANKER_READY_PRECONTACT",
+        "COMMS.TANKER_DISCONNECT",
+        "COMMS.AWACS_DECLARE",
+        "COMMS.AWACS_PICTURE",
+        "COMMS.ATC_INBOUND",
+        "COMMS.CASE_I_INITIAL",
+        "COMMS.TOWER_TAKEOFF_REQUEST",
+        "COMMS.WINGMAN_REJOIN",
+        "COMMS.WINGMAN_ENGAGE_BANDITS",
+      ];
+
+      expectedIntents.forEach((intent) => {
+        expect(COMMS_INTENTS).toContain(intent);
+      });
+    });
+
+    it("includes all blocked reasons", () => {
+      const expectedReasons = [
+        "RADIO_NOT_SELECTED",
+        "FREQ_MISMATCH",
+        "RECIPIENT_NOT_AVAILABLE",
+        "LOW_CONFIDENCE",
+        "COOLDOWN_ACTIVE",
+        "KILL_SWITCH_ENABLED",
+        "INTENT_NOT_ALLOWLISTED",
+        "NOT_IMPLEMENTED",
+        "INVALID_PAYLOAD",
+        "MISSING_SLOTS",
+      ];
+
+      expectedReasons.forEach((reason) => {
+        expect(BLOCKED_REASONS).toContain(reason);
+      });
+    });
+  });
+
+  describe("tool request structure", () => {
+    it("requires version, intent, and contextId", () => {
+      const request: ToolRequest = {
+        version: CONTRACT_VERSION,
+        intent: "COMMS.BALL_CALL",
+        contextId: "voice",
+      };
+
+      expect(request.version).toBeDefined();
+      expect(request.intent).toBeDefined();
+      expect(request.contextId).toBeDefined();
+    });
+
+    it("supports optional fields", () => {
+      const request: ToolRequest = {
+        version: CONTRACT_VERSION,
+        intent: "COMMS.AWACS_PICTURE",
+        contextId: "voice",
+        payload: { slots: { awacs_callsign: "Overlord" } },
+        traceId: randomUUID(),
+        timestamp: new Date().toISOString(),
+      };
+
+      expect(request.payload).toBeDefined();
+      expect(request.traceId).toBeDefined();
+      expect(request.timestamp).toBeDefined();
+    });
+  });
+
+  describe("tool response structure", () => {
+    it("requires version and executed flag", () => {
+      const response: ToolResponse = {
+        version: CONTRACT_VERSION,
+        executed: true,
+      };
+
+      expect(response.version).toBeDefined();
+      expect(response.executed).toBe(true);
+    });
+
+    it("includes blocked reason when not executed", () => {
+      const response: ToolResponse = {
+        version: CONTRACT_VERSION,
+        executed: false,
+        blockedReason: "COOLDOWN_ACTIVE",
+      };
+
+      expect(response.executed).toBe(false);
+      expect(response.blockedReason).toBe("COOLDOWN_ACTIVE");
+    });
+
+    it("preserves trace ID from request", () => {
+      const traceId = randomUUID();
+      const response: ToolResponse = {
+        version: CONTRACT_VERSION,
+        executed: true,
+        traceId,
+      };
+
+      expect(response.traceId).toBe(traceId);
+    });
+  });
+
+  describe("handshake protocol", () => {
+    it("agent sends version and role=agent", () => {
+      const agentHandshake: AgentEnvelope = {
+        type: "handshake",
+        version: CONTRACT_VERSION,
+        role: "agent",
+      };
+
+      expect(agentHandshake.version).toBe(CONTRACT_VERSION);
+      expect(agentHandshake.role).toBe("agent");
+    });
+
+    it("core responds with version and role=core", () => {
+      const coreHandshake: AgentEnvelope = {
+        type: "handshake",
+        version: CONTRACT_VERSION,
+        role: "core",
+      };
+
+      expect(coreHandshake.version).toBe(CONTRACT_VERSION);
+      expect(coreHandshake.role).toBe("core");
+    });
+
+    it("version mismatch should be detectable", () => {
+      const agentVersion = "0.1.0";
+      const coreVersion = "0.2.0";
+
+      expect(agentVersion !== coreVersion).toBe(true);
+    });
+  });
+
+  describe("round-trip simulation", () => {
+    it("simulates complete tool request/response cycle", () => {
+      const traceId = randomUUID();
+      const timestamp = new Date().toISOString();
+
+      const request: ToolRequest = {
+        version: CONTRACT_VERSION,
+        intent: "COMMS.TANKER_REQUEST_REFUEL",
+        contextId: "voice",
+        payload: {
+          transcript: "Texaco, Viper 1, request refuel",
+          slots: { tanker_callsign: "Texaco", own_callsign: "Viper 1" },
+        },
+        traceId,
+        timestamp,
+      };
+
+      const requestEnvelope: AgentEnvelope = {
+        type: "tool_request",
+        payload: request,
+      };
+
+      const serialized = serializeEnvelope(requestEnvelope);
+      const parsed = parseEnvelope(serialized);
+
+      expect(parsed.type).toBe("tool_request");
+      if (parsed.type !== "tool_request") return;
+
+      const response: ToolResponse = {
+        version: CONTRACT_VERSION,
+        executed: true,
+        traceId: parsed.payload.traceId,
+        timestamp: new Date().toISOString(),
+      };
+
+      const responseEnvelope: AgentEnvelope = {
+        type: "tool_response",
+        payload: response,
+      };
+
+      const responseSerialized = serializeEnvelope(responseEnvelope);
+      const responseParsed = parseEnvelope(responseSerialized);
+
+      expect(responseParsed.type).toBe("tool_response");
+      if (responseParsed.type === "tool_response") {
+        expect(responseParsed.payload.executed).toBe(true);
+        expect(responseParsed.payload.traceId).toBe(traceId);
+      }
+    });
+  });
+});
