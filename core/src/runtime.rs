@@ -10,6 +10,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::checklists::runner::ChecklistEngine;
 use crate::context::ContextSnapshot;
 use crate::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
+use crate::dcs_lua::{DcsEvent, DcsLuaServer};
 use crate::ingest::IngestCoordinator;
 use crate::logging::EventLogger;
 use crate::overlay::{Overlay, OverlayCard};
@@ -115,6 +116,9 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let ws_shutdown = shutdown_tx.subscribe();
     let ws_handle = tokio::spawn(run_ws_server(ws_runtime, ws_shutdown));
 
+    let dcs_lua_shutdown = shutdown_tx.subscribe();
+    let dcs_lua_handle = tokio::spawn(run_dcs_lua_server(dcs_lua_shutdown));
+
     println!("[Core] Ready. Press Ctrl+C to stop.");
 
     tokio::signal::ctrl_c().await?;
@@ -125,6 +129,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
         let _ = udp_handle.await;
         let _ = ws_handle.await;
+        let _ = dcs_lua_handle.await;
     })
     .await;
 
@@ -314,4 +319,44 @@ async fn handle_agent_connection(
 
     drop(response_tx);
     let _ = write_task.await;
+}
+
+async fn run_dcs_lua_server(shutdown: broadcast::Receiver<()>) {
+    let (event_tx, mut event_rx) = mpsc::channel::<DcsEvent>(32);
+
+    let mut server = DcsLuaServer::new(event_tx);
+
+    let server_task = tokio::spawn(async move {
+        if let Err(e) = server.run(shutdown).await {
+            println!("[DCS-Lua] Server error: {}", e);
+        }
+    });
+
+    while let Some(event) = event_rx.recv().await {
+        match event {
+            DcsEvent::Hello(payload) => {
+                println!(
+                    "[DCS-Lua] Hello from DCS: version={}, source={:?}",
+                    payload.version, payload.source
+                );
+            }
+            DcsEvent::MissionChange { payload } => {
+                println!(
+                    "[DCS-Lua] Mission changed: {:?} ({:?})",
+                    payload.mission_name, payload.theatre
+                );
+            }
+            DcsEvent::SimulationStop { .. } => {
+                println!("[DCS-Lua] Simulation stopped");
+            }
+            DcsEvent::Response(response) => {
+                println!(
+                    "[DCS-Lua] Response for {}: success={}",
+                    response.id, response.success
+                );
+            }
+        }
+    }
+
+    let _ = server_task.await;
 }

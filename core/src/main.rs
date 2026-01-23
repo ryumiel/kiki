@@ -2,6 +2,7 @@ mod checklists;
 mod context;
 mod contracts;
 mod dcs_bios;
+mod dcs_lua;
 mod ingest;
 mod logging;
 mod overlay;

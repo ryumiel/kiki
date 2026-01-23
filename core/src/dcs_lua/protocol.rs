@@ -1,0 +1,151 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DcsCommand {
+    DeviceAction {
+        id: String,
+        payload: DeviceActionPayload,
+    },
+    QueryState {
+        id: String,
+        payload: QueryStatePayload,
+    },
+    Ping {
+        id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceActionPayload {
+    pub device: u32,
+    pub command: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryStatePayload {
+    pub query_type: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DcsResponse {
+    pub id: String,
+    pub success: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DcsEvent {
+    Hello(HelloPayload),
+    MissionChange { payload: MissionChangePayload },
+    SimulationStop { payload: serde_json::Value },
+    Response(DcsResponse),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HelloPayload {
+    pub version: String,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MissionChangePayload {
+    #[serde(default)]
+    pub mission_name: Option<String>,
+    #[serde(default)]
+    pub theatre: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum IncomingMessage {
+    Event(DcsEvent),
+    Response(DcsResponse),
+}
+
+impl IncomingMessage {
+    pub fn parse(json: &str) -> Result<Self, serde_json::Error> {
+        if let Ok(event) = serde_json::from_str::<DcsEvent>(json) {
+            return Ok(IncomingMessage::Event(event));
+        }
+        let response = serde_json::from_str::<DcsResponse>(json)?;
+        Ok(IncomingMessage::Response(response))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serialize_device_action() {
+        let cmd = DcsCommand::DeviceAction {
+            id: "cmd_001".to_string(),
+            payload: DeviceActionPayload {
+                device: 62,
+                command: 3550,
+                value: Some(1.0),
+            },
+        };
+
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("\"type\":\"device_action\""));
+        assert!(json.contains("\"device\":62"));
+        assert!(json.contains("\"command\":3550"));
+    }
+
+    #[test]
+    fn deserialize_hello_event() {
+        let json = r#"{"type":"hello","version":"1.0.0","source":"dcs"}"#;
+        let event: DcsEvent = serde_json::from_str(json).unwrap();
+
+        match event {
+            DcsEvent::Hello(payload) => {
+                assert_eq!(payload.version, "1.0.0");
+                assert_eq!(payload.source.as_deref(), Some("dcs"));
+            }
+            _ => panic!("Expected Hello event"),
+        }
+    }
+
+    #[test]
+    fn deserialize_response() {
+        let json = r#"{"id":"cmd_001","success":true}"#;
+        let response: DcsResponse = serde_json::from_str(json).unwrap();
+
+        assert_eq!(response.id, "cmd_001");
+        assert!(response.success);
+        assert!(response.error.is_none());
+    }
+
+    #[test]
+    fn deserialize_response_with_error() {
+        let json = r#"{"id":"cmd_002","success":false,"error":"Device not found"}"#;
+        let response: DcsResponse = serde_json::from_str(json).unwrap();
+
+        assert_eq!(response.id, "cmd_002");
+        assert!(!response.success);
+        assert_eq!(response.error.as_deref(), Some("Device not found"));
+    }
+
+    #[test]
+    fn deserialize_mission_change() {
+        let json = r#"{"type":"mission_change","payload":{"mission_name":"Test Mission","theatre":"Caucasus"}}"#;
+        let event: DcsEvent = serde_json::from_str(json).unwrap();
+
+        match event {
+            DcsEvent::MissionChange { payload } => {
+                assert_eq!(payload.mission_name.as_deref(), Some("Test Mission"));
+                assert_eq!(payload.theatre.as_deref(), Some("Caucasus"));
+            }
+            _ => panic!("Expected MissionChange event"),
+        }
+    }
+}

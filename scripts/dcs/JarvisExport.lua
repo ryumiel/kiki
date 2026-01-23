@@ -1,0 +1,299 @@
+-- Jarvis DCS Integration Script
+-- Install to: Saved Games\DCS\Scripts\Hooks\JarvisExport.lua
+--
+-- This script establishes a TCP connection to the Jarvis Core service
+-- and enables bidirectional communication for:
+-- - Cockpit device actions (Jester, switches, etc.)
+-- - Comm menu automation
+-- - State queries (mission context, radio state)
+-- - Event notifications (mission load, messages)
+
+local socket = require("socket")
+
+-- Try to load JSON library (DCS includes dkjson)
+local JSON
+do
+    local ok, lib = pcall(require, "dkjson")
+    if ok then
+        JSON = lib
+    else
+        -- Fallback: try JSON library
+        ok, lib = pcall(require, "JSON")
+        if ok then
+            JSON = lib
+        end
+    end
+end
+
+-- Jarvis connection state
+local jarvis = {
+    host = "127.0.0.1",
+    port = 44100,
+    client = nil,
+    buffer = "",
+    connected = false,
+    reconnect_interval = 5,
+    last_reconnect = 0,
+    version = "1.0.0"
+}
+
+-- Logging helper
+local function jarvisLog(level, message)
+    if log and log.write then
+        log.write("JARVIS", level, message)
+    end
+end
+
+-- JSON encoding (handles both dkjson and JSON library styles)
+local function jsonEncode(data)
+    if not JSON then
+        return nil, "No JSON library available"
+    end
+    if JSON.encode then
+        -- dkjson style
+        return JSON.encode(data)
+    elseif JSON.stringify then
+        -- Alternative style
+        return JSON.stringify(data)
+    end
+    return nil, "Unknown JSON library"
+end
+
+-- JSON decoding
+local function jsonDecode(str)
+    if not JSON then
+        return nil, "No JSON library available"
+    end
+    if JSON.decode then
+        return JSON.decode(str)
+    elseif JSON.parse then
+        return JSON.parse(str)
+    end
+    return nil, "Unknown JSON library"
+end
+
+-- Send a message to Jarvis Core
+function jarvis.send(msg)
+    if not jarvis.connected or not jarvis.client then
+        return false, "Not connected"
+    end
+    
+    local json, err = jsonEncode(msg)
+    if not json then
+        jarvisLog(log.WARNING, "JSON encode failed: " .. tostring(err))
+        return false, err
+    end
+    
+    local ok, sendErr = jarvis.client:send(json .. "\n")
+    if not ok then
+        jarvisLog(log.WARNING, "Send failed: " .. tostring(sendErr))
+        jarvis.connected = false
+        return false, sendErr
+    end
+    
+    return true
+end
+
+-- Connect to Jarvis Core
+function jarvis.connect()
+    jarvis.client = socket.tcp()
+    jarvis.client:settimeout(0) -- Non-blocking
+    
+    local result, err = jarvis.client:connect(jarvis.host, jarvis.port)
+    
+    -- Non-blocking connect returns nil, "timeout" on success
+    if result or err == "timeout" then
+        -- Check if actually connected
+        jarvis.client:settimeout(0.1)
+        local _, _, connectErr = jarvis.client:receive(0)
+        jarvis.client:settimeout(0)
+        
+        if connectErr == "timeout" or connectErr == nil then
+            jarvis.connected = true
+            jarvisLog(log.INFO, "Connected to Jarvis Core at " .. jarvis.host .. ":" .. jarvis.port)
+            
+            -- Send hello message
+            jarvis.send({
+                type = "hello",
+                version = jarvis.version,
+                source = "dcs"
+            })
+            
+            return true
+        end
+    end
+    
+    jarvis.connected = false
+    jarvis.client:close()
+    jarvis.client = nil
+    return false
+end
+
+-- Disconnect from Jarvis Core
+function jarvis.disconnect()
+    if jarvis.client then
+        jarvis.client:close()
+        jarvis.client = nil
+    end
+    jarvis.connected = false
+    jarvis.buffer = ""
+end
+
+-- Process a command from Jarvis Core
+function jarvis.processCommand(cmd)
+    local response = { 
+        id = cmd.id, 
+        success = false 
+    }
+    
+    if cmd.type == "device_action" then
+        -- Execute cockpit device action
+        local device = GetDevice(cmd.payload.device)
+        if device then
+            device:performClickableAction(cmd.payload.command, cmd.payload.value or 1)
+            response.success = true
+            jarvisLog(log.INFO, string.format(
+                "Device action: device=%d cmd=%d value=%s",
+                cmd.payload.device,
+                cmd.payload.command,
+                tostring(cmd.payload.value)
+            ))
+        else
+            response.error = "Device not found: " .. tostring(cmd.payload.device)
+            jarvisLog(log.WARNING, response.error)
+        end
+        
+    elseif cmd.type == "query_state" then
+        -- Handle state queries (for Phase 24)
+        response.success = true
+        response.data = {}
+        
+        if cmd.payload.query_type == "mission_info" then
+            response.data = {
+                mission_name = DCS.getMissionName(),
+                theatre = DCS.getCurrentMission() and DCS.getCurrentMission().theatre or "unknown",
+                time = timer.getTime()
+            }
+        end
+        
+    elseif cmd.type == "ping" then
+        -- Health check
+        response.success = true
+        response.data = { pong = true, time = timer.getTime() }
+        
+    else
+        response.error = "Unknown command type: " .. tostring(cmd.type)
+        jarvisLog(log.WARNING, response.error)
+    end
+    
+    jarvis.send(response)
+end
+
+-- Process incoming data from Jarvis Core
+function jarvis.processIncoming()
+    if not jarvis.connected or not jarvis.client then
+        return
+    end
+    
+    -- Try to receive data (non-blocking)
+    local data, err, partial = jarvis.client:receive("*l")
+    
+    if data then
+        -- Got a complete line
+        local ok, cmd = pcall(jsonDecode, data)
+        if ok and cmd then
+            jarvis.processCommand(cmd)
+        else
+            jarvisLog(log.WARNING, "Failed to parse command: " .. tostring(cmd))
+        end
+    elseif err == "closed" then
+        jarvisLog(log.WARNING, "Connection closed by Jarvis Core")
+        jarvis.disconnect()
+    elseif err == "timeout" then
+        -- No data available, this is normal for non-blocking
+        if partial and #partial > 0 then
+            jarvis.buffer = jarvis.buffer .. partial
+        end
+    else
+        jarvisLog(log.WARNING, "Receive error: " .. tostring(err))
+        jarvis.disconnect()
+    end
+end
+
+-- Frame callback (runs every simulation frame)
+function jarvis.onFrame()
+    local now = socket.gettime()
+    
+    if not jarvis.connected then
+        -- Try to reconnect periodically
+        if now - jarvis.last_reconnect > jarvis.reconnect_interval then
+            jarvis.last_reconnect = now
+            jarvis.connect()
+        end
+        return
+    end
+    
+    -- Process incoming commands
+    jarvis.processIncoming()
+end
+
+-- Send mission change event
+function jarvis.onMissionLoadEnd()
+    if not jarvis.connected then
+        return
+    end
+    
+    local mission = DCS.getCurrentMission()
+    jarvis.send({
+        type = "mission_change",
+        payload = {
+            mission_name = DCS.getMissionName() or "unknown",
+            theatre = mission and mission.theatre or "unknown"
+        }
+    })
+    
+    jarvisLog(log.INFO, "Mission loaded: " .. (DCS.getMissionName() or "unknown"))
+end
+
+-- Send simulation stop event
+function jarvis.onSimulationStop()
+    if not jarvis.connected then
+        return
+    end
+    
+    jarvis.send({
+        type = "simulation_stop",
+        payload = {}
+    })
+end
+
+-- DCS callbacks registration
+local callbacks = {}
+
+callbacks.onSimulationFrame = function()
+    local ok, err = pcall(jarvis.onFrame)
+    if not ok then
+        jarvisLog(log.ERROR, "onFrame error: " .. tostring(err))
+    end
+end
+
+callbacks.onMissionLoadEnd = function()
+    local ok, err = pcall(jarvis.onMissionLoadEnd)
+    if not ok then
+        jarvisLog(log.ERROR, "onMissionLoadEnd error: " .. tostring(err))
+    end
+end
+
+callbacks.onSimulationStop = function()
+    local ok, err = pcall(jarvis.onSimulationStop)
+    if not ok then
+        jarvisLog(log.ERROR, "onSimulationStop error: " .. tostring(err))
+    end
+end
+
+-- Register callbacks with DCS
+DCS.setUserCallbacks(callbacks)
+
+-- Initial connection attempt
+jarvisLog(log.INFO, "Jarvis DCS Integration v" .. jarvis.version .. " loaded")
+jarvis.connect()
