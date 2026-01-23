@@ -2,7 +2,7 @@
 
 ## Overview
 
-- This repo contains a Rust core (`core/`), a Node/TypeScript agent (`agent-service/`), and shared contracts (`shared/`).
+- This repo contains a Rust core (`core/`), a Node/TypeScript agent (`agent-service/`), desktop overlay (`desktop-overlay/`), and shared contracts (`shared/`).
 - Keep automation allowlisted and explainable.
 
 ## Conventions
@@ -12,7 +12,33 @@
 - Commit titles should be <= 70 chars; body lines <= 90 chars.
 - Match existing formatting and style in each subproject.
 - Avoid adding unrelated dependencies.
-- Keep `docs/ImplementationPlan.md` updated with progress.
+- Update relevant documentation when making significant changes.
+
+## Documentation Structure
+
+```
+docs/
+├── README.md              # Navigation index
+├── getting-started.md     # Setup and prerequisites
+├── Architecture.md        # System design (living doc)
+├── design/                # Feature design docs (per-phase)
+│   └── *.md               # Created before major feature implementation
+├── specs/                 # Technical specifications
+│   └── comms-intents.md   # Comm intent + checklist specs
+├── roadmap/               # Post-MVP development plans
+│   ├── README.md          # Phase overview
+│   └── phase-*.md         # Individual phase design docs
+└── archive/               # Historical reference
+    ├── ProjectOverview.md # Original requirements
+    └── ImplementationPlan.md # MVP phase tracking
+```
+
+### Documentation Conventions
+
+- Keep `docs/Architecture.md` as the living system design document
+- Create `docs/design/*.md` for each major feature before implementation
+- Update `docs/roadmap/README.md` when phases are completed
+- Archive completed planning docs to `docs/archive/`
 
 ## Common Commands
 

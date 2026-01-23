@@ -456,17 +456,23 @@ $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.
 
 ## Future Work
 
-### MVP Gaps (Current Priority)
+**MVP is complete.** All core features have been implemented. See [archive/ImplementationPlan.md](archive/ImplementationPlan.md) for completed phases.
 
-1. **Persistent Core Loop** - Core runs continuously, not one-shot
-2. **LiveKit Voice Agent** - Connect xAI Grok Realtime for STT/TTS
-3. **Desktop Overlay** - Render subtitle/card/checklist payloads
-4. **E2E Comm Flow** - One comm intent working voice-to-action
-5. **System Actions** - Seat reset + overlay toggle
+### Post-MVP Roadmap
 
-### Post-MVP
+See [roadmap/README.md](roadmap/README.md) for detailed planning.
+
+| Phase | Name | Description |
+|-------|------|-------------|
+| 21 | [DCS Lua Integration](roadmap/phase-21-dcs-lua-integration.md) | Bidirectional TCP IPC with DCS World |
+| 22 | [Comm Menu Automation](roadmap/phase-22-comm-automation.md) | Voice-driven DCS comm menu execution |
+| 23 | [Jester Integration](roadmap/phase-23-jester-integration.md) | Full AI RIO voice control for F-14 |
+| 24 | [Mission Context](roadmap/phase-24-mission-context.md) | Dynamic recipient/frequency discovery |
+| 25 | [Message Interception](roadmap/phase-25-message-interception.md) | Capture and display AI responses |
+
+### Long-term Vision
 
 - VR overlay via OpenXR layer
-- Additional aircraft support
+- Additional aircraft support (F/A-18C, F-16C)
 - Multi-player/wingman coordination
-- Mission briefing integration
+- AI personality customization
