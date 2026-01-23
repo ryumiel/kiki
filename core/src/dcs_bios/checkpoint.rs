@@ -154,13 +154,16 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
-    const FULL_FLIGHT_CAPTURE: &str =
-        "D:/workspace/jarvis/test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json";
+    fn full_flight_capture_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json")
+    }
 
-    fn skip_if_missing(path: &str) -> bool {
-        if !Path::new(path).exists() {
-            println!("Skipping: {} not found", path);
+    fn skip_if_missing(path: &Path) -> bool {
+        if !path.exists() {
+            println!("Skipping: {} not found", path.display());
             true
         } else {
             false
@@ -169,11 +172,12 @@ mod tests {
 
     #[test]
     fn test_checkpoint_cold_start() {
-        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+        let path = full_flight_capture_path();
+        if skip_if_missing(&path) {
             return;
         }
 
-        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let results = run_checkpoint_test(&path).unwrap();
         let cold_start = results.iter().find(|r| r.checkpoint == "Cold Start");
 
         if let Some(result) = cold_start {
@@ -189,11 +193,12 @@ mod tests {
 
     #[test]
     fn test_checkpoint_taxi() {
-        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+        let path = full_flight_capture_path();
+        if skip_if_missing(&path) {
             return;
         }
 
-        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let results = run_checkpoint_test(&path).unwrap();
         let taxi = results.iter().find(|r| r.checkpoint == "Taxi");
 
         if let Some(result) = taxi {
@@ -209,11 +214,12 @@ mod tests {
 
     #[test]
     fn test_checkpoint_takeoff() {
-        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+        let path = full_flight_capture_path();
+        if skip_if_missing(&path) {
             return;
         }
 
-        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let results = run_checkpoint_test(&path).unwrap();
         let takeoff = results.iter().find(|r| r.checkpoint == "Takeoff");
 
         if let Some(result) = takeoff {
@@ -229,11 +235,12 @@ mod tests {
 
     #[test]
     fn test_checkpoint_enroute() {
-        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+        let path = full_flight_capture_path();
+        if skip_if_missing(&path) {
             return;
         }
 
-        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let results = run_checkpoint_test(&path).unwrap();
         let enroute = results.iter().find(|r| r.checkpoint == "Enroute");
 
         if let Some(result) = enroute {
@@ -249,11 +256,12 @@ mod tests {
 
     #[test]
     fn test_checkpoint_approach() {
-        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+        let path = full_flight_capture_path();
+        if skip_if_missing(&path) {
             return;
         }
 
-        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let results = run_checkpoint_test(&path).unwrap();
         let approach = results.iter().find(|r| r.checkpoint == "Approach");
 
         if let Some(result) = approach {
@@ -269,11 +277,12 @@ mod tests {
 
     #[test]
     fn test_checkpoint_landing() {
-        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+        let path = full_flight_capture_path();
+        if skip_if_missing(&path) {
             return;
         }
 
-        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let results = run_checkpoint_test(&path).unwrap();
         let landing = results.iter().find(|r| r.checkpoint == "Landing");
 
         if let Some(result) = landing {
@@ -289,11 +298,12 @@ mod tests {
 
     #[test]
     fn test_all_checkpoints_summary() {
-        if skip_if_missing(FULL_FLIGHT_CAPTURE) {
+        let path = full_flight_capture_path();
+        if skip_if_missing(&path) {
             return;
         }
 
-        let results = run_checkpoint_test(FULL_FLIGHT_CAPTURE).unwrap();
+        let results = run_checkpoint_test(&path).unwrap();
 
         println!("\n=== Checkpoint Summary ===");
         for result in &results {
