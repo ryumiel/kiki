@@ -39,6 +39,51 @@ local jarvis = {
 }
 
 local messageQueue = {}
+local commandQueue = {}
+
+function jarvis.queueKeyAction(keyCode, isDown, executeTime)
+    table.insert(commandQueue, {
+        keyCode = keyCode,
+        isDown = isDown,
+        executeTime = executeTime
+    })
+end
+
+function jarvis.queueAction(action, executeTime)
+    table.insert(commandQueue, {
+        action = action,
+        executeTime = executeTime
+    })
+end
+
+function jarvis.processCommandQueue()
+    local now = socket.gettime()
+    if #commandQueue == 0 then return end
+
+    table.sort(commandQueue, function(a, b) return a.executeTime < b.executeTime end)
+    
+    local remaining = {}
+    for _, item in ipairs(commandQueue) do
+        if now >= item.executeTime then
+            if item.keyCode then
+                if item.isDown then
+                    Input.keyDown(item.keyCode)
+                else
+                    Input.keyUp(item.keyCode)
+                end
+            elseif item.action then
+                local ok, err = pcall(item.action)
+                if not ok then
+                    jarvisLog(log.ERROR, "Command queue action error: " .. tostring(err))
+                end
+            end
+        else
+            table.insert(remaining, item)
+        end
+    end
+    
+    commandQueue = remaining
+end
 
 -- Jester AI RIO constants (Device 62)
 local JESTER_DEVICE = 62
@@ -161,15 +206,15 @@ function jarvis.executeJesterSequence(sequence)
     
     device:performClickableAction(JESTER_WHEEL_OPEN, 1)
     
+    local now = socket.gettime()
     for i, option in ipairs(sequence) do
         local selectCommand = JESTER_WHEEL_OPEN + option
-        timer.scheduleFunction(function()
+        jarvis.queueAction(function()
             local dev = GetDevice(JESTER_DEVICE)
             if dev then
                 dev:performClickableAction(selectCommand, -1)
             end
-            return nil
-        end, nil, timer.getTime() + JESTER_OPTION_DELAY * i)
+        end, now + JESTER_OPTION_DELAY * i)
     end
     
     jarvisLog(log.INFO, "Jester sequence: [" .. table.concat(sequence, ", ") .. "]")
@@ -199,16 +244,14 @@ function jarvis.sendCommKeySequence(sequence)
         return { success = false, error = "Empty key sequence" }
     end
     
+    local now = socket.gettime()
     for i, key in ipairs(sequence) do
         local keyCode = 0x70 + key - 1
-        timer.scheduleFunction(function()
-            Input.keyDown(keyCode)
-            timer.scheduleFunction(function()
-                Input.keyUp(keyCode)
-                return nil
-            end, nil, timer.getTime() + 0.05)
-            return nil
-        end, nil, timer.getTime() + COMM_KEY_DELAY * (i - 1))
+        local pressTime = now + COMM_KEY_DELAY * (i - 1)
+        local releaseTime = pressTime + 0.05
+        
+        jarvis.queueKeyAction(keyCode, true, pressTime)
+        jarvis.queueKeyAction(keyCode, false, releaseTime)
     end
     
     jarvisLog(log.INFO, "Comm key sequence: [" .. table.concat(sequence, ", ") .. "]")
@@ -358,7 +401,7 @@ function jarvis.queueMessage(text, sender, messageType, frequencyHz)
         payload = {
             text = text,
             sender = sender,
-            timestamp = timer.getTime(),
+            timestamp = socket.gettime(),
             message_type = messageType or "radio",
             frequency_hz = frequencyHz
         }
@@ -409,7 +452,7 @@ function jarvis.processCommand(cmd)
             response.data = {
                 mission_name = DCS.getMissionName(),
                 theatre = DCS.getCurrentMission() and DCS.getCurrentMission().theatre or "unknown",
-                time = timer.getTime()
+                time = socket.gettime()
             }
         elseif cmd.payload.query_type == "service_providers" then
             response.data = jarvis.queryServiceProviders()
@@ -425,7 +468,7 @@ function jarvis.processCommand(cmd)
     elseif cmd.type == "ping" then
         -- Health check
         response.success = true
-        response.data = { pong = true, time = timer.getTime() }
+        response.data = { pong = true, time = socket.gettime() }
         
     elseif cmd.type == "jester_command" then
         local result = jarvis.executeJesterSequence(cmd.payload.sequence)
@@ -498,6 +541,8 @@ function jarvis.onFrame()
     
     -- Process incoming commands
     jarvis.processIncoming()
+    
+    jarvis.processCommandQueue()
     
     -- Flush queued messages to Core
     jarvis.flushMessages()
