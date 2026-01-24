@@ -70,6 +70,7 @@ pub enum DcsEvent {
     Hello(HelloPayload),
     MissionChange { payload: MissionChangePayload },
     SimulationStop { payload: serde_json::Value },
+    Message { payload: MessagePayload },
     Response(DcsResponse),
 }
 
@@ -86,6 +87,21 @@ pub struct MissionChangePayload {
     pub mission_name: Option<String>,
     #[serde(default)]
     pub theatre: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MessagePayload {
+    pub text: String,
+    #[serde(default)]
+    pub sender: Option<String>,
+    #[serde(default)]
+    pub recipient: Option<String>,
+    #[serde(default)]
+    pub timestamp: Option<f64>,
+    #[serde(default)]
+    pub message_type: Option<String>,
+    #[serde(default)]
+    pub frequency_hz: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -221,5 +237,20 @@ mod tests {
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"type\":\"comm_send\""));
         assert!(json.contains("\"key_sequence\":[8,1,1]"));
+    }
+
+    #[test]
+    fn deserialize_message_event() {
+        let json = r#"{"type":"message","payload":{"text":"Sniper 3-1, cleared to land runway 27","sender":"ATC","timestamp":1234.5,"message_type":"radio"}}"#;
+        let event: DcsEvent = serde_json::from_str(json).unwrap();
+
+        match event {
+            DcsEvent::Message { payload } => {
+                assert_eq!(payload.text, "Sniper 3-1, cleared to land runway 27");
+                assert_eq!(payload.sender.as_deref(), Some("ATC"));
+                assert_eq!(payload.message_type.as_deref(), Some("radio"));
+            }
+            _ => panic!("Expected Message event"),
+        }
     }
 }

@@ -355,6 +355,12 @@ async fn run_dcs_lua_server(shutdown: broadcast::Receiver<()>) {
                     response.id, response.success
                 );
             }
+            DcsEvent::Message { payload } => {
+                println!(
+                    "[DCS-Lua] Message from {:?}: {}",
+                    payload.sender, payload.text
+                );
+            }
         }
     }
 

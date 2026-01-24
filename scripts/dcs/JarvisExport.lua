@@ -8,6 +8,7 @@
 -- - Comm menu automation
 -- - State queries (mission context, radio state)
 -- - Event notifications (mission load, messages)
+-- - Message interception (AI responses, ATC, AWACS, tanker, etc.)
 
 local socket = require("socket")
 
@@ -35,8 +36,11 @@ local jarvis = {
     connected = false,
     reconnect_interval = 5,
     last_reconnect = 0,
-    version = "1.0.0"
+    version = "1.1.0"
 }
+
+-- Message interception queue
+local messageQueue = {}
 
 -- Jester AI RIO constants (Device 62)
 local JESTER_DEVICE = 62
@@ -346,6 +350,52 @@ function jarvis.queryRadioState()
     return result
 end
 
+function jarvis.queueMessage(text, sender, messageType, frequencyHz)
+    if not text or text == "" then return end
+    
+    table.insert(messageQueue, {
+        type = "message",
+        payload = {
+            text = text,
+            sender = sender,
+            timestamp = timer.getTime(),
+            message_type = messageType or "radio",
+            frequency_hz = frequencyHz
+        }
+    })
+end
+
+function jarvis.flushMessages()
+    if not jarvis.connected or #messageQueue == 0 then return end
+    
+    for _, msg in ipairs(messageQueue) do
+        jarvis.send(msg)
+    end
+    messageQueue = {}
+end
+
+local messageEventHandler = {
+    onEvent = function(self, event)
+        if event.id == world.event.S_EVENT_MESSAGE then
+            local sender = nil
+            if event.initiator then
+                local ok, name = pcall(event.initiator.getName, event.initiator)
+                if ok then sender = name end
+            end
+            jarvis.queueMessage(event.text, sender, "radio")
+        end
+    end
+}
+
+function jarvis.initMessageHooks()
+    local ok, err = pcall(world.addEventHandler, messageEventHandler)
+    if ok then
+        jarvisLog(log.INFO, "Message event handler registered")
+    else
+        jarvisLog(log.WARNING, "Failed to register message handler: " .. tostring(err))
+    end
+end
+
 -- Process a command from Jarvis Core
 function jarvis.processCommand(cmd)
     local response = { 
@@ -467,10 +517,15 @@ function jarvis.onFrame()
     
     -- Process incoming commands
     jarvis.processIncoming()
+    
+    -- Flush queued messages to Core
+    jarvis.flushMessages()
 end
 
 -- Send mission change event
 function jarvis.onMissionLoadEnd()
+    jarvis.initMessageHooks()
+    
     if not jarvis.connected then
         return
     end

@@ -20,7 +20,7 @@ Transform Jarvis from a telemetry-driven companion to a fully integrated DCS voi
 | 22 | [Comm Menu Automation](phase-22-comm-automation.md) | Send commands to DCS comm system | High | **Implemented** |
 | 23 | [Jester Integration](phase-23-jester-integration.md) | Full AI RIO voice control | High | **Implemented** |
 | 24 | [Mission Context](phase-24-mission-context.md) | Briefing, recipients, frequencies | Medium | **Implemented** |
-| 25 | [Message Interception](phase-25-message-interception.md) | Capture AI/game responses | Medium | Planned |
+| 25 | [Message Interception](phase-25-message-interception.md) | Capture AI/game responses | Medium | **Implemented** |
 
 ## Recommended Implementation Order
 

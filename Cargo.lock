@@ -779,6 +779,7 @@ dependencies = [
  "futures-util",
  "hex",
  "jsonschema",
+ "regex",
  "serde",
  "serde_json",
  "tokio",
