@@ -27,7 +27,6 @@ do
     end
 end
 
--- Jarvis connection state
 local jarvis = {
     host = "127.0.0.1",
     port = 44100,
@@ -36,10 +35,9 @@ local jarvis = {
     connected = false,
     reconnect_interval = 5,
     last_reconnect = 0,
-    version = "1.1.0"
+    version = "1.2.0"
 }
 
--- Message interception queue
 local messageQueue = {}
 
 -- Jester AI RIO constants (Device 62)
@@ -375,34 +373,7 @@ function jarvis.flushMessages()
     messageQueue = {}
 end
 
-local messageEventHandler = {
-    onEvent = function(self, event)
-        if event.id == world.event.S_EVENT_MESSAGE then
-            local sender = nil
-            if event.initiator then
-                local ok, name = pcall(event.initiator.getName, event.initiator)
-                if ok then sender = name end
-            end
-            jarvis.queueMessage(event.text, sender, "radio")
-        end
-    end
-}
 
-function jarvis.initMessageHooks()
-    -- Note: world.addEventHandler is only available in simulation environment,
-    -- not in hooks environment. Message interception requires Export.lua integration.
-    if not world or not world.addEventHandler then
-        jarvisLog(log.INFO, "Message hooks skipped (not in simulation environment)")
-        return
-    end
-    
-    local ok, err = pcall(world.addEventHandler, messageEventHandler)
-    if ok then
-        jarvisLog(log.INFO, "Message event handler registered")
-    else
-        jarvisLog(log.WARNING, "Failed to register message handler: " .. tostring(err))
-    end
-end
 
 -- Process a command from Jarvis Core
 function jarvis.processCommand(cmd)
@@ -530,10 +501,7 @@ function jarvis.onFrame()
     jarvis.flushMessages()
 end
 
--- Send mission change event
 function jarvis.onMissionLoadEnd()
-    jarvis.initMessageHooks()
-    
     if not jarvis.connected then
         return
     end
@@ -586,9 +554,14 @@ callbacks.onSimulationStop = function()
     end
 end
 
--- Register callbacks with DCS
 DCS.setUserCallbacks(callbacks)
 
--- Initial connection attempt
+_G.JarvisBridge = {
+    queueMessage = jarvis.queueMessage,
+    isConnected = function() return jarvis.connected end,
+    send = jarvis.send,
+    version = jarvis.version
+}
+
 jarvisLog(log.INFO, "Jarvis DCS Integration v" .. jarvis.version .. " loaded")
 jarvis.connect()
