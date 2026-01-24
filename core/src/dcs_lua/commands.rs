@@ -1,6 +1,6 @@
 use uuid::Uuid;
 
-use super::protocol::{DcsCommand, DeviceActionPayload, QueryStatePayload};
+use super::protocol::{CommSendPayload, DcsCommand, DeviceActionPayload, QueryStatePayload};
 
 pub struct DcsCommandBuilder;
 
@@ -40,6 +40,28 @@ impl DcsCommandBuilder {
     pub fn ping() -> DcsCommand {
         DcsCommand::Ping {
             id: Uuid::new_v4().to_string(),
+        }
+    }
+
+    pub fn comm_send_intent(intent_id: &str, recipient: Option<&str>) -> DcsCommand {
+        DcsCommand::CommSend {
+            id: Uuid::new_v4().to_string(),
+            payload: CommSendPayload {
+                intent_id: Some(intent_id.to_string()),
+                key_sequence: None,
+                recipient: recipient.map(|s| s.to_string()),
+            },
+        }
+    }
+
+    pub fn comm_send_keys(sequence: Vec<u8>) -> DcsCommand {
+        DcsCommand::CommSend {
+            id: Uuid::new_v4().to_string(),
+            payload: CommSendPayload {
+                intent_id: None,
+                key_sequence: Some(sequence),
+                recipient: None,
+            },
         }
     }
 }
@@ -82,6 +104,35 @@ mod tests {
                 assert_eq!(payload.query_type, "mission_info");
             }
             _ => panic!("Expected QueryState"),
+        }
+    }
+
+    #[test]
+    fn comm_send_intent_creates_correct_command() {
+        let cmd =
+            DcsCommandBuilder::comm_send_intent("COMMS.TANKER_REQUEST_REFUEL", Some("Texaco"));
+        match cmd {
+            DcsCommand::CommSend { payload, .. } => {
+                assert_eq!(
+                    payload.intent_id.as_deref(),
+                    Some("COMMS.TANKER_REQUEST_REFUEL")
+                );
+                assert_eq!(payload.recipient.as_deref(), Some("Texaco"));
+                assert!(payload.key_sequence.is_none());
+            }
+            _ => panic!("Expected CommSend"),
+        }
+    }
+
+    #[test]
+    fn comm_send_keys_creates_correct_command() {
+        let cmd = DcsCommandBuilder::comm_send_keys(vec![8, 1, 1]);
+        match cmd {
+            DcsCommand::CommSend { payload, .. } => {
+                assert_eq!(payload.key_sequence, Some(vec![8, 1, 1]));
+                assert!(payload.intent_id.is_none());
+            }
+            _ => panic!("Expected CommSend"),
         }
     }
 }

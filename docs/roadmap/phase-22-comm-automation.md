@@ -1,6 +1,6 @@
 # Phase 22: Comm Menu Automation
 
-> **Status:** Planned  
+> **Status:** Implemented  
 > **Priority:** High  
 > **Dependencies:** Phase 21 (DCS Lua Integration)
 

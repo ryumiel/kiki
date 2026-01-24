@@ -15,6 +15,10 @@ pub enum DcsCommand {
         id: String,
         payload: JesterCommandPayload,
     },
+    CommSend {
+        id: String,
+        payload: CommSendPayload,
+    },
     Ping {
         id: String,
     },
@@ -38,6 +42,16 @@ pub struct JesterCommandPayload {
     pub sequence: Vec<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CommSendPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_sequence: Option<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -174,5 +188,38 @@ mod tests {
         assert!(json.contains("\"type\":\"jester_command\""));
         assert!(json.contains("\"sequence\":[1,1]"));
         assert!(json.contains("JESTER.RADAR_TWS_AUTO"));
+    }
+
+    #[test]
+    fn serialize_comm_send_with_intent() {
+        let cmd = DcsCommand::CommSend {
+            id: "comm_001".to_string(),
+            payload: CommSendPayload {
+                intent_id: Some("COMMS.TANKER_REQUEST_REFUEL".to_string()),
+                key_sequence: None,
+                recipient: Some("Texaco".to_string()),
+            },
+        };
+
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("\"type\":\"comm_send\""));
+        assert!(json.contains("COMMS.TANKER_REQUEST_REFUEL"));
+        assert!(json.contains("Texaco"));
+    }
+
+    #[test]
+    fn serialize_comm_send_with_keys() {
+        let cmd = DcsCommand::CommSend {
+            id: "comm_002".to_string(),
+            payload: CommSendPayload {
+                intent_id: None,
+                key_sequence: Some(vec![8, 1, 1]),
+                recipient: None,
+            },
+        };
+
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("\"type\":\"comm_send\""));
+        assert!(json.contains("\"key_sequence\":[8,1,1]"));
     }
 }

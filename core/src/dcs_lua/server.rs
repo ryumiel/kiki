@@ -46,6 +46,7 @@ impl DcsLuaServer {
             DcsCommand::DeviceAction { id, .. } => id.clone(),
             DcsCommand::QueryState { id, .. } => id.clone(),
             DcsCommand::JesterCommand { id, .. } => id.clone(),
+            DcsCommand::CommSend { id, .. } => id.clone(),
             DcsCommand::Ping { id } => id.clone(),
         };
 

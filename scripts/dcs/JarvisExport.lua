@@ -173,6 +173,52 @@ function jarvis.executeJesterSequence(sequence)
     return { success = true }
 end
 
+local COMM_MAPPINGS = {
+    ["COMMS.TANKER_REQUEST_REFUEL"] = {8, 1, 1},
+    ["COMMS.TANKER_READY_PRECONTACT"] = {8, 1, 2},
+    ["COMMS.TANKER_REFUELING_COMPLETE"] = {8, 1, 4},
+    ["COMMS.AWACS_DECLARE"] = {8, 2, 1},
+    ["COMMS.AWACS_PICTURE"] = {8, 2, 2},
+    ["COMMS.ATC_INBOUND"] = {8, 3, 1},
+    ["COMMS.ATC_REQUEST_LANDING"] = {8, 3, 2},
+    ["COMMS.MARSHAL_CHECKIN"] = {8, 4, 1},
+    ["COMMS.BALL_CALL"] = {8, 4, 4},
+    ["COMMS.WINGMAN_ATTACK"] = {1, 1},
+    ["COMMS.WINGMAN_COVER"] = {1, 2},
+    ["COMMS.WINGMAN_REJOIN"] = {1, 3},
+}
+
+local COMM_KEY_DELAY = 0.15
+
+function jarvis.sendCommKeySequence(sequence)
+    if not sequence or #sequence == 0 then
+        return { success = false, error = "Empty key sequence" }
+    end
+    
+    for i, key in ipairs(sequence) do
+        local keyCode = 0x70 + key - 1
+        timer.scheduleFunction(function()
+            Input.keyDown(keyCode)
+            timer.scheduleFunction(function()
+                Input.keyUp(keyCode)
+                return nil
+            end, nil, timer.getTime() + 0.05)
+            return nil
+        end, nil, timer.getTime() + COMM_KEY_DELAY * (i - 1))
+    end
+    
+    jarvisLog(log.INFO, "Comm key sequence: [" .. table.concat(sequence, ", ") .. "]")
+    return { success = true }
+end
+
+function jarvis.sendCommByIntent(intentId)
+    local sequence = COMM_MAPPINGS[intentId]
+    if not sequence then
+        return { success = false, error = "Unknown comm intent: " .. tostring(intentId) }
+    end
+    return jarvis.sendCommKeySequence(sequence)
+end
+
 -- Process a command from Jarvis Core
 function jarvis.processCommand(cmd)
     local response = { 
@@ -217,6 +263,18 @@ function jarvis.processCommand(cmd)
         
     elseif cmd.type == "jester_command" then
         local result = jarvis.executeJesterSequence(cmd.payload.sequence)
+        response.success = result.success
+        response.error = result.error
+        
+    elseif cmd.type == "comm_send" then
+        local result
+        if cmd.payload.key_sequence then
+            result = jarvis.sendCommKeySequence(cmd.payload.key_sequence)
+        elseif cmd.payload.intent_id then
+            result = jarvis.sendCommByIntent(cmd.payload.intent_id)
+        else
+            result = { success = false, error = "No key_sequence or intent_id provided" }
+        end
         response.success = result.success
         response.error = result.error
         
