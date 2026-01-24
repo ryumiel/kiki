@@ -388,6 +388,13 @@ local messageEventHandler = {
 }
 
 function jarvis.initMessageHooks()
+    -- Note: world.addEventHandler is only available in simulation environment,
+    -- not in hooks environment. Message interception requires Export.lua integration.
+    if not world or not world.addEventHandler then
+        jarvisLog(log.INFO, "Message hooks skipped (not in simulation environment)")
+        return
+    end
+    
     local ok, err = pcall(world.addEventHandler, messageEventHandler)
     if ok then
         jarvisLog(log.INFO, "Message event handler registered")
