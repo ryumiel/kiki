@@ -143,6 +143,7 @@ describe("IPC Protocol", () => {
         "COMMS.TOWER_TAKEOFF_REQUEST",
         "COMMS.WINGMAN_REJOIN",
         "COMMS.WINGMAN_ENGAGE_BANDITS",
+        "COMMS.GROUND_POWER_ON",
       ];
 
       expectedIntents.forEach((intent) => {
