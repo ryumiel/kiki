@@ -189,6 +189,7 @@ local COMM_MAPPINGS = {
     ["COMMS.WINGMAN_ATTACK"] = {1, 1},
     ["COMMS.WINGMAN_COVER"] = {1, 2},
     ["COMMS.WINGMAN_REJOIN"] = {1, 3},
+    ["COMMS.GROUND_POWER_ON"] = {8, 2, 1},
 }
 
 local COMM_KEY_DELAY = 0.15
@@ -378,6 +379,7 @@ end
 -- Process a command from Jarvis Core
 function jarvis.processCommand(cmd)
     local response = { 
+        type = "response",
         id = cmd.id, 
         success = false 
     }

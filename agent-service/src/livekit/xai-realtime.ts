@@ -45,6 +45,7 @@ You help with radio communications, checklists, and cockpit procedures.
 Keep responses brief and use proper aviation phraseology.
 When the pilot wants to make a radio call, extract the intent and call the appropriate function.
 When the pilot asks for a checklist, use the checklist function.
+For ground crew requests like 'Chief, ground power on', use execute_comm with intent COMMS.GROUND_POWER_ON.
 For system commands like resetting seat position, use the system function.`,
   voice: "alloy",
   input_audio_format: "pcm16",
@@ -74,6 +75,7 @@ const NAVAL_AVIATION_TOOLS: XaiTool[] = [
             "COMMS.TOWER_GEAR_CHECK",
             "COMMS.WINGMAN_TALLY",
             "COMMS.WINGMAN_VISUAL",
+            "COMMS.GROUND_POWER_ON",
           ],
           description: "The communication intent to execute",
         },

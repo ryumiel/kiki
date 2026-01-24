@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::checklists::runner::ChecklistEngine;
 use crate::context::ContextSnapshot;
 use crate::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION};
-use crate::dcs_lua::{DcsEvent, DcsLuaServer};
+use crate::dcs_lua::{DcsCommand, DcsEvent, DcsLuaServer};
 use crate::ingest::IngestCoordinator;
 use crate::logging::EventLogger;
 use crate::overlay::{Overlay, OverlayCard};
@@ -32,10 +32,11 @@ pub struct CoreRuntime {
     logger: EventLogger,
     snapshot: ContextSnapshot,
     last_rule_eval: Instant,
+    command_tx: mpsc::Sender<DcsCommand>,
 }
 
 impl CoreRuntime {
-    pub fn new() -> Self {
+    pub fn new(command_tx: mpsc::Sender<DcsCommand>) -> Self {
         let ingest = IngestCoordinator::new();
         let snapshot = ingest.ingest_snapshot();
 
@@ -48,6 +49,7 @@ impl CoreRuntime {
             logger: EventLogger::new(),
             snapshot,
             last_rule_eval: Instant::now(),
+            command_tx,
         }
     }
 
@@ -82,6 +84,16 @@ impl CoreRuntime {
         if response.executed {
             self.overlay
                 .render_card(OverlayCard::executed("Agent", &intent));
+            
+            if intent.starts_with("COMMS.") {
+                let cmd = crate::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(&intent, None);
+                if let crate::dcs_lua::protocol::DcsCommand::CommSend { id, .. } = &cmd {
+                    println!("[Core] Enqueued command {}", id);
+                }
+                if let Err(_) = self.command_tx.try_send(cmd) {
+                    println!("[Core] Dropped: Command Queue Full");
+                }
+            }
         } else if let Some(reason) = response.blocked_reason.as_deref() {
             self.overlay
                 .render_card(OverlayCard::blocked("Agent", &intent, reason));
@@ -105,7 +117,8 @@ impl CoreRuntime {
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("[Core] Starting Naval Aviation Core...");
 
-    let runtime = Arc::new(RwLock::new(CoreRuntime::new()));
+    let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
+    let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx)));
     let (shutdown_tx, _) = broadcast::channel::<()>(1);
     let (overlay_tx, _) = broadcast::channel::<String>(64);
 
@@ -120,7 +133,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let dcs_lua_shutdown = shutdown_tx.subscribe();
     let dcs_lua_overlay_tx = overlay_tx.clone();
-    let dcs_lua_handle = tokio::spawn(run_dcs_lua_server(dcs_lua_shutdown, dcs_lua_overlay_tx));
+    let dcs_lua_handle = tokio::spawn(run_dcs_lua_server(dcs_lua_shutdown, dcs_lua_overlay_tx, command_rx));
 
     println!("[Core] Ready. Press Ctrl+C to stop.");
 
@@ -340,13 +353,14 @@ async fn handle_agent_connection(
 async fn run_dcs_lua_server(
     shutdown: broadcast::Receiver<()>,
     overlay_tx: broadcast::Sender<String>,
+    command_rx: mpsc::Receiver<DcsCommand>,
 ) {
     let (event_tx, mut event_rx) = mpsc::channel::<DcsEvent>(32);
 
     let mut server = DcsLuaServer::new(event_tx);
 
     let server_task = tokio::spawn(async move {
-        if let Err(e) = server.run(shutdown).await {
+        if let Err(e) = server.run(shutdown, command_rx).await {
             println!("[DCS-Lua] Server error: {}", e);
         }
     });

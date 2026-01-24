@@ -94,6 +94,10 @@ impl ToolBridge {
         snapshot: &ContextSnapshot,
         request: &contracts::ToolRequest,
     ) -> Option<String> {
+        if request.intent == "COMMS.GROUND_POWER_ON" {
+            return None;
+        }
+
         let radio_selected = snapshot
             .radio
             .as_ref()
@@ -378,5 +382,17 @@ mod tests {
         for intent in contracts::SYSTEM_INTENTS {
             assert!(bridge.allowlist.contains(intent), "Missing: {}", intent);
         }
+    }
+
+    #[test]
+    fn test_ground_power_bypasses_radio_checks() {
+        let mut bridge = ToolBridge::new();
+        let snapshot = snapshot_with_radio(false, 0.0);
+        let request = make_request("COMMS.GROUND_POWER_ON");
+
+        let response = bridge.execute(&snapshot, request);
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
     }
 }
