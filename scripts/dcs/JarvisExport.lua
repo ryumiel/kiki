@@ -55,32 +55,38 @@ local function jarvisLog(level, message)
     end
 end
 
--- JSON encoding (handles both dkjson and JSON library styles)
 local function jsonEncode(data)
     if not JSON then
         return nil, "No JSON library available"
     end
-    if JSON.encode then
-        -- dkjson style
-        return JSON.encode(data)
-    elseif JSON.stringify then
-        -- Alternative style
-        return JSON.stringify(data)
+    local ok, result = pcall(function()
+        if JSON.encode then
+            return JSON:encode(data)
+        elseif JSON.stringify then
+            return JSON:stringify(data)
+        end
+    end)
+    if ok and result then
+        return result
     end
-    return nil, "Unknown JSON library"
+    return nil, "JSON encode failed"
 end
 
--- JSON decoding
 local function jsonDecode(str)
     if not JSON then
         return nil, "No JSON library available"
     end
-    if JSON.decode then
-        return JSON.decode(str)
-    elseif JSON.parse then
-        return JSON.parse(str)
+    local ok, result = pcall(function()
+        if JSON.decode then
+            return JSON:decode(str)
+        elseif JSON.parse then
+            return JSON:parse(str)
+        end
+    end)
+    if ok and result then
+        return result
     end
-    return nil, "Unknown JSON library"
+    return nil, "JSON decode failed"
 end
 
 -- Send a message to Jarvis Core
@@ -108,35 +114,30 @@ end
 -- Connect to Jarvis Core
 function jarvis.connect()
     jarvis.client = socket.tcp()
-    jarvis.client:settimeout(0) -- Non-blocking
+    jarvis.client:settimeout(1)
     
     local result, err = jarvis.client:connect(jarvis.host, jarvis.port)
     
-    -- Non-blocking connect returns nil, "timeout" on success
-    if result or err == "timeout" then
-        -- Check if actually connected
-        jarvis.client:settimeout(0.1)
-        local _, _, connectErr = jarvis.client:receive(0)
+    if result == 1 then
         jarvis.client:settimeout(0)
+        jarvis.connected = true
+        jarvisLog(log.INFO, "Connected to Jarvis Core at " .. jarvis.host .. ":" .. jarvis.port)
         
-        if connectErr == "timeout" or connectErr == nil then
-            jarvis.connected = true
-            jarvisLog(log.INFO, "Connected to Jarvis Core at " .. jarvis.host .. ":" .. jarvis.port)
-            
-            -- Send hello message
-            jarvis.send({
-                type = "hello",
-                version = jarvis.version,
-                source = "dcs"
-            })
-            
-            return true
-        end
+        jarvis.send({
+            type = "hello",
+            version = jarvis.version,
+            source = "dcs"
+        })
+        
+        return true
     end
     
+    jarvisLog(log.WARNING, "Failed to connect: " .. tostring(err))
     jarvis.connected = false
-    jarvis.client:close()
-    jarvis.client = nil
+    if jarvis.client then
+        jarvis.client:close()
+        jarvis.client = nil
+    end
     return false
 end
 
