@@ -1,5 +1,5 @@
 -- Jarvis DCS Integration Script
--- Install to: Saved Games\DCS\Scripts\Hooks\JarvisExport.lua
+-- Install to: Saved Games\DCS\Scripts\Hooks\JarvisHook.lua
 --
 -- This script establishes a TCP connection to the Jarvis Core service
 -- and enables bidirectional communication for:
