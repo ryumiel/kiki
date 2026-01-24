@@ -53,3 +53,24 @@ docs/
   - `$vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath`
   - `& "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation`
 - IPC smoke test script: `scripts/run-ipc-smoke.ps1`
+
+## Troubleshooting
+
+### "Address in use" error
+
+If you encounter "Address in use" errors when starting the Core or Agent Service, it means a zombie process is still holding the port. Use the following commands in PowerShell to kill them:
+
+```powershell
+taskkill /F /IM naval-aviation-core.exe
+taskkill /F /IM bun.exe
+```
+
+### DCS Hook (`JarvisHook.lua`)
+
+The DCS integration hook is typically located in `%USERPROFILE%\Saved Games\DCS\Scripts\Hooks\JarvisHook.lua` (or `DCS.openbeta`).
+
+**Environment Restrictions:**
+
+- The hook runs in the `GameGUI` environment.
+- The `timer` API is **not available** (`nil`) in this environment.
+- Use `socket.gettime()` for high-resolution timestamps instead of `timer.getTime()`.
