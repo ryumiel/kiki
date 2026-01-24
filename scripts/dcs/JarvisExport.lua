@@ -219,6 +219,133 @@ function jarvis.sendCommByIntent(intentId)
     return jarvis.sendCommKeySequence(sequence)
 end
 
+function jarvis.queryServiceProviders()
+    local result = {
+        tankers = {},
+        awacs = {},
+        atc = {},
+        fac = {}
+    }
+    
+    local playerSide = coalition.side.BLUE
+    local player = world.getPlayer()
+    if player then
+        playerSide = player:getCoalition()
+    end
+    
+    local function safeGetProviders(serviceType)
+        local ok, providers = pcall(coalition.getServiceProviders, playerSide, serviceType)
+        if ok and providers then return providers end
+        return {}
+    end
+    
+    for _, provider in ipairs(safeGetProviders(coalition.service.TANKER)) do
+        if provider.unit then
+            table.insert(result.tankers, {
+                callsign = provider.unit:getCallsign() or "Unknown",
+                frequency_hz = provider.frequency or 0,
+                modulation = provider.modulation == 0 and "AM" or "FM",
+                unit_id = provider.unit:getID()
+            })
+        end
+    end
+    
+    for _, provider in ipairs(safeGetProviders(coalition.service.AWACS)) do
+        if provider.unit then
+            table.insert(result.awacs, {
+                callsign = provider.unit:getCallsign() or "Unknown",
+                frequency_hz = provider.frequency or 0,
+                modulation = provider.modulation == 0 and "AM" or "FM",
+                unit_id = provider.unit:getID()
+            })
+        end
+    end
+    
+    for _, provider in ipairs(safeGetProviders(coalition.service.ATC)) do
+        if provider.unit then
+            table.insert(result.atc, {
+                callsign = provider.unit:getCallsign() or "Unknown",
+                frequency_hz = provider.frequency or 0,
+                modulation = provider.modulation == 0 and "AM" or "FM",
+                unit_id = provider.unit:getID()
+            })
+        end
+    end
+    
+    for _, provider in ipairs(safeGetProviders(coalition.service.FAC)) do
+        if provider.unit then
+            table.insert(result.fac, {
+                callsign = provider.unit:getCallsign() or "Unknown",
+                frequency_hz = provider.frequency or 0,
+                modulation = provider.modulation == 0 and "AM" or "FM",
+                unit_id = provider.unit:getID()
+            })
+        end
+    end
+    
+    return result
+end
+
+function jarvis.queryCarrierInfo()
+    local carriers = {}
+    
+    local playerSide = coalition.side.BLUE
+    local player = world.getPlayer()
+    if player then
+        playerSide = player:getCoalition()
+    end
+    
+    local ok, groups = pcall(coalition.getGroups, playerSide, Group.Category.SHIP)
+    if not ok or not groups then
+        return carriers
+    end
+    
+    for _, group in pairs(groups) do
+        local units = group:getUnits()
+        if units then
+            for _, unit in pairs(units) do
+                local typeName = unit:getTypeName() or ""
+                if typeName:find("CVN") or typeName:find("Stennis") or typeName:find("Forrestal") or typeName:find("Carrier") then
+                    local pos = unit:getPosition()
+                    local heading = 0
+                    if pos and pos.x then
+                        heading = math.deg(math.atan2(pos.x.z, pos.x.x))
+                        if heading < 0 then heading = heading + 360 end
+                    end
+                    
+                    table.insert(carriers, {
+                        callsign = unit:getCallsign() or "Unknown",
+                        unit_id = unit:getID(),
+                        position = unit:getPoint(),
+                        heading = heading,
+                        type_name = typeName
+                    })
+                end
+            end
+        end
+    end
+    
+    return carriers
+end
+
+function jarvis.queryRadioState()
+    local player = world.getPlayer()
+    if not player then
+        return { error = "No player unit" }
+    end
+    
+    local result = {}
+    local ok, comm = pcall(player.getCommunicator, player)
+    if ok and comm then
+        local freqOk, freqs = pcall(comm.getFrequenciesModulations, comm)
+        if freqOk and freqs then
+            result.frequencies = freqs
+        end
+    end
+    
+    return result
+end
+
 -- Process a command from Jarvis Core
 function jarvis.processCommand(cmd)
     local response = { 
@@ -244,7 +371,6 @@ function jarvis.processCommand(cmd)
         end
         
     elseif cmd.type == "query_state" then
-        -- Handle state queries (for Phase 24)
         response.success = true
         response.data = {}
         
@@ -254,6 +380,15 @@ function jarvis.processCommand(cmd)
                 theatre = DCS.getCurrentMission() and DCS.getCurrentMission().theatre or "unknown",
                 time = timer.getTime()
             }
+        elseif cmd.payload.query_type == "service_providers" then
+            response.data = jarvis.queryServiceProviders()
+        elseif cmd.payload.query_type == "carrier_info" then
+            response.data = jarvis.queryCarrierInfo()
+        elseif cmd.payload.query_type == "radio_state" then
+            response.data = jarvis.queryRadioState()
+        else
+            response.success = false
+            response.error = "Unknown query_type: " .. tostring(cmd.payload.query_type)
         end
         
     elseif cmd.type == "ping" then

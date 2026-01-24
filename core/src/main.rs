@@ -7,6 +7,7 @@ mod dcs_lua;
 mod ingest;
 mod jester;
 mod logging;
+mod mission;
 mod overlay;
 mod rules;
 mod runtime;
