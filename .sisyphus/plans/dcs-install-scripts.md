@@ -32,18 +32,18 @@ Create a PowerShell installation script and update documentation to support the 
 - `scripts/dcs/Jarvis/README.md`: Updated documentation with VAICOM-style export block.
 
 ### Definition of Done
-- [ ] Script successfully copies files to detected DCS instances.
-- [ ] Script handles missing directories by creating them.
-- [ ] Script prints clear instructions for `Export.lua` modification.
-- [ ] Documentation reflects the new export block pattern.
+- [x] Script successfully copies files to detected DCS instances.
+- [x] Script handles missing directories by creating them.
+- [x] Script prints clear instructions for `Export.lua` modification.
+- [x] Documentation reflects the new export block pattern.
 
 ### Must Have
-- Auto-detection of `Saved Games\DCS` and `Saved Games\DCS.openbeta`.
-- Overwrite warning/backup mechanism (or simple confirmation).
-- Clear console output for next steps.
+- [x] Auto-detection of `Saved Games\DCS` and `Saved Games\DCS.openbeta`.
+- [x] Overwrite warning/backup mechanism (or simple confirmation).
+- [x] Clear console output for next steps.
 
 ### Must NOT Have
-- Automatic editing of `Export.lua`.
+- [x] Automatic editing of `Export.lua`.
 
 ---
 
@@ -51,11 +51,11 @@ Create a PowerShell installation script and update documentation to support the 
 
 ### Manual Execution Verification
 **For PowerShell Script:**
-- [ ] Run: `powershell -ExecutionPolicy Bypass -File .\scripts\install-dcs-scripts.ps1`
-- [ ] Verify: Script detects DCS folders.
-- [ ] Verify: Script copies `JarvisHook.lua` to `Scripts/Hooks/`.
-- [ ] Verify: Script copies `Jarvis/` folder to `Scripts/Jarvis/`.
-- [ ] Verify: Script outputs the `Export.lua` block code.
+- [x] Run: `powershell -ExecutionPolicy Bypass -File .\scripts\install-dcs-scripts.ps1`
+- [x] Verify: Script detects DCS folders.
+- [x] Verify: Script copies `JarvisHook.lua` to `Scripts/Hooks/`.
+- [x] Verify: Script copies `Jarvis/` folder to `Scripts/Jarvis/`.
+- [x] Verify: Script outputs the `Export.lua` block code.
 
 ---
 
@@ -67,7 +67,7 @@ Create a PowerShell installation script and update documentation to support the 
 
 ## TODOs
 
-- [ ] 1. Create `scripts/install-dcs-scripts.ps1`
+- [x] 1. Create `scripts/install-dcs-scripts.ps1`
   **What to do**:
   - Implement auto-detection of `DCS` and `DCS.openbeta`.
   - Accept optional `-Path` parameter for custom Saved Games location.
@@ -82,7 +82,7 @@ Create a PowerShell installation script and update documentation to support the 
   - Source: `scripts/dcs/JarvisHook.lua`
   - Source: `scripts/dcs/Jarvis/`
 
-- [ ] 2. Update `scripts/dcs/Jarvis/README.md`
+- [x] 2. Update `scripts/dcs/Jarvis/README.md`
   **What to do**:
   - Update "Installation" section to reference the new script.
   - Replace the one-line `dofile` example with the safer block pattern.
@@ -95,5 +95,5 @@ Create a PowerShell installation script and update documentation to support the 
 ## Success Criteria
 
 ### Final Checklist
-- [ ] `install-dcs-scripts.ps1` exists and works.
-- [ ] `README.md` shows the safe export block.
+- [x] `install-dcs-scripts.ps1` exists and works.
+- [x] `README.md` shows the safe export block.

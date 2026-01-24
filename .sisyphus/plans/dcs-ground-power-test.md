@@ -239,6 +239,6 @@ bun scripts/trigger-tool.ts
 ```
 
 ### Final Checklist
-- [ ] Core compiles and runs.
-- [ ] Mock DCS receives command and sends response.
-- [ ] Tests pass.
+- [x] Core compiles and runs.
+- [x] Mock DCS receives command and sends response.
+- [x] Tests pass.
