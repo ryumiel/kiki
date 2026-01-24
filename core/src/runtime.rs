@@ -9,7 +9,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::checklists::runner::ChecklistEngine;
 use crate::context::ContextSnapshot;
-use crate::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
+use crate::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION};
 use crate::dcs_lua::{DcsEvent, DcsLuaServer};
 use crate::ingest::IngestCoordinator;
 use crate::logging::EventLogger;
@@ -107,6 +107,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let runtime = Arc::new(RwLock::new(CoreRuntime::new()));
     let (shutdown_tx, _) = broadcast::channel::<()>(1);
+    let (overlay_tx, _) = broadcast::channel::<String>(64);
 
     let udp_runtime = runtime.clone();
     let udp_shutdown = shutdown_tx.subscribe();
@@ -114,10 +115,12 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let ws_runtime = runtime.clone();
     let ws_shutdown = shutdown_tx.subscribe();
-    let ws_handle = tokio::spawn(run_ws_server(ws_runtime, ws_shutdown));
+    let ws_overlay_tx = overlay_tx.clone();
+    let ws_handle = tokio::spawn(run_ws_server(ws_runtime, ws_shutdown, ws_overlay_tx));
 
     let dcs_lua_shutdown = shutdown_tx.subscribe();
-    let dcs_lua_handle = tokio::spawn(run_dcs_lua_server(dcs_lua_shutdown));
+    let dcs_lua_overlay_tx = overlay_tx.clone();
+    let dcs_lua_handle = tokio::spawn(run_dcs_lua_server(dcs_lua_shutdown, dcs_lua_overlay_tx));
 
     println!("[Core] Ready. Press Ctrl+C to stop.");
 
@@ -199,6 +202,7 @@ async fn run_udp_listener(
 async fn run_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
+    overlay_tx: broadcast::Sender<String>,
 ) {
     let addr: SocketAddr = format!("127.0.0.1:{}", WS_SERVER_PORT).parse().unwrap();
 
@@ -217,10 +221,11 @@ async fn run_ws_server(
             result = listener.accept() => {
                 match result {
                     Ok((stream, peer)) => {
-                        println!("[WS] Agent connected from {}", peer);
+                        println!("[WS] Client connected from {}", peer);
                         let conn_runtime = runtime.clone();
                         let conn_shutdown = shutdown.resubscribe();
-                        tokio::spawn(handle_agent_connection(stream, conn_runtime, conn_shutdown));
+                        let conn_overlay_rx = overlay_tx.subscribe();
+                        tokio::spawn(handle_agent_connection(stream, conn_runtime, conn_shutdown, conn_overlay_rx));
                     }
                     Err(e) => {
                         println!("[WS] Accept error: {}", e);
@@ -239,6 +244,7 @@ async fn handle_agent_connection(
     stream: tokio::net::TcpStream,
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
+    mut overlay_rx: broadcast::Receiver<String>,
 ) {
     let ws_stream = match tokio_tungstenite::accept_async(stream).await {
         Ok(ws) => ws,
@@ -262,9 +268,19 @@ async fn handle_agent_connection(
     let (response_tx, mut response_rx) = mpsc::channel::<String>(32);
 
     let write_task = tokio::spawn(async move {
-        while let Some(msg) = response_rx.recv().await {
-            if write.send(Message::Text(msg)).await.is_err() {
-                break;
+        loop {
+            tokio::select! {
+                Some(msg) = response_rx.recv() => {
+                    if write.send(Message::Text(msg)).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(overlay_msg) = overlay_rx.recv() => {
+                    if write.send(Message::Text(overlay_msg)).await.is_err() {
+                        break;
+                    }
+                }
+                else => break,
             }
         }
     });
@@ -281,7 +297,7 @@ async fn handle_agent_connection(
                                         println!("[WS] Version mismatch: {} vs {}", version, CONTRACT_VERSION);
                                         break;
                                     }
-                                    println!("[WS] Agent handshake: role={}", role);
+                                    println!("[WS] Client handshake: role={}", role);
                                 }
                                 AgentEnvelope::ToolRequest { payload } => {
                                     let mut rt = runtime.write().await;
@@ -300,7 +316,7 @@ async fn handle_agent_connection(
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => {
-                        println!("[WS] Agent disconnected.");
+                        println!("[WS] Client disconnected.");
                         break;
                     }
                     Some(Err(e)) => {
@@ -321,7 +337,10 @@ async fn handle_agent_connection(
     let _ = write_task.await;
 }
 
-async fn run_dcs_lua_server(shutdown: broadcast::Receiver<()>) {
+async fn run_dcs_lua_server(
+    shutdown: broadcast::Receiver<()>,
+    overlay_tx: broadcast::Sender<String>,
+) {
     let (event_tx, mut event_rx) = mpsc::channel::<DcsEvent>(32);
 
     let mut server = DcsLuaServer::new(event_tx);
@@ -356,10 +375,19 @@ async fn run_dcs_lua_server(shutdown: broadcast::Receiver<()>) {
                 );
             }
             DcsEvent::Message { payload } => {
-                println!(
-                    "[DCS-Lua] Message from {:?}: {}",
-                    payload.sender, payload.text
-                );
+                let sender = payload.sender.as_deref().unwrap_or("Unknown");
+                println!("[DCS-Lua] Message from {}: {}", sender, payload.text);
+
+                let subtitle = OverlayPayload::Subtitle {
+                    version: CONTRACT_VERSION.to_string(),
+                    text: format!("[{}] {}", sender, payload.text),
+                    severity: Some(OverlaySeverity::Info),
+                    trace_id: None,
+                };
+                let envelope = AgentEnvelope::Overlay { payload: subtitle };
+                if let Ok(json) = serde_json::to_string(&envelope) {
+                    let _ = overlay_tx.send(json);
+                }
             }
         }
     }

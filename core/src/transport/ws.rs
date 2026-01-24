@@ -8,7 +8,9 @@ use tungstenite::{connect, Message, WebSocket};
 use url::Url;
 use uuid::Uuid;
 
-use crate::contracts::{ToolRequest, ToolResponse, ToolSchemaValidator, CONTRACT_VERSION};
+use crate::contracts::{
+    OverlayPayload, ToolRequest, ToolResponse, ToolSchemaValidator, CONTRACT_VERSION,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -19,6 +21,7 @@ pub enum AgentEnvelope {
     Transcript { text: String },
     Health { timestamp: String },
     HealthAck { timestamp: String },
+    Overlay { payload: OverlayPayload },
 }
 
 #[derive(Debug, Clone)]
