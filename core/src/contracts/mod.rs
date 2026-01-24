@@ -21,7 +21,7 @@ pub const BLOCKED_REASONS: [&str; 10] = [
     "MISSING_SLOTS",
 ];
 
-pub const COMMS_INTENTS: [&str; 12] = [
+pub const COMMS_INTENTS: [&str; 13] = [
     "COMMS.TANKER_REQUEST_REFUEL",
     "COMMS.BALL_CALL",
     "COMMS.MARSHAL_CHECKIN",
@@ -34,12 +34,20 @@ pub const COMMS_INTENTS: [&str; 12] = [
     "COMMS.TOWER_TAKEOFF_REQUEST",
     "COMMS.WINGMAN_REJOIN",
     "COMMS.WINGMAN_ENGAGE_BANDITS",
+    "COMMS.GROUND_POWER_ON",
 ];
 
-pub const CHECKLIST_INTENTS: [&str; 4] =
-    ["CHK.STARTUP", "CHK.TAKEOFF", "CHK.LANDING", "CHK.REFUEL"];
+pub const CHECKLIST_INTENTS: [&str; 4] = [
+    "CHK.STARTUP",
+    "CHK.TAKEOFF",
+    "CHK.LANDING",
+    "CHK.REFUEL",
+];
 
-pub const SYSTEM_INTENTS: [&str; 2] = ["SYS.RESET_SEAT_POSITION", "SYS.TOGGLE_PERF_OVERLAY"];
+pub const SYSTEM_INTENTS: [&str; 2] = [
+    "SYS.RESET_SEAT_POSITION",
+    "SYS.TOGGLE_PERF_OVERLAY",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
