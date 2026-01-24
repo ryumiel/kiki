@@ -11,6 +11,10 @@ pub enum DcsCommand {
         id: String,
         payload: QueryStatePayload,
     },
+    JesterCommand {
+        id: String,
+        payload: JesterCommandPayload,
+    },
     Ping {
         id: String,
     },
@@ -27,6 +31,13 @@ pub struct DeviceActionPayload {
 #[derive(Debug, Clone, Serialize)]
 pub struct QueryStatePayload {
     pub query_type: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct JesterCommandPayload {
+    pub sequence: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,5 +158,21 @@ mod tests {
             }
             _ => panic!("Expected MissionChange event"),
         }
+    }
+
+    #[test]
+    fn serialize_jester_command() {
+        let cmd = DcsCommand::JesterCommand {
+            id: "jester_001".to_string(),
+            payload: JesterCommandPayload {
+                sequence: vec![1, 1],
+                intent_id: Some("JESTER.RADAR_TWS_AUTO".to_string()),
+            },
+        };
+
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("\"type\":\"jester_command\""));
+        assert!(json.contains("\"sequence\":[1,1]"));
+        assert!(json.contains("JESTER.RADAR_TWS_AUTO"));
     }
 }

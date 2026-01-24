@@ -4,6 +4,7 @@
 -- This script establishes a TCP connection to the Jarvis Core service
 -- and enables bidirectional communication for:
 -- - Cockpit device actions (Jester, switches, etc.)
+-- - Jester AI RIO control via wheel menu
 -- - Comm menu automation
 -- - State queries (mission context, radio state)
 -- - Event notifications (mission load, messages)
@@ -36,6 +37,12 @@ local jarvis = {
     last_reconnect = 0,
     version = "1.0.0"
 }
+
+-- Jester AI RIO constants (Device 62)
+local JESTER_DEVICE = 62
+local JESTER_WHEEL_OPEN = 3550
+local JESTER_WHEEL_CLOSE = 3725
+local JESTER_OPTION_DELAY = 0.12  -- Delay between menu selections (seconds)
 
 -- Logging helper
 local function jarvisLog(level, message)
@@ -139,6 +146,33 @@ function jarvis.disconnect()
     jarvis.buffer = ""
 end
 
+function jarvis.executeJesterSequence(sequence)
+    if not sequence or #sequence == 0 then
+        return { success = false, error = "Empty sequence" }
+    end
+    
+    local device = GetDevice(JESTER_DEVICE)
+    if not device then
+        return { success = false, error = "Jester device not available" }
+    end
+    
+    device:performClickableAction(JESTER_WHEEL_OPEN, 1)
+    
+    for i, option in ipairs(sequence) do
+        local selectCommand = JESTER_WHEEL_OPEN + option
+        timer.scheduleFunction(function()
+            local dev = GetDevice(JESTER_DEVICE)
+            if dev then
+                dev:performClickableAction(selectCommand, -1)
+            end
+            return nil
+        end, nil, timer.getTime() + JESTER_OPTION_DELAY * i)
+    end
+    
+    jarvisLog(log.INFO, "Jester sequence: [" .. table.concat(sequence, ", ") .. "]")
+    return { success = true }
+end
+
 -- Process a command from Jarvis Core
 function jarvis.processCommand(cmd)
     local response = { 
@@ -180,6 +214,11 @@ function jarvis.processCommand(cmd)
         -- Health check
         response.success = true
         response.data = { pong = true, time = timer.getTime() }
+        
+    elseif cmd.type == "jester_command" then
+        local result = jarvis.executeJesterSequence(cmd.payload.sequence)
+        response.success = result.success
+        response.error = result.error
         
     else
         response.error = "Unknown command type: " .. tostring(cmd.type)

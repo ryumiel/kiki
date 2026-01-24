@@ -4,6 +4,7 @@ mod contracts;
 mod dcs_bios;
 mod dcs_lua;
 mod ingest;
+mod jester;
 mod logging;
 mod overlay;
 mod rules;

@@ -1,0 +1,142 @@
+{
+  "version": "1.0.0",
+  "intents": [
+    {
+      "id": "JESTER.RADAR_TWS_AUTO",
+      "category": "radar",
+      "triggers": ["tws auto", "track while scan", "tws"],
+      "sequence": [1, 1],
+      "description": "Set radar to TWS Auto mode",
+      "voice_feedback": "Jester: Switching to TWS Auto"
+    },
+    {
+      "id": "JESTER.RADAR_RWS",
+      "category": "radar",
+      "triggers": ["rws", "range while scan"],
+      "sequence": [1, 2],
+      "description": "Set radar to RWS mode",
+      "voice_feedback": "Jester: RWS selected"
+    },
+    {
+      "id": "JESTER.RADAR_PULSE_STT",
+      "category": "radar",
+      "triggers": ["pulse stt", "pulse single target"],
+      "sequence": [1, 3],
+      "description": "Set radar to Pulse STT mode",
+      "voice_feedback": "Jester: Pulse STT"
+    },
+    {
+      "id": "JESTER.RADAR_PD_STT",
+      "category": "radar",
+      "triggers": ["pd stt", "pulse doppler stt"],
+      "sequence": [1, 4],
+      "description": "Set radar to PD STT mode",
+      "voice_feedback": "Jester: PD STT"
+    },
+    {
+      "id": "JESTER.RADAR_SPOTLIGHT",
+      "category": "radar",
+      "triggers": ["spotlight", "lock target", "stt"],
+      "sequence": [1, 5],
+      "description": "Lock target in Spotlight mode",
+      "voice_feedback": "Jester: Spotlight, looking"
+    },
+    {
+      "id": "JESTER.WEAPON_PHOENIX",
+      "category": "weapons",
+      "triggers": ["phoenix", "select phoenix", "aim-54", "aim 54"],
+      "sequence": [2, 1],
+      "description": "Select AIM-54 Phoenix missile",
+      "voice_feedback": "Jester: Phoenix selected"
+    },
+    {
+      "id": "JESTER.WEAPON_SPARROW",
+      "category": "weapons",
+      "triggers": ["sparrow", "select sparrow", "aim-7", "aim 7"],
+      "sequence": [2, 2],
+      "description": "Select AIM-7 Sparrow missile",
+      "voice_feedback": "Jester: Sparrow ready"
+    },
+    {
+      "id": "JESTER.WEAPON_SIDEWINDER",
+      "category": "weapons",
+      "triggers": ["sidewinder", "select sidewinder", "aim-9", "aim 9", "heaters"],
+      "sequence": [2, 3],
+      "description": "Select AIM-9 Sidewinder missile",
+      "voice_feedback": "Jester: Heaters selected"
+    },
+    {
+      "id": "JESTER.WEAPON_GUN",
+      "category": "weapons",
+      "triggers": ["guns", "gun", "vulcan", "select gun"],
+      "sequence": [2, 4],
+      "description": "Select M61 Vulcan gun",
+      "voice_feedback": "Jester: Guns guns guns"
+    },
+    {
+      "id": "JESTER.NAV_TACAN",
+      "category": "navigation",
+      "triggers": ["tune tacan", "tacan", "set tacan"],
+      "sequence": [3, 1],
+      "description": "Open TACAN tuning menu",
+      "voice_feedback": "Jester: TACAN, go ahead",
+      "slots": ["tacan_channel"]
+    },
+    {
+      "id": "JESTER.NAV_WPT_NEXT",
+      "category": "navigation",
+      "triggers": ["next waypoint", "waypoint next"],
+      "sequence": [3, 2, 1],
+      "description": "Select next waypoint",
+      "voice_feedback": "Jester: Next waypoint"
+    },
+    {
+      "id": "JESTER.NAV_WPT_PREV",
+      "category": "navigation",
+      "triggers": ["previous waypoint", "waypoint previous", "last waypoint"],
+      "sequence": [3, 2, 2],
+      "description": "Select previous waypoint",
+      "voice_feedback": "Jester: Previous waypoint"
+    },
+    {
+      "id": "JESTER.DATALINK_ON",
+      "category": "datalink",
+      "triggers": ["datalink on", "link on", "link 4 on"],
+      "sequence": [4, 1],
+      "description": "Enable Link-4A datalink",
+      "voice_feedback": "Jester: Datalink active"
+    },
+    {
+      "id": "JESTER.DATALINK_OFF",
+      "category": "datalink",
+      "triggers": ["datalink off", "link off", "link 4 off"],
+      "sequence": [4, 2],
+      "description": "Disable Link-4A datalink",
+      "voice_feedback": "Jester: Datalink off"
+    },
+    {
+      "id": "JESTER.CM_CHAFF",
+      "category": "countermeasures",
+      "triggers": ["chaff", "dispense chaff"],
+      "sequence": [5, 1],
+      "description": "Dispense chaff",
+      "voice_feedback": "Jester: Chaff away"
+    },
+    {
+      "id": "JESTER.CM_FLARE",
+      "category": "countermeasures",
+      "triggers": ["flare", "dispense flare", "flares"],
+      "sequence": [5, 2],
+      "description": "Dispense flares",
+      "voice_feedback": "Jester: Flares away"
+    },
+    {
+      "id": "JESTER.CREW_EJECT_WARNING",
+      "category": "crew",
+      "triggers": ["eject warning", "eject eject", "punch out"],
+      "sequence": [6, 1],
+      "description": "Issue eject warning to RIO",
+      "voice_feedback": "Jester: Eject eject eject!"
+    }
+  ]
+}

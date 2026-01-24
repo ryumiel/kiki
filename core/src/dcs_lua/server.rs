@@ -45,6 +45,7 @@ impl DcsLuaServer {
         let id = match &command {
             DcsCommand::DeviceAction { id, .. } => id.clone(),
             DcsCommand::QueryState { id, .. } => id.clone(),
+            DcsCommand::JesterCommand { id, .. } => id.clone(),
             DcsCommand::Ping { id } => id.clone(),
         };
 

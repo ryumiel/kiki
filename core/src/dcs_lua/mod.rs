@@ -4,8 +4,8 @@ pub mod server;
 
 pub use commands::DcsCommandBuilder;
 pub use protocol::{
-    DcsCommand, DcsEvent, DcsResponse, DeviceActionPayload, HelloPayload, MissionChangePayload,
-    QueryStatePayload,
+    DcsCommand, DcsEvent, DcsResponse, DeviceActionPayload, HelloPayload, JesterCommandPayload,
+    MissionChangePayload, QueryStatePayload,
 };
 pub use server::DcsLuaServer;
 
