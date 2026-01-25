@@ -165,6 +165,23 @@ function jarvis.flushMessages()
     messageQueue = {}
 end
 
+-- Intent to World Message ID mapping
+local INTENT_TO_WMSG = {
+    ["COMMS.GROUND_POWER_ON"] = 4174,
+    ["COMMS.TANKER_REQUEST_REFUEL"] = 4125,
+    ["COMMS.TANKER_READY_PRECONTACT"] = 4127,
+    ["COMMS.TANKER_REFUELING_COMPLETE"] = 4128,
+    ["COMMS.AWACS_DECLARE"] = 4121,
+    ["COMMS.AWACS_PICTURE"] = 4122,
+    ["COMMS.ATC_INBOUND"] = 4105,
+    ["COMMS.ATC_REQUEST_LANDING"] = 4107,
+    ["COMMS.MARSHAL_CHECKIN"] = 4188,
+    ["COMMS.BALL_CALL"] = 4198,
+    ["COMMS.WINGMAN_ATTACK"] = 4003,
+    ["COMMS.WINGMAN_COVER"] = 4020,
+    ["COMMS.WINGMAN_REJOIN"] = 4039
+}
+
 -- Process a command from Jarvis Core
 function jarvis.processCommand(cmd)
     local response = {
@@ -187,6 +204,25 @@ function jarvis.processCommand(cmd)
     elseif cmd.type == "ping" then
         response.success = true
         response.data = { pong = true, time = socket.gettime() }
+    elseif cmd.type == "comm_send" then
+        if cmd.payload and cmd.payload.intent_id then
+            local intent_id = cmd.payload.intent_id
+            local wMsgId = INTENT_TO_WMSG[intent_id]
+            if wMsgId then
+                local pComm = DCS.getPlayerCommunicator()
+                if pComm then
+                    pComm:sendRawMessage(wMsgId, {})
+                    response.success = true
+                    response.data = { intent_id = intent_id, wMsgId = wMsgId }
+                else
+                    response.error = "Failed to get player communicator"
+                end
+            else
+                response.error = "Unknown intent_id: " .. tostring(intent_id)
+            end
+        else
+            response.error = "Missing intent_id in comm_send payload"
+        end
     else
         response.error = "Unknown command type: " .. tostring(cmd.type)
         jarvisLog(log.WARNING, response.error)
