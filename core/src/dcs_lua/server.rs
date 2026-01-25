@@ -53,7 +53,7 @@ impl DcsLuaServer {
             DcsCommand::DeviceAction { .. } => CommandTarget::Export,
             DcsCommand::QueryState { .. } => CommandTarget::Hook,
             DcsCommand::JesterCommand { .. } => CommandTarget::Export,
-            DcsCommand::CommSend { .. } => CommandTarget::Export,
+            DcsCommand::CommSend { .. } => CommandTarget::Hook,
             DcsCommand::Ping { .. } => CommandTarget::Both,
         }
     }
