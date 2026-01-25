@@ -2,20 +2,290 @@
 -- Install: Copy Jarvis folder to Scripts/Jarvis/
 -- Add to Export.lua: dofile(lfs.writedir()..[[Scripts\Jarvis\Jarvis.lua]])
 
+log.write("JARVIS_EXPORT", log.INFO, "Script loading...")
+
+local status, err = pcall(function()
 local socket = require("socket")
 
--- Try to load JSON library (DCS includes dkjson)
-local JSON
-do
-    local ok, lib = pcall(require, "dkjson")
-    if ok then
-        JSON = lib
-    else
-        ok, lib = pcall(require, "JSON")
-        if ok then
-            JSON = lib
+-- Inlined JSON library (rxi/json.lua style)
+local JSON = (function()
+    local json = { _version = "0.1.2" }
+
+    local encode
+
+    local escape_char_map = {
+        ["\\"] = "\\\\",
+        ["\""] = "\\\"",
+        ["\b"] = "\\b",
+        ["\f"] = "\\f",
+        ["\n"] = "\\n",
+        ["\r"] = "\\r",
+        ["\t"] = "\\t"
+    }
+
+    local escape_char_map_inv = { ["/"] = "/" }
+    for k, v in pairs(escape_char_map) do
+        escape_char_map_inv[v] = k
+    end
+
+    local function escape_char(c)
+        return escape_char_map[c] or string.format("\\u%04x", c:byte())
+    end
+
+    local function encode_nil()
+        return "null"
+    end
+
+    local function encode_table(val, stack)
+        local res = {}
+        stack = stack or {}
+
+        if stack[val] then
+            error("circular reference")
+        end
+
+        stack[val] = true
+
+        if rawget(val, 1) ~= nil or next(val) == nil then
+            local n = 0
+            for _, v in ipairs(val) do
+                n = n + 1
+                res[n] = encode(v, stack)
+            end
+            stack[val] = nil
+            return "[" .. table.concat(res, ",") .. "]"
+        end
+
+        for k, v in pairs(val) do
+            if type(k) ~= "string" then
+                error("invalid table: mixed or invalid key types")
+            end
+            res[#res + 1] = encode(k, stack) .. ":" .. encode(v, stack)
+        end
+
+        stack[val] = nil
+        return "{" .. table.concat(res, ",") .. "}"
+    end
+
+    local function encode_string(val)
+        return "\"" .. val:gsub("[%z\1-\31\\\"]", escape_char) .. "\""
+    end
+
+    local function encode_number(val)
+        if val ~= val or val <= -math.huge or val >= math.huge then
+            error("unexpected number value")
+        end
+        return string.format("%.14g", val)
+    end
+
+    local type_func_map = {
+        ["nil"] = encode_nil,
+        ["table"] = encode_table,
+        ["string"] = encode_string,
+        ["number"] = encode_number,
+        ["boolean"] = tostring
+    }
+
+    encode = function(val, stack)
+        local t = type(val)
+        local f = type_func_map[t]
+        if f then
+            return f(val, stack)
+        end
+        error("unexpected type: " .. t)
+    end
+
+    local function next_char(str, idx, set, negate)
+        for i = idx, #str do
+            if set[str:sub(i, i)] ~= negate then
+                return i
+            end
+        end
+        return #str + 1
+    end
+
+    local function decode_error(str, idx, msg)
+        error(string.format("%s at position %d", msg, idx))
+    end
+
+    local function codepoint_to_utf8(n)
+        if n <= 0x7f then
+            return string.char(n)
+        elseif n <= 0x7ff then
+            return string.char(0xc0 + math.floor(n / 0x40), 0x80 + (n % 0x40))
+        elseif n <= 0xffff then
+            return string.char(
+                0xe0 + math.floor(n / 0x1000),
+                0x80 + (math.floor(n / 0x40) % 0x40),
+                0x80 + (n % 0x40)
+            )
+        elseif n <= 0x10ffff then
+            return string.char(
+                0xf0 + math.floor(n / 0x40000),
+                0x80 + (math.floor(n / 0x1000) % 0x40),
+                0x80 + (math.floor(n / 0x40) % 0x40),
+                0x80 + (n % 0x40)
+            )
+        end
+        error(string.format("invalid unicode codepoint '%x'", n))
+    end
+
+    local function parse_unicode_escape(s)
+        local n1 = tonumber(s:sub(1, 4), 16)
+        local n2 = tonumber(s:sub(7, 10), 16)
+        if n2 then
+            return codepoint_to_utf8((n1 - 0xd800) * 0x400 + (n2 - 0xdc00) + 0x10000)
+        end
+        return codepoint_to_utf8(n1)
+    end
+
+    local function parse_string(str, i)
+        local res = ""
+        local j = i + 1
+        while j <= #str do
+            local c = str:sub(j, j)
+            if c == "\"" then
+                return res, j + 1
+            elseif c == "\\" then
+                local nxt = str:sub(j + 1, j + 1)
+                if nxt == "u" then
+                    local hex = str:sub(j + 2, j + 5)
+                    local esc = "\\u" .. hex
+                    if hex:match("%x%x%x%x") then
+                        if str:sub(j + 6, j + 7) == "\\u" then
+                            esc = esc .. str:sub(j + 6, j + 11)
+                            if esc:match("^\\u%d%x%x%x\\u%d%x%x%x$") then
+                                res = res .. parse_unicode_escape(esc)
+                                j = j + 12
+                            else
+                                decode_error(str, j, "invalid unicode escape")
+                            end
+                        else
+                            res = res .. parse_unicode_escape(esc)
+                            j = j + 6
+                        end
+                    else
+                        decode_error(str, j, "invalid unicode escape")
+                    end
+                else
+                    if escape_char_map_inv["\\" .. nxt] then
+                        res = res .. escape_char_map_inv["\\" .. nxt]
+                        j = j + 2
+                    else
+                        decode_error(str, j, "invalid escape char '" .. nxt .. "'")
+                    end
+                end
+            else
+                res = res .. c
+                j = j + 1
+            end
+        end
+        decode_error(str, i, "expected closing quote")
+    end
+
+    local function parse_number(str, i)
+        local x = next_char(str, i, { [" "] = true, ["\t"] = true, ["\r"] = true, ["\n"] = true, [","] = true, ["]"] = true, ["}"] = true }, true)
+        local s = str:sub(i, x - 1)
+        local n = tonumber(s)
+        if not n then
+            decode_error(str, i, "invalid number '" .. s .. "'")
+        end
+        return n, x
+    end
+
+    local function parse_literal(str, i)
+        if str:sub(i, i + 3) == "null" then
+            return nil, i + 4
+        elseif str:sub(i, i + 3) == "true" then
+            return true, i + 4
+        elseif str:sub(i, i + 4) == "false" then
+            return false, i + 5
+        end
+        decode_error(str, i, "invalid literal")
+    end
+
+    local function parse_array(str, i)
+        local res = {}
+        local j = i + 1
+        while j <= #str do
+            j = next_char(str, j, { [" "] = true, ["\t"] = true, ["\r"] = true, ["\n"] = true }, true)
+            if str:sub(j, j) == "]" then
+                return res, j + 1
+            end
+            local val
+            val, j = json.decode(str, j)
+            res[#res + 1] = val
+            j = next_char(str, j, { [" "] = true, ["\t"] = true, ["\r"] = true, ["\n"] = true }, true)
+            local c = str:sub(j, j)
+            if c == "]" then
+                return res, j + 1
+            elseif c ~= "," then
+                decode_error(str, j, "expected ']' or ','")
+            end
+            j = j + 1
+        end
+        decode_error(str, i, "expected closing bracket")
+    end
+
+    local function parse_object(str, i)
+        local res = {}
+        local j = i + 1
+        while j <= #str do
+            j = next_char(str, j, { [" "] = true, ["\t"] = true, ["\r"] = true, ["\n"] = true }, true)
+            if str:sub(j, j) == "}" then
+                return res, j + 1
+            end
+            if str:sub(j, j) ~= "\"" then
+                decode_error(str, j, "expected string key")
+            end
+            local key
+            key, j = parse_string(str, j)
+            j = next_char(str, j, { [" "] = true, ["\t"] = true, ["\r"] = true, ["\n"] = true }, true)
+            if str:sub(j, j) ~= ":" then
+                decode_error(str, j, "expected ':'")
+            end
+            j = next_char(str, j + 1, { [" "] = true, ["\t"] = true, ["\r"] = true, ["\n"] = true }, true)
+            local val
+            val, j = json.decode(str, j)
+            res[key] = val
+            j = next_char(str, j, { [" "] = true, ["\t"] = true, ["\r"] = true, ["\n"] = true }, true)
+            local c = str:sub(j, j)
+            if c == "}" then
+                return res, j + 1
+            elseif c ~= "," then
+                decode_error(str, j, "expected '}' or ','")
+            end
+            j = j + 1
+        end
+        decode_error(str, i, "expected closing brace")
+    end
+
+    function json.encode(val)
+        return encode(val)
+    end
+
+    function json.decode(str, idx)
+        idx = idx or 1
+        idx = next_char(str, idx, { [" "] = true, ["\t"] = true, ["\r"] = true, ["\n"] = true }, true)
+        local c = str:sub(idx, idx)
+        if c == "{" then
+            return parse_object(str, idx)
+        elseif c == "[" then
+            return parse_array(str, idx)
+        elseif c == "\"" then
+            return parse_string(str, idx)
+        elseif c == "-" or c:match("%d") then
+            return parse_number(str, idx)
+        else
+            return parse_literal(str, idx)
         end
     end
+
+    return json
+end)()
+
+if log and log.write then
+    log.write("JARVIS_EXPORT", log.INFO, "JSON library inlined successfully")
 end
 
 local jarvis = {
@@ -39,15 +309,8 @@ local function jarvisLog(level, message)
 end
 
 local function jsonEncode(data)
-    if not JSON then
-        return nil, "No JSON library available"
-    end
     local ok, result = pcall(function()
-        if JSON.encode then
-            return JSON:encode(data)
-        elseif JSON.stringify then
-            return JSON:stringify(data)
-        end
+        return JSON.encode(data)
     end)
     if ok and result then
         return result
@@ -56,15 +319,8 @@ local function jsonEncode(data)
 end
 
 local function jsonDecode(str)
-    if not JSON then
-        return nil, "No JSON library available"
-    end
     local ok, result = pcall(function()
-        if JSON.decode then
-            return JSON:decode(str)
-        elseif JSON.parse then
-            return JSON:parse(str)
-        end
+        return JSON.decode(str)
     end)
     if ok and result then
         return result
@@ -484,3 +740,8 @@ _G.JarvisExport = {
 }
 
 jarvisLog(log.INFO, "Jarvis Export client v" .. jarvis.version .. " loaded")
+end)
+
+if not status then
+    log.write("JARVIS_EXPORT", log.ERROR, "CRITICAL ERROR: " .. tostring(err))
+end
