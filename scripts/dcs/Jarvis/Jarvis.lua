@@ -304,7 +304,7 @@ local messageQueue = {}
 
 local function jarvisLog(level, message)
     if log and log.write then
-        log.write("JARVIS", level, message)
+        log.write("JARVIS_EXPORT", level, message)
     end
 end
 
@@ -328,10 +328,14 @@ local function jsonDecode(str)
     return nil, "JSON decode failed"
 end
 
-function jarvis.queueKeyAction(keyCode, isDown, executeTime)
+function jarvis.queueCommand(commandId, value, executeTime)
+    local resolvedValue = value
+    if resolvedValue == nil then
+        resolvedValue = 1
+    end
     table.insert(commandQueue, {
-        keyCode = keyCode,
-        isDown = isDown,
+        commandId = commandId,
+        value = resolvedValue,
         executeTime = executeTime
     })
 end
@@ -352,12 +356,8 @@ function jarvis.processCommandQueue()
     local remaining = {}
     for _, item in ipairs(commandQueue) do
         if now >= item.executeTime then
-            if item.keyCode then
-                if item.isDown then
-                    Input.keyDown(item.keyCode)
-                else
-                    Input.keyUp(item.keyCode)
-                end
+            if item.commandId then
+                LoSetCommand(item.commandId, item.value)
             elseif item.action then
                 local ok, err = pcall(item.action)
                 if not ok then
@@ -377,20 +377,36 @@ local JESTER_WHEEL_OPEN = 3550
 local JESTER_WHEEL_CLOSE = 3725
 local JESTER_OPTION_DELAY = 0.12
 
+local COMM_COMMAND_IDS = {
+    MENU = 179,
+    F1 = 176,
+    F2 = 177,
+    F3 = 178,
+    F4 = 179,
+    F5 = 180,
+    F6 = 181,
+    F7 = 182,
+    F8 = 183,
+    F9 = 184,
+    F10 = 185,
+    F11 = 186,
+    F12 = 187
+}
+
 local COMM_MAPPINGS = {
-    ["COMMS.TANKER_REQUEST_REFUEL"] = {8, 1, 1},
-    ["COMMS.TANKER_READY_PRECONTACT"] = {8, 1, 2},
-    ["COMMS.TANKER_REFUELING_COMPLETE"] = {8, 1, 4},
-    ["COMMS.AWACS_DECLARE"] = {8, 2, 1},
-    ["COMMS.AWACS_PICTURE"] = {8, 2, 2},
-    ["COMMS.ATC_INBOUND"] = {8, 3, 1},
-    ["COMMS.ATC_REQUEST_LANDING"] = {8, 3, 2},
-    ["COMMS.MARSHAL_CHECKIN"] = {8, 4, 1},
-    ["COMMS.BALL_CALL"] = {8, 4, 4},
-    ["COMMS.WINGMAN_ATTACK"] = {1, 1},
-    ["COMMS.WINGMAN_COVER"] = {1, 2},
-    ["COMMS.WINGMAN_REJOIN"] = {1, 3},
-    ["COMMS.GROUND_POWER_ON"] = {8, 2, 1}
+    ["COMMS.TANKER_REQUEST_REFUEL"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F1},
+    ["COMMS.TANKER_READY_PRECONTACT"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F2},
+    ["COMMS.TANKER_REFUELING_COMPLETE"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F4},
+    ["COMMS.AWACS_DECLARE"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F2, COMM_COMMAND_IDS.F1},
+    ["COMMS.AWACS_PICTURE"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F2, COMM_COMMAND_IDS.F2},
+    ["COMMS.ATC_INBOUND"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F3, COMM_COMMAND_IDS.F1},
+    ["COMMS.ATC_REQUEST_LANDING"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F3, COMM_COMMAND_IDS.F2},
+    ["COMMS.MARSHAL_CHECKIN"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F4, COMM_COMMAND_IDS.F1},
+    ["COMMS.BALL_CALL"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F4, COMM_COMMAND_IDS.F4},
+    ["COMMS.WINGMAN_ATTACK"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F1},
+    ["COMMS.WINGMAN_COVER"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F2},
+    ["COMMS.WINGMAN_REJOIN"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F3},
+    ["COMMS.GROUND_POWER_ON"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F2, COMM_COMMAND_IDS.F1}
 }
 
 local COMM_KEY_DELAY = 0.15
@@ -483,20 +499,16 @@ end
 
 function jarvis.sendCommKeySequence(sequence)
     if not sequence or #sequence == 0 then
-        return { success = false, error = "Empty key sequence" }
+        return { success = false, error = "Empty command sequence" }
     end
 
     local now = socket.gettime()
-    for i, key in ipairs(sequence) do
-        local keyCode = 0x70 + key - 1
+    for i, commandId in ipairs(sequence) do
         local pressTime = now + COMM_KEY_DELAY * (i - 1)
-        local releaseTime = pressTime + 0.05
-
-        jarvis.queueKeyAction(keyCode, true, pressTime)
-        jarvis.queueKeyAction(keyCode, false, releaseTime)
+        jarvis.queueCommand(commandId, 1, pressTime)
     end
 
-    jarvisLog(log.INFO, "Comm key sequence: [" .. table.concat(sequence, ", ") .. "]")
+    jarvisLog(log.INFO, "Comm command sequence: [" .. table.concat(sequence, ", ") .. "]")
     return { success = true }
 end
 

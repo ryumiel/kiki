@@ -41,7 +41,7 @@ local messageQueue = {}
 -- Logging helper
 local function jarvisLog(level, message)
     if log and log.write then
-        log.write("JARVIS", level, message)
+        log.write("JARVIS_HOOK", level, message)
     end
 end
 
