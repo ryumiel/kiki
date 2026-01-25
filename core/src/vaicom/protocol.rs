@@ -21,6 +21,8 @@ pub enum VaicomCommand {
         value: f64,
         client: String,
     },
+    #[serde(rename = "missiondata.request")]
+    RequestUpdate { client: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
