@@ -326,3 +326,38 @@ async fn handle_connection_task(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dcs_lua::protocol::{CommSendPayload, DeviceActionPayload};
+
+    #[test]
+    fn test_command_routing() {
+        let comm_send = DcsCommand::CommSend {
+            id: "test_comm".to_string(),
+            payload: CommSendPayload {
+                intent_id: Some("TEST_INTENT".to_string()),
+                key_sequence: None,
+                recipient: None,
+            },
+        };
+        match DcsLuaServer::command_target(&comm_send) {
+            CommandTarget::Hook => {}
+            _ => panic!("CommSend should route to Hook"),
+        }
+
+        let device_action = DcsCommand::DeviceAction {
+            id: "test_device".to_string(),
+            payload: DeviceActionPayload {
+                device: 1,
+                command: 100,
+                value: Some(1.0),
+            },
+        };
+        match DcsLuaServer::command_target(&device_action) {
+            CommandTarget::Export => {}
+            _ => panic!("DeviceAction should route to Export"),
+        }
+    }
+}

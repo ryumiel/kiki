@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::net::UdpSocket;
+use tokio::sync::mpsc::Sender;
 use crate::vaicom::protocol::StateChunk;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -15,14 +16,15 @@ pub struct VaicomState {
 
 pub struct VaicomStateListener {
     port: u16,
+    sender: Sender<VaicomState>,
 }
 
 impl VaicomStateListener {
-    pub fn new(port: u16) -> Self {
-        Self { port }
+    pub fn new(port: u16, sender: Sender<VaicomState>) -> Self {
+        Self { port, sender }
     }
 
-    pub async fn run(&self) -> Result<(), Box<dyn std::error::Error>> {
+    pub async fn run(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let addr = format!("127.0.0.1:{}", self.port);
         let socket = UdpSocket::bind(&addr).await?;
         let mut buffer = [0u8; 65535];
@@ -35,8 +37,10 @@ impl VaicomStateListener {
             if let Ok(chunk) = serde_json::from_slice::<StateChunk>(&buffer[..len]) {
                 state_buffer.add_chunk(chunk);
                 if state_buffer.is_complete() {
-                    let _state = state_buffer.extract_state();
-                    // TODO: Emit state updates to interested parties
+                    let state = state_buffer.extract_state();
+                    if let Err(e) = self.sender.send(state).await {
+                        eprintln!("Failed to send VAICOM state: {}", e);
+                    }
                 }
             }
         }

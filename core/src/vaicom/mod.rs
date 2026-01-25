@@ -7,6 +7,7 @@ pub mod jester;
 
 pub use state::{VaicomState, VaicomStateListener};
 pub use client::VaicomClient;
+pub use events::VaicomEventListener;
 pub use intents::execute_comm_intent;
 pub use jester::execute_jester_command;
 
