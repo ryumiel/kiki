@@ -49,9 +49,11 @@ impl VaicomClient {
         value: f64,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cmd = VaicomCommand::DeviceControl {
-            device,
-            command,
-            value,
+            device: Some(device),
+            command: Some(command),
+            value: Some(value),
+            extsequence: Vec::new(),
+            devsequence: Vec::new(),
             client: "JARVIS".to_string(),
         };
         self.send_command(cmd).await

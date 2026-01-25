@@ -1,6 +1,13 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceAction {
+    pub device: u32,
+    pub command: u32,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum VaicomCommand {
     #[serde(rename = "mission.player.aicomms")]
@@ -16,9 +23,16 @@ pub enum VaicomCommand {
     },
     #[serde(rename = "mission.player.devicecontrol")]
     DeviceControl {
-        device: u32,
-        command: u32,
-        value: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        device: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        value: Option<f64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        extsequence: Vec<DeviceAction>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        devsequence: Vec<DeviceAction>,
         client: String,
     },
     #[serde(rename = "missiondata.request")]
@@ -88,6 +102,34 @@ mod tests {
         assert!(json.contains("mission.player.aicomms"));
         assert!(json.contains("4105"));
         assert!(json.contains("JARVIS"));
+    }
+
+    #[test]
+    fn test_device_control_sequence_serialization() {
+        let cmd = VaicomCommand::DeviceControl {
+            device: None,
+            command: None,
+            value: None,
+            extsequence: vec![
+                DeviceAction {
+                    device: 62,
+                    command: 3550,
+                    value: 1.0,
+                },
+                DeviceAction {
+                    device: 62,
+                    command: 3551,
+                    value: 1.0,
+                },
+            ],
+            devsequence: vec![],
+            client: "JARVIS".to_string(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("mission.player.devicecontrol"));
+        assert!(json.contains("extsequence"));
+        assert!(json.contains("3550"));
+        assert!(json.contains("3551"));
     }
 
     #[test]
