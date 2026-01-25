@@ -1,0 +1,3 @@
+- Treat hello source `dcs` or unknown/missing source as both hook/export for backward compatibility.
+- QueryState in Export prefers LoGetRadioInfo/LoGetRadioFrequency/LoGetCarrierInfo when available, otherwise reports unavailable.
+- Hook only answers QueryState mission_info; other query types belong in export/sim.

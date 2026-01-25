@@ -77,7 +77,7 @@ pub enum DcsEvent {
 #[derive(Debug, Clone, Deserialize)]
 pub struct HelloPayload {
     pub version: String,
-    #[serde(default)]
+    #[serde(default, alias = "role")]
     pub source: Option<String>,
 }
 

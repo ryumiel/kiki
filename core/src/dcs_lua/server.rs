@@ -8,11 +8,24 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use super::protocol::{DcsCommand, DcsEvent, DcsResponse, IncomingMessage};
 use super::DCS_LUA_DEFAULT_PORT;
 
+#[derive(Default)]
+struct ActiveWriters {
+    hook: Option<(u64, mpsc::Sender<String>)>,
+    export: Option<(u64, mpsc::Sender<String>)>,
+}
+
+#[derive(Clone, Copy)]
+enum CommandTarget {
+    Hook,
+    Export,
+    Both,
+}
+
 pub struct DcsLuaServer {
     port: u16,
     event_tx: mpsc::Sender<DcsEvent>,
     pending_commands: Arc<RwLock<HashMap<String, mpsc::Sender<DcsResponse>>>>,
-    active_writer: Arc<RwLock<Option<(u64, mpsc::Sender<String>)>>>,
+    active_writers: Arc<RwLock<ActiveWriters>>,
 }
 
 impl DcsLuaServer {
@@ -21,7 +34,7 @@ impl DcsLuaServer {
             port: DCS_LUA_DEFAULT_PORT,
             event_tx,
             pending_commands: Arc::new(RwLock::new(HashMap::new())),
-            active_writer: Arc::new(RwLock::new(None)),
+            active_writers: Arc::new(RwLock::new(ActiveWriters::default())),
         }
     }
 
@@ -31,14 +44,55 @@ impl DcsLuaServer {
     }
 
     pub async fn is_connected(&self) -> bool {
-        self.active_writer.read().await.is_some()
+        let writers = self.active_writers.read().await;
+        writers.hook.is_some() || writers.export.is_some()
+    }
+
+    fn command_target(command: &DcsCommand) -> CommandTarget {
+        match command {
+            DcsCommand::DeviceAction { .. } => CommandTarget::Export,
+            DcsCommand::QueryState { .. } => CommandTarget::Hook,
+            DcsCommand::JesterCommand { .. } => CommandTarget::Export,
+            DcsCommand::CommSend { .. } => CommandTarget::Export,
+            DcsCommand::Ping { .. } => CommandTarget::Both,
+        }
+    }
+
+    async fn writers_for_command(&self, command: &DcsCommand) -> Vec<(u64, mpsc::Sender<String>)> {
+        let target = Self::command_target(command);
+        let writers = self.active_writers.read().await;
+
+        match target {
+            CommandTarget::Hook => writers
+                .hook
+                .as_ref()
+                .map(|(id, tx)| vec![(*id, tx.clone())])
+                .unwrap_or_default(),
+            CommandTarget::Export => writers
+                .export
+                .as_ref()
+                .map(|(id, tx)| vec![(*id, tx.clone())])
+                .unwrap_or_default(),
+            CommandTarget::Both => {
+                let mut selected = Vec::new();
+                if let Some((id, tx)) = writers.hook.as_ref() {
+                    selected.push((*id, tx.clone()));
+                }
+                if let Some((id, tx)) = writers.export.as_ref() {
+                    if selected.iter().all(|(existing_id, _)| *existing_id != *id) {
+                        selected.push((*id, tx.clone()));
+                    }
+                }
+                selected
+            }
+        }
     }
 
     pub async fn send_command(&self, command: DcsCommand) -> Result<DcsResponse, String> {
-        let write_tx = match self.active_writer.read().await.as_ref() {
-            Some((_, tx)) => tx.clone(),
-            None => return Err("Not connected".to_string()),
-        };
+        let writers = self.writers_for_command(&command).await;
+        if writers.is_empty() {
+            return Err("Not connected".to_string());
+        }
 
         let id = match &command {
             DcsCommand::DeviceAction { id, .. } => id.clone(),
@@ -56,10 +110,18 @@ impl DcsLuaServer {
         }
 
         let json = serde_json::to_string(&command).map_err(|e| e.to_string())?;
-        write_tx
-            .send(json)
-            .await
-            .map_err(|_| "Failed to send command".to_string())?;
+        let mut sent = false;
+        for (_, write_tx) in writers {
+            if write_tx.send(json.clone()).await.is_ok() {
+                sent = true;
+            }
+        }
+
+        if !sent {
+            let mut pending = self.pending_commands.write().await;
+            pending.remove(&id);
+            return Err("Failed to send command".to_string());
+        }
 
         let response = tokio::time::timeout(std::time::Duration::from_secs(5), response_rx.recv())
             .await
@@ -101,7 +163,7 @@ impl DcsLuaServer {
                                 shutdown.resubscribe(),
                                 self.event_tx.clone(),
                                 self.pending_commands.clone(),
-                                self.active_writer.clone(),
+                                self.active_writers.clone(),
                             ));
                         }
                         Err(e) => {
@@ -110,14 +172,17 @@ impl DcsLuaServer {
                     }
                 }
                 Some(cmd) = command_rx.recv() => {
-                    let writer_guard = self.active_writer.read().await;
-                    if let Some((_, tx)) = writer_guard.as_ref() {
-                        let json = serde_json::to_string(&cmd).unwrap_or_default();
-                        if tx.try_send(json).is_err() {
+                    let writers = self.writers_for_command(&cmd).await;
+                    if writers.is_empty() {
+                        println!("[DCS-Lua] Dropped: No active connection");
+                        continue;
+                    }
+
+                    let json = serde_json::to_string(&cmd).unwrap_or_default();
+                    for (_, tx) in writers {
+                        if tx.try_send(json.clone()).is_err() {
                             println!("[DCS-Lua] Dropped: Writer Queue Full/Closed");
                         }
-                    } else {
-                        println!("[DCS-Lua] Dropped: No active connection");
                     }
                 }
                 _ = shutdown.recv() => {
@@ -137,17 +202,14 @@ async fn handle_connection_task(
     mut shutdown: broadcast::Receiver<()>,
     event_tx: mpsc::Sender<DcsEvent>,
     pending_commands: Arc<RwLock<HashMap<String, mpsc::Sender<DcsResponse>>>>,
-    active_writer: Arc<RwLock<Option<(u64, mpsc::Sender<String>)>>>,
+    active_writers: Arc<RwLock<ActiveWriters>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
 
     let (write_tx, mut write_rx) = mpsc::channel::<String>(32);
-    
-    {
-        let mut writer_guard = active_writer.write().await;
-        *writer_guard = Some((id, write_tx));
-    }
+    let mut assigned_hook = false;
+    let mut assigned_export = false;
 
     let write_task = tokio::spawn(async move {
         while let Some(msg) = write_rx.recv().await {
@@ -175,6 +237,36 @@ async fn handle_connection_task(
 
                         match IncomingMessage::parse(trimmed) {
                             Ok(IncomingMessage::Event(event)) => {
+                                if let DcsEvent::Hello(payload) = &event {
+                                    let source = payload.source.as_deref().unwrap_or("dcs");
+                                    let mut writer_guard = active_writers.write().await;
+                                    match source {
+                                        "dcs_hook" => {
+                                            writer_guard.hook = Some((id, write_tx.clone()));
+                                            assigned_hook = true;
+                                        }
+                                        "dcs_export" => {
+                                            writer_guard.export = Some((id, write_tx.clone()));
+                                            assigned_export = true;
+                                        }
+                                        "dcs" => {
+                                            writer_guard.hook = Some((id, write_tx.clone()));
+                                            writer_guard.export = Some((id, write_tx.clone()));
+                                            assigned_hook = true;
+                                            assigned_export = true;
+                                        }
+                                        _ => {
+                                            println!(
+                                                "[DCS-Lua] Unknown hello source '{}', defaulting to both",
+                                                source
+                                            );
+                                            writer_guard.hook = Some((id, write_tx.clone()));
+                                            writer_guard.export = Some((id, write_tx.clone()));
+                                            assigned_hook = true;
+                                            assigned_export = true;
+                                        }
+                                    }
+                                }
                                 // For Response events, we need to BOTH forward to event loop AND resolve pending
                                 if let DcsEvent::Response(ref response) = event {
                                     let id = response.id.clone();
@@ -212,10 +304,19 @@ async fn handle_connection_task(
 
     // Cleanup active writer if we are still the active one
     {
-        let mut writer_guard = active_writer.write().await;
-        if let Some((current_id, _)) = writer_guard.as_ref() {
-            if *current_id == id {
-                *writer_guard = None;
+        let mut writer_guard = active_writers.write().await;
+        if assigned_hook {
+            if let Some((current_id, _)) = writer_guard.hook.as_ref() {
+                if *current_id == id {
+                    writer_guard.hook = None;
+                }
+            }
+        }
+        if assigned_export {
+            if let Some((current_id, _)) = writer_guard.export.as_ref() {
+                if *current_id == id {
+                    writer_guard.export = None;
+                }
             }
         }
     }

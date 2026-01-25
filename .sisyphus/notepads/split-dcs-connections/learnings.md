@@ -1,0 +1,3 @@
+- Routed DcsLuaServer commands based on hello source with hook/export writers and ping fan-out.
+- Export client uses socket.gettime-driven command queue for Input/GetDevice actions.
+- Hook now only handles mission/GUI events and mission_info query responses.
