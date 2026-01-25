@@ -377,40 +377,6 @@ local JESTER_WHEEL_OPEN = 3550
 local JESTER_WHEEL_CLOSE = 3725
 local JESTER_OPTION_DELAY = 0.12
 
-local COMM_COMMAND_IDS = {
-    MENU = 179,
-    F1 = 176,
-    F2 = 177,
-    F3 = 178,
-    F4 = 179,
-    F5 = 180,
-    F6 = 181,
-    F7 = 182,
-    F8 = 183,
-    F9 = 184,
-    F10 = 185,
-    F11 = 186,
-    F12 = 187
-}
-
-local COMM_MAPPINGS = {
-    ["COMMS.TANKER_REQUEST_REFUEL"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F1},
-    ["COMMS.TANKER_READY_PRECONTACT"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F2},
-    ["COMMS.TANKER_REFUELING_COMPLETE"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F4},
-    ["COMMS.AWACS_DECLARE"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F2, COMM_COMMAND_IDS.F1},
-    ["COMMS.AWACS_PICTURE"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F2, COMM_COMMAND_IDS.F2},
-    ["COMMS.ATC_INBOUND"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F3, COMM_COMMAND_IDS.F1},
-    ["COMMS.ATC_REQUEST_LANDING"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F3, COMM_COMMAND_IDS.F2},
-    ["COMMS.MARSHAL_CHECKIN"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F4, COMM_COMMAND_IDS.F1},
-    ["COMMS.BALL_CALL"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F4, COMM_COMMAND_IDS.F4},
-    ["COMMS.WINGMAN_ATTACK"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F1},
-    ["COMMS.WINGMAN_COVER"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F2},
-    ["COMMS.WINGMAN_REJOIN"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F1, COMM_COMMAND_IDS.F3},
-    ["COMMS.GROUND_POWER_ON"] = {COMM_COMMAND_IDS.MENU, COMM_COMMAND_IDS.F8, COMM_COMMAND_IDS.F2, COMM_COMMAND_IDS.F1}
-}
-
-local COMM_KEY_DELAY = 0.15
-
 function jarvis.send(msg)
     if not jarvis.connected or not jarvis.client then
         return false, "Not connected"
@@ -495,29 +461,6 @@ function jarvis.executeJesterSequence(sequence)
 
     jarvisLog(log.INFO, "Jester sequence: [" .. table.concat(sequence, ", ") .. "]")
     return { success = true }
-end
-
-function jarvis.sendCommKeySequence(sequence)
-    if not sequence or #sequence == 0 then
-        return { success = false, error = "Empty command sequence" }
-    end
-
-    local now = socket.gettime()
-    for i, commandId in ipairs(sequence) do
-        local pressTime = now + COMM_KEY_DELAY * (i - 1)
-        jarvis.queueCommand(commandId, 1, pressTime)
-    end
-
-    jarvisLog(log.INFO, "Comm command sequence: [" .. table.concat(sequence, ", ") .. "]")
-    return { success = true }
-end
-
-function jarvis.sendCommByIntent(intentId)
-    local sequence = COMM_MAPPINGS[intentId]
-    if not sequence then
-        return { success = false, error = "Unknown comm intent: " .. tostring(intentId) }
-    end
-    return jarvis.sendCommKeySequence(sequence)
 end
 
 function jarvis.queryRadioState()
@@ -637,18 +580,6 @@ function jarvis.processCommand(cmd)
 
     elseif cmd.type == "jester_command" then
         local result = jarvis.executeJesterSequence(cmd.payload and cmd.payload.sequence)
-        response.success = result.success
-        response.error = result.error
-
-    elseif cmd.type == "comm_send" then
-        local result
-        if cmd.payload and cmd.payload.key_sequence then
-            result = jarvis.sendCommKeySequence(cmd.payload.key_sequence)
-        elseif cmd.payload and cmd.payload.intent_id then
-            result = jarvis.sendCommByIntent(cmd.payload.intent_id)
-        else
-            result = { success = false, error = "No key_sequence or intent_id provided" }
-        end
         response.success = result.success
         response.error = result.error
 
