@@ -17,9 +17,20 @@ mod tool_bridge;
 mod transport;
 mod vaicom;
 
+use clap::Parser;
+
+#[derive(Parser, Debug)]
+#[command(author, version, about, long_about = None)]
+struct Args {
+    /// Enable VAICOM integration
+    #[arg(long, default_value_t = false)]
+    vaicom: bool,
+}
+
 #[tokio::main]
 async fn main() {
-    if let Err(e) = runtime::run().await {
+    let args = Args::parse();
+    if let Err(e) = runtime::run(args.vaicom).await {
         eprintln!("[Core] Fatal error: {}", e);
         std::process::exit(1);
     }

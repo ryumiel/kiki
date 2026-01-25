@@ -17,6 +17,7 @@ use crate::overlay::{Overlay, OverlayCard};
 use crate::rules::RuleEngine;
 use crate::tool_bridge::ToolBridge;
 use crate::transport::AgentEnvelope;
+use crate::vaicom::{VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener};
 
 const DCS_BIOS_MULTICAST: &str = "239.255.50.10";
 const DCS_BIOS_PORT: u16 = 5010;
@@ -33,10 +34,12 @@ pub struct CoreRuntime {
     snapshot: ContextSnapshot,
     last_rule_eval: Instant,
     command_tx: mpsc::Sender<DcsCommand>,
+    vaicom_mode: bool,
+    vaicom_client: Option<Arc<VaicomClient>>,
 }
 
 impl CoreRuntime {
-    pub fn new(command_tx: mpsc::Sender<DcsCommand>) -> Self {
+    pub fn new(command_tx: mpsc::Sender<DcsCommand>, vaicom_mode: bool) -> Self {
         let ingest = IngestCoordinator::new();
         let snapshot = ingest.ingest_snapshot();
 
@@ -50,7 +53,13 @@ impl CoreRuntime {
             snapshot,
             last_rule_eval: Instant::now(),
             command_tx,
+            vaicom_mode,
+            vaicom_client: None,
         }
+    }
+
+    pub fn set_vaicom_client(&mut self, client: Arc<VaicomClient>) {
+        self.vaicom_client = Some(client);
     }
 
     pub fn process_telemetry(&mut self, data: &[u8]) {
@@ -93,6 +102,19 @@ impl CoreRuntime {
                 if let Err(_) = self.command_tx.try_send(cmd) {
                     println!("[Core] Dropped: Command Queue Full");
                 }
+            } else if intent.starts_with("JESTER.") {
+                if let Some(jester_intent) = crate::jester::intents::find_intent(&intent) {
+                    let cmd = crate::dcs_lua::protocol::DcsCommand::JesterCommand {
+                        id: format!("jester-{}", uuid::Uuid::new_v4()),
+                        payload: crate::dcs_lua::protocol::JesterCommandPayload {
+                            sequence: jester_intent.sequence.to_vec(),
+                            intent_id: Some(intent.clone()),
+                        },
+                    };
+                    if let Err(_) = self.command_tx.try_send(cmd) {
+                        println!("[Core] Dropped: Jester Command Queue Full");
+                    }
+                }
             }
         } else if let Some(reason) = response.blocked_reason.as_deref() {
             self.overlay
@@ -114,13 +136,51 @@ impl CoreRuntime {
     }
 }
 
-pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run(vaicom_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     println!("[Core] Starting Naval Aviation Core...");
 
     let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
-    let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx)));
+    let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, vaicom_mode)));
     let (shutdown_tx, _) = broadcast::channel::<()>(1);
     let (overlay_tx, _) = broadcast::channel::<String>(64);
+
+    let dcs_lua_command_rx = if vaicom_mode {
+        let vaicom_client = Arc::new(VaicomClient::new().await?);
+        runtime.write().await.set_vaicom_client(vaicom_client.clone());
+
+        let (state_tx, state_rx) = mpsc::channel::<VaicomState>(32);
+        let (event_tx, event_rx) = mpsc::channel::<crate::dcs_lua::protocol::MessagePayload>(32);
+
+        let state_listener = VaicomStateListener::new(crate::vaicom::VAICOM_STATE_PORT, state_tx);
+        let event_listener = VaicomEventListener::new(crate::vaicom::VAICOM_EVENTS_PORT, event_tx);
+
+        tokio::spawn(async move {
+            if let Err(e) = state_listener.run().await {
+                println!("[VAICOM] State listener error: {}", e);
+            }
+        });
+        tokio::spawn(async move {
+            if let Err(e) = event_listener.run().await {
+                println!("[VAICOM] Event listener error: {}", e);
+            }
+        });
+
+        let vaicom_shutdown = shutdown_tx.subscribe();
+        let vaicom_overlay_tx = overlay_tx.clone();
+        tokio::spawn(run_vaicom_manager(
+            vaicom_client,
+            command_rx,
+            state_rx,
+            event_rx,
+            vaicom_overlay_tx,
+            vaicom_shutdown,
+        ));
+
+        let (_, rx) = mpsc::channel(1);
+        rx
+    } else {
+        command_rx
+    };
 
     let udp_runtime = runtime.clone();
     let udp_shutdown = shutdown_tx.subscribe();
@@ -133,7 +193,12 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let dcs_lua_shutdown = shutdown_tx.subscribe();
     let dcs_lua_overlay_tx = overlay_tx.clone();
-    let dcs_lua_handle = tokio::spawn(run_dcs_lua_server(dcs_lua_shutdown, dcs_lua_overlay_tx, command_rx));
+
+    let dcs_lua_handle = tokio::spawn(run_dcs_lua_server(
+        dcs_lua_shutdown,
+        dcs_lua_overlay_tx,
+        dcs_lua_command_rx,
+    ));
 
     println!("[Core] Ready. Press Ctrl+C to stop.");
 
@@ -151,6 +216,64 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("[Core] Shutdown complete.");
     Ok(())
+}
+
+async fn run_vaicom_manager(
+    vaicom_client: Arc<VaicomClient>,
+    mut command_rx: mpsc::Receiver<DcsCommand>,
+    mut state_rx: mpsc::Receiver<VaicomState>,
+    mut event_rx: mpsc::Receiver<crate::dcs_lua::protocol::MessagePayload>,
+    overlay_tx: broadcast::Sender<String>,
+    mut shutdown: broadcast::Receiver<()>,
+) {
+    println!("[VAICOM] Manager started.");
+    loop {
+        tokio::select! {
+            Some(cmd) = command_rx.recv() => {
+                match cmd {
+                    DcsCommand::CommSend { id, payload, .. } => {
+                        println!("[VAICOM] Routing comm intent {}", id);
+                        if let Err(e) = crate::vaicom::execute_comm_intent(
+                            &vaicom_client,
+                            &id,
+                            payload.recipient.clone(),
+                            None,
+                        ).await {
+                             eprintln!("[VAICOM] Failed to execute comm intent: {}", e);
+                        }
+                    }
+                    DcsCommand::JesterCommand { payload, .. } => {
+                        println!("[VAICOM] Routing Jester command");
+                        if let Err(e) = crate::vaicom::execute_jester_command(&vaicom_client, payload.sequence).await {
+                             eprintln!("[VAICOM] Failed to execute Jester command: {}", e);
+                        }
+                    }
+                    _ => {
+                        println!("[VAICOM] Unsupported command type: {:?}", cmd);
+                    }
+                }
+            }
+            Some(_state) = state_rx.recv() => {
+            }
+            Some(msg) = event_rx.recv() => {
+                 let sender = msg.sender.as_deref().unwrap_or("Unknown");
+                 let subtitle = OverlayPayload::Subtitle {
+                    version: CONTRACT_VERSION.to_string(),
+                    text: format!("[{}] {}", sender, msg.text),
+                    severity: Some(OverlaySeverity::Info),
+                    trace_id: None,
+                };
+                let envelope = AgentEnvelope::Overlay { payload: subtitle };
+                if let Ok(json) = serde_json::to_string(&envelope) {
+                    let _ = overlay_tx.send(json);
+                }
+            }
+            _ = shutdown.recv() => {
+                println!("[VAICOM] Shutting down manager.");
+                break;
+            }
+        }
+    }
 }
 
 async fn run_udp_listener(
