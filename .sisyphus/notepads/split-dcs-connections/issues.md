@@ -1,4 +1,0 @@
-- LSP diagnostics failed to run (server stdout closed) when checking updated Rust files.
-- `cargo build` failed due to `link.exe` resolving to Git's linker; requires VS Dev Shell setup.
-- Lua LSP diagnostics unavailable: lua-language-server not installed.
-- Lua LSP diagnostics unavailable for JarvisHook.lua: lua-language-server not installed.

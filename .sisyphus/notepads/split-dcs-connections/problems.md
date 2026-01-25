@@ -1,2 +1,0 @@
-- Rust build still depends on running inside VS Dev Shell to avoid Git `link.exe`.
-- None noted.
