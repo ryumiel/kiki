@@ -58,14 +58,14 @@ Current MVP architecture:
                                        └─────────────────┘
 ```
 
-Post-MVP architecture with Lua integration:
+Post-MVP architecture with VAICOM PRO integration:
 
 ```
 ┌─────────────┐       DCS-BIOS        ┌─────────────────┐
 │  DCS World  │──────(UDP read-only)──►│                 │
 │             │                        │   Rust Core     │
-│  Export.lua │◄─────(TCP bidirectional)─►│                 │
-│  + Jarvis   │       JSON messages    │                 │
+│  VAICOM PRO │◄─────(UDP/Filesystem)──►│                 │
+│             │                        │                 │
 └─────────────┘                        └────────┬────────┘
       │                                         │
       ▼                                         ▼
@@ -80,10 +80,10 @@ Post-MVP architecture with Lua integration:
 
 | Decision | Choice | Rationale |
 |----------|--------|-----------|
-| IPC Transport | Single TCP socket | Simpler than VAICOM's multi-port UDP; no compatibility requirement |
+| IPC Transport | VAICOM PRO | Replaces custom TCP hooks for better compatibility and stability |
 | Message Format | JSON | Consistent with existing core ↔ agent protocol |
-| Lua Location | `Scripts/Hooks/` or `Scripts/` | Standard DCS export location |
-| Jester Control | Device 62 commands | Proven pattern from VAICOM AIRIO |
+| Lua Location | N/A | No longer requires custom Lua hooks (Legacy hooks preserved in `scripts/dcs/deprecated/`) |
+| Jester Control | VAICOM AIRIO | Industry standard for Jester integration |
 
 ## Reference
 

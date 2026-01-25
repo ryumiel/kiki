@@ -89,6 +89,23 @@ LIVEKIT_API_KEY=your_api_key
 LIVEKIT_API_SECRET=your_api_secret
 ```
 
+### DCS Integration (VAICOM PRO)
+
+**Jarvis now uses VAICOM PRO as its primary integration method.** This provides superior stability and compatibility with other DCS plugins.
+
+1. Ensure [VAICOM PRO](https://vaicompro.com/) is installed and running.
+2. No additional Lua hooks are required for standard operation.
+
+### Legacy Lua Hooks (Deprecated)
+
+The original Jarvis Lua hooks are now deprecated but remain available for specific legacy use cases.
+
+1. Run the installation script with the `-LegacyLua` switch:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/install-dcs-scripts.ps1 -LegacyLua
+   ```
+2. Follow the instructions printed by the script to update your `Export.lua`.
+
 ---
 
 ## Running the System
