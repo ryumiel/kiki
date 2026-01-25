@@ -15,6 +15,7 @@ mod runtime;
 mod sim;
 mod tool_bridge;
 mod transport;
+mod vaicom;
 
 #[tokio::main]
 async fn main() {
