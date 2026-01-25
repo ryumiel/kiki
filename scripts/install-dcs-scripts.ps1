@@ -1,10 +1,22 @@
 param(
-    [string]$SavedGamesPath
+    [string]$SavedGamesPath,
+    [switch]$LegacyLua
 )
 
+if (-not $LegacyLua) {
+    Write-Host "------------------------------------------------------------------" -ForegroundColor Yellow
+    Write-Host "NOTICE: Jarvis Lua hooks are now DEPRECATED." -ForegroundColor Yellow
+    Write-Host "VAICOM PRO is now the primary integration method for DCS." -ForegroundColor Cyan
+    Write-Host "Lua hooks are no longer installed by default." -ForegroundColor White
+    Write-Host ""
+    Write-Host "To install legacy Lua hooks anyway, run with: -LegacyLua" -ForegroundColor White
+    Write-Host "------------------------------------------------------------------" -ForegroundColor Yellow
+    exit 0
+}
+
 $scriptRoot = $PSScriptRoot
-$sourceHook = Join-Path $scriptRoot "dcs\JarvisHook.lua"
-$sourceJarvis = Join-Path $scriptRoot "dcs\Jarvis"
+$sourceHook = Join-Path $scriptRoot "dcs\deprecated\JarvisHook.lua"
+$sourceJarvis = Join-Path $scriptRoot "dcs\deprecated\Jarvis"
 
 if (-not (Test-Path $sourceHook)) {
     Write-Host "Missing source file: $sourceHook" -ForegroundColor Red
