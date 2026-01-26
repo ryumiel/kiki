@@ -1,5 +1,7 @@
 # Phase 25: Message Interception
 
+> **Status Update (January 2026)**: Message hooks implemented via VAICOM port 44111. See `core/src/vaicom/events.rs`. The design below is preserved for historical context.
+
 > **Status:** Implemented  
 > **Priority:** Medium  
 > **Dependencies:** Phase 21 (DCS Lua Integration), Phase 22 (Comm Automation)
