@@ -142,6 +142,15 @@ pub static COMM_INTENTS: &[CommIntent] = &[
         cooldown_seconds: 5,
         triggers: &["rejoin", "form up", "join up"],
     },
+    CommIntent {
+        id: "COMMS.GROUND_POWER_ON",
+        category: CommIntentCategory::Ground,
+        key_sequence: &[0],
+        description: "Request ground crew connect external power",
+        recipient_type: "ground_crew",
+        cooldown_seconds: 10,
+        triggers: &["ground power on", "connect power", "external power"],
+    },
 ];
 
 pub fn find_comm_intent(transcript: &str) -> Option<&'static CommIntent> {
