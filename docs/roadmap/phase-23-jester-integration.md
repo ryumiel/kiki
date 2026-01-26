@@ -1,5 +1,7 @@
 # Phase 23: Jester Integration
 
+> **Status Update (January 2026)**: Implemented via VAICOM AIRIO device control. See `core/src/vaicom/jester.rs`. The design below is preserved for historical context.
+
 > **Status:** Implemented  
 > **Priority:** High  
 > **Dependencies:** Phase 21 (DCS Lua Integration)

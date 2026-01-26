@@ -1,5 +1,7 @@
 # Phase 24: Mission Context
 
+> **Status Update (January 2026)**: State queries implemented via VAICOM port 33492. See `core/src/vaicom/state.rs`. The design below is preserved for historical context.
+
 > **Status:** Implemented  
 > **Priority:** Medium  
 > **Dependencies:** Phase 21 (DCS Lua Integration)
