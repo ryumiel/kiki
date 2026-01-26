@@ -17,3 +17,7 @@ Thumbs.db
 .env
 .env.local
 .env.*.local
+
+
+# Oh-My-Opencode
+.sisyphus/
