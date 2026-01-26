@@ -1,5 +1,7 @@
 # Phase 22: Comm Menu Automation
 
+> **Status Update (January 2026)**: F-key simulation was superseded by VAICOM direct wMsg commands. Comm intents now route through `core/src/vaicom/intents.rs`. The design below is preserved for historical context.
+
 > **Status:** Implemented  
 > **Priority:** High  
 > **Dependencies:** Phase 21 (DCS Lua Integration)

@@ -1,5 +1,7 @@
 # Phase 21: DCS Lua Integration
 
+> **Status Update (January 2026)**: This custom TCP approach was superseded by VAICOM PRO UDP integration. See `core/src/vaicom/` for current implementation. The design below is preserved for historical context.
+
 > **Status:** Implemented  
 > **Priority:** Critical (foundation for all post-MVP features)  
 > **Dependencies:** None
