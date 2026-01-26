@@ -14,6 +14,7 @@ pub static INTENT_TO_VAICOM: &[(&str, &str, u32)] = &[
     ("COMMS.WINGMAN_ATTACK", "wMsgLeaderEngageMyTarget", 4003),
     ("COMMS.WINGMAN_COVER", "wMsgLeaderCoverMe", 4020),
     ("COMMS.WINGMAN_REJOIN", "wMsgLeaderRejoin", 4039),
+    ("COMMS.GROUND_POWER_ON", "wMsgLeaderGroundToggleElecPower", 4174),
 ];
 
 /// Maps Jarvis CommIntentCategory to VAICOM reccat string
@@ -76,6 +77,14 @@ mod tests {
             // Let's just verify what we have in COMM_INTENTS is mapped
             let mapping = INTENT_TO_VAICOM.iter().find(|(id, _, _)| *id == intent.id);
             assert!(mapping.is_some(), "Intent {} is missing VAICOM mapping", intent.id);
+        }
+    }
+
+    #[test]
+    fn test_vaicom_mappings_have_comm_intents() {
+        for (id, _, _) in INTENT_TO_VAICOM {
+            let exists = COMM_INTENTS.iter().any(|i| i.id == *id);
+            assert!(exists, "VAICOM mapping ID {} does not exist in COMM_INTENTS", id);
         }
     }
 }
