@@ -232,10 +232,11 @@ async fn run_vaicom_manager(
             Some(cmd) = command_rx.recv() => {
                 match cmd {
                     DcsCommand::CommSend { id, payload, .. } => {
-                        println!("[VAICOM] Routing comm intent {}", id);
+                        let intent_id = payload.intent_id.as_deref().unwrap_or(&id);
+                        println!("[VAICOM] Routing comm intent {}", intent_id);
                         if let Err(e) = crate::vaicom::execute_comm_intent(
                             &vaicom_client,
-                            &id,
+                            intent_id,
                             payload.recipient.clone(),
                             None,
                         ).await {
