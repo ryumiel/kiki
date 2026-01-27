@@ -8,6 +8,9 @@ pub mod jester;
 pub mod radio;
 pub mod recipients;
 
+#[cfg(test)]
+mod tests;
+
 pub use state::{VaicomState, VaicomStateListener};
 pub use client::VaicomClient;
 pub use events::VaicomEventListener;
