@@ -1,3 +1,4 @@
+pub mod chunks;
 pub mod protocol;
 pub mod events;
 pub mod state;
