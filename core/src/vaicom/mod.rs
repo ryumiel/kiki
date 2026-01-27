@@ -5,12 +5,16 @@ pub mod state;
 pub mod client;
 pub mod intents;
 pub mod jester;
+pub mod radio;
+pub mod recipients;
 
 pub use state::{VaicomState, VaicomStateListener};
 pub use client::VaicomClient;
 pub use events::VaicomEventListener;
 pub use intents::execute_comm_intent;
 pub use jester::execute_jester_command;
+pub use radio::VaicomRadioState;
+pub use recipients::RecipientRegistry;
 
 pub const VAICOM_DEFAULT_PORT: u16 = 33491;
 pub const VAICOM_STATE_PORT: u16 = 33492;
