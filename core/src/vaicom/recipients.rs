@@ -161,6 +161,27 @@ mod tests {
                     unit_type: None,
                     freq: Some(275.0),
                 },
+                Recipient {
+                    id: 4,
+                    callsign: "Navy One".to_string(),
+                    fullname: None,
+                    unit_type: None,
+                    freq: Some(280.0),
+                },
+                Recipient {
+                    id: 5,
+                    callsign: "Bloodhound".to_string(),
+                    fullname: None,
+                    unit_type: None,
+                    freq: Some(285.0),
+                },
+                Recipient {
+                    id: 6,
+                    callsign: "Mauler".to_string(),
+                    fullname: None,
+                    unit_type: None,
+                    freq: Some(290.0),
+                },
             ],
         );
         recipients.insert(
@@ -205,7 +226,7 @@ mod tests {
 
         // Very low threshold returns all
         let all_matches = registry.find_fuzzy("x", 0.0);
-        assert_eq!(all_matches.len(), 4);
+        assert_eq!(all_matches.len(), 7);
 
         // High threshold with exact match
         let exact = registry.find_fuzzy("Overlord", 1.0);
@@ -227,7 +248,7 @@ mod tests {
         let registry = make_test_registry();
 
         let tankers = registry.find_by_category("Tanker");
-        assert_eq!(tankers.len(), 3);
+        assert_eq!(tankers.len(), 6);
 
         let awacs = registry.find_by_category("AWACS");
         assert_eq!(awacs.len(), 1);
@@ -240,18 +261,38 @@ mod tests {
     fn test_all_recipients() {
         let registry = make_test_registry();
         let all: Vec<_> = registry.all_recipients().collect();
-        assert_eq!(all.len(), 4);
+        assert_eq!(all.len(), 7);
     }
 
     #[test]
     fn test_len_and_is_empty() {
         let registry = make_test_registry();
-        assert_eq!(registry.len(), 4);
+        assert_eq!(registry.len(), 7);
         assert!(!registry.is_empty());
 
         let empty_registry = RecipientRegistry::default();
         assert_eq!(empty_registry.len(), 0);
         assert!(empty_registry.is_empty());
+    }
+
+    #[test]
+    fn test_new_tanker_callsigns_3081() {
+        let registry = make_test_registry();
+
+        assert!(registry.find_exact("Navy One").is_some());
+        let navy_fuzzy = registry.find_fuzzy("Navy", 0.5);
+        assert!(!navy_fuzzy.is_empty());
+        assert_eq!(navy_fuzzy[0].callsign, "Navy One");
+
+        assert!(registry.find_exact("Bloodhound").is_some());
+        let blood_fuzzy = registry.find_fuzzy("Blood", 0.5);
+        assert!(!blood_fuzzy.is_empty());
+        assert_eq!(blood_fuzzy[0].callsign, "Bloodhound");
+
+        assert!(registry.find_exact("Mauler").is_some());
+        let mauler_fuzzy = registry.find_fuzzy("Maul", 0.5);
+        assert!(!mauler_fuzzy.is_empty());
+        assert_eq!(mauler_fuzzy[0].callsign, "Mauler");
     }
 
     #[test]
