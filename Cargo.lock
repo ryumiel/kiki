@@ -783,6 +783,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "strsim",
  "tokio",
  "tokio-tungstenite",
  "tungstenite",
