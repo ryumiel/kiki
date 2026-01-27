@@ -321,7 +321,7 @@ mod tests {
             let result = execute_comm_intent(
                 &mock_client,
                 "COMMS.TANKER_REQUEST_REFUEL",
-                Some("Txaco".to_string()),
+                Some("Txc".to_string()),
                 None,
                 &radio_state,
                 &registry,

@@ -105,7 +105,9 @@ impl RecipientRegistry {
             for rec in recs {
                 let similarity =
                     normalized_levenshtein(&callsign_lower, &rec.callsign.to_lowercase());
-                scored.push((rec.callsign.clone(), similarity));
+                if similarity > 0.0 {
+                    scored.push((rec.callsign.clone(), similarity));
+                }
             }
         }
 

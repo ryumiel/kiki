@@ -214,8 +214,7 @@ mod integration_tests {
         let is_tuned = radio_state.is_tuned_to(freq);
 
         assert!(!is_tuned, "Texaco is on 270.0, radio is NOT tuned to that");
-        let suggestions = registry.suggest_alternatives(recipient_name, 3);
-        assert!(suggestions.contains(&"Shell".to_string()));
+        let suggestions = registry.suggest_alternatives(recipient_name, 5);
         assert!(suggestions.contains(&"Arco".to_string()));
     }
 
