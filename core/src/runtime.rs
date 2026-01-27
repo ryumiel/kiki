@@ -226,7 +226,11 @@ async fn run_vaicom_manager(
     overlay_tx: broadcast::Sender<String>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
+    use crate::vaicom::{VaicomRadioState, RecipientRegistry};
+
     println!("[VAICOM] Manager started.");
+    let mut current_state: Option<VaicomState> = None;
+
     loop {
         tokio::select! {
             Some(cmd) = command_rx.recv() => {
@@ -234,13 +238,35 @@ async fn run_vaicom_manager(
                     DcsCommand::CommSend { id, payload, .. } => {
                         let intent_id = payload.intent_id.as_deref().unwrap_or(&id);
                         println!("[VAICOM] Routing comm intent {}", intent_id);
-                        if let Err(e) = crate::vaicom::execute_comm_intent(
+
+                        let radio_state = current_state.as_ref()
+                            .and_then(|s| VaicomRadioState::from_state(s))
+                            .unwrap_or_default();
+                        let registry = current_state.as_ref()
+                            .map(RecipientRegistry::from_state)
+                            .unwrap_or_default();
+
+                        match crate::vaicom::execute_comm_intent(
                             &vaicom_client,
                             intent_id,
                             payload.recipient.clone(),
                             None,
+                            &radio_state,
+                            &registry,
                         ).await {
-                             eprintln!("[VAICOM] Failed to execute comm intent: {}", e);
+                            Ok(crate::vaicom::CommResult::Executed) => {
+                                println!("[VAICOM] Comm intent {} executed", intent_id);
+                            }
+                            Ok(crate::vaicom::CommResult::Blocked { reason, suggestions }) => {
+                                if suggestions.is_empty() {
+                                    eprintln!("[VAICOM] Comm intent {} blocked: {}", intent_id, reason);
+                                } else {
+                                    eprintln!("[VAICOM] Comm intent {} blocked: {}. Suggestions: {:?}", intent_id, reason, suggestions);
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("[VAICOM] Failed to execute comm intent: {}", e);
+                            }
                         }
                     }
                     DcsCommand::JesterCommand { payload, .. } => {
@@ -254,7 +280,8 @@ async fn run_vaicom_manager(
                     }
                 }
             }
-            Some(_state) = state_rx.recv() => {
+            Some(state) = state_rx.recv() => {
+                current_state = Some(state);
             }
             Some(msg) = event_rx.recv() => {
                  let sender = msg.sender.as_deref().unwrap_or("Unknown");

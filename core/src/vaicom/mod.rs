@@ -11,7 +11,7 @@ pub mod recipients;
 pub use state::{VaicomState, VaicomStateListener};
 pub use client::VaicomClient;
 pub use events::VaicomEventListener;
-pub use intents::execute_comm_intent;
+pub use intents::{execute_comm_intent, CommResult, CommError};
 pub use jester::execute_jester_command;
 pub use radio::VaicomRadioState;
 pub use recipients::RecipientRegistry;

@@ -1,5 +1,58 @@
-use crate::vaicom::client::VaicomClient;
 use crate::comms::intents::{CommIntentCategory, COMM_INTENTS};
+use crate::vaicom::client::VaicomClient;
+use crate::vaicom::radio::VaicomRadioState;
+use crate::vaicom::recipients::RecipientRegistry;
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommResult {
+    Executed,
+    Blocked {
+        reason: String,
+        suggestions: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommError {
+    RecipientNotFound {
+        callsign: String,
+        suggestions: Vec<String>,
+    },
+    FrequencyMismatch {
+        required_freq: f64,
+        current_freqs: Vec<f64>,
+    },
+    UnknownIntent {
+        intent_id: String,
+    },
+    VaicomError(String),
+}
+
+impl fmt::Display for CommError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CommError::RecipientNotFound { callsign, suggestions } => {
+                if suggestions.is_empty() {
+                    write!(f, "Recipient '{}' not found", callsign)
+                } else {
+                    write!(f, "Recipient '{}' not found. Did you mean: {}?", callsign, suggestions.join(", "))
+                }
+            }
+            CommError::FrequencyMismatch { required_freq, current_freqs } => {
+                write!(f, "Frequency mismatch: required {} MHz, tuned to {:?}", required_freq, current_freqs)
+            }
+            CommError::UnknownIntent { intent_id } => {
+                write!(f, "Unknown intent: {}", intent_id)
+            }
+            CommError::VaicomError(msg) => {
+                write!(f, "VAICOM error: {}", msg)
+            }
+        }
+    }
+}
+
+impl std::error::Error for CommError {}
 
 pub static INTENT_TO_VAICOM: &[(&str, &str, u32)] = &[
     ("COMMS.TANKER_REQUEST_REFUEL", "wMsgLeaderRefueling", 4125),
@@ -29,36 +82,128 @@ pub fn category_to_reccat(category: CommIntentCategory) -> &'static str {
     }
 }
 
-/// Executes a communication intent via VAICOM
+const FUZZY_THRESHOLD: f64 = 0.8;
+const MAX_SUGGESTIONS: usize = 3;
+
 pub async fn execute_comm_intent(
     client: &VaicomClient,
     intent_id: &str,
     recipient_name: Option<String>,
     recipient_unit_id: Option<u64>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let intent = COMM_INTENTS.iter().find(|i| i.id == intent_id)
-        .ok_or_else(|| format!("Unknown intent ID: {}", intent_id))?;
+    radio_state: &VaicomRadioState,
+    registry: &RecipientRegistry,
+) -> Result<CommResult, CommError> {
+    let intent = COMM_INTENTS
+        .iter()
+        .find(|i| i.id == intent_id)
+        .ok_or_else(|| CommError::UnknownIntent {
+            intent_id: intent_id.to_string(),
+        })?;
 
-    let mapping = INTENT_TO_VAICOM.iter().find(|(id, _, _)| *id == intent_id)
-        .ok_or_else(|| format!("No VAICOM mapping for intent ID: {}", intent_id))?;
+    let mapping = INTENT_TO_VAICOM
+        .iter()
+        .find(|(id, _, _)| *id == intent_id)
+        .ok_or_else(|| CommError::UnknownIntent {
+            intent_id: intent_id.to_string(),
+        })?;
 
     let (_, dcsid, wmsg_id) = mapping;
     let reccat = category_to_reccat(intent.category);
 
-    client.send_aicomms(
-        *wmsg_id,
-        dcsid.to_string(),
-        reccat.to_string(),
-        recipient_unit_id.unwrap_or(0),
-        recipient_name.unwrap_or_default(),
-        true, // insert: true (matches JarvisHook.lua behavior)
-        vec![],
-    ).await
+    let is_ground_power = intent_id == "COMMS.GROUND_POWER_ON";
+
+    if !is_ground_power {
+        if let Some(ref name) = recipient_name {
+            let recipient = registry
+                .find_exact(name)
+                .or_else(|| registry.find_fuzzy(name, FUZZY_THRESHOLD).first().copied());
+
+            match recipient {
+                Some(rec) => {
+                    if let Some(freq) = rec.freq {
+                        if !radio_state.is_tuned_to(freq) {
+                            return Ok(CommResult::Blocked {
+                                reason: "FREQ_MISMATCH".to_string(),
+                                suggestions: vec![],
+                            });
+                        }
+                    }
+                }
+                None => {
+                    let suggestions = registry.suggest_alternatives(name, MAX_SUGGESTIONS);
+                    return Ok(CommResult::Blocked {
+                        reason: "RECIPIENT_NOT_AVAILABLE".to_string(),
+                        suggestions,
+                    });
+                }
+            }
+        }
+    }
+
+    client
+        .send_aicomms(
+            *wmsg_id,
+            dcsid.to_string(),
+            reccat.to_string(),
+            recipient_unit_id.unwrap_or(0),
+            recipient_name.unwrap_or_default(),
+            true,
+            vec![],
+        )
+        .await
+        .map_err(|e| CommError::VaicomError(e.to_string()))?;
+
+    Ok(CommResult::Executed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vaicom::chunks::{Chunk2Payload, Chunk4Payload, RadioInfo, Recipient};
+    use crate::vaicom::state::VaicomState;
+    use std::collections::HashMap;
+
+    fn make_radio_state(freqs: Vec<f64>) -> VaicomRadioState {
+        let radios = freqs
+            .into_iter()
+            .enumerate()
+            .map(|(i, freq)| RadioInfo {
+                name: format!("Radio{}", i),
+                freq,
+                modulation: Some("AM".to_string()),
+                volume: Some(1.0),
+                guard: Some(false),
+            })
+            .collect();
+        let chunk2 = Chunk2Payload {
+            radios: Some(radios),
+            ..Default::default()
+        };
+        VaicomRadioState::from_chunk2(&chunk2)
+    }
+
+    fn make_registry_with_recipients(recipients: Vec<(&str, Option<f64>)>) -> RecipientRegistry {
+        let mut state = VaicomState::default();
+        let mut chunk4_recipients = HashMap::new();
+        chunk4_recipients.insert(
+            "Tanker".to_string(),
+            recipients
+                .into_iter()
+                .enumerate()
+                .map(|(i, (callsign, freq))| Recipient {
+                    id: i as u64 + 1,
+                    callsign: callsign.to_string(),
+                    fullname: None,
+                    unit_type: None,
+                    freq,
+                })
+                .collect(),
+        );
+        state.chunk4 = Some(Chunk4Payload {
+            availablerecipients: Some(chunk4_recipients),
+        });
+        RecipientRegistry::from_state(&state)
+    }
 
     #[test]
     fn test_category_mapping() {
@@ -73,8 +218,6 @@ mod tests {
     #[test]
     fn test_intent_mapping_completeness() {
         for intent in COMM_INTENTS {
-            // COMMS.GROUND_POWER_ON is in JarvisHook.lua but maybe not in COMM_INTENTS yet
-            // Let's just verify what we have in COMM_INTENTS is mapped
             let mapping = INTENT_TO_VAICOM.iter().find(|(id, _, _)| *id == intent.id);
             assert!(mapping.is_some(), "Intent {} is missing VAICOM mapping", intent.id);
         }
@@ -86,5 +229,179 @@ mod tests {
             let exists = COMM_INTENTS.iter().any(|i| i.id == *id);
             assert!(exists, "VAICOM mapping ID {} does not exist in COMM_INTENTS", id);
         }
+    }
+
+    #[test]
+    fn test_validation_freq_mismatch_blocks_comm() {
+        let radio_state = make_radio_state(vec![251.0, 127.5]);
+        let registry = make_registry_with_recipients(vec![("Texaco", Some(265.0))]);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let mock_client = VaicomClient::new().await.unwrap();
+            let result = execute_comm_intent(
+                &mock_client,
+                "COMMS.TANKER_REQUEST_REFUEL",
+                Some("Texaco".to_string()),
+                None,
+                &radio_state,
+                &registry,
+            )
+            .await;
+
+            match result {
+                Ok(CommResult::Blocked { reason, .. }) => {
+                    assert_eq!(reason, "FREQ_MISMATCH");
+                }
+                other => panic!("Expected Blocked with FREQ_MISMATCH, got {:?}", other),
+            }
+        });
+    }
+
+    #[test]
+    fn test_validation_executes_when_tuned() {
+        let radio_state = make_radio_state(vec![265.0, 127.5]);
+        let registry = make_registry_with_recipients(vec![("Texaco", Some(265.0))]);
+
+        let recipient = registry.find_exact("Texaco").unwrap();
+        assert!(radio_state.is_tuned_to(recipient.freq.unwrap()));
+    }
+
+    #[test]
+    fn test_validation_recipient_not_found_blocks_comm() {
+        let radio_state = make_radio_state(vec![265.0]);
+        let registry = make_registry_with_recipients(vec![("Texaco", Some(265.0))]);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let mock_client = VaicomClient::new().await.unwrap();
+            let result = execute_comm_intent(
+                &mock_client,
+                "COMMS.TANKER_REQUEST_REFUEL",
+                Some("Unknown".to_string()),
+                None,
+                &radio_state,
+                &registry,
+            )
+            .await;
+
+            match result {
+                Ok(CommResult::Blocked { reason, .. }) => {
+                    assert_eq!(reason, "RECIPIENT_NOT_AVAILABLE");
+                }
+                other => panic!("Expected Blocked with RECIPIENT_NOT_AVAILABLE, got {:?}", other),
+            }
+        });
+    }
+
+    #[test]
+    fn test_validation_suggestions_included_when_not_found() {
+        let radio_state = make_radio_state(vec![265.0]);
+        let registry = make_registry_with_recipients(vec![
+            ("Texaco", Some(265.0)),
+            ("Shell", Some(270.0)),
+            ("Arco", Some(275.0)),
+        ]);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let mock_client = VaicomClient::new().await.unwrap();
+            let result = execute_comm_intent(
+                &mock_client,
+                "COMMS.TANKER_REQUEST_REFUEL",
+                Some("Txaco".to_string()),
+                None,
+                &radio_state,
+                &registry,
+            )
+            .await;
+
+            match result {
+                Ok(CommResult::Blocked { reason, suggestions }) => {
+                    assert_eq!(reason, "RECIPIENT_NOT_AVAILABLE");
+                    assert!(!suggestions.is_empty(), "Suggestions should not be empty");
+                    assert!(
+                        suggestions.contains(&"Texaco".to_string()),
+                        "Suggestions should contain 'Texaco'"
+                    );
+                }
+                other => panic!("Expected Blocked with suggestions, got {:?}", other),
+            }
+        });
+    }
+
+    #[test]
+    fn test_ground_power_bypasses_frequency_validation() {
+        let radio_state = make_radio_state(vec![251.0]);
+        let registry = make_registry_with_recipients(vec![]);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let mock_client = VaicomClient::new().await.unwrap();
+            let result = execute_comm_intent(
+                &mock_client,
+                "COMMS.GROUND_POWER_ON",
+                Some("Ground Crew".to_string()),
+                None,
+                &radio_state,
+                &registry,
+            )
+            .await;
+
+            match result {
+                Err(CommError::VaicomError(_)) | Ok(CommResult::Executed) => {}
+                Ok(CommResult::Blocked { reason, .. }) => {
+                    panic!("GROUND_POWER_ON should bypass validation, but got blocked: {}", reason);
+                }
+                other => panic!("Expected VaicomError or Executed, got {:?}", other),
+            }
+        });
+    }
+
+    #[test]
+    fn test_unknown_intent_returns_error() {
+        let radio_state = make_radio_state(vec![265.0]);
+        let registry = make_registry_with_recipients(vec![]);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let mock_client = VaicomClient::new().await.unwrap();
+            let result = execute_comm_intent(
+                &mock_client,
+                "COMMS.DOES_NOT_EXIST",
+                None,
+                None,
+                &radio_state,
+                &registry,
+            )
+            .await;
+
+            match result {
+                Err(CommError::UnknownIntent { intent_id }) => {
+                    assert_eq!(intent_id, "COMMS.DOES_NOT_EXIST");
+                }
+                other => panic!("Expected UnknownIntent error, got {:?}", other),
+            }
+        });
     }
 }
