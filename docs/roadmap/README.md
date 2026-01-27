@@ -58,7 +58,7 @@ Current MVP architecture:
                                        └─────────────────┘
 ```
 
-Post-MVP architecture with VAICOM PRO integration:
+Post-MVP architecture with VAICOM PRO (3.0.8.1+) integration:
 
 ```
 ┌─────────────┐       DCS-BIOS        ┌─────────────────┐
@@ -80,7 +80,7 @@ Post-MVP architecture with VAICOM PRO integration:
 
 | Decision | Choice | Rationale |
 |----------|--------|-----------|
-| IPC Transport | VAICOM PRO | Replaces custom TCP hooks for better compatibility and stability |
+| IPC Transport | VAICOM PRO (3.0.8.1+) | Replaces custom TCP hooks for better compatibility and stability |
 | Message Format | JSON | Consistent with existing core ↔ agent protocol |
 | Lua Location | N/A | No longer requires custom Lua hooks (Legacy hooks preserved in `scripts/dcs/deprecated/`) |
 | Jester Control | VAICOM AIRIO | Industry standard for Jester integration |
@@ -91,7 +91,8 @@ Patterns derived from [VAICOM Community](https://github.com/Penecruz/VAICOM-Comm
 
 - **LuaSocket** for network communication
 - **GetDevice():performClickableAction()** for cockpit control
-- **coalition.getServiceProviders()** for recipient discovery
+- **Recipient Discovery**: System knows available tankers (including Navy One, Bloodhound, Mauler) and AWACS from mission.
+- **Naval Support**: Arleigh Burke-class destroyers supported via dynamic recipients.
 - **Message hooks** for AI response interception
 
 ## Success Criteria

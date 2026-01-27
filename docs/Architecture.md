@@ -380,6 +380,17 @@ The core emits overlay payloads for rendering on desktop or VR.
 { type: "warning", text: "ON SPEED", priority: "high" }
 ```
 
+## VAICOM Integration
+
+Jarvis integrates with **VAICOM PRO (verified for 3.0.8.1)** for advanced DCS command automation and Jester AI control.
+
+### Features Supported
+- **Command Automation**: Voice-driven DCS comm menu execution.
+- **Jester Integration**: Full AI RIO voice control for the F-14 via VAICOM AIRIO.
+- **Dynamic Recipients**: Automatic discovery of tankers (including **Navy One**, **Bloodhound**, **Mauler**) and carriers.
+- **Naval Assets**: Support for **Arleigh Burke-class destroyers** via dynamic recipients.
+- **Protocol Compatibility**: Graceful handling of protocol updates using `#[serde(default)]` chunk parsing.
+
 ---
 
 ## Directory Structure
@@ -454,13 +465,9 @@ $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.
 
 ---
 
-## Future Work
+## Completed Extensions
 
-**MVP is complete.** All core features have been implemented. See [archive/ImplementationPlan.md](archive/ImplementationPlan.md) for completed phases.
-
-### Post-MVP Roadmap
-
-See [roadmap/README.md](roadmap/README.md) for detailed planning.
+Phases 21-25 have been implemented, extending Jarvis beyond DCS-BIOS telemetry to full DCS World integration. See [roadmap/README.md](roadmap/README.md) for details.
 
 | Phase | Name | Description |
 |-------|------|-------------|
