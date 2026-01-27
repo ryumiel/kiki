@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
@@ -9,6 +9,10 @@ use crate::vaicom::chunks::{
     Chunk5Payload, Chunk6Payload, Chunk7Payload, Chunk8Payload, Chunk9Payload,
 };
 use crate::vaicom::protocol::StateChunk;
+
+/// Timeout in seconds after which VAICOM state is considered stale.
+/// State is marked stale after 2s without receiving chunk 12 (heartbeat).
+pub const STALE_TIMEOUT_SECS: u64 = 2;
 
 /// Complete VAICOM state assembled from all 12 chunks.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -59,6 +63,17 @@ impl VaicomState {
     /// Convenience: Check if player is airborne from chunk2
     pub fn is_airborne(&self) -> Option<bool> {
         self.chunk2.as_ref().and_then(|c| c.airborne)
+    }
+
+    pub fn is_stale(&self) -> bool {
+        match self.last_chunk12_time {
+            Some(t) => t.elapsed() > Duration::from_secs(STALE_TIMEOUT_SECS),
+            None => true,
+        }
+    }
+
+    pub fn is_fresh(&self) -> bool {
+        !self.is_stale()
     }
 }
 
@@ -411,5 +426,31 @@ mod tests {
         let state = buffer.extract_state();
         assert!(state.chunk2.is_none());
         assert!(state.last_chunk12_time.is_some());
+    }
+
+    #[test]
+    fn test_is_stale_with_no_heartbeat() {
+        let state = VaicomState::default();
+        assert!(state.is_stale());
+        assert!(!state.is_fresh());
+    }
+
+    #[test]
+    fn test_is_fresh_with_recent_heartbeat() {
+        let mut buffer = StateBuffer::new();
+        buffer.add_chunk(StateChunk {
+            cid: 12,
+            client: "VAICOMPRO".into(),
+            chunk_type: "heartbeat".into(),
+            data: json!({}),
+        });
+        let state = buffer.extract_state();
+        assert!(state.is_fresh());
+        assert!(!state.is_stale());
+    }
+
+    #[test]
+    fn test_stale_timeout_constant() {
+        assert_eq!(super::STALE_TIMEOUT_SECS, 2);
     }
 }
