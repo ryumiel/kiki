@@ -10,6 +10,7 @@ pub struct OverlayCard {
     status: OverlayStatus,
     corrected_line: Option<String>,
     blocked_reason: Option<String>,
+    suggestions: Option<Vec<String>>,
 }
 
 impl Overlay {
@@ -62,6 +63,7 @@ impl OverlayCard {
             status: OverlayStatus::Executed,
             corrected_line: None,
             blocked_reason: None,
+            suggestions: None,
         }
     }
 
@@ -72,6 +74,29 @@ impl OverlayCard {
             status: OverlayStatus::Blocked,
             corrected_line: None,
             blocked_reason: Some(reason.to_string()),
+            suggestions: None,
+        }
+    }
+
+    pub fn blocked_with_suggestions(
+        recipient: &str,
+        intent: &str,
+        reason: &str,
+        suggestions: Vec<String>,
+    ) -> Self {
+        let blocked_reason = if suggestions.is_empty() {
+            reason.to_string()
+        } else {
+            format!("{}. Try: {}", reason, suggestions.join(", "))
+        };
+
+        Self {
+            recipient: recipient.to_string(),
+            intent: intent.to_string(),
+            status: OverlayStatus::Blocked,
+            corrected_line: None,
+            blocked_reason: Some(blocked_reason),
+            suggestions: Some(suggestions),
         }
     }
 
@@ -88,6 +113,7 @@ impl OverlayCard {
             status: self.status,
             corrected_line: self.corrected_line,
             blocked_reason: self.blocked_reason,
+            suggestions: self.suggestions,
             trace_id: None,
         }
     }

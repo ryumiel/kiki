@@ -60,6 +60,7 @@ pub struct ToolResponse {
     pub version: String,
     pub executed: bool,
     pub blocked_reason: Option<String>,
+    pub suggestions: Option<Vec<String>>,
     pub trace_id: Option<String>,
     pub timestamp: Option<String>,
 }
@@ -80,6 +81,7 @@ pub enum OverlayPayload {
         status: OverlayStatus,
         corrected_line: Option<String>,
         blocked_reason: Option<String>,
+        suggestions: Option<Vec<String>>,
         trace_id: Option<String>,
     },
     Checklist {

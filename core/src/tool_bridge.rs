@@ -84,6 +84,7 @@ impl ToolBridge {
             version: request.version,
             executed,
             blocked_reason,
+            suggestions: None,
             trace_id: request.trace_id,
             timestamp: request.timestamp,
         }
