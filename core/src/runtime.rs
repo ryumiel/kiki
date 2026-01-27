@@ -230,10 +230,34 @@ async fn run_vaicom_manager(
 
     println!("[VAICOM] Manager started.");
     let mut current_state: Option<VaicomState> = None;
+    let mut in_ready_room_mode = true;
 
     loop {
         tokio::select! {
             Some(cmd) = command_rx.recv() => {
+                let state_is_stale = current_state.as_ref().map_or(true, |s| s.is_stale());
+
+                if state_is_stale {
+                    if !in_ready_room_mode {
+                        println!("[VAICOM] State stale - entering Ready Room mode");
+                        in_ready_room_mode = true;
+                    }
+
+                    match &cmd {
+                        DcsCommand::CommSend { id, payload, .. } => {
+                            let intent_id = payload.intent_id.as_deref().unwrap_or(id);
+                            eprintln!("[VAICOM] Comm intent {} blocked: STATE_STALE (Ready Room mode)", intent_id);
+                        }
+                        DcsCommand::JesterCommand { .. } => {
+                            eprintln!("[VAICOM] Jester command blocked: STATE_STALE (Ready Room mode)");
+                        }
+                        _ => {
+                            eprintln!("[VAICOM] Command blocked: STATE_STALE (Ready Room mode)");
+                        }
+                    }
+                    continue;
+                }
+
                 match cmd {
                     DcsCommand::CommSend { id, payload, .. } => {
                         let intent_id = payload.intent_id.as_deref().unwrap_or(&id);
@@ -281,6 +305,14 @@ async fn run_vaicom_manager(
                 }
             }
             Some(state) = state_rx.recv() => {
+                let was_stale = current_state.as_ref().map_or(true, |s| s.is_stale());
+                let is_now_fresh = state.is_fresh();
+
+                if was_stale && is_now_fresh && in_ready_room_mode {
+                    println!("[VAICOM] State recovered - leaving Ready Room mode");
+                    in_ready_room_mode = false;
+                }
+
                 current_state = Some(state);
             }
             Some(msg) = event_rx.recv() => {

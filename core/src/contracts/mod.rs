@@ -8,7 +8,7 @@ pub use schema::ToolSchemaValidator;
 
 pub const CONTRACT_VERSION: &str = "0.1.0";
 
-pub const BLOCKED_REASONS: [&str; 10] = [
+pub const BLOCKED_REASONS: [&str; 11] = [
     "RADIO_NOT_SELECTED",
     "FREQ_MISMATCH",
     "RECIPIENT_NOT_AVAILABLE",
@@ -19,6 +19,7 @@ pub const BLOCKED_REASONS: [&str; 10] = [
     "NOT_IMPLEMENTED",
     "INVALID_PAYLOAD",
     "MISSING_SLOTS",
+    "STATE_STALE",
 ];
 
 pub const COMMS_INTENTS: [&str; 13] = [
@@ -37,17 +38,10 @@ pub const COMMS_INTENTS: [&str; 13] = [
     "COMMS.GROUND_POWER_ON",
 ];
 
-pub const CHECKLIST_INTENTS: [&str; 4] = [
-    "CHK.STARTUP",
-    "CHK.TAKEOFF",
-    "CHK.LANDING",
-    "CHK.REFUEL",
-];
+pub const CHECKLIST_INTENTS: [&str; 4] =
+    ["CHK.STARTUP", "CHK.TAKEOFF", "CHK.LANDING", "CHK.REFUEL"];
 
-pub const SYSTEM_INTENTS: [&str; 2] = [
-    "SYS.RESET_SEAT_POSITION",
-    "SYS.TOGGLE_PERF_OVERLAY",
-];
+pub const SYSTEM_INTENTS: [&str; 2] = ["SYS.RESET_SEAT_POSITION", "SYS.TOGGLE_PERF_OVERLAY"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
