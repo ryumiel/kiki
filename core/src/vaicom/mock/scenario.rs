@@ -40,7 +40,7 @@ pub struct Scenario {
 }
 
 /// Scenario metadata (not sent as chunk data).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScenarioMetadata {
     /// Human-readable name for this scenario
     pub name: Option<String>,
@@ -51,12 +51,22 @@ pub struct ScenarioMetadata {
     pub heartbeat_interval_ms: u64,
 }
 
+impl Default for ScenarioMetadata {
+    fn default() -> Self {
+        Self {
+            name: None,
+            description: None,
+            heartbeat_interval_ms: default_heartbeat_interval(),
+        }
+    }
+}
+
 fn default_heartbeat_interval() -> u64 {
     500
 }
 
 /// Chunk 1 data matching wire format.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScenarioChunk1 {
     #[serde(default = "default_client")]
     pub client: String,
@@ -72,6 +82,25 @@ pub struct ScenarioChunk1 {
     pub sortie: Option<String>,
     pub task: Option<String>,
     pub country: Option<String>,
+}
+
+impl Default for ScenarioChunk1 {
+    fn default() -> Self {
+        Self {
+            client: default_client(),
+            clientversion: None,
+            mode: None,
+            mission_type: None,
+            dcsversion: None,
+            multiplayer: None,
+            vrmode: None,
+            easycomms: None,
+            theatre: None,
+            sortie: None,
+            task: None,
+            country: None,
+        }
+    }
 }
 
 fn default_client() -> String {

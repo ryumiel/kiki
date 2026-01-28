@@ -1,0 +1,102 @@
+# Carrier approach scenario for VAICOM integration testing
+# F-14B Tomcat approaching CV-67 John F. Kennedy
+
+metadata:
+  name: "Carrier Approach Scenario"
+  description: "F-14B on final approach to CV-67 for Case I recovery"
+  heartbeat_interval_ms: 500
+
+chunk1:
+  client: "VAICOMPRO"
+  clientversion: "3.0.6.9"
+  mode: "mission"
+  type: "singleplayer"
+  dcsversion: "2.9.1"
+  multiplayer: false
+  vrmode: false
+  easycomms: true
+  theatre: "PersianGulf"
+  sortie: "F-14B"
+  task: "CAP"
+  country: "USA"
+
+chunk2:
+  timer: 7200.0
+  tod: "day"
+  id: 54321
+  playerusername: "Maverick"
+  playercallsign: "Ghostrider 1-1"
+  playercoalition: "blue"
+  playerunitid: 100001
+  playerunitcat: "airplane"
+  airborne: true
+  intercom: "ALL"
+  fsmstate: "approach"
+  radios:
+    - name: "AN/ARC-182"
+      freq: 308.0
+      modulation: "AM"
+      volume: 1.0
+      guard: false
+    - name: "AN/ARC-159"
+      freq: 127.5
+      modulation: "AM"
+      volume: 1.0
+      guard: false
+
+chunk3:
+  missiontitle: "Carrier Recovery Training"
+  missionbriefing: "Conduct Case I recovery to CV-67 John F. Kennedy"
+
+recipients:
+  availablerecipients:
+    Player:
+      - id_: 100001
+        callsign: "Ghostrider 1-1"
+        fullname: "F-14B Tomcat"
+        type: "F-14B"
+        freq: 308.0
+    Flight:
+      - id_: 100002
+        callsign: "Ghostrider 1-2"
+        fullname: "F-14B Tomcat"
+        type: "F-14B"
+        freq: 308.0
+    ATC:
+      - id_: 300001
+        callsign: "Kennedy Tower"
+        fullname: "CV-67 John F. Kennedy"
+        type: "CV-67"
+        freq: 308.0
+      - id_: 300002
+        callsign: "Kennedy Marshal"
+        fullname: "CV-67 John F. Kennedy"
+        type: "CV-67"
+        freq: 285.0
+      - id_: 300003
+        callsign: "Paddles"
+        fullname: "LSO CV-67"
+        type: "LSO"
+        freq: 308.0
+    AWACS:
+      - id_: 200001
+        callsign: "Darkstar"
+        fullname: "E-2C Hawkeye"
+        type: "E-2C"
+        freq: 264.0
+    Crew:
+      - id_: 100099
+        callsign: "RIO"
+        fullname: "Jester"
+        type: "RIO"
+
+chunk10:
+  bpos:
+    lat: 26.4
+    lon: 56.2
+    alt: 1200.0
+  cpos:
+    lat: 26.4
+    lon: 56.2
+    alt: 1200.0
+  viewexternal: false

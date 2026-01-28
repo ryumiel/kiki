@@ -1,23 +1,5 @@
-mod checklists;
-mod comms;
-mod context;
-mod contracts;
-mod dcs_bios;
-mod dcs_lua;
-mod ingest;
-mod jester;
-mod logging;
-mod messages;
-mod mission;
-mod overlay;
-mod rules;
-mod runtime;
-mod sim;
-mod tool_bridge;
-mod transport;
-mod vaicom;
-
 use clap::Parser;
+use naval_aviation_core::runtime;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
