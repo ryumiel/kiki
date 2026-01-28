@@ -20,3 +20,14 @@ strsim = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["winuser"] }
+
+[dev-dependencies]
+serde_yaml = "0.9"
+
+[features]
+default = []
+scenario-yaml = ["serde_yaml"]
+
+[dependencies.serde_yaml]
+version = "0.9"
+optional = true

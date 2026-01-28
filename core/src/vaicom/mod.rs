@@ -7,6 +7,7 @@ pub mod intents;
 pub mod jester;
 pub mod radio;
 pub mod recipients;
+pub mod mock;
 
 #[cfg(test)]
 mod tests;
