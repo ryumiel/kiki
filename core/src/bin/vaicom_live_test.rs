@@ -1,3 +1,20 @@
+//! VAICOM Live Test Utility
+//!
+//! This utility provides a way to test VAICOM PRO integration in real-time or via batch mode.
+//! It can be used to verify that comm intents are correctly recognized and executed by DCS.
+//!
+//! # Usage
+//!
+//! ## REPL Mode (Interactive)
+//! ```bash
+//! cargo run --bin vaicom-live-test
+//! ```
+//!
+//! ## Batch Mode
+//! ```bash
+//! cargo run --bin vaicom-live-test -- --batch --expect "Executed"
+//! ```
+
 use clap::Parser;
 use naval_aviation_core::vaicom::live_test::LiveTestRepl;
 
