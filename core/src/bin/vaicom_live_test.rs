@@ -1,4 +1,5 @@
 use clap::Parser;
+use naval_aviation_core::vaicom::live_test::LiveTestRepl;
 
 /// VAICOM Live Test Utility
 #[derive(Parser, Debug)]
@@ -23,11 +24,21 @@ struct Args {
 
 fn main() {
     let args = Args::parse();
-    run(args);
+    if args.batch {
+        run_batch(args);
+    } else {
+        run_repl();
+    }
 }
 
-fn run(args: Args) {
-    println!("VAICOM Live Test Skeleton");
+fn run_batch(args: Args) {
+    println!("VAICOM Live Test Batch Mode");
     println!("Arguments: {:?}", args);
-    // TODO: Implement actual logic
+}
+
+fn run_repl() {
+    match LiveTestRepl::new() {
+        Ok(mut repl) => repl.run(),
+        Err(e) => eprintln!("Failed to start REPL: {}", e),
+    }
 }
