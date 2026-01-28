@@ -41,6 +41,10 @@ optional = true
 name = "vaicom_integration"
 required-features = ["scenario-yaml"]
 
+[[test]]
+name = "vaicom_live_test"
+required-features = ["scenario-yaml"]
+
 [[bin]]
 name = "vaicom-live-test"
 path = "src/bin/vaicom_live_test.rs"
