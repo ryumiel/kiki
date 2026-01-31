@@ -97,6 +97,15 @@ core/src/
     └── replay.rs        # Test replay harness
 └── vaicom/            # VAICOM PRO integration
     ├── mod.rs              # VAICOM constants and main module
+    ├── client.rs           # VAICOM client implementation
+    ├── protocol.rs         # Protocol definitions and parsing
+    ├── events.rs           # Event listener and processing
+    ├── state.rs            # State listener and tracking
+    ├── intents.rs          # Comm intent execution
+    ├── jester.rs           # Jester command execution
+    ├── radio.rs            # Radio state and frequency tracking
+    ├── recipients.rs       # Recipient registry and discovery
+    ├── chunks.rs           # Chunked message parsing
     ├── mock/               # Mock server for testing
     │   ├── command_receiver.rs
     │   └── state_emitter.rs
@@ -413,7 +422,10 @@ jarvis/
 │   ├── Cargo.toml
 │   └── src/
 │       ├── vaicom/          # VAICOM integration module
-│       └── ...
+│       │   ├── mod.rs
+│       │   ├── client.rs
+│       │   ├── protocol.rs
+│       │   └── ...
 ├── agent-service/           # Node/TypeScript agent
 │   ├── package.json
 │   └── src/
@@ -430,9 +442,9 @@ jarvis/
 │   ├── specs/               # Technical specifications
 │   │   └── comms-intents.md
 │   ├── roadmap/             # Post-MVP planning
+│   ├── dcs-references/      # DCS API references
+│   ├── knowledge/           # Integration knowledge base
 │   └── archive/             # Historical reference
-│       ├── ProjectOverview.md
-│       └── ImplementationPlan.md
 ├── scripts/                 # Build/run scripts
 │   └── run-ipc-smoke.ps1
 ├── test-data/               # Test fixtures
