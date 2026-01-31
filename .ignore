@@ -1,0 +1,4 @@
+!.sisyphus/
+!.sisyphus/**
+!node_modules/
+!/target
