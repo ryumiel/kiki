@@ -1,3 +1,10 @@
+> **ARCHIVED**: This document describes the original TCP-based Lua integration approach (port 44100).
+> This was superseded by VAICOM PRO UDP integration in January 2026.
+> See `core/src/vaicom/` for current implementation.
+> Preserved for historical context and design rationale.
+
+---
+
 # Phase 21: DCS Lua Integration
 
 > **Status Update (January 2026)**: This custom TCP approach was superseded by VAICOM PRO UDP integration. See `core/src/vaicom/` for current implementation. The design below is preserved for historical context.
