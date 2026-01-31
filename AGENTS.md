@@ -79,9 +79,11 @@ taskkill /F /IM bun.exe
 - **Features**: Comm menu automation, Jester AIRIO control, message interception
 - **Location**: `core/src/vaicom/`
 
-See `docs/knowledge/COMMON.md` for detailed integration notes and troubleshooting.
-
-**Live Testing**: See [VAICOM Live Test Guide](docs/vaicom-live-test-guide.md) for step-by-step validation of the VAICOM communication stack.
+See [VAICOM Integration Docs](docs/vaicom/README.md) for comprehensive documentation including:
+- [Protocol & Ports](docs/vaicom/architecture/protocol-and-ports.md)
+- [Dynamic Patching](docs/vaicom/architecture/dynamic-patching.md)
+- [vaicom-patcher CLI](docs/vaicom/tools/vaicom-patcher-cli.md)
+- [Live Test Guide](docs/vaicom/testing/live-test-guide.md)
 
 ### Legacy DCS Hook (Alternative)
 

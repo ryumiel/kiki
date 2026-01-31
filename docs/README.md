@@ -16,6 +16,19 @@ Navigation index for Jarvis project documentation.
 | [Comms & Checklists](specs/comms-intents.md) | Comm intent specs, slots, rubrics, checklists |
 | [DCS Control API](dcs-references/Sim_ControlAPI.md) | Simulation Control User Scripts API |
 
+## VAICOM PRO Integration
+
+Comprehensive documentation for VAICOM PRO integration (primary comm automation method):
+
+| Document | Description |
+|----------|-------------|
+| [VAICOM Overview](vaicom/README.md) | Entry point for all VAICOM documentation |
+| [Protocol & Ports](vaicom/architecture/protocol-and-ports.md) | UDP port architecture, message types |
+| [Dynamic Patching](vaicom/architecture/dynamic-patching.md) | How VAICOM patches DCS scripts |
+| [vaicom-patcher CLI](vaicom/tools/vaicom-patcher-cli.md) | Persistent patching tool |
+| [Live Test Guide](vaicom/testing/live-test-guide.md) | Step-by-step testing validation |
+| [Debugging Case Studies](vaicom/troubleshooting/debugging-case-studies.md) | Protocol debugging lessons |
+
 ## Design Documents
 
 Detailed design docs for major features (created during MVP development):
@@ -65,11 +78,17 @@ docs/
 │   └── SystemActions.md
 ├── specs/                 # Technical specifications
 │   └── comms-intents.md
+├── vaicom/                # VAICOM PRO integration docs
+│   ├── README.md          # Entry point
+│   ├── architecture/      # Protocol and patching docs
+│   ├── tools/             # CLI tool documentation
+│   ├── testing/           # Live testing guides
+│   └── troubleshooting/   # Debugging case studies
 ├── roadmap/               # Post-MVP planning
 │   ├── README.md
 │   └── phase-*.md
-├── dcs-references/      # DCS API references
-├── knowledge/           # Integration knowledge base
+├── dcs-references/        # DCS API references
+├── knowledge/             # Integration knowledge base
 └── archive/               # Historical reference
     ├── ProjectOverview.md
     └── ImplementationPlan.md

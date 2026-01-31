@@ -302,6 +302,7 @@ Exit code: `0`
 
 ## Related Documentation
 
-- [VAICOM Integration Notes](../../docs/knowledge/COMMON.md)
-- [Comms Intent Specifications](../../docs/specs/comms-intents.md)
-- [Architecture Overview](../../docs/Architecture.md)
+- [VAICOM Integration Overview](../README.md)
+- [Protocol & Ports](../architecture/protocol-and-ports.md)
+- [Comms Intent Specifications](../../specs/comms-intents.md)
+- [Architecture Overview](../../Architecture.md)
