@@ -1,6 +1,6 @@
 # Post-MVP Roadmap
 
-> **Status:** Planning phase. Phases 21-25 extend Jarvis beyond DCS-BIOS telemetry to full DCS World integration.
+> **Status:** Completed - Archived. Phases 21-25 implemented via VAICOM PRO integration.
 
 ## Vision
 
@@ -16,11 +16,11 @@ Transform Jarvis from a telemetry-driven companion to a fully integrated DCS voi
 
 | Phase | Name | Description | Priority | Status |
 |-------|------|-------------|----------|--------|
-| 21 | [DCS Lua Integration](phase-21-dcs-lua-integration.md) | Bidirectional TCP IPC with DCS | Critical | **Implemented** |
-| 22 | [Comm Menu Automation](phase-22-comm-automation.md) | Send commands to DCS comm system | High | **Implemented** |
-| 23 | [Jester Integration](phase-23-jester-integration.md) | Full AI RIO voice control | High | **Implemented** |
-| 24 | [Mission Context](phase-24-mission-context.md) | Briefing, recipients, frequencies | Medium | **Implemented** |
-| 25 | [Message Interception](phase-25-message-interception.md) | Capture AI/game responses | Medium | **Implemented** |
+| 21 | [DCS Lua Integration](../archive/phase-21-dcs-lua-integration.md) | Bidirectional TCP IPC with DCS | Critical | **Archived** |
+| 22 | [Comm Menu Automation](../archive/phase-22-comm-automation.md) | Send commands to DCS comm system | High | **Archived** |
+| 23 | [Jester Integration](../archive/phase-23-jester-integration.md) | Full AI RIO voice control | High | **Archived** |
+| 24 | [Mission Context](../archive/phase-24-mission-context.md) | Briefing, recipients, frequencies | Medium | **Archived** |
+| 25 | [Message Interception](../archive/phase-25-message-interception.md) | Capture AI/game responses | Medium | **Archived** |
 
 ## Recommended Implementation Order
 
@@ -85,6 +85,9 @@ Post-MVP architecture with VAICOM PRO (3.0.8.1+) integration:
 | Lua Location | N/A | No longer requires custom Lua hooks (Legacy hooks preserved in `scripts/dcs/deprecated/`) |
 | Jester Control | VAICOM AIRIO | Industry standard for Jester integration |
 
+> **Note:** The originally planned custom TCP Lua implementation was replaced by VAICOM PRO integration to leverage existing community standards and improve system stability.
+
+
 ## Reference
 
 Patterns derived from [VAICOM Community](https://github.com/Penecruz/VAICOM-Community) analysis:
@@ -105,13 +108,3 @@ Patterns derived from [VAICOM Community](https://github.com/Penecruz/VAICOM-Comm
 | **Dynamic Recipients** | System knows available tankers/AWACS from mission |
 | **AI Response Display** | ATC/AWACS responses appear as subtitles |
 
-## Getting Started (Implementation)
-
-When ready to implement, start with Phase 21:
-
-1. Create `scripts/dcs/JarvisExport.lua`
-2. Add `core/src/dcs_lua/` module
-3. Implement TCP listener in Core runtime
-4. Test round-trip: Core → Lua → Core
-
-See [Phase 21: DCS Lua Integration](phase-21-dcs-lua-integration.md) for full design.
