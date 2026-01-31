@@ -115,6 +115,57 @@ VAICOM Pro uses a **dynamic patching system** that modifies DCS core scripts at 
 2. **Standalone patcher**: Create a tool that applies VAICOM patches without running the app
 3. **Manual patching**: Copy patched scripts while VAICOM is running, use those as permanent install
 
+### vaicom-patcher Tool
+
+The `vaicom-patcher` binary solves the patching problem by applying VAICOM Lua patches persistently to DCS without requiring the VAICOM Pro App to be running.
+
+**Prerequisites:**
+- Clone VAICOM-Community repo: `git clone https://github.com/VAICOM/VAICOM-Community D:\workspace\VAICOM-Community`
+- DCS World must NOT be running when patching
+
+**Usage:**
+
+```powershell
+# Check current patch status
+cargo run --bin vaicom-patcher -- status
+
+# Apply VAICOM patches (persistent)
+cargo run --bin vaicom-patcher -- apply
+
+# Revert to vanilla DCS
+cargo run --bin vaicom-patcher -- revert
+
+# Dry run (see what would happen without modifying files)
+cargo run --bin vaicom-patcher -- --dry-run apply
+
+# Verbose output with custom paths
+cargo run --bin vaicom-patcher -- -v \
+  --dcs-root "C:\Program Files\Eagle Dynamics\DCS World OpenBeta" \
+  --saved-games "C:\Users\ryumi\Saved Games\DCS.openbeta" \
+  --vaicom-source "D:\workspace\VAICOM-Community" \
+  apply
+```
+
+**Files Patched:**
+
+| File | Location | Operation |
+|------|----------|-----------|
+| RadioCommandDialogsPanel.lua | DCS Root | Append |
+| TabSheetBar.lua | DCS Root | Append |
+| speech.lua | DCS Root | Append |
+| common.lua | DCS Root | Append |
+| gameMessages.lua | DCS Root | Replace |
+| Export.lua | Saved Games | Append |
+| VAICOMPRO.export.lua | Saved Games | Replace |
+
+**Workflow for Testing:**
+
+1. Close DCS and VAICOM Pro App
+2. Run `vaicom-patcher apply` to patch DCS persistently
+3. Start DCS (patches remain active)
+4. Run `vaicom-live-test` - naval-aviation-core can now communicate with DCS directly
+5. When done testing, run `vaicom-patcher revert` to restore vanilla DCS
+
 ### Verification Commands
 
 Check if scripts are patched:
