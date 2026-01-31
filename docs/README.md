@@ -14,6 +14,7 @@ Navigation index for Jarvis project documentation.
 | Document | Description |
 |----------|-------------|
 | [Comms & Checklists](specs/comms-intents.md) | Comm intent specs, slots, rubrics, checklists |
+| [DCS Control API](dcs-references/Sim_ControlAPI.md) | Simulation Control User Scripts API |
 
 ## Design Documents
 
@@ -67,6 +68,8 @@ docs/
 ├── roadmap/               # Post-MVP planning
 │   ├── README.md
 │   └── phase-*.md
+├── dcs-references/      # DCS API references
+├── knowledge/           # Integration knowledge base
 └── archive/               # Historical reference
     ├── ProjectOverview.md
     └── ImplementationPlan.md
