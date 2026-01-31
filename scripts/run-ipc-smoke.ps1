@@ -40,21 +40,8 @@ try {
   }
 
   Write-Host "Running core..."
-  $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-  $coreCommand = "cargo run -p naval-aviation-core > `"$coreLog`" 2>&1"
-  if (Test-Path $vsWhere) {
-    $vsPath = & $vsWhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
-    $devShell = Join-Path $vsPath "Common7\Tools\Launch-VsDevShell.ps1"
-    if (Test-Path $devShell) {
-      $env:AGENT_WS_PORT = $agentPort
-      & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-      cmd /c "cargo run -p naval-aviation-core > `"$coreLog`" 2>&1"
-    } else {
-      cmd /c "set AGENT_WS_PORT=$agentPort&& $coreCommand"
-    }
-  } else {
-    cmd /c "set AGENT_WS_PORT=$agentPort&& $coreCommand"
-  }
+  $env:AGENT_WS_PORT = $agentPort
+  cmd /c "cargo run -p naval-aviation-core > `"$coreLog`" 2>&1"
 
   $deadline = $startTime.AddSeconds($TimeoutSeconds)
   while ((Get-Date) -lt $deadline) {

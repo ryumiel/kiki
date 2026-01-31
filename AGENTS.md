@@ -48,11 +48,16 @@ docs/
 
 ## Windows Toolchain Notes
 
-- Use VS Dev Shell for Rust builds to avoid Git `link.exe`.
-- Locate VS with `vswhere` and launch:
-  - `$vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath`
-  - `& "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation`
+- Rust builds use `rust-lld` linker (configured in `.cargo/config.toml`)
+- No VS Dev Shell required - `cargo build` works from any terminal
 - IPC smoke test script: `scripts/run-ipc-smoke.ps1`
+
+**Fallback**: If rust-lld fails (rare), use VS Developer PowerShell:
+```powershell
+# Launch VS Dev Shell, then run cargo
+& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath | % { & "$_\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 }
+cargo build
+```
 
 ## Troubleshooting
 
