@@ -96,7 +96,7 @@ mod tests {
             client: "JARVIS".into(),
         };
         let json = serde_json::to_string(&cmd).unwrap();
-        assert!(json.contains("\"type\":\"missiondata.request\""));
+        assert!(json.contains("\"type\":\"mission.player.requestupdate\""));
         assert!(json.contains("\"client\":\"JARVIS\""));
     }
 }

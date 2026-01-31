@@ -35,7 +35,7 @@ pub enum VaicomCommand {
         devsequence: Vec<DeviceAction>,
         client: String,
     },
-    #[serde(rename = "missiondata.request")]
+    #[serde(rename = "mission.player.requestupdate")]
     RequestUpdate { client: String },
 }
 
