@@ -1,4 +1,4 @@
-# Post-MVP Roadmap
+# Post-MVP Roadmap (Completed - Archived)
 
 > **Status:** Completed - Archived. Phases 21-25 implemented via VAICOM PRO integration.
 
@@ -16,7 +16,7 @@ Transform Jarvis from a telemetry-driven companion to a fully integrated DCS voi
 
 | Phase | Name | Description | Priority | Status |
 |-------|------|-------------|----------|--------|
-| 21 | [DCS Lua Integration](../archive/phase-21-dcs-lua-integration.md) | Bidirectional TCP IPC with DCS | Critical | **Archived** |
+| 21 | [DCS Lua Integration](../archive/phase-21-dcs-lua-integration.md) | Bidirectional IPC with DCS (via VAICOM PRO) | Critical | **Archived** |
 | 22 | [Comm Menu Automation](../archive/phase-22-comm-automation.md) | Send commands to DCS comm system | High | **Archived** |
 | 23 | [Jester Integration](../archive/phase-23-jester-integration.md) | Full AI RIO voice control | High | **Archived** |
 | 24 | [Mission Context](../archive/phase-24-mission-context.md) | Briefing, recipients, frequencies | Medium | **Archived** |
