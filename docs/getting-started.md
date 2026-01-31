@@ -48,32 +48,28 @@ dofile(lfs.writedir()..[[Scripts\DCS-BIOS\BIOS.lua]])
 
 ## VAICOM PRO Setup
 
-Jarvis integrates with **VAICOM PRO** (verified for 3.0.8.1+) for voice-driven DCS comm automation and Jester AI control.
+Jarvis integrates with DCS World via [VAICOM PRO](https://www.vaicompro.com/) (version 3.0.8.1+).
 
 ### Prerequisites
-- [VAICOM PRO](https://www.vaicompro.com/) installed and licensed
-- DCS World with VAICOM PRO plugin enabled
-- Network ports available: 33491, 33492, 44111
+- DCS World installed and configured
+- VAICOM PRO 3.0.8.1 or later installed
+- DCS-BIOS export script installed (for telemetry)
 
 ### Port Configuration
-VAICOM PRO uses three UDP ports for communication:
+VAICOM PRO uses three UDP ports:
+- **33491 (Command)**: Send commands to VAICOM
+- **33492 (State)**: Receive mission state updates
+- **44111 (Events)**: Receive radio/message events
 
-| Port | Direction | Purpose |
-|------|-----------|---------|
-| 33491 | Outbound | Send commands to VAICOM PRO |
-| 33492 | Inbound | Receive cockpit/radio state |
-| 44111 | Inbound | Receive radio/message events |
+Ensure these ports are available and not blocked by firewall.
 
-### VAICOM PRO Settings
-1. Open VAICOM PRO in DCS
-2. Ensure "External Integration" is enabled
-3. Verify ports match the above configuration
-4. Test with: `cargo test -p naval-aviation-core vaicom`
+### Configuration
+1. Install VAICOM PRO in DCS
+2. Launch DCS World
+3. Launch Jarvis Core and Agent Service
+4. Jarvis will automatically connect to VAICOM
 
-### Troubleshooting
-- **Port conflicts**: Ensure no other applications use ports 33491-33492, 44111
-- **Firewall**: Allow DCS and Jarvis through Windows Firewall
-- **VAICOM version**: Use 3.0.8.1 or later for best compatibility
+For detailed integration information, see [Common Knowledge](knowledge/COMMON.md).
 
 ---
 
