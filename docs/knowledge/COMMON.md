@@ -52,6 +52,91 @@ Location: core/src/vaicom/live_test/
 - Checks connection, command execution, event reception
 - See [VAICOM Live Test Guide](../vaicom-live-test-guide.md) for step-by-step instructions
 
+## VAICOM Pro Dynamic Patching Architecture (2026-01)
+
+### Discovery Summary
+
+VAICOM Pro uses a **dynamic patching system** that modifies DCS core scripts at runtime.
+
+### How It Works
+
+1. **When VAICOM Pro App (VoiceAttack plugin) launches:**
+   - Patches DCS scripts by appending ~1500 lines of VAICOM Lua code to:
+     - `C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Scripts\UI\RadioCommandDialogPanel\RadioCommandDialogsPanel.lua`
+     - Other core scripts (TabSheetBar.lua, speech.lua, etc.)
+   - Binds UDP ports 33491, 33492, 44111
+   - The patched Lua code adds `base.vaicom.*` namespace with state management, `sendupdateall()`, and protocol handling
+
+2. **When VAICOM Pro App terminates:**
+   - Reverts all patched scripts to vanilla DCS versions
+   - Releases UDP ports
+
+3. **The patched code enables:**
+   - `RequestUpdate` command handling (`mission.player.requestupdate`)
+   - State broadcasting via `sendupdateall()` (chunks 1-12 on port 33492)
+   - Radio message interception and relay (port 44111)
+   - AI comm menu automation
+
+### Port Ownership
+
+| Port | Owner When VAICOM Running | Owner When VAICOM Closed |
+|------|---------------------------|--------------------------|
+| 33491 | DCS (via Export.lua forward) | DCS (via Export.lua) |
+| 33492 | **VAICOM Pro App** | Unbound |
+| 33334 | DCS (RadioCommandDialogsPanel) | DCS (vanilla, no VAICOM handler) |
+| 44111 | **VAICOM Pro App** | Unbound |
+
+### Communication Flow
+
+```
+┌──────────────────┐         ┌─────────────────┐         ┌─────────────────┐
+│  Client (Jarvis) │         │  VAICOM Pro App │         │      DCS        │
+│                  │         │  (VoiceAttack)  │         │  (Patched Lua)  │
+└────────┬─────────┘         └────────┬────────┘         └────────┬────────┘
+         │                            │                           │
+         │ RequestUpdate ──────────►  │                           │
+         │    (33491)                 │  Forward ───────────────► │
+         │                            │   (33334)                 │
+         │                            │                           │
+         │                            │  ◄─── sendupdateall() ────│
+         │                            │        (chunks 1-12)      │
+         │  ◄──── State Chunks ───────│                           │
+         │         (33492)            │                           │
+```
+
+### Implications for naval-aviation-core
+
+**Problem:** naval-aviation-core is designed to **replace** VAICOM Pro App, but:
+- VAICOM Pro App must be running to patch DCS scripts
+- VAICOM Pro App holds ports 33492/44111 that naval-aviation-core needs
+
+**Current workaround options:**
+1. **Persistent patching**: Modify VAICOM Pro to leave scripts patched when closed
+2. **Standalone patcher**: Create a tool that applies VAICOM patches without running the app
+3. **Manual patching**: Copy patched scripts while VAICOM is running, use those as permanent install
+
+### Verification Commands
+
+Check if scripts are patched:
+```powershell
+Select-String -Path "C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Scripts\UI\RadioCommandDialogPanel\RadioCommandDialogsPanel.lua" -Pattern "vaicom"
+```
+
+Check port ownership:
+```powershell
+Get-NetUDPEndpoint -LocalPort 33491,33492,44111 | Select-Object LocalAddress, LocalPort, OwningProcess
+```
+
+### Key Source Files (VAICOM-Community repo)
+
+| File | Purpose |
+|------|---------|
+| `VAICOM/Resources/Files/Append.Core.RadioCommandDialogsPanel.lua` | Main protocol handler, `sendupdateall()`, state management |
+| `VAICOM/Resources/Files/Append.Core.VAICOMPRO.export.lua` | Export environment hooks |
+| `VAICOM/Resources/Files/Orig.Core.RadioCommandDialogsPanel.lua` | Vanilla backup for revert |
+
+---
+
 ## Debugging Third-Party Protocol Integrations
 
 ### Case Study: VAICOM RequestUpdate Type Mismatch (2026-01)
