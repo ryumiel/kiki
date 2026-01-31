@@ -95,6 +95,13 @@ core/src/
     ├── telemetry.rs     # Value extraction + unit conversion
     ├── udp.rs           # Multicast UDP listener
     └── replay.rs        # Test replay harness
+└── vaicom/            # VAICOM PRO integration
+    ├── mod.rs              # VAICOM constants and main module
+    ├── mock/               # Mock server for testing
+    │   ├── command_receiver.rs
+    │   └── state_emitter.rs
+    └── live_test/          # Live test harness
+        └── checks/
 ```
 
 ### DCS-BIOS Integration
@@ -380,9 +387,14 @@ The core emits overlay payloads for rendering on desktop or VR.
 { type: "warning", text: "ON SPEED", priority: "high" }
 ```
 
-## VAICOM Integration
+### VAICOM Integration
 
 Jarvis integrates with **VAICOM PRO (verified for 3.0.8.1)** for advanced DCS command automation and Jester AI control.
+
+**Protocol Details:**
+- **Command Port**: `33491` (UDP) - Outbound commands to VAICOM
+- **State Port**: `33492` (UDP) - Inbound cockpit/radio state from VAICOM
+- **Events Port**: `44111` (UDP) - Inbound radio/message events
 
 ### Features Supported
 - **Command Automation**: Voice-driven DCS comm menu execution.
@@ -400,6 +412,8 @@ jarvis/
 ├── core/                    # Rust core service
 │   ├── Cargo.toml
 │   └── src/
+│       ├── vaicom/          # VAICOM integration module
+│       └── ...
 ├── agent-service/           # Node/TypeScript agent
 │   ├── package.json
 │   └── src/
@@ -411,9 +425,14 @@ jarvis/
 │       └── intents.json
 ├── docs/                    # Documentation
 │   ├── Architecture.md      # This file
-│   ├── ImplementationPlan.md
-│   ├── ProjectOverview.md
-│   └── CommsIntentSpecSheet.md
+│   ├── getting-started.md   # Setup guide
+│   ├── design/              # Feature design docs
+│   ├── specs/               # Technical specifications
+│   │   └── comms-intents.md
+│   ├── roadmap/             # Post-MVP planning
+│   └── archive/             # Historical reference
+│       ├── ProjectOverview.md
+│       └── ImplementationPlan.md
 ├── scripts/                 # Build/run scripts
 │   └── run-ipc-smoke.ps1
 ├── test-data/               # Test fixtures

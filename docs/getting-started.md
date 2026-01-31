@@ -46,6 +46,38 @@ dofile(lfs.writedir()..[[Scripts\DCS-BIOS\BIOS.lua]])
 
 ---
 
+## VAICOM PRO Setup
+
+Jarvis integrates with **VAICOM PRO** (verified for 3.0.8.1+) for voice-driven DCS comm automation and Jester AI control.
+
+### Prerequisites
+- [VAICOM PRO](https://www.vaicompro.com/) installed and licensed
+- DCS World with VAICOM PRO plugin enabled
+- Network ports available: 33491, 33492, 44111
+
+### Port Configuration
+VAICOM PRO uses three UDP ports for communication:
+
+| Port | Direction | Purpose |
+|------|-----------|---------|
+| 33491 | Outbound | Send commands to VAICOM PRO |
+| 33492 | Inbound | Receive cockpit/radio state |
+| 44111 | Inbound | Receive radio/message events |
+
+### VAICOM PRO Settings
+1. Open VAICOM PRO in DCS
+2. Ensure "External Integration" is enabled
+3. Verify ports match the above configuration
+4. Test with: `cargo test -p naval-aviation-core vaicom`
+
+### Troubleshooting
+- **Port conflicts**: Ensure no other applications use ports 33491-33492, 44111
+- **Firewall**: Allow DCS and Jarvis through Windows Firewall
+- **VAICOM version**: Use 3.0.8.1 or later for best compatibility
+
+---
+
+
 ## Installation
 
 ### 1. Clone the Repository
@@ -88,13 +120,6 @@ LIVEKIT_URL=wss://your-livekit-server.com
 LIVEKIT_API_KEY=your_api_key
 LIVEKIT_API_SECRET=your_api_secret
 ```
-
-### DCS Integration (VAICOM PRO)
-
-**Jarvis now uses VAICOM PRO as its primary integration method.** This provides superior stability and compatibility with other DCS plugins.
-
-1. Ensure [VAICOM PRO](https://vaicompro.com/) is installed and running.
-2. No additional Lua hooks are required for standard operation.
 
 ### Legacy Lua Hooks (Deprecated)
 

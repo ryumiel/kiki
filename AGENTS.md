@@ -65,12 +65,22 @@ taskkill /F /IM naval-aviation-core.exe
 taskkill /F /IM bun.exe
 ```
 
-### DCS Hook (`JarvisHook.lua`)
+### VAICOM PRO Integration (Primary)
 
-The DCS integration hook is typically located in `%USERPROFILE%\Saved Games\DCS\Scripts\Hooks\JarvisHook.lua` (or `DCS.openbeta`).
+**VAICOM PRO** is the primary integration method for DCS communication automation.
 
-**Environment Restrictions:**
+- **Version**: Verified for 3.0.8.1+
+- **Ports**: 33491 (commands), 33492 (state), 44111 (events)
+- **Features**: Comm menu automation, Jester AIRIO control, message interception
+- **Location**: `core/src/vaicom/`
 
-- The hook runs in the `GameGUI` environment.
-- The `timer` API is **not available** (`nil`) in this environment.
-- Use `socket.gettime()` for high-resolution timestamps instead of `timer.getTime()`.
+See `docs/knowledge/COMMON.md` for detailed integration notes and troubleshooting.
+
+### Legacy DCS Hook (Alternative)
+
+For non-VAICOM users, the legacy Lua hook approach is preserved in:
+- `%USERPROFILE%\Saved Games\DCS\Scripts\Hooks\JarvisHook.lua`
+- `scripts/dcs/deprecated/`
+
+**Note**: The `timer` API is not available in the GameGUI environment.
+Use `socket.gettime()` for timestamps instead.
