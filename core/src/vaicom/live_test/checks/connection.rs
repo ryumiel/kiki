@@ -6,6 +6,7 @@ use std::time::Duration;
 pub struct ConnectionCheck {
     pub port: u16,
     pub timeout: Duration,
+    pub bind_ip: String,
 }
 
 impl Default for ConnectionCheck {
@@ -13,13 +14,14 @@ impl Default for ConnectionCheck {
         Self {
             port: 33492,
             timeout: Duration::from_secs(5),
+            bind_ip: "0.0.0.0".to_string(),
         }
     }
 }
 
 impl ConnectionCheck {
     pub fn run(&self) -> CheckResult {
-        let addr = format!("127.0.0.1:{}", self.port);
+        let addr = format!("{}:{}", self.bind_ip, self.port);
         let socket = match UdpSocket::bind(&addr) {
             Ok(s) => s,
             Err(e) => {
