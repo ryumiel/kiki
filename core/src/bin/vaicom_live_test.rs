@@ -77,6 +77,7 @@ fn run_batch(args: Args) -> ExitCode {
 
     let conn_check = ConnectionCheck {
         timeout,
+        bind_ip: args.bind_ip.clone(),
         ..Default::default()
     };
     let conn_result = conn_check.run();
