@@ -81,6 +81,8 @@ taskkill /F /IM bun.exe
 
 See `docs/knowledge/COMMON.md` for detailed integration notes and troubleshooting.
 
+**Live Testing**: See [VAICOM Live Test Guide](docs/vaicom-live-test-guide.md) for step-by-step validation of the VAICOM communication stack.
+
 ### Legacy DCS Hook (Alternative)
 
 For non-VAICOM users, the legacy Lua hook approach is preserved in:

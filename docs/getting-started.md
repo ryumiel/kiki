@@ -15,19 +15,13 @@ Complete setup guide for running Jarvis - Naval Aviation Voice Companion.
 
 ### Windows-Specific Requirements
 
-On Windows, you need **MSVC build tools** for Rust compilation:
-
-1. Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-2. Select "Desktop development with C++" workload
-3. Use VS Developer Shell for Rust builds (avoids Git's `link.exe` conflict)
-
-**Launch VS Developer Shell:**
+The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so **no VS Developer Shell is required**. You can build from any terminal:
 
 ```powershell
-$vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
-    -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
-& "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+cargo build -p naval-aviation-core
 ```
+
+**Note**: MSVC build tools are still required for the Rust toolchain, but the `link.exe` conflict is avoided by using `rust-lld`.
 
 ### DCS-BIOS Setup
 
@@ -98,9 +92,8 @@ npm install
 ### 3. Build the Core
 
 ```bash
-# From VS Developer Shell on Windows
-cd core
-cargo build --release
+# Works from any terminal (uses rust-lld linker)
+cargo build -p naval-aviation-core --release
 ```
 
 ### 4. Configure Environment
@@ -136,7 +129,6 @@ Start all three services in separate terminals:
 ### Terminal 1: Core Service
 
 ```bash
-# Use VS Developer Shell on Windows
 cargo run -p naval-aviation-core
 ```
 
@@ -213,9 +205,9 @@ With xAI configured, try these voice commands:
 
 ### Rust Build Fails
 
-**Symptom:** `link.exe` errors or missing MSVC tools
+**Symptom:** `link.exe` errors
 
-**Fix:** Use VS Developer Shell (see Windows-Specific Requirements above)
+**Fix:** The project uses `rust-lld` linker, which should avoid this. If issues persist, check `.cargo/config.toml` exists with the linker configuration.
 
 ### DCS-BIOS Not Receiving Data
 
@@ -252,7 +244,7 @@ With xAI configured, try these voice commands:
 ### Running Tests
 
 ```bash
-# Rust core tests (use VS Dev Shell on Windows)
+# Rust core tests
 powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 
 # Agent service tests

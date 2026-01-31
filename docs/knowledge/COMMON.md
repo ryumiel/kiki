@@ -19,10 +19,15 @@ Development lessons learned during Jarvis development.
 
 ## Windows Development
 
-### VS Developer Shell
-On Windows, Git's link.exe can conflict with MSVC linker. Use VS Dev Shell for Rust builds to avoid these conflicts.
+### Rust Toolchain
 
-Locate VS with `vswhere` and launch:
+The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so **no VS Developer Shell is required**. Build from any terminal:
+
+```powershell
+cargo build -p naval-aviation-core
+```
+
+**Fallback**: If rust-lld fails (rare), use VS Developer PowerShell:
 ```powershell
 $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
 & "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -42,5 +47,7 @@ Location: core/src/vaicom/mock/
 
 ### Live Testing
 Location: core/src/vaicom/live_test/
-- Requires VAICOM PRO running
+- Requires DCS with VAICOM Lua scripts installed
+- VAICOM Pro Application must NOT be running (naval-aviation-core replaces it)
 - Checks connection, command execution, event reception
+- See [VAICOM Live Test Guide](../vaicom-live-test-guide.md) for step-by-step instructions

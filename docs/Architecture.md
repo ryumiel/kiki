@@ -460,7 +460,7 @@ jarvis/
 
 ### Prerequisites
 
-- Rust toolchain (MSVC on Windows)
+- Rust toolchain (uses `rust-lld` linker on Windows)
 - Node.js 18+
 - DCS World with DCS-BIOS installed
 
@@ -486,13 +486,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
 
 ### Windows Toolchain Notes
 
-On Windows, use VS Developer Shell to avoid Git's `link.exe` conflicting with MSVC:
-
-```powershell
-$vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
-    -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
-& "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-```
+The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so **no VS Developer Shell is required**. Build from any terminal.
 
 ---
 

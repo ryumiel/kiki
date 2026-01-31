@@ -9,7 +9,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
 ## Quick Start
 
 ```bash
-# Terminal 1: Core (use VS Dev Shell on Windows)
+# Terminal 1: Core
 cargo run -p naval-aviation-core
 
 # Terminal 2: Agent Service
@@ -19,7 +19,7 @@ cd agent-service && npm install && npm run dev
 cd desktop-overlay && npm install && npm run electron:dev
 ```
 
-**Prerequisites:** DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (MSVC on Windows)
+**Prerequisites:** DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (uses `rust-lld` linker)
 
 ## Documentation
 

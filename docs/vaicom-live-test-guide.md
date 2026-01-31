@@ -1,0 +1,307 @@
+# VAICOM Live Test Operational Guide
+
+## TL;DR
+
+> **Quick Summary**: Step-by-step guide to run `vaicom-live-test` binary against live DCS World to validate the naval-aviation-core communication stack.
+> 
+> **Prerequisites**: DCS with mission loaded (VAICOM Pro Lua scripts installed)
+> 
+> **Estimated Time**: 5-10 minutes (once prerequisites met)
+> **Complexity**: Low (operational guide, not development)
+
+---
+
+## Context
+
+### Architecture Overview
+
+**naval-aviation-core replaces the VAICOM Pro Application**. It communicates directly with DCS World via the Lua scripts installed by VAICOM Pro. The VAICOM Pro Application must NOT be running during testing—both applications use the same UDP ports and cannot run simultaneously.
+
+```
+┌─────────────────────┐     UDP (33491/33492/44111)     ┌─────────────────┐
+│  naval-aviation-core │◄──────────────────────────────►│    DCS World    │
+│   (replaces VAICOM   │                                │  (VAICOM Lua    │
+│    Pro Application)  │                                │   scripts)      │
+└─────────────────────┘                                 └─────────────────┘
+```
+
+### What This Tests
+
+The `vaicom-live-test` harness validates:
+
+1. **Connection**: VAICOM Lua scripts are broadcasting state chunks (heartbeat on Chunk 12)
+2. **State Parsing**: Mission data is correctly parsed (theatre, player callsign, recipients)
+3. **Radio Frequency**: Player's radio is tuned to expected frequency
+4. **Commands**: Comm intents can be sent and responses received
+
+### When to Use
+
+- After naval-aviation-core VAICOM integration changes
+- Before deploying to live voice assistant testing
+- To diagnose "comms not working" issues
+- To capture evidence of VAICOM protocol behavior
+
+---
+
+## Prerequisites
+
+### Software Requirements
+
+| Component | Version | Status Check |
+|-----------|---------|--------------|
+| DCS World | Any | Running with mission loaded |
+| VAICOM Pro Lua Scripts | 3.0.8.1+ | Installed in DCS (via VAICOM Pro installer) |
+| Rust Toolchain | 1.70+ | `rustc --version` |
+
+**Important**: The VAICOM Pro **Application** must NOT be running. naval-aviation-core replaces it and communicates directly with the VAICOM Lua scripts in DCS. Both cannot use the same UDP ports simultaneously.
+
+### Mission Requirements
+
+For Arco11 test scenario:
+- Mission: F-14 + S-3B Refueling Practice (Caucasus)
+- Player callsign: "Colt11"
+- Tanker: "Arco11" on 242.0 MHz
+
+### Pre-Flight Checklist
+
+- [ ] DCS running with mission loaded
+- [ ] Active pause enabled (optional but recommended)
+- [ ] VAICOM Pro Application is **NOT running** (we replace it)
+- [ ] F-14 cockpit loaded
+- [ ] Radio tuned to 242.0 MHz (for Arco tests)
+- [ ] No other applications using ports 33491, 33492, 44111
+
+---
+
+## Build Instructions
+
+### Build Release Binary
+
+The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so no VS Developer Shell is required. Build from any terminal:
+
+```powershell
+cargo build -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test --release
+```
+
+**Expected output**: Compiles with warnings (unused imports), no errors.
+
+**Binary location**: `target/release/vaicom-live-test.exe`
+
+---
+
+## Running Tests
+
+### Quick Connection Test
+
+Validates VAICOM is broadcasting:
+
+```powershell
+cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test -- `
+  --batch `
+  --timeout-ms 5000
+```
+
+**Success output**:
+```json
+{
+  "timestamp": "1234567890",
+  "checks": [
+    {
+      "name": "VAICOM Connection",
+      "success": true,
+      "message": "Heartbeat (Chunk 12) received. Evidence: {\"cid\":12,\"client\":\"VAICOMPRO\"...}"
+    }
+  ],
+  "overall_success": true
+}
+```
+
+**Failure output** (VAICOM not running):
+```json
+{
+  "timestamp": "1234567890",
+  "checks": [
+    {
+      "name": "VAICOM Connection",
+      "success": false,
+      "message": "Timed out waiting for VAICOM heartbeat (Chunk 12)"
+    }
+  ],
+  "overall_success": false
+}
+```
+
+### Full Scenario Test
+
+Validates connection, state, radio, and commands:
+
+```powershell
+cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test -- `
+  --batch `
+  --timeout-ms 15000 `
+  --expect core/tests/scenarios/vaicom-live-arco11.yaml
+```
+
+### Interactive REPL Mode
+
+For manual exploration and debugging:
+
+```powershell
+cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test
+```
+
+**Commands**:
+| Key | Command | Description |
+|-----|---------|-------------|
+| 1 | `connection` | Check VAICOM heartbeat |
+| 2 | `state` | Display current state (theatre, callsign, radios, recipients) |
+| 3 | `request` | Send RequestUpdate to VAICOM |
+| 4 | `events` | Listen for radio events (5 seconds) |
+| q | `quit` | Exit REPL |
+
+---
+
+## CLI Reference
+
+```
+vaicom-live-test [OPTIONS]
+
+Options:
+  --batch                    Run in batch mode (no interactive prompts)
+  --timeout-ms <TIMEOUT_MS>  Timeout in milliseconds [default: 5000]
+  --expect <EXPECT>          Path to expectations YAML file
+  --bind-ip <BIND_IP>        IP address to bind to [default: 127.0.0.1]
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+### Exit Codes
+
+| Code | Meaning | Action |
+|------|---------|--------|
+| 0 | All checks passed | Success - proceed with confidence |
+| 1 | One or more checks failed | Review JSON output for failures |
+| 2 | Precondition failure | Connection failed or expectations file invalid |
+
+---
+
+## Expectations File Format
+
+```yaml
+metadata:
+  name: "Test Name"
+  description: "Optional description"
+
+expected_theatre: "Caucasus"
+expected_player_callsign: "Colt11"
+expected_recipients:
+  - "Arco11"
+  - "Texaco21"
+expected_radio_freq: 242.0
+
+command_tests:
+  - name: "Request Refuel from Arco"
+    intent: "COMMS.TANKER_REQUEST_REFUEL"
+    recipient: "Arco11"
+    expected_result: "Executed"  # or "Blocked"
+    expected_reason: null        # optional, for Blocked results
+```
+
+### Creating Custom Scenarios
+
+1. Copy `core/tests/scenarios/vaicom-live-arco11.yaml`
+2. Modify fields to match your mission
+3. Run with `--expect path/to/your-scenario.yaml`
+
+---
+
+## Troubleshooting
+
+### Connection Issues
+
+| Symptom | Cause | Solution |
+|---------|-------|----------|
+| "Timed out waiting for heartbeat" | DCS not in mission | Load a mission in DCS World |
+| "Timed out waiting for heartbeat" | VAICOM Lua scripts not installed | Install VAICOM Pro to get the Lua scripts |
+| "Timed out waiting for heartbeat" | Wrong port | Verify VAICOM Lua scripts using default ports (33492 for state) |
+| "Failed to bind to UDP port" | Port in use by VAICOM Pro App | Close VAICOM Pro Application (we replace it) |
+| "Failed to bind to UDP port" | Port in use by zombie process | Kill zombie processes: `taskkill /F /IM vaicom-live-test.exe` |
+
+### Build Issues
+
+| Symptom | Cause | Solution |
+|---------|-------|----------|
+| "scenario-yaml feature not enabled" | Missing feature flag | Add `--features scenario-yaml` to cargo command |
+
+### State Parsing Issues
+
+| Symptom | Cause | Solution |
+|---------|-------|----------|
+| Theatre mismatch | Wrong mission loaded | Load correct mission in DCS |
+| Callsign mismatch | Mission uses different callsign | Update expectations YAML |
+| No recipients | VAICOM not fully initialized | Wait a few seconds, retry |
+
+### Command Issues
+
+| Symptom | Cause | Solution |
+|---------|-------|----------|
+| "Unknown intent" | Invalid intent ID | Check `INTENT_TO_VAICOM` mapping in `core/src/vaicom/intents.rs` |
+| No events received | Recipient not in range | Ensure target is available in VAICOM's recipient list |
+| "Failed to create VAICOM client" | Command port blocked | Check port 33491 availability |
+
+---
+
+## Port Reference
+
+| Port | Protocol | Direction | Purpose |
+|------|----------|-----------|---------|
+| 33491 | UDP | Core → VAICOM | Commands (aicomms) |
+| 33492 | UDP | VAICOM → Core | State broadcast (chunks 1-12) |
+| 44111 | UDP | VAICOM → Core | Radio events |
+
+---
+
+## Evidence Collection
+
+For debugging or reporting issues, collect:
+
+1. **JSON output**: Redirect to file with `> output.json`
+2. **VAICOM logs**: `%APPDATA%\VAICOM PRO\Logs\`
+3. **DCS logs**: `%USERPROFILE%\Saved Games\DCS\Logs\`
+
+```powershell
+# Save test output
+cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test -- `
+  --batch --timeout-ms 15000 `
+  --expect core/tests/scenarios/vaicom-live-arco11.yaml `
+  > vaicom-test-results.json 2>&1
+```
+
+---
+
+## Success Criteria
+
+A complete successful test shows:
+
+```json
+{
+  "timestamp": "...",
+  "checks": [
+    {"name": "VAICOM Connection", "success": true, "message": "Heartbeat received..."},
+    {"name": "State Parsing", "success": true, "message": "Theatre: Caucasus, Callsign: Colt11..."},
+    {"name": "Radio Frequency", "success": true, "message": "Tuned to 242.0 MHz..."},
+    {"name": "Command: Request Refuel from Arco", "success": true, "message": "Command sent, events received..."}
+  ],
+  "overall_success": true
+}
+```
+
+Exit code: `0`
+
+---
+
+## Related Documentation
+
+- [VAICOM Integration Notes](../../docs/knowledge/COMMON.md)
+- [Comms Intent Specifications](../../docs/specs/comms-intents.md)
+- [Architecture Overview](../../docs/Architecture.md)
