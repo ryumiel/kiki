@@ -1,0 +1,630 @@
+# Jester Deep Integration Implementation Plan
+
+Comprehensive implementation plan for expanding `jester.rs` for full AIRIO (AI RIO) command coverage in the F-14 Tomcat.
+
+## Executive Summary
+
+**Goal**: Expand `core/src/vaicom/jester.rs` for full AIRIO command coverage, enabling comprehensive voice control of Jester in the F-14 Tomcat.
+
+**Current State**: 
+- `jester.rs` exists with basic `execute_jester_command()` that sends Device 62 commands via VAICOM's `DeviceControl` message type
+- Command sequences are simple `Vec<u8>` passed directly
+- No intent definitions, no state tracking, no structured command mappings
+
+**Target State**:
+- Complete Jester intent catalog with structured command definitions
+- State-aware command execution (track radar mode, selected weapon, etc.)
+- Integration with existing `CommIntent` pattern
+- RIO state awareness via Chunk 11 data
+- Voice feedback support
+
+---
+
+## Phase 1: Command Mapping & Protocol Research
+
+### 1.1 Jester Device Commands (Confirmed from DCS-BIOS)
+
+**Device ID**: 62 (`devices.JESTERAI`)
+
+| Command | ID | Value | Description |
+|---------|------|-------|-------------|
+| Toggle Menu | 3550 | 1/-1 | Open/Close Jester wheel |
+| Command 1 | 3551 | -1 | Select option 1 |
+| Command 2 | 3552 | -1 | Select option 2 |
+| Command 3 | 3553 | -1 | Select option 3 |
+| Command 4 | 3554 | -1 | Select option 4 |
+| Command 5 | 3555 | -1 | Select option 5 |
+| Command 6 | 3556 | -1 | Select option 6 |
+| Command 7 | 3557 | -1 | Select option 7 |
+| Command 8 | 3558 | -1 | Select option 8 |
+| Check | 3669 | - | Jester "Check" response |
+| Loud and Clear | 3670 | - | Jester "Loud and Clear" |
+| Close Menu | 3725 | 1 | Force close wheel |
+
+### 1.2 Special SET Commands (from forum research)
+
+| Command | Value | Effect |
+|---------|-------|--------|
+| 10009 | 1/0 | Disable/Enable LANTIRN auto-designate |
+| 10010 | 1/0 | Silence/Unsilence Jester |
+| 10011 | 1/0 | Disable/Enable Jester completely |
+| 10012 | 0.01-1.00 | Track unit named LantirnTarget01-100 |
+| 10013 | 0.01-1.00 | Track zone named LantirnZone01-100 |
+
+### 1.3 Jester Wheel Menu Structure (Confirmed from archived docs)
+
+```
+Root Menu (Option numbers 1-8)
+├── [1] Radar
+│   ├── [1] TWS Auto
+│   ├── [2] RWS
+│   ├── [3] Pulse STT
+│   ├── [4] PD STT
+│   └── [5] Spotlight
+├── [2] Weapons
+│   ├── [1] Phoenix
+│   ├── [2] Sparrow
+│   ├── [3] Sidewinder
+│   └── [4] Gun
+├── [3] Navigation
+│   ├── [1] TACAN
+│   ├── [2] Waypoints
+│   │   ├── [1] Next
+│   │   └── [2] Previous
+│   └── [3] INS
+├── [4] Datalink
+│   ├── [1] Link-4A On
+│   ├── [2] Link-4A Off
+│   └── [3] DL Target
+├── [5] Countermeasures
+│   ├── [1] Chaff
+│   ├── [2] Flare
+│   └── [3] ECM
+├── [6] Crew
+│   ├── [1] Eject Warning
+│   └── [2] Seat Adjust
+├── [7] Radio/ICS
+└── [8] Context Menu (varies)
+```
+
+---
+
+## Phase 2: Module Architecture Design
+
+### 2.1 New File Structure
+
+```
+core/src/vaicom/
+├── jester/
+│   ├── mod.rs              # Public API: execute_jester_intent(), JesterController
+│   ├── commands.rs         # JesterCommand enum, raw command definitions
+│   ├── intents.rs          # JESTER_INTENTS static array, JesterIntent struct
+│   ├── state.rs            # JesterState from Chunk11, radar mode tracking
+│   └── sequences.rs        # Menu sequence builders, timing constants
+├── jester.rs → DEPRECATED  # Migrate to jester/mod.rs
+└── ...
+```
+
+### 2.2 Key Type Definitions
+
+```rust
+// jester/commands.rs
+pub const JESTER_DEVICE: u32 = 62;
+pub const JESTER_WHEEL_OPEN: u32 = 3550;
+pub const JESTER_WHEEL_CLOSE: u32 = 3725;
+pub const JESTER_OPTION_BASE: u32 = 3550;  // + option number
+pub const JESTER_CHECK: u32 = 3669;
+pub const JESTER_LOUD_CLEAR: u32 = 3670;
+
+// Special SET commands
+pub const JESTER_LANTIRN_AUTO: u32 = 10009;
+pub const JESTER_SILENCE: u32 = 10010;
+pub const JESTER_DISABLE: u32 = 10011;
+pub const JESTER_TRACK_UNIT: u32 = 10012;
+pub const JESTER_TRACK_ZONE: u32 = 10013;
+
+/// Low-level Jester command types
+#[derive(Debug, Clone)]
+pub enum JesterCommand {
+    /// Navigate wheel menu with sequence
+    WheelSequence(Vec<u8>),
+    /// Direct device action (for special commands)
+    DeviceAction { command: u32, value: f64 },
+    /// Check/acknowledgment
+    Check,
+    /// Loud and Clear response
+    LoudAndClear,
+}
+```
+
+```rust
+// jester/intents.rs
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JesterIntentCategory {
+    Radar,
+    Weapons,
+    Navigation,
+    Datalink,
+    Countermeasures,
+    Crew,
+    Radio,
+    LANTIRN,
+    System,
+}
+
+#[derive(Debug, Clone)]
+pub struct JesterIntent {
+    pub id: &'static str,
+    pub category: JesterIntentCategory,
+    pub sequence: &'static [u8],
+    pub description: &'static str,
+    pub triggers: &'static [&'static str],
+    pub voice_feedback: Option<&'static str>,
+    pub requires_confirmation: bool,
+}
+
+pub static JESTER_INTENTS: &[JesterIntent] = &[
+    // Radar commands
+    JesterIntent {
+        id: "JESTER.RADAR_TWS_AUTO",
+        category: JesterIntentCategory::Radar,
+        sequence: &[1, 1],
+        description: "Set radar to TWS Auto mode",
+        triggers: &["tws auto", "track while scan", "tws"],
+        voice_feedback: Some("Jester: Switching to TWS Auto"),
+        requires_confirmation: false,
+    },
+    JesterIntent {
+        id: "JESTER.RADAR_RWS",
+        category: JesterIntentCategory::Radar,
+        sequence: &[1, 2],
+        description: "Set radar to RWS mode",
+        triggers: &["rws", "range while scan"],
+        voice_feedback: Some("Jester: RWS selected"),
+        requires_confirmation: false,
+    },
+    // ... (full list in implementation)
+];
+```
+
+```rust
+// jester/state.rs
+use crate::vaicom::chunks::Chunk11Payload;
+
+#[derive(Debug, Clone, Default)]
+pub struct JesterState {
+    pub radar_mode: Option<RadarMode>,
+    pub selected_weapon: Option<WeaponType>,
+    pub datalink_active: bool,
+    pub jester_enabled: bool,
+    pub jester_silenced: bool,
+    // Raw chunk data for extensions
+    pub raw_chunk11: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RadarMode {
+    Off,
+    TwsAuto,
+    Rws,
+    PulseSTT,
+    PdSTT,
+    Spotlight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WeaponType {
+    None,
+    Phoenix,
+    Sparrow,
+    Sidewinder,
+    Gun,
+}
+
+impl JesterState {
+    pub fn from_chunk11(chunk: &Chunk11Payload) -> Self {
+        // Parse Chunk11 payload for RIO state
+        // Fields: riostate, jecmstate, intercept
+        Self::default() // TODO: Implement when Chunk11 format is better understood
+    }
+}
+```
+
+### 2.3 Controller API
+
+```rust
+// jester/mod.rs
+pub struct JesterController {
+    client: VaicomClient,
+    state: Option<JesterState>,
+}
+
+impl JesterController {
+    pub fn new(client: VaicomClient) -> Self {
+        Self { client, state: None }
+    }
+    
+    pub fn update_state(&mut self, chunk11: &Chunk11Payload) {
+        self.state = Some(JesterState::from_chunk11(chunk11));
+    }
+    
+    /// Execute a Jester intent by ID
+    pub async fn execute_intent(&self, intent_id: &str) -> Result<JesterResult, JesterError> {
+        let intent = find_jester_intent(intent_id)?;
+        self.execute_sequence(&intent.sequence).await?;
+        Ok(JesterResult {
+            intent_id: intent_id.to_string(),
+            voice_feedback: intent.voice_feedback.map(String::from),
+        })
+    }
+    
+    /// Execute raw wheel sequence
+    pub async fn execute_sequence(&self, sequence: &[u8]) -> Result<(), JesterError> {
+        execute_jester_command(&self.client, sequence.to_vec()).await
+            .map_err(|e| JesterError::ExecutionFailed(e.to_string()))
+    }
+    
+    /// Execute special SET command
+    pub async fn set_command(&self, command: u32, value: f64) -> Result<(), JesterError> {
+        let cmd = VaicomCommand::DeviceControl {
+            device: Some(JESTER_DEVICE),
+            command: Some(command),
+            value: Some(value),
+            extsequence: Vec::new(),
+            devsequence: Vec::new(),
+            client: "JARVIS".to_string(),
+        };
+        self.client.send_command(cmd).await
+            .map_err(|e| JesterError::ExecutionFailed(e.to_string()))
+    }
+    
+    /// Silence/unsilence Jester
+    pub async fn set_silenced(&self, silenced: bool) -> Result<(), JesterError> {
+        self.set_command(JESTER_SILENCE, if silenced { 1.0 } else { 0.0 }).await
+    }
+    
+    /// Enable/disable Jester completely
+    pub async fn set_enabled(&self, enabled: bool) -> Result<(), JesterError> {
+        self.set_command(JESTER_DISABLE, if enabled { 0.0 } else { 1.0 }).await
+    }
+}
+```
+
+---
+
+## Phase 3: Implementation Tasks
+
+### Task 3.1: Create Jester Module Structure
+
+**Files**: 
+- `core/src/vaicom/jester/mod.rs` (new)
+- `core/src/vaicom/jester/commands.rs` (new)
+- `core/src/vaicom/jester/intents.rs` (new)
+- `core/src/vaicom/jester/state.rs` (new)
+- `core/src/vaicom/jester/sequences.rs` (new)
+
+**Changes to existing files**:
+- `core/src/vaicom/mod.rs`: Change `pub mod jester;` to point to directory
+- Move/refactor `core/src/vaicom/jester.rs` content to `jester/mod.rs`
+
+### Task 3.2: Define Complete Intent Catalog
+
+**File**: `core/src/vaicom/jester/intents.rs`
+
+Full intent list to implement:
+
+| ID | Category | Sequence | Triggers |
+|----|----------|----------|----------|
+| JESTER.RADAR_TWS_AUTO | Radar | [1,1] | tws auto, tws |
+| JESTER.RADAR_RWS | Radar | [1,2] | rws, range while scan |
+| JESTER.RADAR_PULSE_STT | Radar | [1,3] | pulse stt, pulse |
+| JESTER.RADAR_PD_STT | Radar | [1,4] | pd stt, pulse doppler |
+| JESTER.RADAR_SPOTLIGHT | Radar | [1,5] | spotlight, lock target |
+| JESTER.WEAPON_PHOENIX | Weapons | [2,1] | phoenix, aim-54 |
+| JESTER.WEAPON_SPARROW | Weapons | [2,2] | sparrow, aim-7 |
+| JESTER.WEAPON_SIDEWINDER | Weapons | [2,3] | sidewinder, aim-9, heaters |
+| JESTER.WEAPON_GUN | Weapons | [2,4] | gun, guns, vulcan |
+| JESTER.NAV_TACAN | Navigation | [3,1] | tacan, tune tacan |
+| JESTER.NAV_WPT_NEXT | Navigation | [3,2,1] | next waypoint, waypoint next |
+| JESTER.NAV_WPT_PREV | Navigation | [3,2,2] | previous waypoint, waypoint previous |
+| JESTER.DATALINK_ON | Datalink | [4,1] | datalink on, link on |
+| JESTER.DATALINK_OFF | Datalink | [4,2] | datalink off, link off |
+| JESTER.CM_CHAFF | Countermeasures | [5,1] | chaff, dispense chaff |
+| JESTER.CM_FLARE | Countermeasures | [5,2] | flare, dispense flare |
+| JESTER.CM_ECM | Countermeasures | [5,3] | ecm, jammer |
+| JESTER.CREW_EJECT_WARN | Crew | [6,1] | eject warning |
+| JESTER.SILENCE | System | SET 10010=1 | be quiet, shut up, silence |
+| JESTER.UNSILENCE | System | SET 10010=0 | speak, talk, unsilence |
+
+### Task 3.3: Enhance Chunk11 Payload Structure
+
+**File**: `core/src/vaicom/chunks.rs`
+
+```rust
+/// Chunk 11: RIO state (F-14 specific)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chunk11Payload {
+    pub riostate: Option<RioState>,
+    pub jecmstate: Option<serde_json::Value>,
+    pub intercept: Option<InterceptState>,
+    // Fallback for unknown fields
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RioState {
+    pub radar_mode: Option<String>,
+    pub selected_weapon: Option<String>,
+    pub target_locked: Option<bool>,
+    // ... other RIO state fields
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InterceptState {
+    pub target_aspect: Option<f64>,
+    pub target_range: Option<f64>,
+    pub closure_rate: Option<f64>,
+}
+```
+
+**Note**: The exact Chunk11 format needs to be captured from live DCS sessions. This task includes research.
+
+### Task 3.4: Update VaicomState to Expose JesterState
+
+**File**: `core/src/vaicom/state.rs`
+
+```rust
+impl VaicomState {
+    // Add new method
+    pub fn jester_state(&self) -> Option<JesterState> {
+        self.chunk11.as_ref().map(JesterState::from_chunk11)
+    }
+    
+    /// Check if we're in an F-14
+    pub fn is_f14(&self) -> bool {
+        self.chunk2.as_ref()
+            .and_then(|c| c.id.as_ref())
+            .map(|id| id.contains("F-14") || id.contains("f-14"))
+            .unwrap_or(false)
+    }
+}
+```
+
+### Task 3.5: Integration with Agent Service
+
+**File**: `agent-service/src/handlers/jester.ts` (new)
+
+```typescript
+interface JesterIntent {
+    id: string;
+    category: 'radar' | 'weapons' | 'navigation' | 'datalink' | 'countermeasures' | 'crew' | 'system';
+    triggers: string[];
+    description: string;
+    voiceFeedback?: string;
+}
+
+export class JesterHandler {
+    private intents: Map<string, JesterIntent>;
+    
+    constructor(private coreClient: CoreClient) {
+        this.loadIntents();
+    }
+    
+    async handleTranscript(transcript: string): Promise<JesterResult | null> {
+        const normalized = transcript.toLowerCase();
+        
+        // Must contain "jester" or be in jester command mode
+        if (!normalized.includes('jester')) {
+            return null;
+        }
+        
+        const intent = this.matchIntent(normalized);
+        if (!intent) {
+            return null;
+        }
+        
+        const result = await this.coreClient.executeJesterIntent(intent.id);
+        return {
+            status: result.success ? 'executed' : 'failed',
+            intentId: intent.id,
+            feedback: intent.voiceFeedback || `Jester: ${intent.description}`,
+        };
+    }
+}
+```
+
+### Task 3.6: Public API Export
+
+**File**: `core/src/vaicom/mod.rs`
+
+```rust
+pub mod jester;
+
+// Re-exports
+pub use jester::{
+    JesterController,
+    JesterIntent,
+    JesterState,
+    JesterError,
+    JesterResult,
+    find_jester_intent,
+    execute_jester_command,  // Keep backward compat
+    JESTER_INTENTS,
+};
+```
+
+---
+
+## Phase 4: Testing Strategy
+
+### 4.1 Unit Tests
+
+**File**: `core/src/vaicom/jester/tests.rs`
+
+1. **Intent matching tests**
+   - Verify all triggers match correct intents
+   - Test case-insensitive matching
+   - Test partial phrase matching
+
+2. **Sequence generation tests**
+   - Verify correct DeviceAction sequences generated
+   - Test command ID calculations (3550 + option)
+
+3. **State parsing tests** (when Chunk11 format is known)
+   - Parse sample Chunk11 payloads
+   - Verify radar mode detection
+   - Verify weapon selection detection
+
+### 4.2 Integration Tests
+
+**File**: `core/tests/vaicom_jester_integration.rs`
+
+1. **Mock command execution**
+   - Use VaicomMock to verify command payloads
+   - Verify timing between commands in sequence
+
+2. **State update flow**
+   - Simulate Chunk11 updates
+   - Verify JesterState updates correctly
+
+### 4.3 Live Testing Scenarios
+
+**File**: `core/tests/scenarios/vaicom-jester-tws.yaml`
+
+```yaml
+metadata:
+  name: "Jester TWS Auto Test"
+  description: "F-14 Jester radar mode command"
+  aircraft: "F-14B"
+
+prerequisites:
+  - aircraft: "F-14B"
+  - jester_available: true
+
+jester_tests:
+  - name: "Set TWS Auto"
+    intent: "JESTER.RADAR_TWS_AUTO"
+    expected_commands:
+      - device: 62
+        command: 3550
+        value: 1.0
+      - device: 62
+        command: 3551
+        value: -1.0
+      - device: 62
+        command: 3551
+        value: -1.0
+```
+
+### 4.4 Manual Testing Checklist
+
+- [ ] Start DCS with F-14B
+- [ ] Verify Jester wheel opens with "Jester, options"
+- [ ] Test each radar mode command
+- [ ] Test each weapon selection command
+- [ ] Test countermeasures (chaff/flare)
+- [ ] Test TACAN tuning
+- [ ] Test silence/unsilence
+- [ ] Verify voice feedback plays
+
+---
+
+## Phase 5: Risk Assessment
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| **Chunk11 format unknown** | Medium | Capture live data before implementing state tracking; make state optional |
+| **Wheel timing issues** | Medium | Use configurable delays (current: 120ms); add retry logic |
+| **Menu state desync** | Medium | Always start with wheel open command; track menu state |
+| **Jester version differences** | Low | Document tested Heatblur versions; test across F-14A/B |
+| **VAICOM protocol changes** | Low | DeviceControl is stable; monitor VAICOM updates |
+| **Conflicting keybinds** | Low | Detect if Jester wheel bound; warn user |
+
+---
+
+## Phase 6: Implementation Order
+
+### Sprint 1: Foundation (Recommended first)
+
+1. Create `jester/` module structure
+2. Migrate existing `jester.rs` code
+3. Define command constants
+4. Implement basic intent definitions (10 most common)
+5. Unit tests for intent matching
+
+**Deliverables**: Working module structure, core intents functional
+
+### Sprint 2: Full Coverage
+
+1. Complete all intent definitions (~25 intents)
+2. Implement JesterController with state tracking stub
+3. Add special SET commands (silence, disable, LANTIRN)
+4. Integration tests with VaicomMock
+
+**Deliverables**: Complete intent catalog, all commands working
+
+### Sprint 3: State Awareness
+
+1. Research Chunk11 format (capture live data)
+2. Implement Chunk11Payload with RioState
+3. Implement JesterState tracking
+4. State-aware command validation
+
+**Deliverables**: RIO state parsing, context-aware commands
+
+### Sprint 4: Agent Integration
+
+1. Create JesterHandler in agent-service
+2. Intent matching from voice transcripts
+3. Voice feedback integration
+4. End-to-end testing
+
+**Deliverables**: Full voice control integration
+
+---
+
+## Appendix A: File Change Summary
+
+| File | Action | Description |
+|------|--------|-------------|
+| `core/src/vaicom/jester/mod.rs` | Create | Public API, JesterController |
+| `core/src/vaicom/jester/commands.rs` | Create | Command constants, JesterCommand enum |
+| `core/src/vaicom/jester/intents.rs` | Create | JESTER_INTENTS catalog |
+| `core/src/vaicom/jester/state.rs` | Create | JesterState, RadarMode, WeaponType |
+| `core/src/vaicom/jester/sequences.rs` | Create | Sequence builders |
+| `core/src/vaicom/jester.rs` | Delete | Migrated to jester/mod.rs |
+| `core/src/vaicom/mod.rs` | Modify | Update module declarations, re-exports |
+| `core/src/vaicom/chunks.rs` | Modify | Enhance Chunk11Payload |
+| `core/src/vaicom/state.rs` | Modify | Add jester_state() method |
+| `agent-service/src/handlers/jester.ts` | Create | Voice command handling |
+
+---
+
+## Appendix B: Dependencies
+
+**Rust crates** (already present):
+- `serde`, `serde_json` - Serialization
+- `tokio` - Async runtime
+- `uuid` - Command IDs
+
+**No new dependencies required.**
+
+---
+
+## Appendix C: References
+
+1. **DCS-BIOS F-14 Module**: https://github.com/DCS-Skunkworks/dcs-bios/blob/main/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua
+2. **VAICOM AIRIO**: https://github.com/Penecruz/VAICOM-Community
+3. **Jester SET Commands**: https://forum.dcs.world/topic/311033-jester-set-commands-full-list/
+4. **VAICOM Integration Report**: [INTEGRATION-REPORT.md](./INTEGRATION-REPORT.md)
+5. **Protocol & Ports**: [architecture/protocol-and-ports.md](./architecture/protocol-and-ports.md)
+
+---
+
+## Revision History
+
+| Date | Version | Author | Changes |
+|------|---------|--------|---------|
+| 2026-01 | 1.0 | Jarvis | Initial plan created |
