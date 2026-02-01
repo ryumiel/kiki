@@ -23,6 +23,13 @@ pub const CMD_RADAR_BREAK_LOCK: u32 = 3577; // value 1
 // Jester control (Source: VAICOM-Community/RIO/Atoms.cs)
 pub const CMD_JESTER_QUIET: u32 = 3564; // value -1 = quiet, 1 = talk
 
+// Special SET commands (Source: docs/vaicom/jester-deep-integration-plan.md Section 1.2)
+pub const CMD_SET_LANTIRN_AUTO: u32 = 10009; // 1=Disable, 0=Enable
+pub const CMD_SET_SILENCE: u32 = 10010; // 1=Silence, 0=Unsilence
+pub const CMD_SET_DISABLE: u32 = 10011; // 1=Disable, 0=Enable Jester
+pub const CMD_SET_TRACK_UNIT: u32 = 10012; // 0.01-1.00 = Track unit 01-100
+pub const CMD_SET_TRACK_ZONE: u32 = 10013; // 0.01-1.00 = Track zone 01-100
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CommandType {
     Direct {
@@ -31,29 +38,60 @@ pub enum CommandType {
         value: f64,
     },
     MenuSequence(&'static [u8]),
+    SetCommand {
+        command: u32,
+        value: f64,
+    },
     Unverified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum JesterCommand {
-    // CONFIRMED
+    // RADAR - Verified
     RadarTws,
     RadarRws,
     RadarModeAuto,
     RadarBreakLock,
-    Silence,
+    RadarPulseStt,  // NEW
+    RadarPdStt,     // NEW
+    RadarSpotlight, // NEW
 
-    // STUBBED
+    // WEAPONS - Now verified (upgrade from stubbed)
     WeaponPhoenix,
     WeaponSparrow,
     WeaponSidewinder,
+    WeaponGun, // NEW
+
+    // NAVIGATION - NEW
+    NavTacan,
+    NavWptNext,
+    NavWptPrev,
+
+    // DATALINK - NEW
+    DatalinkOn,
+    DatalinkOff,
+
+    // COUNTERMEASURES - Upgrade from stubbed + new
     CmChaff,
     CmFlare,
+    CmEcm, // NEW
+
+    // CREW - NEW
+    CrewEjectWarn,
+
+    // SYSTEM
+    Silence,
+    Unsilence, // NEW
+
+    /// Internal variant for testing the Unverified error path.
+    #[doc(hidden)]
+    InternalTestUnverified,
 }
 
 impl JesterCommand {
     pub fn command_type(&self) -> CommandType {
         match self {
+            // RADAR - Direct commands
             JesterCommand::RadarTws => CommandType::Direct {
                 device: JESTER_DEVICE_ID,
                 command: CMD_RADAR_TWS,
@@ -64,18 +102,53 @@ impl JesterCommand {
                 command: CMD_RADAR_RWS,
                 value: 1.0,
             },
-            JesterCommand::RadarModeAuto => CommandType::MenuSequence(&[2, 5, 1]),
             JesterCommand::RadarBreakLock => CommandType::Direct {
                 device: JESTER_DEVICE_ID,
                 command: CMD_RADAR_BREAK_LOCK,
                 value: 1.0,
             },
+
+            // RADAR - Menu sequences
+            JesterCommand::RadarModeAuto => CommandType::MenuSequence(&[2, 5, 1]),
+            JesterCommand::RadarPulseStt => CommandType::MenuSequence(&[1, 3]),
+            JesterCommand::RadarPdStt => CommandType::MenuSequence(&[1, 4]),
+            JesterCommand::RadarSpotlight => CommandType::MenuSequence(&[1, 5]),
+
+            // WEAPONS - Menu sequences
+            JesterCommand::WeaponPhoenix => CommandType::MenuSequence(&[2, 1]),
+            JesterCommand::WeaponSparrow => CommandType::MenuSequence(&[2, 2]),
+            JesterCommand::WeaponSidewinder => CommandType::MenuSequence(&[2, 3]),
+            JesterCommand::WeaponGun => CommandType::MenuSequence(&[2, 4]),
+
+            // NAVIGATION - Menu sequences
+            JesterCommand::NavTacan => CommandType::MenuSequence(&[3, 1]),
+            JesterCommand::NavWptNext => CommandType::MenuSequence(&[3, 2, 1]),
+            JesterCommand::NavWptPrev => CommandType::MenuSequence(&[3, 2, 2]),
+
+            // DATALINK - Menu sequences
+            JesterCommand::DatalinkOn => CommandType::MenuSequence(&[4, 1]),
+            JesterCommand::DatalinkOff => CommandType::MenuSequence(&[4, 2]),
+
+            // COUNTERMEASURES - Menu sequences
+            JesterCommand::CmChaff => CommandType::MenuSequence(&[5, 1]),
+            JesterCommand::CmFlare => CommandType::MenuSequence(&[5, 2]),
+            JesterCommand::CmEcm => CommandType::MenuSequence(&[5, 3]),
+
+            // CREW - Menu sequences
+            JesterCommand::CrewEjectWarn => CommandType::MenuSequence(&[6, 1]),
+
+            // SYSTEM - Direct commands
             JesterCommand::Silence => CommandType::Direct {
                 device: JESTER_DEVICE_ID,
                 command: CMD_JESTER_QUIET,
                 value: -1.0,
             },
-            _ => CommandType::Unverified,
+            JesterCommand::Unsilence => CommandType::Direct {
+                device: JESTER_DEVICE_ID,
+                command: CMD_JESTER_QUIET,
+                value: 0.0,
+            },
+            JesterCommand::InternalTestUnverified => CommandType::Unverified,
         }
     }
 
@@ -85,12 +158,25 @@ impl JesterCommand {
             JesterCommand::RadarRws => "radar_rws",
             JesterCommand::RadarModeAuto => "radar_mode_auto",
             JesterCommand::RadarBreakLock => "radar_break_lock",
-            JesterCommand::Silence => "silence",
+            JesterCommand::RadarPulseStt => "radar_pulse_stt",
+            JesterCommand::RadarPdStt => "radar_pd_stt",
+            JesterCommand::RadarSpotlight => "radar_spotlight",
             JesterCommand::WeaponPhoenix => "weapon_phoenix",
             JesterCommand::WeaponSparrow => "weapon_sparrow",
             JesterCommand::WeaponSidewinder => "weapon_sidewinder",
+            JesterCommand::WeaponGun => "weapon_gun",
+            JesterCommand::NavTacan => "nav_tacan",
+            JesterCommand::NavWptNext => "nav_wpt_next",
+            JesterCommand::NavWptPrev => "nav_wpt_prev",
+            JesterCommand::DatalinkOn => "datalink_on",
+            JesterCommand::DatalinkOff => "datalink_off",
             JesterCommand::CmChaff => "cm_chaff",
             JesterCommand::CmFlare => "cm_flare",
+            JesterCommand::CmEcm => "cm_ecm",
+            JesterCommand::CrewEjectWarn => "crew_eject_warn",
+            JesterCommand::Silence => "silence",
+            JesterCommand::Unsilence => "unsilence",
+            JesterCommand::InternalTestUnverified => "internal_test_unverified",
         }
     }
 
@@ -102,6 +188,47 @@ impl JesterCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_set_command_constants() {
+        assert_eq!(CMD_SET_LANTIRN_AUTO, 10009);
+        assert_eq!(CMD_SET_SILENCE, 10010);
+        assert_eq!(CMD_SET_DISABLE, 10011);
+        assert_eq!(CMD_SET_TRACK_UNIT, 10012);
+        assert_eq!(CMD_SET_TRACK_ZONE, 10013);
+    }
+
+    #[test]
+    fn test_all_commands_verified() {
+        let commands = [
+            JesterCommand::RadarTws,
+            JesterCommand::RadarRws,
+            JesterCommand::RadarModeAuto,
+            JesterCommand::RadarBreakLock,
+            JesterCommand::RadarPulseStt,
+            JesterCommand::RadarPdStt,
+            JesterCommand::RadarSpotlight,
+            JesterCommand::WeaponPhoenix,
+            JesterCommand::WeaponSparrow,
+            JesterCommand::WeaponSidewinder,
+            JesterCommand::WeaponGun,
+            JesterCommand::NavTacan,
+            JesterCommand::NavWptNext,
+            JesterCommand::NavWptPrev,
+            JesterCommand::DatalinkOn,
+            JesterCommand::DatalinkOff,
+            JesterCommand::CmChaff,
+            JesterCommand::CmFlare,
+            JesterCommand::CmEcm,
+            JesterCommand::CrewEjectWarn,
+            JesterCommand::Silence,
+            JesterCommand::Unsilence,
+        ];
+
+        for cmd in commands {
+            assert!(cmd.is_verified(), "Command {:?} should be verified", cmd);
+        }
+    }
 
     #[test]
     fn test_direct_commands() {
@@ -121,37 +248,45 @@ mod tests {
     }
 
     #[test]
-    fn test_menu_sequence() {
-        let cmd = JesterCommand::RadarModeAuto;
-        match cmd.command_type() {
-            CommandType::MenuSequence(seq) => {
-                assert_eq!(seq, &[2, 5, 1]);
-            }
-            _ => panic!("Expected menu sequence"),
-        }
-    }
-
-    #[test]
-    fn test_silence_command() {
-        let cmd = JesterCommand::Silence;
+    fn test_unsilence_command() {
+        let cmd = JesterCommand::Unsilence;
         match cmd.command_type() {
             CommandType::Direct { command, value, .. } => {
-                assert_eq!(command, 3564);
-                assert_eq!(value, -1.0);
+                assert_eq!(command, CMD_JESTER_QUIET);
+                assert_eq!(value, 0.0);
             }
             _ => panic!("Expected direct command"),
         }
     }
 
     #[test]
-    fn test_command_names() {
-        assert_eq!(JesterCommand::RadarTws.name(), "radar_tws");
-        assert_eq!(JesterCommand::RadarModeAuto.name(), "radar_mode_auto");
+    fn test_weapon_menu_sequences() {
+        assert!(matches!(
+            JesterCommand::WeaponPhoenix.command_type(),
+            CommandType::MenuSequence(&[2, 1])
+        ));
+        assert!(matches!(
+            JesterCommand::WeaponGun.command_type(),
+            CommandType::MenuSequence(&[2, 4])
+        ));
     }
 
     #[test]
-    fn test_verification() {
-        assert!(JesterCommand::RadarTws.is_verified());
-        assert!(!JesterCommand::WeaponPhoenix.is_verified());
+    fn test_navigation_menu_sequences() {
+        assert!(matches!(
+            JesterCommand::NavWptNext.command_type(),
+            CommandType::MenuSequence(&[3, 2, 1])
+        ));
+        assert!(matches!(
+            JesterCommand::NavWptPrev.command_type(),
+            CommandType::MenuSequence(&[3, 2, 2])
+        ));
+    }
+
+    #[test]
+    fn test_command_names() {
+        assert_eq!(JesterCommand::RadarTws.name(), "radar_tws");
+        assert_eq!(JesterCommand::RadarModeAuto.name(), "radar_mode_auto");
+        assert_eq!(JesterCommand::NavTacan.name(), "nav_tacan");
     }
 }

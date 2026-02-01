@@ -46,6 +46,9 @@ pub fn build_command_actions(command: JesterCommand) -> Vec<DeviceAction> {
             value,
         } => vec![build_direct_action(device, command, value)],
         CommandType::MenuSequence(seq) => build_menu_sequence(seq),
+        CommandType::SetCommand { command, value } => {
+            vec![build_direct_action(JESTER_DEVICE_ID, command, value)]
+        }
         CommandType::Unverified => Vec::new(),
     }
 }
@@ -93,8 +96,20 @@ mod tests {
     }
 
     #[test]
-    fn test_command_actions_unverified() {
+    fn test_command_actions_verified_weapon() {
+        // WeaponPhoenix is now verified and returns menu sequence actions
         let actions = build_command_actions(JesterCommand::WeaponPhoenix);
-        assert!(actions.is_empty());
+        assert!(!actions.is_empty(), "WeaponPhoenix should generate actions");
+        assert_eq!(actions[0].command, CMD_MENU_TOGGLE);
+    }
+
+    #[test]
+    fn test_set_command_builds_action() {
+        // SetCommand is not currently used by JesterCommand enum,
+        // but this test ensures the pattern works when needed
+        let action = build_direct_action(JESTER_DEVICE_ID, 10010, 1.0);
+        assert_eq!(action.device, JESTER_DEVICE_ID);
+        assert_eq!(action.command, 10010);
+        assert_eq!(action.value, 1.0);
     }
 }
