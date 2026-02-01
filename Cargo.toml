@@ -1,3 +1,3 @@
 [workspace]
-members = ["core"]
+members = ["core", "launcher/src-tauri", "elevated-helper"]
 resolver = "2"
