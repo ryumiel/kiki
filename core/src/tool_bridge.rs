@@ -47,6 +47,9 @@ impl ToolBridge {
         for intent in contracts::SYSTEM_INTENTS {
             allowlist.insert(intent.to_string());
         }
+        for intent in contracts::JESTER_INTENTS {
+            allowlist.insert(intent.to_string());
+        }
 
         Self {
             allowlist,
@@ -74,6 +77,8 @@ impl ToolBridge {
             self.evaluate_and_execute_system(&request)
         } else if request.intent.starts_with("CHK.") {
             None
+        } else if request.intent.starts_with("JESTER.") {
+            self.evaluate_jester(&request)
         } else {
             Some("NOT_IMPLEMENTED".to_string())
         };
@@ -84,7 +89,6 @@ impl ToolBridge {
             version: request.version,
             executed,
             blocked_reason,
-            suggestions: None,
             trace_id: request.trace_id,
             timestamp: request.timestamp,
         }
@@ -152,6 +156,13 @@ impl ToolBridge {
         }
 
         result
+    }
+
+    fn evaluate_jester(&self, _request: &contracts::ToolRequest) -> Option<String> {
+        // Jester commands are validated at the JesterController level
+        // ToolBridge just verifies intent is allowlisted (already done)
+        // Actual execution happens via runtime.rs DcsCommand::JesterCommand
+        None // Allow execution, core runtime handles the actual command
     }
 
     fn execute_seat_reset(&self) -> Option<String> {
@@ -305,6 +316,18 @@ mod tests {
     }
 
     #[test]
+    fn test_jester_always_allowed() {
+        let mut bridge = ToolBridge::new();
+        let snapshot = snapshot_with_radio(false, 0.1);
+        let request = make_request("JESTER.RADAR_TWS");
+
+        let response = bridge.execute(&snapshot, request);
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
+    }
+
+    #[test]
     fn test_system_kill_switch_blocks() {
         let mut bridge = ToolBridge::new();
         bridge.set_kill_switch(true);
@@ -381,6 +404,14 @@ mod tests {
     fn test_all_system_intents_allowlisted() {
         let bridge = ToolBridge::new();
         for intent in contracts::SYSTEM_INTENTS {
+            assert!(bridge.allowlist.contains(intent), "Missing: {}", intent);
+        }
+    }
+
+    #[test]
+    fn test_all_jester_intents_allowlisted() {
+        let bridge = ToolBridge::new();
+        for intent in contracts::JESTER_INTENTS {
             assert!(bridge.allowlist.contains(intent), "Missing: {}", intent);
         }
     }
