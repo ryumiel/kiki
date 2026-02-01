@@ -19,6 +19,14 @@ pub use client::VaicomClient;
 pub use events::VaicomEventListener;
 pub use intents::{execute_comm_intent, CommResult, CommError};
 pub use jester::execute_jester_command;
+pub use jester::{
+    JesterCommand,
+    JesterError,
+    JesterState,
+    execute_command as execute_jester,
+    execute_from_intent,
+    match_intent,
+};
 pub use radio::VaicomRadioState;
 pub use recipients::RecipientRegistry;
 
