@@ -23,7 +23,7 @@ export function loadCommMappings(): CommMappingsData {
     return cachedMappings;
   }
 
-  const schemaPath = join(__dirname, "../../shared/schemas/comm-mappings.json");
+  const schemaPath = join(__dirname, "../../../shared/schemas/comm-mappings.json");
   try {
     const raw = readFileSync(schemaPath, "utf-8");
     cachedMappings = JSON.parse(raw) as CommMappingsData;
