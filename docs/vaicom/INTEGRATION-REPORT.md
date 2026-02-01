@@ -491,7 +491,7 @@ Expected output:
 
 ## References
 
-- [VAICOM-Community GitHub](https://github.com/VAICOM/VAICOM-Community)
+- **VAICOM-Community Source**: `third_party/VAICOM-Community/` (local submodule)
 - [Protocol & Ports Documentation](architecture/protocol-and-ports.md)
 - [Dynamic Patching Documentation](architecture/dynamic-patching.md)
 - [Live Test Guide](testing/live-test-guide.md)

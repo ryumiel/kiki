@@ -90,7 +90,7 @@ Post-MVP architecture with VAICOM PRO (3.0.8.1+) integration:
 
 ## Reference
 
-Patterns derived from [VAICOM Community](https://github.com/Penecruz/VAICOM-Community) analysis:
+Patterns derived from VAICOM Community source code (available at `third_party/VAICOM-Community/`):
 
 - **LuaSocket** for network communication
 - **GetDevice():performClickableAction()** for cockpit control

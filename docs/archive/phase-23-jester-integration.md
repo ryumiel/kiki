@@ -27,7 +27,7 @@ Provide full voice control of Jester, the AI RIO (Radar Intercept Officer) in th
 
 Jester is Heatblur's AI RIO for the F-14 Tomcat in DCS World. The pilot interacts with Jester through a radial "wheel menu" accessible via keybind. Each menu option sends a command to Jester to perform RIO duties.
 
-**Reference:** [VAICOM AIRIO module](https://github.com/Penecruz/VAICOM-Community) controls Jester via Device 62 commands.
+**Reference:** VAICOM AIRIO module source is available at `third_party/VAICOM-Community/` for analyzing Device 62 Jester commands.
 
 ## Design
 

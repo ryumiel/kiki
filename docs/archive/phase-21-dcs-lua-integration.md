@@ -25,7 +25,7 @@ Establish bidirectional communication between Jarvis Core and DCS World via a cu
 
 Currently, Jarvis receives telemetry via DCS-BIOS (UDP multicast, read-only). To control DCS, we need to inject commands through Lua scripting.
 
-**Reference:** [VAICOM Community](https://github.com/Penecruz/VAICOM-Community) uses this pattern with LuaSocket for bidirectional communication.
+**Reference:** VAICOM Community source is available at `third_party/VAICOM-Community/` for analyzing LuaSocket bidirectional communication patterns.
 
 ## Design
 

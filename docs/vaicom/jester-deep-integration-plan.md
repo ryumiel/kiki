@@ -615,8 +615,8 @@ jester_tests:
 
 ## Appendix C: References
 
-1. **DCS-BIOS F-14 Module**: https://github.com/DCS-Skunkworks/dcs-bios/blob/main/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua
-2. **VAICOM AIRIO**: https://github.com/Penecruz/VAICOM-Community
+1. **DCS-BIOS F-14 Module**: `third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua` (local submodule)
+2. **VAICOM AIRIO**: `third_party/VAICOM-Community/` (local submodule)
 3. **Jester SET Commands**: https://forum.dcs.world/topic/311033-jester-set-commands-full-list/
 4. **VAICOM Integration Report**: [INTEGRATION-REPORT.md](./INTEGRATION-REPORT.md)
 5. **Protocol & Ports**: [architecture/protocol-and-ports.md](./architecture/protocol-and-ports.md)

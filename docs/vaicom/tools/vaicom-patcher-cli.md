@@ -4,10 +4,15 @@ The `vaicom-patcher` binary applies VAICOM Lua patches persistently to DCS witho
 
 ## Prerequisites
 
-1. **Clone VAICOM-Community repo:**
-   ```powershell
-   git clone https://github.com/VAICOM/VAICOM-Community D:\workspace\VAICOM-Community
+1. **VAICOM-Community source is available as a submodule:**
    ```
+   third_party/VAICOM-Community/
+   ```
+   
+   > **Note**: The VAICOM-Community repository is included as a git submodule. If not initialized, run:
+   > ```powershell
+   > git submodule update --init --recursive
+   > ```
 
 2. **DCS World must NOT be running when patching**
 
@@ -48,13 +53,13 @@ cargo run --bin vaicom-patcher -- --dry-run revert
 
 ### Custom Paths
 
-Override auto-detected paths:
+Override auto-detected paths (the patcher auto-detects `third_party/VAICOM-Community` by default):
 
 ```powershell
 cargo run --bin vaicom-patcher -- -v `
   --dcs-root "C:\Program Files\Eagle Dynamics\DCS World OpenBeta" `
   --saved-games "C:\Users\ryumi\Saved Games\DCS.openbeta" `
-  --vaicom-source "D:\workspace\VAICOM-Community" `
+  --vaicom-source "third_party\VAICOM-Community" `
   apply
 ```
 

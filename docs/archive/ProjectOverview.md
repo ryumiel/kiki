@@ -90,11 +90,11 @@ These are references and *not* mandates; they inform feasibility and design patt
 
 ### 4.1 DCS cockpit/telemetry data
 
-* **DCS-BIOS**: Export.lua-based integration enabling external software/hardware to interact with clickable cockpits. ([GitHub][1])
+* **DCS-BIOS**: Export.lua-based integration enabling external software/hardware to interact with clickable cockpits. (Source: `third_party/dcs-bios/`)
 
 ### 4.2 DCS comms automation inspiration
 
-* **VAICOM Community**: VoiceAttack-oriented comms workflow for DCS; useful as a behavioral reference for comm menu automation and VR usability patterns. ([GitHub][2])
+* **VAICOM Community**: VoiceAttack-oriented comms workflow for DCS; useful as a behavioral reference for comm menu automation and VR usability patterns. (Source: `third_party/VAICOM-Community/`)
 
 ### 4.3 Voice agent runtime with Grok (xAI) via LiveKit
 
@@ -276,8 +276,6 @@ During planning/implementation we may:
 
 ---
 
-[1]: https://github.com/DCS-Skunkworks/dcs-bios?utm_source=chatgpt.com "DCS-Skunkworks/dcs-bios: Data export tool for DCS."
-[2]: https://github.com/Penecruz/VAICOM-Community?utm_source=chatgpt.com "Penecruz/VAICOM-Community: VAICOM for DCS World"
 [3]: https://docs.livekit.io/agents/models/realtime/plugins/xai/?utm_source=chatgpt.com "xAI Grok Voice Agent API plugin"
 [4]: https://docs.livekit.io/agents/integrations/xai/?utm_source=chatgpt.com "xAI and LiveKit"
 [5]: https://community.khronos.org/t/overlay-app-with-openxr-and-cpp/110533?utm_source=chatgpt.com "Overlay app with OpenXR and Cpp"

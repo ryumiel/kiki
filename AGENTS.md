@@ -93,3 +93,18 @@ For non-VAICOM users, the legacy Lua hook approach is preserved in:
 
 **Note**: The `timer` API is not available in the GameGUI environment.
 Use `socket.gettime()` for timestamps instead.
+
+## Third-Party Reference Code
+
+The following external projects are available as submodules in `third_party/` for reference:
+
+| Project | Location | Purpose |
+|---------|----------|---------|
+| **VAICOM-Community** | `third_party/VAICOM-Community/` | VAICOM Pro source code for protocol analysis, Lua scripts, and AIRIO integration |
+| **dcs-bios** | `third_party/dcs-bios/` | DCS-BIOS protocol documentation, Lua modules, and address definitions |
+
+**Usage**: When implementing VAICOM or DCS-BIOS features, consult the local source code instead of external GitHub repositories:
+- VAICOM Lua scripts: `third_party/VAICOM-Community/VAICOM/Resources/Files/`
+- VAICOM protocol handlers: `third_party/VAICOM-Community/VAICOM/Server/`
+- DCS-BIOS module definitions: `third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/`
+- DCS-BIOS documentation: `third_party/dcs-bios/Scripts/DCS-BIOS/doc/`
