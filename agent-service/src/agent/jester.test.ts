@@ -1,11 +1,11 @@
 import { recognizeJesterIntent, buildJesterToolRequest, JesterMatch } from "./jester";
 
 describe("Jester Intent Recognition", () => {
-  it("recognizes TWS Auto intent", () => {
-    const match = recognizeJesterIntent("Jester, TWS Auto");
+  it("recognizes TWS intent", () => {
+    const match = recognizeJesterIntent("Jester, TWS");
     expect(match).not.toBeNull();
-    expect(match!.intent.id).toBe("JESTER.RADAR_TWS_AUTO");
-    expect(match!.intent.sequence).toEqual([1, 1]);
+    expect(match!.intent.id).toBe("JESTER.RADAR_TWS");
+    expect(match!.intent.commandId).toBe(3589);
   });
 
   it("recognizes Phoenix weapon intent", () => {
@@ -16,7 +16,7 @@ describe("Jester Intent Recognition", () => {
   });
 
   it("requires jester prefix", () => {
-    const match = recognizeJesterIntent("TWS Auto");
+    const match = recognizeJesterIntent("TWS");
     expect(match).toBeNull();
   });
 

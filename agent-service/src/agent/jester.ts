@@ -5,7 +5,11 @@ export interface JesterIntent {
   id: string;
   category: "radar" | "weapons" | "navigation" | "datalink" | "countermeasures" | "crew";
   triggers: string[];
-  sequence: number[];
+  sequence?: number[];
+  type: "direct" | "menu" | "unverified";
+  commandId?: number;
+  value?: number;
+  verified: boolean;
   description: string;
   voice_feedback: string;
   slots?: string[];
@@ -23,7 +27,7 @@ export function loadJesterIntents(): JesterIntentsData {
     return cachedIntents;
   }
 
-  const schemaPath = join(__dirname, "../../shared/schemas/jester-intents.json");
+  const schemaPath = join(__dirname, "../../../shared/schemas/jester-intents.json");
   try {
     const raw = readFileSync(schemaPath, "utf-8");
     cachedIntents = JSON.parse(raw) as JesterIntentsData;
