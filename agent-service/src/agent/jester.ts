@@ -15,6 +15,27 @@ export interface JesterIntent {
   slots?: string[];
 }
 
+export interface JesterState {
+  radar_mode: 'unknown' | 'off' | 'tws_auto' | 'rws' | 'pulse_stt' | 'pd_stt' | 'spotlight';
+  selected_weapon: 'unknown' | 'phoenix' | 'sparrow' | 'sidewinder' | 'gun';
+  jester_silenced: boolean;
+}
+
+export function isRedundant(intent: JesterIntent, state: JesterState): boolean {
+  switch (intent.id) {
+    case 'JESTER.RADAR_TWS_AUTO':
+      return state.radar_mode === 'tws_auto';
+    case 'JESTER.RADAR_RWS':
+      return state.radar_mode === 'rws';
+    case 'JESTER.SILENCE':
+      return state.jester_silenced;
+    case 'JESTER.UNSILENCE':
+      return !state.jester_silenced;
+    default:
+      return false;
+  }
+}
+
 export interface JesterIntentsData {
   version: string;
   intents: JesterIntent[];
@@ -76,7 +97,7 @@ export function buildJesterToolRequest(match: JesterMatch): {
     tool_id: "jester.execute",
     args: {
       intent_id: match.intent.id,
-      sequence: match.intent.sequence,
+      sequence: match.intent.sequence ?? [],
     },
   };
 }

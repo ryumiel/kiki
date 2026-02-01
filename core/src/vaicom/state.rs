@@ -8,6 +8,7 @@ use crate::vaicom::chunks::{
     Chunk10Payload, Chunk11Payload, Chunk1Payload, Chunk2Payload, Chunk3Payload, Chunk4Payload,
     Chunk5Payload, Chunk6Payload, Chunk7Payload, Chunk8Payload, Chunk9Payload,
 };
+use crate::vaicom::jester::JesterState;
 use crate::vaicom::protocol::StateChunk;
 
 /// Timeout in seconds after which VAICOM state is considered stale.
@@ -62,6 +63,31 @@ impl VaicomState {
 
     pub fn is_fresh(&self) -> bool {
         !self.is_stale()
+    }
+
+    /// Get Jester state from Chunk10 (F-14 only)
+    pub fn jester_state(&self) -> Option<JesterState> {
+        self.chunk10
+            .as_ref()
+            .filter(|c| c.riostate.is_some())
+            .map(JesterState::from_chunk10)
+    }
+
+    /// Check if current aircraft is F-14
+    pub fn is_f14(&self) -> bool {
+        self.chunk2
+            .as_ref()
+            .and_then(|c| c.id.as_ref())
+            .map(|id| {
+                let lower = id.to_lowercase();
+                lower.contains("f-14") || lower.contains("f14")
+            })
+            .unwrap_or(false)
+    }
+
+    /// Check if Jester is available
+    pub fn has_jester(&self) -> bool {
+        self.is_f14() && self.jester_state().is_some()
     }
 }
 

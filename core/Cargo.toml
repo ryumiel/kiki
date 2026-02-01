@@ -21,6 +21,7 @@ hex = "0.4"
 regex = "1.10"
 clap = { version = "4.5", features = ["derive"] }
 strsim = "0.11"
+tracing = "0.1.44"
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["winuser"] }

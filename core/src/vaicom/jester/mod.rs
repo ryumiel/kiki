@@ -61,6 +61,7 @@ pub enum JesterError {
     Unverified { intent_id: String },
     Transport(String),
     InvalidCommand(String),
+    Redundant { command: String, current_state: String },
 }
 
 impl fmt::Display for JesterError {
@@ -73,6 +74,11 @@ impl fmt::Display for JesterError {
             ),
             JesterError::Transport(msg) => write!(f, "VAICOM transport error: {}", msg),
             JesterError::InvalidCommand(msg) => write!(f, "Invalid command: {}", msg),
+            JesterError::Redundant { command, current_state } => write!(
+                f,
+                "Command '{}' is redundant (already in {})",
+                command, current_state
+            ),
         }
     }
 }
@@ -98,9 +104,23 @@ impl JesterController {
     
     pub async fn execute(&self, command: JesterCommand) -> Result<(), JesterError> {
         let mut state = self.state.lock().await;
+
+        if state.is_redundant(command) {
+            tracing::warn!(
+                command = command.name(),
+                radar_mode = ?state.radar_mode,
+                "Redundant Jester command, executing anyway"
+            );
+        }
+
         execute_command(&self.client, command).await?;
         state.record_command(command);
         Ok(())
+    }
+
+    pub async fn observe_chunk10(&self, chunk: &crate::vaicom::chunks::Chunk10Payload) {
+        let mut state = self.state.lock().await;
+        state.update_from_chunk10(chunk);
     }
     
     pub async fn execute_from_voice(&self, input: &str) -> Result<JesterCommand, JesterError> {

@@ -190,10 +190,32 @@ pub struct Chunk9Payload {
     pub cargodata: Option<serde_json::Value>,
 }
 
+/// Tomcat RIO state from Chunk 10 (F-14 specific)
+///
+/// Field names match VAICOM MessageTypes.cs TomcatState
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TomcatState {
+    pub canopy: Option<bool>,
+    pub rdr: Option<bool>,
+    pub pdstt: Option<bool>,
+    pub pstt: Option<bool>,
+    pub amt: Option<bool>,
+    pub tcn: Option<f64>,
+    pub ics: Option<bool>,
+    pub sngl: Option<bool>,
+    pub jmr: Option<bool>,
+    #[serde(rename = "AM182")]
+    pub am182: Option<bool>,
+    pub ejsn: Option<bool>,
+    pub markers: Option<i32>,
+}
+
 /// Chunk 10: RIO state, player position, camera position, external view flag, audio settings
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Chunk10Payload {
+    pub riostate: Option<TomcatState>, // NEW - RIO state from Chunk 10
     pub bpos: Option<Position>,
     pub cpos: Option<Position>,
     pub viewexternal: Option<bool>,
@@ -540,5 +562,39 @@ mod tests {
         let payload: Chunk4Payload = serde_json::from_str(json).unwrap();
         let recipients = payload.availablerecipients.unwrap();
         assert!(recipients.is_empty());
+    }
+
+    #[test]
+    fn test_tomcat_state_deserialization() {
+        let json = r#"{
+        "canopy": false,
+        "rdr": true,
+        "pdstt": false,
+        "pstt": false,
+        "amt": true,
+        "tcn": 71.0,
+        "ics": true,
+        "sngl": false,
+        "jmr": false,
+        "AM182": false,
+        "ejsn": true,
+        "markers": 0
+    }"#;
+        let state: TomcatState = serde_json::from_str(json).unwrap();
+        assert_eq!(state.rdr, Some(true));
+        assert_eq!(state.amt, Some(true));
+        assert_eq!(state.am182, Some(false));
+    }
+
+    #[test]
+    fn test_chunk10_with_riostate() {
+        let json = r#"{
+        "cid": 10,
+        "riostate": {"rdr": true, "amt": true},
+        "bpos": {"lat": 36.0, "lon": -115.0, "alt": 5000.0}
+    }"#;
+        let payload: Chunk10Payload = serde_json::from_str(json).unwrap();
+        assert!(payload.riostate.is_some());
+        assert_eq!(payload.riostate.unwrap().rdr, Some(true));
     }
 }

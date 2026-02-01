@@ -140,6 +140,70 @@ Comprehensive implementation plan for expanding `jester.rs` for full AIRIO (AI R
 
 ---
 
+## Sprint 3 Completion Report (2026-02-01)
+
+**Status**: COMPLETED
+
+### Critical Correction
+
+**Important Discovery**: The original plan assumed RIO state was in Chunk 11. After analyzing VAICOM source code (`third_party/VAICOM-Community/VAICOM/Server/ServerStateUpdate.cs` lines 297-314), we discovered:
+- **Chunk 10** contains `riostate` (TomcatState) - F-14 specific RIO state
+- **Chunk 11** contains `payload` (weapon loadout) - not RIO state
+
+### What Was Implemented
+
+- **TomcatState Struct**: Added `core/src/vaicom/chunks.rs` with 12 F-14 specific fields:
+  - Radar: `rdr`, `pdstt`, `pstt`, `amt`
+  - Systems: `canopy`, `tcn`, `ics`, `sngl`, `jmr`, `ejsn`
+  - Weapons: `am182` (AIM-7 Sparrow)
+  - Misc: `markers`
+
+- **Chunk10 Enhancement**: Updated `Chunk10Payload` with `riostate: Option<TomcatState>` field for F-14 state tracking
+
+- **State Parsing**: Implemented mapping from TomcatState to internal enums:
+  - `RadarMode::from_tomcat_state()` - Maps boolean flags to 6 radar modes
+  - `WeaponType::from_tomcat_state()` - Detects selected weapon (Sparrow from AM182 flag)
+  - `JesterState::from_chunk10()` - Factory method to create state from Chunk10
+  - `JesterState::update_from_chunk10()` - Updates existing state with new observation
+
+- **State-Aware Validation**: Added redundancy prevention system:
+  - `JesterError::Redundant` - New error variant for redundant commands
+  - `JesterState::is_redundant()` - Checks if command would be redundant
+  - `JesterController::execute()` - Logs warning but executes redundant commands (warn-only policy)
+  - `JesterController::observe_chunk10()` - Updates controller state from Chunk10
+
+- **VaicomState Integration**: Added convenience methods to `core/src/vaicom/state.rs`:
+  - `VaicomState::jester_state()` - Extracts JesterState from Chunk10.riostate
+  - `VaicomState::is_f14()` - Detects F-14 aircraft from chunk2.id
+  - `VaicomState::has_jester()` - Combines both checks for Jester availability
+
+- **TypeScript Agent Integration**: Added to `agent-service/src/agent/jester.ts`:
+  - `JesterState` interface with radar_mode, selected_weapon, jester_silenced
+  - `isRedundant()` function for agent-side redundancy detection
+
+### Test Results
+- `chunks.rs`: 20 tests (added 2 new TomcatState tests)
+- `jester/state.rs`: 16 tests (added 8 new state parsing and validation tests)
+- `jester/mod.rs`: 4 tests
+- Integration tests: 5 tests
+- **Total**: 247+ tests passing (up from 58 in Sprint 2)
+
+### Architecture Decisions
+- **Option<T> for All Fields**: Used Option for all TomcatState fields for forward compatibility with VAICOM format changes
+- **Warn-Only Policy**: Redundant commands are logged but still executed to prevent blocking legitimate commands due to state staleness
+- **Serde Rename**: Used `#[serde(rename = "AM182")]` to match VAICOM's field naming
+- **Case-Insensitive F-14 Detection**: `is_f14()` checks for both "f-14" and "f14" in aircraft ID
+
+### Files Changed
+- `core/src/vaicom/chunks.rs` - TomcatState struct and tests
+- `core/src/vaicom/jester/state.rs` - State parsing and validation
+- `core/src/vaicom/jester/mod.rs` - Redundant error variant and controller integration
+- `core/src/vaicom/state.rs` - VaicomState integration methods
+- `agent-service/src/agent/jester.ts` - TypeScript agent interface
+- `core/Cargo.toml` - Added `tracing` dependency
+
+---
+
 ## Phase 1: Command Mapping & Protocol Research
 
 ### 1.1 Jester Device Commands (Confirmed from DCS-BIOS)
