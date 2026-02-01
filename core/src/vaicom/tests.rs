@@ -42,12 +42,7 @@ mod integration_tests {
             _ => json!({}),
         };
 
-        StateChunk {
-            cid,
-            client: "VAICOMPRO".into(),
-            chunk_type: "missiondata.update".into(),
-            data,
-        }
+        StateChunk::new(cid, "VAICOMPRO", data)
     }
 
     fn mock_vaicom_state() -> VaicomState {
@@ -57,32 +52,21 @@ mod integration_tests {
             buffer.add_chunk(mock_chunk_json(cid));
         }
         for cid in 5..=11 {
-            buffer.add_chunk(StateChunk {
-                cid,
-                client: "VAICOMPRO".into(),
-                chunk_type: "test".into(),
-                data: json!({}),
-            });
+            buffer.add_chunk(StateChunk::new(cid, "VAICOMPRO", json!({})));
         }
-        buffer.add_chunk(StateChunk {
-            cid: 12,
-            client: "VAICOMPRO".into(),
-            chunk_type: "heartbeat".into(),
-            data: json!({}),
-        });
 
         buffer.extract_state()
     }
 
     #[test]
-    fn integration_full_state_assembly_from_12_chunks() {
+    fn integration_full_state_assembly_from_11_chunks() {
         let state = mock_vaicom_state();
 
         assert!(state.chunk1.is_some());
         assert!(state.chunk2.is_some());
         assert!(state.chunk3.is_some());
         assert!(state.chunk4.is_some());
-        assert!(state.last_chunk12_time.is_some());
+        assert!(state.last_update.is_some());
 
         assert_eq!(state.theatre(), Some("PersianGulf"));
         assert_eq!(state.player_callsign(), Some("Enfield 1-1"));

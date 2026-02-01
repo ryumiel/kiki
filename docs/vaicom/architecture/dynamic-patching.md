@@ -22,9 +22,11 @@ VAICOM Pro uses a **dynamic patching system** that modifies DCS core scripts at 
 ### 3. The patched code enables:
 
 - `RequestUpdate` command handling (`mission.player.requestupdate`)
-- State broadcasting via `sendupdateall()` (chunks 1-12 on port 33492)
+- State broadcasting via `sendupdateall()` (chunks 1-11 on port 33492)
 - Radio message interception and relay (port 44111)
 - AI comm menu automation
+
+**Note**: Chunk 12 is defined but never sent—the loop is `for i=1,11 do`.
 
 ## Files Patched
 

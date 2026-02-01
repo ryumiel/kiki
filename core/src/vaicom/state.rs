@@ -11,37 +11,25 @@ use crate::vaicom::chunks::{
 use crate::vaicom::protocol::StateChunk;
 
 /// Timeout in seconds after which VAICOM state is considered stale.
-/// State is marked stale after 2s without receiving chunk 12 (heartbeat).
 pub const STALE_TIMEOUT_SECS: u64 = 2;
 
-/// Complete VAICOM state assembled from all 12 chunks.
+/// Complete VAICOM state assembled from chunks 1-11.
+/// Note: VAICOM sends chunks 1-11 (not 12). Chunk 11 marks the end of a state broadcast.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct VaicomState {
-    /// Chunk 1: Client info, DCS version, theater, mission type
     pub chunk1: Option<Chunk1Payload>,
-    /// Chunk 2: Timer, player info, radio states
     pub chunk2: Option<Chunk2Payload>,
-    /// Chunk 3: Mission title and briefing
     pub chunk3: Option<Chunk3Payload>,
-    /// Chunk 4: Available recipients (Player, Flight, JTAC, AWACS, Tanker, Crew, Aux, Cargo)
     pub chunk4: Option<Chunk4Payload>,
-    /// Chunk 5: Available recipients - ATC (first batch)
     pub chunk5: Option<Chunk5Payload>,
-    /// Chunk 6: Available recipients - ATC (second batch)
     pub chunk6: Option<Chunk6Payload>,
-    /// Chunk 7: Available recipients - Allies (first batch)
     pub chunk7: Option<Chunk7Payload>,
-    /// Chunk 8: Available recipients - Allies (second batch)
     pub chunk8: Option<Chunk8Payload>,
-    /// Chunk 9: Menu auxiliary data, cargo menu data
     pub chunk9: Option<Chunk9Payload>,
-    /// Chunk 10: RIO state, positions, external view, audio settings
     pub chunk10: Option<Chunk10Payload>,
-    /// Chunk 11: Aircraft payload information
     pub chunk11: Option<Chunk11Payload>,
-    /// Timestamp of last chunk 12 (heartbeat) received
     #[serde(skip)]
-    pub last_chunk12_time: Option<Instant>,
+    pub last_update: Option<Instant>,
 }
 
 impl VaicomState {
@@ -66,7 +54,7 @@ impl VaicomState {
     }
 
     pub fn is_stale(&self) -> bool {
-        match self.last_chunk12_time {
+        match self.last_update {
             Some(t) => t.elapsed() > Duration::from_secs(STALE_TIMEOUT_SECS),
             None => true,
         }
@@ -122,7 +110,7 @@ pub(crate) struct StateBuffer {
     chunk9: Option<Chunk9Payload>,
     chunk10: Option<Chunk10Payload>,
     chunk11: Option<Chunk11Payload>,
-    last_chunk12_time: Option<Instant>,
+    chunks_received: [bool; 12],
 }
 
 impl StateBuffer {
@@ -139,80 +127,90 @@ impl StateBuffer {
             chunk9: None,
             chunk10: None,
             chunk11: None,
-            last_chunk12_time: None,
+            chunks_received: [false; 12],
         }
     }
 
     pub fn add_chunk(&mut self, chunk: StateChunk) {
+        let payload_data = chunk.get_payload_data();
         match chunk.cid {
             1 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk1Payload>(chunk.data) {
-                    self.chunk1 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk1Payload>(payload_data) {
+                    self.chunk1 = Some(p);
+                    self.chunks_received[1] = true;
                 }
             }
             2 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk2Payload>(chunk.data) {
-                    self.chunk2 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk2Payload>(payload_data) {
+                    self.chunk2 = Some(p);
+                    self.chunks_received[2] = true;
                 }
             }
             3 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk3Payload>(chunk.data) {
-                    self.chunk3 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk3Payload>(payload_data) {
+                    self.chunk3 = Some(p);
+                    self.chunks_received[3] = true;
                 }
             }
             4 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk4Payload>(chunk.data) {
-                    self.chunk4 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk4Payload>(payload_data) {
+                    self.chunk4 = Some(p);
+                    self.chunks_received[4] = true;
                 }
             }
             5 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk5Payload>(chunk.data) {
-                    self.chunk5 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk5Payload>(payload_data) {
+                    self.chunk5 = Some(p);
+                    self.chunks_received[5] = true;
                 }
             }
             6 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk6Payload>(chunk.data) {
-                    self.chunk6 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk6Payload>(payload_data) {
+                    self.chunk6 = Some(p);
+                    self.chunks_received[6] = true;
                 }
             }
             7 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk7Payload>(chunk.data) {
-                    self.chunk7 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk7Payload>(payload_data) {
+                    self.chunk7 = Some(p);
+                    self.chunks_received[7] = true;
                 }
             }
             8 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk8Payload>(chunk.data) {
-                    self.chunk8 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk8Payload>(payload_data) {
+                    self.chunk8 = Some(p);
+                    self.chunks_received[8] = true;
                 }
             }
             9 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk9Payload>(chunk.data) {
-                    self.chunk9 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk9Payload>(payload_data) {
+                    self.chunk9 = Some(p);
+                    self.chunks_received[9] = true;
                 }
             }
             10 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk10Payload>(chunk.data) {
-                    self.chunk10 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk10Payload>(payload_data) {
+                    self.chunk10 = Some(p);
+                    self.chunks_received[10] = true;
                 }
             }
             11 => {
-                if let Ok(payload) = serde_json::from_value::<Chunk11Payload>(chunk.data) {
-                    self.chunk11 = Some(payload);
+                if let Ok(p) = serde_json::from_value::<Chunk11Payload>(payload_data) {
+                    self.chunk11 = Some(p);
+                    self.chunks_received[11] = true;
                 }
-            }
-            12 => {
-                self.last_chunk12_time = Some(Instant::now());
             }
             _ => {}
         }
     }
 
     pub fn is_complete(&self) -> bool {
-        self.last_chunk12_time.is_some()
+        (1..=11).all(|i| self.chunks_received[i])
     }
 
     pub fn extract_state(&mut self) -> VaicomState {
-        let state = VaicomState {
+        self.chunks_received = [false; 12];
+        VaicomState {
             chunk1: self.chunk1.take(),
             chunk2: self.chunk2.take(),
             chunk3: self.chunk3.take(),
@@ -224,9 +222,8 @@ impl StateBuffer {
             chunk9: self.chunk9.take(),
             chunk10: self.chunk10.take(),
             chunk11: self.chunk11.take(),
-            last_chunk12_time: self.last_chunk12_time.take(),
-        };
-        state
+            last_update: Some(Instant::now()),
+        }
     }
 }
 
@@ -235,39 +232,40 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn add_all_chunks(buffer: &mut StateBuffer) {
+        for cid in 1..=11 {
+            buffer.add_chunk(StateChunk::new(cid, "VAICOMPRO", json!({})));
+        }
+    }
+
     #[test]
     fn test_state_assembly() {
         let mut buffer = StateBuffer::new();
 
-        buffer.add_chunk(StateChunk {
-            cid: 1,
-            client: "VAICOMPRO".into(),
-            chunk_type: "player.update".into(),
-            data: json!({"client": "VAICOMPRO", "theatre": "Caucasus"}),
-        });
+        buffer.add_chunk(StateChunk::new(
+            1,
+            "VAICOMPRO",
+            json!({"client": "VAICOMPRO", "theatre": "Caucasus"}),
+        ));
 
-        buffer.add_chunk(StateChunk {
-            cid: 2,
-            client: "VAICOMPRO".into(),
-            chunk_type: "mission.update".into(),
-            data: json!({"playercallsign": "Viper 1-1", "radios": [{"name": "UHF", "freq": 251.0}]}),
-        });
+        buffer.add_chunk(StateChunk::new(
+            2,
+            "VAICOMPRO",
+            json!({"playercallsign": "Viper 1-1", "radios": [{"name": "UHF", "freq": 251.0}]}),
+        ));
 
         assert!(!buffer.is_complete());
 
-        buffer.add_chunk(StateChunk {
-            cid: 12,
-            client: "VAICOMPRO".into(),
-            chunk_type: "heartbeat".into(),
-            data: json!({}),
-        });
+        for cid in 3..=11 {
+            buffer.add_chunk(StateChunk::new(cid, "VAICOMPRO", json!({})));
+        }
 
         assert!(buffer.is_complete());
 
         let state = buffer.extract_state();
         assert_eq!(state.chunk1.as_ref().unwrap().theatre, Some("Caucasus".to_string()));
         assert_eq!(state.chunk2.as_ref().unwrap().playercallsign, Some("Viper 1-1".to_string()));
-        assert!(state.last_chunk12_time.is_some());
+        assert!(state.last_update.is_some());
 
         assert_eq!(state.theatre(), Some("Caucasus"));
         assert_eq!(state.player_callsign(), Some("Viper 1-1"));
@@ -278,12 +276,7 @@ mod tests {
     #[test]
     fn test_partial_frame_ignored() {
         let mut buffer = StateBuffer::new();
-        buffer.add_chunk(StateChunk {
-            cid: 3,
-            client: "VAICOMPRO".into(),
-            chunk_type: "other".into(),
-            data: json!({"missiontitle": "Test Mission"}),
-        });
+        buffer.add_chunk(StateChunk::new(3, "VAICOMPRO", json!({"missiontitle": "Test Mission"})));
         assert!(!buffer.is_complete());
     }
 
@@ -291,48 +284,41 @@ mod tests {
     fn test_typed_state_assembly() {
         let mut buffer = StateBuffer::new();
 
-        buffer.add_chunk(StateChunk {
-            cid: 1,
-            client: "VAICOMPRO".into(),
-            chunk_type: "missiondata.update".into(),
-            data: json!({"client": "VAICOMPRO", "theatre": "PersianGulf", "multiplayer": false}),
-        });
+        buffer.add_chunk(StateChunk::new(
+            1,
+            "VAICOMPRO",
+            json!({"client": "VAICOMPRO", "theatre": "PersianGulf", "multiplayer": false}),
+        ));
 
-        buffer.add_chunk(StateChunk {
-            cid: 2,
-            client: "VAICOMPRO".into(),
-            chunk_type: "missiondata.update".into(),
-            data: json!({
+        buffer.add_chunk(StateChunk::new(
+            2,
+            "VAICOMPRO",
+            json!({
                 "playercallsign": "Enfield 1-1",
                 "airborne": true,
                 "radios": [{"name": "UHF", "freq": 251.0}]
             }),
-        });
+        ));
 
-        buffer.add_chunk(StateChunk {
-            cid: 3,
-            client: "VAICOMPRO".into(),
-            chunk_type: "missiondata.update".into(),
-            data: json!({"missiontitle": "Operation Red Storm", "missionbriefing": "CAP mission"}),
-        });
+        buffer.add_chunk(StateChunk::new(
+            3,
+            "VAICOMPRO",
+            json!({"missiontitle": "Operation Red Storm", "missionbriefing": "CAP mission"}),
+        ));
 
-        buffer.add_chunk(StateChunk {
-            cid: 4,
-            client: "VAICOMPRO".into(),
-            chunk_type: "missiondata.update".into(),
-            data: json!({
+        buffer.add_chunk(StateChunk::new(
+            4,
+            "VAICOMPRO",
+            json!({
                 "availablerecipients": {
                     "AWACS": [{"id_": 1001, "callsign": "Overlord", "freq": 251.0}]
                 }
             }),
-        });
+        ));
 
-        buffer.add_chunk(StateChunk {
-            cid: 12,
-            client: "VAICOMPRO".into(),
-            chunk_type: "heartbeat".into(),
-            data: json!({}),
-        });
+        for cid in 5..=11 {
+            buffer.add_chunk(StateChunk::new(cid, "VAICOMPRO", json!({})));
+        }
 
         assert!(buffer.is_complete());
 
@@ -356,7 +342,7 @@ mod tests {
         assert!(recipients.contains_key("AWACS"));
         assert_eq!(recipients["AWACS"][0].callsign, "Overlord");
 
-        assert!(state.last_chunk12_time.is_some());
+        assert!(state.last_update.is_some());
 
         assert_eq!(state.theatre(), Some("PersianGulf"));
         assert_eq!(state.player_callsign(), Some("Enfield 1-1"));
@@ -368,21 +354,7 @@ mod tests {
     fn test_all_chunks_extraction() {
         let mut buffer = StateBuffer::new();
 
-        for cid in 1..=11 {
-            buffer.add_chunk(StateChunk {
-                cid,
-                client: "VAICOMPRO".into(),
-                chunk_type: "test".into(),
-                data: json!({}),
-            });
-        }
-
-        buffer.add_chunk(StateChunk {
-            cid: 12,
-            client: "VAICOMPRO".into(),
-            chunk_type: "heartbeat".into(),
-            data: json!({}),
-        });
+        add_all_chunks(&mut buffer);
 
         assert!(buffer.is_complete());
 
@@ -399,7 +371,7 @@ mod tests {
         assert!(state.chunk9.is_some());
         assert!(state.chunk10.is_some());
         assert!(state.chunk11.is_some());
-        assert!(state.last_chunk12_time.is_some());
+        assert!(state.last_update.is_some());
 
         assert!(!buffer.is_complete());
         assert!(buffer.chunk1.is_none());
@@ -409,41 +381,29 @@ mod tests {
     fn test_malformed_chunk_ignored() {
         let mut buffer = StateBuffer::new();
 
-        buffer.add_chunk(StateChunk {
-            cid: 2,
-            client: "VAICOMPRO".into(),
-            chunk_type: "test".into(),
-            data: json!("not an object"),
-        });
+        buffer.add_chunk(StateChunk::new(2, "VAICOMPRO", json!("not an object")));
+        buffer.add_chunk(StateChunk::new(1, "VAICOMPRO", json!({})));
 
-        buffer.add_chunk(StateChunk {
-            cid: 12,
-            client: "VAICOMPRO".into(),
-            chunk_type: "heartbeat".into(),
-            data: json!({}),
-        });
+        for cid in 3..=11 {
+            buffer.add_chunk(StateChunk::new(cid, "VAICOMPRO", json!({})));
+        }
 
         let state = buffer.extract_state();
         assert!(state.chunk2.is_none());
-        assert!(state.last_chunk12_time.is_some());
+        assert!(state.last_update.is_some());
     }
 
     #[test]
-    fn test_is_stale_with_no_heartbeat() {
+    fn test_is_stale_with_no_update() {
         let state = VaicomState::default();
         assert!(state.is_stale());
         assert!(!state.is_fresh());
     }
 
     #[test]
-    fn test_is_fresh_with_recent_heartbeat() {
+    fn test_is_fresh_with_recent_update() {
         let mut buffer = StateBuffer::new();
-        buffer.add_chunk(StateChunk {
-            cid: 12,
-            client: "VAICOMPRO".into(),
-            chunk_type: "heartbeat".into(),
-            data: json!({}),
-        });
+        add_all_chunks(&mut buffer);
         let state = buffer.extract_state();
         assert!(state.is_fresh());
         assert!(!state.is_stale());

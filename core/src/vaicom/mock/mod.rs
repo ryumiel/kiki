@@ -147,12 +147,7 @@ fn build_chunk(cid: u32, scenario: &Scenario) -> StateChunk {
         _ => serde_json::json!({}),
     };
 
-    StateChunk {
-        cid,
-        client: scenario.chunk1.client.clone(),
-        chunk_type: "missiondata.update".to_string(),
-        data,
-    }
+    StateChunk::new(cid, &scenario.chunk1.client, data)
 }
 
 #[derive(Debug, Clone)]

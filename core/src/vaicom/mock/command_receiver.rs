@@ -10,16 +10,23 @@ pub struct CommandReceiver {
     commands: Arc<Mutex<Vec<VaicomCommand>>>,
     handle: Option<JoinHandle<()>>,
     shutdown_notify: Arc<Notify>,
+    port: u16,
 }
 
 impl CommandReceiver {
     /// Starts the command receiver on 127.0.0.1:33491.
     pub async fn start() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::start_on_port(VAICOM_DEFAULT_PORT).await
+    }
+    
+    /// Starts the command receiver on a specific port. Use port 0 for ephemeral port.
+    pub async fn start_on_port(port: u16) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let commands = Arc::new(Mutex::new(Vec::new()));
         let shutdown_notify = Arc::new(Notify::new());
         
-        let addr = format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT);
+        let addr = format!("127.0.0.1:{}", port);
         let socket = UdpSocket::bind(&addr).await?;
+        let actual_port = socket.local_addr()?.port();
         
         let cmds = Arc::clone(&commands);
         let shutdown = Arc::clone(&shutdown_notify);
@@ -53,7 +60,13 @@ impl CommandReceiver {
             commands,
             handle: Some(handle),
             shutdown_notify,
+            port: actual_port,
         })
+    }
+    
+    /// Returns the port the receiver is listening on.
+    pub fn port(&self) -> u16 {
+        self.port
     }
     
     /// Returns all captured commands.
@@ -79,10 +92,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_command_receiver_captures_commands() {
-        let receiver = CommandReceiver::start().await.expect("Failed to start receiver");
+        let receiver = CommandReceiver::start_on_port(0).await.expect("Failed to start receiver");
+        let port = receiver.port();
         
         let sender_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let target = format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT);
+        let target = format!("127.0.0.1:{}", port);
         
         let cmd = VaicomCommand::RequestUpdate { client: "TEST_CLIENT".to_string() };
         let json = serde_json::to_vec(&cmd).unwrap();

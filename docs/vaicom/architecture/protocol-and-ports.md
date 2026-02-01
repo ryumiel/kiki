@@ -70,22 +70,37 @@ Example RequestUpdate:
 
 ### State Chunks (Port 33492)
 
-VAICOM broadcasts state in 12 chunks, each with a `cid` (chunk ID):
+VAICOM broadcasts state in **11 chunks**, each with a `cid` (chunk ID):
 
 | Chunk | Content |
 |-------|---------|
-| 1 | Mission basics (theatre, time) |
-| 2-4 | Player aircraft state |
-| 5-8 | Available recipients |
-| 9-11 | Radio frequencies |
-| 12 | Heartbeat (client info) |
+| 1 | Mission basics (theatre, time, country) |
+| 2 | Player state (callsign, aircraft, radios) |
+| 3 | Mission briefing |
+| 4 | Recipients: Tanker, AWACS, Flight, JTAC |
+| 5-6 | Recipients: ATC |
+| 7-8 | Recipients: Allies |
+| 9 | Menu/cargo auxiliary data |
+| 10 | Player position |
+| 11 | RIO state (F-14 only) |
 
-Example Chunk 12 (heartbeat):
+**Note**: Chunk 12 is defined in VAICOM source but never sent—the Lua loop is `for i=1,11 do`.
+
+Example Chunk 2 (player state):
 ```json
 {
-  "cid": 12,
+  "cid": 2,
   "client": "VAICOMPRO",
-  "version": "3.0.8.1"
+  "payload": {
+    "playercallsign": "Colt11",
+    "id": "F-14B",
+    "radios": [
+      {
+        "displayName": "UHF ARC-159",
+        "frequency": 242000000.0
+      }
+    ]
+  }
 }
 ```
 

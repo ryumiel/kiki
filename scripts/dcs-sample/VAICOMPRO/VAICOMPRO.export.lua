@@ -9,11 +9,16 @@ package.cpath = package.cpath..";.\\LuaSocket\\?.dll;"
 local socket = require("socket")
 
 -- Debugging
-local DEBUG = false
-local function log(msg)
-    if DEBUG then
-        base.print("[VAICOM] " .. msg)
+local DEBUG = true
+local function vaicom_log(msg)
+    if not DEBUG then
+        return
     end
+    if log and log.write then
+        log.write("VAICOM", log.INFO, msg)
+        return
+    end
+    base.print("[VAICOM] " .. msg)
 end
 
 -- Socket utility function
@@ -40,7 +45,7 @@ vaicom.config = {
 vaicom.insert = {
 
     Start = function(self)
-        log("Initializing sockets")
+        vaicom_log("Initializing sockets")
         vaicom.sendtoradio = create_udp_socket(
             vaicom.config.sendtoradio.address,
             vaicom.config.sendtoradio.port,
@@ -67,13 +72,13 @@ vaicom.insert = {
         if vaicom.receivefromclient then
             local newdata, err = vaicom.receivefromclient:receive()
             if newdata then
-                log("Received data from client")
+                vaicom_log("Received data from client")
                 local ok, send_err = vaicom.sendtoradio:send(newdata)
                 if not ok then
-                    log("Failed to send to radio: " .. tostring(send_err))
+                    vaicom_log("Failed to send to radio: " .. tostring(send_err))
                 end
             elseif err ~= "timeout" then
-                log("Error receiving data from client: " .. tostring(err))
+                vaicom_log("Error receiving data from client: " .. tostring(err))
             end
         end
     end,
@@ -83,7 +88,7 @@ vaicom.insert = {
     end,
 
     Stop = function(self)
-        log("Stopping sockets")
+        vaicom_log("Stopping sockets")
 
         -- Send beacon close message to the client
         if vaicom.sendtoclient then
@@ -91,7 +96,7 @@ vaicom.insert = {
                 vaicom.sendtoclient:send(vaicom.config.beaconclose)
             end)
             if not ok then
-                log("Error sending beacon close message: " .. tostring(err))
+                vaicom_log("Error sending beacon close message: " .. tostring(err))
             end
         end
 
@@ -100,7 +105,7 @@ vaicom.insert = {
             if vaicom[sock] then
                 local ok, err = pcall(function() socket.try(vaicom[sock]:close()) end)
                 if not ok then
-                    log("Error closing socket " .. sock .. ": " .. tostring(err))
+                    vaicom_log("Error closing socket " .. sock .. ": " .. tostring(err))
                 end
                 vaicom[sock] = nil
             end
@@ -110,6 +115,7 @@ vaicom.insert = {
 
 -- Safe export hook integration
 local function append_export_hook(hook_name, fn)
+    vaicom_log("Appending to export hook: " .. hook_name)
     local existing = _G[hook_name]
     _G[hook_name] = function(...)
         fn(vaicom.insert)

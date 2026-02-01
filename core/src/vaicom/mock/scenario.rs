@@ -254,9 +254,8 @@ mod tests {
             vec![Recipient {
                 id: 1001,
                 callsign: "Overlord".to_string(),
-                fullname: None,
-                unit_type: None,
                 freq: Some(251.0),
+                ..Default::default()
             }],
         );
         assert_eq!(recipients.availablerecipients.len(), 1);

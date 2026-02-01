@@ -76,27 +76,41 @@ impl ConnectionCheck {
         let mut buf = [0; 65535];
         let start = std::time::Instant::now();
 
+        // Track which chunks we've received (VAICOM sends chunks 1-11)
+        let mut chunks_received = [false; 12]; // Index 0 unused, 1-11 for chunks
+        let mut last_chunk_evidence = String::new();
+
         while start.elapsed() < self.timeout {
             match socket.recv_from(&mut buf) {
                 Ok((size, _)) => {
                     let data = &buf[..size];
                     if let Ok(chunk) = serde_json::from_slice::<StateChunk>(data) {
-                        if chunk.cid == 12 {
-                            let evidence = String::from_utf8_lossy(data);
-                            let truncated_evidence = if evidence.len() > 100 {
-                                format!("{}...", &evidence[..100])
-                            } else {
-                                evidence.into_owned()
-                            };
+                        // VAICOM sends chunks 1-11 (not 12 as previously assumed)
+                        if chunk.cid >= 1 && chunk.cid <= 11 {
+                            chunks_received[chunk.cid as usize] = true;
 
-                            return CheckResult {
-                                name: "VAICOM Connection".to_string(),
-                                success: true,
-                                message: Some(format!(
-                                    "Heartbeat (Chunk 12) received. Evidence: {}",
-                                    truncated_evidence
-                                )),
-                            };
+                            // Store evidence from chunk 11 (the last one)
+                            if chunk.cid == 11 {
+                                let evidence = String::from_utf8_lossy(data);
+                                last_chunk_evidence = if evidence.len() > 100 {
+                                    format!("{}...", &evidence[..100])
+                                } else {
+                                    evidence.into_owned()
+                                };
+                            }
+
+                            // Check if we've received all 11 chunks
+                            let all_received = (1..=11).all(|i| chunks_received[i]);
+                            if all_received {
+                                return CheckResult {
+                                    name: "VAICOM Connection".to_string(),
+                                    success: true,
+                                    message: Some(format!(
+                                        "All 11 state chunks received. Last chunk: {}",
+                                        last_chunk_evidence
+                                    )),
+                                };
+                            }
                         }
                     }
                 }
@@ -116,10 +130,14 @@ impl ConnectionCheck {
             }
         }
 
+        let received: Vec<u8> = (1..=11).filter(|&i| chunks_received[i as usize]).collect();
         CheckResult {
             name: "VAICOM Connection".to_string(),
             success: false,
-            message: Some("Timed out waiting for VAICOM heartbeat (Chunk 12)".to_string()),
+            message: Some(format!(
+                "Timed out waiting for all VAICOM chunks. Received: {:?}/11",
+                received
+            )),
         }
     }
 }
@@ -129,10 +147,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_heartbeat_parsing_logic() {
-        let heartbeat_json = r#"{"cid":12,"client":"VAICOMPRO","type":"missiondata.update"}"#;
-        let chunk: StateChunk = serde_json::from_str(heartbeat_json).unwrap();
-        assert_eq!(chunk.cid, 12);
+    fn test_last_chunk_parsing_logic() {
+        let last_chunk_json = r#"{"cid":11,"client":"VAICOMPRO","type":"missiondata.update"}"#;
+        let chunk: StateChunk = serde_json::from_str(last_chunk_json).unwrap();
+        assert_eq!(chunk.cid, 11);
     }
 
     #[test]

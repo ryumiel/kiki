@@ -52,6 +52,12 @@ mod tests {
                 modulation: None,
                 volume: None,
                 guard: None,
+                on: None,
+                intercom: None,
+                deviceid: None,
+                isavailable: None,
+                am: None,
+                fm: None,
             })
             .collect();
 

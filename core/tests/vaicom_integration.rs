@@ -336,7 +336,7 @@ impl StateBuffer {
 
     fn to_state(&self) -> VaicomState {
         let mut state = VaicomState::default();
-        state.last_chunk12_time = self.last_heartbeat;
+        state.last_update = self.last_heartbeat;
         state
     }
 }

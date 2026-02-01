@@ -39,14 +39,35 @@ pub enum VaicomCommand {
     RequestUpdate { client: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StateChunk {
+    #[serde(default)]
     pub cid: u32,
+    #[serde(default)]
     pub client: String,
     #[serde(rename = "type")]
-    pub chunk_type: String,
+    pub chunk_type: Option<String>,
+    pub mode: Option<String>,
+    pub payload: Option<serde_json::Value>,
     #[serde(flatten)]
     pub data: serde_json::Value,
+}
+
+impl StateChunk {
+    pub fn new(cid: u32, client: &str, data: serde_json::Value) -> Self {
+        Self {
+            cid,
+            client: client.to_string(),
+            chunk_type: Some("missiondata.update".to_string()),
+            mode: None,
+            payload: None,
+            data,
+        }
+    }
+
+    pub fn get_payload_data(&self) -> serde_json::Value {
+        self.payload.clone().unwrap_or_else(|| self.data.clone())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,5 +185,29 @@ mod tests {
         assert_eq!(event.eventid, 4162);
         assert_eq!(event.sender.id, 123);
         assert_eq!(event.receiver.id, 456);
+    }
+
+    #[test]
+    fn test_state_chunk_with_payload_field() {
+        // This is the actual VAICOM wire format with nested payload
+        let json = r#"{
+            "cid": 1,
+            "client": "VAICOMPRO",
+            "mode": "normal",
+            "payload": {
+                "theatre": "Caucasus",
+                "playercallsign": "Colt11"
+            }
+        }"#;
+        let chunk: StateChunk = serde_json::from_str(json).unwrap();
+        assert_eq!(chunk.cid, 1);
+        assert_eq!(chunk.client, "VAICOMPRO");
+        assert_eq!(chunk.mode, Some("normal".to_string()));
+        assert!(chunk.payload.is_some(), "payload field should be Some");
+
+        let payload_data = chunk.get_payload_data();
+        assert!(payload_data.is_object(), "payload_data should be an object");
+        assert_eq!(payload_data["theatre"], "Caucasus");
+        assert_eq!(payload_data["playercallsign"], "Colt11");
     }
 }

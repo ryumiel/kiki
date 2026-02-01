@@ -24,6 +24,12 @@ Documentation for VAICOM PRO integration with naval-aviation-core.
 
 ## Documentation Index
 
+### Reports
+
+| Document | Description |
+|----------|-------------|
+| [Integration Report](INTEGRATION-REPORT.md) | Comprehensive technical report covering implementation, protocol, and lessons learned |
+
 ### Architecture
 
 | Document | Description |
@@ -65,6 +71,10 @@ naval-aviation-core **replaces** the VAICOM Pro Application:
 - VAICOM Pro App must NOT run simultaneously (port conflict)
 - DCS must have VAICOM Lua scripts installed (via patcher or VAICOM Pro installer)
 - naval-aviation-core binds to ports 33491, 33492, 44111
+
+## Status
+
+**Production-ready**: 95 unit tests passing, live testing verified against DCS World.
 
 ## Related Documentation
 

@@ -145,44 +145,38 @@ mod tests {
                 Recipient {
                     id: 1,
                     callsign: "Texaco".to_string(),
-                    fullname: None,
-                    unit_type: None,
                     freq: Some(265.0),
+                    ..Default::default()
                 },
                 Recipient {
                     id: 2,
                     callsign: "Shell".to_string(),
-                    fullname: None,
-                    unit_type: None,
                     freq: Some(270.0),
+                    ..Default::default()
                 },
                 Recipient {
                     id: 3,
                     callsign: "Arco".to_string(),
-                    fullname: None,
-                    unit_type: None,
                     freq: Some(275.0),
+                    ..Default::default()
                 },
                 Recipient {
                     id: 4,
                     callsign: "Navy One".to_string(),
-                    fullname: None,
-                    unit_type: None,
                     freq: Some(280.0),
+                    ..Default::default()
                 },
                 Recipient {
                     id: 5,
                     callsign: "Bloodhound".to_string(),
-                    fullname: None,
-                    unit_type: None,
                     freq: Some(285.0),
+                    ..Default::default()
                 },
                 Recipient {
                     id: 6,
                     callsign: "Mauler".to_string(),
-                    fullname: None,
-                    unit_type: None,
                     freq: Some(290.0),
+                    ..Default::default()
                 },
             ],
         );
@@ -191,9 +185,8 @@ mod tests {
             vec![Recipient {
                 id: 10,
                 callsign: "Overlord".to_string(),
-                fullname: None,
-                unit_type: None,
                 freq: Some(251.0),
+                ..Default::default()
             }],
         );
         RecipientRegistry { recipients }
@@ -310,9 +303,8 @@ mod tests {
             vec![Recipient {
                 id: 1,
                 callsign: "Texaco".to_string(),
-                fullname: None,
-                unit_type: None,
                 freq: Some(265.0),
+                ..Default::default()
             }],
         );
         state.chunk4 = Some(Chunk4Payload {
@@ -326,9 +318,8 @@ mod tests {
             vec![Recipient {
                 id: 100,
                 callsign: "Nellis Tower".to_string(),
-                fullname: None,
-                unit_type: None,
                 freq: Some(132.55),
+                ..Default::default()
             }],
         );
         state.chunk5 = Some(Chunk5Payload {

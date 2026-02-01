@@ -29,7 +29,7 @@
 
 The `vaicom-live-test` harness validates:
 
-1. **Connection**: VAICOM Lua scripts are broadcasting state chunks (heartbeat on Chunk 12)
+1. **Connection**: VAICOM Lua scripts are broadcasting state chunks (all 11 chunks received)
 2. **State Parsing**: Mission data is correctly parsed (theatre, player callsign, recipients)
 3. **Radio Frequency**: Player's radio is tuned to expected frequency
 4. **Commands**: Comm intents can be sent and responses received
@@ -109,7 +109,7 @@ cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test
     {
       "name": "VAICOM Connection",
       "success": true,
-      "message": "Heartbeat (Chunk 12) received. Evidence: {\"cid\":12,\"client\":\"VAICOMPRO\"...}"
+      "message": "All 11 state chunks received. Last chunk: {\"cid\":11,\"client\":\"VAICOMPRO\"...}"
     }
   ],
   "overall_success": true
@@ -124,7 +124,7 @@ cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test
     {
       "name": "VAICOM Connection",
       "success": false,
-      "message": "Timed out waiting for VAICOM heartbeat (Chunk 12)"
+      "message": "Timed out waiting for all VAICOM chunks. Received: []/11"
     }
   ],
   "overall_success": false
@@ -221,9 +221,9 @@ command_tests:
 
 | Symptom | Cause | Solution |
 |---------|-------|----------|
-| "Timed out waiting for heartbeat" | DCS not in mission | Load a mission in DCS World |
-| "Timed out waiting for heartbeat" | VAICOM Lua scripts not installed | Install VAICOM Pro to get the Lua scripts |
-| "Timed out waiting for heartbeat" | Wrong port | Verify VAICOM Lua scripts using default ports (33492 for state) |
+| "Timed out waiting for all VAICOM chunks" | DCS not in mission | Load a mission in DCS World |
+| "Timed out waiting for all VAICOM chunks" | VAICOM Lua scripts not installed | Install VAICOM Pro to get the Lua scripts |
+| "Timed out waiting for all VAICOM chunks" | Wrong port | Verify VAICOM Lua scripts using default ports (33492 for state) |
 | "Failed to bind to UDP port" | Port in use by VAICOM Pro App | Close VAICOM Pro Application (we replace it) |
 | "Failed to bind to UDP port" | Port in use by zombie process | Kill zombie processes: `taskkill /F /IM vaicom-live-test.exe` |
 
@@ -256,7 +256,7 @@ command_tests:
 | Port | Protocol | Direction | Purpose |
 |------|----------|-----------|---------|
 | 33491 | UDP | Core → VAICOM | Commands (aicomms) |
-| 33492 | UDP | VAICOM → Core | State broadcast (chunks 1-12) |
+| 33492 | UDP | VAICOM → Core | State broadcast (chunks 1-11) |
 | 44111 | UDP | VAICOM → Core | Radio events |
 
 ---

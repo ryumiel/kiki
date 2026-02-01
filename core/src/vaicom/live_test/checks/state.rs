@@ -129,9 +129,8 @@ mod tests {
             vec![Recipient {
                 id: 1,
                 callsign: "Texaco".to_string(),
-                fullname: None,
-                unit_type: None,
                 freq: None,
+                ..Default::default()
             }],
         );
         state.chunk4 = Some(Chunk4Payload {

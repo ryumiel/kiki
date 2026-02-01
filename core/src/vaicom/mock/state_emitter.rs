@@ -38,14 +38,10 @@ impl StateEmitter {
         if let Some(obj) = data.as_object_mut() {
             obj.remove("client");
             obj.remove("type");
+            obj.remove("mode");
         }
 
-        StateChunk {
-            cid,
-            client: scenario.chunk1.client.clone(),
-            chunk_type: "missiondata.update".to_string(),
-            data,
-        }
+        StateChunk::new(cid, &scenario.chunk1.client, data)
     }
 }
 

@@ -173,6 +173,12 @@ mod tests {
                 modulation: Some("AM".to_string()),
                 volume: Some(1.0),
                 guard: Some(false),
+                on: None,
+                intercom: None,
+                deviceid: None,
+                isavailable: None,
+                am: None,
+                fm: None,
             })
             .collect();
         let chunk2 = Chunk2Payload {
@@ -193,9 +199,8 @@ mod tests {
                 .map(|(i, (callsign, freq))| Recipient {
                     id: i as u64 + 1,
                     callsign: callsign.to_string(),
-                    fullname: None,
-                    unit_type: None,
                     freq,
+                    ..Default::default()
                 })
                 .collect(),
         );

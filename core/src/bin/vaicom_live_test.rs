@@ -20,8 +20,8 @@ use naval_aviation_core::vaicom::live_test::checks::{
     CommandCheck, CommandCheckConfig, ConnectionCheck, RadioFrequencyCheck, StateParsingCheck,
 };
 use naval_aviation_core::vaicom::live_test::{
-    capture_vaicom_state, CheckResult, ExpectationsLoader, LiveTestExpectations, LiveTestRepl,
-    LiveTestResult,
+    capture_vaicom_state, capture_vaicom_state_debug, CheckResult, ExpectationsLoader,
+    LiveTestExpectations, LiveTestRepl, LiveTestResult,
 };
 use naval_aviation_core::vaicom::radio::VaicomRadioState;
 use std::process::ExitCode;
@@ -46,6 +46,10 @@ struct Args {
     /// IP address to bind to
     #[arg(long, default_value = "127.0.0.1")]
     bind_ip: String,
+
+    /// Enable debug output
+    #[arg(long)]
+    debug: bool,
 }
 
 fn main() -> ExitCode {
@@ -88,7 +92,11 @@ fn run_batch(args: Args) -> ExitCode {
         return finish_batch(checks);
     }
 
-    let state = capture_vaicom_state(&args.bind_ip, timeout);
+    let state = if args.debug {
+        capture_vaicom_state_debug(&args.bind_ip, timeout)
+    } else {
+        capture_vaicom_state(&args.bind_ip, timeout)
+    };
 
     if let Some(ref exp) = expectations {
         if let Some(ref vaicom_state) = state {

@@ -5,12 +5,12 @@ metadata:
 expected_theatre: "Caucasus"
 expected_player_callsign: "Colt11"
 expected_recipients:
-  - "Arco11"
-  - "Texaco21"
+  - "Arco1-1"
+  - "Texaco2-1"
 expected_radio_freq: 242.0
 
 command_tests:
   - name: "Request Refuel from Arco"
     intent: "COMMS.TANKER_REQUEST_REFUEL"
-    recipient: "Arco11"
+    recipient: "Arco1-1"
     expected_result: "Executed"

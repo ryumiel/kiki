@@ -5,6 +5,14 @@
 use crate::vaicom::chunks::{Chunk2Payload, RadioInfo};
 use crate::vaicom::state::VaicomState;
 
+fn normalize_freq_to_mhz(freq_raw: f64) -> f64 {
+    if freq_raw > 100_000.0 {
+        freq_raw / 1_000_000.0
+    } else {
+        freq_raw
+    }
+}
+
 /// Radio state extracted from VAICOM chunk 2.
 #[derive(Debug, Clone, Default)]
 pub struct VaicomRadioState {
@@ -24,19 +32,24 @@ impl VaicomRadioState {
         state.chunk2.as_ref().map(Self::from_chunk2)
     }
 
-    /// Get frequency of first radio (primary selected frequency).
+    /// Get frequency of first radio (primary selected frequency) in MHz.
     pub fn get_selected_frequency(&self) -> Option<f64> {
-        self.radios.first().map(|r| r.freq)
+        self.radios.first().map(|r| normalize_freq_to_mhz(r.freq))
     }
 
     /// Check if ANY radio is tuned to the exact frequency (MHz).
     pub fn is_tuned_to(&self, freq_mhz: f64) -> bool {
-        self.radios.iter().any(|r| r.freq == freq_mhz)
+        self.radios
+            .iter()
+            .any(|r| normalize_freq_to_mhz(r.freq) == freq_mhz)
     }
 
-    /// Get all radio frequencies.
+    /// Get all radio frequencies in MHz.
     pub fn get_all_frequencies(&self) -> Vec<f64> {
-        self.radios.iter().map(|r| r.freq).collect()
+        self.radios
+            .iter()
+            .map(|r| normalize_freq_to_mhz(r.freq))
+            .collect()
     }
 
     /// Get number of radios.
@@ -64,6 +77,12 @@ mod tests {
                     modulation: Some("AM".to_string()),
                     volume: Some(1.0),
                     guard: Some(false),
+                    on: None,
+                    intercom: None,
+                    deviceid: None,
+                    isavailable: None,
+                    am: None,
+                    fm: None,
                 },
                 RadioInfo {
                     name: "VHF".to_string(),
@@ -71,6 +90,12 @@ mod tests {
                     modulation: Some("AM".to_string()),
                     volume: Some(0.8),
                     guard: Some(false),
+                    on: None,
+                    intercom: None,
+                    deviceid: None,
+                    isavailable: None,
+                    am: None,
+                    fm: None,
                 },
             ]),
             ..Default::default()
