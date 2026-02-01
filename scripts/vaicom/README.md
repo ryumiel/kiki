@@ -70,7 +70,9 @@ Patches `RadioCommandDialogsPanel.lua` to add debug logging:
 - Logs sendupdateall() chunk transmission with byte counts
 - Wraps socket.send in pcall for error capture
 
-Creates a backup at `RadioCommandDialogsPanel.lua.backup` before patching.
+Creates a backup at `RadioCommandDialogsPanel.lua.debug-backup` before patching.
+
+> **Note**: Uses `.debug-backup` extension to avoid conflicts with `vaicom-patcher` which uses `.lua.bak`.
 
 ### restore-vaicom-original.ps1
 

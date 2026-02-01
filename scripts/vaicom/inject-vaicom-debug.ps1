@@ -15,8 +15,8 @@ if (-not $isAdmin) {
     exit 1
 }
 
-# Backup original file
-$backupPath = "$luaPath.backup"
+# Backup original file (use .debug-backup to avoid conflict with vaicom-patcher's .lua.bak)
+$backupPath = "$luaPath.debug-backup"
 if (-not (Test-Path $backupPath)) {
     Write-Host "Creating backup at $backupPath"
     Copy-Item $luaPath $backupPath
@@ -239,4 +239,5 @@ Write-Host "4. Check logs for VAICOM.GUI entries:"
 Write-Host "   Get-Content 'C:\Users\ryumi\Saved Games\DCS.openbeta\Logs\dcs.log' -Tail 100 | Select-String 'VAICOM.GUI'"
 Write-Host ""
 Write-Host "To restore original file:" -ForegroundColor Yellow
-Write-Host "   Copy-Item '$backupPath' '$luaPath' -Force"
+Write-Host "   .\scripts\vaicom\restore-vaicom-original.ps1"
+Write-Host "   (or manually: Copy-Item '$backupPath' '$luaPath' -Force)"

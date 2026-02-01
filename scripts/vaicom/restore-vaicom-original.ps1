@@ -9,7 +9,8 @@
 #   .\restore-vaicom-original.ps1
 
 $luaPath = "C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Scripts\UI\RadioCommandDialogPanel\RadioCommandDialogsPanel.lua"
-$backupPath = "$luaPath.backup"
+# Use .debug-backup to avoid conflict with vaicom-patcher's .lua.bak
+$backupPath = "$luaPath.debug-backup"
 
 # Check if running as admin
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
