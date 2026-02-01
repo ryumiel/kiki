@@ -279,7 +279,7 @@ The `intents.rs` module maps Jarvis comm intents to VAICOM commands:
 Before executing a comm intent, the system validates:
 
 1. **Recipient exists** — Found in `RecipientRegistry` (fuzzy matching with Levenshtein distance)
-2. **Radio tuned** — Player's radio frequency matches recipient's frequency (±0.5 MHz tolerance)
+2. **Radio tuned** — Player's radio frequency matches recipient's frequency (±0.1 MHz tolerance)
 3. **Frequency bypass** — Ground power and similar intents skip frequency validation
 
 ---
@@ -312,8 +312,17 @@ cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test
 Live test validates:
 1. **Connection** — All 11 state chunks received
 2. **State Parsing** — Theatre, callsign, recipients parsed correctly
-3. **Radio Frequency** — Player tuned to expected frequency
+3. **Radio Frequency** — Player tuned to expected frequency (±0.1 MHz tolerance)
 4. **Commands** — Comm intents execute and events received
+
+### Command Check Implementation
+
+The command check (`checks/commands.rs`) uses:
+- **Async VaicomClient** with `send_aicomms()` method on port 33491
+- **Synchronous UDP listener** on port 44111 for radio events with timeout
+- **Dry-run mode** validates setup without sending actual commands
+- **Case-insensitive callsign matching** for event pattern recognition
+- **Follow-up event collection** — After first matching event, waits 500ms for additional responses
 
 ### Scenario YAML Format
 
