@@ -8,6 +8,7 @@ Navigation index for Jarvis project documentation.
 |----------|-------------|
 | [Getting Started](getting-started.md) | Prerequisites, installation, and first run |
 | [Architecture](Architecture.md) | System design, modules, and data flow |
+| [Jarvis Launcher](jarvis-launcher.md) | Tauri 2.0 desktop application (replaces Electron overlay) |
 
 ## Reference
 
@@ -70,6 +71,7 @@ docs/
 ├── README.md              # This file
 ├── getting-started.md     # Setup guide
 ├── Architecture.md        # System design (living doc)
+├── jarvis-launcher.md     # Tauri 2.0 launcher documentation
 ├── design/                # Feature design docs
 │   ├── DesktopOverlay.md
 │   ├── E2ECommFlow.md
