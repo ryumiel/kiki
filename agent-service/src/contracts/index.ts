@@ -12,7 +12,8 @@ export const BLOCKED_REASONS = [
   "INTENT_NOT_ALLOWLISTED",
   "NOT_IMPLEMENTED",
   "INVALID_PAYLOAD",
-  "MISSING_SLOTS"
+  "MISSING_SLOTS",
+  "STATE_STALE"
 ] as const;
 export type BlockedReason = (typeof BLOCKED_REASONS)[number];
 
@@ -47,7 +48,31 @@ export const SYSTEM_INTENTS = [
 ] as const;
 export type SystemIntent = (typeof SYSTEM_INTENTS)[number];
 
-export type Intent = CommsIntent | ChecklistIntent | SystemIntent;
+export const JESTER_INTENTS = [
+  "JESTER.RADAR_TWS",
+  "JESTER.RADAR_RWS",
+  "JESTER.RADAR_MODE_AUTO",
+  "JESTER.RADAR_BREAK_LOCK",
+  "JESTER.RADAR_PULSE_STT",
+  "JESTER.RADAR_PD_STT",
+  "JESTER.RADAR_SPOTLIGHT",
+  "JESTER.WEAPON_PHOENIX",
+  "JESTER.WEAPON_SPARROW",
+  "JESTER.WEAPON_SIDEWINDER",
+  "JESTER.WEAPON_GUN",
+  "JESTER.NAV_TACAN",
+  "JESTER.NAV_WPT_NEXT",
+  "JESTER.NAV_WPT_PREV",
+  "JESTER.DATALINK_ON",
+  "JESTER.DATALINK_OFF",
+  "JESTER.CM_CHAFF",
+  "JESTER.CM_FLARE",
+  "JESTER.CREW_EJECT_WARNING",
+  "JESTER.SILENCE"
+] as const;
+export type JesterIntent = (typeof JESTER_INTENTS)[number];
+
+export type Intent = CommsIntent | ChecklistIntent | SystemIntent | JesterIntent;
 
 export type ToolRequest = {
   version: string;

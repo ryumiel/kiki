@@ -38,10 +38,40 @@ pub const COMMS_INTENTS: [&str; 13] = [
     "COMMS.GROUND_POWER_ON",
 ];
 
-pub const CHECKLIST_INTENTS: [&str; 4] =
-    ["CHK.STARTUP", "CHK.TAKEOFF", "CHK.LANDING", "CHK.REFUEL"];
+pub const CHECKLIST_INTENTS: [&str; 4] = [
+    "CHK.STARTUP",
+    "CHK.TAKEOFF",
+    "CHK.LANDING",
+    "CHK.REFUEL",
+];
 
-pub const SYSTEM_INTENTS: [&str; 2] = ["SYS.RESET_SEAT_POSITION", "SYS.TOGGLE_PERF_OVERLAY"];
+pub const SYSTEM_INTENTS: [&str; 2] = [
+    "SYS.RESET_SEAT_POSITION",
+    "SYS.TOGGLE_PERF_OVERLAY",
+];
+
+pub const JESTER_INTENTS: [&str; 20] = [
+    "JESTER.RADAR_TWS",
+    "JESTER.RADAR_RWS",
+    "JESTER.RADAR_MODE_AUTO",
+    "JESTER.RADAR_BREAK_LOCK",
+    "JESTER.RADAR_PULSE_STT",
+    "JESTER.RADAR_PD_STT",
+    "JESTER.RADAR_SPOTLIGHT",
+    "JESTER.WEAPON_PHOENIX",
+    "JESTER.WEAPON_SPARROW",
+    "JESTER.WEAPON_SIDEWINDER",
+    "JESTER.WEAPON_GUN",
+    "JESTER.NAV_TACAN",
+    "JESTER.NAV_WPT_NEXT",
+    "JESTER.NAV_WPT_PREV",
+    "JESTER.DATALINK_ON",
+    "JESTER.DATALINK_OFF",
+    "JESTER.CM_CHAFF",
+    "JESTER.CM_FLARE",
+    "JESTER.CREW_EJECT_WARNING",
+    "JESTER.SILENCE",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,7 +90,6 @@ pub struct ToolResponse {
     pub version: String,
     pub executed: bool,
     pub blocked_reason: Option<String>,
-    pub suggestions: Option<Vec<String>>,
     pub trace_id: Option<String>,
     pub timestamp: Option<String>,
 }
@@ -81,7 +110,6 @@ pub enum OverlayPayload {
         status: OverlayStatus,
         corrected_line: Option<String>,
         blocked_reason: Option<String>,
-        suggestions: Option<Vec<String>>,
         trace_id: Option<String>,
     },
     Checklist {
