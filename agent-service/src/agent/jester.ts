@@ -101,3 +101,5 @@ export function buildJesterToolRequest(match: JesterMatch): {
     },
   };
 }
+
+export { JesterHandler, JesterResult } from "./jester-handler";

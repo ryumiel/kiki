@@ -2,6 +2,7 @@ import * as dotenv from "dotenv";
 dotenv.config({ path: "../.env" });
 
 import { AgentCoordinator } from "./agent/coordinator";
+import { JesterHandler } from "./agent/jester-handler";
 import { Intent } from "./contracts/index";
 import { LiveKitClient } from "./livekit/client";
 import { loadLiveKitConfig, loadXaiConfig } from "./livekit/config";
@@ -12,6 +13,7 @@ const port = Number(process.env.AGENT_WS_PORT ?? "7210");
 const coreUrl = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
 
 const coordinator = new AgentCoordinator(coreUrl);
+const jesterHandler = new JesterHandler(coordinator);
 
 const xaiConfig = loadXaiConfig();
 if (xaiConfig) {
@@ -88,6 +90,25 @@ if (xaiConfig) {
           return JSON.stringify({
             success: false,
             message: `System action blocked: ${response.blockedReason}`,
+          });
+        }
+      }
+
+      case "execute_jester": {
+        const intentId = args.intent_id as string;
+        const result = await jesterHandler.execute(intentId);
+
+        if (result.success && result.voiceFeedback) {
+          return JSON.stringify({
+            success: true,
+            message: result.voiceFeedback,
+            intentId: result.intentId,
+          });
+        } else {
+          return JSON.stringify({
+            success: result.success,
+            message: result.message,
+            intentId: result.intentId,
           });
         }
       }
