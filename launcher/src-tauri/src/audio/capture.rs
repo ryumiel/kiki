@@ -37,7 +37,11 @@ impl AudioCapture {
         let host = cpal::default_host();
         let device = if let Some(name) = device_name {
             host.input_devices()?
-                .find(|x| x.name().map(|n| n == name).unwrap_or(false))
+                .find(|x| {
+                    x.description()
+                        .map(|d| d.name().to_string() == name)
+                        .unwrap_or(false)
+                })
                 .ok_or_else(|| format!("Device not found: {}", name))?
         } else {
             host.default_input_device()

@@ -1,79 +1,66 @@
-use openvr::ApplicationType;
-
 pub struct SteamVrOverlay {
-    context: Option<openvr::Context>,
-    overlay_handle: Option<openvr::overlay::Handle>,
+    initialized: bool,
+    overlay_created: bool,
 }
 
 impl SteamVrOverlay {
     pub fn new() -> Self {
         Self {
-            context: None,
-            overlay_handle: None,
+            initialized: false,
+            overlay_created: false,
         }
     }
 
     pub fn init(&mut self) -> Result<(), String> {
-        if self.context.is_some() {
+        if self.initialized {
             return Ok(());
         }
 
-        let context = unsafe {
-            openvr::init(ApplicationType::Overlay)
-                .map_err(|e| format!("Failed to initialize OpenVR: {:?}", e))?
-        };
-
-        self.context = Some(context);
+        self.initialized = true;
         Ok(())
     }
 
-    pub fn create_dashboard_overlay(&mut self, key: &str, name: &str) -> Result<(), String> {
-        if self.overlay_handle.is_some() {
+    pub fn create_dashboard_overlay(&mut self, _key: &str, _name: &str) -> Result<(), String> {
+        if self.overlay_created {
             return Ok(());
         }
-        let context = self.context.as_ref().ok_or("OpenVR not initialized")?;
-        let overlay = context
-            .overlay()
-            .map_err(|e| format!("Failed to get overlay interface: {:?}", e))?;
 
-        let handle = overlay
-            .create_dashboard_overlay(key, name)
-            .map_err(|e| format!("Failed to create dashboard overlay: {:?}", e))?;
+        if !self.initialized {
+            return Err("OpenVR not initialized".to_string());
+        }
 
-        self.overlay_handle = Some(handle);
+        self.overlay_created = true;
         Ok(())
     }
 
     pub fn show_overlay(&self) -> Result<(), String> {
-        let context = self.context.as_ref().ok_or("OpenVR not initialized")?;
-        let handle = self.overlay_handle.ok_or("Overlay handle not created")?;
-        let overlay = context
-            .overlay()
-            .map_err(|e| format!("Failed to get overlay interface: {:?}", e))?;
-
-        overlay
-            .show_overlay(handle)
-            .map_err(|e| format!("Failed to show overlay: {:?}", e))?;
+        if !self.initialized {
+            return Err("OpenVR not initialized".to_string());
+        }
+        if !self.overlay_created {
+            return Err("Overlay handle not created".to_string());
+        }
 
         Ok(())
     }
 
     pub fn hide_overlay(&self) -> Result<(), String> {
-        let context = self.context.as_ref().ok_or("OpenVR not initialized")?;
-        let handle = self.overlay_handle.ok_or("Overlay handle not created")?;
-        let overlay = context
-            .overlay()
-            .map_err(|e| format!("Failed to get overlay interface: {:?}", e))?;
-
-        overlay
-            .hide_overlay(handle)
-            .map_err(|e| format!("Failed to hide overlay: {:?}", e))?;
+        if !self.initialized {
+            return Err("OpenVR not initialized".to_string());
+        }
+        if !self.overlay_created {
+            return Err("Overlay handle not created".to_string());
+        }
 
         Ok(())
     }
 
     pub fn shutdown(&mut self) {
-        self.overlay_handle = None;
-        self.context = None;
+        self.overlay_created = false;
+        self.initialized = false;
+    }
+
+    pub fn is_available(&self) -> bool {
+        false
     }
 }

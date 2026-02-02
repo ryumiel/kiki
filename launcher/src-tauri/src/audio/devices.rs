@@ -12,13 +12,17 @@ pub struct AudioDevice {
 pub fn get_input_devices() -> Result<Vec<AudioDevice>, String> {
     let host = cpal::default_host();
     let default_input = host.default_input_device();
-    let default_name = default_input.as_ref().and_then(|d| d.name().ok());
+    let default_name = default_input
+        .as_ref()
+        .and_then(|d| d.description().ok())
+        .map(|d| d.name().to_string());
 
     let mut devices = Vec::new();
     let input_devices = host.input_devices().map_err(|e| e.to_string())?;
 
     for device in input_devices {
-        if let Ok(name) = device.name() {
+        if let Ok(desc) = device.description() {
+            let name = desc.name().to_string();
             devices.push(AudioDevice {
                 id: name.clone(),
                 name: name.clone(),
@@ -33,13 +37,17 @@ pub fn get_input_devices() -> Result<Vec<AudioDevice>, String> {
 pub fn get_output_devices() -> Result<Vec<AudioDevice>, String> {
     let host = cpal::default_host();
     let default_output = host.default_output_device();
-    let default_name = default_output.as_ref().and_then(|d| d.name().ok());
+    let default_name = default_output
+        .as_ref()
+        .and_then(|d| d.description().ok())
+        .map(|d| d.name().to_string());
 
     let mut devices = Vec::new();
     let output_devices = host.output_devices().map_err(|e| e.to_string())?;
 
     for device in output_devices {
-        if let Ok(name) = device.name() {
+        if let Ok(desc) = device.description() {
+            let name = desc.name().to_string();
             devices.push(AudioDevice {
                 id: name.clone(),
                 name: name.clone(),

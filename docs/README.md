@@ -36,6 +36,7 @@ Detailed design docs for major features (created during MVP development):
 
 | Document | Phase | Description |
 |----------|-------|-------------|
+| [VR Overlay](design/VROverlay.md) | Post-MVP | OpenXR API layer for VR overlay (research complete) |
 | [Persistent Core Loop](design/PersistentCoreLoop.md) | 20 | Async runtime with tokio |
 | [System Actions](design/SystemActions.md) | 19 | Seat reset, overlay toggle, cooldowns |
 | [Desktop Overlay](design/DesktopOverlay.md) | 18 | Electron + React overlay |
@@ -73,6 +74,7 @@ docs/
 ├── Architecture.md        # System design (living doc)
 ├── jarvis-launcher.md     # Tauri 2.0 launcher documentation
 ├── design/                # Feature design docs
+│   ├── VROverlay.md
 │   ├── DesktopOverlay.md
 │   ├── E2ECommFlow.md
 │   ├── LiveKitVoiceAgent.md
