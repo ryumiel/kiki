@@ -354,7 +354,7 @@ impl ProcessManager {
 
         vec![
             ProcessStatus {
-                name: "naval-aviation-core".to_string(),
+                name: "Core".to_string(),
                 state: core_state,
                 pid: core_process
                     .as_ref()
@@ -364,7 +364,7 @@ impl ProcessManager {
                     .and_then(|process| process.as_ref().map(|m| m.started_at.elapsed().as_secs())),
             },
             ProcessStatus {
-                name: "agent-service".to_string(),
+                name: "Agent".to_string(),
                 state: agent_state,
                 pid: agent_process
                     .as_ref()
@@ -425,7 +425,7 @@ mod tests {
         let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
         let status = manager.get_status();
         assert_eq!(status.len(), 2);
-        assert_eq!(status[0].name, "naval-aviation-core");
-        assert_eq!(status[1].name, "agent-service");
+        assert_eq!(status[0].name, "Core");
+        assert_eq!(status[1].name, "Agent");
     }
 }

@@ -59,7 +59,7 @@ pub fn get_sender() -> mpsc::Sender<OverlayEvent> {
 
 pub fn emit_event(event: OverlayEvent) {
     let sender = get_sender();
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let _ = sender.send(event).await;
     });
 }
