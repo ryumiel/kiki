@@ -1,0 +1,19 @@
+import { test as base, chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
+
+let browser: Browser;
+let context: BrowserContext;
+let page: Page;
+
+export const test = base.extend<{ tauriPage: Page }>({
+  tauriPage: async ({}, use) => {
+    if (!browser) {
+      const cdpUrl = process.env.CDP_ENDPOINT_URL || 'http://localhost:9222';
+      browser = await chromium.connectOverCDP(cdpUrl);
+      context = browser.contexts()[0];
+      page = context.pages()[0];
+    }
+    await use(page);
+  },
+});
+
+export { expect } from '@playwright/test';

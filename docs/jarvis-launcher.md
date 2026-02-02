@@ -561,12 +561,59 @@ launcher/
 ### Testing
 
 ```powershell
-# Rust tests
+# Rust unit tests
 cd launcher/src-tauri && cargo test
+
+# E2E tests (requires app running)
+# Terminal 1: Start the app
+cd launcher && npm run tauri dev
+
+# Terminal 2: Run Playwright tests
+cd launcher && npm run test:e2e
+
+# Or with browser visible
+npm run test:e2e:headed
 
 # Type checking
 cd launcher && npm run tauri build -- --debug
 ```
+
+#### E2E Testing with Playwright + CDP
+
+The launcher uses Playwright for E2E testing, connecting to the running Tauri app via Chrome DevTools Protocol (CDP). This approach solves the Tauri 2.x + WebView2 + Windows compatibility issue where WebDriver reports `about:blank` instead of the actual app URL.
+
+**How it works:**
+1. In debug builds, the Rust code enables CDP on WebView2 via environment variable
+2. Playwright connects to the running app via `chromium.connectOverCDP('http://localhost:9222')`
+3. Tests interact with the real app UI and Tauri backend
+
+**Key files:**
+```
+launcher/
+├── src-tauri/src/main.rs      # CDP enabled via WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+├── e2e/
+│   ├── playwright.config.ts   # Playwright configuration
+│   ├── global-setup.ts        # CDP endpoint setup
+│   ├── fixtures.ts            # Custom tauriPage fixture
+│   └── specs/
+│       ├── navigation.spec.ts # Tab navigation tests (6 tests)
+│       ├── services.spec.ts   # Service control tests (5 tests)
+│       └── audio-ptt.spec.ts  # Audio & PTT tests (5 tests)
+```
+
+**CDP setup in Rust** (`main.rs`):
+```rust
+fn main() {
+    #[cfg(debug_assertions)]
+    std::env::set_var(
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+        "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+    );
+    // ...
+}
+```
+
+**Test coverage:** 16 tests covering navigation, service controls, audio device selection, and PTT binding.
 
 ### Common Issues
 
@@ -613,6 +660,15 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 
 **Solution**: Check `init_vr_overlay()` is called after SteamVR starts. Verify OpenVR returns success.
 
+### E2E Tests Fail to Connect
+
+**Cause**: CDP endpoint not available or app not running.
+
+**Solution**: 
+1. Ensure app is started with `npm run tauri dev` before running tests
+2. Verify CDP is enabled by checking `http://localhost:9222/json/version` returns JSON
+3. Ensure no other process is using port 9222
+
 ---
 
 ## Related Documentation
@@ -629,3 +685,4 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 |---------|------|---------|
 | 0.1.0 | 2025-02-01 | Initial implementation (all 7 phases) |
 | 0.1.1 | 2025-02-02 | Audio & PTT modules wired to frontend, VR overlay stubbed |
+| 0.1.2 | 2025-02-03 | E2E testing with Playwright + CDP (16 tests), replaced WebDriverIO |
