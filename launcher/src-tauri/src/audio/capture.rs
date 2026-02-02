@@ -3,6 +3,7 @@ use cpal::Stream;
 use parking_lot::Mutex;
 use ringbuf::traits::{Consumer, RingBuffer};
 use ringbuf::HeapRb;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex as TokioMutex};
@@ -11,13 +12,22 @@ pub const CHUNK_SAMPLES: usize = 320;
 pub const SAMPLE_RATE: u32 = 16000;
 pub const PREROLL_SAMPLES: usize = 8000;
 
+/// Audio capture status for frontend display
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioCaptureStatus {
+    pub is_running: bool,
+    pub is_ptt_active: bool,
+    pub device_name: Option<String>,
+}
+
 pub struct AudioCapture {
-    pub stream: Option<Stream>,
-    pub ring_buffer: Arc<Mutex<HeapRb<i16>>>,
-    pub ptt_active: Arc<AtomicBool>,
-    pub chunk_tx: mpsc::Sender<Vec<i16>>,
-    pub chunk_rx: TokioMutex<mpsc::Receiver<Vec<i16>>>,
-    pub chunk_accumulator: Arc<Mutex<Vec<i16>>>,
+    stream: Option<Stream>,
+    ring_buffer: Arc<Mutex<HeapRb<i16>>>,
+    ptt_active: Arc<AtomicBool>,
+    chunk_tx: mpsc::Sender<Vec<i16>>,
+    chunk_rx: TokioMutex<mpsc::Receiver<Vec<i16>>>,
+    chunk_accumulator: Arc<Mutex<Vec<i16>>>,
+    current_device: Arc<Mutex<Option<String>>>,
 }
 
 impl AudioCapture {
@@ -30,16 +40,17 @@ impl AudioCapture {
             chunk_tx,
             chunk_rx: TokioMutex::new(chunk_rx),
             chunk_accumulator: Arc::new(Mutex::new(Vec::with_capacity(CHUNK_SAMPLES))),
+            current_device: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn start(&mut self, device_name: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
         let host = cpal::default_host();
-        let device = if let Some(name) = device_name {
+        let device = if let Some(ref name) = device_name {
             host.input_devices()?
                 .find(|x| {
                     x.description()
-                        .map(|d| d.name().to_string() == name)
+                        .map(|d| d.name().to_string() == *name)
                         .unwrap_or(false)
                 })
                 .ok_or_else(|| format!("Device not found: {}", name))?
@@ -47,6 +58,8 @@ impl AudioCapture {
             host.default_input_device()
                 .ok_or_else(|| "No default input device found")?
         };
+
+        let actual_device_name = device.description().ok().map(|d| d.name().to_string());
 
         let config = cpal::StreamConfig {
             channels: 1,
@@ -90,8 +103,34 @@ impl AudioCapture {
 
         stream.play()?;
         self.stream = Some(stream);
+        *self.current_device.lock() = actual_device_name;
 
         Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        self.stream = None;
+        *self.current_device.lock() = None;
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.stream.is_some()
+    }
+
+    pub fn get_status(&self) -> AudioCaptureStatus {
+        AudioCaptureStatus {
+            is_running: self.stream.is_some(),
+            is_ptt_active: self.ptt_active.load(Ordering::Relaxed),
+            device_name: self.current_device.lock().clone(),
+        }
+    }
+
+    pub fn ptt_active_flag(&self) -> Arc<AtomicBool> {
+        self.ptt_active.clone()
+    }
+
+    pub async fn recv_chunk(&self) -> Option<Vec<i16>> {
+        self.chunk_rx.lock().await.recv().await
     }
 
     pub fn on_ptt_press(&self) -> Vec<i16> {

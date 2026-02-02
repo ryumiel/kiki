@@ -91,10 +91,7 @@ impl BridgeClient {
 
         tokio::spawn(async move {
             while streaming.load(Ordering::SeqCst) {
-                let chunk = {
-                    let mut rx = audio_capture.chunk_rx.lock().await;
-                    rx.recv().await
-                };
+                let chunk = audio_capture.recv_chunk().await;
 
                 if let Some(audio_chunk) = chunk {
                     let context_data = context_cache.get_context().await;

@@ -207,9 +207,17 @@ pub fn get_output_devices() -> Result<Vec<AudioDevice>, String>
 ```
 
 **Capture** (`capture.rs`):
-- Continuous capture (always-on)
+- Continuous capture (always-on when started)
+- `start(device_name)`: Start capture on specified device
+- `stop()`: Stop capture and release device
+- `get_status()`: Returns `AudioCaptureStatus` with running state and active device
 - `on_ptt_press()`: Returns pre-roll, enables streaming
 - `on_ptt_release()`: Returns remaining samples, disables streaming
+
+**Tauri Commands**:
+- `start_audio_capture(device_name: Option<String>)` - Start capturing from device
+- `stop_audio_capture()` - Stop audio capture
+- `get_audio_capture_status()` -> `AudioCaptureStatus` - Get current capture status
 
 ---
 
@@ -242,14 +250,35 @@ let devices = [
 **HOTAS Support**:
 Most HOTAS setups (Thrustmaster, VKB, Virpil) allow binding buttons to keyboard keys via vendor software. For MVP, users map their preferred button to a keyboard key.
 
-**PTT Binding**:
+**PTT Binding** (`handler.rs`):
 ```rust
 pub struct PttBinding {
-    pub binding_type: String,  // "keyboard" or "mouse"
-    pub key_code: u16,         // Virtual key code
-    pub display_name: String,  // e.g., "F5", "Mouse4"
+    pub binding_type: PttBindingType,  // Keyboard or Mouse
+    pub key_code: u32,                  // Virtual key code
+    pub display_name: String,           // e.g., "F5", "Mouse4 (Back)"
+}
+
+pub struct PttState {
+    pub is_pressed: bool,
+    pub binding: Option<PttBinding>,
+    pub is_listening: bool,  // True when capturing new binding
 }
 ```
+
+**Key Binding Capture**:
+The PTT handler supports a "listening mode" for capturing new key bindings:
+1. Frontend calls `start_ptt_listening()`
+2. Handler sets `is_listening = true`
+3. On next key/mouse press, binding is captured and stored
+4. Frontend polls `poll_captured_binding()` to retrieve the captured binding
+5. Frontend calls `set_ptt_binding()` to apply the new binding
+
+**Tauri Commands**:
+- `get_ptt_state()` -> `PttState` - Get current PTT state (pressed, binding, listening)
+- `set_ptt_binding(binding: Option<PttBinding>)` - Set or clear PTT binding
+- `start_ptt_listening()` - Enter key binding capture mode
+- `stop_ptt_listening()` - Cancel key binding capture mode
+- `poll_captured_binding()` -> `Option<PttBinding>` - Poll for captured binding
 
 ---
 
@@ -363,22 +392,20 @@ pub enum OverlayEvent {
 
 OpenVR dashboard overlay for in-headset status display.
 
-**Dependencies**:
-```toml
-ovr-sys = "0.1"
-openvr = "0.5"
-```
+> **Note**: VR overlay is currently **stubbed** due to LLVM 21 + autocxx incompatibility. See [VROverlay.md](design/VROverlay.md) for the recommended OpenXR API layer approach.
 
-**Implementation** (`overlay.rs`):
-- Initializes OpenVR as overlay application
-- Creates dashboard panel (visible when opening SteamVR dashboard)
-- Renders status texture
+**Implementation Status** (`overlay.rs`):
+- Currently a no-op stub implementation
+- All methods return `Ok(())` immediately
+- `is_available()` returns `false`
+- Full implementation blocked by autocxx parsing errors with LLVM 21
 
 **Tauri Commands**:
-- `init_vr_overlay()`: Initialize OpenVR, create dashboard overlay
-- `show_vr_overlay()` / `hide_vr_overlay()`
+- `init_vr_overlay()`: No-op (returns Ok)
+- `show_vr_overlay()` / `hide_vr_overlay()`: No-op (returns Ok)
 
-**Fallback**: If SteamVR is not installed or VR not active, VR features are gracefully skipped.
+**Future Implementation**:
+The recommended approach is an OpenXR API Layer (C++ DLL) that injects overlay quads into DCS World's rendering pipeline. See [VROverlay.md](design/VROverlay.md) for full design.
 
 ---
 
@@ -466,6 +493,14 @@ fs::rename(&tmp_path, &result_path)?;
 | `restore_dcs_scripts` | `dcs_root, backup_dir` | `ScriptResult` | Restore original scripts (UAC) |
 | `get_input_devices` | - | `Vec<AudioDevice>` | List microphones |
 | `get_output_devices` | - | `Vec<AudioDevice>` | List speakers |
+| `start_audio_capture` | `device_name: Option<String>` | `Result<()>` | Start audio capture on device |
+| `stop_audio_capture` | - | `()` | Stop audio capture |
+| `get_audio_capture_status` | - | `AudioCaptureStatus` | Get capture running/PTT state |
+| `get_ptt_state` | - | `PttState` | Get PTT pressed/binding/listening state |
+| `set_ptt_binding` | `binding: Option<PttBinding>` | `()` | Set or clear PTT binding |
+| `start_ptt_listening` | - | `()` | Enter key binding capture mode |
+| `stop_ptt_listening` | - | `()` | Cancel key binding capture mode |
+| `poll_captured_binding` | - | `Option<PttBinding>` | Poll for captured binding |
 | `start_core` / `stop_core` | - | `Result<()>` | Manage naval-aviation-core |
 | `start_agent` / `stop_agent` | - | `Result<()>` | Manage agent-service |
 | `get_process_status` | - | `Vec<ProcessStatus>` | Get service status |
@@ -522,7 +557,6 @@ launcher/
 | `tokio-tungstenite` | 0.21 | WebSocket client |
 | `windows` | 0.58 | Win32 API (Job Objects, Raw Input) |
 | `parking_lot` | 0.12 | Fast synchronization primitives |
-| `openvr` | 0.5 | SteamVR SDK |
 
 ### Testing
 
@@ -594,3 +628,4 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 | Version | Date | Changes |
 |---------|------|---------|
 | 0.1.0 | 2025-02-01 | Initial implementation (all 7 phases) |
+| 0.1.1 | 2025-02-02 | Audio & PTT modules wired to frontend, VR overlay stubbed |

@@ -10,7 +10,9 @@ mod settings;
 mod supervisor;
 mod vr;
 
+use audio::{AudioCapture, AudioCaptureStatus};
 use parking_lot::Mutex;
+use ptt::{start_raw_input_listener, PttBinding, PttHandler, PttState};
 use std::sync::Arc;
 use supervisor::{ProcessManager, ProcessStatus};
 use tauri::{
@@ -23,6 +25,8 @@ use vr::SteamVrOverlay;
 struct AppState {
     process_manager: Arc<ProcessManager>,
     vr_overlay: Arc<Mutex<SteamVrOverlay>>,
+    audio_capture: Arc<Mutex<AudioCapture>>,
+    ptt_handler: Arc<PttHandler>,
 }
 
 #[tauri::command]
@@ -85,6 +89,51 @@ fn hide_vr_overlay(state: State<AppState>) -> Result<(), String> {
     vr.hide_overlay()
 }
 
+#[tauri::command]
+fn start_audio_capture(state: State<AppState>, device_name: Option<String>) -> Result<(), String> {
+    let mut capture = state.audio_capture.lock();
+    capture
+        .start(device_name)
+        .map_err(|e| format!("Failed to start audio capture: {}", e))
+}
+
+#[tauri::command]
+fn stop_audio_capture(state: State<AppState>) {
+    let mut capture = state.audio_capture.lock();
+    capture.stop();
+}
+
+#[tauri::command]
+fn get_audio_capture_status(state: State<AppState>) -> AudioCaptureStatus {
+    let capture = state.audio_capture.lock();
+    capture.get_status()
+}
+
+#[tauri::command]
+fn get_ptt_state(state: State<AppState>) -> PttState {
+    state.ptt_handler.get_state()
+}
+
+#[tauri::command]
+fn set_ptt_binding(state: State<AppState>, binding: Option<PttBinding>) {
+    state.ptt_handler.set_binding(binding);
+}
+
+#[tauri::command]
+fn start_ptt_listening(state: State<AppState>) {
+    state.ptt_handler.start_listening();
+}
+
+#[tauri::command]
+fn stop_ptt_listening(state: State<AppState>) {
+    state.ptt_handler.stop_listening();
+}
+
+#[tauri::command]
+fn poll_captured_binding(state: State<AppState>) -> Option<PttBinding> {
+    state.ptt_handler.try_get_captured_binding()
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_i = MenuItemBuilder::with_id("show", "Show").build(app)?;
     let hide_i = MenuItemBuilder::with_id("hide", "Hide").build(app)?;
@@ -145,9 +194,16 @@ fn main() {
 
             let process_manager = Arc::new(ProcessManager::new(workspace_path)?);
             let vr_overlay = Arc::new(Mutex::new(SteamVrOverlay::new()));
+            let audio_capture = Arc::new(Mutex::new(AudioCapture::new()));
+            let ptt_handler = Arc::new(PttHandler::new());
+
+            start_raw_input_listener(ptt_handler.clone());
+
             app.manage(AppState {
                 process_manager,
                 vr_overlay,
+                audio_capture,
+                ptt_handler,
             });
 
             setup_tray(app.handle())?;
@@ -172,6 +228,14 @@ fn main() {
             init_vr_overlay,
             show_vr_overlay,
             hide_vr_overlay,
+            start_audio_capture,
+            stop_audio_capture,
+            get_audio_capture_status,
+            get_ptt_state,
+            set_ptt_binding,
+            start_ptt_listening,
+            stop_ptt_listening,
+            poll_captured_binding,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

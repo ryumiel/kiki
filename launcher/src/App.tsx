@@ -17,6 +17,30 @@ interface DcsInfo {
   scripts_status: ScriptsStatus;
 }
 
+interface AudioDevice {
+  id: string;
+  name: string;
+  is_default: boolean;
+}
+
+interface AudioCaptureStatus {
+  is_running: boolean;
+  is_ptt_active: boolean;
+  device_name: string | null;
+}
+
+interface PttBindingData {
+  binding_type: "Keyboard" | "Mouse";
+  key_code: number;
+  display_name: string;
+}
+
+interface PttState {
+  is_pressed: boolean;
+  binding: PttBindingData | null;
+  is_listening: boolean;
+}
+
 interface AudioSettings {
   input_device: string | null;
   output_device: string | null;
@@ -61,7 +85,7 @@ interface Settings {
   services: ServiceSettings;
 }
 
-type Tab = "status" | "settings" | "dcs" | "overlay";
+type Tab = "status" | "settings" | "dcs" | "audio" | "overlay";
 
 function App() {
   const [activeTab, setActiveTab] = useState<Tab>("status");
@@ -91,6 +115,11 @@ function App() {
   const [installing, setInstalling] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [scriptStatus, setScriptStatus] = useState<{success: boolean, message: string} | null>(null);
+  
+  const [inputDevices, setInputDevices] = useState<AudioDevice[]>([]);
+  const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
+  const [audioCaptureStatus, setAudioCaptureStatus] = useState<AudioCaptureStatus | null>(null);
+  const [pttState, setPttState] = useState<PttState | null>(null);
 
   const handleInstall = async () => {
     setInstalling(true);
@@ -143,12 +172,18 @@ function App() {
   useEffect(() => {
     async function loadData() {
       try {
-        const [loadedSettings, loadedDcsInfo] = await Promise.all([
+        const [loadedSettings, loadedDcsInfo, devices] = await Promise.all([
           invoke<Settings>("get_settings"),
           invoke<DcsInfo>("detect_dcs"),
+          invoke<AudioDevice[]>("get_input_devices"),
         ]);
         setSettings(loadedSettings);
         setDcsInfo(loadedDcsInfo);
+        setInputDevices(devices);
+        const defaultDevice = devices.find(d => d.is_default);
+        if (defaultDevice) {
+          setSelectedDevice(defaultDevice.id);
+        }
       } catch (e) {
         console.error("Failed to load data:", e);
         setError(typeof e === "string" ? e : "Unknown error loading data");
@@ -158,6 +193,33 @@ function App() {
     }
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== "audio") return;
+    
+    const interval = setInterval(async () => {
+      try {
+        const [captureStatus, ptt] = await Promise.all([
+          invoke<AudioCaptureStatus>("get_audio_capture_status"),
+          invoke<PttState>("get_ptt_state"),
+        ]);
+        setAudioCaptureStatus(captureStatus);
+        setPttState(ptt);
+        
+        if (ptt.is_listening) {
+          const captured = await invoke<PttBindingData | null>("poll_captured_binding");
+          if (captured) {
+            await invoke("set_ptt_binding", { binding: captured });
+            const updatedPtt = await invoke<PttState>("get_ptt_state");
+            setPttState(updatedPtt);
+          }
+        }
+      } catch (e) {
+        console.error("Failed to get audio/PTT status:", e);
+      }
+    }, 200);
+    return () => clearInterval(interval);
+  }, [activeTab]);
 
   const formatUptime = (seconds: number) => {
     const h = Math.floor(seconds / 3600);
@@ -337,6 +399,161 @@ function App() {
     </div>
   );
 
+  const renderAudioTab = () => {
+    const handleStartCapture = async () => {
+      try {
+        await invoke("start_audio_capture", { deviceName: selectedDevice });
+      } catch (e) {
+        console.error("Failed to start audio capture:", e);
+      }
+    };
+
+    const handleStopCapture = async () => {
+      try {
+        await invoke("stop_audio_capture");
+      } catch (e) {
+        console.error("Failed to stop audio capture:", e);
+      }
+    };
+
+    const handleStartListening = async () => {
+      try {
+        await invoke("start_ptt_listening");
+      } catch (e) {
+        console.error("Failed to start PTT listening:", e);
+      }
+    };
+
+    const handleClearBinding = async () => {
+      try {
+        await invoke("set_ptt_binding", { binding: null });
+        const updatedPtt = await invoke<PttState>("get_ptt_state");
+        setPttState(updatedPtt);
+      } catch (e) {
+        console.error("Failed to clear PTT binding:", e);
+      }
+    };
+
+    return (
+      <div className="tab-content audio-tab">
+        <div className="panel">
+          <h2>Audio Input</h2>
+          <div className="form-group" style={{ marginBottom: '15px' }}>
+            <label style={{ display: 'block', marginBottom: '5px' }}>Input Device</label>
+            <select
+              value={selectedDevice || ''}
+              onChange={(e) => setSelectedDevice(e.target.value || null)}
+              style={{
+                width: '100%',
+                padding: '8px',
+                borderRadius: '4px',
+                border: '1px solid #555',
+                backgroundColor: '#2a2a2a',
+                color: '#fff',
+              }}
+            >
+              {inputDevices.map((device) => (
+                <option key={device.id} value={device.id}>
+                  {device.name} {device.is_default ? '(Default)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="status-grid" style={{ marginBottom: '15px' }}>
+            <div className="status-item">
+              <span className="label">Capture Status</span>
+              <span className={`value ${audioCaptureStatus?.is_running ? 'ok' : 'stopped'}`}>
+                {audioCaptureStatus?.is_running ? 'Running' : 'Stopped'}
+              </span>
+            </div>
+            {audioCaptureStatus?.is_running && (
+              <div className="status-item">
+                <span className="label">Active Device</span>
+                <span className="value">{audioCaptureStatus.device_name || 'Unknown'}</span>
+              </div>
+            )}
+            <div className="status-item">
+              <span className="label">PTT Active</span>
+              <span className={`value ${audioCaptureStatus?.is_ptt_active ? 'ok' : 'stopped'}`}>
+                {audioCaptureStatus?.is_ptt_active ? 'Yes' : 'No'}
+              </span>
+            </div>
+          </div>
+
+          <div className="button-group" style={{ display: 'flex', gap: '10px' }}>
+            <button
+              className="control-btn start"
+              onClick={handleStartCapture}
+              disabled={audioCaptureStatus?.is_running}
+              style={{ opacity: audioCaptureStatus?.is_running ? 0.6 : 1 }}
+            >
+              Start Capture
+            </button>
+            <button
+              className="control-btn stop"
+              onClick={handleStopCapture}
+              disabled={!audioCaptureStatus?.is_running}
+              style={{ opacity: !audioCaptureStatus?.is_running ? 0.6 : 1 }}
+            >
+              Stop Capture
+            </button>
+          </div>
+        </div>
+
+        <div className="panel" style={{ marginTop: '20px' }}>
+          <h2>Push-To-Talk</h2>
+          <div className="status-grid" style={{ marginBottom: '15px' }}>
+            <div className="status-item">
+              <span className="label">Current Binding</span>
+              <span className="value">
+                {pttState?.binding?.display_name || 'Not Set'}
+              </span>
+            </div>
+            <div className="status-item">
+              <span className="label">PTT Pressed</span>
+              <span className={`value ${pttState?.is_pressed ? 'ok' : 'stopped'}`}>
+                {pttState?.is_pressed ? 'Yes' : 'No'}
+              </span>
+            </div>
+          </div>
+
+          {pttState?.is_listening && (
+            <div style={{
+              padding: '15px',
+              backgroundColor: 'rgba(255, 193, 7, 0.2)',
+              border: '1px solid #ffc107',
+              borderRadius: '4px',
+              marginBottom: '15px',
+              textAlign: 'center',
+            }}>
+              Press any key or mouse button (Mouse4/Mouse5) to set as PTT...
+            </div>
+          )}
+
+          <div className="button-group" style={{ display: 'flex', gap: '10px' }}>
+            <button
+              className="control-btn start"
+              onClick={handleStartListening}
+              disabled={pttState?.is_listening}
+              style={{ opacity: pttState?.is_listening ? 0.6 : 1 }}
+            >
+              Set PTT Key
+            </button>
+            <button
+              className="control-btn stop"
+              onClick={handleClearBinding}
+              disabled={!pttState?.binding}
+              style={{ opacity: !pttState?.binding ? 0.6 : 1 }}
+            >
+              Clear Binding
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const renderOverlayTab = () => (
     <div className="tab-content overlay-tab">
       <h2>Debug Overlay</h2>
@@ -379,6 +596,12 @@ function App() {
           DCS Scripts
         </button>
         <button 
+          className={activeTab === "audio" ? "active" : ""} 
+          onClick={() => setActiveTab("audio")}
+        >
+          Audio & PTT
+        </button>
+        <button 
           className={activeTab === "overlay" ? "active" : ""} 
           onClick={() => setActiveTab("overlay")}
         >
@@ -390,6 +613,7 @@ function App() {
         {activeTab === "status" && renderStatusTab()}
         {activeTab === "settings" && renderSettingsTab()}
         {activeTab === "dcs" && renderDcsTab()}
+        {activeTab === "audio" && renderAudioTab()}
         {activeTab === "overlay" && renderOverlayTab()}
       </div>
 
