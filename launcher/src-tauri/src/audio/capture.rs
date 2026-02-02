@@ -21,30 +21,30 @@ pub struct AudioCaptureStatus {
 }
 
 pub struct AudioCapture {
-    stream: Option<Stream>,
+    stream: Mutex<Option<Stream>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
     chunk_tx: mpsc::Sender<Vec<i16>>,
     chunk_rx: TokioMutex<mpsc::Receiver<Vec<i16>>>,
     chunk_accumulator: Arc<Mutex<Vec<i16>>>,
-    current_device: Arc<Mutex<Option<String>>>,
+    current_device: Mutex<Option<String>>,
 }
 
 impl AudioCapture {
     pub fn new() -> Self {
         let (chunk_tx, chunk_rx) = mpsc::channel(100);
         Self {
-            stream: None,
+            stream: Mutex::new(None),
             ring_buffer: Arc::new(Mutex::new(HeapRb::new(PREROLL_SAMPLES))),
             ptt_active: Arc::new(AtomicBool::new(false)),
             chunk_tx,
             chunk_rx: TokioMutex::new(chunk_rx),
             chunk_accumulator: Arc::new(Mutex::new(Vec::with_capacity(CHUNK_SAMPLES))),
-            current_device: Arc::new(Mutex::new(None)),
+            current_device: Mutex::new(None),
         }
     }
 
-    pub fn start(&mut self, device_name: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn start(&self, device_name: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
             host.input_devices()?
@@ -102,24 +102,24 @@ impl AudioCapture {
         )?;
 
         stream.play()?;
-        self.stream = Some(stream);
+        *self.stream.lock() = Some(stream);
         *self.current_device.lock() = actual_device_name;
 
         Ok(())
     }
 
-    pub fn stop(&mut self) {
-        self.stream = None;
+    pub fn stop(&self) {
+        *self.stream.lock() = None;
         *self.current_device.lock() = None;
     }
 
     pub fn is_running(&self) -> bool {
-        self.stream.is_some()
+        self.stream.lock().is_some()
     }
 
     pub fn get_status(&self) -> AudioCaptureStatus {
         AudioCaptureStatus {
-            is_running: self.stream.is_some(),
+            is_running: self.stream.lock().is_some(),
             is_ptt_active: self.ptt_active.load(Ordering::Relaxed),
             device_name: self.current_device.lock().clone(),
         }
@@ -152,6 +152,53 @@ impl AudioCapture {
 
 impl Drop for AudioCapture {
     fn drop(&mut self) {
-        self.stream = None;
+        *self.stream.lock() = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_audio_capture_initial_state() {
+        let capture = AudioCapture::new();
+        assert!(!capture.is_running());
+        assert!(!capture.is_active());
+    }
+
+    #[test]
+    fn test_audio_capture_status() {
+        let capture = AudioCapture::new();
+        let status = capture.get_status();
+        assert!(!status.is_running);
+        assert!(!status.is_ptt_active);
+        assert!(status.device_name.is_none());
+    }
+
+    #[test]
+    fn test_ptt_press_returns_preroll() {
+        let capture = AudioCapture::new();
+        let preroll = capture.on_ptt_press();
+        // Ring buffer should be empty initially
+        assert!(preroll.is_empty());
+        assert!(capture.is_active());
+    }
+
+    #[test]
+    fn test_ptt_release_clears_active() {
+        let capture = AudioCapture::new();
+        capture.on_ptt_press();
+        let remaining = capture.on_ptt_release();
+        assert!(!capture.is_active());
+        assert!(remaining.is_empty());
+    }
+
+    #[test]
+    fn test_audio_capture_status_after_press() {
+        let capture = AudioCapture::new();
+        capture.on_ptt_press();
+        let status = capture.get_status();
+        assert!(status.is_ptt_active);
     }
 }

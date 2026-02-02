@@ -2,7 +2,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex as TokioMutex};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum PttBindingType {
@@ -35,7 +35,7 @@ pub struct PttHandler {
     is_listening: Arc<AtomicBool>,
     binding: Arc<Mutex<Option<PttBinding>>>,
     event_tx: mpsc::Sender<PttEvent>,
-    event_rx: Arc<Mutex<mpsc::Receiver<PttEvent>>>,
+    event_rx: Arc<TokioMutex<mpsc::Receiver<PttEvent>>>,
     captured_binding_tx: mpsc::Sender<PttBinding>,
     captured_binding_rx: Arc<Mutex<mpsc::Receiver<PttBinding>>>,
 }
@@ -49,7 +49,7 @@ impl PttHandler {
             is_listening: Arc::new(AtomicBool::new(false)),
             binding: Arc::new(Mutex::new(None)),
             event_tx: tx,
-            event_rx: Arc::new(Mutex::new(rx)),
+            event_rx: Arc::new(TokioMutex::new(rx)),
             captured_binding_tx: cap_tx,
             captured_binding_rx: Arc::new(Mutex::new(cap_rx)),
         }
@@ -160,6 +160,10 @@ impl PttHandler {
     pub fn get_event_tx(&self) -> mpsc::Sender<PttEvent> {
         self.event_tx.clone()
     }
+
+    pub fn get_event_rx(&self) -> Arc<TokioMutex<mpsc::Receiver<PttEvent>>> {
+        self.event_rx.clone()
+    }
 }
 
 fn format_key_name(key_code: u32) -> String {
@@ -185,5 +189,104 @@ fn format_mouse_button(button_code: u32) -> String {
         4 => "Mouse4 (Back)".to_string(),
         5 => "Mouse5 (Forward)".to_string(),
         _ => format!("Mouse{}", button_code),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ptt_handler_initial_state() {
+        let handler = PttHandler::new();
+        assert!(!handler.is_pressed());
+        assert!(!handler.is_listening());
+        assert!(handler.get_binding().is_none());
+    }
+
+    #[test]
+    fn test_set_keyboard_binding() {
+        let handler = PttHandler::new();
+        let binding = PttBinding {
+            binding_type: PttBindingType::Keyboard,
+            key_code: 0x74, // F5
+            display_name: "F5".to_string(),
+        };
+        handler.set_binding(Some(binding.clone()));
+        assert_eq!(handler.get_binding().unwrap().key_code, 0x74);
+    }
+
+    #[test]
+    fn test_key_down_triggers_pressed() {
+        let handler = PttHandler::new();
+        let binding = PttBinding {
+            binding_type: PttBindingType::Keyboard,
+            key_code: 0x74,
+            display_name: "F5".to_string(),
+        };
+        handler.set_binding(Some(binding));
+
+        handler.on_key_down(0x74);
+        assert!(handler.is_pressed());
+    }
+
+    #[test]
+    fn test_key_up_releases_pressed() {
+        let handler = PttHandler::new();
+        let binding = PttBinding {
+            binding_type: PttBindingType::Keyboard,
+            key_code: 0x74,
+            display_name: "F5".to_string(),
+        };
+        handler.set_binding(Some(binding));
+
+        handler.on_key_down(0x74);
+        handler.on_key_up(0x74);
+        assert!(!handler.is_pressed());
+    }
+
+    #[test]
+    fn test_listening_mode_captures_binding() {
+        let handler = PttHandler::new();
+        handler.start_listening();
+        assert!(handler.is_listening());
+
+        handler.on_key_down(0x76); // F7
+        assert!(!handler.is_listening()); // Should stop listening
+
+        let captured = handler.try_get_captured_binding();
+        assert!(captured.is_some());
+        assert_eq!(captured.unwrap().key_code, 0x76);
+    }
+
+    #[test]
+    fn test_wrong_key_does_not_trigger() {
+        let handler = PttHandler::new();
+        let binding = PttBinding {
+            binding_type: PttBindingType::Keyboard,
+            key_code: 0x74, // F5
+            display_name: "F5".to_string(),
+        };
+        handler.set_binding(Some(binding));
+
+        handler.on_key_down(0x75); // F6 - wrong key
+        assert!(!handler.is_pressed());
+    }
+
+    #[test]
+    fn test_mouse_binding() {
+        let handler = PttHandler::new();
+        let binding = PttBinding {
+            binding_type: PttBindingType::Mouse,
+            key_code: 4, // Mouse4
+            display_name: "Mouse4 (Back)".to_string(),
+        };
+        handler.set_binding(Some(binding));
+
+        handler.on_mouse_down(4);
+        assert!(handler.is_pressed());
+
+        handler.on_mouse_up(4);
+        assert!(!handler.is_pressed());
     }
 }

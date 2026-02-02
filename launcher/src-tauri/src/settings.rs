@@ -132,3 +132,40 @@ pub fn save_settings(settings: Settings) -> Result<(), String> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_settings() {
+        let settings = Settings::default();
+        assert_eq!(settings.version, 0);
+        assert!(settings.audio.input_volume == 1.0);
+    }
+
+    #[test]
+    fn test_settings_serialization_roundtrip() {
+        let settings = Settings {
+            version: 1,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.version, settings.version);
+    }
+
+    #[test]
+    fn test_audio_settings_defaults() {
+        let audio = AudioSettings::default();
+        assert!(audio.input_device.is_none());
+        assert_eq!(audio.input_volume, 1.0);
+    }
+
+    #[test]
+    fn test_ptt_settings_defaults() {
+        let ptt = PttSettings::default();
+        assert!(ptt.enabled);
+        assert!(ptt.binding.is_none());
+    }
+}

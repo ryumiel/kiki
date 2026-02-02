@@ -107,3 +107,31 @@ pub fn detect_dcs() -> Result<DcsInfo, String> {
         },
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dcs_info_default() {
+        let info = DcsInfo {
+            installed: false,
+            install_path: None,
+            version: None,
+            branch: None,
+            scripts_status: ScriptsStatus {
+                vaicom_installed: false,
+            },
+        };
+        assert!(!info.installed);
+    }
+
+    #[test]
+    fn test_scripts_status_serialization() {
+        let status = ScriptsStatus {
+            vaicom_installed: true,
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        assert!(json.contains("true"));
+    }
+}

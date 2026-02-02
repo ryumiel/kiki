@@ -392,3 +392,40 @@ impl Drop for ProcessManager {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn test_process_state_enum() {
+        let stopped = ProcessState::Stopped;
+        let failed = ProcessState::Failed("test error".to_string());
+
+        assert!(matches!(stopped, ProcessState::Stopped));
+        assert!(matches!(failed, ProcessState::Failed(_)));
+    }
+
+    #[test]
+    fn test_process_status_serialization() {
+        let status = ProcessStatus {
+            name: "test".to_string(),
+            state: ProcessState::Running,
+            pid: Some(1234),
+            uptime_seconds: Some(60),
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        assert!(json.contains("Running"));
+        assert!(json.contains("1234"));
+    }
+
+    #[test]
+    fn test_process_manager_status_initial() {
+        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+        let status = manager.get_status();
+        assert_eq!(status.len(), 2);
+        assert_eq!(status[0].name, "naval-aviation-core");
+        assert_eq!(status[1].name, "agent-service");
+    }
+}
