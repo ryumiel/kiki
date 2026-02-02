@@ -11,8 +11,9 @@ mod supervisor;
 mod vr;
 
 use audio::{AudioCapture, AudioCaptureStatus};
+use bridge::{context::ContextCache, stream::BridgeClient};
 use parking_lot::Mutex;
-use ptt::{start_raw_input_listener, PttBinding, PttHandler, PttState};
+use ptt::{start_raw_input_listener, PttBinding, PttEvent, PttHandler, PttState};
 use std::sync::Arc;
 use supervisor::{ProcessManager, ProcessStatus};
 use tauri::{
@@ -20,13 +21,16 @@ use tauri::{
     tray::{TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, State,
 };
+use tokio::sync::Mutex as TokioMutex;
 use vr::SteamVrOverlay;
 
 struct AppState {
     process_manager: Arc<ProcessManager>,
     vr_overlay: Arc<Mutex<SteamVrOverlay>>,
-    audio_capture: Arc<Mutex<AudioCapture>>,
+    audio_capture: Arc<AudioCapture>,
     ptt_handler: Arc<PttHandler>,
+    context_cache: Arc<ContextCache>,
+    bridge_client: Arc<TokioMutex<BridgeClient>>,
 }
 
 #[tauri::command]
@@ -91,22 +95,20 @@ fn hide_vr_overlay(state: State<AppState>) -> Result<(), String> {
 
 #[tauri::command]
 fn start_audio_capture(state: State<AppState>, device_name: Option<String>) -> Result<(), String> {
-    let mut capture = state.audio_capture.lock();
-    capture
+    state
+        .audio_capture
         .start(device_name)
         .map_err(|e| format!("Failed to start audio capture: {}", e))
 }
 
 #[tauri::command]
 fn stop_audio_capture(state: State<AppState>) {
-    let mut capture = state.audio_capture.lock();
-    capture.stop();
+    state.audio_capture.stop();
 }
 
 #[tauri::command]
 fn get_audio_capture_status(state: State<AppState>) -> AudioCaptureStatus {
-    let capture = state.audio_capture.lock();
-    capture.get_status()
+    state.audio_capture.get_status()
 }
 
 #[tauri::command]
@@ -194,8 +196,55 @@ fn main() {
 
             let process_manager = Arc::new(ProcessManager::new(workspace_path)?);
             let vr_overlay = Arc::new(Mutex::new(SteamVrOverlay::new()));
-            let audio_capture = Arc::new(Mutex::new(AudioCapture::new()));
+            let audio_capture = Arc::new(AudioCapture::new());
             let ptt_handler = Arc::new(PttHandler::new());
+            let context_cache = Arc::new(ContextCache::new());
+            let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(
+                context_cache.clone(),
+                audio_capture.clone(),
+            )));
+
+            let bridge_connect = bridge_client.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut client = bridge_connect.lock().await;
+                if let Err(error) = client.connect("ws://localhost:8080/audio").await {
+                    eprintln!("BridgeClient connect failed: {}", error);
+                }
+            });
+
+            let ptt_events = ptt_handler.get_event_rx();
+            let bridge_events = bridge_client.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let event = {
+                        let mut rx = ptt_events.lock().await;
+                        rx.recv().await
+                    };
+
+                    let Some(event) = event else {
+                        break;
+                    };
+
+                    match event {
+                        PttEvent::Pressed => {
+                            let mut client = bridge_events.lock().await;
+                            if client.ws_stream.is_none() {
+                                if let Err(error) = client.connect("ws://localhost:8080/audio").await {
+                                    eprintln!("BridgeClient reconnect failed: {}", error);
+                                    continue;
+                                }
+                            }
+                            if let Err(error) = client.start_audio_streaming().await {
+                                eprintln!("BridgeClient start streaming failed: {}", error);
+                            }
+                        }
+                        PttEvent::Released => {
+                            let mut client = bridge_events.lock().await;
+                            client.stop_audio_streaming().await;
+                        }
+                    }
+                }
+            });
 
             start_raw_input_listener(ptt_handler.clone());
 
@@ -204,7 +253,13 @@ fn main() {
                 vr_overlay,
                 audio_capture,
                 ptt_handler,
+                context_cache,
+                bridge_client,
             });
+
+            let state = app.state::<AppState>();
+            let _ = state.context_cache.clone();
+            let _ = state.bridge_client.clone();
 
             setup_tray(app.handle())?;
             Ok(())
