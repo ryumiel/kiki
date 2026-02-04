@@ -1,7 +1,33 @@
-# Tauri + React + Typescript
+# Jarvis Launcher
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+> **Status**: Complete  
+> **Location**: `launcher/`  
+> **Framework**: Tauri 2.0 + React + TypeScript
 
-## Recommended IDE Setup
+Lightweight VR-ready native desktop application for Jarvis. It handles audio capture, PTT detection, process orchestration, and DCS integration.
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## Documentation
+
+Full documentation is available in [docs/jarvis-launcher.md](../docs/jarvis-launcher.md).
+
+## Quick Start
+
+```powershell
+# Install frontend dependencies
+npm install
+
+# Run in development mode
+npm run tauri dev
+```
+
+## Testing
+
+The launcher uses Playwright for E2E testing, connecting via CDP.
+
+```powershell
+# Ensure the app is running (npm run tauri dev) then run:
+npm run test:e2e
+```
+
+---
+For more details on architecture, audio engine, or PTT implementation, see the [main documentation](../docs/jarvis-launcher.md).
