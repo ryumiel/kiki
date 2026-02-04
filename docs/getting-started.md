@@ -84,8 +84,8 @@ cd jarvis
 cd agent-service
 npm install
 
-# Desktop overlay
-cd ../desktop-overlay
+# Launcher (Overlay + Controls)
+cd ../launcher
 npm install
 ```
 
@@ -109,16 +109,6 @@ LIVEKIT_URL=wss://your-livekit-server.com
 LIVEKIT_API_KEY=your_api_key
 LIVEKIT_API_SECRET=your_api_secret
 ```
-
-### Legacy Lua Hooks (Deprecated)
-
-The original Jarvis Lua hooks are now deprecated but remain available for specific legacy use cases.
-
-1. Run the installation script with the `-LegacyLua` switch:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts/install-dcs-scripts.ps1 -LegacyLua
-   ```
-2. Follow the instructions printed by the script to update your `Export.lua`.
 
 ---
 
@@ -155,15 +145,15 @@ npm run dev
 [INFO] xAI Realtime client initializing...
 ```
 
-### Terminal 3: Desktop Overlay
+### Terminal 3: Launcher
 
 ```bash
-cd desktop-overlay
-npm run electron:dev
+cd launcher
+npm run tauri dev
 ```
 
 **Expected output:**
-- Transparent overlay window appears
+- Launcher window appears
 - System tray icon for show/hide toggle
 
 ---
@@ -228,14 +218,14 @@ With xAI configured, try these voice commands:
 2. Check firewall rules for localhost WebSocket
 3. Try: `curl http://127.0.0.1:7200/health`
 
-### Overlay Not Visible
+### Overlay/Launcher Not Visible
 
-**Symptom:** Electron window doesn't appear or is behind other windows
+**Symptom:** Launcher window doesn't appear or is behind other windows
 
 **Checklist:**
 1. Check system tray for Jarvis icon
 2. Click tray icon to toggle visibility
-3. Verify overlay is set to "always on top"
+3. Verify overlay is set to "always on top" in launcher settings
 
 ---
 
@@ -264,7 +254,7 @@ npm run validate:contracts
 jarvis/
 ├── core/               # Rust core service
 ├── agent-service/      # Node/TypeScript agent
-├── desktop-overlay/    # Electron overlay app
+├── launcher/           # Tauri-based desktop app
 ├── shared/             # JSON schemas and contracts
 ├── scripts/            # Build and run scripts
 ├── test-data/          # Test fixtures

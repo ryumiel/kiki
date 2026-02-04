@@ -15,8 +15,8 @@ cargo run -p naval-aviation-core
 # Terminal 2: Agent Service
 cd agent-service && npm install && npm run dev
 
-# Terminal 3: Desktop Overlay
-cd desktop-overlay && npm install && npm run electron:dev
+# Terminal 3: Launcher (Overlay + Controls)
+cd launcher && npm install && npm run tauri dev
 ```
 
 **Prerequisites:** DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (uses `rust-lld` linker)
@@ -35,7 +35,7 @@ cd desktop-overlay && npm install && npm run electron:dev
 - **Voice Comms**: 12 comm intents (tanker, AWACS, ATC, carrier, wingman)
 - **Checklists**: 4 checklists with telemetry-driven auto-advance
 - **DCS Telemetry**: Real-time cockpit state via DCS-BIOS (25+ fields)
-- **Desktop Overlay**: VR-friendly subtitles, comm cards, checklist widget
+- **Jarvis Launcher**: Tauri-based desktop app providing VR-friendly overlays, comm cards, and checklist widget
 - **System Actions**: Seat reset, overlay toggle with cooldowns and kill switch
 
 ## Architecture

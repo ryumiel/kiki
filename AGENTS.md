@@ -13,12 +13,12 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 ## How to run
 - **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain.
 - **Setup**:
-    - `npm install` in `agent-service/` and `desktop-overlay/`.
+    - `npm install` in `agent-service/` and `launcher/`.
     - `cargo build -p naval-aviation-core` (uses `rust-lld` linker).
 - **Run**:
     - Core: `cargo run -p naval-aviation-core` (WebSocket listening on port `7200`).
     - Agent: `npm run dev` in `agent-service/`.
-    - Overlay: `npm run electron:dev` in `desktop-overlay/`.
+    - Launcher: `npm run tauri dev` in `launcher/`.
 - **Environment**: Set `XAI_API_KEY` in `.env`.
 
 ## How to test
@@ -30,7 +30,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 ## Where to find things (repo map)
 - `core/`: Rust Core source (logic for telemetry, VAICOM, and system tools).
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
-- `desktop-overlay/`: Electron-based UI for subtitles and widgets.
+- `launcher/`: Tauri-based desktop app for overlays and control.
 - `shared/contracts/`: Authoritative JSON schemas for IPC ([shared/contracts/](shared/contracts/)).
 - `docs/arch/`: Architecture diagrams and design principles ([docs/arch/](docs/arch/)).
 - `docs/ipc/`: WebSocket protocol and message definitions ([docs/ipc/](docs/ipc/)).
@@ -98,14 +98,6 @@ See [VAICOM Integration Docs](docs/vaicom/README.md) for comprehensive documenta
 - [Dynamic Patching](docs/vaicom/architecture/dynamic-patching.md)
 - [vaicom-patcher CLI](docs/vaicom/tools/vaicom-patcher-cli.md)
 - [Live Test Guide](docs/vaicom/testing/live-test-guide.md)
-
-### Legacy DCS Hook (Alternative)
-For non-VAICOM users, the legacy Lua hook approach is preserved in:
-- `%USERPROFILE%\Saved Games\DCS\Scripts\Hooks\JarvisHook.lua`
-- `scripts/dcs/deprecated/`
-
-**Note**: The `timer` API is not available in the GameGUI environment.
-Use `socket.gettime()` for timestamps instead.
 
 ## Third-Party Reference Code
 The following external projects are available as submodules in `third_party/` for reference:

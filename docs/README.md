@@ -41,7 +41,6 @@ Detailed design docs for major features (created during MVP development):
 | [VR Overlay](design/VROverlay.md) | Post-MVP | OpenXR API layer for VR overlay (research complete) |
 | [Persistent Core Loop](design/PersistentCoreLoop.md) | 20 | Async runtime with tokio |
 | [System Actions](design/SystemActions.md) | 19 | Seat reset, overlay toggle, cooldowns |
-| [Desktop Overlay](design/DesktopOverlay.md) | 18 | Electron + React overlay |
 | [E2E Comm Flow](design/E2ECommFlow.md) | 17 | xAI → Agent → Core pipeline |
 | [LiveKit Voice Agent](design/LiveKitVoiceAgent.md) | 16 | xAI Grok Realtime integration |
 
@@ -77,7 +76,6 @@ docs/
 ├── jarvis-launcher.md     # Tauri 2.0 launcher documentation
 ├── design/                # Feature design docs
 │   ├── VROverlay.md
-│   ├── DesktopOverlay.md
 │   ├── E2ECommFlow.md
 │   ├── LiveKitVoiceAgent.md
 │   ├── PersistentCoreLoop.md

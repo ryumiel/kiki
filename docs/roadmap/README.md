@@ -82,7 +82,7 @@ Post-MVP architecture with VAICOM PRO (3.0.8.1+) integration:
 |----------|--------|-----------|
 | IPC Transport | VAICOM PRO (3.0.8.1+) | Replaces custom TCP hooks for better compatibility and stability |
 | Message Format | JSON | Consistent with existing core ↔ agent protocol |
-| Lua Location | N/A | No longer requires custom Lua hooks (Legacy hooks preserved in `scripts/dcs/deprecated/`) |
+| Lua Location | N/A | No longer requires custom Lua hooks (Legacy hooks removed; VAICOM PRO is primary) |
 | Jester Control | VAICOM AIRIO | Industry standard for Jester integration |
 
 > **Note:** The originally planned custom TCP Lua implementation was replaced by VAICOM PRO integration to leverage existing community standards and improve system stability.
