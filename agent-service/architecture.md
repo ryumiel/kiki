@@ -1,0 +1,24 @@
+# Agent Service Architecture
+
+## Data Flow
+1. **Pilot Voice**: Captured via LiveKit/Desktop client and streamed to xAI Grok.
+2. **Transcript/Tool Call**: xAI returns a transcript or a function call representing an intent.
+3. **Intent Handling**: The `AgentCoordinator` maps the intent to a structured `tool_request`.
+4. **IPC Dispatch**: The request is wrapped in an envelope and sent to the Core over WebSocket.
+5. **Feedback Loop**: `tool_response` messages from the Core update the agent state and/or trigger TTS feedback.
+
+## Key Decisions
+- **Contract-First**: All IPC messages are validated against JSON schemas in [shared/contracts/](../shared/contracts/) using AJV before dispatch.
+- **xAI Grok Realtime**: Chosen for low-latency, high-fidelity aviation intent recognition and natural TTS.
+- **Decoupled Logic**: Intent recognition is isolated from transport logic to allow for easy testing and multiple input sources (voice/text).
+
+## Non-obvious Constraints
+- **Canonical Port**: Always connects to the Core on port `7200`.
+- **Trace correlation**: All request-response pairs MUST share a `traceId` for correlation.
+- **Envelope Pattern**: All IPC messages must follow the `{ type, payload }` structure.
+
+## Failure Modes & Observability
+- **CORE_UNAVAILABLE**: Handled by `AgentCoordinator` with exponential backoff reconnection.
+- **TIMEOUT**: Requests pending for >10s are automatically failed with a `TIMEOUT` reason.
+- **LOW_CONFIDENCE**: Intents below the execution threshold are blocked and surfaced via the overlay.
+- **Contract Mismatch**: Version checks during handshake prevent incompatible IPC communication.
