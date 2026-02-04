@@ -1,53 +1,68 @@
 # Agent Instructions
 
-## Overview
+## What this repo is
+Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-controlled communication automation, real-time cockpit telemetry, and VR-friendly overlays. The system uses a **two-service architecture**: a Rust Core for local orchestration and a Node/TypeScript Agent Service for AI-driven voice orchestration via xAI Grok.
 
-- This repo contains a Rust core (`core/`), a Node/TypeScript agent (`agent-service/`), desktop overlay (`desktop-overlay/`), and shared contracts (`shared/`).
-- Keep automation allowlisted and explainable.
+## Golden Path (end-to-end flow)
+1. **DCS Telemetry**: DCS-BIOS exports cockpit state via UDP multicast (239.255.50.10:5010) to the Rust Core ([docs/arch/overview.md](docs/arch/overview.md)).
+2. **Voice Input**: The Agent Service captures pilot voice via LiveKit and performs intent recognition using xAI Grok.
+3. **IPC Request**: The Agent sends a `tool_request` JSON payload to the Core via WebSocket (canonical port `7200`) ([docs/ipc/core-agent.md](docs/ipc/core-agent.md)).
+4. **System Execution**: The Core executes the intent (e.g., seat reset, VAICOM command) and emits state updates.
+5. **Overlay Feedback**: The Core broadcasts `overlay` updates to the desktop/VR UI for subtitles and status.
+
+## How to run
+- **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain.
+- **Setup**:
+    - `npm install` in `agent-service/` and `desktop-overlay/`.
+    - `cargo build -p naval-aviation-core` (uses `rust-lld` linker).
+- **Run**:
+    - Core: `cargo run -p naval-aviation-core` (WebSocket listening on port `7200`).
+    - Agent: `npm run dev` in `agent-service/`.
+    - Overlay: `npm run electron:dev` in `desktop-overlay/`.
+- **Environment**: Set `XAI_API_KEY` in `.env`.
+
+## How to test
+- **Core Tests**: `cargo test` or `powershell scripts/run-tests.ps1`.
+- **Agent Tests**: `npm test` in `agent-service/`.
+- **IPC Smoke Test**: `powershell scripts/run-ipc-smoke.ps1`.
+- **Contract Validation**: `npm run validate:contracts` in `agent-service/` to ensure JSON schemas match implementation.
+
+## Where to find things (repo map)
+- `core/`: Rust Core source (logic for telemetry, VAICOM, and system tools).
+- `agent-service/`: Node/TypeScript service for AI orchestration and voice.
+- `desktop-overlay/`: Electron-based UI for subtitles and widgets.
+- `shared/contracts/`: Authoritative JSON schemas for IPC ([shared/contracts/](shared/contracts/)).
+- `docs/arch/`: Architecture diagrams and design principles ([docs/arch/](docs/arch/)).
+- `docs/ipc/`: WebSocket protocol and message definitions ([docs/ipc/](docs/ipc/)).
+- `docs/specs/`: Intent specifications and grading rubrics ([docs/specs/](docs/specs/)).
+- `tests/e2e/`: End-to-end integration test suites.
+- `.context/`: AI-assisted deep dives and technical context ([.context/](.context/)).
+
+## Index
+- [MAP.md](MAP.md): Full repository index and dependency map.
+- [Architecture Overview](docs/arch/overview.md)
+- [Getting Started Guide](docs/getting-started.md)
+- [VAICOM Integration Docs](docs/vaicom/README.md)
+- [Core-Agent IPC](docs/ipc/core-agent.md)
+
+---
 
 ## Conventions
-
 - Prefer small, focused commits and scoped changes.
 - Use Conventional Commits with a detailed description.
 - Commit titles should be <= 70 chars; body lines <= 90 chars.
 - Match existing formatting and style in each subproject.
 - Avoid adding unrelated dependencies.
 - Update relevant documentation when making significant changes.
-
-## Documentation Structure
-
-```
-docs/
-├── README.md              # Navigation index
-├── getting-started.md     # Setup and prerequisites
-├── Architecture.md        # System design (living doc)
-├── design/                # Feature design docs (per-phase)
-│   └── *.md               # Created before major feature implementation
-├── specs/                 # Technical specifications
-│   └── comms-intents.md   # Comm intent + checklist specs
-├── roadmap/               # Post-MVP development plans
-│   ├── README.md          # Phase overview
-│   └── phase-*.md         # Individual phase design docs
-└── archive/               # Historical reference
-    ├── ProjectOverview.md # Original requirements
-    └── ImplementationPlan.md # MVP phase tracking
-```
-
-### Documentation Conventions
-
-- Keep `docs/Architecture.md` as the living system design document
-- Create `docs/design/*.md` for each major feature before implementation
-- Update `docs/roadmap/README.md` when phases are completed
-- Archive completed planning docs to `docs/archive/`
-
-## Common Commands
-
-- Rust build: `cargo build`
-- Agent install: `npm install` (in `agent-service/`)
-- Agent dev: `npm run dev` (in `agent-service/`)
+- **Documentation Process**:
+    - Keep `docs/arch/overview.md` as the living system architecture document.
+    - Create `docs/design/*.md` for each major feature before implementation.
+    - Update `docs/roadmap/README.md` when phases are completed.
+    - Archive completed planning docs to `docs/archive/`.
+- **Docs are contract-first**: link to `shared/contracts/` schemas; do not restate fields.
+- **Relative Links**: All markdown links must be relative to the source file; do not add links that start with a leading slash.
 
 ## Windows Toolchain Notes
-
 - Rust builds use `rust-lld` linker (configured in `.cargo/config.toml`)
 - No VS Dev Shell required - `cargo build` works from any terminal
 - IPC smoke test script: `scripts/run-ipc-smoke.ps1`
@@ -62,7 +77,6 @@ cargo build
 ## Troubleshooting
 
 ### "Address in use" error
-
 If you encounter "Address in use" errors when starting the Core or Agent Service, it means a zombie process is still holding the port. Use the following commands in PowerShell to kill them:
 
 ```powershell
@@ -71,7 +85,6 @@ taskkill /F /IM bun.exe
 ```
 
 ### VAICOM PRO Integration (Primary)
-
 **VAICOM PRO** is the primary integration method for DCS communication automation.
 
 - **Version**: Verified for 3.0.8.1+
@@ -86,7 +99,6 @@ See [VAICOM Integration Docs](docs/vaicom/README.md) for comprehensive documenta
 - [Live Test Guide](docs/vaicom/testing/live-test-guide.md)
 
 ### Legacy DCS Hook (Alternative)
-
 For non-VAICOM users, the legacy Lua hook approach is preserved in:
 - `%USERPROFILE%\Saved Games\DCS\Scripts\Hooks\JarvisHook.lua`
 - `scripts/dcs/deprecated/`
@@ -95,7 +107,6 @@ For non-VAICOM users, the legacy Lua hook approach is preserved in:
 Use `socket.gettime()` for timestamps instead.
 
 ## Third-Party Reference Code
-
 The following external projects are available as submodules in `third_party/` for reference:
 
 | Project | Location | Purpose |
