@@ -2,6 +2,8 @@
 
 Navigation index for Jarvis project documentation.
 
+For canonical index, see [MAP.md](../MAP.md).
+
 ## Quick Links
 
 | Document | Description |
@@ -50,11 +52,11 @@ Post-MVP development planning:
 | Document | Description |
 |----------|-------------|
 | [Roadmap Overview](roadmap/README.md) | Post-MVP phases and priorities |
-| [Phase 21: DCS Lua Integration](roadmap/phase-21-dcs-lua-integration.md) | Bidirectional Lua IPC |
-| [Phase 22: Comm Automation](roadmap/phase-22-comm-automation.md) | DCS comm menu control |
-| [Phase 23: Jester Integration](roadmap/phase-23-jester-integration.md) | AI RIO voice control |
-| [Phase 24: Mission Context](roadmap/phase-24-mission-context.md) | Briefing and recipient discovery |
-| [Phase 25: Message Interception](roadmap/phase-25-message-interception.md) | Game message hooks |
+| [Phase 21: DCS Lua Integration](roadmap/README.md) | Bidirectional Lua IPC |
+| [Phase 22: Comm Automation](roadmap/README.md) | DCS comm menu control |
+| [Phase 23: Jester Integration](roadmap/README.md) | AI RIO voice control |
+| [Phase 24: Mission Context](roadmap/README.md) | Briefing and recipient discovery |
+| [Phase 25: Message Interception](roadmap/README.md) | Game message hooks |
 
 ## Archive
 

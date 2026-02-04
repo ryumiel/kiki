@@ -136,7 +136,7 @@ cargo run -p naval-aviation-core
 ```
 [INFO] Naval Aviation Core starting...
 [INFO] DCS-BIOS listener bound to 239.255.50.10:5010
-[INFO] WebSocket server listening on ws://127.0.0.1:9000
+[INFO] WebSocket server listening on ws://127.0.0.1:7200
 [INFO] Waiting for agent connection...
 ```
 
@@ -150,7 +150,7 @@ npm run dev
 **Expected output:**
 ```
 [INFO] Agent service starting...
-[INFO] Connecting to core at ws://127.0.0.1:9000
+[INFO] Connecting to core at ws://127.0.0.1:7200
 [INFO] Connected to core
 [INFO] xAI Realtime client initializing...
 ```
@@ -224,9 +224,9 @@ With xAI configured, try these voice commands:
 **Symptom:** "Connection refused" errors
 
 **Checklist:**
-1. Is core running and listening on port 9000?
+1. Is core running and listening on port 7200?
 2. Check firewall rules for localhost WebSocket
-3. Try: `curl http://127.0.0.1:9000/health`
+3. Try: `curl http://127.0.0.1:7200/health`
 
 ### Overlay Not Visible
 
