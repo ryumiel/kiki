@@ -3,6 +3,7 @@
 ## Common questions → best file
 
 - How do I run the system locally? → [AGENTS.md](AGENTS.md)
+- What is the documentation standard for this repo? → [DOCUMENTATION.md](DOCUMENTATION.md)
 - What is the overall architecture? → [docs/arch/overview.md](docs/arch/overview.md)
 - What does the Rust Core handle? → [core/README.md](core/README.md)
 - What does the Agent Service handle? → [agent-service/README.md](agent-service/README.md)

@@ -44,6 +44,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - [Getting Started Guide](docs/getting-started.md)
 - [VAICOM Integration Docs](docs/vaicom/README.md)
 - [Core-Agent IPC](docs/ipc/core-agent.md)
+- [Documentation Standard](DOCUMENTATION.md): AFDS v1 guidelines for repo documentation
 
 ---
 
