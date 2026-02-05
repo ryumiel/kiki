@@ -8,7 +8,7 @@
 mod checkpoint;
 mod f14_addresses;
 mod parser;
-mod replay;
+pub mod replay;
 mod telemetry;
 mod udp;
 

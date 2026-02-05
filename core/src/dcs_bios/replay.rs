@@ -1,10 +1,10 @@
 use super::parser::DcsBiosParser;
 use super::telemetry::F14Telemetry;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct CapturedMessage {
     pub timing: f64,
     pub data: String,
