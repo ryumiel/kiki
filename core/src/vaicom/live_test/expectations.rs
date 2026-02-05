@@ -57,6 +57,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "scenario-yaml")]
     fn test_load_expectations_basic() {
         let yaml = r#"
 metadata:
@@ -87,6 +88,7 @@ command_tests:
     }
 
     #[test]
+    #[cfg(feature = "scenario-yaml")]
     fn test_load_expectations_full() {
         let yaml = r#"
 metadata:
@@ -114,5 +116,16 @@ command_tests:
             expectations.command_tests[1].expected_reason,
             Some("RECIPIENT_NOT_AVAILABLE".to_string())
         );
+    }
+
+    #[test]
+    #[cfg(not(feature = "scenario-yaml"))]
+    fn test_load_expectations_disabled() {
+        let yaml = "any: yaml";
+        let result = ExpectationsLoader::load_from_str(yaml);
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .contains("scenario-yaml feature not enabled"));
     }
 }
