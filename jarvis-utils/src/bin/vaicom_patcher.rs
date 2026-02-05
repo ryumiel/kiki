@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use naval_aviation_core::vaicom::patcher::{
+use jarvis_utils::patcher::{
     detect_dcs_installation, detect_vaicom_source, is_dcs_running, PatchOperation, PatchStatus,
     PatcherConfig,
 };
@@ -41,10 +41,10 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let dcs = match cli.dcs_root.zip(cli.saved_games) {
-        Some((root, saved)) => naval_aviation_core::vaicom::patcher::DcsInstallation {
+        Some((root, saved)) => jarvis_utils::patcher::DcsInstallation {
             root,
             saved_games: saved,
-            version: naval_aviation_core::vaicom::patcher::DcsVersion::OpenBeta,
+            version: jarvis_utils::patcher::DcsVersion::OpenBeta,
         },
         None => match detect_dcs_installation() {
             Some(dcs) => dcs,

@@ -1,9 +1,6 @@
 use clap::{Parser, Subcommand};
 use naval_aviation_core::dcs_bios::replay::{CapturedMessage, ReplayHarness};
 use naval_aviation_core::runtime;
-use naval_aviation_core::vaicom::patcher::{
-    detect_dcs_installation, detect_vaicom_source, PatchOperation, PatchStatus, PatcherConfig,
-};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::PathBuf;
@@ -226,33 +223,7 @@ fn check_udp_port(port: u16) -> String {
 }
 
 fn check_vaicom_patch_status() -> String {
-    let dcs = match detect_dcs_installation() {
-        Some(dcs) => dcs,
-        None => return "UNKNOWN (DCS installation not detected)".to_string(),
-    };
-
-    let vaicom_source = match detect_vaicom_source() {
-        Some(source) => source,
-        None => return "UNKNOWN (VAICOM source not detected)".to_string(),
-    };
-
-    let config = PatcherConfig {
-        dcs,
-        vaicom_source,
-        dry_run: false,
-        verbose: false,
-    };
-
-    if let Err(err) = config.validate() {
-        return format!("UNKNOWN ({})", err);
-    }
-
-    let op = PatchOperation::new(config);
-    match op.check_status() {
-        PatchStatus::Patched => "PATCHED".to_string(),
-        PatchStatus::Vanilla => "VANILLA".to_string(),
-        PatchStatus::Unknown => "UNKNOWN".to_string(),
-    }
+    "Use vaicom-patcher CLI (jarvis-utils) to check patch status".to_string()
 }
 
 fn probe_dcs_bios() -> String {

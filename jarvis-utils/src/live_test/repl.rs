@@ -1,9 +1,9 @@
-use crate::vaicom::client::VaicomClient;
-use crate::vaicom::live_test::checks::ConnectionCheck;
-use crate::vaicom::live_test::results::CheckResult;
-use crate::vaicom::protocol::{RadioEvent, StateChunk};
-use crate::vaicom::state::{StateBuffer, VaicomState};
-use crate::vaicom::{VAICOM_EVENTS_PORT, VAICOM_STATE_PORT};
+use crate::live_test::checks::ConnectionCheck;
+use crate::live_test::results::CheckResult;
+use naval_aviation_core::vaicom::client::VaicomClient;
+use naval_aviation_core::vaicom::protocol::{RadioEvent, StateChunk};
+use naval_aviation_core::vaicom::state::{StateBuffer, VaicomState};
+use naval_aviation_core::vaicom::{VAICOM_EVENTS_PORT, VAICOM_STATE_PORT};
 use std::io::{self, Write};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};

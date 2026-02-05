@@ -16,10 +16,10 @@
 //! ```
 
 use clap::Parser;
-use naval_aviation_core::vaicom::live_test::checks::{
+use jarvis_utils::live_test::checks::{
     CommandCheck, CommandCheckConfig, ConnectionCheck, RadioFrequencyCheck, StateParsingCheck,
 };
-use naval_aviation_core::vaicom::live_test::{
+use jarvis_utils::live_test::{
     capture_vaicom_state, capture_vaicom_state_debug, CheckResult, ExpectationsLoader,
     LiveTestExpectations, LiveTestRepl, LiveTestResult,
 };

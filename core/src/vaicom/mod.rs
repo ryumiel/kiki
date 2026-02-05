@@ -8,8 +8,6 @@ pub mod jester;
 pub mod radio;
 pub mod recipients;
 pub mod mock;
-pub mod live_test;
-pub mod patcher;
 
 #[cfg(test)]
 mod tests;

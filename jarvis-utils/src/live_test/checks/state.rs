@@ -1,7 +1,7 @@
-use crate::vaicom::chunks::Recipient;
-use crate::vaicom::live_test::expectations::LiveTestExpectations;
-use crate::vaicom::live_test::results::CheckResult;
-use crate::vaicom::state::VaicomState;
+use crate::live_test::expectations::LiveTestExpectations;
+use crate::live_test::results::CheckResult;
+use naval_aviation_core::vaicom::chunks::Recipient;
+use naval_aviation_core::vaicom::state::VaicomState;
 use std::collections::HashMap;
 
 pub struct StateParsingCheck;
@@ -107,8 +107,10 @@ impl StateParsingCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vaicom::chunks::{Chunk1Payload, Chunk2Payload, Chunk4Payload, Recipient};
-    use crate::vaicom::live_test::expectations::ExpectationsMetadata;
+    use crate::live_test::expectations::ExpectationsMetadata;
+    use naval_aviation_core::vaicom::chunks::{
+        Chunk1Payload, Chunk2Payload, Chunk4Payload, Recipient,
+    };
     use std::collections::HashMap;
 
     #[test]

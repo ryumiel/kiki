@@ -124,7 +124,7 @@ impl VaicomStateListener {
     }
 }
 
-pub(crate) struct StateBuffer {
+pub struct StateBuffer {
     chunk1: Option<Chunk1Payload>,
     chunk2: Option<Chunk2Payload>,
     chunk3: Option<Chunk3Payload>,

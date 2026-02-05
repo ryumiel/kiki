@@ -1,3 +1,3 @@
 [workspace]
-members = ["core", "launcher/src-tauri", "elevated-helper"]
+members = ["core", "launcher/src-tauri", "elevated-helper", "jarvis-utils"]
 resolver = "2"
