@@ -1,3 +1,4 @@
+pub mod api;
 pub mod checklists;
 pub mod comms;
 pub mod context;

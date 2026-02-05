@@ -7,6 +7,7 @@ use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::api::run_http_server;
 use crate::checklists::runner::ChecklistEngine;
 use crate::context::ContextSnapshot;
 use crate::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION};
@@ -23,6 +24,7 @@ const DCS_BIOS_MULTICAST: &str = "239.255.50.10";
 const DCS_BIOS_PORT: u16 = 5010;
 const WS_SERVER_PORT: u16 = 7200;
 const RULE_EVAL_INTERVAL_MS: u64 = 100;
+const DCS_STALE_TIMEOUT_SECS: u64 = 2;
 
 pub struct CoreRuntime {
     ingest: IngestCoordinator,
@@ -36,6 +38,8 @@ pub struct CoreRuntime {
     command_tx: mpsc::Sender<DcsCommand>,
     vaicom_mode: bool,
     vaicom_client: Option<Arc<VaicomClient>>,
+    revision: u64,
+    last_telemetry_at: Option<Instant>,
 }
 
 impl CoreRuntime {
@@ -55,6 +59,8 @@ impl CoreRuntime {
             command_tx,
             vaicom_mode,
             vaicom_client: None,
+            revision: 0,
+            last_telemetry_at: None,
         }
     }
 
@@ -65,6 +71,8 @@ impl CoreRuntime {
     pub fn process_telemetry(&mut self, data: &[u8]) {
         self.ingest.process_dcs_bios_packet(data);
         self.snapshot = self.ingest.ingest_snapshot();
+        self.last_telemetry_at = Some(Instant::now());
+        self.revision = self.revision.saturating_add(1);
 
         if self.last_rule_eval.elapsed() >= Duration::from_millis(RULE_EVAL_INTERVAL_MS) {
             self.evaluate_rules();
@@ -134,6 +142,24 @@ impl CoreRuntime {
     pub fn get_snapshot(&self) -> &ContextSnapshot {
         &self.snapshot
     }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn dcs_connected(&self) -> bool {
+        self.last_telemetry_at
+            .map(|t| t.elapsed() < Duration::from_secs(DCS_STALE_TIMEOUT_SECS))
+            .unwrap_or(false)
+    }
+
+    pub fn vaicom_enabled(&self) -> bool {
+        self.vaicom_mode
+    }
+
+    pub fn vaicom_connected(&self) -> bool {
+        self.vaicom_client.is_some()
+    }
 }
 
 pub async fn run(vaicom_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -191,6 +217,10 @@ pub async fn run(vaicom_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     let ws_overlay_tx = overlay_tx.clone();
     let ws_handle = tokio::spawn(run_ws_server(ws_runtime, ws_shutdown, ws_overlay_tx));
 
+    let http_runtime = runtime.clone();
+    let http_shutdown = shutdown_tx.subscribe();
+    let http_handle = tokio::spawn(run_http_server(http_runtime, http_shutdown));
+
     let dcs_lua_shutdown = shutdown_tx.subscribe();
     let dcs_lua_overlay_tx = overlay_tx.clone();
 
@@ -210,6 +240,7 @@ pub async fn run(vaicom_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
         let _ = udp_handle.await;
         let _ = ws_handle.await;
+        let _ = http_handle.await;
         let _ = dcs_lua_handle.await;
     })
     .await;

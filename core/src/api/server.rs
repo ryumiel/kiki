@@ -1,0 +1,239 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::{
+    extract::{rejection::JsonRejection, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde_json::{json, Map, Value};
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, RwLock};
+
+use crate::context::FlightPhase;
+use crate::contracts::{ToolRequest, ToolSchemaValidator};
+use crate::runtime::CoreRuntime;
+
+const HTTP_SERVER_PORT: u16 = 7201;
+
+pub async fn run_http_server(
+    runtime: Arc<RwLock<CoreRuntime>>,
+    mut shutdown: broadcast::Receiver<()>,
+) {
+    let addr: SocketAddr = format!("127.0.0.1:{}", HTTP_SERVER_PORT)
+        .parse()
+        .expect("valid HTTP bind address");
+
+    let listener = match TcpListener::bind(addr).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            println!("[HTTP] Failed to bind: {}. HTTP API disabled.", e);
+            return;
+        }
+    };
+
+    let app = Router::new()
+        .route("/health", get(health_handler))
+        .route("/v1/state", get(state_handler))
+        .route("/v1/command", post(command_handler))
+        .with_state(runtime);
+    println!("[HTTP] Server listening on http://{}", addr);
+
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        let _ = shutdown.recv().await;
+        println!("[HTTP] Shutting down server.");
+    });
+
+    if let Err(e) = server.await {
+        println!("[HTTP] Server error: {}", e);
+    }
+}
+
+async fn health_handler() -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION")
+    }))
+}
+
+async fn state_handler(State(runtime): State<Arc<RwLock<CoreRuntime>>>) -> Json<Value> {
+    let rt = runtime.read().await;
+    let snapshot = rt.get_snapshot().clone();
+    let revision = rt.revision();
+
+    let radio = snapshot.radio.as_ref().map(|radio| {
+        json!({
+            "selected": radio.selected.clone(),
+            "frequency_mhz": radio.frequency_mhz,
+        })
+    });
+
+    Json(json!({
+        "revision": revision,
+        "dcs": {
+            "connected": rt.dcs_connected(),
+        },
+        "vaicom": {
+            "enabled": rt.vaicom_enabled(),
+            "connected": rt.vaicom_connected(),
+        },
+        "snapshot": {
+            "timestamp": snapshot.timestamp,
+            "phase": phase_label(snapshot.phase),
+            "phase_confidence": snapshot.phase_confidence,
+            "kinematics": {
+                "indicated_airspeed_kt": snapshot.kinematics.indicated_airspeed_kt,
+                "altitude_ft": snapshot.kinematics.altitude_ft,
+                "vertical_speed_fpm": snapshot.kinematics.vertical_speed_fpm,
+                "angle_of_attack": snapshot.kinematics.angle_of_attack,
+            },
+            "config": {
+                "weight_on_wheels": snapshot.config.weight_on_wheels,
+                "gear_down": snapshot.config.gear_down,
+                "flaps_position": snapshot.config.flaps_position,
+                "hook_down": snapshot.config.hook_down,
+                "dlc_armed": snapshot.config.dlc_armed,
+            },
+            "radio": radio,
+        }
+    }))
+}
+
+async fn command_handler(
+    State(runtime): State<Arc<RwLock<CoreRuntime>>>,
+    payload: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    let payload = match payload {
+        Ok(Json(value)) => value,
+        Err(rejection) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_JSON",
+                "Malformed JSON request body",
+                Value::String(rejection.to_string()),
+            );
+        }
+    };
+
+    let payload = apply_defaults(payload);
+    let validator = ToolSchemaValidator::new();
+
+    if let Err(errors) = validator.validate_request(&payload) {
+        return error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "SCHEMA_VALIDATION_FAILED",
+            "Request failed schema validation",
+            json!(errors),
+        );
+    }
+
+    let request: ToolRequest = match serde_json::from_value(payload) {
+        Ok(request) => request,
+        Err(error) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_REQUEST",
+                "Request payload could not be parsed",
+                Value::String(error.to_string()),
+            );
+        }
+    };
+
+    let mut rt = runtime.write().await;
+    let response = rt.process_tool_request(request);
+    (StatusCode::OK, Json(response)).into_response()
+}
+
+fn apply_defaults(payload: Value) -> Value {
+    let mut payload = match payload {
+        Value::Object(map) => map,
+        other => return other,
+    };
+
+    ensure_field(&mut payload, "contextId", || Value::String("http".to_string()));
+    ensure_field(&mut payload, "traceId", || Value::String(uuid::Uuid::new_v4().to_string()));
+    ensure_field(&mut payload, "timestamp", default_timestamp_value);
+    ensure_field(&mut payload, "payload", || Value::Object(Map::new()));
+
+    Value::Object(payload)
+}
+
+fn ensure_field<F>(payload: &mut Map<String, Value>, key: &str, default: F)
+where
+    F: FnOnce() -> Value,
+{
+    if !payload.contains_key(key) || payload.get(key).is_some_and(Value::is_null) {
+        payload.insert(key.to_string(), default());
+    }
+}
+
+fn default_timestamp_value() -> Value {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| format_rfc3339_utc(duration.as_secs()))
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
+    Value::String(timestamp)
+}
+
+fn format_rfc3339_utc(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let seconds_in_day = (seconds % 86_400) as u32;
+    let hour = seconds_in_day / 3_600;
+    let minute = (seconds_in_day % 3_600) / 60;
+    let second = seconds_in_day % 60;
+
+    let (year, month, day) = civil_from_days(days);
+
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year, month, day, hour, minute, second
+    )
+}
+
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+
+    (year as i32, month as u32, day as u32)
+}
+
+fn error_response(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    details: Value,
+) -> Response {
+    let body = json!({
+        "error": {
+            "code": code,
+            "message": message,
+            "details": details,
+        }
+    });
+    (status, Json(body)).into_response()
+}
+
+fn phase_label(phase: FlightPhase) -> &'static str {
+    match phase {
+        FlightPhase::Startup => "startup",
+        FlightPhase::Taxi => "taxi",
+        FlightPhase::Takeoff => "takeoff",
+        FlightPhase::Enroute => "enroute",
+        FlightPhase::Bfm => "bfm",
+        FlightPhase::Refuel => "refuel",
+        FlightPhase::Approach => "approach",
+        FlightPhase::Landing => "landing",
+        FlightPhase::Shutdown => "shutdown",
+    }
+}
