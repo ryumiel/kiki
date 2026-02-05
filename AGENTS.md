@@ -14,7 +14,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain.
 - **Setup**:
     - `npm install` in `agent-service/` and `launcher/`.
-    - `cargo build -p naval-aviation-core` (uses `rust-lld` linker).
+    - `cargo build -p naval-aviation-core`.
 - **Run**:
     - Core: `cargo run -p naval-aviation-core` (WebSocket listening on port `7200`).
     - Agent: `npm run dev` in `agent-service/`.
@@ -64,7 +64,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - **Relative Links**: All markdown links must be relative to the source file; do not add links that start with a leading slash.
 
 ## Windows Toolchain Notes
-- Rust builds use `rust-lld` linker (configured in `.cargo/config.toml`)
+- Rust builds use the `rust-lld` linker (recommended)
 - No VS Dev Shell required - `cargo build` works from any terminal
 - IPC smoke test script: `scripts/run-ipc-smoke.ps1`
 

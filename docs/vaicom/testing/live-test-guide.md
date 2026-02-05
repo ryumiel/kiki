@@ -80,7 +80,7 @@ For Arco11 test scenario:
 The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so no VS Developer Shell is required. Build from any terminal:
 
 ```powershell
-cargo build -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test --release
+cargo build -p jarvis-utils --features scenario-yaml --bin vaicom-live-test --release
 ```
 
 **Expected output**: Compiles with warnings (unused imports), no errors.
@@ -96,7 +96,7 @@ cargo build -p naval-aviation-core --features scenario-yaml --bin vaicom-live-te
 Validates VAICOM is broadcasting:
 
 ```powershell
-cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test -- `
+cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- `
   --batch `
   --timeout-ms 5000
 ```
@@ -136,7 +136,7 @@ cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test
 Validates connection, state, radio, and commands:
 
 ```powershell
-cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test -- `
+cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- `
   --batch `
   --timeout-ms 15000 `
   --expect core/tests/scenarios/vaicom-live-arco11.yaml
@@ -147,7 +147,7 @@ cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test
 For manual exploration and debugging:
 
 ```powershell
-cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test
+cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test
 ```
 
 **Commands**:
@@ -271,7 +271,7 @@ For debugging or reporting issues, collect:
 
 ```powershell
 # Save test output
-cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test -- `
+cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- `
   --batch --timeout-ms 15000 `
   --expect core/tests/scenarios/vaicom-live-arco11.yaml `
   > vaicom-test-results.json 2>&1

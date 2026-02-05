@@ -304,7 +304,7 @@ Test coverage:
 ### Live Test Harness
 
 ```powershell
-cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test -- \
+cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- \
   --batch --timeout-ms 15000 \
   --expect core/tests/scenarios/vaicom-live-arco11.yaml
 ```
@@ -455,7 +455,7 @@ Select-String -Path "C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Scripts\
 ### Quick Test
 
 ```powershell
-cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test -- \
+cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- \
   --batch --timeout-ms 5000
 ```
 
