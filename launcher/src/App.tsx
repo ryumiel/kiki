@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Overlay } from "./components/overlay";
+import * as coreApi from "./core/coreApi";
 import "./App.css";
 
 // Interfaces matching Rust structs
@@ -120,6 +121,8 @@ function App() {
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
   const [audioCaptureStatus, setAudioCaptureStatus] = useState<AudioCaptureStatus | null>(null);
   const [pttState, setPttState] = useState<PttState | null>(null);
+  const [coreState, setCoreState] = useState<unknown | null>(null);
+  const [coreConnected, setCoreConnected] = useState(false);
 
   const handleInstall = async () => {
     setInstalling(true);
@@ -167,6 +170,34 @@ function App() {
       }
     }, 2000);
     return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const pollCoreApi = async () => {
+      try {
+        const [health, state] = await Promise.all([
+          coreApi.getHealth(),
+          coreApi.getState(),
+        ]);
+        if (cancelled) return;
+        void health;
+        setCoreState(state);
+        setCoreConnected(true);
+      } catch {
+        if (cancelled) return;
+        setCoreConnected(false);
+        setCoreState(null);
+      }
+    };
+
+    pollCoreApi();
+    const interval = setInterval(pollCoreApi, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, []);
 
   useEffect(() => {
@@ -298,6 +329,12 @@ function App() {
                 {dcsInfo?.installed ? "Detected" : "Not Found"}
               </span>
             </div>
+            <div className="status-item">
+              <span className="label">Core HTTP API</span>
+              <span className={`value ${coreConnected ? "ok" : "error"}`}>
+                {coreConnected ? "Connected" : "Disconnected"}
+              </span>
+            </div>
             {dcsInfo?.installed && (
               <>
                 <div className="status-item">
@@ -325,6 +362,17 @@ function App() {
             {renderProcessRow("Core Service", "Core", "start_core", "stop_core")}
             {renderProcessRow("Agent Service", "Agent", "start_agent", "stop_agent")}
           </div>
+        </div>
+
+        <div className="panel">
+          <h2>Core State</h2>
+          {coreConnected && coreState ? (
+            <pre className="code-block">
+              {JSON.stringify(coreState, null, 2)}
+            </pre>
+          ) : (
+            <p className="placeholder">Core API disconnected.</p>
+          )}
         </div>
       </div>
     );
