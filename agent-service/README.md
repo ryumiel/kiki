@@ -11,7 +11,7 @@ The Agent Service is the "AI Lane" of the Jarvis system. It orchestrates voice i
 The Agent Service acts primarily as a WebSocket client to the Core.
 - **Target**: `ws://127.0.0.1:7200` (Canonical Core Port)
 - **Protocol**: JSON IPC with `{ type, payload }` envelope.
-- **Contracts**: Governed by [shared/contracts/](../shared/contracts/).
+- **Contracts**: Governed by [contracts/](../contracts/).
 
 ## Dependencies
 - **Runtime**: Node.js 18+

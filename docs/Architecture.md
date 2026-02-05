@@ -9,4 +9,4 @@ For module-specific deep dives, please refer to the respective source directorie
 - **Rust Core**: See `core/README.md` (if available) or `docs/arch/`
 - **Agent Service**: See `agent-service/README.md`
 - **VAICOM Integration**: [docs/vaicom/README.md](vaicom/README.md)
-- **IPC & Contracts**: [shared/contracts/](../shared/contracts/)
+- **IPC & Contracts**: [contracts/](../contracts/)

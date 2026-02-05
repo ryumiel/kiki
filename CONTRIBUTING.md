@@ -15,7 +15,7 @@ Please refer to [AGENTS.md](AGENTS.md) for detailed instructions on:
 Before submitting a Pull Request, please ensure you have completed the following documentation tasks:
 
 - **Interface changed?**
-  - Update authoritative JSON schemas in `shared/contracts/`.
+  - Update authoritative JSON schemas in `contracts/`.
   - Update WebSocket protocol and message definitions in `docs/ipc/`.
   - Update relevant end-to-end tests in `tests/e2e/`.
 - **Docs or code moved?**

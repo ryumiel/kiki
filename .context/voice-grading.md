@@ -33,4 +33,4 @@ Executions are blocked if prerequisites fail:
 ## Pointers
 - Specs: [docs/specs/comms-intents.md](../docs/specs/comms-intents.md)
 - Implementation: `core/src/vaicom/intents.rs`
-- Contracts: [shared/contracts/](../shared/contracts/)
+- Contracts: [contracts/](../contracts/)

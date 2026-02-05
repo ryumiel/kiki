@@ -214,7 +214,7 @@ Sprint 4 completes the Jester voice control integration by connecting the xAI vo
 ### What Was Implemented
 
 - **Contract Updates**: Added 20 JESTER intents to shared contracts
-  - `shared/contracts/intents.json` - Source of truth with jester section
+- `contracts/intents.json` - Source of truth with jester section
   - `agent-service/src/contracts/index.ts` - Generated TypeScript JESTER_INTENTS
   - `core/src/contracts/mod.rs` - Generated Rust JESTER_INTENTS
 
@@ -263,7 +263,7 @@ Sprint 4 completes the Jester voice control integration by connecting the xAI vo
 
 | File | Action | Lines |
 |------|--------|-------|
-| `shared/contracts/intents.json` | MODIFY | +22 (jester section) |
+| `contracts/intents.json` | MODIFY | +22 (jester section) |
 | `scripts/generate-contracts.js` | MODIFY | +5 (jester generation) |
 | `agent-service/src/contracts/index.ts` | GENERATE | +25 (JESTER_INTENTS) |
 | `agent-service/src/agent/jester-handler.ts` | CREATE | 44 lines |

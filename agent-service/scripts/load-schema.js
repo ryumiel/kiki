@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 
 const rootDir = path.resolve(__dirname, "../..");
-const contractsDir = path.join(rootDir, "shared", "contracts");
+const contractsDir = path.join(rootDir, "contracts");
 
 const loadSchema = (file) => {
   const schemaPath = path.join(contractsDir, file);

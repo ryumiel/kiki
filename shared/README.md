@@ -8,7 +8,7 @@ communication. It ensures that the Rust Core and Node.js Agent agree on message
 structures, intents, and validation logic.
 
 ## Authoritative Contracts
-The files in `shared/contracts/` are the **primary source of truth**. 
+The files in `contracts/` are the **primary source of truth**. 
 Do not restate these fields in other documentation.
 
 | File | Description |

@@ -13,7 +13,7 @@ This document details the internal design and data flow of the Rust Core service
 ### 2. IPC Lane (Bidirectional)
 1. **Agent Service** initiates a WebSocket connection to port `7200`.
 2. `AgentSession` (in `src/transport/ws.rs`) handles serialization via `AgentEnvelope`.
-3. `ToolRequest` payloads are validated against [shared/contracts/](../shared/contracts/) schemas.
+3. `ToolRequest` payloads are validated against [contracts/](../contracts/) schemas.
 4. Core executes the intent and returns a `ToolResponse`.
 
 ### 3. VAICOM Lane (Outbound/Inbound)

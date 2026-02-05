@@ -31,7 +31,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `core/`: Rust Core source (logic for telemetry, VAICOM, and system tools).
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri-based desktop app for overlays and control.
-- `shared/contracts/`: Authoritative JSON schemas for IPC ([shared/contracts/](shared/contracts/)).
+- `contracts/`: Authoritative JSON schemas for IPC ([contracts/](contracts/)).
 - `docs/arch/`: Architecture diagrams and design principles ([docs/arch/](docs/arch/)).
 - `docs/ipc/`: WebSocket protocol and message definitions ([docs/ipc/](docs/ipc/)).
 - `docs/specs/`: Intent specifications and grading rubrics ([docs/specs/](docs/specs/)).
@@ -60,7 +60,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
     - Create `docs/design/*.md` for each major feature before implementation.
     - Update `docs/roadmap/README.md` when phases are completed.
     - Archive completed planning docs to `docs/archive/`.
-- **Docs are contract-first**: link to `shared/contracts/` schemas; do not restate fields.
+- **Docs are contract-first**: link to `contracts/` schemas; do not restate fields.
 - **Relative Links**: All markdown links must be relative to the source file; do not add links that start with a leading slash.
 
 ## Windows Toolchain Notes

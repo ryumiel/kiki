@@ -12,7 +12,7 @@ npm run test:watch
 ```
 
 ## Contract Validation
-The Agent Service strictly enforces IPC contracts defined in the [shared/contracts](../../shared/contracts) directory.
+The Agent Service strictly enforces IPC contracts defined in the [contracts](../../contracts) directory.
 
 ```bash
 # Validate local implementation against JSON schemas

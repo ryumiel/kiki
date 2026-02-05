@@ -89,7 +89,7 @@ DCS World                                     Naval Aviation Core
 ## Authoritative Resources
 
 - **Communication Protocol**: See [IPC Documentation](../ipc/core-agent.md) for WebSocket and JSON schema details.
-- **Authoritative Contracts**: All message fields are defined in [shared/contracts/](../../shared/contracts/). **Do not restate schema fields here.**
+- **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). **Do not restate schema fields here.**
 - **VAICOM Integration**: Detailed protocol and integration notes are in [docs/vaicom/README.md](../vaicom/README.md).
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
 

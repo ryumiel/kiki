@@ -8,7 +8,7 @@
 5. **Feedback Loop**: `tool_response` messages from the Core update the agent state and/or trigger TTS feedback.
 
 ## Key Decisions
-- **Contract-First**: All IPC messages are validated against JSON schemas in [shared/contracts/](../shared/contracts/) using AJV before dispatch.
+- **Contract-First**: All IPC messages are validated against JSON schemas in [contracts/](../contracts/) using AJV before dispatch.
 - **xAI Grok Realtime**: Chosen for low-latency, high-fidelity aviation intent recognition and natural TTS.
 - **Decoupled Logic**: Intent recognition is isolated from transport logic to allow for easy testing and multiple input sources (voice/text).
 

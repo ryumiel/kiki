@@ -12,7 +12,7 @@
 - How do I integrate with VAICOM PRO? → [docs/vaicom/README.md](docs/vaicom/README.md)
 - Where is the DCS-BIOS protocol reference? → [third_party/dcs-bios/README.md](third_party/dcs-bios/README.md)
 - What are the supported comm intent specifications? → [docs/specs/comms-intents.md](docs/specs/comms-intents.md)
-- Where are the checklist definitions and steps? → [shared/contracts/checklists.json](shared/contracts/checklists.json)
+- Where are the checklist definitions and steps? → [contracts/checklists.json](contracts/checklists.json)
 - How do I run tests for the Rust Core? → [core/tests/README.md](core/tests/README.md)
 - How do I run tests for the Agent Service? → [agent-service/tests/README.md](agent-service/tests/README.md)
 - Where are the end-to-end integration tests? → [launcher/e2e/playwright.config.ts](launcher/e2e/playwright.config.ts)

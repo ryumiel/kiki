@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 
 const rootDir = path.resolve(__dirname, "..");
-const contractsDir = path.join(rootDir, "shared", "contracts");
+const contractsDir = path.join(rootDir, "contracts");
 
 const readJson = (file) =>
   JSON.parse(fs.readFileSync(path.join(contractsDir, file), "utf8"));

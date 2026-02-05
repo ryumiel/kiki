@@ -12,7 +12,7 @@
    - It must contain the “golden path” (end-to-end flow) and a minimal repo map.
 2. **One source of truth for “where is X?”:** `MAP.md` at repo root.  
    - Optional `INDEX.json` is allowed **only** if generated from `MAP.md` (no drift).
-3. **Contract‑first cross‑module interfaces:** authoritative schemas live in `shared/contracts/`.  
+3. **Contract‑first cross‑module interfaces:** authoritative schemas live in `contracts/`.
    - Human-readable IPC documentation in `/docs/ipc/` must **reference** contracts (no duplicated field lists).
 4. **Breadcrumb docs per module:** every major module owns a predictable mini-doc set:
    - `<module>/README.md` (What/Why)
@@ -30,7 +30,7 @@ Your repo **must** have:
 - `MAP.md` (root) — canonical index (“question → best file”)
 - `/docs/arch/` — architecture and design notes (system-level)
 - `/docs/ipc/` — protocols, message sequences, and examples (references contracts)
-- `/shared/contracts/` — schemas/contracts (authoritative)
+- `/contracts/` — schemas/contracts (authoritative)
 
 Your repo **should** have (recommended):
 
@@ -83,7 +83,7 @@ If a project already uses `PROJECT_CONTEXT.md`, keep it as a **thin alias** (e.g
 
 **Must include:**
 - Human-readable overview of the protocol(s)
-- Links to the authoritative schemas in `shared/contracts/`
+- Links to the authoritative schemas in `contracts/`
 - **Examples:** real message payloads and **sequence** examples (request/response, event streams)
 
 **Rule:**  
@@ -91,7 +91,7 @@ Do not duplicate contract field definitions in prose. Prose should explain inten
 
 ---
 
-### 3.4 `shared/contracts/` (authoritative schemas)
+### 3.4 `contracts/` (authoritative schemas)
 
 **Purpose:** Single source of truth for interfaces and cross-module contracts.
 
@@ -134,7 +134,7 @@ Each major module should include:
 
 ### 4.1 No duplicate sources of truth
 If something is authoritative, it must live in exactly one place:
-- Interfaces → `shared/contracts/`
+- Interfaces → `contracts/`
 - “Where is X?” → `MAP.md`
 - Agent entry point → `AGENTS.md`
 
@@ -142,7 +142,7 @@ If something is authoritative, it must live in exactly one place:
 Every PR should answer these before merging:
 
 - **Interface changed?**  
-  - Update `shared/contracts/` schema(s)  
+- Update `contracts/` schema(s)
   - Update `/docs/ipc/` explanations and examples  
   - Update any e2e scenarios affected
 - **Docs/code moved or new major path added?**  
@@ -187,7 +187,7 @@ Every PR should answer these before merging:
 - /docs/arch/ — system architecture, decisions
 - /docs/ipc/ — protocol docs + examples
 - /docs/specs/ — domain + feature specs (if present)
-- /shared/contracts/ — authoritative schemas
+- /contracts/ — authoritative schemas
 - /tests/e2e/ — end-to-end scenarios (if present)
 - /.context/ — deep dives (if present)
 
@@ -207,7 +207,7 @@ Top docs:
 
 - How do I run the project locally? → AGENTS.md
 - What is the overall architecture? → docs/arch/overview.md
-- Where are the interface contracts? → shared/contracts/
+- Where are the interface contracts? → contracts/
 - How does module A talk to module B? → docs/ipc/<protocol>.md
 - How do I run end-to-end tests? → tests/e2e/README.md
 - Where is the <feature> spec? → docs/specs/<feature>.md
@@ -222,7 +222,7 @@ Top docs:
 <What this protocol is for>
 
 ## Contract(s)
-- shared/contracts/<schema-file>
+- contracts/<schema-file>
 
 ## Message types (high-level)
 - <Type A>: <intent>
@@ -269,7 +269,7 @@ Example payloads:
 
 1. Add `AGENTS.md` (root) using the template; keep it navigational.
 2. Add `MAP.md` (root) and map the top ~20 questions.
-3. Identify cross-module interfaces; move/define schemas under `shared/contracts/`.
+3. Identify cross-module interfaces; move/define schemas under `contracts/`.
 4. Write `/docs/ipc/` pages that reference schemas and include sequences/examples.
 5. Add breadcrumb docs to major modules.
 6. Create `/.context/` notes only for truly tricky areas (and link them).

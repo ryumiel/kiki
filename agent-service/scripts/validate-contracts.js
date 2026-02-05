@@ -3,7 +3,7 @@ const path = require("path");
 const Ajv2020 = require("ajv/dist/2020");
 
 const rootDir = path.resolve(__dirname, "../..");
-const contractsDir = path.join(rootDir, "shared", "contracts");
+const contractsDir = path.join(rootDir, "contracts");
 
 const loadJson = (file) => JSON.parse(fs.readFileSync(path.join(contractsDir, file), "utf8"));
 

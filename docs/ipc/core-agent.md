@@ -4,15 +4,15 @@
 The Core-Agent IPC facilitates bidirectional communication between the **Rust Core** (local system orchestrator) and the **Agent Service** (Node.js/TypeScript intelligence layer). It handles tool execution requests, real-time DCS telemetry, voice transcripts, and UI overlay updates.
 
 ## Contract(s)
-Message structures are governed by JSON schemas in `shared/contracts/`. Do not restate fields here; refer to the authoritative schemas:
-- [Tool Request](../../shared/contracts/tool-request.schema.json)
-- [Tool Response](../../shared/contracts/tool-response.schema.json)
-- [Overlay Payload](../../shared/contracts/overlay-payload.schema.json)
+Message structures are governed by JSON schemas in `contracts/`. Do not restate fields here; refer to the authoritative schemas:
+- [Tool Request](../../contracts/tool-request.schema.json)
+- [Tool Response](../../contracts/tool-response.schema.json)
+- [Overlay Payload](../../contracts/overlay-payload.schema.json)
 
 ## Message Types
-- **tool_request**: Sent by the Agent Service to request a system action (e.g., "Reset Seat", "Toggle Overlay"). Payload: [ToolRequest](../../shared/contracts/tool-request.schema.json).
-- **tool_response**: Sent by the Core to acknowledge or return results of a tool execution. Payload: [ToolResponse](../../shared/contracts/tool-response.schema.json).
-- **overlay**: Sent by the Core to update the desktop/VR overlay state (e.g., comm cards, checklist progress). Payload: [OverlayPayload](../../shared/contracts/overlay-payload.schema.json).
+- **tool_request**: Sent by the Agent Service to request a system action (e.g., "Reset Seat", "Toggle Overlay"). Payload: [ToolRequest](../../contracts/tool-request.schema.json).
+- **tool_response**: Sent by the Core to acknowledge or return results of a tool execution. Payload: [ToolResponse](../../contracts/tool-response.schema.json).
+- **overlay**: Sent by the Core to update the desktop/VR overlay state (e.g., comm cards, checklist progress). Payload: [OverlayPayload](../../contracts/overlay-payload.schema.json).
 
 ## Sequences
 

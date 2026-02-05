@@ -11,7 +11,7 @@ The Core Service acts as the authoritative local state manager. It parses raw te
 - **Port**: `7200`
 - **Protocol**: JSON over WebSocket
 - **Envelope**: `{ type: string, payload: object }`
-- **Contracts**: Message shapes are defined in [shared/contracts/](../shared/contracts/). See [IPC Documentation](../docs/ipc/core-agent.md) for sequence details.
+- **Contracts**: Message shapes are defined in [contracts/](../contracts/). See [IPC Documentation](../docs/ipc/core-agent.md) for sequence details.
 
 ### VAICOM Integration (UDP)
 - **Commands**: Port `33491`
@@ -26,7 +26,7 @@ The Core Service acts as the authoritative local state manager. It parses raw te
 ## Dependencies
 - **DCS-BIOS**: Required for cockpit telemetry.
 - **VAICOM Pro Lua Scripts**: Required for communication automation.
-- **shared/contracts**: Authoritative JSON schemas for IPC.
+- **contracts**: Authoritative JSON schemas for IPC.
 
 ## Quickstart
 ```bash
