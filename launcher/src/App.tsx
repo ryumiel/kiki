@@ -6,16 +6,14 @@ import * as coreApi from "./core/coreApi";
 import "./App.css";
 
 // Interfaces matching Rust structs
-interface ScriptsStatus {
-  vaicom_installed: boolean;
-}
-
-interface DcsInfo {
-  installed: boolean;
-  install_path: string | null;
-  version: string | null;
-  branch: string | null;
-  scripts_status: ScriptsStatus;
+interface CoreState {
+  dcs: {
+    connected: boolean;
+  };
+  vaicom: {
+    enabled: boolean;
+    connected: boolean;
+  };
 }
 
 interface AudioDevice {
@@ -86,7 +84,7 @@ interface Settings {
   services: ServiceSettings;
 }
 
-type Tab = "status" | "settings" | "dcs" | "audio" | "overlay";
+type Tab = "status" | "settings" | "audio" | "overlay";
 
 function App() {
   const [activeTab, setActiveTab] = useState<Tab>("status");
@@ -109,56 +107,16 @@ function App() {
   }, []);
 
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [dcsInfo, setDcsInfo] = useState<DcsInfo | null>(null);
   const [processStatus, setProcessStatus] = useState<ProcessStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [installing, setInstalling] = useState(false);
-  const [restoring, setRestoring] = useState(false);
-  const [scriptStatus, setScriptStatus] = useState<{success: boolean, message: string} | null>(null);
   
   const [inputDevices, setInputDevices] = useState<AudioDevice[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
   const [audioCaptureStatus, setAudioCaptureStatus] = useState<AudioCaptureStatus | null>(null);
   const [pttState, setPttState] = useState<PttState | null>(null);
-  const [coreState, setCoreState] = useState<unknown | null>(null);
+  const [coreState, setCoreState] = useState<CoreState | null>(null);
   const [coreConnected, setCoreConnected] = useState(false);
-
-  const handleInstall = async () => {
-    setInstalling(true);
-    setScriptStatus(null);
-    try {
-      await invoke("install_vaicom_scripts");
-      setScriptStatus({ success: true, message: "Scripts installed successfully." });
-      const updatedInfo = await invoke<DcsInfo>("detect_dcs");
-      setDcsInfo(updatedInfo);
-    } catch (e) {
-        setScriptStatus({ 
-            success: false, 
-            message: `Installation failed: ${typeof e === 'string' ? e : JSON.stringify(e)}` 
-        });
-    } finally {
-      setInstalling(false);
-    }
-  };
-
-  const handleRestore = async () => {
-    setRestoring(true);
-    setScriptStatus(null);
-    try {
-      await invoke("restore_dcs_scripts");
-      setScriptStatus({ success: true, message: "Original scripts restored." });
-      const updatedInfo = await invoke<DcsInfo>("detect_dcs");
-      setDcsInfo(updatedInfo);
-    } catch (e) {
-      setScriptStatus({ 
-          success: false, 
-          message: `Restore failed: ${typeof e === 'string' ? e : JSON.stringify(e)}` 
-      });
-    } finally {
-      setRestoring(false);
-    }
-  };
 
   useEffect(() => {
     const interval = setInterval(async () => {
@@ -183,7 +141,7 @@ function App() {
         ]);
         if (cancelled) return;
         void health;
-        setCoreState(state);
+        setCoreState(state as CoreState);
         setCoreConnected(true);
       } catch {
         if (cancelled) return;
@@ -203,13 +161,11 @@ function App() {
   useEffect(() => {
     async function loadData() {
       try {
-        const [loadedSettings, loadedDcsInfo, devices] = await Promise.all([
+        const [loadedSettings, devices] = await Promise.all([
           invoke<Settings>("get_settings"),
-          invoke<DcsInfo>("detect_dcs"),
           invoke<AudioDevice[]>("get_input_devices"),
         ]);
         setSettings(loadedSettings);
-        setDcsInfo(loadedDcsInfo);
         setInputDevices(devices);
         const defaultDevice = devices.find(d => d.is_default);
         if (defaultDevice) {
@@ -261,6 +217,17 @@ function App() {
   };
 
   const renderStatusTab = () => {
+    const dcsConnected = coreState?.dcs?.connected ?? false;
+    const vaicomEnabled = coreState?.vaicom?.enabled ?? false;
+    const vaicomConnected = coreState?.vaicom?.connected ?? false;
+    const dcsStatusLabel = coreConnected ? (dcsConnected ? "Connected" : "Disconnected") : "Unknown";
+    const dcsStatusClass = coreConnected ? (dcsConnected ? "ok" : "error") : "warning";
+    const vaicomStatusLabel = coreConnected
+      ? (vaicomConnected ? "Connected" : vaicomEnabled ? "Enabled" : "Disabled")
+      : "Unknown";
+    const vaicomStatusClass = coreConnected
+      ? (vaicomConnected ? "ok" : vaicomEnabled ? "warning" : "error")
+      : "warning";
     const renderProcessRow = (label: string, name: string, startCmd: string, stopCmd: string) => {
       const proc = processStatus.find(p => p.name === name);
       let statusText = "Unknown";
@@ -324,9 +291,9 @@ function App() {
           <h2>System Status</h2>
           <div className="status-grid">
             <div className="status-item">
-              <span className="label">DCS Installation</span>
-              <span className={`value ${dcsInfo?.installed ? "ok" : "error"}`}>
-                {dcsInfo?.installed ? "Detected" : "Not Found"}
+              <span className="label">DCS Connection</span>
+              <span className={`value ${dcsStatusClass}`}>
+                {dcsStatusLabel}
               </span>
             </div>
             <div className="status-item">
@@ -335,24 +302,12 @@ function App() {
                 {coreConnected ? "Connected" : "Disconnected"}
               </span>
             </div>
-            {dcsInfo?.installed && (
-              <>
-                <div className="status-item">
-                  <span className="label">Version</span>
-                  <span className="value">{dcsInfo?.version || "Unknown"}</span>
-                </div>
-                <div className="status-item">
-                  <span className="label">Branch</span>
-                  <span className="value">{dcsInfo?.branch || "Unknown"}</span>
-                </div>
-                <div className="status-item">
-                  <span className="label">VAICOM Scripts</span>
-                  <span className={`value ${dcsInfo?.scripts_status.vaicom_installed ? "ok" : "warning"}`}>
-                    {dcsInfo?.scripts_status.vaicom_installed ? "Installed" : "Not Found"}
-                  </span>
-                </div>
-              </>
-            )}
+            <div className="status-item">
+              <span className="label">VAICOM</span>
+              <span className={`value ${vaicomStatusClass}`}>
+                {vaicomStatusLabel}
+              </span>
+            </div>
           </div>
         </div>
         
@@ -388,62 +343,6 @@ function App() {
       ) : (
         <p>No settings loaded.</p>
       )}
-    </div>
-  );
-
-  const renderDcsTab = () => (
-    <div className="tab-content dcs-tab">
-      <h2>DCS Integration</h2>
-      <div className="panel">
-        <h3>Paths</h3>
-        <p><strong>Install Path:</strong> {dcsInfo?.install_path || "Not detected"}</p>
-        <p><strong>Scripts Status:</strong> {dcsInfo?.scripts_status.vaicom_installed ? "Ready" : "Missing VAICOM scripts"}</p>
-      </div>
-
-      <div className="panel">
-        <h3>Script Management</h3>
-        <div className="warning-box" style={{ 
-            backgroundColor: '#3b2e04', 
-            color: '#ffd700', 
-            padding: '10px', 
-            borderRadius: '4px',
-            marginBottom: '15px',
-            border: '1px solid #7a6009'
-        }}>
-          ⚠️ <strong>Admin Privileges Required:</strong> Installing scripts will trigger a Windows UAC prompt to allow file modifications in the DCS directory.
-        </div>
-        
-        <div className="button-group" style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
-          <button 
-            className="control-btn start"
-            onClick={handleInstall}
-            disabled={!dcsInfo?.installed || installing || restoring}
-            style={{ opacity: (!dcsInfo?.installed || installing || restoring) ? 0.6 : 1 }}
-          >
-            {installing ? 'Installing...' : 'Install VAICOM Scripts'}
-          </button>
-          <button 
-            className="control-btn stop"
-            onClick={handleRestore}
-            disabled={!dcsInfo?.installed || restoring || installing}
-             style={{ opacity: (!dcsInfo?.installed || restoring || installing) ? 0.6 : 1 }}
-          >
-            {restoring ? 'Restoring...' : 'Restore Original Scripts'}
-          </button>
-        </div>
-
-        {scriptStatus && (
-          <div className={`status-message ${scriptStatus.success ? 'ok' : 'error'}`} style={{
-              padding: '10px',
-              borderRadius: '4px',
-              backgroundColor: scriptStatus.success ? 'rgba(40, 167, 69, 0.2)' : 'rgba(220, 53, 69, 0.2)',
-              color: scriptStatus.success ? '#28a745' : '#dc3545',
-              border: `1px solid ${scriptStatus.success ? '#28a745' : '#dc3545'}`
-          }}>
-            {scriptStatus.message}
-          </div>
-        )}
-      </div>
     </div>
   );
 
@@ -638,12 +537,6 @@ function App() {
           Settings
         </button>
         <button 
-          className={activeTab === "dcs" ? "active" : ""} 
-          onClick={() => setActiveTab("dcs")}
-        >
-          DCS Scripts
-        </button>
-        <button 
           className={activeTab === "audio" ? "active" : ""} 
           onClick={() => setActiveTab("audio")}
         >
@@ -660,7 +553,6 @@ function App() {
       <div className="content-area">
         {activeTab === "status" && renderStatusTab()}
         {activeTab === "settings" && renderSettingsTab()}
-        {activeTab === "dcs" && renderDcsTab()}
         {activeTab === "audio" && renderAudioTab()}
         {activeTab === "overlay" && renderOverlayTab()}
       </div>

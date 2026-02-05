@@ -275,10 +275,6 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             settings::get_settings,
             settings::save_settings,
-            dcs::detect_dcs,
-            dcs::get_dcs_saved_games_path,
-            dcs::install_vaicom_scripts,
-            dcs::restore_dcs_scripts,
             audio::devices::get_input_devices,
             audio::devices::get_output_devices,
             show_window,
