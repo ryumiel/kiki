@@ -6,11 +6,11 @@
 //! 3. Waits for matching events within a timeout
 //! 4. Records evidence (sent command, received events)
 
-use naval_aviation_core::vaicom::client::VaicomClient;
-use naval_aviation_core::vaicom::intents::INTENT_TO_VAICOM;
+use crate::vaicom::client::VaicomClient;
+use crate::vaicom::intents::INTENT_TO_VAICOM;
 use crate::live_test::expectations::CommandTest;
 use crate::live_test::results::CheckResult;
-use naval_aviation_core::vaicom::protocol::RadioEvent;
+use crate::vaicom::protocol::RadioEvent;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 

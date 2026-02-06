@@ -23,7 +23,7 @@ use jarvis_utils::live_test::{
     capture_vaicom_state, capture_vaicom_state_debug, CheckResult, ExpectationsLoader,
     LiveTestExpectations, LiveTestRepl, LiveTestResult,
 };
-use naval_aviation_core::vaicom::radio::VaicomRadioState;
+use jarvis_utils::vaicom::radio::VaicomRadioState;
 use std::process::ExitCode;
 use std::time::Duration;
 

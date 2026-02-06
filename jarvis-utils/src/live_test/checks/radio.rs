@@ -1,5 +1,5 @@
 use crate::live_test::results::CheckResult;
-use naval_aviation_core::vaicom::radio::VaicomRadioState;
+use crate::vaicom::radio::VaicomRadioState;
 
 pub struct RadioFrequencyCheck;
 
@@ -40,10 +40,10 @@ impl RadioFrequencyCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use naval_aviation_core::vaicom::chunks::RadioInfo;
+    use crate::vaicom::chunks::RadioInfo;
 
     fn make_mock_radio_state(freqs: Vec<f64>) -> VaicomRadioState {
-        use naval_aviation_core::vaicom::chunks::Chunk2Payload;
+        use crate::vaicom::chunks::Chunk2Payload;
         let radios = freqs
             .into_iter()
             .map(|f| RadioInfo {

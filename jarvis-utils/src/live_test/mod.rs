@@ -8,13 +8,13 @@ pub use expectations::{CommandTest, ExpectationsLoader, LiveTestExpectations};
 pub use repl::LiveTestRepl;
 pub use results::{CheckResult, LiveTestResult};
 
-use naval_aviation_core::vaicom::chunks::{
+use crate::vaicom::chunks::{
     Chunk10Payload, Chunk11Payload, Chunk1Payload, Chunk2Payload, Chunk3Payload, Chunk4Payload,
     Chunk5Payload, Chunk6Payload, Chunk7Payload, Chunk8Payload, Chunk9Payload,
 };
-use naval_aviation_core::vaicom::protocol::{StateChunk, VaicomCommand};
-use naval_aviation_core::vaicom::state::VaicomState;
-use naval_aviation_core::vaicom::{VAICOM_DEFAULT_PORT, VAICOM_STATE_PORT};
+use crate::vaicom::protocol::{StateChunk, VaicomCommand};
+use crate::vaicom::state::VaicomState;
+use crate::vaicom::{VAICOM_DEFAULT_PORT, VAICOM_STATE_PORT};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 

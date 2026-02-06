@@ -1,6 +1,6 @@
 use crate::live_test::results::CheckResult;
-use naval_aviation_core::vaicom::protocol::{StateChunk, VaicomCommand};
-use naval_aviation_core::vaicom::VAICOM_DEFAULT_PORT;
+use crate::vaicom::protocol::{StateChunk, VaicomCommand};
+use crate::vaicom::VAICOM_DEFAULT_PORT;
 use std::net::UdpSocket;
 use std::time::Duration;
 
