@@ -1,0 +1,10 @@
+# Cross-compile configuration for DCS World (Windows)
+# This config enables building Windows executables from any platform
+
+[target.x86_64-pc-windows-msvc]
+linker = "lld-link"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+# Uncomment to make Windows the default target (for dedicated build machines)
+# [build]
+# target = "x86_64-pc-windows-msvc"
