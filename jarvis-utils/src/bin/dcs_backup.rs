@@ -1,0 +1,189 @@
+use clap::{Parser, Subcommand};
+use jarvis_utils::backup::{
+    backup_scripts, detect_backup_state, list_backups, BackupConfig, BackupState,
+};
+use jarvis_utils::patcher::{detect_dcs_installation, DcsInstallation};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser, Debug)]
+#[command(name = "dcs-backup")]
+#[command(about = "Backup and restore DCS World Lua scripts")]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+
+    #[arg(long, help = "DCS installation root path")]
+    dcs_root: Option<PathBuf>,
+
+    #[arg(long, help = "Saved Games DCS folder")]
+    saved_games: Option<PathBuf>,
+
+    #[arg(long, help = "Backup directory (default: .dcs-backups/)")]
+    backup_dir: Option<PathBuf>,
+
+    #[arg(long, short, help = "Verbose output")]
+    verbose: bool,
+
+    #[arg(long, help = "Dry run (show what would be done)")]
+    dry_run: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    Status,
+    Backup {
+        #[arg(long, help = "Backup state: original, patched, or auto")]
+        state: Option<String>,
+    },
+    List,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    let dcs = match cli.dcs_root.zip(cli.saved_games) {
+        Some((root, saved)) => DcsInstallation {
+            root,
+            saved_games: saved,
+            version: jarvis_utils::patcher::DcsVersion::OpenBeta,
+        },
+        None => match detect_dcs_installation() {
+            Some(dcs) => dcs,
+            None => {
+                eprintln!("ERROR: Could not auto-detect DCS installation.");
+                eprintln!("Use --dcs-root and --saved-games to specify paths.");
+                return ExitCode::from(1);
+            }
+        },
+    };
+
+    let backup_dir = cli
+        .backup_dir
+        .unwrap_or_else(|| PathBuf::from(".dcs-backups"));
+
+    if cli.verbose {
+        println!("DCS Root: {:?}", dcs.root);
+        println!("Saved Games: {:?}", dcs.saved_games);
+        println!("Backup Directory: {:?}", backup_dir);
+    }
+
+    match cli.command {
+        Commands::Status => handle_status(&dcs),
+        Commands::Backup { state } => {
+            handle_backup(&dcs, &backup_dir, state, cli.dry_run, cli.verbose)
+        }
+        Commands::List => handle_list(&backup_dir),
+    }
+}
+
+fn handle_status(dcs: &DcsInstallation) -> ExitCode {
+    println!("DCS Installation Status");
+    println!("  Root: {:?}", dcs.root);
+    println!("  Saved Games: {:?}", dcs.saved_games);
+    println!("  Version: {:?}", dcs.version);
+
+    let scripts_dir = dcs.root.join("Scripts");
+    if !scripts_dir.exists() {
+        println!("  Scripts directory: NOT FOUND");
+        return ExitCode::from(1);
+    }
+
+    let state = detect_backup_state(&scripts_dir);
+    let state_str = match state {
+        BackupState::Original => "Original (untouched)",
+        BackupState::Patched => "Patched (VAICOM detected)",
+        BackupState::Unknown => "Unknown",
+    };
+    println!("  Scripts state: {}", state_str);
+
+    ExitCode::SUCCESS
+}
+
+fn handle_backup(
+    dcs: &DcsInstallation,
+    backup_dir: &PathBuf,
+    state_arg: Option<String>,
+    dry_run: bool,
+    verbose: bool,
+) -> ExitCode {
+    let state = match state_arg.as_deref() {
+        Some("original") => BackupState::Original,
+        Some("patched") => BackupState::Patched,
+        Some("auto") | None => BackupState::Unknown,
+        Some(s) => {
+            eprintln!(
+                "ERROR: Invalid state '{}'. Use: original, patched, or auto",
+                s
+            );
+            return ExitCode::from(1);
+        }
+    };
+
+    if dry_run {
+        println!("DRY RUN: Would create backup");
+        println!("  Source: {:?}", dcs.root.join("Scripts"));
+        println!("  Target: {:?}", backup_dir);
+        println!("  State: {:?}", state);
+        return ExitCode::SUCCESS;
+    }
+
+    let config = BackupConfig {
+        dcs_root: dcs.root.clone(),
+        saved_games: dcs.saved_games.clone(),
+        backup_dir: backup_dir.clone(),
+        state,
+    };
+
+    println!("Creating backup...");
+    match backup_scripts(&config) {
+        Ok(result) => {
+            println!("Backup complete!");
+            println!("  Location: {:?}", result.backup_path);
+            println!("  Files: {}", result.file_count);
+            println!("  Size: {} bytes", result.total_size_bytes);
+            if verbose {
+                println!(
+                    "  Size (MB): {:.2}",
+                    result.total_size_bytes as f64 / 1_048_576.0
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ERROR: Backup failed: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn handle_list(backup_dir: &PathBuf) -> ExitCode {
+    if !backup_dir.exists() {
+        println!("No backups found at {:?}", backup_dir);
+        return ExitCode::SUCCESS;
+    }
+
+    let backups = list_backups(backup_dir);
+    if backups.is_empty() {
+        println!("No backups found");
+        return ExitCode::SUCCESS;
+    }
+
+    println!("Available Backups");
+    println!(
+        "{:<20} {:<10} {:<12} {:<10} {:>12}",
+        "Version", "Branch", "State", "Files", "Size (MB)"
+    );
+    println!("{}", "-".repeat(70));
+
+    for backup in backups {
+        let size_mb = backup.total_size_bytes as f64 / 1_048_576.0;
+        println!(
+            "{:<20} {:<10} {:<12} {:<10} {:>12.2}",
+            backup.version, backup.branch, backup.state, backup.file_count, size_mb
+        );
+    }
+
+    ExitCode::SUCCESS
+}

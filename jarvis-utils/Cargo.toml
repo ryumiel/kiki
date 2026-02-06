@@ -29,3 +29,7 @@ path = "src/bin/vaicom_patcher.rs"
 [[bin]]
 name = "vaicom-live-test"
 path = "src/bin/vaicom_live_test.rs"
+
+[[bin]]
+name = "dcs-backup"
+path = "src/bin/dcs_backup.rs"
