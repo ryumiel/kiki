@@ -78,6 +78,20 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 cargo build
 ```
 
+### WSL Cross-Compile (Linux → Windows)
+
+This project supports cross-compiling Windows executables from WSL/Linux:
+
+1. **Install Windows target**: `rustup target add x86_64-pc-windows-msvc`
+2. **Install linker**: `sudo apt install lld` (provides `lld-link`)
+3. **Build for Windows**: `cargo build --target x86_64-pc-windows-msvc`
+
+The project's `.cargo/config.toml` configures the linker automatically.
+Output binaries are Windows `.exe` files in `target/x86_64-pc-windows-msvc/`.
+
+> **Note**: For full Windows SDK support (complex Win32 APIs), consider [cargo-xwin](https://github.com/rust-cross/cargo-xwin).
+
+
 ## Troubleshooting
 
 ### "Address in use" error
