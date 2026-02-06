@@ -167,6 +167,19 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
         }
     }
 
+    let metadata = super::metadata::BackupMetadata {
+        version: version_info.version,
+        branch: version_info.branch,
+        state: state_str.to_string(),
+        timestamp: super::metadata::generate_timestamp(),
+        file_count,
+        total_size_bytes: total_size,
+        source_path: config.dcs_root.to_string_lossy().to_string(),
+    };
+
+    super::metadata::save_metadata(target_dir.parent().unwrap(), &metadata)
+        .map_err(|e| format!("Failed to save backup metadata: {}", e))?;
+
     Ok(BackupResult {
         file_count,
         total_size_bytes: total_size,

@@ -51,43 +51,51 @@ enum Commands {
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    let dcs = match cli.dcs_root.zip(cli.saved_games) {
-        Some((root, saved)) => DcsInstallation {
-            root,
-            saved_games: saved,
-            version: jarvis_utils::patcher::DcsVersion::OpenBeta,
-        },
-        None => match detect_dcs_installation() {
-            Some(dcs) => dcs,
-            None => {
-                eprintln!("ERROR: Could not auto-detect DCS installation.");
-                eprintln!("Use --dcs-root and --saved-games to specify paths.");
-                return ExitCode::from(1);
-            }
-        },
-    };
-
     let backup_dir = cli
         .backup_dir
         .unwrap_or_else(|| PathBuf::from(".dcs-backups"));
 
     if cli.verbose {
-        println!("DCS Root: {:?}", dcs.root);
-        println!("Saved Games: {:?}", dcs.saved_games);
         println!("Backup Directory: {:?}", backup_dir);
     }
 
     match cli.command {
-        Commands::Status => handle_status(&dcs),
-        Commands::Backup { state } => {
-            handle_backup(&dcs, &backup_dir, state, cli.dry_run, cli.verbose)
-        }
         Commands::List => handle_list(&backup_dir),
-        Commands::Restore {
-            version,
-            state,
-            force,
-        } => handle_restore(&dcs, &backup_dir, &version, &state, force),
+        _ => {
+            let dcs = match cli.dcs_root.zip(cli.saved_games) {
+                Some((root, saved)) => DcsInstallation {
+                    root,
+                    saved_games: saved,
+                    version: jarvis_utils::patcher::DcsVersion::OpenBeta,
+                },
+                None => match detect_dcs_installation() {
+                    Some(dcs) => dcs,
+                    None => {
+                        eprintln!("ERROR: Could not auto-detect DCS installation.");
+                        eprintln!("Use --dcs-root and --saved-games to specify paths.");
+                        return ExitCode::from(1);
+                    }
+                },
+            };
+
+            if cli.verbose {
+                println!("DCS Root: {:?}", dcs.root);
+                println!("Saved Games: {:?}", dcs.saved_games);
+            }
+
+            match cli.command {
+                Commands::Status => handle_status(&dcs),
+                Commands::Backup { state } => {
+                    handle_backup(&dcs, &backup_dir, state, cli.dry_run, cli.verbose)
+                }
+                Commands::Restore {
+                    version,
+                    state,
+                    force,
+                } => handle_restore(&dcs, &backup_dir, &version, &state, force),
+                Commands::List => unreachable!(),
+            }
+        }
     }
 }
 

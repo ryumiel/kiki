@@ -47,11 +47,13 @@ pub fn list_backups(backup_root: &Path) -> Vec<BackupMetadata> {
         return backups;
     }
 
-    if let Ok(entries) = fs::read_dir(backup_root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if let Ok(metadata) = load_metadata(&path) {
+    for entry in walkdir::WalkDir::new(backup_root)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        if entry.file_name() == "backup_meta.json" {
+            if let Ok(contents) = fs::read_to_string(entry.path()) {
+                if let Ok(metadata) = serde_json::from_str::<BackupMetadata>(&contents) {
                     backups.push(metadata);
                 }
             }
