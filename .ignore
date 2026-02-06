@@ -2,3 +2,5 @@
 !.sisyphus/**
 !node_modules/
 !/target
+!.dcs-backups/
+!.dcs-backups/**

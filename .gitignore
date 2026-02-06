@@ -19,6 +19,8 @@ Thumbs.db
 .env.local
 .env.*.local
 
+# DCS Backups (development backups - not for version control)
+.dcs-backups/
 
 # Oh-My-Opencode
 .sisyphus/
