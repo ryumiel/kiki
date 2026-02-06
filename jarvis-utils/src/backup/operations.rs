@@ -1,0 +1,278 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
+
+use super::version::get_dcs_version;
+use super::wsl::{is_wsl, windows_to_wsl_path};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BackupState {
+    Original,
+    Patched,
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupConfig {
+    pub dcs_root: PathBuf,
+    pub saved_games: PathBuf,
+    pub backup_dir: PathBuf,
+    pub state: BackupState,
+}
+
+#[derive(Debug)]
+pub struct BackupResult {
+    pub file_count: usize,
+    pub total_size_bytes: u64,
+    pub backup_path: PathBuf,
+}
+
+/// Detects whether the Scripts directory contains original or VAICOM-patched files.
+/// Checks for the `base.vaicom` signature in RadioCommandDialogsPanel.lua.
+pub fn detect_backup_state(scripts_dir: &Path) -> BackupState {
+    // Check the RadioCommandDialogsPanel.lua file for VAICOM signature
+    let panel_path = scripts_dir
+        .join("UI")
+        .join("RadioCommandDialogPanel")
+        .join("RadioCommandDialogsPanel.lua");
+
+    if !panel_path.exists() {
+        return BackupState::Unknown;
+    }
+
+    match fs::read_to_string(&panel_path) {
+        Ok(content) => {
+            if content.contains("base.vaicom") {
+                BackupState::Patched
+            } else {
+                BackupState::Original
+            }
+        }
+        Err(_) => BackupState::Unknown,
+    }
+}
+
+/// Performs a backup of the DCS Scripts directory.
+///
+/// # Process
+/// 1. Acquires a lockfile to prevent concurrent operations
+/// 2. Determines DCS version from autoupdate.cfg
+/// 3. Creates target backup directory structure
+/// 4. Recursively copies all files from Scripts/, skipping:
+///    - .lua.bak files
+///    - Paths containing .dcs-backups/ (prevents nested backups)
+/// 5. Returns statistics about the backup
+pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
+    // 1. Check/create lockfile
+    let lockfile = config.backup_dir.join(".lock");
+    if lockfile.exists() {
+        return Err("Another backup operation is in progress".to_string());
+    }
+
+    // Create lockfile (use Drop guard for cleanup)
+    fs::write(&lockfile, "locked").map_err(|e| format!("Failed to create lockfile: {}", e))?;
+    let _lock_guard = LockGuard::new(lockfile.clone());
+
+    // 2. Get DCS version for directory naming
+    let dcs_root = if is_wsl() {
+        // Convert Windows path to WSL path if needed
+        windows_to_wsl_path(config.dcs_root.to_str().ok_or("Invalid DCS root path")?)
+    } else {
+        config.dcs_root.clone()
+    };
+
+    let version_info =
+        get_dcs_version(&dcs_root).map_err(|e| format!("Failed to detect DCS version: {}", e))?;
+
+    // Determine state if auto
+    let state = match config.state {
+        BackupState::Unknown => detect_backup_state(&dcs_root.join("Scripts")),
+        s => s,
+    };
+
+    let state_str = match state {
+        BackupState::Original => "original",
+        BackupState::Patched => "patched",
+        BackupState::Unknown => "unknown",
+    };
+
+    // 3. Create target directory
+    let target_dir = config
+        .backup_dir
+        .join(&version_info.full_version)
+        .join(state_str)
+        .join("Scripts");
+
+    if target_dir.exists() {
+        return Err(format!(
+            "Backup already exists: {:?}. Use --force to overwrite",
+            target_dir
+        ));
+    }
+
+    fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+
+    // 4. Copy files recursively
+    let source_scripts = dcs_root.join("Scripts");
+    let mut file_count = 0;
+    let mut total_size = 0u64;
+
+    for entry in WalkDir::new(&source_scripts)
+        .follow_links(false) // Don't follow symlinks
+        .into_iter()
+        .filter_entry(|e| {
+            // Skip .dcs-backups directories (prevent nested backups)
+            !e.path().to_string_lossy().contains(".dcs-backups")
+        })
+    {
+        let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
+        let path = entry.path();
+
+        // Skip .lua.bak files
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.ends_with(".lua.bak"))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+
+        // Skip directories
+        if !entry.file_type().is_file() {
+            continue;
+        }
+
+        // Calculate relative path from Scripts/ root
+        let rel_path = path
+            .strip_prefix(&source_scripts)
+            .map_err(|e| format!("Failed to compute relative path: {}", e))?;
+        let target_path = target_dir.join(rel_path);
+
+        // Create parent directory if needed
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory {:?}: {}", parent, e))?;
+        }
+
+        // Copy file
+        fs::copy(path, &target_path).map_err(|e| format!("Failed to copy {:?}: {}", path, e))?;
+
+        file_count += 1;
+        if let Ok(metadata) = entry.metadata() {
+            total_size += metadata.len();
+        }
+    }
+
+    Ok(BackupResult {
+        file_count,
+        total_size_bytes: total_size,
+        backup_path: target_dir.parent().unwrap().to_path_buf(),
+    })
+}
+
+/// RAII guard for lockfile cleanup
+struct LockGuard {
+    path: PathBuf,
+}
+
+impl LockGuard {
+    fn new(path: PathBuf) -> Self {
+        LockGuard { path }
+    }
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_detect_patched_state() {
+        let temp = TempDir::new().unwrap();
+        let scripts = temp.path();
+        let panel_dir = scripts.join("UI").join("RadioCommandDialogPanel");
+        fs::create_dir_all(&panel_dir).unwrap();
+
+        // Create patched file
+        let panel_file = panel_dir.join("RadioCommandDialogsPanel.lua");
+        fs::write(
+            &panel_file,
+            "-- VAICOM patch\nbase.vaicom = {}\nfunction vaicom_loop() end",
+        )
+        .unwrap();
+
+        assert_eq!(detect_backup_state(scripts), BackupState::Patched);
+    }
+
+    #[test]
+    fn test_detect_original_state() {
+        let temp = TempDir::new().unwrap();
+        let scripts = temp.path();
+        let panel_dir = scripts.join("UI").join("RadioCommandDialogPanel");
+        fs::create_dir_all(&panel_dir).unwrap();
+
+        // Create original file (no VAICOM signature)
+        let panel_file = panel_dir.join("RadioCommandDialogsPanel.lua");
+        fs::write(
+            &panel_file,
+            "-- Original DCS file\nfunction initialize() end",
+        )
+        .unwrap();
+
+        assert_eq!(detect_backup_state(scripts), BackupState::Original);
+    }
+
+    #[test]
+    fn test_detect_unknown_state() {
+        let temp = TempDir::new().unwrap();
+        // Empty directory - no RadioCommandDialogsPanel.lua
+        assert_eq!(detect_backup_state(temp.path()), BackupState::Unknown);
+    }
+
+    #[test]
+    fn test_backup_skips_bak_files() {
+        let source = TempDir::new().unwrap();
+        let target = TempDir::new().unwrap();
+
+        // Create source structure
+        let scripts = source.path().join("Scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        fs::write(scripts.join("test.lua"), "content").unwrap();
+        fs::write(scripts.join("test.lua.bak"), "backup content").unwrap();
+
+        // Create minimal autoupdate.cfg
+        fs::write(
+            source.path().join("autoupdate.cfg"),
+            r#"{"version": "2.9.0", "branch": "test"}"#,
+        )
+        .unwrap();
+
+        let config = BackupConfig {
+            dcs_root: source.path().to_path_buf(),
+            saved_games: source.path().to_path_buf(),
+            backup_dir: target.path().to_path_buf(),
+            state: BackupState::Original,
+        };
+
+        let result = backup_scripts(&config);
+        assert!(result.is_ok(), "Backup should succeed");
+
+        let backup_result = result.unwrap();
+        // Should only copy test.lua, not test.lua.bak
+        assert_eq!(backup_result.file_count, 1);
+
+        // Verify .bak file was NOT copied
+        let backup_scripts = backup_result.backup_path.join("Scripts");
+        assert!(backup_scripts.join("test.lua").exists());
+        assert!(!backup_scripts.join("test.lua.bak").exists());
+    }
+}
