@@ -28,4 +28,7 @@
 - What are the Windows toolchain requirements? → [AGENTS.md](AGENTS.md)
 - Where is the VAICOM protocol documentation? → [docs/vaicom/architecture/protocol-and-ports.md](docs/vaicom/architecture/protocol-and-ports.md)
 - How do I use the vaicom-patcher CLI? → [docs/vaicom/tools/vaicom-patcher-cli.md](docs/vaicom/tools/vaicom-patcher-cli.md)
+- How do I backup and restore DCS scripts? → [docs/tools/dcs-backup-cli.md](docs/tools/dcs-backup-cli.md)
+- Where is the DCS backup module documentation? → [jarvis-utils/src/backup/README.md](jarvis-utils/src/backup/README.md)
+- How does the DCS backup system work? → [jarvis-utils/src/backup/architecture.md](jarvis-utils/src/backup/architecture.md)
 - Where is the system data flow diagram? → [docs/arch/overview.md](docs/arch/overview.md)

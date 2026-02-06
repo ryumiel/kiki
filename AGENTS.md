@@ -31,10 +31,12 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `core/`: Rust Core source (logic for telemetry, VAICOM, and system tools).
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri-based desktop app for overlays and control.
+- `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing).
 - `contracts/`: Authoritative JSON schemas for IPC ([contracts/](contracts/)).
 - `docs/arch/`: Architecture diagrams and design principles ([docs/arch/](docs/arch/)).
 - `docs/ipc/`: WebSocket protocol and message definitions ([docs/ipc/](docs/ipc/)).
 - `docs/specs/`: Intent specifications and grading rubrics ([docs/specs/](docs/specs/)).
+- `docs/tools/`: CLI tool documentation (dcs-backup, vaicom-patcher).
 - `tests/e2e/`: End-to-end integration test suites.
 - `.context/`: AI-assisted deep dives and technical context ([.context/](.context/)).
 
@@ -44,6 +46,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - [Getting Started Guide](docs/getting-started.md)
 - [VAICOM Integration Docs](docs/vaicom/README.md)
 - [Core-Agent IPC](docs/ipc/core-agent.md)
+- [DCS Backup CLI](docs/tools/dcs-backup-cli.md)
 - [Documentation Standard](DOCUMENTATION.md): AFDS v1 guidelines for repo documentation
 
 ---
