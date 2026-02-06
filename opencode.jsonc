@@ -1,0 +1,5 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Disabling snapshots to prevent disk space bloat on this large changes.
+  "snapshot": false,
+}

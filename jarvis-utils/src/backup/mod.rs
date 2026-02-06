@@ -5,7 +5,8 @@ pub mod wsl;
 
 pub use metadata::{list_backups, load_metadata, save_metadata, BackupMetadata};
 pub use operations::{
-    backup_scripts, detect_backup_state, BackupConfig, BackupResult, BackupState,
+    backup_scripts, detect_backup_state, restore_scripts, BackupConfig, BackupResult, BackupState,
+    RestoreResult,
 };
 pub use version::{get_dcs_version, parse_autoupdate_cfg, DcsVersionInfo};
 pub use wsl::{is_wsl, windows_to_wsl_path, wsl_to_windows_path};

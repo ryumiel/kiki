@@ -2,8 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+use super::metadata::load_metadata;
 use super::version::get_dcs_version;
 use super::wsl::{is_wsl, windows_to_wsl_path};
+use crate::patcher::is_dcs_running;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BackupState {
@@ -169,6 +171,109 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
         file_count,
         total_size_bytes: total_size,
         backup_path: target_dir.parent().unwrap().to_path_buf(),
+    })
+}
+
+#[derive(Debug)]
+pub struct RestoreResult {
+    pub file_count: usize,
+    pub restored_from: PathBuf,
+}
+
+pub fn restore_scripts(
+    backup_path: &Path,
+    target_dcs_root: &Path,
+) -> Result<RestoreResult, String> {
+    if is_dcs_running() {
+        return Err("DCS is running. Close DCS before restoring scripts.".to_string());
+    }
+
+    if !backup_path.exists() {
+        return Err(format!("Backup not found: {:?}", backup_path));
+    }
+
+    let metadata_result = load_metadata(backup_path);
+    if metadata_result.is_err() {
+        return Err(format!(
+            "Invalid backup (missing or corrupted metadata): {:?}",
+            backup_path
+        ));
+    }
+
+    let scripts_source = backup_path.join("Scripts");
+    if !scripts_source.exists() {
+        return Err(format!(
+            "Backup Scripts directory not found: {:?}",
+            scripts_source
+        ));
+    }
+
+    let scripts_target = target_dcs_root.join("Scripts");
+
+    let safety_backup_dir = target_dcs_root
+        .parent()
+        .unwrap_or(target_dcs_root)
+        .join(".dcs-restore-safety");
+    if scripts_target.exists() {
+        fs::create_dir_all(&safety_backup_dir)
+            .map_err(|e| format!("Failed to create safety backup directory: {}", e))?;
+
+        let safety_backup_path = safety_backup_dir.join(format!(
+            "pre-restore-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        ));
+
+        for entry in WalkDir::new(&scripts_target)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+        {
+            let rel_path = entry.path().strip_prefix(&scripts_target).unwrap();
+            let safety_target = safety_backup_path.join(rel_path);
+            if let Some(parent) = safety_target.parent() {
+                fs::create_dir_all(parent).ok();
+            }
+            fs::copy(entry.path(), &safety_target).ok();
+        }
+    }
+
+    let mut file_count = 0;
+    for entry in WalkDir::new(&scripts_source)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+    {
+        let rel_path = entry
+            .path()
+            .strip_prefix(&scripts_source)
+            .map_err(|e| format!("Failed to compute relative path: {}", e))?;
+        let target_path = scripts_target.join(rel_path);
+
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory {:?}: {}", parent, e))?;
+        }
+
+        fs::copy(entry.path(), &target_path).map_err(|e| {
+            format!(
+                "Failed to restore {:?} to {:?}: {}",
+                entry.path(),
+                target_path,
+                e
+            )
+        })?;
+
+        file_count += 1;
+    }
+
+    Ok(RestoreResult {
+        file_count,
+        restored_from: backup_path.to_path_buf(),
     })
 }
 

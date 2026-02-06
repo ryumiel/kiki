@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use jarvis_utils::backup::{
-    backup_scripts, detect_backup_state, list_backups, BackupConfig, BackupState,
+    backup_scripts, detect_backup_state, list_backups, restore_scripts, BackupConfig, BackupState,
 };
 use jarvis_utils::patcher::{detect_dcs_installation, DcsInstallation};
 use std::path::PathBuf;
@@ -38,6 +38,14 @@ enum Commands {
         state: Option<String>,
     },
     List,
+    Restore {
+        #[arg(long, help = "DCS version to restore (e.g., 2.9.10.63439_openbeta)")]
+        version: String,
+        #[arg(long, help = "State to restore: original or patched")]
+        state: String,
+        #[arg(long, help = "Skip confirmation prompt")]
+        force: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -75,6 +83,11 @@ fn main() -> ExitCode {
             handle_backup(&dcs, &backup_dir, state, cli.dry_run, cli.verbose)
         }
         Commands::List => handle_list(&backup_dir),
+        Commands::Restore {
+            version,
+            state,
+            force,
+        } => handle_restore(&dcs, &backup_dir, &version, &state, force),
     }
 }
 
@@ -153,6 +166,60 @@ fn handle_backup(
         }
         Err(e) => {
             eprintln!("ERROR: Backup failed: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn handle_restore(
+    dcs: &DcsInstallation,
+    backup_dir: &PathBuf,
+    version: &str,
+    state: &str,
+    force: bool,
+) -> ExitCode {
+    let backup_path = backup_dir.join(version).join(state);
+
+    if !backup_path.exists() {
+        eprintln!("ERROR: Backup not found: {:?}", backup_path);
+        eprintln!("Use 'dcs-backup list' to see available backups");
+        return ExitCode::from(1);
+    }
+
+    if !force {
+        println!("WARNING: This will overwrite current DCS Scripts with backup from:");
+        println!("  Version: {}", version);
+        println!("  State: {}", state);
+        println!("  Path: {:?}", backup_path);
+        println!();
+        println!("A safety backup will be created before restoration.");
+        println!();
+        eprint!("Continue? (yes/no): ");
+        use std::io::{self, BufRead};
+        let stdin = io::stdin();
+        let mut line = String::new();
+        stdin.lock().read_line(&mut line).ok();
+        if line.trim().to_lowercase() != "yes" {
+            println!("Restore cancelled");
+            return ExitCode::SUCCESS;
+        }
+    }
+
+    println!("Restoring scripts...");
+    match restore_scripts(&backup_path, &dcs.root) {
+        Ok(result) => {
+            println!("Restore complete!");
+            println!("  Files restored: {}", result.file_count);
+            println!("  From: {:?}", result.restored_from);
+            println!();
+            println!(
+                "Safety backup created at: {}/.dcs-restore-safety/",
+                dcs.root.parent().unwrap().display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ERROR: Restore failed: {}", e);
             ExitCode::from(1)
         }
     }
