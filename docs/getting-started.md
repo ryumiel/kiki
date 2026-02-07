@@ -23,6 +23,24 @@ cargo build --workspace
 
 **Note**: MSVC build tools are still required for the Rust toolchain, but the `link.exe` conflict is avoided by using `rust-lld`.
 
+### Linux/WSL Prerequisites
+
+Native Linux build is supported for the Core and CLI. For the Tauri GUI, the following system dependencies are required:
+
+```bash
+# Tauri 2.0 dependencies
+sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+  libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+
+# Audio (cpal/ALSA)
+sudo apt install libasound2-dev pkg-config
+
+# PTT Input (evdev)
+# User must be in 'input' group for keyboard/mouse capture:
+sudo usermod -aG input $USER
+# Log out and back in for group change to take effect
+```
+
 ### DCS-BIOS Setup
 
 1. Download and install DCS-BIOS from the [GitHub releases](https://github.com/DCS-Skunkworks/dcs-bios/releases)
@@ -92,9 +110,11 @@ npm install
 ### 3. Build the Core
 
 ```bash
-# Works from any terminal (uses rust-lld linker)
+# Windows: Works from any terminal (uses rust-lld linker)
+# Linux: Ensure prerequisites above are installed
 cargo build --workspace --release
 ```
+
 
 ### 4. Configure Environment
 
@@ -164,9 +184,15 @@ npm run tauri dev
 
 Run the IPC smoke test:
 
+**Windows:**
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
 ```
+
+**Linux/Manual:**
+Start the Agent Service in one terminal (`npm run dev`) and the Core in another (`cargo run --bin naval-aviation-core`). Look for:
+- Agent: `[INFO] Connected to core`
+- Core: `[INFO] Agent connection established`
 
 ### 2. Test with DCS World
 
@@ -227,6 +253,23 @@ With xAI configured, try these voice commands:
 2. Click tray icon to toggle visibility
 3. Verify overlay is set to "always on top" in launcher settings
 
+### Linux Troubleshooting
+
+**Symptom:** PTT/Keyboard capture not working
+
+**Fix:** Ensure your user is in the `input` group:
+```bash
+sudo usermod -aG input $USER
+# Log out and back in for changes to take effect
+```
+
+**Symptom:** Audio issues (ALSA/cpal)
+
+**Fix:** Ensure `libasound2-dev` is installed:
+```bash
+sudo apt install libasound2-dev pkg-config
+```
+
 ---
 
 ## Development
@@ -234,7 +277,10 @@ With xAI configured, try these voice commands:
 ### Running Tests
 
 ```bash
-# Rust core tests
+# Rust core tests (Cross-platform)
+cargo test --workspace
+
+# Rust core tests (Windows alternative)
 powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 
 # Agent service tests
@@ -263,14 +309,7 @@ jarvis/
 ├── contracts/          # JSON schemas and contracts
 ├── scripts/            # Build and run scripts
 ├── tests/              # Integration tests and scenarios
-└── docs/               # Documentation
-```
-jarvis/
-├── core/               # Rust core service
-├── agent-service/      # Node/TypeScript agent
-├── launcher/           # Tauri-based desktop app
-├── shared/             # JSON schemas and contracts
-├── scripts/            # Build and run scripts
+├── shared/             # Common utilities and contracts
 ├── test-data/          # Test fixtures
 └── docs/               # Documentation
 ```
