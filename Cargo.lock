@@ -2283,6 +2283,7 @@ dependencies = [
  "cpal",
  "evdev",
  "futures-util",
+ "log",
  "naval-aviation-core",
  "nix 0.29.0",
  "parking_lot",

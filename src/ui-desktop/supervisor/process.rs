@@ -17,6 +17,13 @@ use windows::Win32::System::JobObjects::{
 #[cfg(windows)]
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 
+#[cfg(unix)]
+use nix::sys::signal::{killpg, Signal};
+#[cfg(unix)]
+use nix::unistd::{setpgid, Pid};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ProcessState {
     Stopped,
@@ -45,6 +52,8 @@ pub struct ProcessManager {
     workspace_path: PathBuf,
     #[cfg(windows)]
     job_handle: HANDLE,
+    #[cfg(unix)]
+    process_group: Arc<Mutex<Option<i32>>>,
 }
 
 unsafe impl Send for ProcessManager {}
@@ -80,6 +89,8 @@ impl ProcessManager {
             workspace_path,
             #[cfg(windows)]
             job_handle,
+            #[cfg(unix)]
+            process_group: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -121,8 +132,21 @@ impl ProcessManager {
         Ok(())
     }
 
-    #[cfg(not(windows))]
-    fn assign_to_job(&self, _pid: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    fn assign_to_job(&self, pid: u32) -> Result<(), String> {
+        let pid_i32 = pid as i32;
+        let nix_pid = Pid::from_raw(pid_i32);
+
+        // Best-effort from parent side; child already called setpgid(0,0) in pre_exec.
+        // EACCES/ESRCH is expected if child already exec'd — that's fine.
+        let _ = setpgid(nix_pid, nix_pid);
+
+        let mut pg = self
+            .process_group
+            .lock()
+            .map_err(|_| "Process group lock poisoned".to_string())?;
+        *pg = Some(pid_i32);
+
         Ok(())
     }
 
@@ -140,11 +164,22 @@ impl ProcessManager {
         }
 
         let agent_path = self.workspace_path.join("agent-service");
-        let child = Command::new("npm")
-            .args(["run", "dev"])
+        let mut cmd = Command::new("npm");
+        cmd.args(["run", "dev"])
             .current_dir(&agent_path)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(unix)]
+        unsafe {
+            cmd.pre_exec(|| {
+                setpgid(Pid::from_raw(0), Pid::from_raw(0))
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                Ok(())
+            });
+        }
+
+        let child = cmd
             .spawn()
             .map_err(|e| format!("Failed to start agent: {}", e))?;
 
@@ -191,6 +226,14 @@ impl ProcessManager {
                     .lock()
                     .map_err(|_| "Agent state lock poisoned".to_string())?;
                 *state = ProcessState::Stopping;
+            }
+
+            #[cfg(unix)]
+            {
+                let pg = self.process_group.lock().ok().and_then(|mut pg| pg.take());
+                if let Some(pgid) = pg {
+                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+                }
             }
 
             managed
@@ -250,6 +293,15 @@ impl Drop for ProcessManager {
         unsafe {
             let _ = CloseHandle(self.job_handle);
         }
+
+        #[cfg(unix)]
+        {
+            if let Ok(mut pg) = self.process_group.lock() {
+                if let Some(pgid) = pg.take() {
+                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+                }
+            }
+        }
     }
 }
 
@@ -286,5 +338,105 @@ mod tests {
         let status = manager.get_status();
         assert_eq!(status.len(), 1);
         assert_eq!(status[0].name, "Agent");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_process_manager_creates_on_linux() {
+        let manager = ProcessManager::new(PathBuf::from("."));
+        assert!(
+            manager.is_ok(),
+            "ProcessManager::new() should succeed on Linux"
+        );
+        let manager = manager.unwrap();
+        // Verify the process_group field is initialized to None
+        let pg = manager.process_group.lock().unwrap();
+        assert!(pg.is_none(), "process_group should be None initially");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_assign_to_job_linux_sets_process_group() {
+        use std::process::Command;
+
+        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+
+        let child = unsafe {
+            Command::new("sleep")
+                .arg("60")
+                .pre_exec(|| {
+                    setpgid(Pid::from_raw(0), Pid::from_raw(0))
+                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                    Ok(())
+                })
+                .spawn()
+                .expect("Failed to spawn sleep process")
+        };
+        let pid = child.id();
+
+        let result = manager.assign_to_job(pid);
+        assert!(
+            result.is_ok(),
+            "assign_to_job should succeed on Unix: {:?}",
+            result
+        );
+
+        let pg = manager.process_group.lock().unwrap();
+        assert!(
+            pg.is_some(),
+            "process_group should be set after assign_to_job"
+        );
+        let pgid = pg.unwrap();
+        assert_eq!(pgid, pid as i32, "pgid should equal child pid");
+
+        drop(pg);
+        let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_process_cleanup_kills_group() {
+        use std::process::Command;
+
+        let mut child = unsafe {
+            Command::new("bash")
+                .args(["-c", "sleep 300 & sleep 300 & wait"])
+                .pre_exec(|| {
+                    setpgid(Pid::from_raw(0), Pid::from_raw(0))
+                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                    Ok(())
+                })
+                .spawn()
+                .expect("Failed to spawn bash process")
+        };
+        let pid = child.id();
+
+        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+        let _ = manager.assign_to_job(pid);
+
+        {
+            let pg = manager.process_group.lock().unwrap();
+            assert!(pg.is_some(), "process_group should be set");
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        let pgid = {
+            let pg = manager.process_group.lock().unwrap();
+            pg.unwrap()
+        };
+
+        drop(manager);
+
+        // Reap the direct child to avoid zombie; SIGKILL was sent by Drop
+        let _ = child.wait();
+
+        // /proc/<pid>/status won't exist if process is fully reaped
+        let proc_path = format!("/proc/{}/status", pgid);
+        assert!(
+            !std::path::Path::new(&proc_path).exists(),
+            "Process group leader {} should be dead after Drop",
+            pgid
+        );
     }
 }
