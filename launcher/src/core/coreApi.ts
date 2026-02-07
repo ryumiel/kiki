@@ -1,17 +1,24 @@
-const CORE_BASE_URL = "http://127.0.0.1:7201";
+import { invoke } from "@tauri-apps/api/core";
 
-async function requestJson(path: string): Promise<unknown> {
-  const response = await fetch(`${CORE_BASE_URL}${path}`);
-  if (!response.ok) {
-    throw new Error(`Core API ${response.status}`);
-  }
-  return response.json() as Promise<unknown>;
+interface HealthResponse {
+  status: string;
+  version: string;
 }
 
-export async function getHealth(): Promise<unknown> {
-  return requestJson("/health");
+interface ContextSnapshot {
+  dcs: {
+    connected: boolean;
+  };
+  vaicom: {
+    enabled: boolean;
+    connected: boolean;
+  };
 }
 
-export async function getState(): Promise<unknown> {
-  return requestJson("/v1/state");
+export async function getHealth(): Promise<HealthResponse> {
+  return invoke<HealthResponse>("get_core_health");
+}
+
+export async function getState(): Promise<ContextSnapshot> {
+  return invoke<ContextSnapshot>("get_core_state");
 }
