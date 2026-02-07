@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{broadcast, mpsc, RwLock};
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::api::run_http_server;
@@ -40,6 +41,10 @@ pub struct CoreRuntime {
     vaicom_client: Option<Arc<VaicomClient>>,
     revision: u64,
     last_telemetry_at: Option<Instant>,
+}
+
+pub struct CoreRuntimeConfig {
+    pub vaicom_mode: bool,
 }
 
 impl CoreRuntime {
@@ -160,75 +165,98 @@ impl CoreRuntime {
     pub fn vaicom_connected(&self) -> bool {
         self.vaicom_client.is_some()
     }
+
+    pub async fn start(
+        config: CoreRuntimeConfig,
+        shutdown_rx: broadcast::Receiver<()>,
+    ) -> Vec<JoinHandle<()>> {
+        let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
+        let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, config.vaicom_mode)));
+        let (overlay_tx, _) = broadcast::channel::<String>(64);
+        let mut handles = Vec::new();
+
+        let dcs_lua_command_rx = if config.vaicom_mode {
+            match VaicomClient::new().await {
+                Ok(client) => {
+                    let vaicom_client = Arc::new(client);
+                    runtime.write().await.set_vaicom_client(vaicom_client.clone());
+
+                    let (state_tx, state_rx) = mpsc::channel::<VaicomState>(32);
+                    let (event_tx, event_rx) =
+                        mpsc::channel::<crate::dcs_lua::protocol::MessagePayload>(32);
+
+                    let state_listener =
+                        VaicomStateListener::new(crate::vaicom::VAICOM_STATE_PORT, state_tx);
+                    let event_listener =
+                        VaicomEventListener::new(crate::vaicom::VAICOM_EVENTS_PORT, event_tx);
+
+                    handles.push(tokio::spawn(async move {
+                        if let Err(e) = state_listener.run().await {
+                            println!("[VAICOM] State listener error: {}", e);
+                        }
+                    }));
+                    handles.push(tokio::spawn(async move {
+                        if let Err(e) = event_listener.run().await {
+                            println!("[VAICOM] Event listener error: {}", e);
+                        }
+                    }));
+
+                    let vaicom_shutdown = shutdown_rx.resubscribe();
+                    let vaicom_overlay_tx = overlay_tx.clone();
+                    handles.push(tokio::spawn(run_vaicom_manager(
+                        vaicom_client,
+                        command_rx,
+                        state_rx,
+                        event_rx,
+                        vaicom_overlay_tx,
+                        vaicom_shutdown,
+                    )));
+
+                    let (_, rx) = mpsc::channel(1);
+                    rx
+                }
+                Err(e) => {
+                    println!("[VAICOM] Initialization failed: {}. Running without VAICOM manager.", e);
+                    command_rx
+                }
+            }
+        } else {
+            command_rx
+        };
+
+        let udp_runtime = runtime.clone();
+        let udp_shutdown = shutdown_rx.resubscribe();
+        handles.push(tokio::spawn(run_udp_listener(udp_runtime, udp_shutdown)));
+
+        let ws_runtime = runtime.clone();
+        let ws_shutdown = shutdown_rx.resubscribe();
+        let ws_overlay_tx = overlay_tx.clone();
+        handles.push(tokio::spawn(run_ws_server(
+            ws_runtime,
+            ws_shutdown,
+            ws_overlay_tx,
+        )));
+
+        let http_runtime = runtime.clone();
+        let http_shutdown = shutdown_rx.resubscribe();
+        handles.push(tokio::spawn(run_http_server(http_runtime, http_shutdown)));
+
+        let dcs_lua_shutdown = shutdown_rx.resubscribe();
+        let dcs_lua_overlay_tx = overlay_tx.clone();
+        handles.push(tokio::spawn(run_dcs_lua_server(
+            dcs_lua_shutdown,
+            dcs_lua_overlay_tx,
+            dcs_lua_command_rx,
+        )));
+
+        handles
+    }
 }
 
 pub async fn run(vaicom_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     println!("[Core] Starting Naval Aviation Core...");
-
-    let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
-    let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, vaicom_mode)));
-    let (shutdown_tx, _) = broadcast::channel::<()>(1);
-    let (overlay_tx, _) = broadcast::channel::<String>(64);
-
-    let dcs_lua_command_rx = if vaicom_mode {
-        let vaicom_client = Arc::new(VaicomClient::new().await?);
-        runtime.write().await.set_vaicom_client(vaicom_client.clone());
-
-        let (state_tx, state_rx) = mpsc::channel::<VaicomState>(32);
-        let (event_tx, event_rx) = mpsc::channel::<crate::dcs_lua::protocol::MessagePayload>(32);
-
-        let state_listener = VaicomStateListener::new(crate::vaicom::VAICOM_STATE_PORT, state_tx);
-        let event_listener = VaicomEventListener::new(crate::vaicom::VAICOM_EVENTS_PORT, event_tx);
-
-        tokio::spawn(async move {
-            if let Err(e) = state_listener.run().await {
-                println!("[VAICOM] State listener error: {}", e);
-            }
-        });
-        tokio::spawn(async move {
-            if let Err(e) = event_listener.run().await {
-                println!("[VAICOM] Event listener error: {}", e);
-            }
-        });
-
-        let vaicom_shutdown = shutdown_tx.subscribe();
-        let vaicom_overlay_tx = overlay_tx.clone();
-        tokio::spawn(run_vaicom_manager(
-            vaicom_client,
-            command_rx,
-            state_rx,
-            event_rx,
-            vaicom_overlay_tx,
-            vaicom_shutdown,
-        ));
-
-        let (_, rx) = mpsc::channel(1);
-        rx
-    } else {
-        command_rx
-    };
-
-    let udp_runtime = runtime.clone();
-    let udp_shutdown = shutdown_tx.subscribe();
-    let udp_handle = tokio::spawn(run_udp_listener(udp_runtime, udp_shutdown));
-
-    let ws_runtime = runtime.clone();
-    let ws_shutdown = shutdown_tx.subscribe();
-    let ws_overlay_tx = overlay_tx.clone();
-    let ws_handle = tokio::spawn(run_ws_server(ws_runtime, ws_shutdown, ws_overlay_tx));
-
-    let http_runtime = runtime.clone();
-    let http_shutdown = shutdown_tx.subscribe();
-    let http_handle = tokio::spawn(run_http_server(http_runtime, http_shutdown));
-
-    let dcs_lua_shutdown = shutdown_tx.subscribe();
-    let dcs_lua_overlay_tx = overlay_tx.clone();
-
-    let dcs_lua_handle = tokio::spawn(run_dcs_lua_server(
-        dcs_lua_shutdown,
-        dcs_lua_overlay_tx,
-        dcs_lua_command_rx,
-    ));
+    let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
+    let handles = CoreRuntime::start(CoreRuntimeConfig { vaicom_mode }, shutdown_rx).await;
 
     println!("[Core] Ready. Press Ctrl+C to stop.");
 
@@ -238,10 +266,9 @@ pub async fn run(vaicom_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
     let _ = shutdown_tx.send(());
 
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
-        let _ = udp_handle.await;
-        let _ = ws_handle.await;
-        let _ = http_handle.await;
-        let _ = dcs_lua_handle.await;
+        for handle in handles {
+            let _ = handle.await;
+        }
     })
     .await;
 
