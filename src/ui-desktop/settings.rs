@@ -34,7 +34,7 @@ impl Default for AudioSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PttSettings {
     pub enabled: bool,
-    pub binding: Option<PttBinding>,
+    pub binding: Option<PttBindingConfig>,
 }
 
 impl Default for PttSettings {
@@ -47,12 +47,12 @@ impl Default for PttSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PttBinding {
+pub struct PttBindingConfig {
     pub binding_type: String, // "keyboard", "mouse", "gamepad"
     pub key: String,
 }
 
-impl Default for PttBinding {
+impl Default for PttBindingConfig {
     fn default() -> Self {
         Self {
             binding_type: "keyboard".to_string(),
