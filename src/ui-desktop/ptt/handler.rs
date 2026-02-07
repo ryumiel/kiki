@@ -289,4 +289,54 @@ mod tests {
         handler.on_mouse_up(4);
         assert!(!handler.is_pressed());
     }
+
+    #[test]
+    fn test_format_key_name_linux_codes() {
+        // Verify that format_key_name works correctly with evdev-translated VK codes.
+        // evdev.rs translates KEY_F5 (63) to VK_F5 (0x74) at the boundary.
+        // format_key_name should display this as "F5".
+
+        // F5 key (VK_F5 = 0x74, from evdev KEY_F5 = 63)
+        assert_eq!(format_key_name(0x74), "F5");
+
+        // F1 key (VK_F1 = 0x70, from evdev KEY_F1 = 59)
+        assert_eq!(format_key_name(0x70), "F1");
+
+        // F12 key (VK_F12 = 0x7B, from evdev KEY_F12 = 88)
+        assert_eq!(format_key_name(0x7B), "F12");
+
+        // Other common keys
+        assert_eq!(format_key_name(0x1B), "Escape");
+        assert_eq!(format_key_name(0x20), "Space");
+        assert_eq!(format_key_name(0x0D), "Enter");
+        assert_eq!(format_key_name(0x09), "Tab");
+        assert_eq!(format_key_name(0x10), "Shift");
+        assert_eq!(format_key_name(0x11), "Ctrl");
+        assert_eq!(format_key_name(0x12), "Alt");
+        assert_eq!(format_key_name(0x14), "CapsLock");
+
+        // Number keys
+        assert_eq!(format_key_name(0x30), "0");
+        assert_eq!(format_key_name(0x31), "1");
+        assert_eq!(format_key_name(0x39), "9");
+
+        // Letter keys
+        assert_eq!(format_key_name(0x41), "A");
+        assert_eq!(format_key_name(0x5A), "Z");
+
+        // Backtick
+        assert_eq!(format_key_name(0xC0), "`");
+    }
+
+    #[test]
+    fn test_format_mouse_button_linux_codes() {
+        // Verify that format_mouse_button works correctly with evdev-translated codes.
+        // evdev.rs translates BTN_SIDE (0x113) to Mouse4 and BTN_EXTRA (0x114) to Mouse5.
+
+        assert_eq!(format_mouse_button(4), "Mouse4 (Back)");
+        assert_eq!(format_mouse_button(5), "Mouse5 (Forward)");
+        assert_eq!(format_mouse_button(1), "Mouse1");
+        assert_eq!(format_mouse_button(2), "Mouse2");
+        assert_eq!(format_mouse_button(3), "Mouse3");
+    }
 }
