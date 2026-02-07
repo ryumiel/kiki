@@ -3,7 +3,6 @@
 
 mod audio;
 mod bridge;
-mod dcs;
 mod overlay;
 mod ptt;
 mod settings;
@@ -15,6 +14,7 @@ use bridge::stream::BridgeClient;
 use naval_aviation_core::{CoreRuntime, CoreRuntimeConfig};
 use parking_lot::Mutex;
 use ptt::{start_raw_input_listener, PttBinding, PttEvent, PttHandler, PttState};
+use serde_json::{json, Value};
 use std::net::TcpListener;
 use std::sync::Arc;
 use supervisor::{ProcessManager, ProcessStatus};
@@ -23,7 +23,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, RunEvent, State, WindowEvent,
 };
-use tokio::sync::{broadcast, Mutex as TokioMutex};
+use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
 use vr::SteamVrOverlay;
 
 struct AppState {
@@ -33,6 +33,7 @@ struct AppState {
     audio_capture: Arc<AudioCapture>,
     ptt_handler: Arc<PttHandler>,
     bridge_client: Arc<TokioMutex<BridgeClient>>,
+    core_runtime: Arc<RwLock<CoreRuntime>>,
 }
 
 #[tauri::command]
@@ -142,6 +143,73 @@ fn poll_captured_binding(state: State<AppState>) -> Option<PttBinding> {
     state.ptt_handler.try_get_captured_binding()
 }
 
+#[tauri::command]
+async fn get_core_health(state: State<'_, AppState>) -> Result<Value, String> {
+    Ok(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION")
+    }))
+}
+
+#[tauri::command]
+async fn get_core_state(state: State<'_, AppState>) -> Result<Value, String> {
+    let rt = state.core_runtime.read().await;
+    let snapshot = rt.get_snapshot().clone();
+    let revision = rt.revision();
+
+    let radio = snapshot.radio.as_ref().map(|radio| {
+        json!({
+            "selected": radio.selected.clone(),
+            "frequency_mhz": radio.frequency_mhz,
+        })
+    });
+
+    Ok(json!({
+        "revision": revision,
+        "dcs": {
+            "connected": rt.dcs_connected(),
+        },
+        "vaicom": {
+            "enabled": rt.vaicom_enabled(),
+            "connected": rt.vaicom_connected(),
+        },
+        "snapshot": {
+            "timestamp": snapshot.timestamp,
+            "phase": phase_label(snapshot.phase),
+            "phase_confidence": snapshot.phase_confidence,
+            "kinematics": {
+                "indicated_airspeed_kt": snapshot.kinematics.indicated_airspeed_kt,
+                "altitude_ft": snapshot.kinematics.altitude_ft,
+                "vertical_speed_fpm": snapshot.kinematics.vertical_speed_fpm,
+                "angle_of_attack": snapshot.kinematics.angle_of_attack,
+            },
+            "config": {
+                "weight_on_wheels": snapshot.config.weight_on_wheels,
+                "gear_down": snapshot.config.gear_down,
+                "flaps_position": snapshot.config.flaps_position,
+                "hook_down": snapshot.config.hook_down,
+                "dlc_armed": snapshot.config.dlc_armed,
+            },
+            "radio": radio,
+        }
+    }))
+}
+
+fn phase_label(phase: naval_aviation_core::context::FlightPhase) -> &'static str {
+    use naval_aviation_core::context::FlightPhase;
+    match phase {
+        FlightPhase::Preflight => "preflight",
+        FlightPhase::Taxi => "taxi",
+        FlightPhase::Takeoff => "takeoff",
+        FlightPhase::Climb => "climb",
+        FlightPhase::Cruise => "cruise",
+        FlightPhase::Descent => "descent",
+        FlightPhase::Approach => "approach",
+        FlightPhase::Landing => "landing",
+        FlightPhase::Landed => "landed",
+    }
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_i = MenuItemBuilder::with_id("show", "Show").build(app)?;
     let hide_i = MenuItemBuilder::with_id("hide", "Hide").build(app)?;
@@ -214,10 +282,12 @@ fn coordinate_shutdown(app: &AppHandle) {
 
 fn main() {
     #[cfg(debug_assertions)]
-    std::env::set_var(
-        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-        "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
-    );
+    unsafe {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+        );
+    }
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -228,9 +298,14 @@ fn main() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
 
             let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-            tauri::async_runtime::spawn(async move {
-                let _ = CoreRuntime::start(CoreRuntimeConfig { vaicom_mode: false }, shutdown_rx).await;
+            let (core_runtime, _handles) = tauri::async_runtime::block_on(async {
+                CoreRuntime::start_with_runtime(
+                    CoreRuntimeConfig { vaicom_mode: false },
+                    shutdown_rx,
+                )
+                .await
             });
+            let core_runtime = Arc::new(core_runtime);
 
             let workspace_path = std::env::current_dir()
                 .unwrap_or_else(|_| std::path::PathBuf::from("."))
@@ -295,6 +370,7 @@ fn main() {
                 audio_capture,
                 ptt_handler,
                 bridge_client,
+                core_runtime,
             });
 
             let state = app.state::<AppState>();
@@ -326,16 +402,9 @@ fn main() {
             start_ptt_listening,
             stop_ptt_listening,
             poll_captured_binding,
+            get_core_health,
+            get_core_state,
         ])
-        .run(tauri::generate_context!(), |app, event| match event {
-            RunEvent::WindowEvent {
-                event: WindowEvent::CloseRequested { .. },
-                ..
-            }
-            | RunEvent::Exit => {
-                coordinate_shutdown(app);
-            }
-            _ => {}
-        })
+        .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

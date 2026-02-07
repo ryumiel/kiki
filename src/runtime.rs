@@ -166,10 +166,10 @@ impl CoreRuntime {
         self.vaicom_client.is_some()
     }
 
-    pub async fn start(
+    pub async fn start_with_runtime(
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
-    ) -> Vec<JoinHandle<()>> {
+    ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>) {
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, config.vaicom_mode)));
         let (overlay_tx, _) = broadcast::channel::<String>(64);
@@ -249,6 +249,14 @@ impl CoreRuntime {
             dcs_lua_command_rx,
         )));
 
+        (runtime, handles)
+    }
+
+    pub async fn start(
+        config: CoreRuntimeConfig,
+        shutdown_rx: broadcast::Receiver<()>,
+    ) -> Vec<JoinHandle<()>> {
+        let (_, handles) = Self::start_with_runtime(config, shutdown_rx).await;
         handles
     }
 }
