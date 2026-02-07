@@ -15,12 +15,13 @@ use bridge::stream::BridgeClient;
 use naval_aviation_core::{CoreRuntime, CoreRuntimeConfig};
 use parking_lot::Mutex;
 use ptt::{start_raw_input_listener, PttBinding, PttEvent, PttHandler, PttState};
+use std::net::TcpListener;
 use std::sync::Arc;
 use supervisor::{ProcessManager, ProcessStatus};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, State,
+    AppHandle, Manager, RunEvent, State, WindowEvent,
 };
 use tokio::sync::{broadcast, Mutex as TokioMutex};
 use vr::SteamVrOverlay;
@@ -191,6 +192,26 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn ensure_tcp_port_available(port: u16) -> Result<(), String> {
+    match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => {
+            drop(listener);
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => Err(format!(
+            "Port {} already in use. Is another instance running?",
+            port
+        )),
+        Err(err) => Err(format!("Port {} unavailable: {}", port, err)),
+    }
+}
+
+fn coordinate_shutdown(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let _ = state.shutdown_tx.send(());
+    let _ = state.process_manager.stop_agent();
+}
+
 fn main() {
     #[cfg(debug_assertions)]
     std::env::set_var(
@@ -201,6 +222,11 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            ensure_tcp_port_available(7200)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
+            ensure_tcp_port_available(7201)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
+
             let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
             tauri::async_runtime::spawn(async move {
                 let _ = CoreRuntime::start(CoreRuntimeConfig { vaicom_mode: false }, shutdown_rx).await;
@@ -301,6 +327,15 @@ fn main() {
             stop_ptt_listening,
             poll_captured_binding,
         ])
-        .run(tauri::generate_context!())
+        .run(tauri::generate_context!(), |app, event| match event {
+            RunEvent::WindowEvent {
+                event: WindowEvent::CloseRequested { .. },
+                ..
+            }
+            | RunEvent::Exit => {
+                coordinate_shutdown(app);
+            }
+            _ => {}
+        })
         .expect("error while running tauri application");
 }
