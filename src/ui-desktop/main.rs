@@ -11,7 +11,8 @@ mod supervisor;
 mod vr;
 
 use audio::{AudioCapture, AudioCaptureStatus};
-use bridge::{context::ContextCache, stream::BridgeClient};
+use bridge::stream::BridgeClient;
+use naval_aviation_core::{CoreRuntime, CoreRuntimeConfig};
 use parking_lot::Mutex;
 use ptt::{start_raw_input_listener, PttBinding, PttEvent, PttHandler, PttState};
 use std::sync::Arc;
@@ -21,15 +22,15 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, State,
 };
-use tokio::sync::Mutex as TokioMutex;
+use tokio::sync::{broadcast, Mutex as TokioMutex};
 use vr::SteamVrOverlay;
 
 struct AppState {
     process_manager: Arc<ProcessManager>,
+    shutdown_tx: broadcast::Sender<()>,
     vr_overlay: Arc<Mutex<SteamVrOverlay>>,
     audio_capture: Arc<AudioCapture>,
     ptt_handler: Arc<PttHandler>,
-    context_cache: Arc<ContextCache>,
     bridge_client: Arc<TokioMutex<BridgeClient>>,
 }
 
@@ -49,13 +50,17 @@ fn hide_window(app: AppHandle) {
 }
 
 #[tauri::command]
-fn start_core(state: State<AppState>) -> Result<(), String> {
-    state.process_manager.start_core()
+fn start_core(_state: State<AppState>) -> Result<(), String> {
+    Err("Core is embedded and starts automatically".to_string())
 }
 
 #[tauri::command]
 fn stop_core(state: State<AppState>) -> Result<(), String> {
-    state.process_manager.stop_core()
+    state
+        .shutdown_tx
+        .send(())
+        .map(|_| ())
+        .map_err(|error| format!("Failed to signal core shutdown: {}", error))
 }
 
 #[tauri::command]
@@ -196,6 +201,11 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
+            tauri::async_runtime::spawn(async move {
+                let _ = CoreRuntime::start(CoreRuntimeConfig { vaicom_mode: false }, shutdown_rx).await;
+            });
+
             let workspace_path = std::env::current_dir()
                 .unwrap_or_else(|_| std::path::PathBuf::from("."))
                 .parent()
@@ -206,11 +216,7 @@ fn main() {
             let vr_overlay = Arc::new(Mutex::new(SteamVrOverlay::new()));
             let audio_capture = Arc::new(AudioCapture::new());
             let ptt_handler = Arc::new(PttHandler::new());
-            let context_cache = Arc::new(ContextCache::new());
-            let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(
-                context_cache.clone(),
-                audio_capture.clone(),
-            )));
+            let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));
 
             let bridge_connect = bridge_client.clone();
             tauri::async_runtime::spawn(async move {
@@ -258,15 +264,14 @@ fn main() {
 
             app.manage(AppState {
                 process_manager,
+                shutdown_tx,
                 vr_overlay,
                 audio_capture,
                 ptt_handler,
-                context_cache,
                 bridge_client,
             });
 
             let state = app.state::<AppState>();
-            let _ = state.context_cache.clone();
             let _ = state.bridge_client.clone();
 
             setup_tray(app.handle())?;

@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use crate::overlay::events::{emit_event, OverlayEvent};
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
@@ -41,12 +40,9 @@ struct ManagedProcess {
 }
 
 pub struct ProcessManager {
-    core_process: Arc<Mutex<Option<ManagedProcess>>>,
     agent_process: Arc<Mutex<Option<ManagedProcess>>>,
-    core_state: Arc<Mutex<ProcessState>>,
     agent_state: Arc<Mutex<ProcessState>>,
     workspace_path: PathBuf,
-    shutdown_tx: broadcast::Sender<()>,
     #[cfg(windows)]
     job_handle: HANDLE,
 }
@@ -56,8 +52,6 @@ unsafe impl Sync for ProcessManager {}
 
 impl ProcessManager {
     pub fn new(workspace_path: PathBuf) -> Result<Self, String> {
-        let (shutdown_tx, _) = broadcast::channel(1);
-
         #[cfg(windows)]
         let job_handle = unsafe {
             let job = CreateJobObjectW(None, None)
@@ -81,12 +75,9 @@ impl ProcessManager {
         };
 
         Ok(Self {
-            core_process: Arc::new(Mutex::new(None)),
             agent_process: Arc::new(Mutex::new(None)),
-            core_state: Arc::new(Mutex::new(ProcessState::Stopped)),
             agent_state: Arc::new(Mutex::new(ProcessState::Stopped)),
             workspace_path,
-            shutdown_tx,
             #[cfg(windows)]
             job_handle,
         })
@@ -132,119 +123,6 @@ impl ProcessManager {
 
     #[cfg(not(windows))]
     fn assign_to_job(&self, _pid: u32) -> Result<(), String> {
-        Ok(())
-    }
-
-    pub fn start_core(&self) -> Result<(), String> {
-        {
-            let mut state = self
-                .core_state
-                .lock()
-                .map_err(|_| "Core state lock poisoned".to_string())?;
-            if *state == ProcessState::Running {
-                return Err("Core already running".to_string());
-            }
-
-            *state = ProcessState::Starting;
-        }
-
-        let core_path = self
-            .workspace_path
-            .join("target")
-            .join("debug")
-            .join("naval-aviation-core.exe");
-
-        if !core_path.exists() {
-            let mut state = self
-                .core_state
-                .lock()
-                .map_err(|_| "Core state lock poisoned".to_string())?;
-            *state = ProcessState::Failed("Binary not found".to_string());
-            emit_event(OverlayEvent::Update {
-                text: "Core binary not found".to_string(),
-                duration: Some(5),
-            });
-            return Err(
-                "naval-aviation-core binary not found. Run 'cargo build' first.".to_string(),
-            );
-        }
-
-        let child = Command::new(&core_path)
-            .current_dir(&self.workspace_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Failed to start core: {}", e))?;
-
-        let pid = child.id();
-        self.assign_to_job(pid)?;
-
-        {
-            let mut process = self
-                .core_process
-                .lock()
-                .map_err(|_| "Core process lock poisoned".to_string())?;
-            *process = Some(ManagedProcess {
-                child,
-                started_at: Instant::now(),
-            });
-        }
-
-        {
-            let mut state = self
-                .core_state
-                .lock()
-                .map_err(|_| "Core state lock poisoned".to_string())?;
-            *state = ProcessState::Running;
-            emit_event(OverlayEvent::Update {
-                text: "Core started".to_string(),
-                duration: Some(3),
-            });
-        }
-
-        println!(
-            "Started naval-aviation-core with PID {} (assigned to job)",
-            pid
-        );
-        Ok(())
-    }
-
-    pub fn stop_core(&self) -> Result<(), String> {
-        let mut process = self
-            .core_process
-            .lock()
-            .map_err(|_| "Core process lock poisoned".to_string())?;
-
-        if let Some(mut managed) = process.take() {
-            {
-                let mut state = self
-                    .core_state
-                    .lock()
-                    .map_err(|_| "Core state lock poisoned".to_string())?;
-                *state = ProcessState::Stopping;
-            }
-
-            managed
-                .child
-                .kill()
-                .map_err(|e| format!("Failed to kill core: {}", e))?;
-            managed
-                .child
-                .wait()
-                .map_err(|e| format!("Failed to wait for core: {}", e))?;
-
-            let mut state = self
-                .core_state
-                .lock()
-                .map_err(|_| "Core state lock poisoned".to_string())?;
-            *state = ProcessState::Stopped;
-            emit_event(OverlayEvent::Update {
-                text: "Core stopped".to_string(),
-                duration: Some(3),
-            });
-            println!("Stopped naval-aviation-core");
-        }
-
         Ok(())
     }
 
@@ -340,44 +218,26 @@ impl ProcessManager {
     }
 
     pub fn get_status(&self) -> Vec<ProcessStatus> {
-        let core_state = match self.core_state.lock() {
-            Ok(state) => state.clone(),
-            Err(_) => ProcessState::Failed("Core state lock poisoned".to_string()),
-        };
         let agent_state = match self.agent_state.lock() {
             Ok(state) => state.clone(),
             Err(_) => ProcessState::Failed("Agent state lock poisoned".to_string()),
         };
 
-        let core_process = self.core_process.lock().ok();
         let agent_process = self.agent_process.lock().ok();
 
-        vec![
-            ProcessStatus {
-                name: "Core".to_string(),
-                state: core_state,
-                pid: core_process
-                    .as_ref()
-                    .and_then(|process| process.as_ref().map(|m| m.child.id())),
-                uptime_seconds: core_process
-                    .as_ref()
-                    .and_then(|process| process.as_ref().map(|m| m.started_at.elapsed().as_secs())),
-            },
-            ProcessStatus {
-                name: "Agent".to_string(),
-                state: agent_state,
-                pid: agent_process
-                    .as_ref()
-                    .and_then(|process| process.as_ref().map(|m| m.child.id())),
-                uptime_seconds: agent_process
-                    .as_ref()
-                    .and_then(|process| process.as_ref().map(|m| m.started_at.elapsed().as_secs())),
-            },
-        ]
+        vec![ProcessStatus {
+            name: "Agent".to_string(),
+            state: agent_state,
+            pid: agent_process
+                .as_ref()
+                .and_then(|process| process.as_ref().map(|m| m.child.id())),
+            uptime_seconds: agent_process
+                .as_ref()
+                .and_then(|process| process.as_ref().map(|m| m.started_at.elapsed().as_secs())),
+        }]
     }
 
     pub fn stop_all(&self) {
-        let _ = self.stop_core();
         let _ = self.stop_agent();
     }
 }
@@ -424,8 +284,7 @@ mod tests {
     fn test_process_manager_status_initial() {
         let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
         let status = manager.get_status();
-        assert_eq!(status.len(), 2);
-        assert_eq!(status[0].name, "Core");
-        assert_eq!(status[1].name, "Agent");
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].name, "Agent");
     }
 }

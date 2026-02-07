@@ -1,6 +1,6 @@
 use crate::audio::capture::AudioCapture;
-use crate::bridge::context::ContextCache;
 use futures_util::SinkExt;
+use naval_aviation_core::context::ContextSnapshot;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -11,14 +11,6 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct ContextSnapshot {
-    pub aircraft: String,
-    pub current_waypoint: Option<u32>,
-    pub mission_time: f64,
-    pub is_paused: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AudioMessage {
     pub audio_chunk: Vec<i16>,
     pub context: Option<ContextSnapshot>,
@@ -27,16 +19,14 @@ pub struct AudioMessage {
 
 pub struct BridgeClient {
     pub ws_stream: Option<Arc<TokioMutex<WebSocketStream<MaybeTlsStream<TcpStream>>>>>,
-    pub context_cache: Arc<ContextCache>,
     pub audio_capture: Arc<AudioCapture>,
     pub streaming: Arc<AtomicBool>,
 }
 
 impl BridgeClient {
-    pub fn new(context_cache: Arc<ContextCache>, audio_capture: Arc<AudioCapture>) -> Self {
+    pub fn new(audio_capture: Arc<AudioCapture>) -> Self {
         Self {
             ws_stream: None,
-            context_cache,
             audio_capture,
             streaming: Arc::new(AtomicBool::new(false)),
         }
@@ -58,13 +48,7 @@ impl BridgeClient {
 
         let preroll = self.audio_capture.on_ptt_press();
 
-        let context_data = self.context_cache.get_context().await;
-        let context = context_data.map(|c| ContextSnapshot {
-            aircraft: c.aircraft,
-            current_waypoint: c.current_waypoint,
-            mission_time: c.mission_time,
-            is_paused: c.is_paused,
-        });
+        let context: Option<ContextSnapshot> = None;
 
         let audio_msg = AudioMessage {
             audio_chunk: preroll,
@@ -87,20 +71,13 @@ impl BridgeClient {
 
         let streaming = self.streaming.clone();
         let audio_capture = self.audio_capture.clone();
-        let context_cache = self.context_cache.clone();
 
         tokio::spawn(async move {
             while streaming.load(Ordering::SeqCst) {
                 let chunk = audio_capture.recv_chunk().await;
 
                 if let Some(audio_chunk) = chunk {
-                    let context_data = context_cache.get_context().await;
-                    let context = context_data.map(|c| ContextSnapshot {
-                        aircraft: c.aircraft,
-                        current_waypoint: c.current_waypoint,
-                        mission_time: c.mission_time,
-                        is_paused: c.is_paused,
-                    });
+                    let context: Option<ContextSnapshot> = None;
 
                     let msg = AudioMessage {
                         audio_chunk,
@@ -134,13 +111,7 @@ impl BridgeClient {
 
         if !remaining_samples.is_empty() {
             if let Some(ws_stream_arc) = self.ws_stream.as_ref() {
-                let context_data = self.context_cache.get_context().await;
-                let context = context_data.map(|c| ContextSnapshot {
-                    aircraft: c.aircraft,
-                    current_waypoint: c.current_waypoint,
-                    mission_time: c.mission_time,
-                    is_paused: c.is_paused,
-                });
+                let context: Option<ContextSnapshot> = None;
 
                 let audio_msg = AudioMessage {
                     audio_chunk: remaining_samples,
