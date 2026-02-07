@@ -13,7 +13,11 @@ use audio::{AudioCapture, AudioCaptureStatus};
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{CoreRuntime, CoreRuntimeConfig};
 use parking_lot::Mutex;
-use ptt::{start_raw_input_listener, PttBinding, PttEvent, PttHandler, PttState};
+#[cfg(windows)]
+use ptt::start_raw_input_listener;
+#[cfg(target_os = "linux")]
+use ptt::start_evdev_listener;
+use ptt::{PttBinding, PttEvent, PttHandler, PttState};
 use serde_json::{json, Value};
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -144,7 +148,7 @@ fn poll_captured_binding(state: State<AppState>) -> Option<PttBinding> {
 }
 
 #[tauri::command]
-async fn get_core_health(state: State<'_, AppState>) -> Result<Value, String> {
+async fn get_core_health(_state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION")
@@ -198,15 +202,15 @@ async fn get_core_state(state: State<'_, AppState>) -> Result<Value, String> {
 fn phase_label(phase: naval_aviation_core::context::FlightPhase) -> &'static str {
     use naval_aviation_core::context::FlightPhase;
     match phase {
-        FlightPhase::Preflight => "preflight",
+        FlightPhase::Startup => "startup",
         FlightPhase::Taxi => "taxi",
         FlightPhase::Takeoff => "takeoff",
-        FlightPhase::Climb => "climb",
-        FlightPhase::Cruise => "cruise",
-        FlightPhase::Descent => "descent",
+        FlightPhase::Enroute => "enroute",
+        FlightPhase::Bfm => "bfm",
+        FlightPhase::Refuel => "refuel",
         FlightPhase::Approach => "approach",
         FlightPhase::Landing => "landing",
-        FlightPhase::Landed => "landed",
+        FlightPhase::Shutdown => "shutdown",
     }
 }
 
@@ -281,7 +285,7 @@ fn coordinate_shutdown(app: &AppHandle) {
 }
 
 fn main() {
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, windows))]
     unsafe {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
@@ -305,7 +309,6 @@ fn main() {
                 )
                 .await
             });
-            let core_runtime = Arc::new(core_runtime);
 
             let workspace_path = std::env::current_dir()
                 .unwrap_or_else(|_| std::path::PathBuf::from("."))
@@ -361,7 +364,11 @@ fn main() {
                 }
             });
 
+            #[cfg(windows)]
             start_raw_input_listener(ptt_handler.clone());
+
+            #[cfg(target_os = "linux")]
+            start_evdev_listener(ptt_handler.clone());
 
             app.manage(AppState {
                 process_manager,

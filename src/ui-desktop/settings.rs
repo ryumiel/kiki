@@ -94,8 +94,22 @@ impl Default for ServiceSettings {
 }
 
 fn get_settings_path() -> PathBuf {
-    let app_data = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(app_data).join("jarvis").join("settings.json")
+    #[cfg(windows)]
+    {
+        let app_data = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(app_data).join("jarvis").join("settings.json")
+    }
+
+    #[cfg(unix)]
+    {
+        let config_dir = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+            format!("{}/.config", home)
+        });
+        PathBuf::from(config_dir)
+            .join("jarvis")
+            .join("settings.json")
+    }
 }
 
 #[tauri::command]
@@ -167,5 +181,29 @@ mod tests {
         let ptt = PttSettings::default();
         assert!(ptt.enabled);
         assert!(ptt.binding.is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_settings_path_on_linux() {
+        let path = get_settings_path();
+        let path_str = path.to_string_lossy();
+        assert!(
+            path_str.contains("/.config/jarvis/settings.json"),
+            "Expected XDG path with .config directory, got: {}",
+            path_str
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_settings_path_on_windows() {
+        let path = get_settings_path();
+        let path_str = path.to_string_lossy();
+        assert!(
+            path_str.contains("jarvis") && path_str.contains("settings.json"),
+            "Expected Windows APPDATA path, got: {}",
+            path_str
+        );
     }
 }

@@ -1,4 +1,6 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlightPhase {
     Startup,
     Taxi,
@@ -17,7 +19,7 @@ impl Default for FlightPhase {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Kinematics {
     pub indicated_airspeed_kt: Option<f32>,
     pub altitude_ft: Option<f32>,
@@ -25,7 +27,7 @@ pub struct Kinematics {
     pub angle_of_attack: Option<f32>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AircraftConfig {
     pub weight_on_wheels: Option<bool>,
     pub gear_down: Option<bool>,
@@ -34,7 +36,7 @@ pub struct AircraftConfig {
     pub dlc_armed: Option<bool>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RadioState {
     pub selected: Option<String>,
     pub frequency_mhz: Option<f32>,
@@ -46,7 +48,7 @@ impl RadioState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextSnapshot {
     pub timestamp: Option<String>,
     pub kinematics: Kinematics,

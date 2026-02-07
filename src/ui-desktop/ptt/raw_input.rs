@@ -3,7 +3,9 @@ use std::thread;
 
 use super::handler::PttHandler;
 
-pub fn start_raw_input_listener(handler: Arc<PttHandler>) -> thread::JoinHandle<()> {
+pub fn start_raw_input_listener(
+    #[allow(unused_variables)] handler: Arc<PttHandler>,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         #[cfg(windows)]
         {
