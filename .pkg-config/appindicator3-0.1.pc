@@ -1,0 +1,10 @@
+prefix=/usr
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: appindicator3
+Description: Application Indicators (GTK-3+ version)
+Version: 0.1
+Libs: -L${libdir} -lappindicator3
+Cflags: -I${includedir}
