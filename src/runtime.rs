@@ -466,7 +466,8 @@ async fn run_ws_server(
     mut shutdown: broadcast::Receiver<()>,
     overlay_tx: broadcast::Sender<String>,
 ) {
-    let addr: SocketAddr = format!("127.0.0.1:{}", WS_SERVER_PORT).parse().unwrap();
+    let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
+    let addr: SocketAddr = format!("{}:{}", bind_host, WS_SERVER_PORT).parse().unwrap();
 
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,

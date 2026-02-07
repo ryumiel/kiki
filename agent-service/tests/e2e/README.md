@@ -220,6 +220,9 @@ describe.skipIf(!process.env.XAI_API_KEY)("xAI Intent Recognition", () => {
 |----------|----------|---------|
 | `XAI_API_KEY` | Mode 2 only | xAI Grok Realtime API authentication |
 | `CORE_WS_URL` | Optional | Override Core WebSocket URL (default: `ws://127.0.0.1:7200`) |
+| `CORE_BIND_ADDR` | Optional | Override Core bind address (default: `127.0.0.1`). Set to `0.0.0.0` for WSL ↔ Windows cross-network access. |
+
+All variables are loaded automatically from the repo-root `.env` file via the vitest setup (`tests/setup.ts`).
 
 ---
 
@@ -244,6 +247,22 @@ If IPC tests fail with "connection refused":
 1. Ensure Core is running: `cargo run --bin naval-aviation-core`
 2. Verify Core is listening on `ws://127.0.0.1:7200`
 3. Check firewall rules allow localhost connections
+
+### WSL2 cross-network access
+WSL2 (default NAT mode) uses a separate network stack from Windows.
+If the Core runs as a Windows `.exe` and tests run in WSL, `127.0.0.1`
+won't work across the boundary.
+
+**Recommended**: Run the Linux-native Core binary for testing:
+```bash
+CORE_BIND_ADDR=0.0.0.0 cargo run --bin naval-aviation-core
+```
+
+Or add to the repo-root `.env`:
+```env
+CORE_BIND_ADDR=0.0.0.0
+CORE_WS_URL=ws://127.0.0.1:7200
+```
 
 ---
 

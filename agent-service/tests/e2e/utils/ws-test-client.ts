@@ -17,7 +17,7 @@ import {
 
 const { loadSchema } = require("../../../scripts/load-schema");
 
-const DEFAULT_CORE_URL = "ws://127.0.0.1:7200";
+const DEFAULT_CORE_URL = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
 const DEFAULT_TOOL_TIMEOUT_MS = 10_000;
 const CONTEXT_ID = "e2e-test";
 

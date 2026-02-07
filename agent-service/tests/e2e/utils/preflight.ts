@@ -6,7 +6,7 @@
 import { describe } from "vitest";
 import WebSocket from "ws";
 
-const DEFAULT_CORE_URL = "ws://127.0.0.1:7200";
+const DEFAULT_CORE_URL = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
 const DEFAULT_TIMEOUT_MS = 3000;
 
 /**

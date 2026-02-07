@@ -18,7 +18,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
     - **App (GUI + Core)**: `npm run tauri dev` in `launcher/` (starts unified runtime).
     - **Agent Service**: `npm run dev` in `agent-service/`.
     - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
-- **Environment**: Set `XAI_API_KEY` in `.env`.
+- **Environment**: Set `XAI_API_KEY` in `.env`. Optionally set `CORE_BIND_ADDR=0.0.0.0` for WSL cross-network access.
 
 ## How to test
 - **Core Tests**: `cargo test` (runs lib and integration tests).

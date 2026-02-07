@@ -23,7 +23,8 @@ pub async fn run_http_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
-    let addr: SocketAddr = format!("127.0.0.1:{}", HTTP_SERVER_PORT)
+    let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
+    let addr: SocketAddr = format!("{}:{}", bind_host, HTTP_SERVER_PORT)
         .parse()
         .expect("valid HTTP bind address");
 
