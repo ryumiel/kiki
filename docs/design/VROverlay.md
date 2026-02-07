@@ -2,7 +2,7 @@
 
 > **Status:** Research Complete, Implementation Deferred
 > **Priority:** LOW (post-MVP)
-> **Component:** launcher/src-tauri/src/vr/, vr-overlay-layer/ (new C++ project)
+> **Component:** src/ui-desktop/vr/, vr-overlay-layer/ (new C++ project)
 
 ## Problem
 
@@ -151,7 +151,7 @@ HKEY_LOCAL_MACHINE\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit
 
 ## Current State
 
-The VR overlay module is **stubbed** in `launcher/src-tauri/src/vr/overlay.rs`:
+The VR overlay module is **stubbed** in `src/ui-desktop/vr/overlay.rs`:
 - `SteamVrOverlay` struct with no-op methods
 - `is_available()` returns `false`
 - Build succeeds, VR functionality deferred

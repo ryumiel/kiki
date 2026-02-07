@@ -65,20 +65,14 @@ npm run tauri build
 |  +--------------------------------------------------------------------+ |
 |  | Rust Backend                                                        | |
 |  |  +-- Settings Manager (%APPDATA%/jarvis/settings.json)             | |
-|  |  +-- Audio Engine (cpal + WASAPI)                                  | |
-|  |  |     +-- Device enumeration/selection                            | |
-|  |  |     +-- Ring buffer with 500ms pre-roll                         | |
-|  |  |     +-- Continuous capture (always-on)                          | |
-|  |  +-- PTT Handler (Windows Raw Input API)                           | |
-|  |  |     +-- Global input capture (works when unfocused)             | |
-|  |  |     +-- Keyboard + mouse button support                         | |
 |  |  +-- Process Supervisor (Windows Job Objects)                      | |
-|  |  |     +-- naval-aviation-core lifecycle                           | |
 |  |  |     +-- agent-service lifecycle                                 | |
 |  |  |     +-- Crash-safe cleanup (KILL_ON_JOB_CLOSE)                  | |
-|  |  +-- Context Bridge (WebSocket)                                    | |
-|  |  |     +-- 100ms polling for DCS context                           | |
-|  |  |     +-- Binary audio streaming                                  | |
+|  |  +-- Integrated Core Library                                        | |
+|  |  |     +-- Real-time DCS context (DCS-BIOS + VAICOM)               | |
+|  |  |     +-- Rule evaluation & tool execution                        | |
+|  |  |     +-- WebSocket server for external clients                   | |
+|  |  +-- Audio Engine (cpal + WASAPI)                                  | |
 |  |  +-- DCS Integration                                               | |
 |  |  |     +-- Auto-detection (autoupdate.cfg parsing)                 | |
 |  |  |     +-- VAICOM script installation (UAC elevation)              | |
@@ -156,13 +150,12 @@ info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 **Managed Processes**:
 | Process | Path | Description |
 |---------|------|-------------|
-| `naval-aviation-core` | `target/debug/naval-aviation-core.exe` | DCS context, tools, IPC |
 | `agent-service` | `agent-service/` (npm run dev) | xAI realtime voice |
 
 **Tauri Commands**:
-- `start_core()` / `stop_core()`
 - `start_agent()` / `stop_agent()`
 - `get_process_status()` -> `Vec<ProcessStatus>`
+- `get_core_state()` -> `Value` (integrated core status)
 
 **ProcessStatus**:
 ```rust
@@ -501,9 +494,9 @@ fs::rename(&tmp_path, &result_path)?;
 | `start_ptt_listening` | - | `()` | Enter key binding capture mode |
 | `stop_ptt_listening` | - | `()` | Cancel key binding capture mode |
 | `poll_captured_binding` | - | `Option<PttBinding>` | Poll for captured binding |
-| `start_core` / `stop_core` | - | `Result<()>` | Manage naval-aviation-core |
 | `start_agent` / `stop_agent` | - | `Result<()>` | Manage agent-service |
 | `get_process_status` | - | `Vec<ProcessStatus>` | Get service status |
+| `get_core_state` | - | `Value` | Get integrated core status |
 | `init_vr_overlay` | - | `Result<()>` | Initialize SteamVR overlay |
 | `show_vr_overlay` / `hide_vr_overlay` | - | `Result<()>` | Control VR overlay visibility |
 | `show_window` / `hide_window` | - | `()` | Control main window visibility |
@@ -673,7 +666,7 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 
 ## Related Documentation
 
-- [Architecture](Architecture.md) - Overall system design
+- [Architecture Overview](arch/overview.md) - Overall system design
 - [Getting Started](getting-started.md) - Setup guide
 - [Comms & Intents](specs/comms-intents.md) - Voice command specifications
 

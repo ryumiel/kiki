@@ -4,7 +4,7 @@ Comprehensive implementation plan for expanding `jester.rs` for full AIRIO (AI R
 
 ## Executive Summary
 
-**Goal**: Expand `core/src/vaicom/jester.rs` for full AIRIO command coverage, enabling comprehensive voice control of Jester in the F-14 Tomcat.
+**Goal**: Expand `src/adapters/vaicom/jester.rs` for full AIRIO command coverage, enabling comprehensive voice control of Jester in the F-14 Tomcat.
 
 **Current State**: 
 - `jester.rs` exists with basic `execute_jester_command()` that sends Device 62 commands via VAICOM's `DeviceControl` message type
@@ -35,7 +35,7 @@ Comprehensive implementation plan for expanding `jester.rs` for full AIRIO (AI R
   - **Mode Auto**: Menu sequence [2, 5, 1] (corrected from wrong assumption)
 
 ### What Was Implemented
-- **Modular Structure**: Created `core/src/vaicom/jester/` with 5 files: `commands.rs`, `sequences.rs`, `intents.rs`, `state.rs`, and `mod.rs`.
+- **Modular Structure**: Created `src/adapters/vaicom/jester/` with 5 files: `commands.rs`, `sequences.rs`, `intents.rs`, `state.rs`, and `mod.rs`.
 - **Core Intents**: Implemented 10 core intents (5 verified with direct commands, 5 stubbed for Sprint 2).
 - **Intent Matching**: Added intent matching with confidence scoring (Exact, Contained, Keyword).
 - **Backward Compatibility**: Preserved `execute_jester_command()` in `vaicom/mod.rs` for existing callers.
@@ -103,7 +103,7 @@ Comprehensive implementation plan for expanding `jester.rs` for full AIRIO (AI R
 
 - **CommandType Enhancement**: Added `SetCommand` variant to support future SET command usage
 
-- **Integration Tests**: Created `core/tests/jester_integration.rs` with 5 comprehensive tests:
+- **Integration Tests**: Created `tests/jester_integration.rs` with 5 comprehensive tests:
   - `test_all_commands_are_verified`: Verifies all 22 commands generate actions
   - `test_all_intents_have_matching_commands`: Validates INTENT_PATTERNS integrity
   - `test_menu_sequences_have_correct_structure`: Confirms menu sequence format
@@ -152,7 +152,7 @@ Comprehensive implementation plan for expanding `jester.rs` for full AIRIO (AI R
 
 ### What Was Implemented
 
-- **TomcatState Struct**: Added `core/src/vaicom/chunks.rs` with 12 F-14 specific fields:
+- **TomcatState Struct**: Added `src/adapters/vaicom/chunks.rs` with 12 F-14 specific fields:
   - Radar: `rdr`, `pdstt`, `pstt`, `amt`
   - Systems: `canopy`, `tcn`, `ics`, `sngl`, `jmr`, `ejsn`
   - Weapons: `am182` (AIM-7 Sparrow)
@@ -172,7 +172,7 @@ Comprehensive implementation plan for expanding `jester.rs` for full AIRIO (AI R
   - `JesterController::execute()` - Logs warning but executes redundant commands (warn-only policy)
   - `JesterController::observe_chunk10()` - Updates controller state from Chunk10
 
-- **VaicomState Integration**: Added convenience methods to `core/src/vaicom/state.rs`:
+- **VaicomState Integration**: Added convenience methods to `src/adapters/vaicom/state.rs`:
   - `VaicomState::jester_state()` - Extracts JesterState from Chunk10.riostate
   - `VaicomState::is_f14()` - Detects F-14 aircraft from chunk2.id
   - `VaicomState::has_jester()` - Combines both checks for Jester availability
@@ -195,10 +195,10 @@ Comprehensive implementation plan for expanding `jester.rs` for full AIRIO (AI R
 - **Case-Insensitive F-14 Detection**: `is_f14()` checks for both "f-14" and "f14" in aircraft ID
 
 ### Files Changed
-- `core/src/vaicom/chunks.rs` - TomcatState struct and tests
-- `core/src/vaicom/jester/state.rs` - State parsing and validation
-- `core/src/vaicom/jester/mod.rs` - Redundant error variant and controller integration
-- `core/src/vaicom/state.rs` - VaicomState integration methods
+- `src/adapters/vaicom/chunks.rs` - TomcatState struct and tests
+- `src/adapters/vaicom/jester/state.rs` - State parsing and validation
+- `src/adapters/vaicom/jester/mod.rs` - Redundant error variant and controller integration
+- `src/adapters/vaicom/state.rs` - VaicomState integration methods
 - `agent-service/src/agent/jester.ts` - TypeScript agent interface
 - `core/Cargo.toml` - Added `tracing` dependency
 
@@ -216,7 +216,7 @@ Sprint 4 completes the Jester voice control integration by connecting the xAI vo
 - **Contract Updates**: Added 20 JESTER intents to shared contracts
 - `contracts/intents.json` - Source of truth with jester section
   - `agent-service/src/contracts/index.ts` - Generated TypeScript JESTER_INTENTS
-  - `core/src/contracts/mod.rs` - Generated Rust JESTER_INTENTS
+  - `src/core/contracts/mod.rs` - Generated Rust JESTER_INTENTS
 
 - **JesterHandler Class**: Created voice command handler in agent-service
   - `agent-service/src/agent/jester-handler.ts` (44 lines)
@@ -231,7 +231,7 @@ Sprint 4 completes the Jester voice control integration by connecting the xAI vo
   - Returns JSON response with voice feedback to xAI
 
 - **Core ToolBridge Integration**: Added JESTER intent routing
-  - `core/src/tool_bridge.rs` - Added JESTER_INTENTS to allowlist
+  - `src/core/tool_bridge.rs` - Added JESTER_INTENTS to allowlist
   - Added JESTER.* routing in execute() method
   - Implemented evaluate_jester() returning None (allow execution)
   - Added test_all_jester_intents_allowlisted() test
@@ -270,9 +270,9 @@ Sprint 4 completes the Jester voice control integration by connecting the xAI vo
 | `agent-service/src/agent/jester-handler.test.ts` | CREATE | 73 lines (5 tests) |
 | `agent-service/src/agent/jester.ts` | MODIFY | +1 (export) |
 | `agent-service/src/index.ts` | MODIFY | +22 (execute_jester case) |
-| `core/src/contracts/mod.rs` | GENERATE | +25 (JESTER_INTENTS) |
-| `core/src/tool_bridge.rs` | MODIFY | +32/-6 (routing, tests) |
-| `core/src/overlay.rs` | MODIFY | -5 (fix compilation) |
+| `src/core/contracts/mod.rs` | GENERATE | +25 (JESTER_INTENTS) |
+| `src/core/tool_bridge.rs` | MODIFY | +32/-6 (routing, tests) |
+| `src/core/overlay.rs` | MODIFY | -5 (fix compilation) |
 
 ### End-to-End Flow
 
@@ -287,9 +287,9 @@ JesterHandler.execute("JESTER.RADAR_TWS"): Validates intent, sends to coordinato
   ↓
 AgentCoordinator.sendToolRequest(): Sends WebSocket message to Core
   ↓
-core/src/tool_bridge.rs: Receives request, validates allowlist, routes to evaluate_jester
+src/core/tool_bridge.rs: Receives request, validates allowlist, routes to evaluate_jester
   ↓
-core/src/vaicom/jester/: Executes command via VAICOM protocol
+src/adapters/vaicom/jester/: Executes command via VAICOM protocol
   ↓
 DCS World: Jester wheel opens, selects TWS Auto
   ↓
@@ -413,7 +413,7 @@ Root Menu (Option numbers 1-8)
 ### 2.1 New File Structure
 
 ```
-core/src/vaicom/
+src/adapters/vaicom/
 ├── jester/
 │   ├── mod.rs              # Public API: execute_jester_intent(), JesterController
 │   ├── commands.rs         # JesterCommand enum, raw command definitions
@@ -616,19 +616,19 @@ impl JesterController {
 ### Task 3.1: Create Jester Module Structure
 
 **Files**: 
-- `core/src/vaicom/jester/mod.rs` (new)
-- `core/src/vaicom/jester/commands.rs` (new)
-- `core/src/vaicom/jester/intents.rs` (new)
-- `core/src/vaicom/jester/state.rs` (new)
-- `core/src/vaicom/jester/sequences.rs` (new)
+- `src/adapters/vaicom/jester/mod.rs` (new)
+- `src/adapters/vaicom/jester/commands.rs` (new)
+- `src/adapters/vaicom/jester/intents.rs` (new)
+- `src/adapters/vaicom/jester/state.rs` (new)
+- `src/adapters/vaicom/jester/sequences.rs` (new)
 
 **Changes to existing files**:
-- `core/src/vaicom/mod.rs`: Change `pub mod jester;` to point to directory
-- Move/refactor `core/src/vaicom/jester.rs` content to `jester/mod.rs`
+- `src/adapters/vaicom/mod.rs`: Change `pub mod jester;` to point to directory
+- Move/refactor `src/adapters/vaicom/jester.rs` content to `jester/mod.rs`
 
 ### Task 3.2: Define Complete Intent Catalog
 
-**File**: `core/src/vaicom/jester/intents.rs`
+**File**: `src/adapters/vaicom/jester/intents.rs`
 
 Full intent list to implement (Updated with Sprint 1 findings):
 
@@ -660,7 +660,7 @@ Full intent list to implement (Updated with Sprint 1 findings):
 
 ### Task 3.3: Enhance Chunk11 Payload Structure
 
-**File**: `core/src/vaicom/chunks.rs`
+**File**: `src/adapters/vaicom/chunks.rs`
 
 ```rust
 /// Chunk 11: RIO state (F-14 specific)
@@ -695,7 +695,7 @@ pub struct InterceptState {
 
 ### Task 3.4: Update VaicomState to Expose JesterState
 
-**File**: `core/src/vaicom/state.rs`
+**File**: `src/adapters/vaicom/state.rs`
 
 ```rust
 impl VaicomState {
@@ -759,7 +759,7 @@ export class JesterHandler {
 
 ### Task 3.6: Public API Export
 
-**File**: `core/src/vaicom/mod.rs`
+**File**: `src/adapters/vaicom/mod.rs`
 
 ```rust
 pub mod jester;
@@ -783,7 +783,7 @@ pub use jester::{
 
 ### 4.1 Unit Tests
 
-**File**: `core/src/vaicom/jester/tests.rs`
+**File**: `src/adapters/vaicom/jester/tests.rs`
 
 1. **Intent matching tests**
    - Verify all triggers match correct intents
@@ -801,7 +801,7 @@ pub use jester::{
 
 ### 4.2 Integration Tests
 
-**File**: `core/tests/vaicom_jester_integration.rs`
+**File**: `tests/vaicom_jester_integration.rs`
 
 1. **Mock command execution**
    - Use VaicomMock to verify command payloads
@@ -813,7 +813,7 @@ pub use jester::{
 
 ### 4.3 Live Testing Scenarios
 
-**File**: `core/tests/scenarios/vaicom-jester-tws.yaml`
+**File**: `tests/scenarios/vaicom-jester-tws.yaml`
 
 ```yaml
 metadata:
@@ -911,15 +911,15 @@ jester_tests:
 
 | File | Action | Description |
 |------|--------|-------------|
-| `core/src/vaicom/jester/mod.rs` | Create | Public API, JesterController |
-| `core/src/vaicom/jester/commands.rs` | Create | Command constants, JesterCommand enum |
-| `core/src/vaicom/jester/intents.rs` | Create | JESTER_INTENTS catalog |
-| `core/src/vaicom/jester/state.rs` | Create | JesterState, RadarMode, WeaponType |
-| `core/src/vaicom/jester/sequences.rs` | Create | Sequence builders |
-| `core/src/vaicom/jester.rs` | Delete | Migrated to jester/mod.rs |
-| `core/src/vaicom/mod.rs` | Modify | Update module declarations, re-exports |
-| `core/src/vaicom/chunks.rs` | Modify | Enhance Chunk11Payload |
-| `core/src/vaicom/state.rs` | Modify | Add jester_state() method |
+| `src/adapters/vaicom/jester/mod.rs` | Create | Public API, JesterController |
+| `src/adapters/vaicom/jester/commands.rs` | Create | Command constants, JesterCommand enum |
+| `src/adapters/vaicom/jester/intents.rs` | Create | JESTER_INTENTS catalog |
+| `src/adapters/vaicom/jester/state.rs` | Create | JesterState, RadarMode, WeaponType |
+| `src/adapters/vaicom/jester/sequences.rs` | Create | Sequence builders |
+| `src/adapters/vaicom/jester.rs` | Delete | Migrated to jester/mod.rs |
+| `src/adapters/vaicom/mod.rs` | Modify | Update module declarations, re-exports |
+| `src/adapters/vaicom/chunks.rs` | Modify | Enhance Chunk11Payload |
+| `src/adapters/vaicom/state.rs` | Modify | Add jester_state() method |
 | `agent-service/src/handlers/jester.ts` | Create | Voice command handling |
 
 ---

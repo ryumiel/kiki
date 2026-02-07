@@ -62,7 +62,7 @@ Internal DCS relay:
 ### Module Structure
 
 ```
-core/src/vaicom/
+src/adapters/vaicom/
 ├── mod.rs              # Public API exports
 ├── protocol.rs         # VaicomCommand enum, StateChunk struct
 ├── chunks.rs           # Typed payloads for chunks 1-11
@@ -306,7 +306,7 @@ Test coverage:
 ```powershell
 cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- \
   --batch --timeout-ms 15000 \
-  --expect core/tests/scenarios/vaicom-live-arco11.yaml
+  --expect tests/scenarios/vaicom-live-arco11.yaml
 ```
 
 Live test validates:

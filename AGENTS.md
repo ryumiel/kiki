@@ -1,12 +1,12 @@
 # Agent Instructions
 
 ## What this repo is
-Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-controlled communication automation, real-time cockpit telemetry, and VR-friendly overlays. The system uses a **two-service architecture**: a Rust Core for local orchestration and a Node/TypeScript Agent Service for AI-driven voice orchestration via xAI Grok.
+Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-controlled communication automation, real-time cockpit telemetry, and VR-friendly overlays. The system uses a **Library + wrappers architecture**: a unified Rust Core library (`naval-aviation-core`) wrapped by a Tauri GUI (`launcher`) or a headless CLI. AI-driven voice orchestration is handled by the Node/TypeScript Agent Service via xAI Grok.
 
 ## Golden Path (end-to-end flow)
-1. **DCS Telemetry**: DCS-BIOS exports cockpit state via UDP multicast (239.255.50.10:5010) to the Rust Core ([docs/arch/overview.md](docs/arch/overview.md)).
+1. **DCS Telemetry**: DCS-BIOS exports cockpit state via UDP multicast (239.255.50.10:5010) to the CoreRuntime ([docs/arch/overview.md](docs/arch/overview.md)).
 2. **Voice Input**: The Agent Service captures pilot voice via LiveKit and performs intent recognition using xAI Grok.
-3. **IPC Request**: The Agent sends a `tool_request` JSON payload to the Core via WebSocket (canonical port `7200`) ([docs/ipc/core-agent.md](docs/ipc/core-agent.md)).
+3. **IPC Request**: The Agent sends a `tool_request` JSON payload to the Core via WebSocket (canonical port `7200`) or via Tauri IPC if using the GUI.
 4. **System Execution**: The Core executes the intent (e.g., seat reset, VAICOM command) and emits state updates.
 5. **Overlay Feedback**: The Core broadcasts `overlay` updates to the desktop/VR UI for subtitles and status.
 
@@ -14,23 +14,26 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain.
 - **Setup**:
     - `npm install` in `agent-service/` and `launcher/`.
-    - `cargo build -p naval-aviation-core`.
 - **Run**:
-    - Core: `cargo run -p naval-aviation-core` (WebSocket listening on port `7200`).
-    - Agent: `npm run dev` in `agent-service/`.
-    - Launcher: `npm run tauri dev` in `launcher/`.
+    - **App (GUI + Core)**: `npm run tauri dev` in `launcher/` (starts unified runtime).
+    - **Agent Service**: `npm run dev` in `agent-service/`.
+    - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
 - **Environment**: Set `XAI_API_KEY` in `.env`.
 
 ## How to test
-- **Core Tests**: `cargo test` or `powershell scripts/run-tests.ps1`.
+- **Core Tests**: `cargo test` (runs lib and integration tests).
 - **Agent Tests**: `npm test` in `agent-service/`.
 - **IPC Smoke Test**: `powershell scripts/run-ipc-smoke.ps1`.
 - **Contract Validation**: `npm run validate:contracts` in `agent-service/` to ensure JSON schemas match implementation.
 
 ## Where to find things (repo map)
-- `core/`: Rust Core source (logic for telemetry, VAICOM, and system tools).
+- `src/core/`: Domain logic, context management, and rule evaluation.
+- `src/api/`: HTTP and WebSocket servers for IPC.
+- `src/adapters/`: External integrations (DCS-BIOS, VAICOM, DCS-Lua).
+- `src/cli/`: Headless CLI entry point.
+- `src/ui-desktop/`: Tauri GUI entry point and desktop integration (Audio, PTT, VR).
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
-- `launcher/`: Tauri-based desktop app for overlays and control.
+- `launcher/`: Tauri frontend (React) and configuration.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing).
 - `contracts/`: Authoritative JSON schemas for IPC ([contracts/](contracts/)).
 - `docs/arch/`: Architecture diagrams and design principles ([docs/arch/](docs/arch/)).
@@ -150,7 +153,7 @@ taskkill /F /IM bun.exe
 - **Version**: Verified for 3.0.8.1+
 - **Ports**: 33491 (commands), 33492 (state), 44111 (events)
 - **Features**: Comm menu automation, Jester AIRIO control, message interception
-- **Location**: `core/src/vaicom/`
+- **Location**: `src/adapters/vaicom/`
 
 See [VAICOM Integration Docs](docs/vaicom/README.md) for comprehensive documentation including:
 - [Protocol & Ports](docs/vaicom/architecture/protocol-and-ports.md)

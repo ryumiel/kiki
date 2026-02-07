@@ -2,7 +2,7 @@
 
 > **Status:** Approved
 > **Priority:** MEDIUM
-> **Component:** core/src/tool_bridge.rs, agent-service/
+> **Component:** src/core/tool_bridge.rs, agent-service/
 
 ## Problem
 
@@ -87,7 +87,7 @@ AI: "Overlay hidden"
 
 ## Implementation
 
-### Config (core/src/config.rs)
+### Config (src/core/config.rs)
 
 ```rust
 pub struct SystemConfig {
@@ -120,7 +120,7 @@ impl Default for SystemConfig {
 }
 ```
 
-### ToolBridge Extension (core/src/tool_bridge.rs)
+### ToolBridge Extension (src/core/tool_bridge.rs)
 
 ```rust
 impl ToolBridge {
@@ -232,7 +232,7 @@ Global safety mechanism:
 ### Windows Key Simulation
 
 ```toml
-# core/Cargo.toml
+# Cargo.toml
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["winuser"] }
 ```

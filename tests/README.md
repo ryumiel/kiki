@@ -22,7 +22,7 @@ scripts/run-ipc-smoke.ps1
 
 ## Test Scenarios (`scenarios/`)
 
-The `core/tests/scenarios/` directory contains YAML fixtures used to mock DCS-BIOS telemetry and VAICOM state. These allow for deterministic testing of flight phase detection and checklist logic.
+The `tests/scenarios/` directory contains YAML fixtures used to mock DCS-BIOS telemetry and VAICOM state. These allow for deterministic testing of flight phase detection and checklist logic.
 
 | Scenario | Purpose |
 |----------|---------|
@@ -35,7 +35,7 @@ The `core/tests/scenarios/` directory contains YAML fixtures used to mock DCS-BI
 
 - **VAICOM Integration** (`vaicom_integration.rs`): Tests the full UDP stack between Core and a mocked DCS VAICOM implementation.
 - **Jester Integration** (`jester_integration.rs`): Validates AIRIO command sequences and state tracking.
-- **Live Test REPL** (`src/vaicom/live_test/repl.rs`): An interactive tool for developers to manually trigger intents against a running DCS instance.
+- **Live Test REPL** (`jarvis-utils/src/live_test/repl.rs`): An interactive tool for developers to manually trigger intents against a running DCS instance.
 
 ## Verification
 

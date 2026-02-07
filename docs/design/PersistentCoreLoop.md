@@ -2,7 +2,7 @@
 
 > **Status:** Approved
 > **Priority:** HIGH
-> **Component:** core/src/main.rs
+> **Component:** src/cli/main.rs, src/runtime.rs
 
 ## Problem
 

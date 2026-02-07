@@ -30,7 +30,7 @@ end
 
 ### Fix
 
-One-line change in `core/src/vaicom/protocol.rs`:
+One-line change in `src/adapters/vaicom/protocol.rs`:
 ```rust
 #[serde(rename = "mission.player.requestupdate")]  // was: "missiondata.request"
 ```
@@ -243,7 +243,7 @@ end
 
 ### Fix
 
-Updated `core/src/vaicom/live_test/checks/connection.rs`:
+Updated `jarvis-utils/src/live_test/checks/connection.rs`:
 - Changed from waiting for non-existent Chunk 12
 - Now tracks chunks 1-11 and succeeds when all are received
 - Reports which chunks were received on timeout for diagnostics

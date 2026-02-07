@@ -21,7 +21,7 @@ The Core Service acts as the authoritative local state manager. It parses raw te
 
 ### DCS-BIOS (UDP Multicast)
 - **Address**: `239.255.50.10:5010`
-- **Module**: `core/src/dcs_bios/`
+- **Module**: `src/adapters/dcs_bios/`
 
 ## Dependencies
 - **DCS-BIOS**: Required for cockpit telemetry.
@@ -30,11 +30,11 @@ The Core Service acts as the authoritative local state manager. It parses raw te
 
 ## Quickstart
 ```bash
-# Run the core service
-cargo run -p naval-aviation-core
+# Run as standalone headless CLI
+cargo run --bin naval-aviation-core
 
-# Run tests
-cargo test
+# Run as part of the GUI App
+cd launcher && npm run tauri dev
 ```
 
 For more details on internal data flow, see [architecture.md](architecture.md).

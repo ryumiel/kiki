@@ -9,7 +9,7 @@ For canonical index, see [MAP.md](../MAP.md).
 | Document | Description |
 |----------|-------------|
 | [Getting Started](getting-started.md) | Prerequisites, installation, and first run |
-| [Architecture](Architecture.md) | System design, modules, and data flow |
+| [Architecture Overview](arch/overview.md) | System design, modules, and data flow |
 | [Jarvis Launcher](jarvis-launcher.md) | Tauri 2.0 desktop application (replaces Electron overlay) |
 
 ## Reference
@@ -72,7 +72,8 @@ Historical documents from MVP development:
 docs/
 ├── README.md              # This file
 ├── getting-started.md     # Setup guide
-├── Architecture.md        # System design (living doc)
+├── arch/
+│   └── overview.md        # System architecture (living doc)
 ├── jarvis-launcher.md     # Tauri 2.0 launcher documentation
 ├── design/                # Feature design docs
 │   ├── VROverlay.md

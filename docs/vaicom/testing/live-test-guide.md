@@ -139,7 +139,7 @@ Validates connection, state, radio, and commands:
 cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- `
   --batch `
   --timeout-ms 15000 `
-  --expect core/tests/scenarios/vaicom-live-arco11.yaml
+  --expect tests/scenarios/vaicom-live-arco11.yaml
 ```
 
 ### Interactive REPL Mode
@@ -209,7 +209,7 @@ command_tests:
 
 ### Creating Custom Scenarios
 
-1. Copy `core/tests/scenarios/vaicom-live-arco11.yaml`
+1. Copy `tests/scenarios/vaicom-live-arco11.yaml`
 2. Modify fields to match your mission
 3. Run with `--expect path/to/your-scenario.yaml`
 
@@ -245,7 +245,7 @@ command_tests:
 
 | Symptom | Cause | Solution |
 |---------|-------|----------|
-| "Unknown intent" | Invalid intent ID | Check `INTENT_TO_VAICOM` mapping in `core/src/vaicom/intents.rs` |
+| "Unknown intent" | Invalid intent ID | Check `INTENT_TO_VAICOM` mapping in `src/adapters/vaicom/intents.rs` |
 | No events received | Recipient not in range | Ensure target is available in VAICOM's recipient list |
 | "Failed to create VAICOM client" | Command port blocked | Check port 33491 availability |
 
@@ -273,7 +273,7 @@ For debugging or reporting issues, collect:
 # Save test output
 cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- `
   --batch --timeout-ms 15000 `
-  --expect core/tests/scenarios/vaicom-live-arco11.yaml `
+  --expect tests/scenarios/vaicom-live-arco11.yaml `
   > vaicom-test-results.json 2>&1
 ```
 
@@ -305,4 +305,4 @@ Exit code: `0`
 - [VAICOM Integration Overview](../README.md)
 - [Protocol & Ports](../architecture/protocol-and-ports.md)
 - [Comms Intent Specifications](../../specs/comms-intents.md)
-- [Architecture Overview](../../Architecture.md)
+- [Architecture Overview](../../arch/overview.md)

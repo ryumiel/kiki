@@ -19,7 +19,7 @@ Documentation for VAICOM PRO integration with naval-aviation-core.
 | Component | Version | Location |
 |-----------|---------|----------|
 | VAICOM PRO Scripts | 3.0.8.1+ | Patched into DCS |
-| Core Integration | `core/src/vaicom/` | Rust implementation |
+| Core Integration | `src/adapters/vaicom/` | Rust implementation |
 | Patcher Tool | `jarvis-utils/src/bin/vaicom_patcher.rs` | CLI binary |
 
 ## Documentation Index
@@ -79,5 +79,5 @@ naval-aviation-core **replaces** the VAICOM Pro Application:
 ## Related Documentation
 
 - [Comms Intent Specifications](../specs/comms-intents.md)
-- [Architecture Overview](../Architecture.md)
+- [Architecture Overview](../arch/overview.md)
 - [Getting Started](../getting-started.md)

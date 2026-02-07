@@ -18,7 +18,7 @@ Complete setup guide for running Jarvis - Naval Aviation Voice Companion.
 The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so **no VS Developer Shell is required**. You can build from any terminal:
 
 ```powershell
-cargo build -p naval-aviation-core
+cargo build --workspace
 ```
 
 **Note**: MSVC build tools are still required for the Rust toolchain, but the `link.exe` conflict is avoided by using `rust-lld`.
@@ -93,7 +93,7 @@ npm install
 
 ```bash
 # Works from any terminal (uses rust-lld linker)
-cargo build -p naval-aviation-core --release
+cargo build --workspace --release
 ```
 
 ### 4. Configure Environment
@@ -116,10 +116,10 @@ LIVEKIT_API_SECRET=your_api_secret
 
 Start all three services in separate terminals:
 
-### Terminal 1: Core Service
+### Terminal 1: Core Service (Headless)
 
 ```bash
-cargo run -p naval-aviation-core
+cargo run --bin naval-aviation-core
 ```
 
 **Expected output:**
@@ -252,6 +252,20 @@ npm run validate:contracts
 
 ```
 jarvis/
+├── src/                # Unified Rust Core (library + binaries)
+│   ├── core/           # Domain logic
+│   ├── api/            # HTTP/WS servers
+│   ├── adapters/       # External integrations
+│   ├── cli/            # Headless CLI
+│   └── ui-desktop/     # Tauri GUI
+├── agent-service/      # Node/TypeScript agent
+├── launcher/           # Tauri frontend and build config
+├── contracts/          # JSON schemas and contracts
+├── scripts/            # Build and run scripts
+├── tests/              # Integration tests and scenarios
+└── docs/               # Documentation
+```
+jarvis/
 ├── core/               # Rust core service
 ├── agent-service/      # Node/TypeScript agent
 ├── launcher/           # Tauri-based desktop app
@@ -265,6 +279,6 @@ jarvis/
 
 ## Next Steps
 
-- Read the [Architecture](Architecture.md) doc for system design details
+- Read the [Architecture Overview](arch/overview.md) doc for system design details
 - Check [Comms & Checklists](specs/comms-intents.md) for intent specifications
 - See [Roadmap](roadmap/README.md) for upcoming features
