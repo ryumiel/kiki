@@ -1,0 +1,63 @@
+{
+  "metadata": {
+    "name": "Core Intent Subset",
+    "description": "Regression tests for 6 core intents covering COMMS, CHK, SYS, and JESTER categories",
+    "version": "0.1.0"
+  },
+  "test_cases": [
+    {
+      "name": "Tanker refuel request",
+      "input_text": "Texaco, Sniper 3-1, request refuel",
+      "expected_function": "execute_comm",
+      "expected_intent": "COMMS.TANKER_REQUEST_REFUEL",
+      "expected_args": { "intent": "COMMS.TANKER_REQUEST_REFUEL" },
+      "modes": ["ipc", "xai", "regression"],
+      "ipc_payload": { "intent": "COMMS.TANKER_REQUEST_REFUEL" }
+    },
+    {
+      "name": "Ground power on",
+      "input_text": "Chief, ground power on",
+      "expected_function": "execute_comm",
+      "expected_intent": "COMMS.GROUND_POWER_ON",
+      "expected_args": { "intent": "COMMS.GROUND_POWER_ON" },
+      "modes": ["ipc", "xai", "regression"],
+      "ipc_payload": { "intent": "COMMS.GROUND_POWER_ON" }
+    },
+    {
+      "name": "Startup checklist",
+      "input_text": "Start the startup checklist",
+      "expected_function": "run_checklist",
+      "expected_intent": "CHK.STARTUP",
+      "expected_args": { "checklist_id": "startup", "action": "start" },
+      "modes": ["ipc", "xai", "regression"],
+      "ipc_payload": { "action": "start" }
+    },
+    {
+      "name": "Reset seat position",
+      "input_text": "Reset seat position",
+      "expected_function": "system_action",
+      "expected_intent": "SYS.RESET_SEAT_POSITION",
+      "expected_args": { "action": "reset_seat" },
+      "modes": ["ipc", "xai", "regression"],
+      "ipc_payload": {}
+    },
+    {
+      "name": "Jester radar TWS mode",
+      "input_text": "Jester, set radar to TWS",
+      "expected_function": null,
+      "expected_intent": "JESTER.RADAR_TWS",
+      "expected_args": {},
+      "modes": ["ipc", "regression"],
+      "ipc_payload": {}
+    },
+    {
+      "name": "Jester select Phoenix",
+      "input_text": "Jester, select Phoenix",
+      "expected_function": null,
+      "expected_intent": "JESTER.WEAPON_PHOENIX",
+      "expected_args": {},
+      "modes": ["ipc", "regression"],
+      "ipc_payload": {}
+    }
+  ]
+}
