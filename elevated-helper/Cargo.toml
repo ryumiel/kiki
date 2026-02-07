@@ -3,10 +3,6 @@ name = "jarvis-elevated-helper"
 version = "0.1.0"
 edition = "2021"
 
-[package.metadata.winres]
-OriginalFilename = "jarvis-elevated-helper.exe"
-FileDescription = "Jarvis Elevated Helper"
-
 [[bin]]
 name = "jarvis-elevated-helper"
 path = "src/main.rs"
@@ -14,7 +10,9 @@ path = "src/main.rs"
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+
+[target.'cfg(windows)'.dependencies]
 winreg = "0.52"
 
 [build-dependencies]
-winres = "0.1"
+embed-manifest = "1.4"

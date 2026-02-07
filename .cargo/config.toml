@@ -1,9 +1,9 @@
 # Cross-compile configuration for DCS World (Windows)
-# This config enables building Windows executables from any platform
+# Requires cargo-xwin global config for Windows SDK paths
+# See AGENTS.md "WSL Cross-Compile" section for setup
 
 [target.x86_64-pc-windows-msvc]
 linker = "lld-link"
-rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
 # Uncomment to make Windows the default target (for dedicated build machines)
 # [build]

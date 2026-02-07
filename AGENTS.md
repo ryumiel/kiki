@@ -80,16 +80,58 @@ cargo build
 
 ### WSL Cross-Compile (Linux → Windows)
 
-This project supports cross-compiling Windows executables from WSL/Linux:
+This project supports cross-compiling Windows executables from WSL/Linux.
 
-1. **Install Windows target**: `rustup target add x86_64-pc-windows-msvc`
-2. **Install linker**: `sudo apt install lld` (provides `lld-link`)
-3. **Build for Windows**: `cargo build --target x86_64-pc-windows-msvc`
+#### Prerequisites
 
-The project's `.cargo/config.toml` configures the linker automatically.
-Output binaries are Windows `.exe` files in `target/x86_64-pc-windows-msvc/`.
+1. **Install system tools**:
+   ```bash
+   sudo apt update
+   sudo apt install lld llvm clang nsis
+   ```
 
-> **Note**: For full Windows SDK support (complex Win32 APIs), consider [cargo-xwin](https://github.com/rust-cross/cargo-xwin).
+2. **Install Windows target**:
+   ```bash
+   rustup target add x86_64-pc-windows-msvc
+   ```
+
+3. **Install cargo-xwin**:
+   ```bash
+   cargo install cargo-xwin
+   cargo xwin --xwin-cache-dir ~/.cache/cargo-xwin  # Download Windows SDK
+   ```
+
+4. **Configure global cargo** (`~/.cargo/config.toml`):
+   ```toml
+   [target.x86_64-pc-windows-msvc]
+   linker = "lld-link"
+   rustflags = [
+       "-Lnative=/home/USER/.cache/cargo-xwin/xwin/crt/lib/x86_64",
+       "-Lnative=/home/USER/.cache/cargo-xwin/xwin/sdk/lib/um/x86_64",
+       "-Lnative=/home/USER/.cache/cargo-xwin/xwin/sdk/lib/ucrt/x86_64"
+   ]
+
+   [env]
+   CC_x86_64-pc-windows-msvc = "clang-cl"
+   CXX_x86_64-pc-windows-msvc = "clang-cl"
+   AR_x86_64-pc-windows-msvc = "llvm-lib"
+   CFLAGS_x86_64_pc_windows_msvc = "-imsvc /home/USER/.cache/cargo-xwin/xwin/crt/include -imsvc /home/USER/.cache/cargo-xwin/xwin/sdk/include/ucrt -imsvc /home/USER/.cache/cargo-xwin/xwin/sdk/include/um -imsvc /home/USER/.cache/cargo-xwin/xwin/sdk/include/shared"
+   ```
+   Replace `USER` with your username.
+
+#### Build Commands
+
+```bash
+# Rust workspace (all crates)
+cargo build --workspace --target x86_64-pc-windows-msvc
+
+# Tauri app with Windows installer
+cd launcher && npm run tauri build -- --target x86_64-pc-windows-msvc
+```
+
+Output: `launcher/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`
+
+> **Note**: The project's `.cargo/config.toml` sets the linker but relies on your global config for SDK paths.
 
 
 ## Troubleshooting
