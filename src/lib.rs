@@ -1,21 +1,27 @@
+mod core;
 pub mod api;
-pub mod checklists;
-pub mod comms;
-pub mod context;
-pub mod contracts;
-pub mod dcs_bios;
-pub mod dcs_lua;
-pub mod ingest;
-pub mod jester;
-pub mod logging;
-pub mod messages;
-pub mod mission;
-pub mod overlay;
-pub mod rules;
+mod adapters;
 pub mod runtime;
-pub mod sim;
-pub mod tool_bridge;
-pub mod transport;
-pub mod vaicom;
+
+// Re-export core domain modules at crate root for backward compatibility
+pub use self::core::checklists;
+pub use self::core::comms;
+pub use self::core::context;
+pub use self::core::contracts;
+pub use self::core::ingest;
+pub use self::core::jester;
+pub use self::core::logging;
+pub use self::core::messages;
+pub use self::core::mission;
+pub use self::core::overlay;
+pub use self::core::rules;
+pub use self::core::tool_bridge;
+
+// Re-export adapter modules at crate root for backward compatibility
+pub use self::adapters::dcs_bios;
+pub use self::adapters::dcs_lua;
+pub use self::adapters::sim;
+pub use self::adapters::transport;
+pub use self::adapters::vaicom;
 
 pub use runtime::{CoreRuntime, CoreRuntimeConfig};

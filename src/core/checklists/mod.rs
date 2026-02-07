@@ -82,7 +82,7 @@ impl ChecklistRuntime {
 pub fn load_definitions() -> ChecklistFile {
     let payload = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../contracts/checklists.json"
+        "/contracts/checklists.json"
     ));
 
     serde_json::from_str(payload).unwrap_or_else(|_| ChecklistFile {

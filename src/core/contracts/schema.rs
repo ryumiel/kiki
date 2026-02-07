@@ -50,7 +50,7 @@ impl ToolSchemaValidator {
 }
 
 fn load_schema(file: &str) -> Value {
-    let path = format!("{}/../contracts/{}", env!("CARGO_MANIFEST_DIR"), file);
+    let path = format!("{}/contracts/{}", env!("CARGO_MANIFEST_DIR"), file);
     let payload = std::fs::read_to_string(path).expect("missing schema file");
     serde_json::from_str(&payload).expect("invalid schema JSON")
 }
