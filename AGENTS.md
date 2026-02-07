@@ -11,19 +11,19 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 5. **Overlay Feedback**: The Core broadcasts `overlay` updates to the desktop/VR UI for subtitles and status.
 
 ## How to run
-- **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain.
+- **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (Linux or Windows).
 - **Setup**:
     - `npm install` in `agent-service/` and `launcher/`.
 - **Run**:
     - **App (GUI + Core)**: `npm run tauri dev` in `launcher/` (starts unified runtime).
     - **Agent Service**: `npm run dev` in `agent-service/`.
     - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
-- **Environment**: Set `XAI_API_KEY` in `.env`. Optionally set `CORE_BIND_ADDR=0.0.0.0` for WSL cross-network access.
+- **Environment**: Set `XAI_API_KEY` in `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed.
 
 ## How to test
-- **Core Tests**: `cargo test` (runs lib and integration tests).
+- **Core Tests**: `cargo test --workspace` (works on both Linux and Windows).
 - **Agent Tests**: `npm test` in `agent-service/`.
-- **IPC Smoke Test**: `powershell scripts/run-ipc-smoke.ps1`.
+- **IPC Smoke Test**: `powershell scripts/run-ipc-smoke.ps1` (Windows only).
 - **Contract Validation**: `npm run validate:contracts` in `agent-service/` to ensure JSON schemas match implementation.
 
 ## Where to find things (repo map)
@@ -135,6 +135,18 @@ cd launcher && npm run tauri build -- --target x86_64-pc-windows-msvc
 Output: `launcher/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`
 
 > **Note**: The project's `.cargo/config.toml` sets the linker but relies on your global config for SDK paths.
+
+## Linux Native Build
+
+The project now supports native Linux builds for all core components.
+
+- **System dependencies**: See [docs/getting-started.md](docs/getting-started.md) for required `apt` packages (WebKitGTK, ALSA, etc.).
+- **Build**: `cargo build --workspace` works natively.
+- **Testing**: `cargo test --workspace` is the primary verification method.
+- **Platform-specific exclusion**: The `jarvis-elevated-helper` (located in `elevated-helper/`) is Windows-specific and is automatically excluded from the workspace when building on Linux. It can still be built explicitly on Windows using:
+  ```bash
+  cargo build -p jarvis-elevated-helper
+  ```
 
 
 ## Troubleshooting

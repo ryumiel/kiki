@@ -16,7 +16,7 @@ cd agent-service && npm install && npm run dev
 cd launcher && npm install && npm run tauri dev
 ```
 
-**Prerequisites:** DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (uses `rust-lld` linker)
+**Prerequisites:** DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (Linux or Windows). Native Linux builds are supported for all core components.
 
 ## Documentation
 
