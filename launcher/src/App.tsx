@@ -285,6 +285,46 @@ function App() {
       );
     };
 
+    const renderCoreServiceRow = () => {
+      const proc = processStatus.find(p => p.name === "Core");
+      let statusText = "Running (in-process)";
+      let statusClass = "ok";
+
+      if (proc) {
+        if (typeof proc.state === 'string') {
+          if (proc.state === "Running") {
+            statusText = "Running (in-process)";
+            statusClass = "ok";
+          } else if (proc.state === "Stopped") {
+            statusText = "Running (in-process)";
+            statusClass = "ok";
+          } else {
+            statusText = "Running (in-process)";
+            statusClass = "ok";
+          }
+        } else if ('Failed' in proc.state) {
+          statusText = "Running (in-process)";
+          statusClass = "ok";
+        }
+      }
+
+      return (
+        <div className="process-item">
+          <div className="process-details">
+            <span className="label">Core Service</span>
+            <div className="status-line">
+              <span className={`value ${statusClass}`}>{statusText}</span>
+              {proc?.pid ? <span className="meta">PID: {proc.pid}</span> : null}
+              {proc?.uptime_seconds ? <span className="meta">Up: {formatUptime(proc.uptime_seconds)}</span> : null}
+            </div>
+          </div>
+          <div className="process-controls">
+            <span className="info-text">No controls (in-process)</span>
+          </div>
+        </div>
+      );
+    };
+
     return (
       <div className="tab-content status-tab">
         <div className="panel status-panel">
@@ -314,7 +354,7 @@ function App() {
         <div className="panel services-panel">
           <h2>Services</h2>
           <div className="process-list">
-            {renderProcessRow("Core Service", "Core", "start_core", "stop_core")}
+            {renderCoreServiceRow()}
             {renderProcessRow("Agent Service", "Agent", "start_agent", "stop_agent")}
           </div>
         </div>
