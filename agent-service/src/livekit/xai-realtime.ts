@@ -372,6 +372,11 @@ export class XaiRealtimeClient {
     this.send({ type: "input_audio_buffer.commit" });
   }
 
+  commitAndRespond(): void {
+    this.send({ type: "input_audio_buffer.commit" });
+    this.send({ type: "response.create" });
+  }
+
   updateChannelContext(channelContext: PttChannelContext | null): void {
     const channelPrompt = channelContext
       ? buildChannelSystemPrompt(channelContext)

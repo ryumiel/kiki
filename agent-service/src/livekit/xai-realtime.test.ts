@@ -222,17 +222,31 @@ describe("XaiRealtimeClient", () => {
       expect(sent.audio).toBe("SGVsbG8gd29ybGQ=");
     });
 
-    it("sends input_audio_buffer.commit", () => {
-      const { client, mockSend } = createConnectedClient();
+     it("sends input_audio_buffer.commit", () => {
+       const { client, mockSend } = createConnectedClient();
 
-      client.commitAudio();
+       client.commitAudio();
 
-      expect(mockSend).toHaveBeenCalledTimes(1);
-      const sent = JSON.parse(mockSend.mock.calls[0][0]);
+       expect(mockSend).toHaveBeenCalledTimes(1);
+       const sent = JSON.parse(mockSend.mock.calls[0][0]);
 
-      expect(sent.type).toBe("input_audio_buffer.commit");
-    });
-  });
+       expect(sent.type).toBe("input_audio_buffer.commit");
+     });
+
+     it("commitAndRespond sends input_audio_buffer.commit then response.create in order", () => {
+       const { client, mockSend } = createConnectedClient();
+
+       client.commitAndRespond();
+
+       expect(mockSend).toHaveBeenCalledTimes(2);
+       
+       const commit = JSON.parse(mockSend.mock.calls[0][0]);
+       expect(commit.type).toBe("input_audio_buffer.commit");
+
+       const responseCreate = JSON.parse(mockSend.mock.calls[1][0]);
+       expect(responseCreate.type).toBe("response.create");
+     });
+   });
 
   describe("function calls", () => {
     it("handles response.function_call_arguments.done and sends result", async () => {

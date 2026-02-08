@@ -24,6 +24,14 @@ use crate::tool_bridge::ToolBridge;
 use crate::transport::AgentEnvelope;
 use crate::vaicom::{VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener};
 
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct TranscriptEvent {
+    pub text: String,
+    pub speaker: Option<String>,
+    pub is_final: Option<bool>,
+    pub timestamp: u64,
+}
+
 const DCS_BIOS_MULTICAST: &str = "239.255.50.10";
 const DCS_BIOS_PORT: u16 = 5010;
 const WS_SERVER_PORT: u16 = 7200;
@@ -187,10 +195,11 @@ impl CoreRuntime {
     pub async fn start_with_runtime(
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
-    ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>, Arc<AtomicBool>) {
+    ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>, Arc<AtomicBool>, broadcast::Sender<String>, broadcast::Sender<TranscriptEvent>) {
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, config.vaicom_mode)));
         let (overlay_tx, _) = broadcast::channel::<String>(64);
+        let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
         let agent_connected = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
 
@@ -250,11 +259,13 @@ impl CoreRuntime {
         let ws_runtime = runtime.clone();
         let ws_shutdown = shutdown_rx.resubscribe();
         let ws_overlay_tx = overlay_tx.clone();
+        let ws_transcript_tx = transcript_tx.clone();
         let ws_agent_connected = agent_connected.clone();
         handles.push(tokio::spawn(run_ws_server(
             ws_runtime,
             ws_shutdown,
             ws_overlay_tx,
+            ws_transcript_tx,
             ws_agent_connected,
         )));
 
@@ -271,14 +282,14 @@ impl CoreRuntime {
             dcs_lua_command_rx,
         )));
 
-        (runtime, handles, agent_connected)
+        (runtime, handles, agent_connected, overlay_tx, transcript_tx)
     }
 
     pub async fn start(
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> Vec<JoinHandle<()>> {
-        let (_, handles, _) = Self::start_with_runtime(config, shutdown_rx).await;
+        let (_, handles, _, _, _) = Self::start_with_runtime(config, shutdown_rx).await;
         handles
     }
 }
@@ -487,6 +498,7 @@ async fn run_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
     overlay_tx: broadcast::Sender<String>,
+    transcript_tx: broadcast::Sender<TranscriptEvent>,
     agent_connected: Arc<AtomicBool>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
@@ -511,12 +523,14 @@ async fn run_ws_server(
                         let conn_runtime = runtime.clone();
                         let conn_shutdown = shutdown.resubscribe();
                         let conn_overlay_rx = overlay_tx.subscribe();
+                        let conn_transcript_tx = transcript_tx.clone();
                         let conn_agent_connected = agent_connected.clone();
                         tokio::spawn(handle_agent_connection(
                             stream,
                             conn_runtime,
                             conn_shutdown,
                             conn_overlay_rx,
+                            conn_transcript_tx,
                             conn_agent_connected,
                         ));
                     }
@@ -538,6 +552,7 @@ async fn handle_agent_connection(
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
     mut overlay_rx: broadcast::Receiver<String>,
+    transcript_tx: broadcast::Sender<TranscriptEvent>,
     agent_connected: Arc<AtomicBool>,
 ) {
     let ws_stream = match tokio_tungstenite::accept_async(stream).await {
@@ -636,9 +651,19 @@ async fn handle_agent_connection(
                                     }
                                 }
                                 AgentEnvelope::Transcript { text, speaker, is_final } => {
-                                    // Emit as overlay subtitle
-                                    // TODO: Also emit transcript-event Tauri event
                                     println!("[Runtime] Received transcript: speaker={:?}, final={:?}, text={}", speaker, is_final, text);
+                                    
+                                    let event = TranscriptEvent {
+                                        text: text.clone(),
+                                        speaker: speaker.clone(),
+                                        is_final: is_final,
+                                        timestamp: std::time::SystemTime::now()
+                                            .duration_since(std::time::UNIX_EPOCH)
+                                            .unwrap_or_default()
+                                            .as_millis() as u64,
+                                    };
+                                    
+                                    let _ = transcript_tx.send(event);
                                 }
                                 _ => {}
                             }
@@ -726,4 +751,41 @@ async fn run_dcs_lua_server(
     }
 
     let _ = server_task.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_transcript_event_serialization() {
+        let event = TranscriptEvent {
+            text: "Request marshal".to_string(),
+            speaker: Some("Pilot".to_string()),
+            is_final: Some(true),
+            timestamp: 1234567890,
+        };
+
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"text\":\"Request marshal\""));
+        assert!(json.contains("\"speaker\":\"Pilot\""));
+        assert!(json.contains("\"is_final\":true"));
+        assert!(json.contains("\"timestamp\":1234567890"));
+    }
+
+    #[test]
+    fn test_transcript_event_serialization_without_optional_fields() {
+        let event = TranscriptEvent {
+            text: "Roger".to_string(),
+            speaker: None,
+            is_final: None,
+            timestamp: 9876543210,
+        };
+
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"text\":\"Roger\""));
+        assert!(json.contains("\"speaker\":null"));
+        assert!(json.contains("\"is_final\":null"));
+        assert!(json.contains("\"timestamp\":9876543210"));
+    }
 }

@@ -27,7 +27,7 @@ use supervisor::{ProcessManager, ProcessStatus};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, RunEvent, State, WindowEvent,
+    AppHandle, Emitter, Manager, State,
 };
 use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
 use vr::SteamVrOverlay;
@@ -398,7 +398,7 @@ fn main() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
 
             let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-            let (core_runtime, _handles, agent_connected) = tauri::async_runtime::block_on(async {
+            let (core_runtime, _handles, agent_connected, _overlay_tx, transcript_tx) = tauri::async_runtime::block_on(async {
                 CoreRuntime::start_with_runtime(
                     CoreRuntimeConfig { vaicom_mode: false },
                     shutdown_rx,
@@ -496,6 +496,32 @@ fn main() {
 
             let joystick_stop = Arc::new(AtomicBool::new(false));
             start_joystick_listener(ptt_handler.clone(), joystick_stop);
+
+            // Subscribe to transcript events and emit to Tauri frontend
+            let mut transcript_rx = transcript_tx.subscribe();
+            let app_for_transcript = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(event) = transcript_rx.recv().await {
+                    #[derive(Clone, serde::Serialize)]
+                    struct TranscriptPayload {
+                        text: String,
+                        speaker: String,
+                        is_final: bool,
+                        timestamp: u64,
+                    }
+                    
+                    let payload = TranscriptPayload {
+                        text: event.text,
+                        speaker: event.speaker.unwrap_or_else(|| "Unknown".to_string()),
+                        is_final: event.is_final.unwrap_or(false),
+                        timestamp: event.timestamp,
+                    };
+                    
+                    if let Err(e) = app_for_transcript.emit("transcript-event", payload) {
+                        eprintln!("[Tauri] Failed to emit transcript event: {}", e);
+                    }
+                }
+            });
 
             app.manage(AppState {
                 process_manager,

@@ -175,15 +175,30 @@ if (liveKitConfig) {
 }
 
 startAgentServer({ port });
+
+let pttActive = false;
+
 startAudioServer({
   port: audioPort,
-  onAudio: (audioChunk, channel) => {
+  onAudio: (audioChunk, channel, isLast) => {
     if (!xaiClient || channel?.recipient_type !== "JarvisDirect") return;
 
     const pcm16 = new Int16Array(audioChunk);
     const base64Audio = Buffer.from(pcm16.buffer).toString("base64");
 
-    xaiClient.updateChannelContext(channel);
-    xaiClient.sendAudio(base64Audio);
+    if (!pttActive && !isLast) {
+      xaiClient.updateChannelContext(channel);
+      console.log("[xAI] Channel context updated:", channel?.recipient_type);
+      pttActive = true;
+    }
+    
+    if (base64Audio) {
+      xaiClient.sendAudio(base64Audio);
+    }
+
+    if (isLast) {
+      pttActive = false;
+      xaiClient.commitAndRespond();
+    }
   },
 });
