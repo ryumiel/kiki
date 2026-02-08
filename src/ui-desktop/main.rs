@@ -21,7 +21,7 @@ use ptt::{
 };
 use serde_json::{json, Value};
 use std::net::TcpListener;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use supervisor::{ProcessManager, ProcessStatus};
 use tauri::{
@@ -183,6 +183,9 @@ async fn get_core_state(state: State<'_, AppState>) -> Result<Value, String> {
         "vaicom": {
             "enabled": rt.vaicom_enabled(),
             "connected": rt.vaicom_connected(),
+        },
+        "agent": {
+            "connected": state.agent_connected.load(Ordering::SeqCst),
         },
         "snapshot": {
             "timestamp": snapshot.timestamp,

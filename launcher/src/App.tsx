@@ -14,6 +14,9 @@ interface CoreState {
     enabled: boolean;
     connected: boolean;
   };
+  agent: {
+    connected: boolean;
+  };
 }
 
 interface AudioDevice {
@@ -247,6 +250,9 @@ function App() {
     const vaicomStatusClass = coreConnected
       ? (vaicomConnected ? "ok" : vaicomEnabled ? "warning" : "error")
       : "warning";
+    const agentConnected = coreState?.agent?.connected ?? false;
+    const agentStatusLabel = coreConnected ? (agentConnected ? "Connected" : "Disconnected") : "Unknown";
+    const agentStatusClass = coreConnected ? (agentConnected ? "ok" : "error") : "warning";
     const renderProcessRow = (label: string, name: string, startCmd: string, stopCmd: string) => {
       const proc = processStatus.find(p => p.name === name);
       let statusText = "Unknown";
@@ -374,7 +380,28 @@ function App() {
           <h2>Services</h2>
           <div className="process-list">
             {renderCoreServiceRow()}
-            {renderProcessRow("Agent Service", "Agent", "start_agent", "stop_agent")}
+            <div className="process-item">
+              <div className="process-details">
+                <span className="label">Agent Service</span>
+                <div className="status-line">
+                  <span className={`value ${agentStatusClass}`}>{agentStatusLabel}</span>
+                </div>
+              </div>
+              <div className="process-controls">
+                <button 
+                  className="control-btn start" 
+                  onClick={() => invoke("start_agent")}
+                >
+                  Start
+                </button>
+                <button 
+                  className="control-btn stop" 
+                  onClick={() => invoke("stop_agent")}
+                >
+                  Stop
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
