@@ -147,6 +147,36 @@ export class AgentCoordinator {
     });
   }
 
+  sendAudioResponse(audio: string, sampleRate: number, isFinal: boolean): void {
+    if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    this.coreSocket.send(
+      JSON.stringify({
+        type: "audio_response",
+        audio,
+        sampleRate,
+        isFinal,
+      })
+    );
+  }
+
+  sendTranscript(text: string, speaker: string, isFinal: boolean): void {
+    if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    this.coreSocket.send(
+      JSON.stringify({
+        type: "transcript",
+        text,
+        speaker,
+        isFinal,
+      })
+    );
+  }
+
   disconnect(): void {
     if (this.reconnectInterval) {
       clearInterval(this.reconnectInterval);

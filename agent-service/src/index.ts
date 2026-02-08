@@ -23,6 +23,19 @@ if (xaiConfig) {
 
   xaiClient.onTranscript((text, isFinal) => {
     console.log(`[Transcript${isFinal ? " FINAL" : ""}] ${text}`);
+    coordinator.sendTranscript(text, "pilot", isFinal);
+  });
+
+  xaiClient.onAudio((audioBase64) => {
+    coordinator.sendAudioResponse(audioBase64, 24000, false);
+  });
+
+  xaiClient.onAudioDone(() => {
+    coordinator.sendAudioResponse("", 24000, true);
+  });
+
+  xaiClient.onResponseText((text, isFinal) => {
+    coordinator.sendTranscript(text, "jarvis", isFinal);
   });
 
   xaiClient.onFunctionCall(async (name, args, _callId) => {

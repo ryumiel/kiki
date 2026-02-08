@@ -38,6 +38,8 @@ export type FunctionCallCallback = (
   callId: string
 ) => Promise<string>;
 export type AudioCallback = (audioBase64: string) => void;
+export type AudioDoneCallback = () => void;
+export type ResponseTextCallback = (text: string, isFinal: boolean) => void;
 
 const DEFAULT_SESSION_CONFIG: Omit<XaiSessionConfig, "tools"> = {
   model: "grok-2-realtime",
@@ -150,6 +152,8 @@ export class XaiRealtimeClient {
   private transcriptCallback: TranscriptCallback | null = null;
   private functionCallCallback: FunctionCallCallback | null = null;
   private audioCallback: AudioCallback | null = null;
+  private audioDoneCallback: AudioDoneCallback | null = null;
+  private responseTextCallback: ResponseTextCallback | null = null;
 
   constructor(config: XaiRealtimeConfig) {
     this.config = config;
@@ -265,6 +269,21 @@ export class XaiRealtimeClient {
 
         case "response.audio.done":
           console.log("[xAI Realtime] Audio response complete");
+          if (this.audioDoneCallback) {
+            this.audioDoneCallback();
+          }
+          break;
+
+        case "response.text.delta":
+          if (this.responseTextCallback) {
+            this.responseTextCallback(event.delta as string, false);
+          }
+          break;
+
+        case "response.text.done":
+          if (this.responseTextCallback) {
+            this.responseTextCallback(event.text as string, true);
+          }
           break;
 
         case "error":
@@ -357,5 +376,13 @@ export class XaiRealtimeClient {
 
   onAudio(callback: AudioCallback): void {
     this.audioCallback = callback;
+  }
+
+  onAudioDone(callback: AudioDoneCallback): void {
+    this.audioDoneCallback = callback;
+  }
+
+  onResponseText(callback: ResponseTextCallback): void {
+    this.responseTextCallback = callback;
   }
 }
