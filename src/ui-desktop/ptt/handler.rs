@@ -592,4 +592,65 @@ mod tests {
         assert_eq!(parsed.button.device_name, "Thrustmaster Warthog");
         assert_eq!(parsed.display_name, binding.display_name);
     }
+
+    // ── Simulate press/release ──
+
+    #[tokio::test]
+    async fn test_simulate_press_emits_event() {
+        let handler = PttHandler::new();
+        let mut rx = handler.get_event_rx();
+
+        handler.simulate_press(PttChannel::JarvisDirect);
+
+        let event = rx.lock().await.recv().await;
+        assert!(matches!(event, Some(PttEvent::Pressed(PttChannel::JarvisDirect))));
+    }
+
+    #[tokio::test]
+    async fn test_simulate_press_sets_active_channel() {
+        let handler = PttHandler::new();
+        handler.simulate_press(PttChannel::Radio1);
+
+        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+        assert!(handler.is_pressed());
+    }
+
+    #[tokio::test]
+    async fn test_simulate_release_emits_event() {
+        let handler = PttHandler::new();
+        let mut rx = handler.get_event_rx();
+
+        handler.simulate_release(PttChannel::Radio1);
+
+        let event = rx.lock().await.recv().await;
+        assert!(matches!(event, Some(PttEvent::Released(PttChannel::Radio1))));
+    }
+
+    #[tokio::test]
+    async fn test_simulate_release_clears_active_channel() {
+        let handler = PttHandler::new();
+        handler.simulate_press(PttChannel::Ics);
+        assert!(handler.is_pressed());
+
+        handler.simulate_release(PttChannel::Ics);
+
+        assert!(handler.active_channel().is_none());
+        assert!(!handler.is_pressed());
+    }
+
+    #[tokio::test]
+    async fn test_simulate_press_and_release_sequence() {
+        let handler = PttHandler::new();
+        let mut rx = handler.get_event_rx();
+
+        handler.simulate_press(PttChannel::Radio2);
+        let press_event = rx.lock().await.recv().await;
+        assert!(matches!(press_event, Some(PttEvent::Pressed(PttChannel::Radio2))));
+        assert_eq!(handler.active_channel(), Some(PttChannel::Radio2));
+
+        handler.simulate_release(PttChannel::Radio2);
+        let release_event = rx.lock().await.recv().await;
+        assert!(matches!(release_event, Some(PttEvent::Released(PttChannel::Radio2))));
+        assert!(handler.active_channel().is_none());
+    }
 }
