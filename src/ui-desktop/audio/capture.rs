@@ -330,11 +330,14 @@ impl AudioCapture {
 
         let actual_device_name = device.description().ok().map(|d| d.name().to_string());
 
-         let config = cpal::StreamConfig {
-             channels: 1,
-             sample_rate: TARGET_SAMPLE_RATE.into(),
-             buffer_size: cpal::BufferSize::Default,
-         };
+        let (supported_config, _needs_resampling) = select_device_config(&device)?;
+        let device_rate = supported_config.sample_rate();
+        let device_channels = supported_config.channels();
+        
+        let resampler = AudioResampler::new(device_rate, device_channels, TARGET_SAMPLE_RATE)?;
+        let resampler_arc = Arc::new(Mutex::new(resampler));
+        
+        let config: cpal::StreamConfig = supported_config.clone().into();
 
         let ring_buffer = self.ring_buffer.clone();
         let ptt_active = self.ptt_active.clone();
@@ -342,16 +345,16 @@ impl AudioCapture {
         let chunk_accumulator = self.chunk_accumulator.clone();
         let error_flag = self.error_flag.clone();
         let last_error = self.last_error.clone();
+        let resampler_for_callback = resampler_arc.clone();
 
         let stream = device.build_input_stream(
             &config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                let resampled_samples = resampler_for_callback.lock().process_samples(data);
                 let mut rb = ring_buffer.lock();
                 let mut acc = chunk_accumulator.lock();
 
-                for &s in data {
-                    let sample = (s * 32767.0).clamp(-32768.0, 32767.0) as i16;
-
+                for sample in resampled_samples {
                     let _ = rb.push_overwrite(sample);
 
                     if ptt_active.load(Ordering::Acquire) {
