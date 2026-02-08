@@ -2525,11 +2525,14 @@ name = "naval-aviation-core"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "clap",
  "futures-util",
  "hex",
  "jsonschema",
+ "parking_lot",
  "regex",
+ "ringbuf",
  "serde",
  "serde_json",
  "serde_yaml",

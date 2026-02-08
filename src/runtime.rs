@@ -594,6 +594,16 @@ async fn handle_agent_connection(
                                     let ack_json = serde_json::to_string(&ack).unwrap();
                                     let _ = response_tx.send(ack_json).await;
                                 }
+                                AgentEnvelope::AudioResponse { audio, sample_rate, is_final, trace_id } => {
+                                    // TODO: Forward to AudioPlayback instance
+                                    // For now, just log
+                                    println!("[Runtime] Received audio response: {} bytes, {}Hz, final={}", audio.len(), sample_rate, is_final);
+                                }
+                                AgentEnvelope::Transcript { text, speaker, is_final } => {
+                                    // Emit as overlay subtitle
+                                    // TODO: Also emit transcript-event Tauri event
+                                    println!("[Runtime] Received transcript: speaker={:?}, final={:?}, text={}", speaker, is_final, text);
+                                }
                                 _ => {}
                             }
                         }

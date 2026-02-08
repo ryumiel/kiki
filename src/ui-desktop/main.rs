@@ -126,6 +126,12 @@ fn get_audio_capture_status(state: State<AppState>) -> AudioCaptureStatus {
 }
 
 #[tauri::command]
+fn set_output_device(device_name: String) -> Result<(), String> {
+    println!("[Tauri] Set output device: {}", device_name);
+    Ok(())
+}
+
+#[tauri::command]
 fn get_ptt_state(state: State<AppState>) -> PttState {
     state.ptt_handler.get_state()
 }
@@ -523,6 +529,7 @@ fn main() {
             start_audio_capture,
             stop_audio_capture,
             get_audio_capture_status,
+            set_output_device,
             get_ptt_state,
             set_ptt_binding,
             start_ptt_listening,
