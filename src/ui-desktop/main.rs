@@ -4,6 +4,7 @@
 mod audio;
 mod bridge;
 mod overlay;
+mod overlay_bridge;
 mod platform;
 mod ptt;
 mod settings;
@@ -14,7 +15,10 @@ use audio::{AudioCapture, AudioCaptureStatus};
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{CoreRuntime, CoreRuntimeConfig};
 use parking_lot::Mutex;
-use ptt::{start_joystick_listener, PttBinding, PttChannel, PttEvent, PttHandler, PttState};
+use ptt::{
+    channel::{PttChannelContext, RecipientType},
+    start_joystick_listener, PttBinding, PttChannel, PttEvent, PttHandler, PttState,
+};
 use serde_json::{json, Value};
 use std::net::TcpListener;
 use std::sync::atomic::AtomicBool;
@@ -286,6 +290,47 @@ fn coordinate_shutdown(app: &AppHandle) {
     let _ = state.process_manager.stop_agent();
 }
 
+fn create_stub_channel_context(channel: PttChannel) -> PttChannelContext {
+    match channel {
+        PttChannel::Ics => PttChannelContext {
+            channel,
+            radio_name: None,
+            frequency_mhz: None,
+            recipient: None,
+            recipient_type: RecipientType::Ics,
+        },
+        PttChannel::JarvisDirect => PttChannelContext {
+            channel,
+            radio_name: None,
+            frequency_mhz: None,
+            recipient: None,
+            recipient_type: RecipientType::JarvisDirect,
+        },
+        PttChannel::ReservedMp => PttChannelContext {
+            channel,
+            radio_name: None,
+            frequency_mhz: None,
+            recipient: None,
+            recipient_type: RecipientType::ReservedMp,
+        },
+        PttChannel::Radio1 | PttChannel::Radio2 => PttChannelContext {
+            channel,
+            radio_name: None,
+            frequency_mhz: None,
+            recipient: None,
+            recipient_type: RecipientType::Radio,
+        },
+    }
+}
+
+fn has_listener_stub(context: &PttChannelContext) -> bool {
+    match context.recipient_type {
+        RecipientType::Ics | RecipientType::JarvisDirect => true,
+        RecipientType::Radio => context.recipient.is_some(),
+        RecipientType::ReservedMp => false,
+    }
+}
+
 fn main() {
     #[cfg(all(debug_assertions, windows))]
     unsafe {
@@ -334,6 +379,7 @@ fn main() {
 
             let ptt_events = ptt_handler.get_event_rx();
             let bridge_events = bridge_client.clone();
+            let app_for_ptt = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     let event = {
@@ -346,7 +392,18 @@ fn main() {
                     };
 
                     match event {
-                        PttEvent::Pressed(_channel) => {
+                        PttEvent::Pressed(channel) => {
+                            let context = create_stub_channel_context(channel);
+                            
+                            if !has_listener_stub(&context) {
+                                overlay_bridge::emit_overlay(
+                                    &app_for_ptt,
+                                    "No listener on this frequency",
+                                    Some(3000),
+                                );
+                                continue;
+                            }
+
                             let mut client = bridge_events.lock().await;
                             if client.ws_stream.is_none() {
                                 if let Err(error) = client.connect("ws://localhost:8080/audio").await {
@@ -354,7 +411,7 @@ fn main() {
                                     continue;
                                 }
                             }
-                            if let Err(error) = client.start_audio_streaming().await {
+                            if let Err(error) = client.start_audio_streaming(Some(context)).await {
                                 eprintln!("BridgeClient start streaming failed: {}", error);
                             }
                         }
