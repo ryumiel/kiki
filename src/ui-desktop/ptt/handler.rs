@@ -210,6 +210,22 @@ impl PttHandler {
         }
     }
 
+    pub fn simulate_press(&self, channel: PttChannel) {
+        let mut active = self.active_channel.lock();
+        *active = Some(channel);
+        if let Err(_) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
+            eprintln!("[PTT] Failed to send simulated press event");
+        }
+    }
+
+    pub fn simulate_release(&self, channel: PttChannel) {
+        let mut active = self.active_channel.lock();
+        *active = None;
+        if let Err(_) = self.event_tx.try_send(PttEvent::Released(channel)) {
+            eprintln!("[PTT] Failed to send simulated release event");
+        }
+    }
+
     /// Force-release any active channel (e.g. on joystick disconnect).
     pub fn release_all(&self) {
         let mut active = self.active_channel.lock();

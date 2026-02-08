@@ -155,6 +155,16 @@ fn poll_captured_binding(state: State<AppState>) -> Option<PttBinding> {
 }
 
 #[tauri::command]
+fn simulate_ptt(state: State<AppState>, channel: PttChannel, pressed: bool) -> Result<(), String> {
+    if pressed {
+        state.ptt_handler.simulate_press(channel);
+    } else {
+        state.ptt_handler.simulate_release(channel);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn get_core_health(_state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!({
         "status": "ok",
@@ -518,6 +528,7 @@ fn main() {
             start_ptt_listening,
             stop_ptt_listening,
             poll_captured_binding,
+            simulate_ptt,
             get_core_health,
             get_core_state,
         ])

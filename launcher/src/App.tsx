@@ -467,11 +467,18 @@ function App() {
       }
     };
 
-    const toggleDevPtt = (channel: PttChannel) => {
+    const toggleDevPtt = async (channel: PttChannel) => {
+      const isCurrentlyPressed = devPttOverrides[channel];
+      const newState = !isCurrentlyPressed;
       setDevPttOverrides(prev => ({
         ...prev,
-        [channel]: !prev[channel]
+        [channel]: newState
       }));
+      try {
+        await invoke("simulate_ptt", { channel, pressed: newState });
+      } catch (e) {
+        console.error("Failed to simulate PTT:", e);
+      }
     };
 
     const pttChannels: PttChannel[] = ["Radio1", "Radio2", "Ics", "JarvisDirect", "ReservedMp"];
