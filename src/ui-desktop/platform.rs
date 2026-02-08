@@ -59,11 +59,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn test_tray_functional_with_dbus() {
         assert!(is_tray_functional(Some("unix:path=/run/user/1000/bus")));
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn test_tray_functional_without_dbus() {
         assert!(!is_tray_functional(None));
     }
