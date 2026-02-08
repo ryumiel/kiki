@@ -3,6 +3,7 @@ use cpal::Stream;
 use parking_lot::Mutex;
 use ringbuf::traits::{Consumer, RingBuffer};
 use ringbuf::HeapRb;
+use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -11,6 +12,268 @@ use tokio::sync::{mpsc, Mutex as TokioMutex};
 pub const CHUNK_SAMPLES: usize = 480;
 pub const TARGET_SAMPLE_RATE: u32 = 24000;
 pub const PREROLL_SAMPLES: usize = 12000;
+
+pub struct AudioResampler {
+    resampler: Option<SincFixedIn<f64>>,
+    source_channels: u16,
+    source_rate: u32,
+}
+
+impl AudioResampler {
+    pub fn new(
+        source_rate: u32,
+        source_channels: u16,
+        target_rate: u32,
+    ) -> Result<Self, rubato::ResamplerConstructionError> {
+        if source_rate == target_rate {
+            return Ok(Self {
+                resampler: None,
+                source_channels,
+                source_rate,
+            });
+        }
+
+        let params = SincInterpolationParameters {
+            sinc_len: 256,
+            f_cutoff: 0.95,
+            interpolation: SincInterpolationType::Linear,
+            oversampling_factor: 256,
+            window: WindowFunction::BlackmanHarris2,
+        };
+
+        let resampler = SincFixedIn::<f64>::new(
+            target_rate as f64 / source_rate as f64,
+            2.0,
+            params,
+            CHUNK_SAMPLES,
+            1,
+        )?;
+
+        Ok(Self {
+            resampler: Some(resampler),
+            source_channels,
+            source_rate,
+        })
+    }
+
+    pub fn process_samples(&mut self, input: &[f32]) -> Vec<i16> {
+        if input.is_empty() {
+            return Vec::new();
+        }
+
+        let channels = self.source_channels as usize;
+        let frames = input.len() / channels;
+        if frames == 0 {
+            return Vec::new();
+        }
+
+        if let Some(resampler) = self.resampler.as_mut() {
+            let mut output = Vec::new();
+            let mut offset = 0;
+            while frames - offset >= CHUNK_SAMPLES {
+                let mut mono = Vec::with_capacity(CHUNK_SAMPLES);
+                for frame in 0..CHUNK_SAMPLES {
+                    let mut sum = 0.0f32;
+                    let base = (offset + frame) * channels;
+                    for ch in 0..channels {
+                        sum += input[base + ch];
+                    }
+                    mono.push(sum / channels as f32);
+                }
+
+                let mono_f64: Vec<f64> = mono.into_iter().map(f64::from).collect();
+                let mut resampled = resampler
+                    .process(&[mono_f64], None)
+                    .unwrap_or_else(|_| vec![Vec::new()]);
+                if let Some(channel) = resampled.first_mut() {
+                    let expected_out = ((CHUNK_SAMPLES as f64)
+                        * (TARGET_SAMPLE_RATE as f64 / self.source_rate as f64))
+                        .round() as usize;
+                    if channel.len() < expected_out {
+                        channel.resize(expected_out, 0.0);
+                    } else if channel.len() > expected_out {
+                        channel.truncate(expected_out);
+                    }
+                    output.extend(channel.iter().copied());
+                }
+                offset += CHUNK_SAMPLES;
+            }
+
+            output
+        } else {
+            let mut mono = Vec::with_capacity(frames);
+            for frame in 0..frames {
+                let mut sum = 0.0f32;
+                let base = frame * channels;
+                for ch in 0..channels {
+                    sum += input[base + ch];
+                }
+                mono.push(sum / channels as f32);
+            }
+
+            mono.into_iter().map(f64::from).collect()
+        }
+        .into_iter()
+        .map(|sample| {
+            if sample <= -1.0 {
+                -32768
+            } else if sample >= 1.0 {
+                32767
+            } else {
+                (sample * 32767.0) as i16
+            }
+        })
+        .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleFormatTag {
+    F32,
+    I16,
+    I32,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigRangeSpec {
+    pub min_rate: u32,
+    pub max_rate: u32,
+    pub channels: u16,
+    pub format: SampleFormatTag,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigSelection {
+    pub range_index: usize,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub format: SampleFormatTag,
+    pub needs_resampling: bool,
+}
+
+fn format_rank(format: SampleFormatTag) -> u8 {
+    match format {
+        SampleFormatTag::F32 => 3,
+        SampleFormatTag::I16 => 2,
+        SampleFormatTag::I32 => 1,
+        SampleFormatTag::Other => 0,
+    }
+}
+
+fn channel_rank(channels: u16) -> u8 {
+    match channels {
+        1 => 2,
+        2 => 1,
+        _ => 0,
+    }
+}
+
+/// Pick the best configuration range using a three-tier fallback chain.
+///
+/// Tier 1: Target sample rate, mono, f32
+/// Tier 2: Target sample rate, any channels, prefer f32
+/// Tier 3: Highest max sample rate, prefer f32
+pub fn pick_best_config(ranges: &[ConfigRangeSpec]) -> Result<ConfigSelection, String> {
+    if ranges.is_empty() {
+        return Err("No supported input configurations found".to_string());
+    }
+
+    let contains_target = |spec: &ConfigRangeSpec| {
+        spec.min_rate <= TARGET_SAMPLE_RATE && TARGET_SAMPLE_RATE <= spec.max_rate
+    };
+
+    let tier1 = ranges
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| {
+            contains_target(spec)
+                && spec.channels == 1
+                && spec.format == SampleFormatTag::F32
+        })
+        .max_by_key(|(idx, spec)| (spec.max_rate, *idx));
+
+    if let Some((range_index, spec)) = tier1 {
+        return Ok(ConfigSelection {
+            range_index,
+            sample_rate: TARGET_SAMPLE_RATE,
+            channels: spec.channels,
+            format: spec.format,
+            needs_resampling: false,
+        });
+    }
+
+    let tier2 = ranges
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| contains_target(spec))
+        .max_by_key(|(idx, spec)| (format_rank(spec.format), channel_rank(spec.channels), spec.max_rate, *idx));
+
+    if let Some((range_index, spec)) = tier2 {
+        return Ok(ConfigSelection {
+            range_index,
+            sample_rate: TARGET_SAMPLE_RATE,
+            channels: spec.channels,
+            format: spec.format,
+            needs_resampling: false,
+        });
+    }
+
+    let tier3 = ranges
+        .iter()
+        .enumerate()
+        .max_by_key(|(idx, spec)| (spec.max_rate, format_rank(spec.format), channel_rank(spec.channels), *idx));
+
+    let (range_index, spec) = tier3.ok_or_else(|| "No supported input configurations found".to_string())?;
+
+    Ok(ConfigSelection {
+        range_index,
+        sample_rate: spec.max_rate,
+        channels: spec.channels,
+        format: spec.format,
+        needs_resampling: spec.max_rate != TARGET_SAMPLE_RATE,
+    })
+}
+
+fn sample_format_tag(format: cpal::SampleFormat) -> SampleFormatTag {
+    match format {
+        cpal::SampleFormat::F32 => SampleFormatTag::F32,
+        cpal::SampleFormat::I16 => SampleFormatTag::I16,
+        cpal::SampleFormat::I32 => SampleFormatTag::I32,
+        _ => SampleFormatTag::Other,
+    }
+}
+
+/// Convert CPAL device ranges into a negotiated stream config.
+pub fn select_device_config(
+    device: &cpal::Device,
+) -> Result<(cpal::SupportedStreamConfig, bool), String> {
+    let ranges: Vec<cpal::SupportedStreamConfigRange> = device
+        .supported_input_configs()
+        .map_err(|e| e.to_string())?
+        .collect();
+
+    let specs: Vec<ConfigRangeSpec> = ranges
+        .iter()
+        .map(|range| ConfigRangeSpec {
+            min_rate: range.min_sample_rate(),
+            max_rate: range.max_sample_rate(),
+            channels: range.channels(),
+            format: sample_format_tag(range.sample_format()),
+        })
+        .collect();
+
+    let selection = pick_best_config(&specs)?;
+    let range = ranges
+        .get(selection.range_index)
+        .ok_or_else(|| "Selected configuration index out of bounds".to_string())?;
+    let config = range
+        .clone()
+        .try_with_sample_rate(selection.sample_rate)
+        .ok_or_else(|| "Selected sample rate not supported by device".to_string())?;
+
+    Ok((config, selection.needs_resampling))
+}
 
 /// Audio capture status for frontend display
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -304,4 +567,146 @@ mod tests {
         assert!(!capture.has_error());
         assert!(capture.get_last_error().is_none());
     }
- }
+
+    #[test]
+    fn test_pick_best_config_returns_error_on_empty_ranges() {
+        let result = pick_best_config(&[]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_pick_best_config_prefers_exact_24khz_mono() {
+        let ranges = vec![
+            ConfigRangeSpec {
+                min_rate: 8000,
+                max_rate: 48000,
+                channels: 2,
+                format: SampleFormatTag::F32,
+            },
+            ConfigRangeSpec {
+                min_rate: 24000,
+                max_rate: 24000,
+                channels: 1,
+                format: SampleFormatTag::F32,
+            },
+        ];
+
+        let selection = pick_best_config(&ranges).expect("selection");
+        assert_eq!(selection.sample_rate, 24000);
+        assert_eq!(selection.channels, 1);
+        assert_eq!(selection.format, SampleFormatTag::F32);
+        assert!(!selection.needs_resampling);
+    }
+
+    #[test]
+    fn test_pick_best_config_needs_resampling_for_48khz_only() {
+        let ranges = vec![ConfigRangeSpec {
+            min_rate: 48000,
+            max_rate: 48000,
+            channels: 2,
+            format: SampleFormatTag::F32,
+        }];
+
+        let selection = pick_best_config(&ranges).expect("selection");
+        assert_eq!(selection.sample_rate, 48000);
+        assert_eq!(selection.channels, 2);
+        assert!(selection.needs_resampling);
+    }
+
+    #[test]
+    fn test_pick_best_config_prefers_f32_over_i16() {
+        let ranges = vec![
+            ConfigRangeSpec {
+                min_rate: 24000,
+                max_rate: 24000,
+                channels: 1,
+                format: SampleFormatTag::I16,
+            },
+            ConfigRangeSpec {
+                min_rate: 24000,
+                max_rate: 24000,
+                channels: 2,
+                format: SampleFormatTag::F32,
+            },
+        ];
+
+        let selection = pick_best_config(&ranges).expect("selection");
+        assert_eq!(selection.format, SampleFormatTag::F32);
+    }
+
+    #[test]
+    fn test_pick_best_config_prefers_mono_over_stereo_at_target() {
+        let ranges = vec![
+            ConfigRangeSpec {
+                min_rate: 24000,
+                max_rate: 24000,
+                channels: 2,
+                format: SampleFormatTag::F32,
+            },
+            ConfigRangeSpec {
+                min_rate: 24000,
+                max_rate: 24000,
+                channels: 1,
+                format: SampleFormatTag::F32,
+            },
+        ];
+
+        let selection = pick_best_config(&ranges).expect("selection");
+        assert_eq!(selection.channels, 1);
+    }
+
+    #[test]
+    fn test_resamp() {
+        let mut resampler = AudioResampler::new(48_000, 1, TARGET_SAMPLE_RATE).unwrap();
+        let input = vec![0.0f32; 480];
+        let output = resampler.process_samples(&input);
+        assert_eq!(output.len(), 240);
+    }
+
+    #[test]
+    fn test_resamp_stereo_downmix() {
+        let mut resampler = AudioResampler::new(TARGET_SAMPLE_RATE, 2, TARGET_SAMPLE_RATE).unwrap();
+        let input = vec![1.0f32, 0.0, 1.0, 0.0];
+        let output = resampler.process_samples(&input);
+        assert_eq!(output, vec![16383, 16383]);
+    }
+
+    #[test]
+    fn test_resamp_downmix_four_channel() {
+        let mut resampler = AudioResampler::new(TARGET_SAMPLE_RATE, 4, TARGET_SAMPLE_RATE).unwrap();
+        let input = vec![1.0f32, 0.0, -1.0, 0.5];
+        let output = resampler.process_samples(&input);
+        assert_eq!(output, vec![4095]);
+    }
+
+    #[test]
+    fn test_resamp_identity_bypass() {
+        let mut resampler = AudioResampler::new(TARGET_SAMPLE_RATE, 1, TARGET_SAMPLE_RATE).unwrap();
+        let input = vec![0.0f32; 480];
+        let output = resampler.process_samples(&input);
+        assert_eq!(output.len(), 480);
+    }
+
+    #[test]
+    fn test_resamp_f32_to_i16_bounds() {
+        let mut resampler = AudioResampler::new(TARGET_SAMPLE_RATE, 1, TARGET_SAMPLE_RATE).unwrap();
+        let input = vec![1.0f32, -1.0, 0.0];
+        let output = resampler.process_samples(&input);
+        assert_eq!(output, vec![32767, -32768, 0]);
+    }
+
+    #[test]
+    fn test_resamp_upsample_ratio() {
+        let mut resampler = AudioResampler::new(8_000, 1, TARGET_SAMPLE_RATE).unwrap();
+        let input = vec![0.0f32; 480];
+        let output = resampler.process_samples(&input);
+        assert_eq!(output.len(), 1440);
+    }
+
+    #[test]
+    fn test_resamp_empty_input() {
+        let mut resampler = AudioResampler::new(48_000, 1, TARGET_SAMPLE_RATE).unwrap();
+        let output = resampler.process_samples(&[]);
+        assert!(output.is_empty());
+    }
+}
