@@ -8,8 +8,10 @@ import { LiveKitClient } from "./livekit/client";
 import { loadLiveKitConfig, loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
 import { startAgentServer } from "./transport/ws";
+import { startAudioServer } from "./transport/audio-ws";
 
 const port = Number(process.env.AGENT_WS_PORT ?? "7210");
+const audioPort = Number(process.env.AUDIO_WS_PORT ?? "8080");
 const coreUrl = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
 
 const coordinator = new AgentCoordinator(coreUrl);
@@ -158,3 +160,4 @@ if (liveKitConfig) {
 }
 
 startAgentServer({ port });
+startAudioServer({ port: audioPort });
