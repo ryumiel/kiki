@@ -6,6 +6,7 @@
 
 use naval_aviation_core::vaicom::radio::VaicomRadioState;
 use naval_aviation_core::vaicom::recipients::RecipientRegistry;
+use serde::{Deserialize, Serialize};
 
 use super::handler::PttChannel;
 
@@ -13,7 +14,7 @@ use super::handler::PttChannel;
 /// Covers rounding from Hz→MHz normalization (e.g. 265000000 Hz → 265.0 MHz).
 const FREQ_TOLERANCE_MHZ: f64 = 0.05;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecipientType {
     Radio,
     Ics,
@@ -21,7 +22,7 @@ pub enum RecipientType {
     ReservedMp,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PttChannelContext {
     pub channel: PttChannel,
     pub radio_name: Option<String>,

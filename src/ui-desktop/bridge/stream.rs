@@ -1,4 +1,5 @@
 use crate::audio::capture::AudioCapture;
+use crate::ptt::channel::PttChannelContext;
 use futures_util::SinkExt;
 use naval_aviation_core::context::ContextSnapshot;
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 pub struct AudioMessage {
     pub audio_chunk: Vec<i16>,
     pub context: Option<ContextSnapshot>,
+    pub ptt_channel: Option<PttChannelContext>,
     pub timestamp_ms: u64,
 }
 
@@ -21,6 +23,7 @@ pub struct BridgeClient {
     pub ws_stream: Option<Arc<TokioMutex<WebSocketStream<MaybeTlsStream<TcpStream>>>>>,
     pub audio_capture: Arc<AudioCapture>,
     pub streaming: Arc<AtomicBool>,
+    channel_context: Option<PttChannelContext>,
 }
 
 impl BridgeClient {
@@ -29,6 +32,7 @@ impl BridgeClient {
             ws_stream: None,
             audio_capture,
             streaming: Arc::new(AtomicBool::new(false)),
+            channel_context: None,
         }
     }
 
@@ -41,10 +45,14 @@ impl BridgeClient {
         Ok(())
     }
 
-    pub async fn start_audio_streaming(&mut self) -> Result<(), String> {
+    pub async fn start_audio_streaming(
+        &mut self,
+        channel_context: Option<PttChannelContext>,
+    ) -> Result<(), String> {
         let ws_stream_arc = self.ws_stream.as_ref().ok_or("Not connected")?.clone();
 
         self.streaming.store(true, Ordering::SeqCst);
+        self.channel_context = channel_context.clone();
 
         let preroll = self.audio_capture.on_ptt_press();
 
@@ -53,6 +61,7 @@ impl BridgeClient {
         let audio_msg = AudioMessage {
             audio_chunk: preroll,
             context,
+            ptt_channel: channel_context.clone(),
             timestamp_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -71,6 +80,7 @@ impl BridgeClient {
 
         let streaming = self.streaming.clone();
         let audio_capture = self.audio_capture.clone();
+        let chunk_channel_context = channel_context.clone();
 
         tokio::spawn(async move {
             while streaming.load(Ordering::SeqCst) {
@@ -82,6 +92,7 @@ impl BridgeClient {
                     let msg = AudioMessage {
                         audio_chunk,
                         context,
+                        ptt_channel: chunk_channel_context.clone(),
                         timestamp_ms: SystemTime::now()
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
@@ -116,6 +127,7 @@ impl BridgeClient {
                 let audio_msg = AudioMessage {
                     audio_chunk: remaining_samples,
                     context,
+                    ptt_channel: self.channel_context.take(),
                     timestamp_ms: SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
