@@ -380,6 +380,7 @@ fn main() {
 
             let ptt_events = ptt_handler.get_event_rx();
             let bridge_events = bridge_client.clone();
+            let audio_capture_for_ptt = audio_capture.clone();
             let app_for_ptt = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -394,6 +395,16 @@ fn main() {
 
                     match event {
                         PttEvent::Pressed(channel) => {
+                            if !audio_capture_for_ptt.is_running() {
+                                match audio_capture_for_ptt.start(None) {
+                                    Ok(()) => {
+                                        println!("[Audio] Auto-started capture on PTT press (default device)");
+                                    }
+                                    Err(error) => {
+                                        eprintln!("[Audio] Auto-start capture failed on PTT press: {}", error);
+                                    }
+                                }
+                            }
                             let context = create_stub_channel_context(channel);
                             
                             if !has_listener_stub(&context) {
