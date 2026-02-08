@@ -8,6 +8,7 @@
 - What does the Rust Core handle? → [docs/arch/overview.md](docs/arch/overview.md)
 - What does the Agent Service handle? → [agent-service/README.md](agent-service/README.md)
 - How do the Core and Agent communicate? → [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
+- How does PTT audio streaming work? → [docs/ipc/launcher-agent-audio.md](docs/ipc/launcher-agent-audio.md)
 - Where are the authoritative IPC message schemas? → [contracts/](contracts/)
 - How do I integrate with VAICOM PRO? → [docs/vaicom/README.md](docs/vaicom/README.md)
 - Where is the DCS-BIOS protocol reference? → [third_party/dcs-bios/Scripts/DCS-BIOS/doc/](third_party/dcs-bios/Scripts/DCS-BIOS/doc/)

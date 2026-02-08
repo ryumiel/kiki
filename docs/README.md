@@ -18,6 +18,8 @@ For canonical index, see [MAP.md](../MAP.md).
 |----------|-------------|
 | [Comms & Checklists](specs/comms-intents.md) | Comm intent specs, slots, rubrics, checklists |
 | [DCS Control API](dcs-references/Sim_ControlAPI.md) | Simulation Control User Scripts API |
+| [Core-Agent IPC](ipc/core-agent.md) | WebSocket JSON protocol for tool execution |
+| [Launcher-Agent Audio](ipc/launcher-agent-audio.md) | PTT-gated audio streaming with channel context |
 
 ## VAICOM PRO Integration
 
@@ -75,6 +77,10 @@ docs/
 ├── arch/
 │   └── overview.md        # System architecture (living doc)
 ├── jarvis-launcher.md     # Tauri 2.0 launcher documentation
+├── ipc/                   # Inter-process communication docs
+│   ├── README.md          # IPC entry point
+│   ├── core-agent.md      # Core <-> Agent WebSocket protocol
+│   └── launcher-agent-audio.md  # Launcher -> Agent audio streaming
 ├── design/                # Feature design docs
 │   ├── VROverlay.md
 │   ├── E2ECommFlow.md

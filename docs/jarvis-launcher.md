@@ -98,10 +98,11 @@ npm run tauri build
 ### Data Flow
 
 1. **Audio Capture**: Always-on with 500ms ring buffer
-2. **PTT Detection**: Windows Raw Input API on dedicated thread
-3. **Context**: Pre-cached via polling (100ms), no RTT on PTT press
-4. **Streaming**: Binary WebSocket frames (33% bandwidth savings vs base64)
-5. **Process Lifecycle**: Windows Job Objects ensure cleanup on crash
+2. **PTT Detection**: Cross-platform joystick listener via gilrs on dedicated thread
+3. **Channel Resolution**: PTT channel → VAICOM radio frequency → recipient lookup
+4. **No-Listener Detection**: Blocks audio and shows overlay notification when no recipient on channel
+5. **Streaming**: JSON WebSocket frames to Agent Service audio server (port 8080)
+6. **Process Lifecycle**: Windows Job Objects ensure cleanup on crash
 
 ---
 
@@ -122,6 +123,20 @@ pub struct Settings {
     pub ptt: PttSettings,
     pub dcs: DcsSettings,
     pub services: ServiceSettings,
+}
+
+/// v2 PTT binding configuration for a single channel.
+pub struct PttBindingConfig {
+    pub device_uuid: Option<String>,
+    pub device_name: String,
+    pub button_code: u32,
+    pub display_name: String,
+}
+
+/// v2 PTT settings with multi-binding support.
+pub struct PttSettings {
+    pub enabled: bool,
+    pub bindings: HashMap<PttChannel, PttBindingConfig>,
 }
 ```
 
@@ -219,60 +234,60 @@ pub fn get_output_devices() -> Result<Vec<AudioDevice>, String>
 
 **Location**: `src-tauri/src/ptt/`
 
-Global input detection using Windows Raw Input API.
+Multi-channel joystick input system using cross-platform `gilrs` listener.
 
-**Why Raw Input (not Hooks)?**
+**Architecture**: `gilrs`-based cross-platform joystick input (works on Windows + Linux)
+
+**Why Joystick (not Raw Input)?**
+- HOTAS-native, cross-platform, no vendor remapping needed
+- Channel-aware (Radio 1, Radio 2, ICS, etc.)
 - Works when application is unfocused (VR-critical)
-- `RIDEV_INPUTSINK` flag receives events even when DCS is fullscreen
-- Less likely to trigger antivirus false positives
-- No system-wide impact unlike `SetWindowsHookEx`
 
-**Implementation** (`raw_input.rs`):
+**PTT Binding Structures**:
 ```rust
-// Register for keyboard + mouse with background capture
-let devices = [
-    RAWINPUTDEVICE {
-        usUsagePage: 0x01,  // Generic Desktop
-        usUsage: 0x06,      // Keyboard
-        dwFlags: RIDEV_INPUTSINK,  // Receive even when unfocused
-        hwndTarget: hwnd,
-    },
-    // ... mouse similarly
-];
-```
+/// Radio channels supported by VAICOM (5 channels)
+pub enum PttChannel { Radio1, Radio2, Ics, JarvisDirect, ReservedMp }
 
-**HOTAS Support**:
-Most HOTAS setups (Thrustmaster, VKB, Virpil) allow binding buttons to keyboard keys via vendor software. For MVP, users map their preferred button to a keyboard key.
+pub struct JoystickButton {
+    pub device_uuid: Option<String>,
+    pub device_name: String,
+    pub button_code: u32,
+}
 
-**PTT Binding** (`handler.rs`):
-```rust
 pub struct PttBinding {
-    pub binding_type: PttBindingType,  // Keyboard or Mouse
-    pub key_code: u32,                  // Virtual key code
-    pub display_name: String,           // e.g., "F5", "Mouse4 (Back)"
+    pub button: JoystickButton,
+    pub display_name: String,
 }
 
 pub struct PttState {
-    pub is_pressed: bool,
-    pub binding: Option<PttBinding>,
-    pub is_listening: bool,  // True when capturing new binding
+    pub active_channel: Option<PttChannel>,
+    pub bindings: HashMap<PttChannel, PttBinding>,
+    pub is_listening: bool,
+    pub listening_channel: Option<PttChannel>,
 }
 ```
 
+**Channel Resolution** (`channel.rs`):
+Maps `PttChannel` → VAICOM radio frequency (via `VaicomRadioState`) → recipient lookup (via `RecipientRegistry`). 
+Returns `PttChannelContext`: `channel`, `radio_name`, `frequency_mhz`, `recipient`, `recipient_type`.
+
+**No-Listener Detection**:
+If `has_listener()` returns false, PTT press is blocked and an overlay notification is emitted via `overlay_bridge::emit_overlay()`. This prevents the AI from listening when no one is tuned in on that radio.
+
 **Key Binding Capture**:
-The PTT handler supports a "listening mode" for capturing new key bindings:
-1. Frontend calls `start_ptt_listening()`
-2. Handler sets `is_listening = true`
-3. On next key/mouse press, binding is captured and stored
+The PTT handler supports a "listening mode" for capturing new joystick bindings:
+1. Frontend calls `start_ptt_listening(channel)`
+2. Handler sets listening for that specific channel
+3. On next joystick button press, binding is captured
 4. Frontend polls `poll_captured_binding()` to retrieve the captured binding
-5. Frontend calls `set_ptt_binding()` to apply the new binding
+5. Frontend calls `set_ptt_binding(channel, binding)` to apply the new binding
 
 **Tauri Commands**:
-- `get_ptt_state()` -> `PttState` - Get current PTT state (pressed, binding, listening)
-- `set_ptt_binding(binding: Option<PttBinding>)` - Set or clear PTT binding
-- `start_ptt_listening()` - Enter key binding capture mode
-- `stop_ptt_listening()` - Cancel key binding capture mode
-- `poll_captured_binding()` -> `Option<PttBinding>` - Poll for captured binding
+- `get_ptt_state()` -> `PttState` - Multi-channel state with all bindings
+- `set_ptt_binding(channel: PttChannel, binding: Option<PttBinding>)` - Set binding for specific channel
+- `start_ptt_listening(channel: PttChannel)` - Enter binding capture for specific channel
+- `stop_ptt_listening()` - Cancel binding capture
+- `poll_captured_binding()` -> `Option<PttBinding>` - Poll captured joystick button
 
 ---
 
@@ -332,16 +347,15 @@ pub struct ContextSnapshot {
 ```
 
 **Audio Streaming** (`stream.rs`):
-Binary WebSocket frames with 16-byte header:
+JSON WebSocket frames streamed to `ws://localhost:8080/audio`:
+
 ```rust
-#[repr(C, packed)]
-struct AudioChunkHeader {
-    magic: [u8; 4],       // "JARV"
-    session_id: u32,
-    sequence: u32,
-    flags: u32,           // 0x01 = first, 0x02 = last
+pub struct AudioMessage {
+    pub audio_chunk: Vec<i16>,
+    pub context: Option<ContextSnapshot>,
+    pub ptt_channel: Option<PttChannelContext>,
+    pub timestamp_ms: u64,
 }
-// Followed by PCM16 samples
 ```
 
 **Latency Budget**:
@@ -462,14 +476,14 @@ fs::write(&tmp_path, json.to_string())?;
 fs::rename(&tmp_path, &result_path)?;
 ```
 
-### Binary WebSocket Audio Protocol
+### JSON Audio Streaming Protocol
 
-**Problem**: Base64-encoding PCM16 adds 33% bandwidth overhead.
+**Problem**: Audio must include rich channel context (radio, frequency, recipient) alongside PCM data.
 
-**Solution**: Binary frames with compact header:
-- 16-byte header: magic, session_id, sequence, flags
-- Raw PCM16 samples follow header
-- No encoding/decoding overhead
+**Solution**: JSON WebSocket messages with embedded audio and channel context:
+- `AudioMessage`: `audio_chunk` (PCM16 samples), `context` (DCS state), `ptt_channel` (resolved channel info), `timestamp_ms`
+- Channel context includes: radio name, frequency MHz, resolved recipient, recipient type
+- Agent Service uses channel context to build appropriate AI system prompts
 
 ---
 
@@ -490,11 +504,11 @@ fs::rename(&tmp_path, &result_path)?;
 | `start_audio_capture` | `device_name: Option<String>` | `Result<()>` | Start audio capture on device |
 | `stop_audio_capture` | - | `()` | Stop audio capture |
 | `get_audio_capture_status` | - | `AudioCaptureStatus` | Get capture running/PTT state |
-| `get_ptt_state` | - | `PttState` | Get PTT pressed/binding/listening state |
-| `set_ptt_binding` | `binding: Option<PttBinding>` | `()` | Set or clear PTT binding |
-| `start_ptt_listening` | - | `()` | Enter key binding capture mode |
-| `stop_ptt_listening` | - | `()` | Cancel key binding capture mode |
-| `poll_captured_binding` | - | `Option<PttBinding>` | Poll for captured binding |
+| `get_ptt_state` | - | `PttState` | Get multi-channel PTT state (active channel, all bindings, listening state) |
+| `set_ptt_binding` | `channel: PttChannel, binding: Option<PttBinding>` | `()` | Set or clear PTT binding for specific channel |
+| `start_ptt_listening` | `channel: PttChannel` | `()` | Enter binding capture mode for specific channel |
+| `stop_ptt_listening` | - | `()` | Cancel binding capture mode |
+| `poll_captured_binding` | - | `Option<PttBinding>` | Poll for captured joystick button |
 | `start_agent` / `stop_agent` | - | `Result<()>` | Manage agent-service |
 | `get_process_status` | - | `Vec<ProcessStatus>` | Get service status |
 | `get_core_state` | - | `Value` | Get integrated core status |
@@ -519,12 +533,14 @@ launcher/
         +-- main.rs          # Entry point, Tauri setup
         +-- lib.rs           # Library exports
         +-- settings.rs      # Settings persistence
+        +-- overlay_bridge.rs # Overlay notifications to frontend
         +-- audio/           # Audio capture/playback
         |   +-- devices.rs   # Device enumeration
         |   +-- capture.rs   # Ring buffer capture
         +-- ptt/             # Push-to-Talk
-        |   +-- handler.rs   # PTT state management
-        |   +-- raw_input.rs # Windows Raw Input API
+        |   +-- handler.rs   # Multi-channel PTT state management
+        |   +-- joystick.rs  # gilrs joystick listener
+        |   +-- channel.rs   # Channel → frequency → recipient resolution
         +-- supervisor/      # Process management
         |   +-- process.rs   # Job Objects, lifecycle
         |   +-- health.rs    # Health checks
@@ -549,7 +565,8 @@ launcher/
 | `ringbuf` | 0.4 | Lock-free ring buffer |
 | `tokio` | 1 | Async runtime |
 | `tokio-tungstenite` | 0.21 | WebSocket client |
-| `windows` | 0.58 | Win32 API (Job Objects, Raw Input) |
+| `windows` | 0.58 | Win32 API (Job Objects) |
+| `gilrs` | 0.11 | Cross-platform joystick/gamepad input |
 | `parking_lot` | 0.12 | Fast synchronization primitives |
 
 ### Testing
@@ -624,11 +641,21 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 
 ## Troubleshooting
 
-### PTT Not Working When DCS Is Focused
+### PTT Not Responding to Joystick
 
-**Cause**: Raw Input not properly initialized.
+**Cause**: `gilrs` not detecting the gamepad/HOTAS device.
 
-**Solution**: Check that `RIDEV_INPUTSINK` flag is set in Raw Input registration. Verify message-only window (`HWND_MESSAGE`) is created.
+**Solution**: 
+1. Verify the joystick is connected and recognized by the OS
+2. Check that the device appears in `gilrs` enumeration (logged on startup)
+3. Some HOTAS devices may need their USB mode set to "joystick" (not keyboard emulation)
+4. On Linux, ensure user has permission to access `/dev/input/` devices
+
+### "No Listener on This Frequency" Overlay
+
+**Cause**: PTT was pressed on a radio channel with no known recipient.
+
+**Solution**: This is expected when VAICOM state hasn't populated yet or the radio frequency has no assigned recipient. Check that VAICOM PRO is running and radio frequencies are tuned.
 
 ### Audio Clipping at Start of Phrase
 
@@ -680,3 +707,4 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 | 0.1.0 | 2025-02-01 | Initial implementation (all 7 phases) |
 | 0.1.1 | 2025-02-02 | Audio & PTT modules wired to frontend, VR overlay stubbed |
 | 0.1.2 | 2025-02-03 | E2E testing with Playwright + CDP (16 tests), replaced WebDriverIO |
+| 0.2.0 | 2026-02 | PTT Joystick Overhaul: multi-channel joystick PTT (gilrs), channel-aware AI, no-listener detection, settings v2 migration |

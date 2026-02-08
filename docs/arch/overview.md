@@ -24,9 +24,13 @@ The system follows a **Library + wrappers architecture** with a separate AI orch
 │  │   (DCS-BIOS, VAICOM, Context, Rules, Checklists, CoreRuntime)         │  │
 │  └───────────────────▲──────────────────────────────────────▲────────────┘  │
 │                      │                                      │               │
+│  ┌───────────────────┴──────────────────────────────────────┘               │
+│  │  PTT Subsystem (gilrs joystick → channel resolution → audio streaming)  │
+│  └───────────────────┬─────────────────────────────────────────────────────┘│
 └──────────────────────┼──────────────────────────────────────┼───────────────┘
                        │                                      │
-              WebSocket/Tauri IPC                    UDP Multicast
+              WebSocket (JSON IPC :7200)             UDP Multicast
+              WebSocket (Audio :8080)                         │
                        │                                      │
                        ▼                                      ▼
 ┌─────────────────────────────┐               ┌─────────────────────────────┐
@@ -94,9 +98,11 @@ DCS World                                     Jarvis App (Core Library)
 ## Authoritative Resources
 
 - **Communication Protocol**: See [IPC Documentation](../ipc/core-agent.md) for WebSocket and JSON schema details.
+- **Audio Streaming**: See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for PTT-gated audio streaming with channel context.
 - **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). **Do not restate schema fields here.**
 - **VAICOM Integration**: Detailed protocol and integration notes are in [docs/vaicom/README.md](../vaicom/README.md).
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
+- **Audio WebSocket Port**: The Launcher streams audio to the Agent Service on port `8080`.
 
 ---
 
