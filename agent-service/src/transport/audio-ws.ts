@@ -2,7 +2,7 @@ import { WebSocketServer } from "ws";
 
 type AudioServerOptions = {
   port: number;
-  onAudio?: (audioChunk: number[], channel: PttChannelContext | null) => void;
+  onAudio?: (audioChunk: number[], channel: PttChannelContext | null, isLast: boolean) => void;
 };
 
 /** Mirrors Rust PttChannel enum variants. */
@@ -30,6 +30,7 @@ type AudioMessage = {
   context: Record<string, unknown> | null;
   ptt_channel: PttChannelContext | null;
   timestamp_ms: number;
+  is_last?: boolean;
 };
 
 const isAudioMessage = (payload: unknown): payload is AudioMessage => {
@@ -44,6 +45,7 @@ const isAudioMessage = (payload: unknown): payload is AudioMessage => {
     typeof message.ptt_channel !== "object"
   )
     return false;
+  if (message.is_last !== undefined && typeof message.is_last !== "boolean") return false;
   return true;
 };
 
@@ -98,13 +100,13 @@ export const startAudioServer = (options: AudioServerOptions): void => {
       }
 
       if (payload.ptt_channel) {
-        console.log(formatChannelLog(payload.ptt_channel));
-      }
-      console.log(`[Audio] Received ${payload.audio_chunk.length} samples`);
+         console.log(formatChannelLog(payload.ptt_channel));
+       }
+       console.log(`[Audio] Received ${payload.audio_chunk.length} samples`);
 
-      if (options.onAudio) {
-        options.onAudio(payload.audio_chunk, payload.ptt_channel);
-      }
+       if (options.onAudio) {
+         options.onAudio(payload.audio_chunk, payload.ptt_channel, payload.is_last ?? false);
+       }
     });
   });
 

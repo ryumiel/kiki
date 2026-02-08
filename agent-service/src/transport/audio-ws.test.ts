@@ -39,30 +39,113 @@ describe("audio-ws", () => {
     expect(mockState.connectionHandler).toBeTypeOf("function");
   });
 
-  it("logs receipt for audio chunks", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const { startAudioServer } = await import("./audio-ws");
+   it("logs receipt for audio chunks", async () => {
+     const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+     const { startAudioServer } = await import("./audio-ws");
 
-    startAudioServer({ port: 8080 });
+     startAudioServer({ port: 8080 });
 
-    const messageHandlers: Record<string, (data: Buffer) => void> = {};
-    const socket = {
-      on: (event: string, handler: (data: Buffer) => void) => {
-        messageHandlers[event] = handler;
-      },
-    };
+     const messageHandlers: Record<string, (data: Buffer) => void> = {};
+     const socket = {
+       on: (event: string, handler: (data: Buffer) => void) => {
+         messageHandlers[event] = handler;
+       },
+     };
 
-    mockState.connectionHandler?.(socket);
+     mockState.connectionHandler?.(socket);
 
-    const payload = {
-      audio_chunk: [1, 2, 3],
-      context: null,
-      timestamp_ms: 123,
-    };
+     const payload = {
+       audio_chunk: [1, 2, 3],
+       context: null,
+       timestamp_ms: 123,
+     };
 
-    messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
+     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
 
-    expect(logSpy).toHaveBeenCalledWith("[Audio] Received 3 samples");
-    logSpy.mockRestore();
-  });
+     expect(logSpy).toHaveBeenCalledWith("[Audio] Received 3 samples");
+     logSpy.mockRestore();
+   });
+
+   it("accepts audio message with is_last: true", async () => {
+     const onAudioMock = vi.fn();
+     const { startAudioServer } = await import("./audio-ws");
+
+     startAudioServer({ port: 8080, onAudio: onAudioMock });
+
+     const messageHandlers: Record<string, (data: Buffer) => void> = {};
+     const socket = {
+       on: (event: string, handler: (data: Buffer) => void) => {
+         messageHandlers[event] = handler;
+       },
+     };
+
+     mockState.connectionHandler?.(socket);
+
+     const payload = {
+       audio_chunk: [4, 5, 6],
+       context: null,
+       ptt_channel: null,
+       timestamp_ms: 456,
+       is_last: true,
+     };
+
+     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
+
+     expect(onAudioMock).toHaveBeenCalledWith([4, 5, 6], null, true);
+   });
+
+   it("accepts audio message without is_last field (backward compat)", async () => {
+     const onAudioMock = vi.fn();
+     const { startAudioServer } = await import("./audio-ws");
+
+     startAudioServer({ port: 8080, onAudio: onAudioMock });
+
+     const messageHandlers: Record<string, (data: Buffer) => void> = {};
+     const socket = {
+       on: (event: string, handler: (data: Buffer) => void) => {
+         messageHandlers[event] = handler;
+       },
+     };
+
+     mockState.connectionHandler?.(socket);
+
+     const payload = {
+       audio_chunk: [7, 8, 9],
+       context: null,
+       ptt_channel: null,
+       timestamp_ms: 789,
+     };
+
+     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
+
+     expect(onAudioMock).toHaveBeenCalledWith([7, 8, 9], null, false);
+   });
+
+   it("rejects audio message with invalid is_last type", async () => {
+     const onAudioMock = vi.fn();
+     const { startAudioServer } = await import("./audio-ws");
+
+     startAudioServer({ port: 8080, onAudio: onAudioMock });
+
+     const messageHandlers: Record<string, (data: Buffer) => void> = {};
+     const socket = {
+       on: (event: string, handler: (data: Buffer) => void) => {
+         messageHandlers[event] = handler;
+       },
+     };
+
+     mockState.connectionHandler?.(socket);
+
+     const payload = {
+       audio_chunk: [10, 11, 12],
+       context: null,
+       ptt_channel: null,
+       timestamp_ms: 999,
+       is_last: "true",
+     };
+
+     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
+
+     expect(onAudioMock).not.toHaveBeenCalled();
+   });
 });
