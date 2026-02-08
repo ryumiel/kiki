@@ -2,6 +2,7 @@ import { WebSocketServer } from "ws";
 
 type AudioServerOptions = {
   port: number;
+  onAudio?: (audioChunk: number[], channel: PttChannelContext | null) => void;
 };
 
 /** Mirrors Rust PttChannel enum variants. */
@@ -78,7 +79,8 @@ export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
   return `Pilot is transmitting on ${ctx.channel} (${radio} ${freq}) to ${rcptLabel}. Respond as if you are handling this radio communication.`;
 };
 
-export const startAudioServer = ({ port }: AudioServerOptions): void => {
+export const startAudioServer = (options: AudioServerOptions): void => {
+  const { port } = options;
   const server = new WebSocketServer({ port });
 
   server.on("connection", (socket) => {
@@ -99,6 +101,10 @@ export const startAudioServer = ({ port }: AudioServerOptions): void => {
         console.log(formatChannelLog(payload.ptt_channel));
       }
       console.log(`[Audio] Received ${payload.audio_chunk.length} samples`);
+
+      if (options.onAudio) {
+        options.onAudio(payload.audio_chunk, payload.ptt_channel);
+      }
     });
   });
 

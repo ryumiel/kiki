@@ -18,27 +18,29 @@ const coordinator = new AgentCoordinator(coreUrl);
 const jesterHandler = new JesterHandler(coordinator);
 
 const xaiConfig = loadXaiConfig();
+let xaiClient: XaiRealtimeClient | null = null;
 if (xaiConfig) {
-  const xaiClient = new XaiRealtimeClient(xaiConfig);
+  const client = new XaiRealtimeClient(xaiConfig);
+  xaiClient = client;
 
-  xaiClient.onTranscript((text, isFinal) => {
+  client.onTranscript((text, isFinal) => {
     console.log(`[Transcript${isFinal ? " FINAL" : ""}] ${text}`);
     coordinator.sendTranscript(text, "pilot", isFinal);
   });
 
-  xaiClient.onAudio((audioBase64) => {
+  client.onAudio((audioBase64) => {
     coordinator.sendAudioResponse(audioBase64, 24000, false);
   });
 
-  xaiClient.onAudioDone(() => {
+  client.onAudioDone(() => {
     coordinator.sendAudioResponse("", 24000, true);
   });
 
-  xaiClient.onResponseText((text, isFinal) => {
+  client.onResponseText((text, isFinal) => {
     coordinator.sendTranscript(text, "jarvis", isFinal);
   });
 
-  xaiClient.onFunctionCall(async (name, args, _callId) => {
+  client.onFunctionCall(async (name, args, _callId) => {
     console.log(`[Function Call] ${name}`, args);
 
     switch (name) {
@@ -137,15 +139,15 @@ if (xaiConfig) {
     .connectToCore()
     .then(() => {
       console.log("Connected to core, starting xAI Realtime...");
-      return xaiClient.connect();
+      return client.connect();
     })
     .then(() => {
-      console.log("xAI Realtime connected, status:", xaiClient.getStatus());
+      console.log("xAI Realtime connected, status:", client.getStatus());
     })
     .catch((error) => {
       console.warn("Connection failed:", error.message);
       console.log("Starting xAI without core connection...");
-      xaiClient.connect().catch((e) => {
+      client.connect().catch((e) => {
         console.error("xAI connection also failed:", e.message);
       });
     });
@@ -173,4 +175,15 @@ if (liveKitConfig) {
 }
 
 startAgentServer({ port });
-startAudioServer({ port: audioPort });
+startAudioServer({
+  port: audioPort,
+  onAudio: (audioChunk, channel) => {
+    if (!xaiClient || channel?.recipient_type !== "JarvisDirect") return;
+
+    const pcm16 = new Int16Array(audioChunk);
+    const base64Audio = Buffer.from(pcm16.buffer).toString("base64");
+
+    xaiClient.updateChannelContext(channel);
+    xaiClient.sendAudio(base64Audio);
+  },
+});
