@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex as TokioMutex};
 
-pub const CHUNK_SAMPLES: usize = 320;
-pub const SAMPLE_RATE: u32 = 16000;
-pub const PREROLL_SAMPLES: usize = 8000;
+pub const CHUNK_SAMPLES: usize = 480;
+pub const TARGET_SAMPLE_RATE: u32 = 24000;
+pub const PREROLL_SAMPLES: usize = 12000;
 
 /// Audio capture status for frontend display
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +28,8 @@ pub struct AudioCapture {
     chunk_rx: TokioMutex<mpsc::Receiver<Vec<i16>>>,
     chunk_accumulator: Arc<Mutex<Vec<i16>>>,
     current_device: Mutex<Option<String>>,
+    error_flag: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
 }
 
 impl AudioCapture {
@@ -41,10 +43,14 @@ impl AudioCapture {
             chunk_rx: TokioMutex::new(chunk_rx),
             chunk_accumulator: Arc::new(Mutex::new(Vec::with_capacity(CHUNK_SAMPLES))),
             current_device: Mutex::new(None),
+            error_flag: Arc::new(AtomicBool::new(false)),
+            last_error: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn start(&self, device_name: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
+        self.stop();
+
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
             host.input_devices()?
@@ -61,16 +67,18 @@ impl AudioCapture {
 
         let actual_device_name = device.description().ok().map(|d| d.name().to_string());
 
-        let config = cpal::StreamConfig {
-            channels: 1,
-            sample_rate: SAMPLE_RATE.into(),
-            buffer_size: cpal::BufferSize::Default,
-        };
+         let config = cpal::StreamConfig {
+             channels: 1,
+             sample_rate: TARGET_SAMPLE_RATE.into(),
+             buffer_size: cpal::BufferSize::Default,
+         };
 
         let ring_buffer = self.ring_buffer.clone();
         let ptt_active = self.ptt_active.clone();
         let chunk_tx = self.chunk_tx.clone();
         let chunk_accumulator = self.chunk_accumulator.clone();
+        let error_flag = self.error_flag.clone();
+        let last_error = self.last_error.clone();
 
         let stream = device.build_input_stream(
             &config,
@@ -83,7 +91,7 @@ impl AudioCapture {
 
                     let _ = rb.push_overwrite(sample);
 
-                    if ptt_active.load(Ordering::Relaxed) {
+                    if ptt_active.load(Ordering::Acquire) {
                         acc.push(sample);
                         if acc.len() >= CHUNK_SAMPLES {
                             let chunk = acc.clone();
@@ -97,6 +105,8 @@ impl AudioCapture {
             },
             move |err| {
                 eprintln!("Audio input stream error: {}", err);
+                error_flag.store(true, Ordering::Release);
+                *last_error.lock() = Some(err.to_string());
             },
             None,
         )?;
@@ -111,6 +121,14 @@ impl AudioCapture {
     pub fn stop(&self) {
         *self.stream.lock() = None;
         *self.current_device.lock() = None;
+        self.ptt_active.store(false, Ordering::Release);
+        self.chunk_accumulator.lock().clear();
+        {
+            let mut rb = self.ring_buffer.lock();
+            rb.clear();
+        }
+        self.error_flag.store(false, Ordering::Release);
+        *self.last_error.lock() = None;
     }
 
     pub fn is_running(&self) -> bool {
@@ -120,7 +138,7 @@ impl AudioCapture {
     pub fn get_status(&self) -> AudioCaptureStatus {
         AudioCaptureStatus {
             is_running: self.stream.lock().is_some(),
-            is_ptt_active: self.ptt_active.load(Ordering::Relaxed),
+            is_ptt_active: self.ptt_active.load(Ordering::Acquire),
             device_name: self.current_device.lock().clone(),
         }
     }
@@ -136,23 +154,31 @@ impl AudioCapture {
     pub fn on_ptt_press(&self) -> Vec<i16> {
         let preroll = self.ring_buffer.lock().iter().copied().collect();
         self.chunk_accumulator.lock().clear();
-        self.ptt_active.store(true, Ordering::Relaxed);
+        self.ptt_active.store(true, Ordering::Release);
         preroll
     }
 
     pub fn on_ptt_release(&self) -> Vec<i16> {
-        self.ptt_active.store(false, Ordering::Relaxed);
+        self.ptt_active.store(false, Ordering::Release);
         self.chunk_accumulator.lock().drain(..).collect()
     }
 
     pub fn is_active(&self) -> bool {
-        self.ptt_active.load(Ordering::Relaxed)
+        self.ptt_active.load(Ordering::Acquire)
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.error_flag.load(Ordering::Acquire)
+    }
+
+    pub fn get_last_error(&self) -> Option<String> {
+        self.last_error.lock().clone()
     }
 }
 
 impl Drop for AudioCapture {
     fn drop(&mut self) {
-        *self.stream.lock() = None;
+        self.stop();
     }
 }
 
@@ -194,11 +220,88 @@ mod tests {
         assert!(remaining.is_empty());
     }
 
+     #[test]
+     fn test_audio_capture_status_after_press() {
+         let capture = AudioCapture::new();
+         capture.on_ptt_press();
+         let status = capture.get_status();
+         assert!(status.is_ptt_active);
+     }
+
+      #[test]
+      fn test_target_sample_rate_is_24khz() {
+          assert_eq!(TARGET_SAMPLE_RATE, 24000);
+      }
+
+      #[test]
+      fn test_chunk_samples_is_480() {
+          assert_eq!(CHUNK_SAMPLES, 480);
+      }
+
+      #[test]
+      fn test_preroll_samples_is_12000() {
+          assert_eq!(PREROLL_SAMPLES, 12000);
+      }
+
     #[test]
-    fn test_audio_capture_status_after_press() {
+    fn test_has_error_returns_false_initially() {
+        let capture = AudioCapture::new();
+        assert!(!capture.has_error());
+    }
+
+    #[test]
+    fn test_get_last_error_returns_none_initially() {
+        let capture = AudioCapture::new();
+        assert!(capture.get_last_error().is_none());
+    }
+
+    #[test]
+    fn test_stop_clears_all_state() {
         let capture = AudioCapture::new();
         capture.on_ptt_press();
-        let status = capture.get_status();
-        assert!(status.is_ptt_active);
+        assert!(capture.is_active());
+
+        {
+            let mut rb = capture.ring_buffer.lock();
+            let _ = rb.push_overwrite(42i16);
+        }
+
+        capture.stop();
+
+        assert!(!capture.is_active());
+        assert!(!capture.has_error());
+        assert!(capture.get_last_error().is_none());
+        assert!(capture.chunk_accumulator.lock().is_empty());
+        assert_eq!(capture.ring_buffer.lock().iter().count(), 0);
     }
-}
+
+    #[test]
+    fn test_double_stop_does_not_panic() {
+        let capture = AudioCapture::new();
+        capture.stop();
+        capture.stop();
+    }
+
+    #[test]
+    fn test_drop_calls_stop() {
+        let capture = AudioCapture::new();
+        capture.on_ptt_press();
+        drop(capture);
+    }
+
+    #[test]
+    fn test_error_flag_can_be_set_and_cleared() {
+        let capture = AudioCapture::new();
+        capture.error_flag.store(true, Ordering::Release);
+        {
+            let mut err = capture.last_error.lock();
+            *err = Some("test error".to_string());
+        }
+        assert!(capture.has_error());
+        assert_eq!(capture.get_last_error(), Some("test error".to_string()));
+
+        capture.stop();
+        assert!(!capture.has_error());
+        assert!(capture.get_last_error().is_none());
+    }
+ }
