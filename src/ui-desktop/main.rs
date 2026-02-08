@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use ptt::start_raw_input_listener;
 #[cfg(target_os = "linux")]
 use ptt::start_evdev_listener;
-use ptt::{PttBinding, PttEvent, PttHandler, PttState};
+use ptt::{PttBinding, PttChannel, PttEvent, PttHandler, PttState};
 use serde_json::{json, Value};
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -129,13 +129,17 @@ fn get_ptt_state(state: State<AppState>) -> PttState {
 }
 
 #[tauri::command]
-fn set_ptt_binding(state: State<AppState>, binding: Option<PttBinding>) {
-    state.ptt_handler.set_binding(binding);
+fn set_ptt_binding(
+    state: State<AppState>,
+    channel: PttChannel,
+    binding: Option<PttBinding>,
+) {
+    state.ptt_handler.set_binding(channel, binding);
 }
 
 #[tauri::command]
-fn start_ptt_listening(state: State<AppState>) {
-    state.ptt_handler.start_listening();
+fn start_ptt_listening(state: State<AppState>, channel: PttChannel) {
+    state.ptt_handler.start_listening(channel);
 }
 
 #[tauri::command]
@@ -345,7 +349,7 @@ fn main() {
                     };
 
                     match event {
-                        PttEvent::Pressed => {
+                        PttEvent::Pressed(_channel) => {
                             let mut client = bridge_events.lock().await;
                             if client.ws_stream.is_none() {
                                 if let Err(error) = client.connect("ws://localhost:8080/audio").await {
@@ -357,7 +361,7 @@ fn main() {
                                 eprintln!("BridgeClient start streaming failed: {}", error);
                             }
                         }
-                        PttEvent::Released => {
+                        PttEvent::Released(_channel) => {
                             let mut client = bridge_events.lock().await;
                             client.stop_audio_streaming().await;
                         }

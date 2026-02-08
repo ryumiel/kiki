@@ -39,13 +39,6 @@ mod windows_raw_input {
     const HID_USAGE_MOUSE: u16 = 0x02;
     const HID_USAGE_KEYBOARD: u16 = 0x06;
 
-    const RI_MOUSE_BUTTON_4_DOWN: u16 = 0x0040;
-    const RI_MOUSE_BUTTON_4_UP: u16 = 0x0080;
-    const RI_MOUSE_BUTTON_5_DOWN: u16 = 0x0100;
-    const RI_MOUSE_BUTTON_5_UP: u16 = 0x0200;
-
-    const RI_KEY_BREAK: u16 = 0x0001;
-
     thread_local! {
         static HANDLER: RefCell<Option<Arc<PttHandler>>> = const { RefCell::new(None) };
     }
@@ -191,50 +184,12 @@ mod windows_raw_input {
         }
     }
 
-    fn handle_keyboard(raw: &RAWINPUT) {
-        let keyboard = unsafe { raw.data.keyboard };
-        let key_code = keyboard.VKey as u32;
-        let is_key_up = (keyboard.Flags & RI_KEY_BREAK) != 0;
-
-        HANDLER.with(|slot| {
-            if let Some(handler) = slot.borrow().as_ref() {
-                if is_key_up {
-                    handler.on_key_up(key_code);
-                } else {
-                    handler.on_key_down(key_code);
-                }
-            }
-        });
+    fn handle_keyboard(_raw: &RAWINPUT) {
+        // Keyboard PTT bindings removed — joystick-only via gilrs (Task 2)
     }
 
-    fn handle_mouse(raw: &RAWINPUT) {
-        let mouse = unsafe { raw.data.mouse };
-        let button_flags = unsafe { mouse.Anonymous.Anonymous.usButtonFlags };
-
-        let notify = |button: u32, is_down: bool| {
-            HANDLER.with(|slot| {
-                if let Some(handler) = slot.borrow().as_ref() {
-                    if is_down {
-                        handler.on_mouse_down(button);
-                    } else {
-                        handler.on_mouse_up(button);
-                    }
-                }
-            });
-        };
-
-        if (button_flags & RI_MOUSE_BUTTON_4_DOWN) != 0 {
-            notify(4, true);
-        }
-        if (button_flags & RI_MOUSE_BUTTON_4_UP) != 0 {
-            notify(4, false);
-        }
-        if (button_flags & RI_MOUSE_BUTTON_5_DOWN) != 0 {
-            notify(5, true);
-        }
-        if (button_flags & RI_MOUSE_BUTTON_5_UP) != 0 {
-            notify(5, false);
-        }
+    fn handle_mouse(_raw: &RAWINPUT) {
+        // Mouse PTT bindings removed — joystick-only via gilrs (Task 2)
     }
 }
 
