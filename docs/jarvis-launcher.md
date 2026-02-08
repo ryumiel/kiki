@@ -131,6 +131,7 @@ pub struct Settings {
 - Left-click: Toggle window visibility
 - Right-click: Menu (Show/Hide/Quit)
 - Runs minimized to tray by default
+- **WSL**: Tray is non-functional (D-Bus socket unavailable); the window is forced visible on startup
 
 ---
 

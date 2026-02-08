@@ -253,6 +253,8 @@ With xAI configured, try these voice commands:
 2. Click tray icon to toggle visibility
 3. Verify overlay is set to "always on top" in launcher settings
 
+> **WSL note:** On WSL, the system tray is typically non-functional (D-Bus socket unavailable). The launcher detects WSL and automatically shows the window instead of relying on the tray.
+
 ### Linux Troubleshooting
 
 **Symptom:** PTT/Keyboard capture not working
