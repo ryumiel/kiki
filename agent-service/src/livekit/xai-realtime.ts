@@ -12,11 +12,25 @@ export type XaiClientState = "idle" | "connecting" | "connected" | "error";
 
 export interface XaiSessionConfig {
   model: string;
-  modalities: string[];
   instructions: string;
   voice: string;
-  input_audio_format: string;
-  output_audio_format: string;
+  audio: {
+    input: {
+      format: {
+        type: string;
+        rate: number;
+      };
+    };
+    output: {
+      format: {
+        type: string;
+        rate: number;
+      };
+    };
+  };
+  turn_detection: {
+    type: string | null;
+  } | null;
   tools: XaiTool[];
 }
 
@@ -43,7 +57,6 @@ export type ResponseTextCallback = (text: string, isFinal: boolean) => void;
 
 const DEFAULT_SESSION_CONFIG: Omit<XaiSessionConfig, "tools"> = {
   model: "grok-2-realtime",
-  modalities: ["text", "audio"],
   instructions: `You are a naval aviation voice assistant for F-14 Tomcat pilots in DCS World.
 You help with radio communications, checklists, and cockpit procedures.
 Keep responses brief and use proper aviation phraseology.
@@ -51,9 +64,24 @@ When the pilot wants to make a radio call, extract the intent and call the appro
 When the pilot asks for a checklist, use the checklist function.
 For ground crew requests like 'Chief, ground power on', use execute_comm with intent COMMS.GROUND_POWER_ON.
 For system commands like resetting seat position, use the system function.`,
-  voice: "alloy",
-  input_audio_format: "pcm16",
-  output_audio_format: "pcm16",
+  voice: "Sal",
+  audio: {
+    input: {
+      format: {
+        type: "audio/pcm",
+        rate: 24000,
+      },
+    },
+    output: {
+      format: {
+        type: "audio/pcm",
+        rate: 24000,
+      },
+    },
+  },
+  turn_detection: {
+    type: null,
+  },
 };
 
 const NAVAL_AVIATION_TOOLS: XaiTool[] = [
@@ -173,7 +201,6 @@ export class XaiRealtimeClient {
       this.ws = new WebSocket(url, {
         headers: {
           Authorization: `Bearer ${this.config.apiKey}`,
-          "OpenAI-Beta": "realtime=v1",
         },
       });
 
@@ -261,29 +288,37 @@ export class XaiRealtimeClient {
           this.handleFunctionCall(event);
           break;
 
-        case "response.audio.delta":
+        case "response.output_audio.delta":
           if (this.audioCallback) {
             this.audioCallback(event.delta as string);
           }
           break;
 
-        case "response.audio.done":
+        case "response.output_audio.done":
           console.log("[xAI Realtime] Audio response complete");
           if (this.audioDoneCallback) {
             this.audioDoneCallback();
           }
           break;
 
-        case "response.text.delta":
+        case "response.output_audio_transcript.delta":
           if (this.responseTextCallback) {
             this.responseTextCallback(event.delta as string, false);
           }
           break;
 
-        case "response.text.done":
+        case "response.output_audio_transcript.done":
           if (this.responseTextCallback) {
             this.responseTextCallback(event.text as string, true);
           }
+          break;
+
+        case "conversation.item.added":
+          console.log("[xAI Realtime] Conversation item added:", event.item);
+          break;
+
+        case "response.done":
+          console.log("[xAI Realtime] Response complete");
           break;
 
         case "error":
@@ -346,6 +381,9 @@ export class XaiRealtimeClient {
       ? `${DEFAULT_SESSION_CONFIG.instructions}\n\n${channelPrompt}`
       : DEFAULT_SESSION_CONFIG.instructions;
 
+    // xAI uses shallow merge for session.update - sending only `instructions`
+    // will NOT wipe `audio`, `turn_detection`, `voice`, or `tools` from the session.
+    // This is safe for dynamic context updates.
     this.send({
       type: "session.update",
       session: {
