@@ -99,3 +99,17 @@
 #### Playwright Testing
 - **Selector Specificity**: Updated generic `locator('select')` to be specific to "Input Device" or "Output Device" sections using `locator('.form-group', { hasText: '...' })`.
 - **Environment Setup**: Ensured the Tauri app was running with remote debugging (`--remote-debugging-port=9222`) enabled via `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` environment variable on Windows.
+
+### Task 5: Debug Overlay (Development Dashboard)
+
+#### Playwright Selectors
+- When relying on `getByRole('button', { name: '...' })`, ensure the text is exact or use regex.
+- When layout changes (e.g. moving controls to a new grid), previous selectors like `.control-btn.start` might match multiple elements if not scoped. Scoping with `.locator('..')` or `filter({ hasText: ... })` is crucial.
+
+#### Tauri & React State
+- `useEffect` cleanup functions are essential when setting up event listeners with `listen()`.
+- Using functional updates `setState(prev => ...)` is necessary when state depends on previous state (like appending to a log buffer) to avoid stale closures in event handlers.
+
+#### CSS Grid
+- `grid-template-areas` provides a very clean way to layout complex dashboards.
+- Adjusting container heights (e.g. `calc(100vh - 160px)`) ensures internal scrolling works correctly within grid areas.

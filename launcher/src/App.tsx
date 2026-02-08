@@ -97,25 +97,67 @@ interface Settings {
   services: ServiceSettings;
 }
 
+interface LogMessage {
+  id: number;
+  timestamp: number;
+  speaker: "Pilot" | "Jarvis" | "System";
+  text: string;
+  isFinal: boolean;
+}
+
 type Tab = "status" | "settings" | "audio" | "overlay";
 
 function App() {
   const [activeTab, setActiveTab] = useState<Tab>("status");
   const [overlayState, setOverlayState] = useState<{message: string, timestamp: number, duration?: number} | null>(null);
+  const [messages, setMessages] = useState<LogMessage[]>([]);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unlistenOverlay: (() => void) | undefined;
+    let unlistenTranscript: (() => void) | undefined;
     
+    // Listen for overlay messages (tool execution, etc)
     listen<{message: string, duration?: number}>('overlay-trigger', (event) => {
       setOverlayState({
         message: event.payload.message,
         duration: event.payload.duration,
         timestamp: Date.now()
       });
-    }).then(u => unlisten = u);
+      
+      // Also add to log
+      setMessages(prev => {
+        const newMsg: LogMessage = {
+          id: Date.now(),
+          timestamp: Date.now(),
+          speaker: "System",
+          text: event.payload.message,
+          isFinal: true
+        };
+        const updated = [...prev, newMsg];
+        if (updated.length > 100) updated.shift();
+        return updated;
+      });
+    }).then(u => unlistenOverlay = u);
+
+    // Listen for transcript events
+    listen<{text: string, speaker: string, is_final: boolean, timestamp: number}>('transcript-event', (event) => {
+      setMessages(prev => {
+        const newMsg: LogMessage = {
+          id: Date.now(),
+          timestamp: event.payload.timestamp || Date.now(),
+          speaker: event.payload.speaker as "Pilot" | "Jarvis" | "System",
+          text: event.payload.text,
+          isFinal: event.payload.is_final
+        };
+        const updated = [...prev, newMsg];
+        if (updated.length > 100) updated.shift();
+        return updated;
+      });
+    }).then(u => unlistenTranscript = u);
 
     return () => {
-      if (unlisten) unlisten();
+      if (unlistenOverlay) unlistenOverlay();
+      if (unlistenTranscript) unlistenTranscript();
     };
   }, []);
 
@@ -213,7 +255,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (activeTab !== "audio") return;
+    if (activeTab !== "audio" && activeTab !== "overlay") return;
     
     const interval = setInterval(async () => {
       try {
@@ -656,36 +698,155 @@ function App() {
             })}
           </div>
         </div>
+      </div>
+    );
+  };
 
-        <div className="panel" style={{ marginTop: '20px', borderTop: '1px dashed #444' }}>
-          <h3>Dev Controls (Simulation)</h3>
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-            {pttChannels.map(channel => (
-              <button
-                key={channel}
-                className={`control-btn ${devPttOverrides[channel] ? 'start' : ''}`}
-                onClick={() => toggleDevPtt(channel)}
-                style={{ 
-                  flex: '1 1 auto',
-                  backgroundColor: devPttOverrides[channel] ? '#4caf50' : '#333',
-                  marginBottom: '10px'
-                }}
-              >
-                {devPttOverrides[channel] ? 'Release ' : 'Press '} {channel}
-              </button>
-            ))}
+  const renderOverlayTab = () => {
+    const pttChannels: PttChannel[] = ["Radio1", "Radio2", "Ics", "JarvisDirect", "ReservedMp"];
+    const agentProc = processStatus.find(p => p.name === "Agent Service");
+    const agentStatusLabel = agentProc?.state === "Running" ? "Running" : "Stopped";
+    const agentStatusClass = agentProc?.state === "Running" ? "ok" : "error";
+    
+    const toggleDevPtt = async (channel: PttChannel) => {
+      const isCurrentlyPressed = devPttOverrides[channel];
+      const newState = !isCurrentlyPressed;
+      setDevPttOverrides(prev => ({
+        ...prev,
+        [channel]: newState
+      }));
+      try {
+        await invoke("simulate_ptt", { channel, pressed: newState });
+      } catch (e) {
+        console.error("Failed to simulate PTT:", e);
+      }
+    };
+
+    return (
+      <div className="tab-content overlay-tab">
+        <div className="dashboard-grid">
+          {/* Panel 1: Jarvis Message Log */}
+          <div className="panel log-panel">
+            <h2>Jarvis Message Log</h2>
+            <div className="message-log">
+              {messages.length === 0 ? (
+                <div className="empty-log">No messages yet...</div>
+              ) : (
+                messages.map((msg, i) => (
+                  <div key={msg.id + i} className={`log-entry ${msg.speaker.toLowerCase()}`}>
+                    <span className="timestamp">
+                      [{new Date(msg.timestamp).toLocaleTimeString([], {hour12: false, hour: '2-digit', minute:'2-digit', second:'2-digit'})}]
+                    </span>
+                    <span className={`speaker-badge ${msg.speaker.toLowerCase()}`}>{msg.speaker}</span>
+                    <span className="message-text">{msg.text}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Panel 2: PTT & Audio Status */}
+          <div className="panel status-panel">
+            <h2>PTT & Audio Status</h2>
+            <div className="status-grid">
+              <div className="status-item">
+                <span className="label">Capture Status</span>
+                <span className={`value ${audioCaptureStatus?.is_running ? 'ok' : 'stopped'}`}>
+                  {audioCaptureStatus?.is_running ? 'Running' : 'Stopped'}
+                </span>
+              </div>
+              <div className="status-item">
+                <span className="label">PTT Active</span>
+                <span className={`value ${audioCaptureStatus?.is_ptt_active ? 'ok' : 'stopped'}`}>
+                  {audioCaptureStatus?.is_ptt_active ? 'Yes' : 'No'}
+                </span>
+              </div>
+              <div className="status-item">
+                <span className="label">Active Channel</span>
+                <span className="value">
+                  {pttState?.active_channel || 'None'} 
+                  {pttState?.active_channel && <span className="tx-indicator"> (TX)</span>}
+                </span>
+              </div>
+              <div className="status-item">
+                <span className="label">Input Device</span>
+                <span className="value small">{audioCaptureStatus?.device_name || 'None'}</span>
+              </div>
+              <div className="status-item">
+                <span className="label">Output Device</span>
+                <span className="value small">
+                  {outputDevices.find(d => d.id === selectedOutputDevice)?.name || 'Default'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Panel 3: Dev PTT Controls */}
+          <div className="panel controls-panel">
+            <h2>Dev Controls</h2>
+            <div className="dev-controls-grid">
+              {pttChannels.map(channel => (
+                <button
+                  key={channel}
+                  className={`control-btn ${devPttOverrides[channel] ? 'start' : ''}`}
+                  onClick={() => toggleDevPtt(channel)}
+                  style={{ 
+                    backgroundColor: devPttOverrides[channel] ? '#4caf50' : '#333',
+                  }}
+                >
+                  {devPttOverrides[channel] ? 'Release ' : 'Press '} {channel}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Panel 4: Core State Inspector */}
+          <div className="panel state-panel">
+            <h2>Core State</h2>
+            {coreConnected && coreState ? (
+              <div className="core-state-grid">
+                <div className="state-row">
+                  <span className="key">DCS:</span>
+                  <span className={`val ${coreState.dcs.connected ? 'ok' : 'error'}`}>
+                    {coreState.dcs.connected ? 'Connected' : 'Disconnected'}
+                  </span>
+                </div>
+                <div className="state-row">
+                  <span className="key">VAICOM:</span>
+                  <span className={`val ${coreState.vaicom.connected ? 'ok' : 'warning'}`}>
+                    {coreState.vaicom.connected ? 'Connected' : (coreState.vaicom.enabled ? 'Enabled' : 'Disabled')}
+                  </span>
+                </div>
+                <div className="state-row">
+                  <span className="key">Agent:</span>
+                  <span className={`val ${coreState.agent.connected ? 'ok' : 'error'}`}>
+                    {coreState.agent.connected ? 'Connected' : 'Disconnected'}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <p className="placeholder">Core API disconnected.</p>
+            )}
+          </div>
+
+          {/* Panel 5: Agent Status */}
+          <div className="panel agent-panel">
+            <h2>Agent Status</h2>
+            <div className="status-grid">
+               <div className="status-item">
+                <span className="label">Service Status</span>
+                <span className={`value ${agentStatusClass}`}>{agentStatusLabel}</span>
+              </div>
+              <div className="status-item">
+                 <span className="label">xAI Connection</span>
+                 <span className="value unknown">Unknown</span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
     );
   };
-
-  const renderOverlayTab = () => (
-    <div className="tab-content overlay-tab">
-      <h2>Debug Overlay</h2>
-      <p className="placeholder">Overlay configuration placeholder.</p>
-    </div>
-  );
 
   if (loading) {
     return <div className="loading-screen">Loading Jarvis...</div>;

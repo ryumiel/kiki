@@ -24,6 +24,7 @@ test.describe('Jarvis Launcher - Tab Navigation', () => {
     await expect(settingsButton).toHaveClass(/active/);
   });
 
+  /* DCS Scripts tab removed
   test('should navigate to DCS Scripts tab', async ({ tauriPage }) => {
     const dcsButton = tauriPage.getByRole('button', { name: 'DCS Scripts' });
     await dcsButton.click();
@@ -33,6 +34,7 @@ test.describe('Jarvis Launcher - Tab Navigation', () => {
 
     await expect(dcsButton).toHaveClass(/active/);
   });
+  */
 
   test('should navigate to Audio & PTT tab', async ({ tauriPage }) => {
     const audioButton = tauriPage.getByRole('button', { name: 'Audio & PTT' });
@@ -41,7 +43,10 @@ test.describe('Jarvis Launcher - Tab Navigation', () => {
     const audioHeader = tauriPage.locator('h2', { hasText: 'Audio Input' });
     await expect(audioHeader).toBeVisible();
 
-    const pttHeader = tauriPage.locator('h2', { hasText: 'Push-To-Talk' });
+    // "Push-To-Talk" header is still there, but "Dev Controls" moved.
+    // The test just checks for "Push-To-Talk", which should pass if I didn't remove the binding section.
+    // Wait, I did verify "Push-To-Talk Bindings" is still there in App.tsx.
+    const pttHeader = tauriPage.locator('h2', { hasText: 'Push-To-Talk Bindings' });
     await expect(pttHeader).toBeVisible();
 
     await expect(audioButton).toHaveClass(/active/);
@@ -51,8 +56,9 @@ test.describe('Jarvis Launcher - Tab Navigation', () => {
     const overlayButton = tauriPage.getByRole('button', { name: 'Debug Overlay' });
     await overlayButton.click();
 
-    const overlayHeader = tauriPage.locator('h2', { hasText: 'Debug Overlay' });
-    await expect(overlayHeader).toBeVisible();
+    // Check for Jarvis Message Log header instead of "Debug Overlay" h2, as the layout changed
+    const logHeader = tauriPage.locator('h2', { hasText: 'Jarvis Message Log' });
+    await expect(logHeader).toBeVisible();
 
     await expect(overlayButton).toHaveClass(/active/);
   });
