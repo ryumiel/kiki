@@ -61,7 +61,7 @@ impl BridgeClient {
 
         {
             let mut ws_stream = ws_stream_arc.lock().await;
-            let encoded = bincode::serialize(&audio_msg)
+            let encoded = serde_json::to_vec(&audio_msg)
                 .map_err(|e| format!("Serialization error: {}", e))?;
             ws_stream
                 .send(Message::Binary(encoded))
@@ -88,7 +88,7 @@ impl BridgeClient {
                             .as_millis() as u64,
                     };
 
-                    if let Ok(encoded) = bincode::serialize(&msg) {
+                    if let Ok(encoded) = serde_json::to_vec(&msg) {
                         let mut ws_stream = ws_stream_arc.lock().await;
                         if let Err(e) = ws_stream.send(Message::Binary(encoded)).await {
                             eprintln!("Failed to send audio chunk: {}", e);
@@ -123,7 +123,7 @@ impl BridgeClient {
                 };
 
                 let mut ws_stream = ws_stream_arc.lock().await;
-                if let Ok(encoded) = bincode::serialize(&audio_msg) {
+                if let Ok(encoded) = serde_json::to_vec(&audio_msg) {
                     let _ = ws_stream.send(Message::Binary(encoded)).await;
                 }
             }

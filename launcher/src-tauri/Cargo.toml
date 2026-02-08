@@ -28,7 +28,6 @@ tokio-tungstenite = "0.21"
 futures-util = "0.3"
 uuid = { version = "1", features = ["v4"] }
 parking_lot = "0.12"
-bincode = "1.3"
 log = "0.4"
 naval_aviation_core = { package = "naval-aviation-core", path = "../../" }
 
