@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import React, { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Overlay } from "./components/overlay";
@@ -28,16 +28,31 @@ interface AudioCaptureStatus {
   device_name: string | null;
 }
 
-interface PttBindingData {
-  binding_type: "Keyboard" | "Mouse";
-  key_code: number;
+// ── PTT Types ──
+
+export type PttChannel = 
+  | "Radio1"
+  | "Radio2"
+  | "Ics"
+  | "JarvisDirect"
+  | "ReservedMp";
+
+export interface JoystickButton {
+  device_uuid: string | null;
+  device_name: string;
+  button_code: number;
+}
+
+export interface PttBinding {
+  button: JoystickButton;
   display_name: string;
 }
 
-interface PttState {
-  is_pressed: boolean;
-  binding: PttBindingData | null;
+export interface PttState {
+  active_channel: PttChannel | null;
+  bindings: Record<PttChannel, PttBinding>;
   is_listening: boolean;
+  listening_channel: PttChannel | null;
 }
 
 interface AudioSettings {
@@ -45,11 +60,6 @@ interface AudioSettings {
   output_device: string | null;
   input_volume: number;
   output_volume: number;
-}
-
-interface PttBinding {
-  binding_type: string;
-  key: string;
 }
 
 interface PttSettings {
@@ -117,6 +127,15 @@ function App() {
   const [pttState, setPttState] = useState<PttState | null>(null);
   const [coreState, setCoreState] = useState<CoreState | null>(null);
   const [coreConnected, setCoreConnected] = useState(false);
+
+  // Dev controls: simulate holding PTT buttons via UI toggles
+  const [devPttOverrides, setDevPttOverrides] = useState<Record<PttChannel, boolean>>({
+    Radio1: false,
+    Radio2: false,
+    Ics: false,
+    JarvisDirect: false,
+    ReservedMp: false,
+  });
 
   useEffect(() => {
     const interval = setInterval(async () => {
@@ -193,10 +212,10 @@ function App() {
         setAudioCaptureStatus(captureStatus);
         setPttState(ptt);
         
-        if (ptt.is_listening) {
-          const captured = await invoke<PttBindingData | null>("poll_captured_binding");
+        if (ptt.is_listening && ptt.listening_channel) {
+          const captured = await invoke<PttBinding | null>("poll_captured_binding");
           if (captured) {
-            await invoke("set_ptt_binding", { binding: captured });
+            await invoke("set_ptt_binding", { channel: ptt.listening_channel, binding: captured });
             const updatedPtt = await invoke<PttState>("get_ptt_state");
             setPttState(updatedPtt);
           }
@@ -403,23 +422,32 @@ function App() {
       }
     };
 
-    const handleStartListening = async () => {
+    const handleStartListening = async (channel: PttChannel) => {
       try {
-        await invoke("start_ptt_listening");
+        await invoke("start_ptt_listening", { channel });
       } catch (e) {
         console.error("Failed to start PTT listening:", e);
       }
     };
 
-    const handleClearBinding = async () => {
+    const handleClearBinding = async (channel: PttChannel) => {
       try {
-        await invoke("set_ptt_binding", { binding: null });
+        await invoke("set_ptt_binding", { channel, binding: null });
         const updatedPtt = await invoke<PttState>("get_ptt_state");
         setPttState(updatedPtt);
       } catch (e) {
         console.error("Failed to clear PTT binding:", e);
       }
     };
+
+    const toggleDevPtt = (channel: PttChannel) => {
+      setDevPttOverrides(prev => ({
+        ...prev,
+        [channel]: !prev[channel]
+      }));
+    };
+
+    const pttChannels: PttChannel[] = ["Radio1", "Radio2", "Ics", "JarvisDirect", "ReservedMp"];
 
     return (
       <div className="tab-content audio-tab">
@@ -489,21 +517,7 @@ function App() {
         </div>
 
         <div className="panel" style={{ marginTop: '20px' }}>
-          <h2>Push-To-Talk</h2>
-          <div className="status-grid" style={{ marginBottom: '15px' }}>
-            <div className="status-item">
-              <span className="label">Current Binding</span>
-              <span className="value">
-                {pttState?.binding?.display_name || 'Not Set'}
-              </span>
-            </div>
-            <div className="status-item">
-              <span className="label">PTT Pressed</span>
-              <span className={`value ${pttState?.is_pressed ? 'ok' : 'stopped'}`}>
-                {pttState?.is_pressed ? 'Yes' : 'No'}
-              </span>
-            </div>
-          </div>
+          <h2>Push-To-Talk Bindings</h2>
 
           {pttState?.is_listening && (
             <div style={{
@@ -514,27 +528,78 @@ function App() {
               marginBottom: '15px',
               textAlign: 'center',
             }}>
-              Press any key or mouse button (Mouse4/Mouse5) to set as PTT...
+              Listening for input... Press any joystick button.
             </div>
           )}
 
-          <div className="button-group" style={{ display: 'flex', gap: '10px' }}>
-            <button
-              className="control-btn start"
-              onClick={handleStartListening}
-              disabled={pttState?.is_listening}
-              style={{ opacity: pttState?.is_listening ? 0.6 : 1 }}
-            >
-              Set PTT Key
-            </button>
-            <button
-              className="control-btn stop"
-              onClick={handleClearBinding}
-              disabled={!pttState?.binding}
-              style={{ opacity: !pttState?.binding ? 0.6 : 1 }}
-            >
-              Clear Binding
-            </button>
+          <div className="ptt-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 2fr 100px', gap: '10px', alignItems: 'center' }}>
+            <div className="grid-header" style={{ fontWeight: 'bold', borderBottom: '1px solid #444', paddingBottom: '5px' }}>Channel</div>
+            <div className="grid-header" style={{ fontWeight: 'bold', borderBottom: '1px solid #444', paddingBottom: '5px' }}>Binding</div>
+            <div className="grid-header" style={{ fontWeight: 'bold', borderBottom: '1px solid #444', paddingBottom: '5px' }}>Actions</div>
+
+            {pttChannels.map(channel => {
+              const binding = pttState?.bindings?.[channel];
+              const isListening = pttState?.listening_channel === channel;
+              const isActive = pttState?.active_channel === channel || devPttOverrides[channel];
+              
+              return (
+                <React.Fragment key={channel}>
+                  <div className={`channel-label ${isActive ? 'active-channel' : ''}`} style={{ 
+                    color: isActive ? '#4caf50' : '#ccc',
+                    fontWeight: isActive ? 'bold' : 'normal'
+                  }}>
+                    {channel} {isActive && '(TX)'}
+                  </div>
+                  <div className="channel-binding" style={{ 
+                    fontFamily: 'monospace', 
+                    color: binding ? '#fff' : '#666',
+                    fontStyle: binding ? 'normal' : 'italic'
+                  }}>
+                    {isListening ? 'Listening...' : (binding?.display_name || 'No binding')}
+                  </div>
+                  <div className="channel-actions" style={{ display: 'flex', gap: '5px' }}>
+                    {!binding ? (
+                      <button 
+                        className="control-btn small"
+                        onClick={() => handleStartListening(channel)}
+                        disabled={pttState?.is_listening}
+                        style={{ padding: '2px 8px', fontSize: '12px' }}
+                      >
+                        Bind
+                      </button>
+                    ) : (
+                      <button 
+                        className="control-btn small stop"
+                        onClick={() => handleClearBinding(channel)}
+                        style={{ padding: '2px 8px', fontSize: '12px' }}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </React.Fragment>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="panel" style={{ marginTop: '20px', borderTop: '1px dashed #444' }}>
+          <h3>Dev Controls (Simulation)</h3>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            {pttChannels.map(channel => (
+              <button
+                key={channel}
+                className={`control-btn ${devPttOverrides[channel] ? 'start' : ''}`}
+                onClick={() => toggleDevPtt(channel)}
+                style={{ 
+                  flex: '1 1 auto',
+                  backgroundColor: devPttOverrides[channel] ? '#4caf50' : '#333',
+                  marginBottom: '10px'
+                }}
+              >
+                {devPttOverrides[channel] ? 'Release ' : 'Press '} {channel}
+              </button>
+            ))}
           </div>
         </div>
       </div>
