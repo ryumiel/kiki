@@ -839,10 +839,12 @@ function App() {
                 <span className="label">Service Status</span>
                 <span className={`value ${agentStatusClass}`}>{agentStatusLabel}</span>
               </div>
-              <div className="status-item">
-                 <span className="label">xAI Connection</span>
-                 <span className="value unknown">Unknown</span>
-              </div>
+               <div className="status-item">
+                  <span className="label">xAI Connection</span>
+                  <span className={`value ${agentConnected ? "ok" : "unknown"}`}>
+                    {agentConnected ? "Connected" : "Unknown"}
+                  </span>
+               </div>
             </div>
           </div>
         </div>
