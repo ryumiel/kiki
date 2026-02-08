@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AudioResponse",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string"
+    },
+    "audio": {
+      "type": "string",
+      "description": "Base64-encoded audio data"
+    },
+    "sampleRate": {
+      "type": "number",
+      "description": "Audio sample rate in Hz (e.g., 24000)"
+    },
+    "isFinal": {
+      "type": "boolean",
+      "description": "Whether this is the final audio chunk in the response"
+    },
+    "traceId": {
+      "type": "string",
+      "description": "Optional trace ID for correlation with requests"
+    }
+  },
+  "required": ["audio", "sampleRate", "isFinal"]
+}
