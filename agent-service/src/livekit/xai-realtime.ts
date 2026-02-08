@@ -1,4 +1,6 @@
 import WebSocket from "ws";
+import type { PttChannelContext } from "../transport/audio-ws";
+import { buildChannelSystemPrompt } from "../transport/audio-ws";
 
 export interface XaiRealtimeConfig {
   apiKey: string;
@@ -314,6 +316,23 @@ export class XaiRealtimeClient {
 
   commitAudio(): void {
     this.send({ type: "input_audio_buffer.commit" });
+  }
+
+  updateChannelContext(channelContext: PttChannelContext | null): void {
+    const channelPrompt = channelContext
+      ? buildChannelSystemPrompt(channelContext)
+      : "";
+
+    const instructions = channelPrompt
+      ? `${DEFAULT_SESSION_CONFIG.instructions}\n\n${channelPrompt}`
+      : DEFAULT_SESSION_CONFIG.instructions;
+
+    this.send({
+      type: "session.update",
+      session: {
+        instructions,
+      },
+    });
   }
 
   sendText(text: string): void {
