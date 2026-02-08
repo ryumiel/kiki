@@ -4,6 +4,7 @@
 mod audio;
 mod bridge;
 mod overlay;
+mod platform;
 mod ptt;
 mod settings;
 mod supervisor;
@@ -368,7 +369,13 @@ fn main() {
             start_raw_input_listener(ptt_handler.clone());
 
             #[cfg(target_os = "linux")]
-            start_evdev_listener(ptt_handler.clone());
+            {
+                if platform::is_wsl() {
+                    eprintln!("WSL detected: skipping evdev listener (no /dev/input access)");
+                } else {
+                    start_evdev_listener(ptt_handler.clone());
+                }
+            }
 
             app.manage(AppState {
                 process_manager,
@@ -383,6 +390,33 @@ fn main() {
             let state = app.state::<AppState>();
             let _ = state.bridge_client.clone();
 
+            // On Linux: handle tray setup with fallback for environments without system tray
+            #[cfg(target_os = "linux")]
+            {
+                let tray_functional = match setup_tray(app.handle()) {
+                    Ok(()) => {
+                        // Tray object created, but check if D-Bus is available
+                        // (tray won't be visible without a D-Bus session bus)
+                        platform::is_tray_functional(
+                            std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref()
+                        )
+                    }
+                    Err(e) => {
+                        eprintln!("Tray setup failed: {e}, falling back to visible window");
+                        false
+                    }
+                };
+
+                if !tray_functional {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+            }
+
+            // On Windows: tray always works, keep existing behavior
+            #[cfg(windows)]
             setup_tray(app.handle())?;
             Ok(())
         })
