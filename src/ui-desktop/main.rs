@@ -11,9 +11,9 @@ mod settings;
 mod supervisor;
 mod vr;
 
-use audio::{AudioCapture, AudioCaptureStatus};
+use audio::{AudioCapture, AudioCaptureStatus, AudioPlayback};
 use bridge::stream::BridgeClient;
-use naval_aviation_core::{CoreRuntime, CoreRuntimeConfig};
+use naval_aviation_core::{runtime::AudioPlaybackSink, CoreRuntime, CoreRuntimeConfig};
 use parking_lot::Mutex;
 use ptt::{
     channel::{PttChannelContext, RecipientType},
@@ -32,11 +32,28 @@ use tauri::{
 use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
 use vr::SteamVrOverlay;
 
+struct PlaybackHandle {
+    inner: Arc<Mutex<AudioPlayback>>,
+}
+
+impl AudioPlaybackSink for PlaybackHandle {
+    fn write_samples(&self, pcm16_base64: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let playback = self.inner.lock();
+        playback.write_samples(pcm16_base64)
+    }
+
+    fn flush(&self) {
+        let playback = self.inner.lock();
+        playback.flush();
+    }
+}
+
 struct AppState {
     process_manager: Arc<ProcessManager>,
     shutdown_tx: broadcast::Sender<()>,
     vr_overlay: Arc<Mutex<SteamVrOverlay>>,
     audio_capture: Arc<AudioCapture>,
+    audio_playback: Arc<Mutex<AudioPlayback>>,
     ptt_handler: Arc<PttHandler>,
     bridge_client: Arc<TokioMutex<BridgeClient>>,
     core_runtime: Arc<RwLock<CoreRuntime>>,
@@ -126,8 +143,20 @@ fn get_audio_capture_status(state: State<AppState>) -> AudioCaptureStatus {
 }
 
 #[tauri::command]
-fn set_output_device(device_name: String) -> Result<(), String> {
+fn set_output_device(state: State<AppState>, device_name: String) -> Result<(), String> {
     println!("[Tauri] Set output device: {}", device_name);
+    let selected_device = if device_name.trim().is_empty() {
+        None
+    } else {
+        Some(device_name.clone())
+    };
+
+    let new_playback = AudioPlayback::new(selected_device)
+        .map_err(|e| format!("Failed to set output device: {}", e))?;
+
+    let mut playback = state.audio_playback.lock();
+    playback.stop();
+    *playback = new_playback;
     Ok(())
 }
 
@@ -386,8 +415,19 @@ fn main() {
             let process_manager = Arc::new(ProcessManager::new(workspace_path)?);
             let vr_overlay = Arc::new(Mutex::new(SteamVrOverlay::new()));
             let audio_capture = Arc::new(AudioCapture::new());
+            let audio_playback = Arc::new(Mutex::new(
+                AudioPlayback::new(None).expect("Failed to create audio playback"),
+            ));
             let ptt_handler = Arc::new(PttHandler::new());
             let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));
+
+            let playback_handle = Arc::new(PlaybackHandle {
+                inner: audio_playback.clone(),
+            });
+            tauri::async_runtime::block_on(async {
+                let mut rt = core_runtime.write().await;
+                rt.set_audio_playback(Some(playback_handle));
+            });
 
             let bridge_connect = bridge_client.clone();
             tauri::async_runtime::spawn(async move {
@@ -462,6 +502,7 @@ fn main() {
                 shutdown_tx,
                 vr_overlay,
                 audio_capture,
+                audio_playback,
                 ptt_handler,
                 bridge_client,
                 core_runtime,

@@ -113,3 +113,6 @@
 #### CSS Grid
 - `grid-template-areas` provides a very clean way to layout complex dashboards.
 - Adjusting container heights (e.g. `calc(100vh - 160px)`) ensures internal scrolling works correctly within grid areas.
+## 2026-02-08
+- Core runtime now accepts an AudioPlaybackSink trait object to keep UI playback wiring out of core dependencies.
+- Tauri AppState mirrors AudioCapture patterns for output playback management.

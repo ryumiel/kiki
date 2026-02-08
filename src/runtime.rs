@@ -30,12 +30,18 @@ const WS_SERVER_PORT: u16 = 7200;
 const RULE_EVAL_INTERVAL_MS: u64 = 100;
 const DCS_STALE_TIMEOUT_SECS: u64 = 2;
 
+pub trait AudioPlaybackSink: Send + Sync {
+    fn write_samples(&self, pcm16_base64: &str) -> Result<(), Box<dyn std::error::Error>>;
+    fn flush(&self);
+}
+
 pub struct CoreRuntime {
     ingest: IngestCoordinator,
     rules: RuleEngine,
     tool_bridge: ToolBridge,
     checklist_engine: ChecklistEngine,
     overlay: Overlay,
+    audio_playback: Option<Arc<dyn AudioPlaybackSink>>,
     logger: EventLogger,
     snapshot: ContextSnapshot,
     last_rule_eval: Instant,
@@ -61,6 +67,7 @@ impl CoreRuntime {
             tool_bridge: ToolBridge::new(),
             checklist_engine: ChecklistEngine::new(),
             overlay: Overlay::new(),
+            audio_playback: None,
             logger: EventLogger::new(),
             snapshot,
             last_rule_eval: Instant::now(),
@@ -74,6 +81,14 @@ impl CoreRuntime {
 
     pub fn set_vaicom_client(&mut self, client: Arc<VaicomClient>) {
         self.vaicom_client = Some(client);
+    }
+
+    pub fn set_audio_playback(&mut self, playback: Option<Arc<dyn AudioPlaybackSink>>) {
+        self.audio_playback = playback;
+    }
+
+    pub fn audio_playback(&self) -> Option<Arc<dyn AudioPlaybackSink>> {
+        self.audio_playback.clone()
     }
 
     pub fn process_telemetry(&mut self, data: &[u8]) {
@@ -595,9 +610,30 @@ async fn handle_agent_connection(
                                     let _ = response_tx.send(ack_json).await;
                                 }
                                 AgentEnvelope::AudioResponse { audio, sample_rate, is_final, trace_id } => {
-                                    // TODO: Forward to AudioPlayback instance
-                                    // For now, just log
-                                    println!("[Runtime] Received audio response: {} bytes, {}Hz, final={}", audio.len(), sample_rate, is_final);
+                                    let playback = {
+                                        let rt = runtime.read().await;
+                                        rt.audio_playback()
+                                    };
+
+                                    if let Some(playback) = playback {
+                                        if let Err(error) = playback.write_samples(&audio) {
+                                            eprintln!(
+                                                "[Runtime] Audio playback failed: trace_id={}, error={}",
+                                                trace_id.as_deref().unwrap_or("none"),
+                                                error
+                                            );
+                                        }
+                                        if is_final {
+                                            playback.flush();
+                                        }
+                                    } else {
+                                        println!(
+                                            "[Runtime] Audio response received but no playback configured: {} bytes, {}Hz, final={}",
+                                            audio.len(),
+                                            sample_rate,
+                                            is_final
+                                        );
+                                    }
                                 }
                                 AgentEnvelope::Transcript { text, speaker, is_final } => {
                                     // Emit as overlay subtitle
