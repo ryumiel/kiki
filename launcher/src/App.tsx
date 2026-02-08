@@ -126,6 +126,8 @@ function App() {
   
   const [inputDevices, setInputDevices] = useState<AudioDevice[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
+  const [outputDevices, setOutputDevices] = useState<AudioDevice[]>([]);
+  const [selectedOutputDevice, setSelectedOutputDevice] = useState<string | null>(null);
   const [audioCaptureStatus, setAudioCaptureStatus] = useState<AudioCaptureStatus | null>(null);
   const [pttState, setPttState] = useState<PttState | null>(null);
   const [coreState, setCoreState] = useState<CoreState | null>(null);
@@ -183,15 +185,22 @@ function App() {
   useEffect(() => {
     async function loadData() {
       try {
-        const [loadedSettings, devices] = await Promise.all([
+        const [loadedSettings, devices, outDevices] = await Promise.all([
           invoke<Settings>("get_settings"),
           invoke<AudioDevice[]>("get_input_devices"),
+          invoke<AudioDevice[]>("get_output_devices"),
         ]);
         setSettings(loadedSettings);
         setInputDevices(devices);
         const defaultDevice = devices.find(d => d.is_default);
         if (defaultDevice) {
           setSelectedDevice(defaultDevice.id);
+        }
+
+        setOutputDevices(outDevices);
+        const defaultOutput = outDevices.find(d => d.is_default);
+        if (defaultOutput) {
+          setSelectedOutputDevice(defaultOutput.id);
         }
       } catch (e) {
         console.error("Failed to load data:", e);
@@ -481,6 +490,15 @@ function App() {
       }
     };
 
+    const handleOutputDeviceChange = async (deviceId: string) => {
+      setSelectedOutputDevice(deviceId);
+      try {
+        await invoke("set_output_device", { deviceName: deviceId });
+      } catch (e) {
+        console.error("Failed to set output device:", e);
+      }
+    };
+
     const pttChannels: PttChannel[] = ["Radio1", "Radio2", "Ics", "JarvisDirect", "ReservedMp"];
 
     return (
@@ -502,6 +520,28 @@ function App() {
               }}
             >
               {inputDevices.map((device) => (
+                <option key={device.id} value={device.id}>
+                  {device.name} {device.is_default ? '(Default)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="form-group" style={{ marginBottom: '15px' }}>
+            <label style={{ display: 'block', marginBottom: '5px' }}>Output Device</label>
+            <select
+              value={selectedOutputDevice || ''}
+              onChange={(e) => handleOutputDeviceChange(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '8px',
+                borderRadius: '4px',
+                border: '1px solid #555',
+                backgroundColor: '#2a2a2a',
+                color: '#fff',
+              }}
+            >
+              {outputDevices.map((device) => (
                 <option key={device.id} value={device.id}>
                   {device.name} {device.is_default ? '(Default)' : ''}
                 </option>

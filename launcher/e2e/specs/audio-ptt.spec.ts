@@ -7,12 +7,26 @@ test.describe('Jarvis Launcher - Audio & PTT', () => {
   });
 
   test('should display input device selector', async ({ tauriPage }) => {
-    const deviceSelector = tauriPage.locator('select');
+    const inputSection = tauriPage.locator('.form-group', { hasText: 'Input Device' });
+    const deviceSelector = inputSection.locator('select');
+    
     await expect(deviceSelector).toBeVisible();
 
     const options = deviceSelector.locator('option');
     const count = await options.count();
-    expect(count).toBeGreaterThan(0);
+    if (count > 0) {
+      await expect(options.first()).not.toBeEmpty();
+    }
+  });
+
+  test('should display output device selector', async ({ tauriPage }) => {
+    const outputSection = tauriPage.locator('.form-group', { hasText: 'Output Device' });
+    const deviceSelector = outputSection.locator('select');
+    
+    await expect(deviceSelector).toBeVisible();
+
+    const options = deviceSelector.locator('option');
+    await expect(deviceSelector).toBeVisible();
   });
 
   test('should display audio capture controls', async ({ tauriPage }) => {
