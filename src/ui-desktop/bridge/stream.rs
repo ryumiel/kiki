@@ -141,9 +141,7 @@ impl BridgeClient {
             }
         }
 
-        if let Some(ws_stream_arc) = self.ws_stream.take() {
-            let mut ws_stream = ws_stream_arc.lock().await;
-            let _ = ws_stream.close(None).await;
-        }
+        // Keep WebSocket open for reuse across multiple PTT press/release cycles.
+        // The spawned task will exit cleanly when streaming flag is false.
     }
 }
