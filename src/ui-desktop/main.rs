@@ -14,13 +14,10 @@ use audio::{AudioCapture, AudioCaptureStatus};
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{CoreRuntime, CoreRuntimeConfig};
 use parking_lot::Mutex;
-#[cfg(windows)]
-use ptt::start_raw_input_listener;
-#[cfg(target_os = "linux")]
-use ptt::start_evdev_listener;
-use ptt::{PttBinding, PttChannel, PttEvent, PttHandler, PttState};
+use ptt::{start_joystick_listener, PttBinding, PttChannel, PttEvent, PttHandler, PttState};
 use serde_json::{json, Value};
 use std::net::TcpListener;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use supervisor::{ProcessManager, ProcessStatus};
 use tauri::{
@@ -369,17 +366,8 @@ fn main() {
                 }
             });
 
-            #[cfg(windows)]
-            start_raw_input_listener(ptt_handler.clone());
-
-            #[cfg(target_os = "linux")]
-            {
-                if platform::is_wsl() {
-                    eprintln!("WSL detected: skipping evdev listener (no /dev/input access)");
-                } else {
-                    start_evdev_listener(ptt_handler.clone());
-                }
-            }
+            let joystick_stop = Arc::new(AtomicBool::new(false));
+            start_joystick_listener(ptt_handler.clone(), joystick_stop);
 
             app.manage(AppState {
                 process_manager,
