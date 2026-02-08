@@ -393,17 +393,27 @@ fn main() {
             // On Linux: handle tray setup with fallback for environments without system tray
             #[cfg(target_os = "linux")]
             {
-                let tray_functional = match setup_tray(app.handle()) {
-                    Ok(()) => {
-                        // Tray object created, but check if D-Bus is available
-                        // (tray won't be visible without a D-Bus session bus)
-                        platform::is_tray_functional(
-                            std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref()
-                        )
-                    }
-                    Err(e) => {
-                        eprintln!("Tray setup failed: {e}, falling back to visible window");
-                        false
+                let force_visible = platform::is_wsl();
+
+                let tray_functional = if force_visible {
+                    // WSL: D-Bus env var may exist but the socket is often
+                    // non-functional, so the system tray never renders.
+                    // Always show the window instead.
+                    let _ = setup_tray(app.handle()); // best-effort, ignore result
+                    false
+                } else {
+                    match setup_tray(app.handle()) {
+                        Ok(()) => {
+                            // Tray object created, but check if D-Bus is available
+                            // (tray won't be visible without a D-Bus session bus)
+                            platform::is_tray_functional(
+                                std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref()
+                            )
+                        }
+                        Err(e) => {
+                            eprintln!("Tray setup failed: {e}, falling back to visible window");
+                            false
+                        }
                     }
                 };
 
