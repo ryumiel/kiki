@@ -15,13 +15,39 @@ use crate::contracts::{
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEnvelope {
-    Handshake { version: String, role: String },
-    ToolRequest { payload: ToolRequest },
-    ToolResponse { payload: ToolResponse },
-    Transcript { text: String },
-    Health { timestamp: String },
-    HealthAck { timestamp: String },
-    Overlay { payload: OverlayPayload },
+    Handshake {
+        version: String,
+        role: String,
+    },
+    ToolRequest {
+        payload: ToolRequest,
+    },
+    ToolResponse {
+        payload: ToolResponse,
+    },
+    Transcript {
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        speaker: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        is_final: Option<bool>,
+    },
+    AudioResponse {
+        audio: String,
+        sample_rate: u32,
+        is_final: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trace_id: Option<String>,
+    },
+    Health {
+        timestamp: String,
+    },
+    HealthAck {
+        timestamp: String,
+    },
+    Overlay {
+        payload: OverlayPayload,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -164,6 +190,8 @@ impl AgentSession {
     pub fn send_transcript(&mut self, text: &str) -> Result<(), Box<dyn std::error::Error>> {
         let payload = AgentEnvelope::Transcript {
             text: text.to_string(),
+            speaker: None,
+            is_final: None,
         };
         self.send_envelope(payload)
     }
@@ -225,4 +253,90 @@ fn now_timestamp() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs_f64().to_string())
         .unwrap_or_else(|_| "0".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_audio_response_serialization() {
+        let envelope = AgentEnvelope::AudioResponse {
+            audio: "SGVsbG8gV29ybGQ=".to_string(),
+            sample_rate: 24000,
+            is_final: false,
+            trace_id: Some("test-trace-id".to_string()),
+        };
+
+        let json = serde_json::to_string(&envelope).expect("Failed to serialize");
+        let deserialized: AgentEnvelope =
+            serde_json::from_str(&json).expect("Failed to deserialize");
+
+        match deserialized {
+            AgentEnvelope::AudioResponse {
+                audio,
+                sample_rate,
+                is_final,
+                trace_id,
+            } => {
+                assert_eq!(audio, "SGVsbG8gV29ybGQ=");
+                assert_eq!(sample_rate, 24000);
+                assert!(!is_final);
+                assert_eq!(trace_id, Some("test-trace-id".to_string()));
+            }
+            _ => panic!("Expected AudioResponse variant"),
+        }
+    }
+
+    #[test]
+    fn test_transcript_with_speaker_and_is_final() {
+        let envelope = AgentEnvelope::Transcript {
+            text: "Texaco, Viper 1, request refuel".to_string(),
+            speaker: Some("pilot".to_string()),
+            is_final: Some(true),
+        };
+
+        let json = serde_json::to_string(&envelope).expect("Failed to serialize");
+        let deserialized: AgentEnvelope =
+            serde_json::from_str(&json).expect("Failed to deserialize");
+
+        match deserialized {
+            AgentEnvelope::Transcript {
+                text,
+                speaker,
+                is_final,
+            } => {
+                assert_eq!(text, "Texaco, Viper 1, request refuel");
+                assert_eq!(speaker, Some("pilot".to_string()));
+                assert_eq!(is_final, Some(true));
+            }
+            _ => panic!("Expected Transcript variant"),
+        }
+    }
+
+    #[test]
+    fn test_transcript_without_optional_fields() {
+        let envelope = AgentEnvelope::Transcript {
+            text: "Simple transcript".to_string(),
+            speaker: None,
+            is_final: None,
+        };
+
+        let json = serde_json::to_string(&envelope).expect("Failed to serialize");
+        let deserialized: AgentEnvelope =
+            serde_json::from_str(&json).expect("Failed to deserialize");
+
+        match deserialized {
+            AgentEnvelope::Transcript {
+                text,
+                speaker,
+                is_final,
+            } => {
+                assert_eq!(text, "Simple transcript");
+                assert_eq!(speaker, None);
+                assert_eq!(is_final, None);
+            }
+            _ => panic!("Expected Transcript variant"),
+        }
+    }
 }

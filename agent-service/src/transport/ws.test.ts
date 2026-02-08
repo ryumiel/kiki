@@ -95,6 +95,48 @@ describe("IPC Protocol", () => {
       }
     });
 
+    it("serializes transcript envelope with speaker and isFinal", () => {
+      const envelope: AgentEnvelope = {
+        type: "transcript",
+        text: "Texaco, Viper 1, request refuel",
+        speaker: "pilot",
+        isFinal: true,
+      };
+
+      const json = serializeEnvelope(envelope);
+      const parsed = parseEnvelope(json);
+
+      expect(parsed.type).toBe("transcript");
+      if (parsed.type === "transcript") {
+        expect(parsed.text).toBe("Texaco, Viper 1, request refuel");
+        expect(parsed.speaker).toBe("pilot");
+        expect(parsed.isFinal).toBe(true);
+      }
+    });
+
+    it("serializes audio_response envelope", () => {
+      const traceId = randomUUID();
+      const audioBase64 = "SGVsbG8gV29ybGQ="; // "Hello World" in base64
+      const envelope: AgentEnvelope = {
+        type: "audio_response",
+        audio: audioBase64,
+        sampleRate: 24000,
+        isFinal: false,
+        traceId,
+      };
+
+      const json = serializeEnvelope(envelope);
+      const parsed = parseEnvelope(json);
+
+      expect(parsed.type).toBe("audio_response");
+      if (parsed.type === "audio_response") {
+        expect(parsed.audio).toBe(audioBase64);
+        expect(parsed.sampleRate).toBe(24000);
+        expect(parsed.isFinal).toBe(false);
+        expect(parsed.traceId).toBe(traceId);
+      }
+    });
+
     it("serializes health envelope", () => {
       const timestamp = new Date().toISOString();
       const envelope: AgentEnvelope = {

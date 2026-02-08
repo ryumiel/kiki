@@ -9,7 +9,8 @@ export type AgentEnvelope =
   | { type: "handshake"; version: string; role: "agent" | "core" }
   | { type: "tool_request"; payload: ToolRequest }
   | { type: "tool_response"; payload: ToolResponse }
-  | { type: "transcript"; text: string }
+  | { type: "transcript"; text: string; speaker?: string; isFinal?: boolean }
+  | { type: "audio_response"; audio: string; sampleRate: number; isFinal: boolean; traceId?: string }
   | { type: "health"; timestamp: string }
   | { type: "health_ack"; timestamp: string };
 
