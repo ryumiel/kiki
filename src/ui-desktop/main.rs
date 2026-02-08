@@ -326,8 +326,8 @@ fn main() {
             let bridge_connect = bridge_client.clone();
             tauri::async_runtime::spawn(async move {
                 let mut client = bridge_connect.lock().await;
-                if let Err(error) = client.connect("ws://localhost:8080/audio").await {
-                    eprintln!("BridgeClient connect failed: {}", error);
+                if let Err(_) = client.connect("ws://localhost:8080/audio").await {
+                    println!("[Bridge] Agent Service not running at ws://localhost:8080 — audio bridge will connect on PTT press");
                 }
             });
 
@@ -349,7 +349,7 @@ fn main() {
                             let mut client = bridge_events.lock().await;
                             if client.ws_stream.is_none() {
                                 if let Err(error) = client.connect("ws://localhost:8080/audio").await {
-                                    eprintln!("BridgeClient reconnect failed: {}", error);
+                                    eprintln!("[Bridge] Cannot stream audio — Agent Service unavailable: {}", error);
                                     continue;
                                 }
                             }
