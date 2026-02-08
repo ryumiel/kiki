@@ -40,6 +40,7 @@ struct AppState {
     ptt_handler: Arc<PttHandler>,
     bridge_client: Arc<TokioMutex<BridgeClient>>,
     core_runtime: Arc<RwLock<CoreRuntime>>,
+    agent_connected: Arc<AtomicBool>,
 }
 
 #[tauri::command]
@@ -349,7 +350,7 @@ fn main() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
 
             let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-            let (core_runtime, _handles) = tauri::async_runtime::block_on(async {
+            let (core_runtime, _handles, agent_connected) = tauri::async_runtime::block_on(async {
                 CoreRuntime::start_with_runtime(
                     CoreRuntimeConfig { vaicom_mode: false },
                     shutdown_rx,
@@ -434,6 +435,7 @@ fn main() {
                 ptt_handler,
                 bridge_client,
                 core_runtime,
+                agent_connected,
             });
 
             let state = app.state::<AppState>();

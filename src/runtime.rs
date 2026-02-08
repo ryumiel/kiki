@@ -1,5 +1,8 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -169,10 +172,11 @@ impl CoreRuntime {
     pub async fn start_with_runtime(
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
-    ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>) {
+    ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>, Arc<AtomicBool>) {
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, config.vaicom_mode)));
         let (overlay_tx, _) = broadcast::channel::<String>(64);
+        let agent_connected = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
 
         let dcs_lua_command_rx = if config.vaicom_mode {
@@ -231,15 +235,18 @@ impl CoreRuntime {
         let ws_runtime = runtime.clone();
         let ws_shutdown = shutdown_rx.resubscribe();
         let ws_overlay_tx = overlay_tx.clone();
+        let ws_agent_connected = agent_connected.clone();
         handles.push(tokio::spawn(run_ws_server(
             ws_runtime,
             ws_shutdown,
             ws_overlay_tx,
+            ws_agent_connected,
         )));
 
         let http_runtime = runtime.clone();
+        let http_agent_connected = agent_connected.clone();
         let http_shutdown = shutdown_rx.resubscribe();
-        handles.push(tokio::spawn(run_http_server(http_runtime, http_shutdown)));
+        handles.push(tokio::spawn(run_http_server(http_runtime, http_agent_connected, http_shutdown)));
 
         let dcs_lua_shutdown = shutdown_rx.resubscribe();
         let dcs_lua_overlay_tx = overlay_tx.clone();
@@ -249,14 +256,14 @@ impl CoreRuntime {
             dcs_lua_command_rx,
         )));
 
-        (runtime, handles)
+        (runtime, handles, agent_connected)
     }
 
     pub async fn start(
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> Vec<JoinHandle<()>> {
-        let (_, handles) = Self::start_with_runtime(config, shutdown_rx).await;
+        let (_, handles, _) = Self::start_with_runtime(config, shutdown_rx).await;
         handles
     }
 }
@@ -465,6 +472,7 @@ async fn run_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
     overlay_tx: broadcast::Sender<String>,
+    agent_connected: Arc<AtomicBool>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
     let addr: SocketAddr = format!("{}:{}", bind_host, WS_SERVER_PORT).parse().unwrap();
@@ -488,7 +496,14 @@ async fn run_ws_server(
                         let conn_runtime = runtime.clone();
                         let conn_shutdown = shutdown.resubscribe();
                         let conn_overlay_rx = overlay_tx.subscribe();
-                        tokio::spawn(handle_agent_connection(stream, conn_runtime, conn_shutdown, conn_overlay_rx));
+                        let conn_agent_connected = agent_connected.clone();
+                        tokio::spawn(handle_agent_connection(
+                            stream,
+                            conn_runtime,
+                            conn_shutdown,
+                            conn_overlay_rx,
+                            conn_agent_connected,
+                        ));
                     }
                     Err(e) => {
                         println!("[WS] Accept error: {}", e);
@@ -508,6 +523,7 @@ async fn handle_agent_connection(
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
     mut overlay_rx: broadcast::Receiver<String>,
+    agent_connected: Arc<AtomicBool>,
 ) {
     let ws_stream = match tokio_tungstenite::accept_async(stream).await {
         Ok(ws) => ws,
@@ -558,9 +574,13 @@ async fn handle_agent_connection(
                                 AgentEnvelope::Handshake { version, role } => {
                                     if version != CONTRACT_VERSION {
                                         println!("[WS] Version mismatch: {} vs {}", version, CONTRACT_VERSION);
+                                        agent_connected.store(false, Ordering::SeqCst);
                                         break;
                                     }
                                     println!("[WS] Client handshake: role={}", role);
+                                    if role == "agent" {
+                                        agent_connected.store(true, Ordering::SeqCst);
+                                    }
                                 }
                                 AgentEnvelope::ToolRequest { payload } => {
                                     let mut rt = runtime.write().await;
@@ -580,10 +600,12 @@ async fn handle_agent_connection(
                     }
                     Some(Ok(Message::Close(_))) | None => {
                         println!("[WS] Client disconnected.");
+                        agent_connected.store(false, Ordering::SeqCst);
                         break;
                     }
                     Some(Err(e)) => {
                         println!("[WS] Read error: {}", e);
+                        agent_connected.store(false, Ordering::SeqCst);
                         break;
                     }
                     _ => {}
@@ -591,6 +613,7 @@ async fn handle_agent_connection(
             }
             _ = shutdown.recv() => {
                 println!("[WS] Connection shutdown.");
+                agent_connected.store(false, Ordering::SeqCst);
                 break;
             }
         }

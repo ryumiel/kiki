@@ -1,5 +1,8 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
@@ -19,8 +22,15 @@ use crate::runtime::CoreRuntime;
 
 const HTTP_SERVER_PORT: u16 = 7201;
 
+#[derive(Clone)]
+struct HttpServerState {
+    runtime: Arc<RwLock<CoreRuntime>>,
+    agent_connected: Arc<AtomicBool>,
+}
+
 pub async fn run_http_server(
     runtime: Arc<RwLock<CoreRuntime>>,
+    agent_connected: Arc<AtomicBool>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
@@ -36,11 +46,16 @@ pub async fn run_http_server(
         }
     };
 
+    let state = HttpServerState {
+        runtime,
+        agent_connected,
+    };
+    
     let app = Router::new()
         .route("/health", get(health_handler))
         .route("/v1/state", get(state_handler))
         .route("/v1/command", post(command_handler))
-        .with_state(runtime);
+        .with_state(state);
     println!("[HTTP] Server listening on http://{}", addr);
 
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -60,8 +75,8 @@ async fn health_handler() -> Json<Value> {
     }))
 }
 
-async fn state_handler(State(runtime): State<Arc<RwLock<CoreRuntime>>>) -> Json<Value> {
-    let rt = runtime.read().await;
+async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {
+    let rt = state.runtime.read().await;
     let snapshot = rt.get_snapshot().clone();
     let revision = rt.revision();
 
@@ -80,6 +95,9 @@ async fn state_handler(State(runtime): State<Arc<RwLock<CoreRuntime>>>) -> Json<
         "vaicom": {
             "enabled": rt.vaicom_enabled(),
             "connected": rt.vaicom_connected(),
+        },
+        "agent": {
+            "connected": state.agent_connected.load(Ordering::SeqCst),
         },
         "snapshot": {
             "timestamp": snapshot.timestamp,
@@ -104,7 +122,7 @@ async fn state_handler(State(runtime): State<Arc<RwLock<CoreRuntime>>>) -> Json<
 }
 
 async fn command_handler(
-    State(runtime): State<Arc<RwLock<CoreRuntime>>>,
+    State(state): State<HttpServerState>,
     payload: Result<Json<Value>, JsonRejection>,
 ) -> Response {
     let payload = match payload {
@@ -143,7 +161,7 @@ async fn command_handler(
         }
     };
 
-    let mut rt = runtime.write().await;
+    let mut rt = state.runtime.write().await;
     let response = rt.process_tool_request(request);
     (StatusCode::OK, Json(response)).into_response()
 }
