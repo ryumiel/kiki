@@ -704,9 +704,11 @@ function App() {
 
   const renderOverlayTab = () => {
     const pttChannels: PttChannel[] = ["Radio1", "Radio2", "Ics", "JarvisDirect", "ReservedMp"];
-    const agentProc = processStatus.find(p => p.name === "Agent Service");
-    const agentStatusLabel = agentProc?.state === "Running" ? "Running" : "Stopped";
-    const agentStatusClass = agentProc?.state === "Running" ? "ok" : "error";
+    // Use Core's agent connection status instead of process manager
+    // (agent service is typically started externally, not by launcher)
+    const agentConnected = coreState?.agent?.connected ?? false;
+    const agentStatusLabel = coreConnected ? (agentConnected ? "Connected" : "Disconnected") : "Unknown";
+    const agentStatusClass = coreConnected ? (agentConnected ? "ok" : "error") : "warning";
     
     const toggleDevPtt = async (channel: PttChannel) => {
       const isCurrentlyPressed = devPttOverrides[channel];
