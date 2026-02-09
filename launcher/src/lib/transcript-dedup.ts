@@ -65,7 +65,7 @@ export function updateTranscriptMessages(
   if (pendingIdx !== -1) {
     updated[pendingIdx] = {
       ...updated[pendingIdx],
-      text,
+      text: isFinal ? text : (updated[pendingIdx].text + text),
       timestamp,
       isFinal,
       isStatus: false,
