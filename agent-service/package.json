@@ -11,7 +11,8 @@
     "test:watch": "vitest",
     "generate:contracts": "node ../scripts/generate-contracts.js",
     "validate:contracts": "node scripts/validate-contracts.js",
-    "simulate:transcripts": "node -r ts-node/register tests/sim/transcript.ts"
+    "simulate:transcripts": "node -r ts-node/register tests/sim/transcript.ts",
+    "text-test": "npx tsx src/cli-text.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.0",
