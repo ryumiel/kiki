@@ -177,6 +177,7 @@ if (liveKitConfig) {
 startAgentServer({ port });
 
 let pttActive = false;
+let audioSentSinceCommit = false;
 
 startAudioServer({
   port: audioPort,
@@ -194,11 +195,17 @@ startAudioServer({
     
     if (base64Audio) {
       xaiClient.sendAudio(base64Audio);
+      audioSentSinceCommit = true;
     }
 
     if (isLast) {
       pttActive = false;
+      if (!audioSentSinceCommit) {
+        return;
+      }
+
       xaiClient.commitAndRespond();
+      audioSentSinceCommit = false;
     }
   },
 });

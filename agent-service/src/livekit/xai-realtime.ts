@@ -176,12 +176,15 @@ export class XaiRealtimeClient {
   private config: XaiRealtimeConfig;
   private state: XaiClientState = "idle";
   private lastError: string | null = null;
+  private isResponding = false;
+  private pendingCommit = false;
 
   private transcriptCallback: TranscriptCallback | null = null;
   private functionCallCallback: FunctionCallCallback | null = null;
   private audioCallback: AudioCallback | null = null;
   private audioDoneCallback: AudioDoneCallback | null = null;
   private responseTextCallback: ResponseTextCallback | null = null;
+  private responseDoneCallback: (() => void) | null = null;
 
   constructor(config: XaiRealtimeConfig) {
     this.config = config;
@@ -189,6 +192,10 @@ export class XaiRealtimeClient {
 
   getStatus(): { state: XaiClientState; error: string | null } {
     return { state: this.state, error: this.lastError };
+  }
+
+  getIsResponding(): boolean {
+    return this.isResponding;
   }
 
   async connect(): Promise<void> {
@@ -319,6 +326,14 @@ export class XaiRealtimeClient {
 
         case "response.done":
           console.log("[xAI Realtime] Response complete");
+          this.isResponding = false;
+          if (this.responseDoneCallback) {
+            this.responseDoneCallback();
+          }
+          if (this.pendingCommit) {
+            this.pendingCommit = false;
+            this.commitAndRespond();
+          }
           break;
 
         case "error":
@@ -355,6 +370,7 @@ export class XaiRealtimeClient {
         },
       });
 
+      this.isResponding = true;
       this.send({ type: "response.create" });
     } catch (error) {
       console.error("[xAI Realtime] Function call error:", error);
@@ -373,7 +389,16 @@ export class XaiRealtimeClient {
   }
 
   commitAndRespond(): void {
+    if (this.isResponding) {
+      this.pendingCommit = true;
+      console.log(
+        "[xAI] Queuing commit — waiting for current response to complete"
+      );
+      return;
+    }
+
     this.send({ type: "input_audio_buffer.commit" });
+    this.isResponding = true;
     this.send({ type: "response.create" });
   }
 
@@ -406,6 +431,7 @@ export class XaiRealtimeClient {
         content: [{ type: "input_text", text }],
       },
     });
+    this.isResponding = true;
     this.send({ type: "response.create" });
   }
 
@@ -427,5 +453,9 @@ export class XaiRealtimeClient {
 
   onResponseText(callback: ResponseTextCallback): void {
     this.responseTextCallback = callback;
+  }
+
+  onResponseDone(callback: () => void): void {
+    this.responseDoneCallback = callback;
   }
 }
