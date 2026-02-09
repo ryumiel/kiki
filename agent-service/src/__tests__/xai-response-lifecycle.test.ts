@@ -2,7 +2,7 @@ import WebSocket from "ws";
 import { XaiRealtimeClient } from "../livekit/xai-realtime";
 
 vi.mock("ws", () => {
-  const MockWebSocket = vi.fn();
+  const MockWebSocket: any = vi.fn();
   MockWebSocket.OPEN = 1;
   MockWebSocket.CLOSED = 3;
   MockWebSocket.prototype.readyState = 1;
@@ -23,7 +23,7 @@ function createConnectedClient(): {
   });
 
   const mockWs = new WebSocket("wss://fake");
-  mockWs.readyState = WebSocket.OPEN;
+  (mockWs as any).readyState = WebSocket.OPEN;
   const mockSend = vi.fn();
   mockWs.send = mockSend;
 

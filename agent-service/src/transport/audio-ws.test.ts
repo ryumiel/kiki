@@ -12,7 +12,7 @@ const mockState: {
 };
 
 vi.mock("ws", () => {
-  function MockWebSocketServer(this: { on?: ConnectionHandler }, options: { port: number }) {
+  function MockWebSocketServer(this: any, options: { port: number }) {
     mockState.serverOptions = options;
     this.on = (event: string, handler: ConnectionHandler): void => {
       if (event === "connection") {

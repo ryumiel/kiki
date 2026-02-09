@@ -3,7 +3,7 @@ import WebSocket from "ws";
 import { AgentCoordinator } from "../agent/coordinator";
 
 vi.mock("ws", () => {
-  const MockWebSocket = vi.fn();
+  const MockWebSocket: any = vi.fn();
   MockWebSocket.OPEN = 1;
   MockWebSocket.CLOSED = 3;
   MockWebSocket.prototype.readyState = 1;
@@ -18,7 +18,7 @@ type AgentState = "idle" | "listening" | "processing" | "responding";
 function createStateTracker() {
   const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
   const mockWs = new WebSocket("ws://fake");
-  mockWs.readyState = WebSocket.OPEN;
+  (mockWs as any).readyState = WebSocket.OPEN;
   const mockSend = vi.fn();
   mockWs.send = mockSend;
   (coordinator as any).coreSocket = mockWs;
@@ -114,7 +114,7 @@ describe("Agent state transitions", () => {
     expect(mockSend).toHaveBeenCalledTimes(4);
 
     const states = mockSend.mock.calls.map(
-      (call: [string]) => JSON.parse(call[0]).state
+      (call: any[]) => JSON.parse(call[0]).state
     );
     expect(states).toEqual(["listening", "processing", "responding", "idle"]);
   });

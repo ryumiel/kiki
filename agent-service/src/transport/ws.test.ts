@@ -302,8 +302,8 @@ describe("IPC Protocol", () => {
     });
 
     it("version mismatch should be detectable", () => {
-      const agentVersion = "0.1.0";
-      const coreVersion = "0.2.0";
+      const agentVersion: string = "0.1.0";
+      const coreVersion: string = "0.2.0";
 
       expect(agentVersion !== coreVersion).toBe(true);
     });

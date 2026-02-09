@@ -3,7 +3,7 @@ import WebSocket from "ws";
 import { XaiRealtimeClient } from "./xai-realtime";
 
 vi.mock("ws", () => {
-  const MockWebSocket = vi.fn();
+  const MockWebSocket: any = vi.fn();
   MockWebSocket.OPEN = 1;
   MockWebSocket.CLOSED = 3;
   MockWebSocket.prototype.readyState = 1;
@@ -25,7 +25,7 @@ function createConnectedClient(): {
   });
 
   const mockWs = new WebSocket("wss://fake");
-  mockWs.readyState = WebSocket.OPEN;
+  (mockWs as any).readyState = WebSocket.OPEN;
   const mockSend = vi.fn();
   mockWs.send = mockSend;
 
@@ -191,11 +191,13 @@ describe("XaiRealtimeClient", () => {
     it("sends only instructions in session.update (shallow merge safe)", () => {
       const { client, mockSend } = createConnectedClient();
 
-      client.updateChannelContext({
-        channel: "TOWER",
-        frequency_mhz: 251.0,
-        callsign: "Sniper 3-1",
-      });
+       client.updateChannelContext({
+         channel: "Radio1",
+         radio_name: "UHF1",
+         frequency_mhz: 251.0,
+         recipient: "Tower",
+         recipient_type: "Radio",
+       });
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
@@ -213,11 +215,13 @@ describe("XaiRealtimeClient", () => {
     it("includes channel context in instructions", () => {
       const { client, mockSend } = createConnectedClient();
 
-      client.updateChannelContext({
-        channel: "AWACS",
-        frequency_mhz: 251.0,
-        callsign: "Sniper 3-1",
-      });
+       client.updateChannelContext({
+         channel: "Radio2",
+         radio_name: "UHF2",
+         frequency_mhz: 251.0,
+         recipient: "AWACS",
+         recipient_type: "Radio",
+       });
 
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
       expect(sent.session.instructions).toContain("AWACS");

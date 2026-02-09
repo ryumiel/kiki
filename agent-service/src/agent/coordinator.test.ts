@@ -5,7 +5,7 @@ import { CONTRACT_VERSION } from "../contracts/index";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
 
 vi.mock("ws", () => {
-  const MockWebSocket = vi.fn();
+  const MockWebSocket: any = vi.fn();
   MockWebSocket.OPEN = 1;
   MockWebSocket.CLOSED = 3;
   MockWebSocket.prototype.readyState = 1;
@@ -22,7 +22,7 @@ function createConnectedCoordinator(): {
   const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
 
   const mockWs = new WebSocket("ws://fake");
-  mockWs.readyState = WebSocket.OPEN;
+  (mockWs as any).readyState = WebSocket.OPEN;
   const mockSend = vi.fn();
   mockWs.send = mockSend;
 
