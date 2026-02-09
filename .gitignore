@@ -24,3 +24,10 @@ Thumbs.db
 
 # Oh-My-Opencode
 .sisyphus/
+# IDE and build artifacts
+.vscode/
+test-results/
+launcher/test-results/
+
+# Lock files (optional - team decision)
+# package-lock.json
