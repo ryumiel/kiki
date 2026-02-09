@@ -156,8 +156,8 @@ export class AgentCoordinator {
       JSON.stringify({
         type: "audio_response",
         audio,
-        sampleRate,
-        isFinal,
+        sample_rate: sampleRate,
+        is_final: isFinal,
       })
     );
   }
@@ -172,7 +172,7 @@ export class AgentCoordinator {
         type: "transcript",
         text,
         speaker,
-        isFinal,
+        is_final: isFinal,
       })
     );
   }

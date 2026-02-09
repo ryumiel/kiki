@@ -11,18 +11,18 @@
       "type": "string",
       "description": "Base64-encoded audio data"
     },
-    "sampleRate": {
+    "sample_rate": {
       "type": "number",
       "description": "Audio sample rate in Hz (e.g., 24000)"
     },
-    "isFinal": {
+    "is_final": {
       "type": "boolean",
       "description": "Whether this is the final audio chunk in the response"
     },
-    "traceId": {
+    "trace_id": {
       "type": "string",
       "description": "Optional trace ID for correlation with requests"
     }
   },
-  "required": ["audio", "sampleRate", "isFinal"]
+  "required": ["audio", "sample_rate", "is_final"]
 }
