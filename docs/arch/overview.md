@@ -95,6 +95,29 @@ DCS World                                     Jarvis App (Core Library)
 
 ---
 
+## Audio Playback Pipeline
+
+The Core resamples and plays xAI TTS audio (24kHz PCM16 mono) through the system output device:
+
+```
+Agent Service                     Core (playback.rs)                 cpal Output
+   │                                  │                                  │
+   │  audio_response (base64 PCM16)   │                                  │
+   ├─────────────────────────────────►│ decode + resample (24k→device)   │
+   │                                  │ push to VecDeque<f32>            │
+   │                                  │                    ──────────────►│ callback
+   │                                  │                    pop per-frame  │ fills buffer
+   │  audio_response (is_final:true)  │                                  │
+   ├─────────────────────────────────►│ finish(): drain leftover,        │
+   │                                  │   zero-pad, reset resampler      │
+   │                                  │   let buffer play out            │
+```
+
+Key design decisions:
+- Resampling uses `rubato::SincFixedIn` (480-sample chunks at 24kHz).
+- Buffer lock is held only during final push, not during resampling, to avoid starving the ~10ms audio callback.
+- `finish()` drains remaining samples at end-of-response; `flush()` discards immediately (for PTT interruption).
+
 ## Authoritative Resources
 
 - **Communication Protocol**: See [IPC Documentation](../ipc/core-agent.md) for WebSocket and JSON schema details.

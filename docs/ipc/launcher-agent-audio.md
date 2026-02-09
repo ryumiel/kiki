@@ -36,10 +36,11 @@ This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). Th
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `audio_chunk` | `i16[]` | PCM16 mono samples at 16kHz |
+| `audio_chunk` | `i16[]` | PCM16 mono samples at 24kHz |
 | `context` | `ContextSnapshot?` | DCS telemetry snapshot (flight phase, kinematics) |
 | `ptt_channel` | `PttChannelContext?` | Resolved channel with radio/frequency/recipient |
 | `timestamp_ms` | `u64` | Unix timestamp in milliseconds |
+| `is_last` | `boolean` | `true` on PTT release (final message in stream). Defaults to `false` for backward compatibility. Always sent, even with an empty `audio_chunk`. |
 
 ### PttChannelContext
 

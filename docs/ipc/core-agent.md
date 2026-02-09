@@ -72,29 +72,62 @@ The Core broadcasts `overlay` messages to update the UI state based on system ev
 ### Transcript Streaming
 The Agent Service sends `transcript` messages to relay voice transcription with optional speaker and finality information.
 
-**Example:**
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `type` | `"transcript"` | yes | Message type discriminator |
+| `text` | `string` | no | Transcript content. May be omitted on final done events (xAI sends `response.output_audio_transcript.done` without text). Core defaults to `""`. |
+| `speaker` | `string` | no | Speaker role: `"pilot"` or `"jarvis"` |
+| `is_final` | `boolean` | no | Whether transcription is complete for this turn |
+
+**Example (delta):**
 ```json
-// Transcript (Agent -> Core)
 {
   "type": "transcript",
   "text": "Texaco, Viper 1, request refuel",
   "speaker": "pilot",
-  "isFinal": true
+  "is_final": false
+}
+```
+
+**Example (final done — text may be omitted):**
+```json
+{
+  "type": "transcript",
+  "speaker": "jarvis",
+  "is_final": true
 }
 ```
 
 ### Audio Response Streaming
-The Core sends `audio_response` messages to stream audio feedback (e.g., synthesized voice responses) to the Agent Service.
+The Agent Service sends `audio_response` messages to stream synthesized voice audio to the Core for playback.
 
-**Example:**
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `type` | `"audio_response"` | yes | Message type discriminator |
+| `audio` | `string` | yes | Base64-encoded PCM16 mono audio at 24kHz. Empty string on final. |
+| `sample_rate` | `number` | yes | Audio sample rate in Hz (always `24000`) |
+| `is_final` | `boolean` | yes | `true` on the last message — triggers drain of remaining resampler buffer |
+| `trace_id` | `string` | no | Correlation ID |
+
+**Playback behavior on `is_final: true`:** The Core drains any remaining samples through the resampler (zero-padded) and lets the playback buffer play out naturally. It does **not** flush/discard buffered audio.
+
+**Example (streaming delta):**
 ```json
-// Audio Response (Core -> Agent)
 {
   "type": "audio_response",
   "audio": "//NExAAiYAP4AAAA...",
-  "sampleRate": 24000,
-  "isFinal": false,
-  "traceId": "550e8400-e29b-41d4-a716-446655440000"
+  "sample_rate": 24000,
+  "is_final": false
+}
+```
+
+**Example (stream end):**
+```json
+{
+  "type": "audio_response",
+  "audio": "",
+  "sample_rate": 24000,
+  "is_final": true
 }
 ```
 
