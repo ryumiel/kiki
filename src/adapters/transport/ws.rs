@@ -267,36 +267,6 @@ mod tests {
     };
 
     #[test]
-    #[ignore = "Legacy JSON audio format — replaced by binary in Task 2"]
-    fn test_audio_response_serialization() {
-        let envelope = AgentEnvelope::AudioResponse {
-            audio: "SGVsbG8gV29ybGQ=".to_string(),
-            sample_rate: 24000,
-            is_final: false,
-            trace_id: Some("test-trace-id".to_string()),
-        };
-
-        let json = serde_json::to_string(&envelope).expect("Failed to serialize");
-        let deserialized: AgentEnvelope =
-            serde_json::from_str(&json).expect("Failed to deserialize");
-
-        match deserialized {
-            AgentEnvelope::AudioResponse {
-                audio,
-                sample_rate,
-                is_final,
-                trace_id,
-            } => {
-                assert_eq!(audio, "SGVsbG8gV29ybGQ=");
-                assert_eq!(sample_rate, 24000);
-                assert!(!is_final);
-                assert_eq!(trace_id, Some("test-trace-id".to_string()));
-            }
-            _ => panic!("Expected AudioResponse variant"),
-        }
-    }
-
-    #[test]
     fn test_transcript_with_speaker_and_is_final() {
         let envelope = AgentEnvelope::Transcript {
             text: Some("Texaco, Viper 1, request refuel".to_string()),
@@ -409,31 +379,6 @@ mod tests {
                 assert_eq!(state, "responding");
             }
             _ => panic!("Expected AgentStatus variant"),
-        }
-    }
-
-    #[test]
-    #[ignore = "Legacy JSON audio format — replaced by binary in Task 2"]
-    fn test_audio_response_from_ts_json() {
-        // Test deserialization of JSON sent by TypeScript with snake_case fields
-        let ts_json =
-            r#"{"type":"audio_response","audio":"SGVsbG8=","sample_rate":24000,"is_final":false}"#;
-        let deserialized: AgentEnvelope =
-            serde_json::from_str(ts_json).expect("Failed to deserialize TS JSON");
-
-        match deserialized {
-            AgentEnvelope::AudioResponse {
-                audio,
-                sample_rate,
-                is_final,
-                trace_id,
-            } => {
-                assert_eq!(audio, "SGVsbG8=");
-                assert_eq!(sample_rate, 24000);
-                assert!(!is_final);
-                assert_eq!(trace_id, None);
-            }
-            _ => panic!("Expected AudioResponse variant"),
         }
     }
 

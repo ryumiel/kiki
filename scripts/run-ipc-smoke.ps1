@@ -24,9 +24,12 @@ Write-Host "Starting agent service..."
 $agentErrorPath = Join-Path $logDir "agent-error.log"
 $agentProcess = Start-Process -FilePath "cmd.exe" -ArgumentList "/c set AGENT_WS_PORT=$agentPort&& npm run dev" -WorkingDirectory $agentDir -RedirectStandardOutput $agentLogPath -RedirectStandardError $agentErrorPath -PassThru -NoNewWindow
 
+$coreProcess = $null
+
 try {
   $startTime = Get-Date
   $coreLog = Join-Path $logDir "core-smoke-$timestamp.log"
+  $coreErrorLog = Join-Path $logDir "core-smoke-error-$timestamp.log"
 
   $readyDeadline = $startTime.AddSeconds(10)
   while ((Get-Date) -lt $readyDeadline) {
@@ -39,31 +42,34 @@ try {
     Start-Sleep -Milliseconds 500
   }
 
-  Write-Host "Running core..."
+  Write-Host "Starting core..."
   $env:AGENT_WS_PORT = $agentPort
-  cmd /c "cargo run -p naval-aviation-core > `"$coreLog`" 2>&1"
+  $coreProcess = Start-Process -FilePath "cmd.exe" -ArgumentList "/c cargo run -p naval-aviation-core" -WorkingDirectory $repoRoot -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
 
   $deadline = $startTime.AddSeconds($TimeoutSeconds)
   while ((Get-Date) -lt $deadline) {
     $agentMatch = $false
     if (Test-Path $agentLogPath) {
-      $agentMatch = Select-String -Path $agentLogPath -Pattern "Tool response received" -Quiet
+      $agentMatch = Select-String -Path $agentLogPath -Pattern "Connected to core" -Quiet
     }
     $coreMatch = $false
     if (Test-Path $coreLog) {
-      $coreMatch = Select-String -Path $coreLog -Pattern 'recipient":"Agent"' -Quiet
+      $coreMatch = Select-String -Path $coreLog -Pattern "Client handshake: role=agent" -Quiet
     }
-    if ($agentMatch -or $coreMatch) {
+    if ($agentMatch -and $coreMatch) {
       Write-Host "IPC smoke test passed."
       exit 0
     }
     Start-Sleep -Seconds 1
   }
 
-  Write-Error "IPC smoke test failed: no IPC log found."
+  Write-Error "IPC smoke test failed: no IPC handshake detected within ${TimeoutSeconds}s."
   exit 1
 } finally {
   if ($agentProcess -and !$agentProcess.HasExited) {
     Stop-Process -Id $agentProcess.Id -Force
+  }
+  if ($coreProcess -and !$coreProcess.HasExited) {
+    Stop-Process -Id $coreProcess.Id -Force
   }
 }
