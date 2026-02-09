@@ -790,7 +790,7 @@ Parallel Speedup: ~30% faster than pure sequential
 
 ---
 
-- [ ] 6. Integration tests: Verify both paths end-to-end + regression for JSON messages (TDD)
+- [x] 6. Integration tests: Verify both paths end-to-end + regression for JSON messages (TDD)
 
   **What to do**:
 
