@@ -112,4 +112,49 @@ describe("AgentCoordinator", () => {
       expect(mockSend).not.toHaveBeenCalled();
     });
   });
+
+  describe("sendAgentStatus", () => {
+    it("sends correctly formatted agent_status envelope to Core WS", () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+
+      coordinator.sendAgentStatus("listening");
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sent = JSON.parse(mockSend.mock.calls[0][0]);
+      expect(sent.type).toBe("agent_status");
+      expect(sent.state).toBe("listening");
+    });
+
+    it("sends all valid states", () => {
+      const states: Array<"idle" | "listening" | "processing" | "responding"> = [
+        "idle",
+        "listening",
+        "processing",
+        "responding",
+      ];
+
+      for (const state of states) {
+        const { coordinator, mockSend } = createConnectedCoordinator();
+        coordinator.sendAgentStatus(state);
+
+        const sent = JSON.parse(mockSend.mock.calls[0][0]);
+        expect(sent.type).toBe("agent_status");
+        expect(sent.state).toBe(state);
+      }
+    });
+
+    it("does nothing when Core WS is not connected", () => {
+      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      expect(() => coordinator.sendAgentStatus("idle")).not.toThrow();
+    });
+
+    it("does nothing when Core WS is not OPEN", () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+      (coordinator as any).coreSocket.readyState = WebSocket.CLOSED;
+
+      coordinator.sendAgentStatus("idle");
+
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -398,7 +398,7 @@ fn main() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
 
             let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-            let (core_runtime, _handles, agent_connected, _overlay_tx, transcript_tx) = tauri::async_runtime::block_on(async {
+            let (core_runtime, _handles, agent_connected, _overlay_tx, transcript_tx, agent_status_tx) = tauri::async_runtime::block_on(async {
                 CoreRuntime::start_with_runtime(
                     CoreRuntimeConfig { vaicom_mode: false },
                     shutdown_rx,
@@ -519,6 +519,24 @@ fn main() {
                     
                     if let Err(e) = app_for_transcript.emit("transcript-event", payload) {
                         eprintln!("[Tauri] Failed to emit transcript event: {}", e);
+                    }
+                }
+            });
+
+            // Subscribe to agent status events and emit to Tauri frontend
+            let mut agent_status_rx = agent_status_tx.subscribe();
+            let app_for_status = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(state) = agent_status_rx.recv().await {
+                    #[derive(Clone, serde::Serialize)]
+                    struct AgentStatusPayload {
+                        state: String,
+                    }
+                    
+                    let payload = AgentStatusPayload { state };
+                    
+                    if let Err(e) = app_for_status.emit("agent-status", payload) {
+                        eprintln!("[Tauri] Failed to emit agent-status event: {}", e);
                     }
                 }
             });

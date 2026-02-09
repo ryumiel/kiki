@@ -177,6 +177,19 @@ export class AgentCoordinator {
     );
   }
 
+  sendAgentStatus(state: "idle" | "listening" | "processing" | "responding"): void {
+    if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    this.coreSocket.send(
+      JSON.stringify({
+        type: "agent_status",
+        state,
+      })
+    );
+  }
+
   disconnect(): void {
     if (this.reconnectInterval) {
       clearInterval(this.reconnectInterval);

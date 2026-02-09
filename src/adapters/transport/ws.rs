@@ -48,6 +48,9 @@ pub enum AgentEnvelope {
     Overlay {
         payload: OverlayPayload,
     },
+    AgentStatus {
+        state: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -337,6 +340,70 @@ mod tests {
                 assert_eq!(is_final, None);
             }
             _ => panic!("Expected Transcript variant"),
+        }
+    }
+
+    #[test]
+    fn test_agent_status_serialization_roundtrip() {
+        let envelope = AgentEnvelope::AgentStatus {
+            state: "listening".to_string(),
+        };
+
+        let json = serde_json::to_string(&envelope).expect("Failed to serialize");
+        let deserialized: AgentEnvelope =
+            serde_json::from_str(&json).expect("Failed to deserialize");
+
+        match deserialized {
+            AgentEnvelope::AgentStatus { state } => {
+                assert_eq!(state, "listening");
+            }
+            _ => panic!("Expected AgentStatus variant"),
+        }
+    }
+
+    #[test]
+    fn test_agent_status_all_states() {
+        for state_str in &["idle", "listening", "processing", "responding"] {
+            let envelope = AgentEnvelope::AgentStatus {
+                state: state_str.to_string(),
+            };
+
+            let json = serde_json::to_string(&envelope).expect("Failed to serialize");
+            let deserialized: AgentEnvelope =
+                serde_json::from_str(&json).expect("Failed to deserialize");
+
+            match deserialized {
+                AgentEnvelope::AgentStatus { state } => {
+                    assert_eq!(state, *state_str);
+                }
+                _ => panic!("Expected AgentStatus variant for state {}", state_str),
+            }
+        }
+    }
+
+    #[test]
+    fn test_agent_status_json_format() {
+        let envelope = AgentEnvelope::AgentStatus {
+            state: "processing".to_string(),
+        };
+
+        let json = serde_json::to_string(&envelope).expect("Failed to serialize");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(parsed["type"], "agent_status");
+        assert_eq!(parsed["state"], "processing");
+    }
+
+    #[test]
+    fn test_agent_status_deserialization_from_raw_json() {
+        let raw = r#"{"type":"agent_status","state":"responding"}"#;
+        let deserialized: AgentEnvelope = serde_json::from_str(raw).expect("Failed to deserialize");
+
+        match deserialized {
+            AgentEnvelope::AgentStatus { state } => {
+                assert_eq!(state, "responding");
+            }
+            _ => panic!("Expected AgentStatus variant"),
         }
     }
 }

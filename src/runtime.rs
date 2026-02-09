@@ -195,11 +195,12 @@ impl CoreRuntime {
     pub async fn start_with_runtime(
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
-    ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>, Arc<AtomicBool>, broadcast::Sender<String>, broadcast::Sender<TranscriptEvent>) {
+    ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>, Arc<AtomicBool>, broadcast::Sender<String>, broadcast::Sender<TranscriptEvent>, broadcast::Sender<String>) {
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, config.vaicom_mode)));
         let (overlay_tx, _) = broadcast::channel::<String>(64);
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
+        let (agent_status_tx, _) = broadcast::channel::<String>(16);
         let agent_connected = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
 
@@ -260,12 +261,14 @@ impl CoreRuntime {
         let ws_shutdown = shutdown_rx.resubscribe();
         let ws_overlay_tx = overlay_tx.clone();
         let ws_transcript_tx = transcript_tx.clone();
+        let ws_agent_status_tx = agent_status_tx.clone();
         let ws_agent_connected = agent_connected.clone();
         handles.push(tokio::spawn(run_ws_server(
             ws_runtime,
             ws_shutdown,
             ws_overlay_tx,
             ws_transcript_tx,
+            ws_agent_status_tx,
             ws_agent_connected,
         )));
 
@@ -282,14 +285,14 @@ impl CoreRuntime {
             dcs_lua_command_rx,
         )));
 
-        (runtime, handles, agent_connected, overlay_tx, transcript_tx)
+        (runtime, handles, agent_connected, overlay_tx, transcript_tx, agent_status_tx)
     }
 
     pub async fn start(
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> Vec<JoinHandle<()>> {
-        let (_, handles, _, _, _) = Self::start_with_runtime(config, shutdown_rx).await;
+        let (_, handles, _, _, _, _) = Self::start_with_runtime(config, shutdown_rx).await;
         handles
     }
 }
@@ -499,6 +502,7 @@ async fn run_ws_server(
     mut shutdown: broadcast::Receiver<()>,
     overlay_tx: broadcast::Sender<String>,
     transcript_tx: broadcast::Sender<TranscriptEvent>,
+    agent_status_tx: broadcast::Sender<String>,
     agent_connected: Arc<AtomicBool>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
@@ -524,6 +528,7 @@ async fn run_ws_server(
                         let conn_shutdown = shutdown.resubscribe();
                         let conn_overlay_rx = overlay_tx.subscribe();
                         let conn_transcript_tx = transcript_tx.clone();
+                        let conn_agent_status_tx = agent_status_tx.clone();
                         let conn_agent_connected = agent_connected.clone();
                         tokio::spawn(handle_agent_connection(
                             stream,
@@ -531,6 +536,7 @@ async fn run_ws_server(
                             conn_shutdown,
                             conn_overlay_rx,
                             conn_transcript_tx,
+                            conn_agent_status_tx,
                             conn_agent_connected,
                         ));
                     }
@@ -553,6 +559,7 @@ async fn handle_agent_connection(
     mut shutdown: broadcast::Receiver<()>,
     mut overlay_rx: broadcast::Receiver<String>,
     transcript_tx: broadcast::Sender<TranscriptEvent>,
+    agent_status_tx: broadcast::Sender<String>,
     agent_connected: Arc<AtomicBool>,
 ) {
     let ws_stream = match tokio_tungstenite::accept_async(stream).await {
@@ -664,6 +671,10 @@ async fn handle_agent_connection(
                                     };
                                     
                                     let _ = transcript_tx.send(event);
+                                }
+                                AgentEnvelope::AgentStatus { state } => {
+                                    println!("[Runtime] Agent status: {}", state);
+                                    let _ = agent_status_tx.send(state);
                                 }
                                 _ => {}
                             }

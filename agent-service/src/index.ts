@@ -29,6 +29,7 @@ if (xaiConfig) {
   });
 
   client.onAudio((audioBase64) => {
+    setAgentState("responding");
     coordinator.sendAudioResponse(audioBase64, 24000, false);
   });
 
@@ -37,7 +38,12 @@ if (xaiConfig) {
   });
 
   client.onResponseText((text, isFinal) => {
+    setAgentState("responding");
     coordinator.sendTranscript(text, "jarvis", isFinal);
+  });
+
+  client.onResponseDone(() => {
+    setAgentState("idle");
   });
 
   client.onFunctionCall(async (name, args, _callId) => {
@@ -178,6 +184,14 @@ startAgentServer({ port });
 
 let pttActive = false;
 let audioSentSinceCommit = false;
+let agentState: "idle" | "listening" | "processing" | "responding" = "idle";
+
+function setAgentState(newState: typeof agentState): void {
+  if (agentState !== newState) {
+    agentState = newState;
+    coordinator.sendAgentStatus(newState);
+  }
+}
 
 startAudioServer({
   port: audioPort,
@@ -191,6 +205,7 @@ startAudioServer({
       xaiClient.updateChannelContext(channel);
       console.log("[xAI] Channel context updated:", channel?.recipient_type);
       pttActive = true;
+      setAgentState("listening");
     }
     
     if (base64Audio) {
@@ -201,11 +216,13 @@ startAudioServer({
     if (isLast) {
       pttActive = false;
       if (!audioSentSinceCommit) {
+        setAgentState("idle");
         return;
       }
 
       xaiClient.commitAndRespond();
       audioSentSinceCommit = false;
+      setAgentState("processing");
     }
   },
 });
