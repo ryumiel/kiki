@@ -88,3 +88,69 @@ export function skipIfXaiUnavailable() {
   }
   return describe.skipIf(missing);
 }
+
+const DEFAULT_AUDIO_WS_URL = "ws://localhost:8080/audio";
+
+/**
+ * Attempt a WebSocket connection to the Agent Service audio endpoint.
+ * Resolves `true` if the connection succeeds within the timeout,
+ * `false` otherwise. The socket is immediately closed after probe.
+ */
+export async function checkAudioWsConnectivity(
+  url: string = DEFAULT_AUDIO_WS_URL,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      ws.terminate();
+      resolve(false);
+    }, timeoutMs);
+
+    const ws = new WebSocket(url);
+
+    ws.on("open", () => {
+      clearTimeout(timer);
+      ws.close();
+      resolve(true);
+    });
+
+    ws.on("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+  });
+}
+
+/**
+ * Vitest skip helper — wraps `describe.skipIf()`.
+ * Skips when EITHER the audio WS server OR the xAI API key is unavailable.
+ * Usage: `skipIfAudioPipelineUnavailable()("suite name", () => { ... })`
+ */
+let audioWsAvailable: boolean | null = null;
+
+export function skipIfAudioPipelineUnavailable(
+  url: string = DEFAULT_AUDIO_WS_URL,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS
+) {
+  const probe = (async () => {
+    const hasKey = checkXaiApiKey();
+    if (!hasKey) {
+      console.log(
+        "[preflight] XAI_API_KEY not set — skipping audio pipeline tests"
+      );
+      return true; // skip
+    }
+
+    if (audioWsAvailable === null) {
+      audioWsAvailable = await checkAudioWsConnectivity(url, timeoutMs);
+      if (!audioWsAvailable) {
+        console.log(
+          `[preflight] Audio WS unavailable at ${url} — skipping audio pipeline tests`
+        );
+      }
+    }
+    return !audioWsAvailable;
+  })();
+
+  return describe.skipIf(probe);
+}
