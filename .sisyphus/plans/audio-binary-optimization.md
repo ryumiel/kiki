@@ -69,10 +69,10 @@ Eliminate Base64 and JSON encoding overhead from all internal audio transmission
 - Updated `docs/ipc/launcher-agent-audio.md` with binary frame specification
 
 ### Definition of Done
-- [ ] `cargo test --workspace` passes with 0 failures
-- [ ] `npm test` in `agent-service/` passes with 0 failures
-- [ ] Zero base64 encode/decode in the audio hot path (only at xAI boundary in `index.ts`)
-- [ ] Non-audio messages (tool_request, tool_response, transcript, overlay, agent_status, health) still work as JSON text frames
+- [x] `cargo test --workspace` passes with 0 failures
+- [x] `npm test` in `agent-service/` passes with 0 failures
+- [x] Zero base64 encode/decode in the audio hot path (only at xAI boundary in `index.ts`)
+- [x] Non-audio messages (tool_request, tool_response, transcript, overlay, agent_status, health) still work as JSON text frames
 
 ### Must Have
 - Raw binary PCM16 transmission on both paths
@@ -1003,9 +1003,9 @@ cd agent-service && npm test    # Expected: all tests pass
 ```
 
 ### Final Checklist
-- [ ] All "Must Have" present — binary frames on both paths, TDD, LE byte order
-- [ ] All "Must NOT Have" absent — no xAI changes, no non-audio message changes, no compression
-- [ ] All Rust tests pass (`cargo test --workspace`)
-- [ ] All TypeScript tests pass (`npm test` in agent-service)
-- [ ] Zero base64 in audio hot path (only at xAI boundary in `index.ts`)
-- [ ] Docs updated with binary frame protocol specification
+- [x] All "Must Have" present — binary frames on both paths, TDD, LE byte order
+- [x] All "Must NOT Have" absent — no xAI changes, no non-audio message changes, no compression
+- [x] All Rust tests pass (`cargo test --workspace`)
+- [x] All TypeScript tests pass (`npm test` in agent-service)
+- [x] Zero base64 in audio hot path (only at xAI boundary in `index.ts`)
+- [x] Docs updated with binary frame protocol specification
