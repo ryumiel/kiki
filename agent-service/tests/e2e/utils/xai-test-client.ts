@@ -137,7 +137,24 @@ export class XaiTestClient {
             parameters: {
               type: "object",
               properties: {
-                intent: { type: "string" },
+                intent: {
+                  type: "string",
+                  enum: [
+                    "COMMS.TANKER_REQUEST_REFUEL",
+                    "COMMS.BALL_CALL",
+                    "COMMS.MARSHAL_CHECKIN",
+                    "COMMS.TANKER_READY_PRECONTACT",
+                    "COMMS.TANKER_DISCONNECT",
+                    "COMMS.AWACS_DECLARE",
+                    "COMMS.AWACS_PICTURE",
+                    "COMMS.ATC_INBOUND",
+                    "COMMS.CASE_I_INITIAL",
+                    "COMMS.TOWER_TAKEOFF_REQUEST",
+                    "COMMS.WINGMAN_REJOIN",
+                    "COMMS.WINGMAN_ENGAGE_BANDITS",
+                    "COMMS.GROUND_POWER_ON",
+                  ],
+                },
                 recipient: { type: "string" },
                 callsign: { type: "string" },
               },
@@ -151,8 +168,14 @@ export class XaiTestClient {
             parameters: {
               type: "object",
               properties: {
-                checklist_id: { type: "string" },
-                action: { type: "string" },
+                checklist_id: {
+                  type: "string",
+                  enum: ["startup", "takeoff", "landing", "refuel"],
+                },
+                action: {
+                  type: "string",
+                  enum: ["start", "advance", "abort"],
+                },
               },
               required: ["checklist_id", "action"],
             },
@@ -164,7 +187,10 @@ export class XaiTestClient {
             parameters: {
               type: "object",
               properties: {
-                action: { type: "string" },
+                action: {
+                  type: "string",
+                  enum: ["reset_seat", "toggle_perf_overlay"],
+                },
               },
               required: ["action"],
             },
