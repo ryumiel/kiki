@@ -406,4 +406,71 @@ mod tests {
             _ => panic!("Expected AgentStatus variant"),
         }
     }
+
+    #[test]
+    fn test_audio_response_from_ts_json() {
+        // Test deserialization of JSON sent by TypeScript with snake_case fields
+        let ts_json =
+            r#"{"type":"audio_response","audio":"SGVsbG8=","sample_rate":24000,"is_final":false}"#;
+        let deserialized: AgentEnvelope =
+            serde_json::from_str(ts_json).expect("Failed to deserialize TS JSON");
+
+        match deserialized {
+            AgentEnvelope::AudioResponse {
+                audio,
+                sample_rate,
+                is_final,
+                trace_id,
+            } => {
+                assert_eq!(audio, "SGVsbG8=");
+                assert_eq!(sample_rate, 24000);
+                assert!(!is_final);
+                assert_eq!(trace_id, None);
+            }
+            _ => panic!("Expected AudioResponse variant"),
+        }
+    }
+
+    #[test]
+    fn test_transcript_from_ts_json() {
+        // Test deserialization of transcript JSON with is_final field
+        let ts_json =
+            r#"{"type":"transcript","text":"Copy that","speaker":"Jarvis","is_final":true}"#;
+        let deserialized: AgentEnvelope =
+            serde_json::from_str(ts_json).expect("Failed to deserialize TS JSON");
+
+        match deserialized {
+            AgentEnvelope::Transcript {
+                text,
+                speaker,
+                is_final,
+            } => {
+                assert_eq!(text, "Copy that");
+                assert_eq!(speaker, Some("Jarvis".to_string()));
+                assert_eq!(is_final, Some(true));
+            }
+            _ => panic!("Expected Transcript variant"),
+        }
+    }
+
+    #[test]
+    fn test_transcript_from_ts_json_no_final() {
+        // Test deserialization of transcript JSON without is_final field
+        let ts_json = r#"{"type":"transcript","text":"Partial text","speaker":"Pilot"}"#;
+        let deserialized: AgentEnvelope =
+            serde_json::from_str(ts_json).expect("Failed to deserialize TS JSON");
+
+        match deserialized {
+            AgentEnvelope::Transcript {
+                text,
+                speaker,
+                is_final,
+            } => {
+                assert_eq!(text, "Partial text");
+                assert_eq!(speaker, Some("Pilot".to_string()));
+                assert_eq!(is_final, None);
+            }
+            _ => panic!("Expected Transcript variant"),
+        }
+    }
 }

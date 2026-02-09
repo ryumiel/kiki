@@ -41,8 +41,8 @@ describe("AgentCoordinator", () => {
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
       expect(sent.type).toBe("audio_response");
       expect(sent.audio).toBe("SGVsbG8=");
-      expect(sent.sampleRate).toBe(24000);
-      expect(sent.isFinal).toBe(false);
+      expect(sent.sample_rate).toBe(24000);
+      expect(sent.is_final).toBe(false);
     });
 
     it("sends final audio_response with isFinal true", () => {
@@ -54,7 +54,7 @@ describe("AgentCoordinator", () => {
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
       expect(sent.type).toBe("audio_response");
       expect(sent.audio).toBe("");
-      expect(sent.isFinal).toBe(true);
+      expect(sent.is_final).toBe(true);
     });
 
     it("does nothing when Core WS is not connected", () => {
@@ -83,7 +83,7 @@ describe("AgentCoordinator", () => {
       expect(sent.type).toBe("transcript");
       expect(sent.text).toBe("Hello world");
       expect(sent.speaker).toBe("pilot");
-      expect(sent.isFinal).toBe(true);
+      expect(sent.is_final).toBe(true);
     });
 
     it("sends jarvis transcript with correct speaker", () => {
@@ -95,7 +95,7 @@ describe("AgentCoordinator", () => {
       expect(sent.type).toBe("transcript");
       expect(sent.text).toBe("Roger, tanker on station");
       expect(sent.speaker).toBe("jarvis");
-      expect(sent.isFinal).toBe(false);
+      expect(sent.is_final).toBe(false);
     });
 
     it("does nothing when Core WS is not connected", () => {

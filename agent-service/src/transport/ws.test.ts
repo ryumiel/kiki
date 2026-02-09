@@ -13,7 +13,9 @@ type AgentEnvelope =
   | { type: "handshake"; version: string; role: "agent" | "core" }
   | { type: "tool_request"; payload: ToolRequest }
   | { type: "tool_response"; payload: ToolResponse }
-  | { type: "transcript"; text: string }
+  | { type: "transcript"; text: string; speaker?: string; is_final?: boolean }
+  | { type: "audio_response"; audio: string; sample_rate: number; is_final: boolean; trace_id?: string }
+  | { type: "agent_status"; state: string }
   | { type: "health"; timestamp: string }
   | { type: "health_ack"; timestamp: string };
 
@@ -95,12 +97,12 @@ describe("IPC Protocol", () => {
       }
     });
 
-    it("serializes transcript envelope with speaker and isFinal", () => {
+    it("serializes transcript envelope with speaker and is_final", () => {
       const envelope: AgentEnvelope = {
         type: "transcript",
         text: "Texaco, Viper 1, request refuel",
         speaker: "pilot",
-        isFinal: true,
+        is_final: true,
       };
 
       const json = serializeEnvelope(envelope);
@@ -110,19 +112,19 @@ describe("IPC Protocol", () => {
       if (parsed.type === "transcript") {
         expect(parsed.text).toBe("Texaco, Viper 1, request refuel");
         expect(parsed.speaker).toBe("pilot");
-        expect(parsed.isFinal).toBe(true);
+        expect(parsed.is_final).toBe(true);
       }
     });
 
     it("serializes audio_response envelope", () => {
       const traceId = randomUUID();
-      const audioBase64 = "SGVsbG8gV29ybGQ="; // "Hello World" in base64
+      const audioBase64 = "SGVsbG8gV29ybGQ=";
       const envelope: AgentEnvelope = {
         type: "audio_response",
         audio: audioBase64,
-        sampleRate: 24000,
-        isFinal: false,
-        traceId,
+        sample_rate: 24000,
+        is_final: false,
+        trace_id: traceId,
       };
 
       const json = serializeEnvelope(envelope);
@@ -131,9 +133,9 @@ describe("IPC Protocol", () => {
       expect(parsed.type).toBe("audio_response");
       if (parsed.type === "audio_response") {
         expect(parsed.audio).toBe(audioBase64);
-        expect(parsed.sampleRate).toBe(24000);
-        expect(parsed.isFinal).toBe(false);
-        expect(parsed.traceId).toBe(traceId);
+        expect(parsed.sample_rate).toBe(24000);
+        expect(parsed.is_final).toBe(false);
+        expect(parsed.trace_id).toBe(traceId);
       }
     });
 

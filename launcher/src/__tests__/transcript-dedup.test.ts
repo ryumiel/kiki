@@ -30,9 +30,9 @@ describe("updateTranscriptMessages", () => {
     expect(result[0].isFinal).toBe(false);
   });
 
-  it("second delta same speaker — replaces previous delta text", () => {
+  it("second delta same speaker — concatenates with previous delta text", () => {
     const after1 = updateTranscriptMessages([], makeEvent({ text: "hel" }));
-    const after2 = updateTranscriptMessages(after1, makeEvent({ text: "hello world" }));
+    const after2 = updateTranscriptMessages(after1, makeEvent({ text: "lo world" }));
 
     expect(after2).toHaveLength(1);
     expect(after2[0].text).toBe("hello world");
@@ -167,5 +167,39 @@ describe("updateTranscriptMessages", () => {
     expect(msgs).toHaveLength(2);
     expect(msgs[0]).toMatchObject({ speaker: "Pilot", text: "request final", isFinal: true });
     expect(msgs[1]).toMatchObject({ speaker: "Jarvis", text: "response final", isFinal: true });
+  });
+
+  it("concatenates 3 incremental Jarvis fragments into one line", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "Copy that.", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: " Can you hear me?", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: " What's next?", is_final: false }));
+
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].text).toBe("Copy that. Can you hear me? What's next?");
+    expect(msgs[0].speaker).toBe("Jarvis");
+    expect(msgs[0].isFinal).toBe(false);
+  });
+
+  it("final transcript replaces concatenated partial", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "Texaco,", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: " Viper 1,", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "Texaco, Viper 1, request refuel", is_final: true }));
+
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].text).toBe("Texaco, Viper 1, request refuel");
+    expect(msgs[0].speaker).toBe("Pilot");
+    expect(msgs[0].isFinal).toBe(true);
+  });
+
+  it("new speaker turn after final creates separate entry", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "Request refuel", is_final: true }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "Copy that", is_final: false }));
+
+    expect(msgs).toHaveLength(2);
+    expect(msgs[0]).toMatchObject({ speaker: "Pilot", text: "Request refuel", isFinal: true });
+    expect(msgs[1]).toMatchObject({ speaker: "Jarvis", text: "Copy that", isFinal: false });
   });
 });
