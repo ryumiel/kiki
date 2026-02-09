@@ -28,6 +28,7 @@ Thumbs.db
 .vscode/
 test-results/
 launcher/test-results/
+agent-service/dist/
 
 # Lock files (optional - team decision)
 # package-lock.json
