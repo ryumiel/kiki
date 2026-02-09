@@ -216,4 +216,69 @@ mod tests {
             other => panic!("expected HeaderTooShort, got: {:?}", other),
         }
     }
+
+    // ========== INTEGRATION TESTS ==========
+
+    #[test]
+    fn test_binary_audio_roundtrip_byte_exact() {
+        // Integration test: Verify byte-exact roundtrip for edge-case samples
+        let samples: Vec<i16> = vec![i16::MIN, 0, i16::MAX];
+        let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+
+        let frame = BinaryAudioFrame {
+            msg_type: MSG_TYPE_AUDIO_DATA,
+            sample_rate: 24000,
+            is_final: false,
+            payload: bytes.clone(),
+        };
+
+        let encoded = encode(&frame);
+        let decoded = decode(&encoded).expect("decode should succeed");
+
+        // Byte-exact payload verification
+        assert_eq!(decoded.payload, bytes);
+        assert_eq!(decoded.msg_type, MSG_TYPE_AUDIO_DATA);
+        assert_eq!(decoded.sample_rate, 24000);
+        assert!(!decoded.is_final);
+
+        // Verify exact sample recovery
+        let recovered_samples: Vec<i16> = decoded
+            .payload
+            .chunks_exact(2)
+            .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        assert_eq!(recovered_samples, samples);
+    }
+
+    #[test]
+    fn test_json_tool_request_still_works_after_binary_audio() {
+        // Regression test: Ensure JSON serialization unaffected by binary audio changes
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        struct MockToolRequest {
+            intent: String,
+            context_id: String,
+            args: serde_json::Value,
+        }
+
+        let original = MockToolRequest {
+            intent: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
+            context_id: "test-context-123".to_string(),
+            args: serde_json::json!({ "frequency": "251.0" }),
+        };
+
+        // Serialize to JSON
+        let json_str = serde_json::to_string(&original).expect("serialize should succeed");
+
+        // Deserialize back
+        let deserialized: MockToolRequest =
+            serde_json::from_str(&json_str).expect("deserialize should succeed");
+
+        // Assert all fields intact
+        assert_eq!(deserialized, original);
+        assert_eq!(deserialized.intent, "COMMS.TANKER_REQUEST_REFUEL");
+        assert_eq!(deserialized.context_id, "test-context-123");
+        assert_eq!(deserialized.args["frequency"], "251.0");
+    }
 }

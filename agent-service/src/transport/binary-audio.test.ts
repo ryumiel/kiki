@@ -92,4 +92,17 @@ describe("Binary Audio Frame Protocol", () => {
     expect(decoded!.payload.readInt16LE(0)).toBe(-32768);
     expect(decoded!.payload.readInt16LE(2)).toBe(32767);
   });
+
+  it("binary audio round-trip preserves exact PCM16 data", () => {
+    const pcm16 = Buffer.from(new Int16Array([32767, -32768, 0]).buffer);
+
+    const encoded = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_DATA, 24000, false, pcm16);
+    const decoded = decodeBinaryAudioFrame(encoded);
+
+    expect(decoded).not.toBeNull();
+    expect(decoded!.payload.equals(pcm16)).toBe(true);
+    expect(decoded!.msgType).toBe(MSG_TYPE_AUDIO_DATA);
+    expect(decoded!.sampleRate).toBe(24000);
+    expect(decoded!.isFinal).toBe(false);
+  });
 });

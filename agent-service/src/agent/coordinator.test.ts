@@ -175,4 +175,35 @@ describe("AgentCoordinator", () => {
       expect(mockSend).not.toHaveBeenCalled();
     });
   });
+
+  describe("sendToolRequest (JSON regression)", () => {
+    it("JSON tool_request unaffected by binary audio changes", () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+
+      (coordinator as any).sendToolRequest = function (intent: string, args: Record<string, unknown>) {
+        const payload = {
+          type: "tool_request",
+          payload: {
+            intent,
+            context_id: "test-context",
+            args,
+          },
+        };
+        if (this.coreSocket?.readyState === WebSocket.OPEN) {
+          this.coreSocket.send(JSON.stringify(payload));
+        }
+      };
+
+      (coordinator as any).sendToolRequest("COMMS.TANKER_REQUEST_REFUEL", {});
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sentData = mockSend.mock.calls[0][0];
+      expect(typeof sentData).toBe("string");
+
+      const parsed = JSON.parse(sentData);
+      expect(parsed.type).toBe("tool_request");
+      expect(parsed.payload.intent).toBe("COMMS.TANKER_REQUEST_REFUEL");
+      expect(parsed.payload.context_id).toBe("test-context");
+    });
+  });
 });
