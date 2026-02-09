@@ -8,14 +8,14 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 - [Tool Request](../../contracts/tool-request.schema.json)
 - [Tool Response](../../contracts/tool-response.schema.json)
 - [Overlay Payload](../../contracts/overlay-payload.schema.json)
-- [Audio Response](../../contracts/audio-response.schema.json)
+- [Audio Response (DEPRECATED FOR IPC)](../../contracts/audio-response.schema.json)
 
 ## Message Types
 - **tool_request**: Sent by the Agent Service to request a system action (e.g., "Reset Seat", "Toggle Overlay"). Payload: [ToolRequest](../../contracts/tool-request.schema.json).
 - **tool_response**: Sent by the Core to acknowledge or return results of a tool execution. Payload: [ToolResponse](../../contracts/tool-response.schema.json).
 - **overlay**: Sent by the Core to update the desktop/VR overlay state (e.g., comm cards, checklist progress). Payload: [OverlayPayload](../../contracts/overlay-payload.schema.json).
 - **transcript**: Sent by the Agent Service to relay voice transcription. Includes optional `speaker` (e.g., "pilot", "rio") and `isFinal` (boolean) fields to indicate speaker role and whether transcription is complete.
-- **audio_response**: Sent by the Core to stream audio feedback to the Agent Service. Payload: [AudioResponse](../../contracts/audio-response.schema.json). Contains base64-encoded audio, sample rate, finality flag, and optional trace ID for correlation.
+- **audio_data**: Sent by the Agent Service to stream synthesized voice audio to the Core. Uses binary WebSocket frames. See [Audio Response Streaming](#audio-response-streaming) for the binary frame specification.
 
 ## Sequences
 
@@ -99,36 +99,30 @@ The Agent Service sends `transcript` messages to relay voice transcription with 
 ```
 
 ### Audio Response Streaming
-The Agent Service sends `audio_response` messages to stream synthesized voice audio to the Core for playback.
+The Agent Service sends synthesized voice audio to the Core using **binary WebSocket frames** (`Message::Binary`). Non-audio messages continue using JSON text frames.
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `type` | `"audio_response"` | yes | Message type discriminator |
-| `audio` | `string` | yes | Base64-encoded PCM16 mono audio at 24kHz. Empty string on final. |
-| `sample_rate` | `number` | yes | Audio sample rate in Hz (always `24000`) |
-| `is_final` | `boolean` | yes | `true` on the last message — triggers drain of remaining resampler buffer |
-| `trace_id` | `string` | no | Correlation ID |
+#### Binary Frame Layout
 
-**Playback behavior on `is_final: true`:** The Core drains any remaining samples through the resampler (zero-padded) and lets the playback buffer play out naturally. It does **not** flush/discard buffered audio.
+Audio frames consist of a 6-byte fixed header followed by raw PCM16 payload.
 
-**Example (streaming delta):**
-```json
-{
-  "type": "audio_response",
-  "audio": "//NExAAiYAP4AAAA...",
-  "sample_rate": 24000,
-  "is_final": false
-}
+| Offset | Size | Field       | Type | Description |
+|--------|------|-------------|------|-------------|
+| 0      | 1    | msg_type    | u8   | `0x01` = audio_data |
+| 1      | 4    | sample_rate | u32  | Audio sample rate in Hz (always `24000`), little-endian |
+| 5      | 1    | flags       | u8   | bit 0: `is_final`, bits 1-7: reserved (0) |
+| 6      | N    | payload     | [u8] | Raw PCM16 little-endian mono samples |
+
+- **msg_type**: Always `0x01` for Agent → Core audio.
+- **is_final**: Bit 0 of the flags byte. When set to `1`, it signals the end of the response and triggers the Core to drain the remaining resampler buffer.
+- **Payload**: Raw bytes. An empty payload is valid when `is_final` is set.
+
+**Example Frame (Hex):**
 ```
-
-**Example (stream end):**
-```json
-{
-  "type": "audio_response",
-  "audio": "",
-  "sample_rate": 24000,
-  "is_final": true
-}
+01 C0 5D 00 00 01  [PCM16 BYTES...]
+│  │           │
+│  │           └─ Flags: 0x01 (is_final=true)
+│  └─ Sample rate: 0x00005DC0 = 24000 (u32 LE)
+└─ Message type: 0x01 (audio_data)
 ```
 
 ## Invariants & Edge Cases

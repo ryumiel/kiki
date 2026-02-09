@@ -10,37 +10,44 @@ This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). Th
 
 | Parameter | Value |
 |-----------|-------|
-| Protocol | WebSocket (JSON) |
+| Protocol | WebSocket (JSON + Binary) |
 | Endpoint | `ws://localhost:8080/audio` |
 | Direction | Launcher → Agent Service |
 | Trigger | PTT joystick button press |
 
 ## Message Format
 
-### AudioMessage (Launcher → Agent)
+Audio streaming uses a hybrid protocol: an initial JSON message for context, followed by raw binary frames for audio data.
+
+### 1. PTT Start (JSON)
+
+Sent as a text frame once per PTT press to establish context.
 
 ```json
 {
-  "audio_chunk": [0, 128, -64, ...],
-  "context": null,
+  "type": "ptt_start",
   "ptt_channel": {
     "channel": "Radio1",
     "radio_name": "UHF",
     "frequency_mhz": 265.0,
     "recipient": "Texaco",
     "recipient_type": "Radio"
-  },
-  "timestamp_ms": 1707400000000
+  }
 }
 ```
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `audio_chunk` | `i16[]` | PCM16 mono samples at 24kHz |
-| `context` | `ContextSnapshot?` | DCS telemetry snapshot (flight phase, kinematics) |
-| `ptt_channel` | `PttChannelContext?` | Resolved channel with radio/frequency/recipient |
-| `timestamp_ms` | `u64` | Unix timestamp in milliseconds |
-| `is_last` | `boolean` | `true` on PTT release (final message in stream). Defaults to `false` for backward compatibility. Always sent, even with an empty `audio_chunk`. |
+### 2. Audio Capture (Binary)
+
+All subsequent audio chunks (including pre-roll) are sent as binary frames.
+
+| Offset | Size | Field       | Type | Description |
+|--------|------|-------------|------|-------------|
+| 0      | 1    | msg_type    | u8   | `0x02` = audio_capture |
+| 1      | 4    | sample_rate | u32  | Audio sample rate in Hz (always `24000`), little-endian |
+| 5      | 1    | flags       | u8   | bit 0: `is_final`, bits 1-7: reserved (0) |
+| 6      | N    | payload     | [u8] | Raw PCM16 little-endian mono samples |
+
+- **is_final**: Bit 0 of the flags byte. When set to `1` (on PTT release), it signals the end of the transmission.
 
 ### PttChannelContext
 
@@ -69,11 +76,15 @@ Joystick ──button press──► PttHandler ──PttEvent::Pressed(channel)
                                                               start stream   emit overlay
                                                               via BridgeClient  "No listener"
                                                                     │
-                                                              ┌─────┴──────┐
-                                                              │ AudioMessage │──JSON WS──► Agent Service
-                                                              │ + channel   │             (port 8080)
-                                                              │   context   │
-                                                              └────────────┘
+                                                               ┌─────────────┐
+                                                               │  ptt_start  │──JSON WS──► Agent Service
+                                                               │   (JSON)    │             (port 8080)
+                                                               └──────┬──────┘
+                                                                      │
+                                                               ┌──────┴──────┐
+                                                               │ audio_frame │──Binary───► Agent Service
+                                                               │  (Binary)   │             (port 8080)
+                                                               └─────────────┘
 ```
 
 ### Channel-Aware AI Prompting
