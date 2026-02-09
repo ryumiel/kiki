@@ -74,6 +74,7 @@ impl AudioPlayback {
         };
 
         let config: cpal::StreamConfig = supported_config.into();
+        let device_channels = config.channels as usize;
         let buffer = Arc::new(Mutex::new(VecDeque::with_capacity(BUFFER_SAMPLES)));
 
         let stream = Arc::new(Mutex::new(None));
@@ -81,6 +82,7 @@ impl AudioPlayback {
 
         let flush_for_callback = flush_requested.clone();
         let buffer_clone = buffer.clone();
+        let channels = device_channels;
         let output_stream = device.build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
@@ -89,8 +91,11 @@ impl AudioPlayback {
                 }
 
                 let mut buf = buffer_clone.lock();
-                for sample in data.iter_mut() {
-                    *sample = buf.pop_front().unwrap_or(0.0);
+                for frame in data.chunks_mut(channels) {
+                    let sample = buf.pop_front().unwrap_or(0.0);
+                    for ch in frame.iter_mut() {
+                        *ch = sample;
+                    }
                 }
             },
             move |err| {
@@ -128,14 +133,16 @@ impl AudioPlayback {
             .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
             .collect();
 
-        let mut buf = self.buffer.lock();
-
+        // Resample OUTSIDE the buffer lock to avoid starving the cpal callback.
+        // The callback needs the buffer lock every ~10ms; holding it during
+        // base64 decode + resampling causes audible dropouts.
         if let Some(resampler) = self.resampler.lock().as_mut() {
             let samples_f64: Vec<f64> = samples_i16.iter().map(|&s| s as f64 / 32768.0).collect();
 
             let mut leftover = self.leftover_buffer.lock();
             leftover.extend_from_slice(&samples_f64);
 
+            let mut resampled_f32: Vec<f32> = Vec::new();
             while leftover.len() >= PLAYBACK_CHUNK {
                 let chunk: Vec<f64> = leftover.drain(..PLAYBACK_CHUNK).collect();
                 let resampled = resampler
@@ -143,23 +150,58 @@ impl AudioPlayback {
                     .unwrap_or_else(|_| vec![Vec::new()]);
 
                 if let Some(channel) = resampled.first() {
-                    for &sample in channel {
-                        buf.push_back(sample as f32);
-                    }
+                    resampled_f32.extend(channel.iter().map(|&s| s as f32));
                 }
             }
-        } else {
-            for sample in samples_i16 {
-                buf.push_back(sample as f32 / 32768.0);
+            // Drop leftover + resampler locks before acquiring buffer lock
+            drop(leftover);
+
+            if !resampled_f32.is_empty() {
+                self.buffer.lock().extend(resampled_f32);
             }
+        } else {
+            self.buffer
+                .lock()
+                .extend(samples_i16.iter().map(|&s| s as f32 / 32768.0));
         }
 
         Ok(())
     }
 
+    /// End-of-response: drain remaining leftover samples through the resampler
+    /// (zero-padded to PLAYBACK_CHUNK) and let the playback buffer play out
+    /// naturally. Resets resampler state for the next response.
+    pub fn finish(&self) {
+        if let Some(resampler) = self.resampler.lock().as_mut() {
+            let mut leftover = self.leftover_buffer.lock();
+            if !leftover.is_empty() {
+                leftover.resize(PLAYBACK_CHUNK, 0.0);
+                let chunk: Vec<f64> = leftover.drain(..).collect();
+                drop(leftover);
+
+                let resampled = resampler
+                    .process(&[chunk], None)
+                    .unwrap_or_else(|_| vec![Vec::new()]);
+
+                if let Some(channel) = resampled.first() {
+                    let f32_samples: Vec<f32> = channel.iter().map(|&s| s as f32).collect();
+                    self.buffer.lock().extend(f32_samples);
+                }
+            }
+            resampler.reset();
+        } else {
+            self.leftover_buffer.lock().clear();
+        }
+    }
+
+    /// Interrupt: discard all buffered audio immediately (e.g., PTT pressed
+    /// during playback). Resets resampler state to prevent artifacts.
     pub fn flush(&self) {
         self.flush_requested.store(true, Ordering::Release);
         self.leftover_buffer.lock().clear();
+        if let Some(resampler) = self.resampler.lock().as_mut() {
+            resampler.reset();
+        }
     }
 
     pub fn stop(&self) {

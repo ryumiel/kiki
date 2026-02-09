@@ -42,6 +42,11 @@ impl AudioPlaybackSink for PlaybackHandle {
         playback.write_samples(pcm16_base64)
     }
 
+    fn finish(&self) {
+        let playback = self.inner.lock();
+        playback.finish();
+    }
+
     fn flush(&self) {
         let playback = self.inner.lock();
         playback.flush();

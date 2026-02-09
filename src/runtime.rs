@@ -40,6 +40,7 @@ const DCS_STALE_TIMEOUT_SECS: u64 = 2;
 
 pub trait AudioPlaybackSink: Send + Sync {
     fn write_samples(&self, pcm16_base64: &str) -> Result<(), Box<dyn std::error::Error>>;
+    fn finish(&self);
     fn flush(&self);
 }
 
@@ -647,7 +648,7 @@ async fn handle_agent_connection(
                                                 );
                                             }
                                             if is_final {
-                                                playback.flush();
+                                                playback.finish();
                                             }
                                         } else {
                                             println!(
@@ -659,10 +660,11 @@ async fn handle_agent_connection(
                                         }
                                     }
                                     AgentEnvelope::Transcript { text, speaker, is_final } => {
-                                        println!("[Runtime] Received transcript: speaker={:?}, final={:?}, text={}", speaker, is_final, text);
+                                        let text_str = text.clone().unwrap_or_default();
+                                        println!("[Runtime] Received transcript: speaker={:?}, final={:?}, text={}", speaker, is_final, text_str);
                                         
                                         let event = TranscriptEvent {
-                                            text: text.clone(),
+                                            text: text_str,
                                             speaker: speaker.clone(),
                                             is_final: is_final,
                                             timestamp: std::time::SystemTime::now()
