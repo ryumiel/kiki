@@ -115,6 +115,28 @@ class AgentCoordinator {
             console.log(`[AgentCoordinator] Sent tool request: ${intent}`, args);
         });
     }
+    sendAudioResponse(audio, sampleRate, isFinal) {
+        if (!this.coreSocket || this.coreSocket.readyState !== ws_1.default.OPEN) {
+            return;
+        }
+        this.coreSocket.send(JSON.stringify({
+            type: "audio_response",
+            audio,
+            sampleRate,
+            isFinal,
+        }));
+    }
+    sendTranscript(text, speaker, isFinal) {
+        if (!this.coreSocket || this.coreSocket.readyState !== ws_1.default.OPEN) {
+            return;
+        }
+        this.coreSocket.send(JSON.stringify({
+            type: "transcript",
+            text,
+            speaker,
+            isFinal,
+        }));
+    }
     disconnect() {
         if (this.reconnectInterval) {
             clearInterval(this.reconnectInterval);

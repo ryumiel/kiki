@@ -2,11 +2,11 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const jester_1 = require("./jester");
 describe("Jester Intent Recognition", () => {
-    it("recognizes TWS Auto intent", () => {
-        const match = (0, jester_1.recognizeJesterIntent)("Jester, TWS Auto");
+    it("recognizes TWS intent", () => {
+        const match = (0, jester_1.recognizeJesterIntent)("Jester, TWS");
         expect(match).not.toBeNull();
-        expect(match.intent.id).toBe("JESTER.RADAR_TWS_AUTO");
-        expect(match.intent.sequence).toEqual([1, 1]);
+        expect(match.intent.id).toBe("JESTER.RADAR_TWS");
+        expect(match.intent.commandId).toBe(3589);
     });
     it("recognizes Phoenix weapon intent", () => {
         const match = (0, jester_1.recognizeJesterIntent)("Jester, select Phoenix");
@@ -15,7 +15,7 @@ describe("Jester Intent Recognition", () => {
         expect(match.intent.voice_feedback).toBe("Jester: Phoenix selected");
     });
     it("requires jester prefix", () => {
-        const match = (0, jester_1.recognizeJesterIntent)("TWS Auto");
+        const match = (0, jester_1.recognizeJesterIntent)("TWS");
         expect(match).toBeNull();
     });
     it("is case insensitive", () => {

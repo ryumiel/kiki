@@ -68,6 +68,42 @@ const serializeEnvelope = (envelope) => JSON.stringify(envelope);
                 (0, vitest_1.expect)(parsed.text).toBe("Texaco, Viper 1, request refuel");
             }
         });
+        (0, vitest_1.it)("serializes transcript envelope with speaker and isFinal", () => {
+            const envelope = {
+                type: "transcript",
+                text: "Texaco, Viper 1, request refuel",
+                speaker: "pilot",
+                isFinal: true,
+            };
+            const json = serializeEnvelope(envelope);
+            const parsed = parseEnvelope(json);
+            (0, vitest_1.expect)(parsed.type).toBe("transcript");
+            if (parsed.type === "transcript") {
+                (0, vitest_1.expect)(parsed.text).toBe("Texaco, Viper 1, request refuel");
+                (0, vitest_1.expect)(parsed.speaker).toBe("pilot");
+                (0, vitest_1.expect)(parsed.isFinal).toBe(true);
+            }
+        });
+        (0, vitest_1.it)("serializes audio_response envelope", () => {
+            const traceId = (0, crypto_1.randomUUID)();
+            const audioBase64 = "SGVsbG8gV29ybGQ="; // "Hello World" in base64
+            const envelope = {
+                type: "audio_response",
+                audio: audioBase64,
+                sampleRate: 24000,
+                isFinal: false,
+                traceId,
+            };
+            const json = serializeEnvelope(envelope);
+            const parsed = parseEnvelope(json);
+            (0, vitest_1.expect)(parsed.type).toBe("audio_response");
+            if (parsed.type === "audio_response") {
+                (0, vitest_1.expect)(parsed.audio).toBe(audioBase64);
+                (0, vitest_1.expect)(parsed.sampleRate).toBe(24000);
+                (0, vitest_1.expect)(parsed.isFinal).toBe(false);
+                (0, vitest_1.expect)(parsed.traceId).toBe(traceId);
+            }
+        });
         (0, vitest_1.it)("serializes health envelope", () => {
             const timestamp = new Date().toISOString();
             const envelope = {

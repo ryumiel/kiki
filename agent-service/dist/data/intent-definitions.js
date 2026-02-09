@@ -7,7 +7,7 @@ exports.loadIntentDefinitions = void 0;
 const fs_1 = require("fs");
 const path_1 = __importDefault(require("path"));
 const repoRoot = path_1.default.resolve(__dirname, "../../..");
-const intentsPath = path_1.default.join(repoRoot, "shared", "contracts", "intent-definitions.json");
+const intentsPath = path_1.default.join(repoRoot, "contracts", "intent-definitions.json");
 const loadIntentDefinitions = () => {
     const raw = (0, fs_1.readFileSync)(intentsPath, "utf8");
     return JSON.parse(raw);

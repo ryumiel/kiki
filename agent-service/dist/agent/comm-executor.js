@@ -13,7 +13,7 @@ function loadCommMappings() {
     if (cachedMappings) {
         return cachedMappings;
     }
-    const schemaPath = (0, path_1.join)(__dirname, "../../shared/schemas/comm-mappings.json");
+    const schemaPath = (0, path_1.join)(__dirname, "../../../shared/schemas/comm-mappings.json");
     try {
         const raw = (0, fs_1.readFileSync)(schemaPath, "utf-8");
         cachedMappings = JSON.parse(raw);
