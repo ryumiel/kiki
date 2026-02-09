@@ -39,7 +39,7 @@ const RULE_EVAL_INTERVAL_MS: u64 = 100;
 const DCS_STALE_TIMEOUT_SECS: u64 = 2;
 
 pub trait AudioPlaybackSink: Send + Sync {
-    fn write_samples(&self, pcm16_base64: &str) -> Result<(), Box<dyn std::error::Error>>;
+    fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
     fn finish(&self);
     fn flush(&self);
 }
@@ -634,18 +634,32 @@ async fn handle_agent_connection(
                                         let _ = response_tx.send(ack_json).await;
                                     }
                                     AgentEnvelope::AudioResponse { audio, sample_rate, is_final, trace_id } => {
+                                        use base64::engine::general_purpose::STANDARD;
+                                        use base64::Engine;
+
                                         let playback = {
                                             let rt = runtime.read().await;
                                             rt.audio_playback()
                                         };
 
                                         if let Some(playback) = playback {
-                                            if let Err(error) = playback.write_samples(&audio) {
-                                                eprintln!(
-                                                    "[Runtime] Audio playback failed: trace_id={}, error={}",
-                                                    trace_id.as_deref().unwrap_or("none"),
-                                                    error
-                                                );
+                                            match STANDARD.decode(&audio) {
+                                                Ok(pcm_bytes) => {
+                                                    if let Err(error) = playback.write_samples(&pcm_bytes) {
+                                                        eprintln!(
+                                                            "[Runtime] Audio playback failed: trace_id={}, error={}",
+                                                            trace_id.as_deref().unwrap_or("none"),
+                                                            error
+                                                        );
+                                                    }
+                                                }
+                                                Err(error) => {
+                                                    eprintln!(
+                                                        "[Runtime] Base64 decode failed: trace_id={}, error={}",
+                                                        trace_id.as_deref().unwrap_or("none"),
+                                                        error
+                                                    );
+                                                }
                                             }
                                             if is_final {
                                                 playback.finish();
@@ -684,6 +698,35 @@ async fn handle_agent_connection(
                             }
                             Err(e) => {
                                 eprintln!("[WS] Failed to deserialize envelope: {} | raw: {}", e, &text[..text.len().min(200)]);
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Binary(data))) => {
+                        use crate::adapters::transport::binary_audio::{decode, MSG_TYPE_AUDIO_DATA};
+
+                        match decode(&data) {
+                            Ok(frame) if frame.msg_type == MSG_TYPE_AUDIO_DATA => {
+                                let playback = {
+                                    let rt = runtime.read().await;
+                                    rt.audio_playback()
+                                };
+
+                                if let Some(playback) = playback {
+                                    if let Err(error) = playback.write_samples(&frame.payload) {
+                                        eprintln!("[Runtime] Audio playback failed: error={}", error);
+                                    }
+                                    if frame.is_final {
+                                        playback.finish();
+                                    }
+                                } else {
+                                    println!("[Runtime] Binary audio frame received but no playback configured");
+                                }
+                            }
+                            Ok(frame) => {
+                                eprintln!("[Runtime] Unknown binary audio msg_type: 0x{:02X}", frame.msg_type);
+                            }
+                            Err(error) => {
+                                eprintln!("[Runtime] Failed to parse binary audio frame: {}", error);
                             }
                         }
                     }

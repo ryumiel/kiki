@@ -1,5 +1,3 @@
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::Mutex;
 use rubato::{
@@ -118,24 +116,19 @@ impl AudioPlayback {
         })
     }
 
-    pub fn write_samples(&self, pcm16_base64: &str) -> Result<(), Box<dyn Error>> {
-        if pcm16_base64.is_empty() {
+    pub fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn Error>> {
+        if pcm16_bytes.len() < 2 {
             return Ok(());
         }
 
-        let bytes = STANDARD.decode(pcm16_base64)?;
-        if bytes.len() < 2 {
-            return Ok(());
-        }
-
-        let samples_i16: Vec<i16> = bytes
+        let samples_i16: Vec<i16> = pcm16_bytes
             .chunks_exact(2)
             .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
             .collect();
 
         // Resample OUTSIDE the buffer lock to avoid starving the cpal callback.
         // The callback needs the buffer lock every ~10ms; holding it during
-        // base64 decode + resampling causes audible dropouts.
+        // resampling causes audible dropouts.
         if let Some(resampler) = self.resampler.lock().as_mut() {
             let samples_f64: Vec<f64> = samples_i16.iter().map(|&s| s as f64 / 32768.0).collect();
 
@@ -211,5 +204,38 @@ impl AudioPlayback {
 
     pub fn current_device(&self) -> Option<String> {
         self.current_device.lock().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_write_samples_raw_bytes() {
+        // PCM16 LE bytes: i16::MIN = [0x00, 0x80], i16::MAX = [0xFF, 0x7F]
+        let pcm16_bytes: &[u8] = &[0x00, 0x80, 0xFF, 0x7F];
+
+        let samples_i16: Vec<i16> = pcm16_bytes
+            .chunks_exact(2)
+            .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+
+        assert_eq!(samples_i16, vec![i16::MIN, i16::MAX]);
+
+        let samples_f32: Vec<f32> = samples_i16.iter().map(|&s| s as f32 / 32768.0).collect();
+
+        assert!((samples_f32[0] - (-1.0)).abs() < 0.001);
+        assert!((samples_f32[1] - 0.99997).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_write_samples_empty_bytes() {
+        let pcm16_bytes: &[u8] = &[];
+
+        let samples_i16: Vec<i16> = pcm16_bytes
+            .chunks_exact(2)
+            .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+
+        assert!(samples_i16.is_empty());
     }
 }

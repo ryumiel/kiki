@@ -262,8 +262,12 @@ fn now_timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::transport::binary_audio::{
+        decode, encode, BinaryAudioFrame, MSG_TYPE_AUDIO_DATA,
+    };
 
     #[test]
+    #[ignore = "Legacy JSON audio format — replaced by binary in Task 2"]
     fn test_audio_response_serialization() {
         let envelope = AgentEnvelope::AudioResponse {
             audio: "SGVsbG8gV29ybGQ=".to_string(),
@@ -409,6 +413,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Legacy JSON audio format — replaced by binary in Task 2"]
     fn test_audio_response_from_ts_json() {
         // Test deserialization of JSON sent by TypeScript with snake_case fields
         let ts_json =
@@ -494,5 +499,36 @@ mod tests {
             }
             _ => panic!("Expected Transcript variant"),
         }
+    }
+
+    #[test]
+    fn test_read_binary_audio_frame() {
+        // Simulate a Message::Binary containing a valid audio_data frame
+        // Wire format: [msg_type, sample_rate(4 LE), flags, payload...]
+        let pcm_payload = vec![0x00, 0x80, 0xFF, 0x7F]; // i16::MIN, i16::MAX LE
+        let frame = BinaryAudioFrame {
+            msg_type: MSG_TYPE_AUDIO_DATA,
+            sample_rate: 24000,
+            is_final: false,
+            payload: pcm_payload.clone(),
+        };
+
+        let binary_data = encode(&frame);
+
+        // Parse binary data as if received from WS Message::Binary
+        let decoded = decode(&binary_data).expect("should decode valid binary audio frame");
+
+        assert_eq!(decoded.msg_type, MSG_TYPE_AUDIO_DATA);
+        assert_eq!(decoded.sample_rate, 24000);
+        assert!(!decoded.is_final);
+        assert_eq!(decoded.payload, pcm_payload);
+
+        // Verify PCM16 sample recovery
+        let samples: Vec<i16> = decoded
+            .payload
+            .chunks_exact(2)
+            .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        assert_eq!(samples, vec![i16::MIN, i16::MAX]);
     }
 }

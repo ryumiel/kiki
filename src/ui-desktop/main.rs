@@ -37,9 +37,9 @@ struct PlaybackHandle {
 }
 
 impl AudioPlaybackSink for PlaybackHandle {
-    fn write_samples(&self, pcm16_base64: &str) -> Result<(), Box<dyn std::error::Error>> {
+    fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         let playback = self.inner.lock();
-        playback.write_samples(pcm16_base64)
+        playback.write_samples(pcm16_bytes)
     }
 
     fn finish(&self) {
