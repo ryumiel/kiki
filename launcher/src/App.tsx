@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Overlay } from "./components/overlay";
 import * as coreApi from "./core/coreApi";
+import { getNextMsgId, updateTranscriptMessages } from "./lib/transcript-dedup";
+import type { LogMessage, TranscriptPayload } from "./lib/transcript-dedup";
 import "./App.css";
 
 // Interfaces matching Rust structs
@@ -97,14 +99,6 @@ interface Settings {
   services: ServiceSettings;
 }
 
-interface LogMessage {
-  id: number;
-  timestamp: number;
-  speaker: "Pilot" | "Jarvis" | "System";
-  text: string;
-  isFinal: boolean;
-}
-
 type Tab = "status" | "settings" | "audio" | "overlay";
 
 function App() {
@@ -127,7 +121,7 @@ function App() {
       // Also add to log
       setMessages(prev => {
         const newMsg: LogMessage = {
-          id: Date.now(),
+          id: getNextMsgId(),
           timestamp: Date.now(),
           speaker: "System",
           text: event.payload.message,
@@ -139,20 +133,8 @@ function App() {
       });
     }).then(u => unlistenOverlay = u);
 
-    // Listen for transcript events
-    listen<{text: string, speaker: string, is_final: boolean, timestamp: number}>('transcript-event', (event) => {
-      setMessages(prev => {
-        const newMsg: LogMessage = {
-          id: Date.now(),
-          timestamp: event.payload.timestamp || Date.now(),
-          speaker: event.payload.speaker as "Pilot" | "Jarvis" | "System",
-          text: event.payload.text,
-          isFinal: event.payload.is_final
-        };
-        const updated = [...prev, newMsg];
-        if (updated.length > 100) updated.shift();
-        return updated;
-      });
+    listen<TranscriptPayload>('transcript-event', (event) => {
+      setMessages(prev => updateTranscriptMessages(prev, event.payload));
     }).then(u => unlistenTranscript = u);
 
     return () => {
@@ -360,6 +342,7 @@ function App() {
         </div>
       );
     };
+    void renderProcessRow;
 
     const renderCoreServiceRow = () => {
       const proc = processStatus.find(p => p.name === "Core");
@@ -515,20 +498,6 @@ function App() {
         setPttState(updatedPtt);
       } catch (e) {
         console.error("Failed to clear PTT binding:", e);
-      }
-    };
-
-    const toggleDevPtt = async (channel: PttChannel) => {
-      const isCurrentlyPressed = devPttOverrides[channel];
-      const newState = !isCurrentlyPressed;
-      setDevPttOverrides(prev => ({
-        ...prev,
-        [channel]: newState
-      }));
-      try {
-        await invoke("simulate_ptt", { channel, pressed: newState });
-      } catch (e) {
-        console.error("Failed to simulate PTT:", e);
       }
     };
 

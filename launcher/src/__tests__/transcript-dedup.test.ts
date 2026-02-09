@@ -1,0 +1,171 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import {
+  updateTranscriptMessages,
+  resetMsgIdCounter,
+  type LogMessage,
+  type TranscriptPayload,
+} from "../lib/transcript-dedup";
+
+function makeEvent(overrides: Partial<TranscriptPayload> = {}): TranscriptPayload {
+  return {
+    text: "hello",
+    speaker: "Pilot",
+    is_final: false,
+    timestamp: 1000,
+    ...overrides,
+  };
+}
+
+describe("updateTranscriptMessages", () => {
+  beforeEach(() => {
+    resetMsgIdCounter();
+  });
+
+  it("delta arrives — creates new entry", () => {
+    const result = updateTranscriptMessages([], makeEvent({ is_final: false }));
+
+    expect(result).toHaveLength(1);
+    expect(result[0].speaker).toBe("Pilot");
+    expect(result[0].text).toBe("hello");
+    expect(result[0].isFinal).toBe(false);
+  });
+
+  it("second delta same speaker — replaces previous delta text", () => {
+    const after1 = updateTranscriptMessages([], makeEvent({ text: "hel" }));
+    const after2 = updateTranscriptMessages(after1, makeEvent({ text: "hello world" }));
+
+    expect(after2).toHaveLength(1);
+    expect(after2[0].text).toBe("hello world");
+    expect(after2[0].isFinal).toBe(false);
+  });
+
+  it("final after delta — replaces delta and marks final", () => {
+    const after1 = updateTranscriptMessages([], makeEvent({ text: "hel" }));
+    const after2 = updateTranscriptMessages(
+      after1,
+      makeEvent({ text: "hello final", is_final: true }),
+    );
+
+    expect(after2).toHaveLength(1);
+    expect(after2[0].text).toBe("hello final");
+    expect(after2[0].isFinal).toBe(true);
+  });
+
+  it("final without prior delta — creates new final entry", () => {
+    const result = updateTranscriptMessages(
+      [],
+      makeEvent({ text: "standalone final", is_final: true }),
+    );
+
+    expect(result).toHaveLength(1);
+    expect(result[0].text).toBe("standalone final");
+    expect(result[0].isFinal).toBe(true);
+  });
+
+  it("empty delta text — skipped", () => {
+    const result = updateTranscriptMessages(
+      [],
+      makeEvent({ text: "", is_final: false }),
+    );
+
+    expect(result).toHaveLength(0);
+  });
+
+  it("empty final text — NOT skipped (finals always accepted)", () => {
+    const result = updateTranscriptMessages(
+      [],
+      makeEvent({ text: "", is_final: true }),
+    );
+
+    expect(result).toHaveLength(1);
+    expect(result[0].text).toBe("");
+    expect(result[0].isFinal).toBe(true);
+  });
+
+  it("pilot delta + jarvis delta interleaved — separate entries", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "pilot partial" }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "jarvis partial" }));
+
+    expect(msgs).toHaveLength(2);
+    expect(msgs[0].speaker).toBe("Pilot");
+    expect(msgs[0].text).toBe("pilot partial");
+    expect(msgs[1].speaker).toBe("Jarvis");
+    expect(msgs[1].text).toBe("jarvis partial");
+  });
+
+  it("interleaved pilot+jarvis with finals — correct dedup per speaker", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "p delta" }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "j delta" }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "p final", is_final: true }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "j final", is_final: true }));
+
+    expect(msgs).toHaveLength(2);
+    expect(msgs[0]).toMatchObject({ speaker: "Pilot", text: "p final", isFinal: true });
+    expect(msgs[1]).toMatchObject({ speaker: "Jarvis", text: "j final", isFinal: true });
+  });
+
+  it("100+ messages — oldest trimmed", () => {
+    let msgs: LogMessage[] = [];
+    for (let i = 0; i < 101; i++) {
+      msgs = updateTranscriptMessages(
+        msgs,
+        makeEvent({ text: `msg-${i}`, is_final: true, speaker: "Pilot" }),
+      );
+    }
+
+    expect(msgs).toHaveLength(100);
+    expect(msgs[0].text).toBe("msg-1");
+    expect(msgs[99].text).toBe("msg-100");
+  });
+
+  it("null speaker defaults to Unknown", () => {
+    const result = updateTranscriptMessages(
+      [],
+      makeEvent({ speaker: null, text: "mystery" }),
+    );
+
+    expect(result[0].speaker).toBe("Unknown");
+  });
+
+  it("null is_final treated as false", () => {
+    const result = updateTranscriptMessages(
+      [],
+      makeEvent({ is_final: null }),
+    );
+
+    expect(result[0].isFinal).toBe(false);
+  });
+
+  it("does not mutate the input array", () => {
+    const original: LogMessage[] = [];
+    const result = updateTranscriptMessages(original, makeEvent());
+
+    expect(original).toHaveLength(0);
+    expect(result).toHaveLength(1);
+  });
+
+  it("monotonic IDs are strictly increasing", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ text: "a", is_final: true }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ text: "b", is_final: true }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ text: "c", is_final: true }));
+
+    const ids = msgs.map(m => m.id);
+    expect(ids[0]).toBeLessThan(ids[1]);
+    expect(ids[1]).toBeLessThan(ids[2]);
+  });
+
+  it("full 4-event xAI sequence produces exactly 2 messages", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "req partial", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "request final", is_final: true }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "resp partial", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "response final", is_final: true }));
+
+    expect(msgs).toHaveLength(2);
+    expect(msgs[0]).toMatchObject({ speaker: "Pilot", text: "request final", isFinal: true });
+    expect(msgs[1]).toMatchObject({ speaker: "Jarvis", text: "response final", isFinal: true });
+  });
+});
