@@ -606,77 +606,82 @@ async fn handle_agent_connection(
             msg = read.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if let Ok(envelope) = serde_json::from_str::<AgentEnvelope>(&text) {
-                            match envelope {
-                                AgentEnvelope::Handshake { version, role } => {
-                                    if version != CONTRACT_VERSION {
-                                        println!("[WS] Version mismatch: {} vs {}", version, CONTRACT_VERSION);
-                                        agent_connected.store(false, Ordering::SeqCst);
-                                        break;
+                        match serde_json::from_str::<AgentEnvelope>(&text) {
+                            Ok(envelope) => {
+                                match envelope {
+                                    AgentEnvelope::Handshake { version, role } => {
+                                        if version != CONTRACT_VERSION {
+                                            println!("[WS] Version mismatch: {} vs {}", version, CONTRACT_VERSION);
+                                            agent_connected.store(false, Ordering::SeqCst);
+                                            break;
+                                        }
+                                        println!("[WS] Client handshake: role={}", role);
+                                        if role == "agent" {
+                                            agent_connected.store(true, Ordering::SeqCst);
+                                        }
                                     }
-                                    println!("[WS] Client handshake: role={}", role);
-                                    if role == "agent" {
-                                        agent_connected.store(true, Ordering::SeqCst);
+                                    AgentEnvelope::ToolRequest { payload } => {
+                                        let mut rt = runtime.write().await;
+                                        let response = rt.process_tool_request(payload);
+                                        let response_envelope = AgentEnvelope::ToolResponse { payload: response };
+                                        let response_json = serde_json::to_string(&response_envelope).unwrap();
+                                        let _ = response_tx.send(response_json).await;
                                     }
-                                }
-                                AgentEnvelope::ToolRequest { payload } => {
-                                    let mut rt = runtime.write().await;
-                                    let response = rt.process_tool_request(payload);
-                                    let response_envelope = AgentEnvelope::ToolResponse { payload: response };
-                                    let response_json = serde_json::to_string(&response_envelope).unwrap();
-                                    let _ = response_tx.send(response_json).await;
-                                }
-                                AgentEnvelope::Health { timestamp } => {
-                                    let ack = AgentEnvelope::HealthAck { timestamp };
-                                    let ack_json = serde_json::to_string(&ack).unwrap();
-                                    let _ = response_tx.send(ack_json).await;
-                                }
-                                AgentEnvelope::AudioResponse { audio, sample_rate, is_final, trace_id } => {
-                                    let playback = {
-                                        let rt = runtime.read().await;
-                                        rt.audio_playback()
-                                    };
+                                    AgentEnvelope::Health { timestamp } => {
+                                        let ack = AgentEnvelope::HealthAck { timestamp };
+                                        let ack_json = serde_json::to_string(&ack).unwrap();
+                                        let _ = response_tx.send(ack_json).await;
+                                    }
+                                    AgentEnvelope::AudioResponse { audio, sample_rate, is_final, trace_id } => {
+                                        let playback = {
+                                            let rt = runtime.read().await;
+                                            rt.audio_playback()
+                                        };
 
-                                    if let Some(playback) = playback {
-                                        if let Err(error) = playback.write_samples(&audio) {
-                                            eprintln!(
-                                                "[Runtime] Audio playback failed: trace_id={}, error={}",
-                                                trace_id.as_deref().unwrap_or("none"),
-                                                error
+                                        if let Some(playback) = playback {
+                                            if let Err(error) = playback.write_samples(&audio) {
+                                                eprintln!(
+                                                    "[Runtime] Audio playback failed: trace_id={}, error={}",
+                                                    trace_id.as_deref().unwrap_or("none"),
+                                                    error
+                                                );
+                                            }
+                                            if is_final {
+                                                playback.flush();
+                                            }
+                                        } else {
+                                            println!(
+                                                "[Runtime] Audio response received but no playback configured: {} bytes, {}Hz, final={}",
+                                                audio.len(),
+                                                sample_rate,
+                                                is_final
                                             );
                                         }
-                                        if is_final {
-                                            playback.flush();
-                                        }
-                                    } else {
-                                        println!(
-                                            "[Runtime] Audio response received but no playback configured: {} bytes, {}Hz, final={}",
-                                            audio.len(),
-                                            sample_rate,
-                                            is_final
-                                        );
                                     }
+                                    AgentEnvelope::Transcript { text, speaker, is_final } => {
+                                        println!("[Runtime] Received transcript: speaker={:?}, final={:?}, text={}", speaker, is_final, text);
+                                        
+                                        let event = TranscriptEvent {
+                                            text: text.clone(),
+                                            speaker: speaker.clone(),
+                                            is_final: is_final,
+                                            timestamp: std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                                .unwrap_or_default()
+                                                .as_millis() as u64,
+                                        };
+                                        
+                                        let _ = transcript_tx.send(event);
+                                    }
+                                    AgentEnvelope::AgentStatus { state } => {
+                                        println!("[Runtime] Agent status: {}", state);
+                                        let _ = agent_status_tx.send(state);
+                                    }
+                                    _ => {}
                                 }
-                                AgentEnvelope::Transcript { text, speaker, is_final } => {
-                                    println!("[Runtime] Received transcript: speaker={:?}, final={:?}, text={}", speaker, is_final, text);
-                                    
-                                    let event = TranscriptEvent {
-                                        text: text.clone(),
-                                        speaker: speaker.clone(),
-                                        is_final: is_final,
-                                        timestamp: std::time::SystemTime::now()
-                                            .duration_since(std::time::UNIX_EPOCH)
-                                            .unwrap_or_default()
-                                            .as_millis() as u64,
-                                    };
-                                    
-                                    let _ = transcript_tx.send(event);
-                                }
-                                AgentEnvelope::AgentStatus { state } => {
-                                    println!("[Runtime] Agent status: {}", state);
-                                    let _ = agent_status_tx.send(state);
-                                }
-                                _ => {}
+                            }
+                            Err(e) => {
+                                eprintln!("[WS] Failed to deserialize envelope: {} | raw: {}", e, &text[..text.len().min(200)]);
                             }
                         }
                     }
