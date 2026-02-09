@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import WebSocket from "ws";
 import { AgentCoordinator } from "./coordinator";
 import { CONTRACT_VERSION } from "../contracts/index";
+import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
 
 vi.mock("ws", () => {
   const MockWebSocket = vi.fn();
@@ -32,29 +33,46 @@ function createConnectedCoordinator(): {
 
 describe("AgentCoordinator", () => {
   describe("sendAudioResponse", () => {
-    it("sends correctly formatted audio_response envelope to Core WS", () => {
+    it("sends binary frame instead of JSON", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
+      // i16::MIN (0x0080 LE) + i16::MAX (0xFF7F LE)
+      const base64Audio = Buffer.from([0x00, 0x80, 0xFF, 0x7F]).toString("base64");
 
-      coordinator.sendAudioResponse("SGVsbG8=", 24000, false);
+      coordinator.sendAudioResponse(base64Audio, 24000, false);
 
       expect(mockSend).toHaveBeenCalledTimes(1);
-      const sent = JSON.parse(mockSend.mock.calls[0][0]);
-      expect(sent.type).toBe("audio_response");
-      expect(sent.audio).toBe("SGVsbG8=");
-      expect(sent.sample_rate).toBe(24000);
-      expect(sent.is_final).toBe(false);
+      const sentData = mockSend.mock.calls[0][0];
+      expect(Buffer.isBuffer(sentData)).toBe(true);
+      expect(sentData[0]).toBe(MSG_TYPE_AUDIO_DATA);
+      expect(sentData.readUInt32LE(1)).toBe(24000);
+      expect(sentData[5]).toBe(0x00);
+      expect(sentData.length).toBe(6 + 4);
+      expect(sentData[6]).toBe(0x00);
+      expect(sentData[7]).toBe(0x80);
+      expect(sentData[8]).toBe(0xFF);
+      expect(sentData[9]).toBe(0x7F);
     });
 
-    it("sends final audio_response with isFinal true", () => {
+    it("sends is_final flag in binary frame", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
       coordinator.sendAudioResponse("", 24000, true);
 
       expect(mockSend).toHaveBeenCalledTimes(1);
-      const sent = JSON.parse(mockSend.mock.calls[0][0]);
-      expect(sent.type).toBe("audio_response");
-      expect(sent.audio).toBe("");
-      expect(sent.is_final).toBe(true);
+      const sentData = mockSend.mock.calls[0][0];
+      expect(Buffer.isBuffer(sentData)).toBe(true);
+      expect(sentData[0]).toBe(MSG_TYPE_AUDIO_DATA);
+      expect(sentData.readUInt32LE(1)).toBe(24000);
+      expect(sentData[5]).toBe(0x01);
+    });
+
+    it("sends header-only frame with empty audio on final", () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+
+      coordinator.sendAudioResponse("", 24000, true);
+
+      const sentData = mockSend.mock.calls[0][0];
+      expect(sentData.length).toBe(6);
     });
 
     it("does nothing when Core WS is not connected", () => {

@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import WebSocket from "ws";
 
 import { CONTRACT_VERSION, Intent, ToolRequest, ToolResponse, BlockedReason } from "../contracts/index";
+import { encodeBinaryAudioFrame, MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
 
 export type ToolRequestCallback = (request: ToolRequest) => void;
 export type ToolResponseHandler = (response: ToolResponse) => void;
@@ -152,14 +153,9 @@ export class AgentCoordinator {
       return;
     }
 
-    this.coreSocket.send(
-      JSON.stringify({
-        type: "audio_response",
-        audio,
-        sample_rate: sampleRate,
-        is_final: isFinal,
-      })
-    );
+    const pcm16Bytes = audio ? Buffer.from(audio, "base64") : Buffer.alloc(0);
+    const frame = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_DATA, sampleRate, isFinal, pcm16Bytes);
+    this.coreSocket.send(frame);
   }
 
   sendTranscript(text: string, speaker: string, isFinal: boolean): void {
