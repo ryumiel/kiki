@@ -105,10 +105,12 @@ function App() {
   const [activeTab, setActiveTab] = useState<Tab>("status");
   const [overlayState, setOverlayState] = useState<{message: string, timestamp: number, duration?: number} | null>(null);
   const [messages, setMessages] = useState<LogMessage[]>([]);
+  const [agentStatus, setAgentStatus] = useState<"idle" | "listening" | "processing" | "responding">("idle");
 
   useEffect(() => {
     let unlistenOverlay: (() => void) | undefined;
     let unlistenTranscript: (() => void) | undefined;
+    let unlistenAgentStatus: (() => void) | undefined;
     
     // Listen for overlay messages (tool execution, etc)
     listen<{message: string, duration?: number}>('overlay-trigger', (event) => {
@@ -137,11 +139,62 @@ function App() {
       setMessages(prev => updateTranscriptMessages(prev, event.payload));
     }).then(u => unlistenTranscript = u);
 
+    listen<{ state: "idle" | "listening" | "processing" | "responding" }>('agent-status', (event) => {
+      const { state } = event.payload;
+      setAgentStatus(state);
+      
+      setMessages(prev => {
+        const updated = [...prev];
+        const lastMsg = updated[updated.length - 1];
+        
+        if (lastMsg?.isStatus) {
+            updated.pop();
+        }
+
+        if (state === "listening") {
+            updated.push({
+                id: getNextMsgId(),
+                timestamp: Date.now(),
+                speaker: "System",
+                text: "Listening...",
+                isFinal: false,
+                isStatus: true
+            });
+        } else if (state === "processing") {
+             updated.push({
+                id: getNextMsgId(),
+                timestamp: Date.now(),
+                speaker: "Jarvis",
+                text: "Thinking...",
+                isFinal: false,
+                isStatus: true
+            });
+        } else if (state === "responding") {
+            const currentLast = updated[updated.length - 1];
+            if (!currentLast || currentLast.speaker !== "Jarvis" || currentLast.isStatus) {
+                 updated.push({
+                    id: getNextMsgId(),
+                    timestamp: Date.now(),
+                    speaker: "Jarvis",
+                    text: "Responding...",
+                    isFinal: false,
+                    isStatus: true
+                });
+            }
+        }
+        
+        if (updated.length > 100) updated.shift();
+        return updated;
+      });
+    }).then(u => unlistenAgentStatus = u);
+
     return () => {
       if (unlistenOverlay) unlistenOverlay();
       if (unlistenTranscript) unlistenTranscript();
+      if (unlistenAgentStatus) unlistenAgentStatus();
     };
   }, []);
+
 
   const [settings, setSettings] = useState<Settings | null>(null);
   const [processStatus, setProcessStatus] = useState<ProcessStatus[]>([]);
@@ -698,13 +751,22 @@ function App() {
         <div className="dashboard-grid">
           {/* Panel 1: Jarvis Message Log */}
           <div className="panel log-panel">
+            <div className={`status-bar ${agentStatus}`}>
+              <div className="status-indicator"></div>
+              <div className="status-text">
+                {agentStatus === "idle" && "Ready"}
+                {agentStatus === "listening" && "Listening..."}
+                {agentStatus === "processing" && "Thinking..."}
+                {agentStatus === "responding" && "Speaking..."}
+              </div>
+            </div>
             <h2>Jarvis Message Log</h2>
             <div className="message-log">
               {messages.length === 0 ? (
                 <div className="empty-log">No messages yet...</div>
               ) : (
                 messages.map((msg, i) => (
-                  <div key={msg.id + i} className={`log-entry ${msg.speaker.toLowerCase()}`}>
+                  <div key={msg.id + i} className={`log-entry ${msg.speaker.toLowerCase()} ${msg.isStatus ? 'status-entry' : ''}`}>
                     <span className="timestamp">
                       [{new Date(msg.timestamp).toLocaleTimeString([], {hour12: false, hour: '2-digit', minute:'2-digit', second:'2-digit'})}]
                     </span>
@@ -715,6 +777,7 @@ function App() {
               )}
             </div>
           </div>
+
 
           {/* Panel 2: PTT & Audio Status */}
           <div className="panel status-panel">

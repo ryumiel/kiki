@@ -17,6 +17,7 @@ export interface LogMessage {
   speaker: "Pilot" | "Jarvis" | "System";
   text: string;
   isFinal: boolean;
+  isStatus?: boolean;
 }
 
 export interface TranscriptPayload {
@@ -67,6 +68,7 @@ export function updateTranscriptMessages(
       text,
       timestamp,
       isFinal,
+      isStatus: false,
     };
   } else {
     updated.push({
@@ -75,6 +77,7 @@ export function updateTranscriptMessages(
       speaker,
       text,
       isFinal,
+      isStatus: false,
     });
   }
 
