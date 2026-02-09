@@ -196,7 +196,7 @@ function setAgentState(newState: typeof agentState): void {
 
 startAudioServer({
   port: audioPort,
-  onAudio: (audioChunk, channel, isLast) => {
+  onAudio: (audioBuffer, channel, isLast) => {
     if (!xaiClient || channel?.recipient_type !== "JarvisDirect") return;
 
     if (xaiClient.getStatus().state !== "connected") {
@@ -206,8 +206,7 @@ startAudioServer({
       return;
     }
 
-    const pcm16 = new Int16Array(audioChunk);
-    const base64Audio = Buffer.from(pcm16.buffer).toString("base64");
+    const base64Audio = audioBuffer.toString("base64");
 
     if (!pttActive && !isLast) {
       xaiClient.updateChannelContext(channel);

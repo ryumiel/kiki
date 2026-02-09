@@ -15,11 +15,10 @@ describe("Audio PTT Deduplication", () => {
     const channel = { recipient_type: "JarvisDirect" };
     let pttActive = false;
 
-    const onAudio = (audioChunk: number[], ch: typeof channel, isLast: boolean) => {
+    const onAudio = (audioBuffer: Buffer, ch: typeof channel, isLast: boolean) => {
       if (!xaiClient || ch?.recipient_type !== "JarvisDirect") return;
 
-      const pcm16 = new Int16Array(audioChunk);
-      const base64Audio = Buffer.from(pcm16.buffer).toString("base64");
+      const base64Audio = audioBuffer.toString("base64");
 
       if (!pttActive && !isLast) {
         xaiClient.updateChannelContext(ch);
@@ -36,10 +35,10 @@ describe("Audio PTT Deduplication", () => {
       }
     };
 
-    onAudio([1, 2, 3], channel, false);
-    onAudio([4, 5, 6], channel, false);
-    onAudio([7, 8, 9], channel, false);
-    onAudio([10, 11, 12], channel, true);
+    onAudio(Buffer.from([1, 2, 3]), channel, false);
+    onAudio(Buffer.from([4, 5, 6]), channel, false);
+    onAudio(Buffer.from([7, 8, 9]), channel, false);
+    onAudio(Buffer.from([10, 11, 12]), channel, true);
 
     expect(mockUpdateChannelContext).toHaveBeenCalledTimes(1);
     expect(mockUpdateChannelContext).toHaveBeenCalledWith(channel);
@@ -61,11 +60,10 @@ describe("Audio PTT Deduplication", () => {
     const channel = { recipient_type: "JarvisDirect" };
     let pttActive = false;
 
-    const onAudio = (audioChunk: number[], ch: typeof channel, isLast: boolean) => {
+    const onAudio = (audioBuffer: Buffer, ch: typeof channel, isLast: boolean) => {
       if (!xaiClient || ch?.recipient_type !== "JarvisDirect") return;
 
-      const pcm16 = new Int16Array(audioChunk);
-      const base64Audio = Buffer.from(pcm16.buffer).toString("base64");
+      const base64Audio = audioBuffer.toString("base64");
 
       if (!pttActive && !isLast) {
         xaiClient.updateChannelContext(ch);
@@ -82,13 +80,13 @@ describe("Audio PTT Deduplication", () => {
       }
     };
 
-    onAudio([1, 2, 3], channel, false);
-    onAudio([4, 5, 6], channel, true);
+    onAudio(Buffer.from([1, 2, 3]), channel, false);
+    onAudio(Buffer.from([4, 5, 6]), channel, true);
 
     expect(mockUpdateChannelContext).toHaveBeenCalledTimes(1);
 
-    onAudio([7, 8, 9], channel, false);
-    onAudio([10, 11, 12], channel, true);
+    onAudio(Buffer.from([7, 8, 9]), channel, false);
+    onAudio(Buffer.from([10, 11, 12]), channel, true);
 
     expect(mockUpdateChannelContext).toHaveBeenCalledTimes(2);
     expect(mockCommitAndRespond).toHaveBeenCalledTimes(2);
@@ -109,11 +107,10 @@ describe("Audio PTT Deduplication", () => {
     const channel = { recipient_type: "JarvisDirect" };
     let pttActive = false;
 
-    const onAudio = (audioChunk: number[], ch: typeof channel, isLast: boolean) => {
+    const onAudio = (audioBuffer: Buffer, ch: typeof channel, isLast: boolean) => {
       if (!xaiClient || ch?.recipient_type !== "JarvisDirect") return;
 
-      const pcm16 = new Int16Array(audioChunk);
-      const base64Audio = Buffer.from(pcm16.buffer).toString("base64");
+      const base64Audio = audioBuffer.toString("base64");
 
       if (!pttActive && !isLast) {
         xaiClient.updateChannelContext(ch);
@@ -131,7 +128,7 @@ describe("Audio PTT Deduplication", () => {
       }
     };
 
-    onAudio([1, 2, 3], channel, false);
+    onAudio(Buffer.from([1, 2, 3]), channel, false);
 
     expect(logSpy).toHaveBeenCalledWith("[xAI] Channel context updated:", "JarvisDirect");
     logSpy.mockRestore();

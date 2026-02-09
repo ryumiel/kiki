@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { encodeBinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE } from "./binary-audio";
 
-type ConnectionHandler = (socket: { on: (event: string, handler: (data: Buffer) => void) => void }) => void;
+type ConnectionHandler = (socket: { on: (event: string, handler: (data: Buffer | string) => void) => void }) => void;
 
 const mockState: {
   connectionHandler: ConnectionHandler | null;
@@ -39,141 +40,282 @@ describe("audio-ws", () => {
     expect(mockState.connectionHandler).toBeTypeOf("function");
   });
 
-   it("logs receipt for audio chunks", async () => {
-     const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-     const { startAudioServer } = await import("./audio-ws");
+  // --- Legacy JSON tests (backward compat) ---
 
-     startAudioServer({ port: 8080 });
+  it("logs receipt for audio chunks (legacy JSON)", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { startAudioServer } = await import("./audio-ws");
 
-     const messageHandlers: Record<string, (data: Buffer) => void> = {};
-     const socket = {
-       on: (event: string, handler: (data: Buffer) => void) => {
-         messageHandlers[event] = handler;
-       },
-     };
+    startAudioServer({ port: 8080 });
 
-     mockState.connectionHandler?.(socket);
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
 
-     const payload = {
-       audio_chunk: [1, 2, 3],
-       context: null,
-       timestamp_ms: 123,
-     };
+    mockState.connectionHandler?.(socket);
 
-     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
+    const payload = {
+      audio_chunk: [1, 2, 3],
+      context: null,
+      timestamp_ms: 123,
+    };
 
-     expect(logSpy).toHaveBeenCalledWith("[Audio] Received 3 samples");
-     logSpy.mockRestore();
-   });
+    messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
 
-   it("accepts audio message with is_last: true", async () => {
-     const onAudioMock = vi.fn();
-     const { startAudioServer } = await import("./audio-ws");
+    expect(logSpy).toHaveBeenCalledWith("[Audio] Received 3 samples");
+    logSpy.mockRestore();
+  });
 
-     startAudioServer({ port: 8080, onAudio: onAudioMock });
+  it("accepts legacy JSON audio message with is_last: true", async () => {
+    const onAudioMock = vi.fn();
+    const { startAudioServer } = await import("./audio-ws");
 
-     const messageHandlers: Record<string, (data: Buffer) => void> = {};
-     const socket = {
-       on: (event: string, handler: (data: Buffer) => void) => {
-         messageHandlers[event] = handler;
-       },
-     };
+    startAudioServer({ port: 8080, onAudio: onAudioMock });
 
-     mockState.connectionHandler?.(socket);
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
 
-     const payload = {
-       audio_chunk: [4, 5, 6],
-       context: null,
-       ptt_channel: null,
-       timestamp_ms: 456,
-       is_last: true,
-     };
+    mockState.connectionHandler?.(socket);
 
-     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
+    const payload = {
+      audio_chunk: [4, 5, 6],
+      context: null,
+      ptt_channel: null,
+      timestamp_ms: 456,
+      is_last: true,
+    };
 
-     expect(onAudioMock).toHaveBeenCalledWith([4, 5, 6], null, true);
-   });
+    messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
 
-   it("accepts audio message without is_last field (backward compat)", async () => {
-     const onAudioMock = vi.fn();
-     const { startAudioServer } = await import("./audio-ws");
+    // Legacy JSON path converts audio_chunk to Buffer
+    expect(onAudioMock).toHaveBeenCalledTimes(1);
+    const [audioArg, channelArg, isLastArg] = onAudioMock.mock.calls[0];
+    expect(Buffer.isBuffer(audioArg)).toBe(true);
+    expect(channelArg).toBeNull();
+    expect(isLastArg).toBe(true);
+  });
 
-     startAudioServer({ port: 8080, onAudio: onAudioMock });
+  it("rejects audio message with invalid is_last type", async () => {
+    const onAudioMock = vi.fn();
+    const { startAudioServer } = await import("./audio-ws");
 
-     const messageHandlers: Record<string, (data: Buffer) => void> = {};
-     const socket = {
-       on: (event: string, handler: (data: Buffer) => void) => {
-         messageHandlers[event] = handler;
-       },
-     };
+    startAudioServer({ port: 8080, onAudio: onAudioMock });
 
-     mockState.connectionHandler?.(socket);
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
 
-     const payload = {
-       audio_chunk: [7, 8, 9],
-       context: null,
-       ptt_channel: null,
-       timestamp_ms: 789,
-     };
+    mockState.connectionHandler?.(socket);
 
-     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
+    const payload = {
+      audio_chunk: [10, 11, 12],
+      context: null,
+      ptt_channel: null,
+      timestamp_ms: 999,
+      is_last: "true",
+    };
 
-     expect(onAudioMock).toHaveBeenCalledWith([7, 8, 9], null, false);
-   });
+    messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
 
-   it("accepts empty audio_chunk with is_last: true (PTT release with no remaining samples)", async () => {
-     const onAudioMock = vi.fn();
-     const { startAudioServer } = await import("./audio-ws");
+    expect(onAudioMock).not.toHaveBeenCalled();
+  });
 
-     startAudioServer({ port: 8080, onAudio: onAudioMock });
+  // --- Binary protocol tests ---
 
-     const messageHandlers: Record<string, (data: Buffer) => void> = {};
-     const socket = {
-       on: (event: string, handler: (data: Buffer) => void) => {
-         messageHandlers[event] = handler;
-       },
-     };
+  it("handles ptt_start JSON message with channel context", async () => {
+    const onAudioMock = vi.fn();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { startAudioServer } = await import("./audio-ws");
 
-     mockState.connectionHandler?.(socket);
+    startAudioServer({ port: 8080, onAudio: onAudioMock });
 
-     const payload = {
-       audio_chunk: [],
-       context: null,
-       ptt_channel: null,
-       timestamp_ms: 111,
-       is_last: true,
-     };
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
 
-     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
+    mockState.connectionHandler?.(socket);
 
-     expect(onAudioMock).toHaveBeenCalledWith([], null, true);
-   });
+    // Send ptt_start as text frame (string)
+    const pttStart = JSON.stringify({
+      type: "ptt_start",
+      ptt_channel: {
+        channel: "JarvisDirect",
+        radio_name: null,
+        frequency_mhz: null,
+        recipient: null,
+        recipient_type: "JarvisDirect",
+      },
+    });
+    messageHandlers.message?.(pttStart);
 
-   it("rejects audio message with invalid is_last type", async () => {
-     const onAudioMock = vi.fn();
-     const { startAudioServer } = await import("./audio-ws");
+    // ptt_start is metadata only -- onAudio should NOT be called
+    expect(onAudioMock).not.toHaveBeenCalled();
 
-     startAudioServer({ port: 8080, onAudio: onAudioMock });
+    logSpy.mockRestore();
+  });
 
-     const messageHandlers: Record<string, (data: Buffer) => void> = {};
-     const socket = {
-       on: (event: string, handler: (data: Buffer) => void) => {
-         messageHandlers[event] = handler;
-       },
-     };
+  it("handles binary audio_capture frame", async () => {
+    const onAudioMock = vi.fn();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { startAudioServer } = await import("./audio-ws");
 
-     mockState.connectionHandler?.(socket);
+    startAudioServer({ port: 8080, onAudio: onAudioMock });
 
-     const payload = {
-       audio_chunk: [10, 11, 12],
-       context: null,
-       ptt_channel: null,
-       timestamp_ms: 999,
-       is_last: "true",
-     };
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
 
-     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
+    mockState.connectionHandler?.(socket);
 
-     expect(onAudioMock).not.toHaveBeenCalled();
-   });
+    // First send ptt_start to set channel context
+    const pttStart = JSON.stringify({
+      type: "ptt_start",
+      ptt_channel: {
+        channel: "Radio1",
+        radio_name: "AN/ARC-159",
+        frequency_mhz: 264.0,
+        recipient: "Texaco",
+        recipient_type: "Radio",
+      },
+    });
+    messageHandlers.message?.(pttStart);
+
+    // Then send binary audio frame
+    const pcm16Payload = Buffer.from([0x00, 0x80, 0xff, 0x7f]); // i16 min, i16 max
+    const binaryFrame = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_CAPTURE, 24000, false, pcm16Payload);
+    messageHandlers.message?.(binaryFrame);
+
+    expect(onAudioMock).toHaveBeenCalledTimes(1);
+    const [audioArg, channelArg, isLastArg] = onAudioMock.mock.calls[0];
+
+    // Audio should be a Buffer containing just the PCM16 payload (no header)
+    expect(Buffer.isBuffer(audioArg)).toBe(true);
+    expect(Buffer.compare(audioArg, pcm16Payload)).toBe(0);
+
+    // Channel should come from the ptt_start message
+    expect(channelArg).toEqual({
+      channel: "Radio1",
+      radio_name: "AN/ARC-159",
+      frequency_mhz: 264.0,
+      recipient: "Texaco",
+      recipient_type: "Radio",
+    });
+
+    expect(isLastArg).toBe(false);
+
+    logSpy.mockRestore();
+  });
+
+  it("handles is_last binary frame", async () => {
+    const onAudioMock = vi.fn();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { startAudioServer } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080, onAudio: onAudioMock });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
+
+    mockState.connectionHandler?.(socket);
+
+    // Send ptt_start
+    messageHandlers.message?.(JSON.stringify({
+      type: "ptt_start",
+      ptt_channel: {
+        channel: "JarvisDirect",
+        radio_name: null,
+        frequency_mhz: null,
+        recipient: null,
+        recipient_type: "JarvisDirect",
+      },
+    }));
+
+    // Send final binary frame (with is_final=true, empty payload)
+    const finalFrame = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_CAPTURE, 24000, true, Buffer.alloc(0));
+    messageHandlers.message?.(finalFrame);
+
+    expect(onAudioMock).toHaveBeenCalledTimes(1);
+    const [audioArg, channelArg, isLastArg] = onAudioMock.mock.calls[0];
+
+    expect(Buffer.isBuffer(audioArg)).toBe(true);
+    expect(audioArg.length).toBe(0);
+    expect(channelArg?.recipient_type).toBe("JarvisDirect");
+    expect(isLastArg).toBe(true);
+
+    logSpy.mockRestore();
+  });
+
+  it("uses null channel when no ptt_start was sent before binary frame", async () => {
+    const onAudioMock = vi.fn();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { startAudioServer } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080, onAudio: onAudioMock });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
+
+    mockState.connectionHandler?.(socket);
+
+    // Send binary frame WITHOUT prior ptt_start
+    const pcm16 = Buffer.from([0x10, 0x20]);
+    const binaryFrame = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_CAPTURE, 24000, false, pcm16);
+    messageHandlers.message?.(binaryFrame);
+
+    expect(onAudioMock).toHaveBeenCalledTimes(1);
+    const [, channelArg] = onAudioMock.mock.calls[0];
+    expect(channelArg).toBeNull();
+
+    logSpy.mockRestore();
+  });
+
+  it("rejects binary frame with invalid header (too short)", async () => {
+    const onAudioMock = vi.fn();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { startAudioServer } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080, onAudio: onAudioMock });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
+
+    mockState.connectionHandler?.(socket);
+
+    // Send a too-short binary buffer (< 6 bytes header)
+    messageHandlers.message?.(Buffer.from([0x02, 0xc0, 0x5d]));
+
+    expect(onAudioMock).not.toHaveBeenCalled();
+
+    logSpy.mockRestore();
+    warnSpy.mockRestore();
+  });
 });

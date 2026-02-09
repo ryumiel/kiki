@@ -1,8 +1,9 @@
 import { WebSocketServer } from "ws";
+import { decodeBinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE } from "./binary-audio";
 
 type AudioServerOptions = {
   port: number;
-  onAudio?: (audioChunk: number[], channel: PttChannelContext | null, isLast: boolean) => void;
+  onAudio?: (audioBuffer: Buffer, channel: PttChannelContext | null, isLast: boolean) => void;
 };
 
 /** Mirrors Rust PttChannel enum variants. */
@@ -86,29 +87,77 @@ export const startAudioServer = (options: AudioServerOptions): void => {
   const server = new WebSocketServer({ port });
 
   server.on("connection", (socket) => {
+    let currentChannel: PttChannelContext | null = null;
+
     socket.on("message", (data) => {
-      let payload: unknown;
-
-      try {
-        payload = JSON.parse(data.toString());
-      } catch {
+      if (typeof data === "string") {
+        handleTextMessage(data, options, (ch) => { currentChannel = ch; });
         return;
       }
 
-      if (!isAudioMessage(payload)) {
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+
+      if (isJsonBuffer(buf)) {
+        handleTextMessage(buf.toString(), options, (ch) => { currentChannel = ch; });
         return;
       }
 
-      if (payload.ptt_channel) {
-         console.log(formatChannelLog(payload.ptt_channel));
-       }
-       console.log(`[Audio] Received ${payload.audio_chunk.length} samples`);
+      const decoded = decodeBinaryAudioFrame(buf);
+      if (!decoded || decoded.msgType !== MSG_TYPE_AUDIO_CAPTURE) {
+        return;
+      }
 
-       if (options.onAudio) {
-         options.onAudio(payload.audio_chunk, payload.ptt_channel, payload.is_last ?? false);
-       }
+      console.log(`[Audio] Received ${decoded.payload.length / 2} samples (binary)`);
+
+      if (options.onAudio) {
+        options.onAudio(decoded.payload, currentChannel, decoded.isFinal);
+      }
     });
   });
 
   console.log(`Audio WS server listening on :${port}`);
 };
+
+function isJsonBuffer(buf: Buffer): boolean {
+  if (buf.length === 0) return false;
+  const first = buf[0];
+  return first === 0x7b || first === 0x5b; // '{' or '['
+}
+
+function handleTextMessage(
+  text: string,
+  options: AudioServerOptions,
+  setChannel: (ch: PttChannelContext | null) => void,
+): void {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return;
+  }
+
+  if (payload && typeof payload === "object" && (payload as { type?: string }).type === "ptt_start") {
+    const pttMsg = payload as { ptt_channel?: PttChannelContext };
+    const channel = pttMsg.ptt_channel ?? null;
+    setChannel(channel);
+    if (channel) {
+      console.log(formatChannelLog(channel));
+    }
+    return;
+  }
+
+  if (!isAudioMessage(payload)) {
+    return;
+  }
+
+  if (payload.ptt_channel) {
+    console.log(formatChannelLog(payload.ptt_channel));
+  }
+  console.log(`[Audio] Received ${payload.audio_chunk.length} samples`);
+
+  if (options.onAudio) {
+    const pcm16 = new Int16Array(payload.audio_chunk);
+    const buf = Buffer.from(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
+    options.onAudio(buf, payload.ptt_channel, payload.is_last ?? false);
+  }
+}

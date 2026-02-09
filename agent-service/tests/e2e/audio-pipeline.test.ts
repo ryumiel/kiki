@@ -10,7 +10,7 @@ import { expect, test, vi, beforeAll, afterAll } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
 import WebSocket from "ws";
-import type { AudioMessage, PttChannelContext } from "../../src/transport/audio-ws";
+import type { PttChannelContext } from "../../src/transport/audio-ws";
 
 const WAV_FILE_PATH = join(__dirname, "../../test-data/ready_to_takeoff.wav");
 const AUDIO_WS_URL = "ws://localhost:8080/audio";
@@ -59,7 +59,7 @@ function createAudioMessage(
   samples: Int16Array,
   isLast: boolean,
   channel: PttChannelContext | null = null
-): AudioMessage {
+): { audio: number[]; ptt_channel: PttChannelContext; is_last: boolean } {
   return {
     audio: Array.from(samples),
     ptt_channel: channel || {
