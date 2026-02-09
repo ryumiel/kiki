@@ -570,7 +570,7 @@ Parallel Speedup: ~30% faster than pure sequential
 
 ---
 
-- [ ] 4. Path A Sender: Update Launcher stream.rs to send binary audio frames (TDD)
+- [x] 4. Path A Sender: Update Launcher stream.rs to send binary audio frames (TDD)
 
   **What to do**:
 
