@@ -1,24 +1,20 @@
 use crate::audio::capture::AudioCapture;
 use crate::ptt::channel::PttChannelContext;
 use futures_util::SinkExt;
-use naval_aviation_core::context::ContextSnapshot;
-use serde::{Deserialize, Serialize};
+use naval_aviation_core::transport::binary_audio::{encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE};
+use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex as TokioMutex;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct AudioMessage {
-    pub audio_chunk: Vec<i16>,
-    pub context: Option<ContextSnapshot>,
-    pub ptt_channel: Option<PttChannelContext>,
-    pub timestamp_ms: u64,
-    #[serde(default)]
-    pub is_last: bool,
+#[derive(Serialize)]
+struct PttStartMessage {
+    #[serde(rename = "type")]
+    msg_type: String,
+    ptt_channel: Option<PttChannelContext>,
 }
 
 pub struct BridgeClient {
@@ -58,57 +54,60 @@ impl BridgeClient {
 
         let preroll = self.audio_capture.on_ptt_press();
 
-        let context: Option<ContextSnapshot> = None;
-
-        let audio_msg = AudioMessage {
-            audio_chunk: preroll,
-            context,
-            ptt_channel: channel_context.clone(),
-            timestamp_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
-            is_last: false,
+        let ptt_start = PttStartMessage {
+            msg_type: "ptt_start".to_string(),
+            ptt_channel: channel_context,
         };
+        let ptt_start_json = serde_json::to_string(&ptt_start)
+            .map_err(|e| format!("Serialization error: {}", e))?;
 
         {
             let mut ws_stream = ws_stream_arc.lock().await;
-            let encoded = serde_json::to_vec(&audio_msg)
-                .map_err(|e| format!("Serialization error: {}", e))?;
             ws_stream
-                .send(Message::Binary(encoded))
+                .send(Message::Text(ptt_start_json))
+                .await
+                .map_err(|e| format!("Send error: {}", e))?;
+        }
+
+        let preroll_bytes: Vec<u8> = preroll.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let preroll_frame = BinaryAudioFrame {
+            msg_type: MSG_TYPE_AUDIO_CAPTURE,
+            sample_rate: 24000,
+            is_final: false,
+            payload: preroll_bytes,
+        };
+        let preroll_binary = encode(&preroll_frame);
+
+        {
+            let mut ws_stream = ws_stream_arc.lock().await;
+            ws_stream
+                .send(Message::Binary(preroll_binary))
                 .await
                 .map_err(|e| format!("Send error: {}", e))?;
         }
 
         let streaming = self.streaming.clone();
         let audio_capture = self.audio_capture.clone();
-        let chunk_channel_context = channel_context.clone();
 
         tokio::spawn(async move {
             while streaming.load(Ordering::SeqCst) {
                 let chunk = audio_capture.recv_chunk().await;
 
                 if let Some(audio_chunk) = chunk {
-                    let context: Option<ContextSnapshot> = None;
-
-                    let msg = AudioMessage {
-                        audio_chunk,
-                        context,
-                        ptt_channel: chunk_channel_context.clone(),
-                        timestamp_ms: SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as u64,
-                        is_last: false,
+                    let audio_bytes: Vec<u8> =
+                        audio_chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
+                    let frame = BinaryAudioFrame {
+                        msg_type: MSG_TYPE_AUDIO_CAPTURE,
+                        sample_rate: 24000,
+                        is_final: false,
+                        payload: audio_bytes,
                     };
+                    let binary = encode(&frame);
 
-                    if let Ok(encoded) = serde_json::to_vec(&msg) {
-                        let mut ws_stream = ws_stream_arc.lock().await;
-                        if let Err(e) = ws_stream.send(Message::Binary(encoded)).await {
-                            eprintln!("Failed to send audio chunk: {}", e);
-                            break;
-                        }
+                    let mut ws_stream = ws_stream_arc.lock().await;
+                    if let Err(e) = ws_stream.send(Message::Binary(binary)).await {
+                        eprintln!("Failed to send audio chunk: {}", e);
+                        break;
                     }
                 } else {
                     break;
@@ -121,102 +120,142 @@ impl BridgeClient {
 
     pub async fn stop_audio_streaming(&mut self) {
         self.streaming.store(false, Ordering::SeqCst);
+        self.channel_context = None;
 
         let remaining_samples = self.audio_capture.on_ptt_release();
 
         if let Some(ws_stream_arc) = self.ws_stream.as_ref() {
-            let context: Option<ContextSnapshot> = None;
-
-            let audio_msg = AudioMessage {
-                audio_chunk: remaining_samples,
-                context,
-                ptt_channel: self.channel_context.take(),
-                timestamp_ms: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
-                is_last: true,
+            let remaining_bytes: Vec<u8> = remaining_samples
+                .iter()
+                .flat_map(|s| s.to_le_bytes())
+                .collect();
+            let final_frame = BinaryAudioFrame {
+                msg_type: MSG_TYPE_AUDIO_CAPTURE,
+                sample_rate: 24000,
+                is_final: true,
+                payload: remaining_bytes,
             };
+            let final_binary = encode(&final_frame);
 
             let mut ws_stream = ws_stream_arc.lock().await;
-            if let Ok(encoded) = serde_json::to_vec(&audio_msg) {
-                let _ = ws_stream.send(Message::Binary(encoded)).await;
-            }
+            let _ = ws_stream.send(Message::Binary(final_binary)).await;
         }
-
-        // Keep WebSocket open for reuse across multiple PTT press/release cycles.
-        // The spawned task will exit cleanly when streaming flag is false.
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use naval_aviation_core::transport::binary_audio::{decode, MSG_TYPE_AUDIO_CAPTURE};
 
     #[test]
-    fn test_audio_message_serde_with_is_last_true() {
-        let msg = AudioMessage {
-            audio_chunk: vec![1, 2, 3],
-            context: None,
+    fn test_ptt_start_message_is_json() {
+        let ptt_start = PttStartMessage {
+            msg_type: "ptt_start".to_string(),
             ptt_channel: None,
-            timestamp_ms: 1234567890,
-            is_last: true,
         };
 
-        let json = serde_json::to_string(&msg).expect("Serialization failed");
-        let deserialized: AudioMessage =
-            serde_json::from_str(&json).expect("Deserialization failed");
+        let json = serde_json::to_string(&ptt_start).expect("Serialization failed");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(deserialized.audio_chunk, vec![1, 2, 3]);
-        assert_eq!(deserialized.timestamp_ms, 1234567890);
-        assert!(deserialized.is_last);
+        assert_eq!(parsed["type"], "ptt_start");
+        assert!(parsed["ptt_channel"].is_null());
     }
 
     #[test]
-    fn test_audio_message_serde_with_is_last_false() {
-        let msg = AudioMessage {
-            audio_chunk: vec![4, 5, 6],
-            context: None,
-            ptt_channel: None,
-            timestamp_ms: 9876543210,
-            is_last: false,
+    fn test_ptt_start_message_with_channel_context() {
+        let ctx = PttChannelContext {
+            channel: crate::ptt::PttChannel::Radio1,
+            radio_name: Some("UHF".to_string()),
+            frequency_mhz: Some(265.0),
+            recipient: Some("Texaco".to_string()),
+            recipient_type: crate::ptt::channel::RecipientType::Radio,
         };
 
-        let json = serde_json::to_string(&msg).expect("Serialization failed");
-        let deserialized: AudioMessage =
-            serde_json::from_str(&json).expect("Deserialization failed");
+        let ptt_start = PttStartMessage {
+            msg_type: "ptt_start".to_string(),
+            ptt_channel: Some(ctx),
+        };
 
-        assert_eq!(deserialized.audio_chunk, vec![4, 5, 6]);
-        assert_eq!(deserialized.timestamp_ms, 9876543210);
-        assert!(!deserialized.is_last);
+        let json = serde_json::to_string(&ptt_start).expect("Serialization failed");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(parsed["type"], "ptt_start");
+        assert!(parsed["ptt_channel"].is_object());
     }
 
     #[test]
-    fn test_audio_message_serde_backward_compat_missing_is_last() {
-        let json = r#"{"audio_chunk":[7,8,9],"context":null,"ptt_channel":null,"timestamp_ms":5555555555}"#;
-        let deserialized: AudioMessage =
-            serde_json::from_str(json).expect("Deserialization failed");
+    fn test_audio_chunks_are_binary_frames() {
+        let samples: Vec<i16> = vec![100, -200, 300];
+        let audio_bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
 
-        assert_eq!(deserialized.audio_chunk, vec![7, 8, 9]);
-        assert_eq!(deserialized.timestamp_ms, 5555555555);
-        assert!(!deserialized.is_last);
+        let frame = naval_aviation_core::transport::binary_audio::BinaryAudioFrame {
+            msg_type: MSG_TYPE_AUDIO_CAPTURE,
+            sample_rate: 24000,
+            is_final: false,
+            payload: audio_bytes.clone(),
+        };
+
+        let encoded = naval_aviation_core::transport::binary_audio::encode(&frame);
+
+        assert_eq!(encoded[0], 0x02);
+        assert_eq!(&encoded[1..5], &24000u32.to_le_bytes());
+        assert_eq!(encoded[5], 0x00);
+
+        let decoded = decode(&encoded).expect("decode should succeed");
+        assert_eq!(decoded.payload, audio_bytes);
+        assert!(!decoded.is_final);
     }
 
     #[test]
-    fn test_is_last_true_with_empty_audio_chunk_is_valid() {
-        let msg = AudioMessage {
-            audio_chunk: vec![],
-            context: None,
-            ptt_channel: None,
-            timestamp_ms: 1234567890,
-            is_last: true,
+    fn test_ptt_release_sends_binary_final() {
+        let samples: Vec<i16> = vec![42, -42];
+        let audio_bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+
+        let frame = naval_aviation_core::transport::binary_audio::BinaryAudioFrame {
+            msg_type: MSG_TYPE_AUDIO_CAPTURE,
+            sample_rate: 24000,
+            is_final: true,
+            payload: audio_bytes.clone(),
         };
 
-        let json = serde_json::to_string(&msg).expect("Serialization failed");
-        let deserialized: AudioMessage =
-            serde_json::from_str(&json).expect("Deserialization failed");
+        let encoded = naval_aviation_core::transport::binary_audio::encode(&frame);
 
-        assert!(deserialized.audio_chunk.is_empty());
-        assert!(deserialized.is_last);
+        assert_eq!(encoded[5], 0x01);
+
+        let decoded = decode(&encoded).expect("decode should succeed");
+        assert!(decoded.is_final);
+        assert_eq!(decoded.msg_type, MSG_TYPE_AUDIO_CAPTURE);
+        assert_eq!(decoded.payload, audio_bytes);
+    }
+
+    #[test]
+    fn test_ptt_release_empty_payload_is_valid() {
+        let frame = naval_aviation_core::transport::binary_audio::BinaryAudioFrame {
+            msg_type: MSG_TYPE_AUDIO_CAPTURE,
+            sample_rate: 24000,
+            is_final: true,
+            payload: vec![],
+        };
+
+        let encoded = naval_aviation_core::transport::binary_audio::encode(&frame);
+
+        assert_eq!(encoded.len(), 6);
+        assert_eq!(encoded[0], 0x02);
+        assert_eq!(encoded[5], 0x01);
+
+        let decoded = decode(&encoded).expect("decode should succeed");
+        assert!(decoded.is_final);
+        assert!(decoded.payload.is_empty());
+    }
+
+    #[test]
+    fn test_i16_to_le_bytes_conversion() {
+        let samples: Vec<i16> = vec![i16::MIN, 0, i16::MAX];
+        let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+
+        assert_eq!(&bytes[0..2], &[0x00, 0x80]); // i16::MIN LE
+        assert_eq!(&bytes[2..4], &[0x00, 0x00]);
+        assert_eq!(&bytes[4..6], &[0xFF, 0x7F]); // i16::MAX LE
     }
 }
