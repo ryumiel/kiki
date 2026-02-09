@@ -281,7 +281,7 @@ export class XaiRealtimeClient {
 
         case "conversation.item.input_audio_transcription.completed":
           if (this.transcriptCallback) {
-            this.transcriptCallback(event.transcript as string, true);
+            this.transcriptCallback((event.transcript as string) ?? "", true);
           }
           break;
 
@@ -316,7 +316,7 @@ export class XaiRealtimeClient {
 
         case "response.output_audio_transcript.done":
           if (this.responseTextCallback) {
-            this.responseTextCallback(event.text as string, true);
+            this.responseTextCallback((event.text as string) ?? "", true);
           }
           break;
 

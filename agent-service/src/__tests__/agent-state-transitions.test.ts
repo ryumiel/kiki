@@ -138,4 +138,35 @@ describe("Agent state transitions", () => {
     expect(getState()).toBe("idle");
     expect(getTransitions()).toEqual(["listening", "idle"]);
   });
+
+  it("must transition out of listening on PTT release — never stays stuck (regression)", () => {
+    const { setAgentState, getState } = createStateTracker();
+
+    setAgentState("listening");
+
+    const validNextStates = ["processing", "idle"];
+    setAgentState("processing");
+
+    expect(validNextStates).toContain(getState());
+    expect(getState()).not.toBe("listening");
+  });
+
+  it("second interaction works after first completes (regression)", () => {
+    const { setAgentState, getTransitions } = createStateTracker();
+
+    setAgentState("listening");
+    setAgentState("processing");
+    setAgentState("responding");
+    setAgentState("idle");
+
+    setAgentState("listening");
+    setAgentState("processing");
+    setAgentState("responding");
+    setAgentState("idle");
+
+    expect(getTransitions()).toEqual([
+      "listening", "processing", "responding", "idle",
+      "listening", "processing", "responding", "idle",
+    ]);
+  });
 });

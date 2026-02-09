@@ -26,7 +26,8 @@ pub enum AgentEnvelope {
         payload: ToolResponse,
     },
     Transcript {
-        text: String,
+        #[serde(default)]
+        text: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         speaker: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,7 +193,7 @@ impl AgentClient {
 impl AgentSession {
     pub fn send_transcript(&mut self, text: &str) -> Result<(), Box<dyn std::error::Error>> {
         let payload = AgentEnvelope::Transcript {
-            text: text.to_string(),
+            text: Some(text.to_string()),
             speaker: None,
             is_final: None,
         };
@@ -294,7 +295,7 @@ mod tests {
     #[test]
     fn test_transcript_with_speaker_and_is_final() {
         let envelope = AgentEnvelope::Transcript {
-            text: "Texaco, Viper 1, request refuel".to_string(),
+            text: Some("Texaco, Viper 1, request refuel".to_string()),
             speaker: Some("pilot".to_string()),
             is_final: Some(true),
         };
@@ -309,7 +310,7 @@ mod tests {
                 speaker,
                 is_final,
             } => {
-                assert_eq!(text, "Texaco, Viper 1, request refuel");
+                assert_eq!(text, Some("Texaco, Viper 1, request refuel".to_string()));
                 assert_eq!(speaker, Some("pilot".to_string()));
                 assert_eq!(is_final, Some(true));
             }
@@ -320,7 +321,7 @@ mod tests {
     #[test]
     fn test_transcript_without_optional_fields() {
         let envelope = AgentEnvelope::Transcript {
-            text: "Simple transcript".to_string(),
+            text: Some("Simple transcript".to_string()),
             speaker: None,
             is_final: None,
         };
@@ -335,7 +336,7 @@ mod tests {
                 speaker,
                 is_final,
             } => {
-                assert_eq!(text, "Simple transcript");
+                assert_eq!(text, Some("Simple transcript".to_string()));
                 assert_eq!(speaker, None);
                 assert_eq!(is_final, None);
             }
@@ -445,7 +446,7 @@ mod tests {
                 speaker,
                 is_final,
             } => {
-                assert_eq!(text, "Copy that");
+                assert_eq!(text, Some("Copy that".to_string()));
                 assert_eq!(speaker, Some("Jarvis".to_string()));
                 assert_eq!(is_final, Some(true));
             }
@@ -466,9 +467,30 @@ mod tests {
                 speaker,
                 is_final,
             } => {
-                assert_eq!(text, "Partial text");
+                assert_eq!(text, Some("Partial text".to_string()));
                 assert_eq!(speaker, Some("Pilot".to_string()));
                 assert_eq!(is_final, None);
+            }
+            _ => panic!("Expected Transcript variant"),
+        }
+    }
+
+    #[test]
+    fn test_transcript_from_ts_json_no_text() {
+        // Test deserialization of final transcript with no text field (xAI done event)
+        let ts_json = r#"{"type":"transcript","speaker":"jarvis","is_final":true}"#;
+        let deserialized: AgentEnvelope =
+            serde_json::from_str(ts_json).expect("Failed to deserialize TS JSON");
+
+        match deserialized {
+            AgentEnvelope::Transcript {
+                text,
+                speaker,
+                is_final,
+            } => {
+                assert_eq!(text, None);
+                assert_eq!(speaker, Some("jarvis".to_string()));
+                assert_eq!(is_final, Some(true));
             }
             _ => panic!("Expected Transcript variant"),
         }

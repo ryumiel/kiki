@@ -63,14 +63,20 @@ export function updateTranscriptMessages(
   }
 
   if (pendingIdx !== -1) {
+    const resolvedText = isFinal
+      ? (text || updated[pendingIdx].text)
+      : (updated[pendingIdx].text + text);
     updated[pendingIdx] = {
       ...updated[pendingIdx],
-      text: isFinal ? text : (updated[pendingIdx].text + text),
+      text: resolvedText,
       timestamp,
       isFinal,
       isStatus: false,
     };
   } else {
+    if (isFinal && text === "") {
+      return messages;
+    }
     updated.push({
       id: getNextMsgId(),
       timestamp,

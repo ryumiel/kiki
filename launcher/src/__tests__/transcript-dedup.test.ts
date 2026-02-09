@@ -71,15 +71,23 @@ describe("updateTranscriptMessages", () => {
     expect(result).toHaveLength(0);
   });
 
-  it("empty final text — NOT skipped (finals always accepted)", () => {
+  it("empty final text with no pending — skipped (no entry to close)", () => {
     const result = updateTranscriptMessages(
       [],
       makeEvent({ text: "", is_final: true }),
     );
 
-    expect(result).toHaveLength(1);
-    expect(result[0].text).toBe("");
-    expect(result[0].isFinal).toBe(true);
+    expect(result).toHaveLength(0);
+  });
+
+  it("empty final text with pending — closes pending entry keeping accumulated text", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "Hello there" }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "", is_final: true }));
+
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].text).toBe("Hello there");
+    expect(msgs[0].isFinal).toBe(true);
   });
 
   it("pilot delta + jarvis delta interleaved — separate entries", () => {
@@ -191,6 +199,45 @@ describe("updateTranscriptMessages", () => {
     expect(msgs[0].text).toBe("Texaco, Viper 1, request refuel");
     expect(msgs[0].speaker).toBe("Pilot");
     expect(msgs[0].isFinal).toBe(true);
+  });
+
+  it("xAI lifecycle: deltas + empty-text final keeps accumulated text (regression)", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "Good day, pilot.", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: " How can I help?", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "", is_final: true }));
+
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].text).toBe("Good day, pilot. How can I help?");
+    expect(msgs[0].isFinal).toBe(true);
+  });
+
+  it("xAI lifecycle: second response creates new entry after first is finalized (regression)", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "First response.", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "", is_final: true }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "Second response.", is_final: false }));
+
+    expect(msgs).toHaveLength(2);
+    expect(msgs[0].text).toBe("First response.");
+    expect(msgs[0].isFinal).toBe(true);
+    expect(msgs[1].text).toBe("Second response.");
+    expect(msgs[1].isFinal).toBe(false);
+  });
+
+  it("pilot and jarvis full lifecycle produces 2 clean entries (regression)", () => {
+    let msgs: LogMessage[] = [];
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: " Good day service.", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: " Good day service.", is_final: true }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "Good day, pilot.", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: " Jarvis here.", is_final: false }));
+    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Jarvis", text: "", is_final: true }));
+
+    expect(msgs).toHaveLength(2);
+    expect(msgs[0].text).toBe(" Good day service.");
+    expect(msgs[0].isFinal).toBe(true);
+    expect(msgs[1].text).toBe("Good day, pilot. Jarvis here.");
+    expect(msgs[1].isFinal).toBe(true);
   });
 
   it("new speaker turn after final creates separate entry", () => {

@@ -108,19 +108,31 @@ function App() {
   const [agentStatus, setAgentStatus] = useState<"idle" | "listening" | "processing" | "responding">("idle");
 
   useEffect(() => {
-    let unlistenOverlay: (() => void) | undefined;
-    let unlistenTranscript: (() => void) | undefined;
-    let unlistenAgentStatus: (() => void) | undefined;
-    
-    // Listen for overlay messages (tool execution, etc)
-    listen<{message: string, duration?: number}>('overlay-trigger', (event) => {
+    let cancelled = false;
+    const unlisteners: (() => void)[] = [];
+
+    const safeSubscribe = <T,>(
+      eventName: string,
+      handler: (event: { payload: T }) => void,
+    ) => {
+      listen<T>(eventName, (event) => {
+        if (!cancelled) handler(event);
+      }).then(unlisten => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlisteners.push(unlisten);
+        }
+      });
+    };
+
+    safeSubscribe<{message: string, duration?: number}>('overlay-trigger', (event) => {
       setOverlayState({
         message: event.payload.message,
         duration: event.payload.duration,
         timestamp: Date.now()
       });
       
-      // Also add to log
       setMessages(prev => {
         const newMsg: LogMessage = {
           id: getNextMsgId(),
@@ -133,13 +145,13 @@ function App() {
         if (updated.length > 100) updated.shift();
         return updated;
       });
-    }).then(u => unlistenOverlay = u);
+    });
 
-    listen<TranscriptPayload>('transcript-event', (event) => {
+    safeSubscribe<TranscriptPayload>('transcript-event', (event) => {
       setMessages(prev => updateTranscriptMessages(prev, event.payload));
-    }).then(u => unlistenTranscript = u);
+    });
 
-    listen<{ state: "idle" | "listening" | "processing" | "responding" }>('agent-status', (event) => {
+    safeSubscribe<{ state: "idle" | "listening" | "processing" | "responding" }>('agent-status', (event) => {
       const { state } = event.payload;
       setAgentStatus(state);
       
@@ -186,12 +198,11 @@ function App() {
         if (updated.length > 100) updated.shift();
         return updated;
       });
-    }).then(u => unlistenAgentStatus = u);
+    });
 
     return () => {
-      if (unlistenOverlay) unlistenOverlay();
-      if (unlistenTranscript) unlistenTranscript();
-      if (unlistenAgentStatus) unlistenAgentStatus();
+      cancelled = true;
+      unlisteners.forEach(u => u());
     };
   }, []);
 
@@ -751,13 +762,14 @@ function App() {
         <div className="dashboard-grid">
           {/* Panel 1: Jarvis Message Log */}
           <div className="panel log-panel">
-            <div className={`status-bar ${agentStatus}`}>
+            <div className={`status-bar ${agentConnected ? agentStatus : "disconnected"}`}>
               <div className="status-indicator"></div>
               <div className="status-text">
-                {agentStatus === "idle" && "Ready"}
-                {agentStatus === "listening" && "Listening..."}
-                {agentStatus === "processing" && "Thinking..."}
-                {agentStatus === "responding" && "Speaking..."}
+                {!agentConnected && "Agent Disconnected"}
+                {agentConnected && agentStatus === "idle" && "Ready"}
+                {agentConnected && agentStatus === "listening" && "Listening..."}
+                {agentConnected && agentStatus === "processing" && "Thinking..."}
+                {agentConnected && agentStatus === "responding" && "Speaking..."}
               </div>
             </div>
             <h2>Jarvis Message Log</h2>

@@ -121,6 +121,34 @@ describe("audio-ws", () => {
      expect(onAudioMock).toHaveBeenCalledWith([7, 8, 9], null, false);
    });
 
+   it("accepts empty audio_chunk with is_last: true (PTT release with no remaining samples)", async () => {
+     const onAudioMock = vi.fn();
+     const { startAudioServer } = await import("./audio-ws");
+
+     startAudioServer({ port: 8080, onAudio: onAudioMock });
+
+     const messageHandlers: Record<string, (data: Buffer) => void> = {};
+     const socket = {
+       on: (event: string, handler: (data: Buffer) => void) => {
+         messageHandlers[event] = handler;
+       },
+     };
+
+     mockState.connectionHandler?.(socket);
+
+     const payload = {
+       audio_chunk: [],
+       context: null,
+       ptt_channel: null,
+       timestamp_ms: 111,
+       is_last: true,
+     };
+
+     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
+
+     expect(onAudioMock).toHaveBeenCalledWith([], null, true);
+   });
+
    it("rejects audio message with invalid is_last type", async () => {
      const onAudioMock = vi.fn();
      const { startAudioServer } = await import("./audio-ws");

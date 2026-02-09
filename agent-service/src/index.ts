@@ -39,7 +39,7 @@ if (xaiConfig) {
 
   client.onResponseText((text, isFinal) => {
     setAgentState("responding");
-    coordinator.sendTranscript(text, "jarvis", isFinal);
+    coordinator.sendTranscript(text || "", "jarvis", isFinal);
   });
 
   client.onResponseDone(() => {
@@ -149,6 +149,7 @@ if (xaiConfig) {
     })
     .then(() => {
       console.log("xAI Realtime connected, status:", client.getStatus());
+      setAgentState("idle");
     })
     .catch((error) => {
       console.warn("Connection failed:", error.message);
@@ -197,6 +198,13 @@ startAudioServer({
   port: audioPort,
   onAudio: (audioChunk, channel, isLast) => {
     if (!xaiClient || channel?.recipient_type !== "JarvisDirect") return;
+
+    if (xaiClient.getStatus().state !== "connected") {
+      if (!isLast) {
+        console.warn("[Audio] xAI not connected yet, dropping audio");
+      }
+      return;
+    }
 
     const pcm16 = new Int16Array(audioChunk);
     const base64Audio = Buffer.from(pcm16.buffer).toString("base64");

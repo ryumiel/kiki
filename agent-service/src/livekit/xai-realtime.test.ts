@@ -140,6 +140,34 @@ describe("XaiRealtimeClient", () => {
       expect(responseTextCallback).toHaveBeenCalledWith("Hello world", true);
     });
 
+    it("handles response.output_audio_transcript.done with undefined text (xAI omits field)", () => {
+      const { client } = createConnectedClient();
+      const responseTextCallback = vi.fn();
+      client.onResponseText(responseTextCallback);
+
+      (client as any).handleMessage(
+        JSON.stringify({
+          type: "response.output_audio_transcript.done",
+        })
+      );
+
+      expect(responseTextCallback).toHaveBeenCalledWith("", true);
+    });
+
+    it("handles conversation.item.input_audio_transcription.completed with undefined transcript", () => {
+      const { client } = createConnectedClient();
+      const transcriptCallback = vi.fn();
+      client.onTranscript(transcriptCallback);
+
+      (client as any).handleMessage(
+        JSON.stringify({
+          type: "conversation.item.input_audio_transcription.completed",
+        })
+      );
+
+      expect(transcriptCallback).toHaveBeenCalledWith("", true);
+    });
+
     it("handles conversation.item.input_audio_transcription.completed", () => {
       const { client } = createConnectedClient();
       const transcriptCallback = vi.fn();

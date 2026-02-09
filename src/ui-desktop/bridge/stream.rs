@@ -124,25 +124,23 @@ impl BridgeClient {
 
         let remaining_samples = self.audio_capture.on_ptt_release();
 
-        if !remaining_samples.is_empty() {
-            if let Some(ws_stream_arc) = self.ws_stream.as_ref() {
-                let context: Option<ContextSnapshot> = None;
+        if let Some(ws_stream_arc) = self.ws_stream.as_ref() {
+            let context: Option<ContextSnapshot> = None;
 
-                let audio_msg = AudioMessage {
-                    audio_chunk: remaining_samples,
-                    context,
-                    ptt_channel: self.channel_context.take(),
-                    timestamp_ms: SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64,
-                    is_last: true,
-                };
+            let audio_msg = AudioMessage {
+                audio_chunk: remaining_samples,
+                context,
+                ptt_channel: self.channel_context.take(),
+                timestamp_ms: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
+                is_last: true,
+            };
 
-                let mut ws_stream = ws_stream_arc.lock().await;
-                if let Ok(encoded) = serde_json::to_vec(&audio_msg) {
-                    let _ = ws_stream.send(Message::Binary(encoded)).await;
-                }
+            let mut ws_stream = ws_stream_arc.lock().await;
+            if let Ok(encoded) = serde_json::to_vec(&audio_msg) {
+                let _ = ws_stream.send(Message::Binary(encoded)).await;
             }
         }
 
@@ -195,13 +193,30 @@ mod tests {
 
     #[test]
     fn test_audio_message_serde_backward_compat_missing_is_last() {
-        // Test that old messages without is_last field deserialize with default (false)
         let json = r#"{"audio_chunk":[7,8,9],"context":null,"ptt_channel":null,"timestamp_ms":5555555555}"#;
         let deserialized: AudioMessage =
             serde_json::from_str(json).expect("Deserialization failed");
 
         assert_eq!(deserialized.audio_chunk, vec![7, 8, 9]);
         assert_eq!(deserialized.timestamp_ms, 5555555555);
-        assert!(!deserialized.is_last); // Should default to false
+        assert!(!deserialized.is_last);
+    }
+
+    #[test]
+    fn test_is_last_true_with_empty_audio_chunk_is_valid() {
+        let msg = AudioMessage {
+            audio_chunk: vec![],
+            context: None,
+            ptt_channel: None,
+            timestamp_ms: 1234567890,
+            is_last: true,
+        };
+
+        let json = serde_json::to_string(&msg).expect("Serialization failed");
+        let deserialized: AudioMessage =
+            serde_json::from_str(&json).expect("Deserialization failed");
+
+        assert!(deserialized.audio_chunk.is_empty());
+        assert!(deserialized.is_last);
     }
 }
