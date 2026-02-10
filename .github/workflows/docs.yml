@@ -25,9 +25,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
-          fetch-depth: 1
+
+      - name: Checkout public submodules
+        run: git submodule update --init --depth 1 third_party/dcs-bios
 
       - name: Link check with lychee
         uses: lycheeverse/lychee-action@v2
@@ -45,12 +45,7 @@ jobs:
         uses: DavidAnson/markdownlint-cli2-action@v22
         with:
           config: .markdownlint.json
-          globs: |
-            docs/**/*.md
-            *.md
-            agent-service/**/*.md
-            launcher/**/*.md
-            contracts/**/*.md
+          globs: '**/*.md'
 
   validate-docs:
     name: Validate Documentation
@@ -60,9 +55,10 @@ jobs:
         working-directory: agent-service
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
-          fetch-depth: 1
+
+      - name: Checkout public submodules
+        run: git submodule update --init --depth 1 third_party/dcs-bios
+        working-directory: ${{ github.workspace }}
 
       - uses: actions/setup-node@v4
         with:
