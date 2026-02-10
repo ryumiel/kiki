@@ -37,4 +37,4 @@ cargo run --bin naval-aviation-core
 cd launcher && npm run tauri dev
 ```
 
-For more details on internal data flow, see [architecture.md](architecture.md).
+For more details on internal data flow, see [Architecture Overview](arch/overview.md).
