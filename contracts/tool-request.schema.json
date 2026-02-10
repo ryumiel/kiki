@@ -11,17 +11,17 @@
       "type": "string"
     },
     "payload": {
-      "type": "object",
+      "type": ["object", "null"],
       "additionalProperties": true
     },
     "contextId": {
       "type": "string"
     },
     "traceId": {
-      "type": "string"
+      "type": ["string", "null"]
     },
     "timestamp": {
-      "type": "string",
+      "type": ["string", "null"],
       "format": "date-time"
     }
   },
