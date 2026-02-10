@@ -38,10 +38,10 @@ cd launcher && npm install && npm run tauri dev
 ## Architecture
 
 ```
-┌───────────────────────────┐       WebSocket       ┌─────────────────────┐
+┌───────────────────────────┐  WebSocket :7200     ┌─────────────────────┐
 │       Jarvis App          │◄────────────────────►│   Agent Service     │
-│  (Tauri + Core Library)   │       JSON IPC        │   (Node/TypeScript) │
-└─────────────┬─────────────┘                       └──────────┬──────────┘
+│  (Tauri + Core Library)   │  JSON IPC / Audio    │   (Node/TypeScript) │
+└─────────────┬─────────────┘      :8080           └──────────┬──────────┘
               │                                                │
               ▼                                                ▼
 ┌───────────────────────────┐                       ┌─────────────────────┐

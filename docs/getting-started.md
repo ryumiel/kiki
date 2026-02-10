@@ -35,8 +35,8 @@ sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
 # Audio (cpal/ALSA)
 sudo apt install libasound2-dev pkg-config
 
-# PTT Input (evdev)
-# User must be in 'input' group for keyboard/mouse capture:
+# PTT Input (gilrs)
+# User must be in 'input' group for joystick/gamepad capture:
 sudo usermod -aG input $USER
 # Log out and back in for group change to take effect
 ```
@@ -242,7 +242,7 @@ With xAI configured, try these voice commands:
 **Checklist:**
 1. Is core running and listening on port 7200?
 2. Check firewall rules for localhost WebSocket
-3. Try: `curl http://127.0.0.1:7200/health`
+3. Try: `curl http://127.0.0.1:7201/health`
 
 ### Overlay/Launcher Not Visible
 

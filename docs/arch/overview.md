@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** February 2026 (Migration to `/docs/arch/`)
+> **Last Updated:** February 10, 2026 (Architecture audit fixes)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Jarvis".
 
@@ -29,13 +29,17 @@ The system follows a **Library + wrappers architecture** with a separate AI orch
 │  └───────────────────┬─────────────────────────────────────────────────────┘│
 └──────────────────────┼──────────────────────────────────────┼───────────────┘
                        │                                      │
-              WebSocket (JSON IPC :7200)             UDP Multicast
-              WebSocket (Audio :8080)                         │
-                       │                                      │
-                       ▼                                      ▼
+        ┌──────────────┼──────────────┐                       │
+        │              │              │                       │
+   WS:7200        HTTP:7201      WS:7210              UDP:5010 (Multicast)
+   (JSON IPC)    (REST API)   (Agent WS)                      │
+        │              │              │                       ▼
+        ▼              ▼              ▼                       ▼
 ┌─────────────────────────────┐               ┌─────────────────────────────┐
 │     Agent Service           │               │        DCS World            │
 │     (AI/Voice)              │               │        (DCS-BIOS)           │
+│                             │               │        (VAICOM Lua)         │
+│                             │               │        (DCS Lua TCP:44100)  │
 └──────────────┬──────────────┘               └─────────────────────────────┘
                │
                ▼
@@ -43,6 +47,8 @@ The system follows a **Library + wrappers architecture** with a separate AI orch
 │    LiveKit + xAI Grok       │
 │    (Realtime Voice)         │
 └─────────────────────────────┘
+
+Audio Streaming: WS:8080 (PTT-gated audio from Launcher to Agent)
 ```
 
 ---
@@ -93,16 +99,20 @@ DCS World                                     Jarvis App (Core Library)
                                                └─────────────────┘
 ```
 
+**Additional Data Paths:**
+- **DCS Lua TCP (port 44100)**: Bidirectional channel for mission events, comm commands, and Jester AIRIO control. See `src/adapters/dcs_lua/`.
+- **VAICOM Integration**: State and event listeners on ports 33491-33492, 44111. Enables comm menu automation and message interception. See [VAICOM docs](../vaicom/README.md).
+
 ---
 
 ## Audio Playback Pipeline
 
-The Core resamples and plays xAI TTS audio (24kHz PCM16 mono) through the system output device:
+The Core resamples and plays xAI TTS audio (24kHz PCM16 mono) through the system output device. The Agent Service sends audio using **binary WebSocket frames** (not JSON base64) for efficiency; see [Binary Frame Layout](../ipc/core-agent.md#binary-frame-layout) for the frame structure.
 
 ```
 Agent Service                     Core (playback.rs)                 cpal Output
    │                                  │                                  │
-   │  audio_response (base64 PCM16)   │                                  │
+   │  audio_response (binary frame)   │                                  │
    ├─────────────────────────────────►│ decode + resample (24k→device)   │
    │                                  │ push to VecDeque<f32>            │
    │                                  │                    ──────────────►│ callback
@@ -114,6 +124,7 @@ Agent Service                     Core (playback.rs)                 cpal Output
 ```
 
 Key design decisions:
+- Audio frames use binary WebSocket frames with 6-byte header (msg_type, sample_rate, flags) followed by raw PCM16 payload.
 - Resampling uses `rubato::SincFixedIn` (480-sample chunks at 24kHz).
 - Buffer lock is held only during final push, not during resampling, to avoid starving the ~10ms audio callback.
 - `finish()` drains remaining samples at end-of-response; `flush()` discards immediately (for PTT interruption).
@@ -121,6 +132,7 @@ Key design decisions:
 ## Authoritative Resources
 
 - **Communication Protocol**: See [IPC Documentation](../ipc/core-agent.md) for WebSocket and JSON schema details.
+- **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, and `/v1/command` endpoints. See `src/api/server.rs`.
 - **Audio Streaming**: See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for PTT-gated audio streaming with channel context.
 - **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). **Do not restate schema fields here.**
 - **VAICOM Integration**: Detailed protocol and integration notes are in [docs/vaicom/README.md](../vaicom/README.md).

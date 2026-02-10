@@ -11,13 +11,22 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 - [Audio Response (DEPRECATED FOR IPC)](../../contracts/audio-response.schema.json)
 
 ## Message Types
+- **handshake**: Sent by both Core and Agent Service at connection start to negotiate protocol version and identify role. Contains `version` (contract version) and `role` ("core" or "agent").
 - **tool_request**: Sent by the Agent Service to request a system action (e.g., "Reset Seat", "Toggle Overlay"). Payload: [ToolRequest](../../contracts/tool-request.schema.json).
 - **tool_response**: Sent by the Core to acknowledge or return results of a tool execution. Payload: [ToolResponse](../../contracts/tool-response.schema.json).
 - **overlay**: Sent by the Core to update the desktop/VR overlay state (e.g., comm cards, checklist progress). Payload: [OverlayPayload](../../contracts/overlay-payload.schema.json).
 - **transcript**: Sent by the Agent Service to relay voice transcription. Includes optional `speaker` (e.g., "pilot", "rio") and `isFinal` (boolean) fields to indicate speaker role and whether transcription is complete.
-- **audio_data**: Sent by the Agent Service to stream synthesized voice audio to the Core. Uses binary WebSocket frames. See [Audio Response Streaming](#audio-response-streaming) for the binary frame specification.
+- **audio_data**: Sent by the Agent Service to stream synthesized voice audio to the Core. Uses binary WebSocket frames. See [Audio Response Streaming](#audio-response-streaming) for the binary frame specification. **Note**: Legacy JSON `audio_response` is deprecated in favor of binary frames.
+- **health**: Sent by the Agent Service to the Core as a periodic keepalive probe. Contains `timestamp` field.
+- **health_ack**: Sent by the Core in response to a `health` message. Contains matching `timestamp` field.
+- **agent_status**: Sent by the Agent Service to report its operational state (e.g., "ready", "processing", "error"). Contains `state` field with status string.
 
 ## Sequences
+
+### Handshake Sequence
+1. Core sends `handshake` with `version` and `role: "core"`.
+2. Agent Service receives and validates version; sends `handshake` with `role: "agent"`.
+3. Core validates Agent version and role; connection is established. If version mismatch, connection is terminated.
 
 ### Tool Execution
 1. Agent Service sends a `tool_request` with a unique `traceId`.

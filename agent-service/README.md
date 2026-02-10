@@ -13,6 +13,11 @@ The Agent Service acts primarily as a WebSocket client to the Core.
 - **Protocol**: JSON IPC with `{ type, payload }` envelope.
 - **Contracts**: Governed by [contracts/](../contracts/).
 
+## Servers
+The Agent Service runs two WebSocket servers:
+- **Agent WS** (port 7210): Receives tool requests and state updates from the Core.
+- **Audio WS** (port 8080): Streams PTT-gated audio from the Launcher for voice processing.
+
 ## Dependencies
 - **Runtime**: Node.js 18+
 - **Key Packages**: `ws` (IPC), `ajv` (Validation), `dotenv` (Config).

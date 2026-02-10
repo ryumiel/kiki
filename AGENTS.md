@@ -40,7 +40,8 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `docs/ipc/`: WebSocket protocol and message definitions ([docs/ipc/](docs/ipc/)).
 - `docs/specs/`: Intent specifications and grading rubrics ([docs/specs/](docs/specs/)).
 - `docs/tools/`: CLI tool documentation (dcs-backup, vaicom-patcher).
-- `tests/e2e/`: End-to-end integration test suites.
+- `launcher/e2e/`: Tauri end-to-end tests (Playwright).
+- `agent-service/tests/e2e/`: Agent Service end-to-end tests.
 - `.context/`: AI-assisted deep dives and technical context ([.context/](.context/)).
 
 ## Index

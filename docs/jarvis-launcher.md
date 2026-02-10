@@ -71,7 +71,6 @@ npm run tauri build
 |  |  +-- Integrated Core Library                                        | |
 |  |  |     +-- Real-time DCS context (DCS-BIOS + VAICOM)               | |
 |  |  |     +-- Rule evaluation & tool execution                        | |
-|  |  |     +-- WebSocket server for external clients                   | |
 |  |  +-- Audio Engine (cpal + WASAPI)                                  | |
 |  |  +-- DCS Integration                                               | |
 |  |  |     +-- Auto-detection (autoupdate.cfg parsing)                 | |
@@ -86,13 +85,13 @@ npm run tauri build
 |  |  +-- Debug Overlay (subtitle, comms_card, checklist)               | |
 |  +--------------------------------------------------------------------+ |
 +-------------------------------------------------------------------------+
-         |                    |                    |
-         | WS (Context)       | WS (Audio)         | runas
-         v                    v                    v
-+------------------+  +---------------------+  +------------------------+
-| naval-aviation   |  |   agent-service     |  | elevated-helper        |
-|     -core        |<-|   (xAI/LiveKit)     |  | (DCS script install)   |
-+------------------+  +---------------------+  +------------------------+
+          |                    |
+          | WS (Audio)         | runas
+          v                    v
++---------------------+  +------------------------+
+|   agent-service     |  | elevated-helper        |
+|   (xAI/LiveKit)     |  | (DCS script install)   |
++---------------------+  +------------------------+
 ```
 
 ### Data Flow
@@ -110,7 +109,7 @@ npm run tauri build
 
 ### System Tray & Settings
 
-**Location**: `src-tauri/src/settings.rs`, `src-tauri/src/main.rs`
+**Location**: `src/ui-desktop/settings.rs`, `src/ui-desktop/main.rs`
 
 The launcher runs primarily from the system tray with an optional settings window.
 
@@ -152,7 +151,7 @@ pub struct PttSettings {
 
 ### Process Orchestration
 
-**Location**: `src-tauri/src/supervisor/`
+**Location**: `src/ui-desktop/supervisor/`
 
 Uses Windows Job Objects for crash-safe process management.
 
@@ -187,7 +186,7 @@ pub struct ProcessStatus {
 
 ### Audio Engine
 
-**Location**: `src-tauri/src/audio/`
+**Location**: `src/ui-desktop/audio/`
 
 Low-latency audio capture using `cpal` with WASAPI backend.
 
@@ -232,7 +231,7 @@ pub fn get_output_devices() -> Result<Vec<AudioDevice>, String>
 
 ### PTT (Push-To-Talk)
 
-**Location**: `src-tauri/src/ptt/`
+**Location**: `src/ui-desktop/ptt/`
 
 Multi-channel joystick input system using cross-platform `gilrs` listener.
 
@@ -293,7 +292,7 @@ The PTT handler supports a "listening mode" for capturing new joystick bindings:
 
 ### DCS Integration
 
-**Location**: `src-tauri/src/dcs/`
+**Location**: `src/ui-desktop/dcs/`
 
 Auto-detection and script management for DCS World.
 
@@ -324,53 +323,61 @@ Uses UAC elevation via `ShellExecuteExW` with `"runas"` verb.
 
 ### Context Bridge
 
-**Location**: `src-tauri/src/bridge/`
+**Location**: `src/ui-desktop/bridge/`
 
-WebSocket connection to naval-aviation-core for context enrichment.
+WebSocket client connecting to the Agent Service's audio server for PTT-gated audio streaming.
 
-**Context Cache** (`context.rs`):
-- Polls core every 100ms for fresh context
-- Pre-cached context used on PTT press (no RTT)
+**BridgeClient** (`stream.rs`):
+- Lazy connection to `ws://localhost:8080/audio` on first PTT press
+- Sends JSON `ptt_start` frame with channel context
+- Streams binary audio frames (pre-roll + continuous chunks)
+- Sends final frame with `is_final` flag on PTT release
 
 ```rust
-pub struct ContextSnapshot {
-    pub phase: String,
-    pub radio: Option<RadioState>,
-    pub recipients: Vec<String>,
-    pub callsign: Option<String>,
-    pub timestamp_ms: u64,
-    // DCS-specific
-    pub aircraft: Option<String>,
-    pub waypoint: Option<WaypointInfo>,
-    pub mission_time: Option<f64>,
+pub struct BridgeClient {
+    pub ws_stream: Option<Arc<TokioMutex<WebSocketStream<MaybeTlsStream<TcpStream>>>>>,
+    pub audio_capture: Arc<AudioCapture>,
+    pub streaming: Arc<AtomicBool>,
+    channel_context: Option<PttChannelContext>,
 }
 ```
 
-**Audio Streaming** (`stream.rs`):
-JSON WebSocket frames streamed to `ws://localhost:8080/audio`:
+**Audio Streaming Protocol**:
+1. **PTT Start (JSON)**: Single text frame with channel context
+   ```json
+   {
+     "type": "ptt_start",
+     "ptt_channel": {
+       "channel": "Radio1",
+       "radio_name": "UHF",
+       "frequency_mhz": 265.0,
+       "recipient": "Texaco",
+       "recipient_type": "Radio"
+     }
+   }
+   ```
 
-```rust
-pub struct AudioMessage {
-    pub audio_chunk: Vec<i16>,
-    pub context: Option<ContextSnapshot>,
-    pub ptt_channel: Option<PttChannelContext>,
-    pub timestamp_ms: u64,
-}
-```
+2. **Audio Frames (Binary)**: Continuous binary frames with PCM16 samples
+   - Format: `[msg_type(1B) | sample_rate(4B LE) | flags(1B) | payload(N bytes)]`
+   - `msg_type`: `0x02` (audio_capture)
+   - `flags` bit 0: `is_final` (set on PTT release)
+   - `payload`: Raw PCM16 little-endian mono samples
+
+See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for full protocol specification.
 
 **Latency Budget**:
 | Stage | Time |
 |-------|------|
 | PTT Detection | <5ms |
 | Buffer Drain | <10ms |
-| Context Lookup | 0ms (cached) |
+| WebSocket Send | <5ms |
 | **First Audio Chunk** | **<20ms** |
 
 ---
 
 ### Debug Overlay
 
-**Location**: `src-tauri/src/overlay/`, `src/components/overlay/`
+**Location**: `src/ui-desktop/overlay/`, `src/components/overlay/`
 
 Event-driven notification system for debugging and VR reuse.
 
@@ -396,7 +403,7 @@ pub enum OverlayEvent {
 
 ### SteamVR Dashboard
 
-**Location**: `src-tauri/src/vr/`
+**Location**: `src/ui-desktop/vr/`
 
 OpenVR dashboard overlay for in-headset status display.
 
@@ -476,14 +483,15 @@ fs::write(&tmp_path, json.to_string())?;
 fs::rename(&tmp_path, &result_path)?;
 ```
 
-### JSON Audio Streaming Protocol
+### Binary Audio Streaming Protocol
 
-**Problem**: Audio must include rich channel context (radio, frequency, recipient) alongside PCM data.
+**Problem**: Audio must be streamed with minimal latency while including channel context (radio, frequency, recipient).
 
-**Solution**: JSON WebSocket messages with embedded audio and channel context:
-- `AudioMessage`: `audio_chunk` (PCM16 samples), `context` (DCS state), `ptt_channel` (resolved channel info), `timestamp_ms`
-- Channel context includes: radio name, frequency MHz, resolved recipient, recipient type
+**Solution**: Hybrid protocol with JSON context frame followed by binary audio frames:
+- **PTT Start (JSON)**: Single text frame with `ptt_channel` context (radio name, frequency MHz, resolved recipient, recipient type)
+- **Audio Frames (Binary)**: Continuous binary frames with PCM16 samples, pre-roll on PTT press, final frame on PTT release
 - Agent Service uses channel context to build appropriate AI system prompts
+- See [Launcher-Agent Audio](ipc/launcher-agent-audio.md) for full protocol specification
 
 ---
 
@@ -528,32 +536,33 @@ launcher/
 |   +-- App.tsx              # Main application
 |   +-- components/
 |       +-- overlay/         # Debug overlay widgets
-+-- src-tauri/               # Rust backend
-    +-- src/
-        +-- main.rs          # Entry point, Tauri setup
-        +-- lib.rs           # Library exports
-        +-- settings.rs      # Settings persistence
-        +-- overlay_bridge.rs # Overlay notifications to frontend
-        +-- audio/           # Audio capture/playback
-        |   +-- devices.rs   # Device enumeration
-        |   +-- capture.rs   # Ring buffer capture
-        +-- ptt/             # Push-to-Talk
-        |   +-- handler.rs   # Multi-channel PTT state management
-        |   +-- joystick.rs  # gilrs joystick listener
-        |   +-- channel.rs   # Channel → frequency → recipient resolution
-        +-- supervisor/      # Process management
-        |   +-- process.rs   # Job Objects, lifecycle
-        |   +-- health.rs    # Health checks
-        +-- dcs/             # DCS integration
-        |   +-- detect.rs    # Auto-detection
-        |   +-- scripts.rs   # Script installation (UAC)
-        +-- bridge/          # Core/Agent communication
-        |   +-- context.rs   # Context cache
-        |   +-- stream.rs    # Audio streaming
-        +-- overlay/         # Debug overlay
-        |   +-- events.rs    # Event system
-        +-- vr/              # SteamVR integration
-            +-- overlay.rs   # Dashboard overlay
++-- src-tauri/               # Tauri configuration
+|   +-- Cargo.toml           # Rust dependencies
+|   +-- tauri.conf.json      # Tauri app config
++-- src/ui-desktop/          # Rust backend (integrated library)
+    +-- main.rs              # Entry point, Tauri setup
+    +-- lib.rs               # Library exports
+    +-- settings.rs          # Settings persistence
+    +-- overlay_bridge.rs    # Overlay notifications to frontend
+    +-- audio/               # Audio capture/playback
+    |   +-- devices.rs       # Device enumeration
+    |   +-- capture.rs       # Ring buffer capture
+    +-- ptt/                 # Push-to-Talk
+    |   +-- handler.rs       # Multi-channel PTT state management
+    |   +-- joystick.rs      # gilrs joystick listener
+    |   +-- channel.rs       # Channel → frequency → recipient resolution
+    +-- supervisor/          # Process management
+    |   +-- process.rs       # Job Objects, lifecycle
+    |   +-- health.rs        # Health checks
+    +-- dcs/                 # DCS integration
+    |   +-- detect.rs        # Auto-detection
+    |   +-- scripts.rs       # Script installation (UAC)
+    +-- bridge/              # Agent audio streaming
+    |   +-- stream.rs        # BridgeClient WebSocket connection
+    +-- overlay/             # Debug overlay
+    |   +-- events.rs        # Event system
+    +-- vr/                  # SteamVR integration
+        +-- overlay.rs       # Dashboard overlay
 ```
 
 ### Key Dependencies
@@ -573,7 +582,7 @@ launcher/
 
 ```powershell
 # Rust unit tests
-cd launcher/src-tauri && cargo test
+cd launcher && cargo test
 
 # E2E tests (requires app running)
 # Terminal 1: Start the app
@@ -601,7 +610,7 @@ The launcher uses Playwright for E2E testing, connecting to the running Tauri ap
 **Key files:**
 ```
 launcher/
-├── src-tauri/src/main.rs      # CDP enabled via WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+├── src/ui-desktop/main.rs     # CDP enabled via WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 ├── e2e/
 │   ├── playwright.config.ts   # Playwright configuration
 │   ├── global-setup.ts        # CDP endpoint setup
@@ -612,7 +621,7 @@ launcher/
 │       └── audio-ptt.spec.ts  # Audio & PTT tests (5 tests)
 ```
 
-**CDP setup in Rust** (`main.rs`):
+**CDP setup in Rust** (`src/ui-desktop/main.rs`):
 ```rust
 fn main() {
     #[cfg(debug_assertions)]
