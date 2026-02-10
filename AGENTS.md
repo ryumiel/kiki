@@ -70,6 +70,23 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - **Docs are contract-first**: link to `contracts/` schemas; do not restate fields.
 - **Relative Links**: All markdown links must be relative to the source file; do not add links that start with a leading slash.
 
+## Documentation Validation
+
+Documentation accuracy is enforced by automated validators:
+
+- **Pre-commit hooks** (local): Validate doc file paths and port references before commit.
+  - Setup: `git config core.hooksPath scripts/hooks`
+- **CI workflow** (`.github/workflows/docs.yml`): Runs on every PR:
+  - Link checking (lychee) — strict, blocks PR on broken links
+  - Markdown linting (markdownlint) — advisory, warns but doesn't block
+  - Port validation — strict, blocks PR if doc ports don't match source constants
+  - Path validation — strict, blocks PR if doc file paths don't resolve
+
+When changing ports, file paths, or moving files:
+- Run `node scripts/validate-doc-ports.mjs` to check port references
+- Run `node scripts/validate-doc-paths.mjs` to check file path references
+- Update `MAP.md` in the same PR if docs/code are moved (per AFDS v1)
+
 ## Windows Toolchain Notes
 - Rust builds use the `rust-lld` linker (recommended)
 - No VS Dev Shell required - `cargo build` works from any terminal
