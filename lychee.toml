@@ -1,0 +1,18 @@
+# Lychee link checker configuration
+# Checks internal and relative links in documentation
+
+# Exclude paths that may not be available in CI
+exclude = [
+  "third_party/",
+  "node_modules/",
+  "docs/archive/"
+]
+
+# Accept these HTTP status codes
+accept = [200, 429]
+
+# Timeout for link checks (seconds)
+timeout = 20
+
+# Check relative links only (exclude external URLs initially)
+exclude_all_private = false
