@@ -17,22 +17,21 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo
-        uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            core/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
-      - name: Cargo check
-        run: cargo check -p naval-aviation-core
+          shared-key: "windows-ci"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: "true"
 
       - name: Cargo test
         run: cargo test -p naval-aviation-core --verbose
+
+      - name: Upload core binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-binary
+          path: target/debug/naval-aviation-core.exe
+          retention-days: 1
 
   typescript-tests:
     name: TypeScript Tests
@@ -94,6 +93,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: 'npm'
+          cache-dependency-path: agent-service/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-ci"
+          save-if: "false"
+
+      - name: Download core binary
+        uses: actions/download-artifact@v4
+        with:
+          name: core-binary
+          path: target/debug/
 
       - name: Install agent dependencies
         run: npm ci
@@ -104,8 +116,9 @@ jobs:
         working-directory: agent-service
 
       - name: IPC smoke test
-        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
+        id: smoke
+        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/debug/naval-aviation-core.exe"
 
       - name: IPC smoke retry
-        if: failure()
-        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
+        if: steps.smoke.outcome == 'failure'
+        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/debug/naval-aviation-core.exe"

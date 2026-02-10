@@ -1,6 +1,7 @@
 Param(
   [int]$TimeoutSeconds = 20,
-  [string]$AgentLog = "logs/agent.log"
+  [string]$AgentLog = "logs/agent.log",
+  [string]$BinaryPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,9 +43,15 @@ try {
     Start-Sleep -Milliseconds 500
   }
 
-  Write-Host "Starting core..."
-  $env:AGENT_WS_PORT = $agentPort
-  $coreProcess = Start-Process -FilePath "cmd.exe" -ArgumentList "/c cargo run -p naval-aviation-core" -WorkingDirectory $repoRoot -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
+   Write-Host "Starting core..."
+   $env:AGENT_WS_PORT = $agentPort
+   if ($BinaryPath -and (Test-Path $BinaryPath)) {
+     Write-Host "Using pre-built binary: $BinaryPath"
+     $coreProcess = Start-Process -FilePath $BinaryPath -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
+   } else {
+     Write-Host "Building and running core via cargo..."
+     $coreProcess = Start-Process -FilePath "cmd.exe" -ArgumentList "/c cargo run -p naval-aviation-core" -WorkingDirectory $repoRoot -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
+   }
 
   $deadline = $startTime.AddSeconds($TimeoutSeconds)
   while ((Get-Date) -lt $deadline) {
