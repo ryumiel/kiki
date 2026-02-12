@@ -1,0 +1,39 @@
+# CMake build directory (created by CMakePresets.json binaryDir)
+/build/
+
+# CMake generated files
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CMakeUserPresets.json
+CTestTestfile.cmake
+install_manifest.txt
+
+# Visual Studio generated files
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.suo
+*.opensdf
+*.sdf
+*.ipch
+.vs/
+x64/
+Debug/
+Release/
+
+# Build outputs
+*.dll
+*.lib
+*.pdb
+*.exp
+*.obj
+*.ilk
+*.iobj
+*.ipdb
+*.log
+*.tlog
+
+# FetchContent downloads
+_deps/
