@@ -71,6 +71,9 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
         return Err("Another backup operation is in progress".to_string());
     }
 
+    fs::create_dir_all(&config.backup_dir)
+        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+
     // Create lockfile (use Drop guard for cleanup)
     fs::write(&lockfile, "locked").map_err(|e| format!("Failed to create lockfile: {}", e))?;
     let _lock_guard = LockGuard::new(lockfile.clone());
