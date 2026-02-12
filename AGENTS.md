@@ -8,7 +8,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 2. **Voice Input**: The Agent Service captures pilot voice via LiveKit and performs intent recognition using xAI Grok.
 3. **IPC Request**: The Agent sends a `tool_request` JSON payload to the Core via WebSocket (canonical port `7200`) or via Tauri IPC if using the GUI.
 4. **System Execution**: The Core executes the intent (e.g., seat reset, VAICOM command) and emits state updates.
-5. **Overlay Feedback**: The Core broadcasts `overlay` updates to the desktop/VR UI for subtitles and status.
+5. **Overlay Feedback**: The Core broadcasts `overlay` updates to the desktop UI; on Windows the launcher can also publish the latest overlay state to VR shared memory for a future OpenXR layer.
 
 ## How to run
 - **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (Linux or Windows).
@@ -35,6 +35,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing).
+- `vr-compositor/`: Standalone VR overlay compositor (atlas + layout + shared memory + preview).
 - `contracts/`: Authoritative JSON schemas for IPC ([contracts/](contracts/)).
 - `docs/arch/`: Architecture diagrams and design principles ([docs/arch/](docs/arch/)).
 - `docs/ipc/`: WebSocket protocol and message definitions ([docs/ipc/](docs/ipc/)).
@@ -50,6 +51,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - [Getting Started Guide](docs/getting-started.md)
 - [VAICOM Integration Docs](docs/vaicom/README.md)
 - [Core-Agent IPC](docs/ipc/core-agent.md)
+- [VR Overlay Shared Memory](docs/ipc/vr-overlay-shmem.md)
 - [DCS Backup CLI](docs/tools/dcs-backup-cli.md)
 - [Documentation Standard](DOCUMENTATION.md): AFDS v1 guidelines for repo documentation
 

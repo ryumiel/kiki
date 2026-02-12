@@ -532,9 +532,10 @@ launcher/
     |   +-- scripts.rs       # Script installation (UAC)
     +-- bridge/              # Agent audio streaming
     |   +-- stream.rs        # BridgeClient WebSocket connection
-     +-- overlay/             # Debug overlay
-     |   +-- events.rs        # Event system
-     +-- vr/                  # Reserved for OpenXR API layer
+      +-- overlay/             # Debug overlay
+      |   +-- events.rs        # Event system
+      +-- vr_bridge.rs          # OverlayPayload -> vr-compositor widgets (Windows)
+      +-- vr/                   # VR overlay wrapper (Windows; SHM output for OpenXR layer)
 ```
 
 ### Key Dependencies
@@ -670,6 +671,7 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 ## Related Documentation
 
 - [Architecture Overview](arch/overview.md) - Overall system design
+- [VR Overlay Shared Memory](ipc/vr-overlay-shmem.md) - Shared memory protocol for VR overlay atlas + layout
 - [Getting Started](getting-started.md) - Setup guide
 - [Comms & Intents](specs/comms-intents.md) - Voice command specifications
 

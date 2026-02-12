@@ -20,6 +20,7 @@ For canonical index, see [MAP.md](../MAP.md).
 | [DCS Control API](dcs-references/Sim_ControlAPI.md) | Simulation Control User Scripts API |
 | [Core-Agent IPC](ipc/core-agent.md) | WebSocket JSON protocol for tool execution |
 | [Launcher-Agent Audio](ipc/launcher-agent-audio.md) | PTT-gated audio streaming with channel context |
+| [VR Overlay Shared Memory](ipc/vr-overlay-shmem.md) | Windows named shared memory protocol (atlas + layout) |
 
 ## VAICOM PRO Integration
 
