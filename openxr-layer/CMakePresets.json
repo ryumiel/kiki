@@ -23,5 +23,17 @@
       "configurePreset": "default",
       "configuration": "Debug"
     }
+  ],
+  "testPresets": [
+    {
+      "name": "release",
+      "configurePreset": "default",
+      "configuration": "Release"
+    },
+    {
+      "name": "debug",
+      "configurePreset": "default",
+      "configuration": "Debug"
+    }
   ]
 }
