@@ -1,13 +1,17 @@
 #include "layer.h"
 
+#include "app_filter.h"
+
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <d3d11.h>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace {
 using InstanceKey = std::uint64_t;
@@ -18,12 +22,29 @@ struct InstanceDispatch {
   PFN_xrDestroyInstance destroyInstance{nullptr};
   PFN_xrCreateSession createSession{nullptr};
   PFN_xrDestroySession destroySession{nullptr};
+  PFN_xrGetSystemProperties getSystemProperties{nullptr};
+  PFN_xrEnumerateSwapchainFormats enumerateSwapchainFormats{nullptr};
+  PFN_xrCreateSwapchain createSwapchain{nullptr};
+  PFN_xrDestroySwapchain destroySwapchain{nullptr};
+  PFN_xrEnumerateSwapchainImages enumerateSwapchainImages{nullptr};
+  PFN_xrCreateReferenceSpace createReferenceSpace{nullptr};
+  PFN_xrDestroySpace destroySpace{nullptr};
   PFN_xrEndFrame endFrame{nullptr};
+};
+
+struct SessionRuntimeState {
+  ID3D11Device* d3d11Device{nullptr};
+  XrSwapchain overlaySwapchain{XR_NULL_HANDLE};
+  XrSpace viewSpace{XR_NULL_HANDLE};
+  int64_t selectedFormat{DXGI_FORMAT_UNKNOWN};
+  uint32_t maxLayerCount{0};
+  std::vector<ID3D11Texture2D*> swapchainTextures;
 };
 
 std::mutex g_stateMutex;
 std::unordered_map<InstanceKey, InstanceDispatch> g_instanceDispatch;
 std::unordered_map<SessionKey, InstanceKey> g_sessionOwners;
+std::unordered_map<SessionKey, SessionRuntimeState> g_sessionState;
 PFN_xrGetInstanceProcAddr g_bootstrapGetInstanceProcAddr = nullptr;
 PFN_xrCreateInstance g_bootstrapCreateInstance = nullptr;
 
@@ -92,8 +113,64 @@ InstanceDispatch buildInstanceDispatch(XrInstance instance, PFN_xrGetInstancePro
   dispatch.destroyInstance = resolveWithGipa<PFN_xrDestroyInstance>(gipa, instance, "xrDestroyInstance");
   dispatch.createSession = resolveWithGipa<PFN_xrCreateSession>(gipa, instance, "xrCreateSession");
   dispatch.destroySession = resolveWithGipa<PFN_xrDestroySession>(gipa, instance, "xrDestroySession");
+  dispatch.getSystemProperties =
+      resolveWithGipa<PFN_xrGetSystemProperties>(gipa, instance, "xrGetSystemProperties");
+  dispatch.enumerateSwapchainFormats =
+      resolveWithGipa<PFN_xrEnumerateSwapchainFormats>(gipa, instance, "xrEnumerateSwapchainFormats");
+  dispatch.createSwapchain = resolveWithGipa<PFN_xrCreateSwapchain>(gipa, instance, "xrCreateSwapchain");
+  dispatch.destroySwapchain = resolveWithGipa<PFN_xrDestroySwapchain>(gipa, instance, "xrDestroySwapchain");
+  dispatch.enumerateSwapchainImages =
+      resolveWithGipa<PFN_xrEnumerateSwapchainImages>(gipa, instance, "xrEnumerateSwapchainImages");
+  dispatch.createReferenceSpace =
+      resolveWithGipa<PFN_xrCreateReferenceSpace>(gipa, instance, "xrCreateReferenceSpace");
+  dispatch.destroySpace = resolveWithGipa<PFN_xrDestroySpace>(gipa, instance, "xrDestroySpace");
   dispatch.endFrame = resolveWithGipa<PFN_xrEndFrame>(gipa, instance, "xrEndFrame");
   return dispatch;
+}
+
+const XrGraphicsBindingD3D11KHR* findD3D11Binding(const XrSessionCreateInfo* createInfo) {
+  if (createInfo == nullptr) {
+    return nullptr;
+  }
+
+  const auto* cursor = reinterpret_cast<const XrBaseInStructure*>(createInfo->next);
+  while (cursor != nullptr) {
+    if (cursor->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR) {
+      return reinterpret_cast<const XrGraphicsBindingD3D11KHR*>(cursor);
+    }
+    cursor = cursor->next;
+  }
+
+  return nullptr;
+}
+
+const char* formatName(int64_t format) {
+  if (format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+    return "DXGI_FORMAT_B8G8R8A8_UNORM";
+  }
+  if (format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+    return "DXGI_FORMAT_R8G8B8A8_UNORM";
+  }
+  return "UNKNOWN";
+}
+
+void clearSessionRuntimeState(SessionRuntimeState& state) {
+  for (ID3D11Texture2D* texture : state.swapchainTextures) {
+    if (texture != nullptr) {
+      texture->Release();
+    }
+  }
+  state.swapchainTextures.clear();
+
+  if (state.d3d11Device != nullptr) {
+    state.d3d11Device->Release();
+    state.d3d11Device = nullptr;
+  }
+
+  state.overlaySwapchain = XR_NULL_HANDLE;
+  state.viewSpace = XR_NULL_HANDLE;
+  state.selectedFormat = DXGI_FORMAT_UNKNOWN;
+  state.maxLayerCount = 0;
 }
 
 bool cacheInstanceDispatch(XrInstance instance, PFN_xrGetInstanceProcAddr gipa) {
@@ -239,6 +316,11 @@ XrResult XRAPI_CALL xrCreateInstance(const XrInstanceCreateInfo* createInfo, XrI
     return XR_ERROR_INITIALIZATION_FAILED;
   }
 
+  std::string appName;
+  std::string processName;
+  const bool active = evaluateAppActivation(createInfo, &appName, &processName);
+  logMessage("xrCreateInstance: App: " + appName + ", Process: " + processName +
+             ", Active: " + (active ? "yes" : "no"));
   logMessage("xrCreateInstance: forwarding");
   const XrResult result = nextCreateInstance(createInfo, instance);
   if (result == XR_SUCCESS && instance != nullptr && *instance != XR_NULL_HANDLE &&
@@ -296,31 +378,251 @@ XrResult XRAPI_CALL xrCreateSession(
 
   logMessage("xrCreateSession: intercepted and forwarded");
   const XrResult result = nextCreateSession(instance, createInfo, session);
-  if (result == XR_SUCCESS && session != nullptr && *session != XR_NULL_HANDLE) {
-    std::lock_guard<std::mutex> lock(g_stateMutex);
-    g_sessionOwners[toSessionKey(*session)] = toInstanceKey(instance);
+  if (result != XR_SUCCESS || session == nullptr || *session == XR_NULL_HANDLE) {
+    return result;
   }
 
-  return result;
+  const SessionKey sessionKey = toSessionKey(*session);
+  {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_sessionOwners[sessionKey] = toInstanceKey(instance);
+  }
+
+  if (!g_active.load(std::memory_order_acquire)) {
+    logMessage("xrCreateSession: app filter inactive, skipping overlay session setup");
+    return XR_SUCCESS;
+  }
+
+  const XrGraphicsBindingD3D11KHR* d3d11Binding = findD3D11Binding(createInfo);
+  if (d3d11Binding == nullptr || d3d11Binding->type != XR_TYPE_GRAPHICS_BINDING_D3D11_KHR ||
+      d3d11Binding->device == nullptr) {
+    g_active.store(false, std::memory_order_release);
+    logMessage("xrCreateSession: non-D3D11 graphics binding, disabling layer and forwarding");
+    return XR_SUCCESS;
+  }
+
+  ID3D11Device* d3d11Device = d3d11Binding->device;
+  d3d11Device->AddRef();
+  logMessage("xrCreateSession: captured D3D11 device from graphics binding");
+
+  PFN_xrEnumerateSwapchainFormats nextEnumerateSwapchainFormats = dispatch.enumerateSwapchainFormats;
+  PFN_xrGetSystemProperties nextGetSystemProperties = dispatch.getSystemProperties;
+  PFN_xrCreateSwapchain nextCreateSwapchain = dispatch.createSwapchain;
+  PFN_xrDestroySwapchain nextDestroySwapchain = dispatch.destroySwapchain;
+  PFN_xrEnumerateSwapchainImages nextEnumerateSwapchainImages = dispatch.enumerateSwapchainImages;
+  PFN_xrCreateReferenceSpace nextCreateReferenceSpace = dispatch.createReferenceSpace;
+  PFN_xrDestroySpace nextDestroySpace = dispatch.destroySpace;
+
+  if (dispatch.getInstanceProcAddr != nullptr) {
+    if (nextEnumerateSwapchainFormats == nullptr) {
+      nextEnumerateSwapchainFormats = resolveWithGipa<PFN_xrEnumerateSwapchainFormats>(
+          dispatch.getInstanceProcAddr, instance, "xrEnumerateSwapchainFormats");
+    }
+    if (nextGetSystemProperties == nullptr) {
+      nextGetSystemProperties =
+          resolveWithGipa<PFN_xrGetSystemProperties>(dispatch.getInstanceProcAddr, instance, "xrGetSystemProperties");
+    }
+    if (nextCreateSwapchain == nullptr) {
+      nextCreateSwapchain =
+          resolveWithGipa<PFN_xrCreateSwapchain>(dispatch.getInstanceProcAddr, instance, "xrCreateSwapchain");
+    }
+    if (nextDestroySwapchain == nullptr) {
+      nextDestroySwapchain =
+          resolveWithGipa<PFN_xrDestroySwapchain>(dispatch.getInstanceProcAddr, instance, "xrDestroySwapchain");
+    }
+    if (nextEnumerateSwapchainImages == nullptr) {
+      nextEnumerateSwapchainImages = resolveWithGipa<PFN_xrEnumerateSwapchainImages>(
+          dispatch.getInstanceProcAddr, instance, "xrEnumerateSwapchainImages");
+    }
+    if (nextCreateReferenceSpace == nullptr) {
+      nextCreateReferenceSpace =
+          resolveWithGipa<PFN_xrCreateReferenceSpace>(dispatch.getInstanceProcAddr, instance, "xrCreateReferenceSpace");
+    }
+    if (nextDestroySpace == nullptr) {
+      nextDestroySpace =
+          resolveWithGipa<PFN_xrDestroySpace>(dispatch.getInstanceProcAddr, instance, "xrDestroySpace");
+    }
+  }
+
+  if (nextEnumerateSwapchainFormats == nullptr || nextGetSystemProperties == nullptr ||
+      nextCreateSwapchain == nullptr || nextDestroySwapchain == nullptr ||
+      nextEnumerateSwapchainImages == nullptr || nextCreateReferenceSpace == nullptr ||
+      nextDestroySpace == nullptr) {
+    d3d11Device->Release();
+    logMessage("xrCreateSession: missing function pointers for overlay setup, forwarding only");
+    return XR_SUCCESS;
+  }
+
+  uint32_t formatCount = 0;
+  XrResult setupResult = nextEnumerateSwapchainFormats(*session, 0, &formatCount, nullptr);
+  if (setupResult != XR_SUCCESS || formatCount == 0) {
+    d3d11Device->Release();
+    logMessage("xrCreateSession: unable to enumerate swapchain formats");
+    return XR_SUCCESS;
+  }
+
+  std::vector<int64_t> formats(formatCount);
+  setupResult = nextEnumerateSwapchainFormats(*session, formatCount, &formatCount, formats.data());
+  if (setupResult != XR_SUCCESS) {
+    d3d11Device->Release();
+    logMessage("xrCreateSession: unable to fetch swapchain format list");
+    return XR_SUCCESS;
+  }
+
+  int64_t selectedFormat = DXGI_FORMAT_UNKNOWN;
+  for (int64_t format : formats) {
+    if (format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+      selectedFormat = format;
+      break;
+    }
+  }
+  if (selectedFormat == DXGI_FORMAT_UNKNOWN) {
+    for (int64_t format : formats) {
+      if (format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+        selectedFormat = format;
+        break;
+      }
+    }
+  }
+
+  if (selectedFormat == DXGI_FORMAT_UNKNOWN) {
+    d3d11Device->Release();
+    logMessage("xrCreateSession: missing BGRA8/RGBA8 runtime support, forwarding only");
+    return XR_SUCCESS;
+  }
+  logMessage(std::string("xrCreateSession: selected format ") + formatName(selectedFormat));
+
+  XrSystemProperties systemProperties{XR_TYPE_SYSTEM_PROPERTIES};
+  setupResult = nextGetSystemProperties(instance, createInfo->systemId, &systemProperties);
+  if (setupResult != XR_SUCCESS) {
+    d3d11Device->Release();
+    logMessage("xrCreateSession: xrGetSystemProperties failed");
+    return XR_SUCCESS;
+  }
+  const uint32_t maxLayerCount = systemProperties.graphicsProperties.maxLayerCount;
+  logMessage("xrCreateSession: maxLayerCount=" + std::to_string(maxLayerCount));
+
+  XrSwapchainCreateInfo swapchainInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+  swapchainInfo.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+  swapchainInfo.format = selectedFormat;
+  swapchainInfo.width = 2048;
+  swapchainInfo.height = 2048;
+  swapchainInfo.sampleCount = 1;
+  swapchainInfo.faceCount = 1;
+  swapchainInfo.arraySize = 1;
+  swapchainInfo.mipCount = 1;
+
+  XrSwapchain overlaySwapchain = XR_NULL_HANDLE;
+  setupResult = nextCreateSwapchain(*session, &swapchainInfo, &overlaySwapchain);
+  if (setupResult != XR_SUCCESS) {
+    d3d11Device->Release();
+    logMessage("xrCreateSession: overlay swapchain creation failed");
+    return XR_SUCCESS;
+  }
+  logMessage("xrCreateSession: overlay swapchain created (2048x2048)");
+
+  uint32_t imageCount = 0;
+  setupResult = nextEnumerateSwapchainImages(overlaySwapchain, 0, &imageCount, nullptr);
+  if (setupResult != XR_SUCCESS || imageCount == 0) {
+    nextDestroySwapchain(overlaySwapchain);
+    d3d11Device->Release();
+    logMessage("xrCreateSession: failed to get overlay swapchain image count");
+    return XR_SUCCESS;
+  }
+
+  std::vector<XrSwapchainImageD3D11KHR> xrImages(imageCount);
+  for (auto& image : xrImages) {
+    image = {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR};
+  }
+
+  setupResult = nextEnumerateSwapchainImages(
+      overlaySwapchain,
+      imageCount,
+      &imageCount,
+      reinterpret_cast<XrSwapchainImageBaseHeader*>(xrImages.data()));
+  if (setupResult != XR_SUCCESS) {
+    nextDestroySwapchain(overlaySwapchain);
+    d3d11Device->Release();
+    logMessage("xrCreateSession: failed to enumerate overlay swapchain images");
+    return XR_SUCCESS;
+  }
+
+  std::vector<ID3D11Texture2D*> swapchainTextures;
+  swapchainTextures.reserve(imageCount);
+  for (const auto& image : xrImages) {
+    ID3D11Texture2D* texture = image.texture;
+    if (texture != nullptr) {
+      texture->AddRef();
+    }
+    swapchainTextures.push_back(texture);
+  }
+  logMessage("xrCreateSession: overlay swapchain image count=" + std::to_string(imageCount));
+
+  XrReferenceSpaceCreateInfo spaceInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+  spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+  spaceInfo.poseInReferenceSpace.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+  spaceInfo.poseInReferenceSpace.position = {0.0f, 0.0f, 0.0f};
+
+  XrSpace viewSpace = XR_NULL_HANDLE;
+  setupResult = nextCreateReferenceSpace(*session, &spaceInfo, &viewSpace);
+  if (setupResult != XR_SUCCESS) {
+    for (ID3D11Texture2D* texture : swapchainTextures) {
+      if (texture != nullptr) {
+        texture->Release();
+      }
+    }
+    nextDestroySwapchain(overlaySwapchain);
+    d3d11Device->Release();
+    logMessage("xrCreateSession: failed to create view reference space");
+    return XR_SUCCESS;
+  }
+  logMessage("xrCreateSession: created view reference space");
+
+  SessionRuntimeState state;
+  state.d3d11Device = d3d11Device;
+  state.overlaySwapchain = overlaySwapchain;
+  state.viewSpace = viewSpace;
+  state.selectedFormat = selectedFormat;
+  state.maxLayerCount = maxLayerCount;
+  state.swapchainTextures = std::move(swapchainTextures);
+
+  {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    g_sessionState[sessionKey] = std::move(state);
+  }
+
+  logMessage("xrCreateSession: D3D11 overlay session setup complete");
+  return XR_SUCCESS;
 }
 
 XrResult XRAPI_CALL xrDestroySession(XrSession session) {
   InstanceKey ownerInstance = 0;
+  SessionRuntimeState state;
   {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     const auto sessionIt = g_sessionOwners.find(toSessionKey(session));
     if (sessionIt != g_sessionOwners.end()) {
       ownerInstance = sessionIt->second;
     }
+
+    const auto stateIt = g_sessionState.find(toSessionKey(session));
+    if (stateIt != g_sessionState.end()) {
+      state = std::move(stateIt->second);
+      g_sessionState.erase(stateIt);
+    }
   }
 
   PFN_xrDestroySession nextDestroySession = nullptr;
+  PFN_xrDestroySwapchain nextDestroySwapchain = nullptr;
+  PFN_xrDestroySpace nextDestroySpace = nullptr;
   {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     if (ownerInstance != 0) {
       const auto it = g_instanceDispatch.find(ownerInstance);
       if (it != g_instanceDispatch.end()) {
         nextDestroySession = it->second.destroySession;
+        nextDestroySwapchain = it->second.destroySwapchain;
+        nextDestroySpace = it->second.destroySpace;
       }
     }
   }
@@ -328,6 +630,21 @@ XrResult XRAPI_CALL xrDestroySession(XrSession session) {
   if (nextDestroySession == nullptr) {
     return XR_ERROR_INITIALIZATION_FAILED;
   }
+
+  if (state.viewSpace != XR_NULL_HANDLE && nextDestroySpace != nullptr) {
+    nextDestroySpace(state.viewSpace);
+    state.viewSpace = XR_NULL_HANDLE;
+    logMessage("xrDestroySession: destroyed view reference space");
+  }
+
+  if (state.overlaySwapchain != XR_NULL_HANDLE && nextDestroySwapchain != nullptr) {
+    nextDestroySwapchain(state.overlaySwapchain);
+    state.overlaySwapchain = XR_NULL_HANDLE;
+    logMessage("xrDestroySession: destroyed overlay swapchain");
+  }
+
+  clearSessionRuntimeState(state);
+  logMessage("xrDestroySession: released D3D11 resources");
 
   logMessage("xrDestroySession: intercepted and forwarded");
   const XrResult result = nextDestroySession(session);

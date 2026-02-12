@@ -15,6 +15,7 @@ FetchContent_MakeAvailable(openxr_sdk)
 
 add_library(JarvisVROverlay SHARED
   src/dllmain.cpp
+  src/app_filter.cpp
   src/layer.cpp
   src/version.rc
 )
