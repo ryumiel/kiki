@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VrOverlaySharedMemoryProtocol",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "Contract document version (not the SHM protocol version)."
+    },
+    "protocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "const": "vr_overlay_shmem",
+          "description": "Identifier for this IPC mechanism."
+        },
+        "shmVersion": {
+          "type": "integer",
+          "const": 1,
+          "description": "Shared memory protocol version written into ShmHeader.version."
+        },
+        "defaultShmName": {
+          "type": "string",
+          "const": "Local\\JarvisVROverlay",
+          "description": "Windows named shared memory mapping name (session-local)."
+        },
+        "magicTag": {
+          "type": "string",
+          "const": "JVRO",
+          "description": "4-byte ASCII magic tag. Producer writes u32 little-endian of this value into ShmHeader.magic."
+        },
+        "magicU32Le": {
+          "type": "integer",
+          "const": 1330796106,
+          "description": "u32 little-endian representation of magicTag (0x4F52564A)."
+        },
+        "maxWidgets": {
+          "type": "integer",
+          "const": 32
+        },
+        "atlas": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "width": { "type": "integer", "const": 2048 },
+            "height": { "type": "integer", "const": 2048 },
+            "bytesPerPixel": { "type": "integer", "const": 4 },
+            "format": {
+              "type": "string",
+              "const": "RGBA8",
+              "description": "Atlas pixel format used by vr-compositor shared memory slots."
+            }
+          },
+          "required": ["width", "height", "bytesPerPixel", "format"]
+        },
+        "layout": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "projection": {
+              "type": "string",
+              "const": "cylindrical",
+              "description": "Layout engine places widgets on a virtual cylinder (see docs for semantics)."
+            }
+          },
+          "required": ["projection"]
+        },
+        "artifacts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "rust": {
+              "type": "string",
+              "const": "vr-compositor/src/protocol.rs",
+              "description": "repr(C) definitions for the shared memory layout."
+            },
+            "cHeader": {
+              "type": "string",
+              "const": "vr-compositor/include/protocol.h",
+              "description": "C header for consumers (generated via cbindgen; do not edit manually)."
+            }
+          },
+          "required": ["rust", "cHeader"]
+        }
+      },
+      "required": [
+        "name",
+        "shmVersion",
+        "defaultShmName",
+        "magicTag",
+        "magicU32Le",
+        "maxWidgets",
+        "atlas",
+        "layout",
+        "artifacts"
+      ]
+    }
+  },
+  "required": ["version", "protocol"]
+}
