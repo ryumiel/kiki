@@ -1,8 +1,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod atlas;
 pub mod layout;
+pub mod preview;
 pub mod protocol;
+#[cfg(windows)]
+pub mod shmem;
 pub mod triple_buffer;
+pub mod widgets;
 
 pub fn spike_marker() -> &'static str {
     "vr-compositor-spike"

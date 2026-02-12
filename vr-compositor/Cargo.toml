@@ -6,6 +6,10 @@ edition = "2021"
 [lib]
 path = "src/lib.rs"
 
+[features]
+default = []
+shmem = []
+
 [dependencies]
 egui = "0.33"
 eframe = { version = "0.33", features = ["wgpu"] }
@@ -22,4 +26,5 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
 ] }
