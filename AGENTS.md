@@ -8,7 +8,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 2. **Voice Input**: The Agent Service captures pilot voice via LiveKit and performs intent recognition using xAI Grok.
 3. **IPC Request**: The Agent sends a `tool_request` JSON payload to the Core via WebSocket (canonical port `7200`) or via Tauri IPC if using the GUI.
 4. **System Execution**: The Core executes the intent (e.g., seat reset, VAICOM command) and emits state updates.
-5. **Overlay Feedback**: The Core broadcasts `overlay` updates to the desktop UI; on Windows the launcher can also publish the latest overlay state to VR shared memory for a future OpenXR layer.
+5. **Overlay Feedback**: The Core broadcasts `overlay` updates to the desktop UI; on Windows the launcher can also publish the latest overlay state to VR shared memory for the OpenXR layer.
 
 ## How to run
 - **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (Linux or Windows).
@@ -18,6 +18,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
     - **App (GUI + Core)**: `npm run tauri dev` in `launcher/` (starts unified runtime).
     - **Agent Service**: `npm run dev` in `agent-service/`.
     - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
+    - **OpenXR Layer**: `cmake --preset default && cmake --build --preset release` (from `openxr-layer/`).
 - **Environment**: Set `XAI_API_KEY` in `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed.
 
 ## How to test
@@ -36,6 +37,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `launcher/`: Tauri frontend (React) and configuration.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing).
 - `vr-compositor/`: Standalone VR overlay compositor (atlas + layout + shared memory + preview).
+- `openxr-layer/`: OpenXR implicit API layer DLL (C++/CMake) — injects VR overlays into DCS World
 - `contracts/`: Authoritative JSON schemas for IPC ([contracts/](contracts/)).
 - `docs/arch/`: Architecture diagrams and design principles ([docs/arch/](docs/arch/)).
 - `docs/ipc/`: WebSocket protocol and message definitions ([docs/ipc/](docs/ipc/)).
@@ -92,6 +94,7 @@ When changing ports, file paths, or moving files:
 ## Windows Toolchain Notes
 - Rust builds use the `rust-lld` linker (recommended)
 - No VS Dev Shell required - `cargo build` works from any terminal
+- `openxr-layer/` uses CMake with Visual Studio generator
 - IPC smoke test script: `scripts/run-ipc-smoke.ps1`
 
 **Fallback**: If rust-lld fails (rare), use VS Developer PowerShell:

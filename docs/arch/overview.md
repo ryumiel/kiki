@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** February 13, 2026 (VR overlay compositor + shared memory IPC)
+> **Last Updated:** February 13, 2026 (OpenXR API layer implemented)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Jarvis".
 
@@ -16,7 +16,7 @@ The system follows a **Library + wrappers architecture** with a separate AI orch
    - Wrapped by **Headless CLI** (binary in `src/cli/`).
 2. **Agent Service** (`agent-service/`) - Node/TypeScript service handling voice agent, intent recognition, and AI orchestration.
 
-On Windows, the launcher also contains a VR overlay bridge that can publish the latest overlay visuals (atlas + layout) to named shared memory for a future OpenXR API layer.
+On Windows, the launcher also contains a VR overlay bridge that can publish the latest overlay visuals (atlas + layout) to named shared memory for the OpenXR API layer (`openxr-layer/`).
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -52,7 +52,8 @@ On Windows, the launcher also contains a VR overlay bridge that can publish the 
 
 Audio Streaming: WS:8080 (PTT-gated audio from Launcher to Agent)
 
-VR Overlay (Windows): SHM Local\\JarvisVROverlay (atlas + layout; consumed by OpenXR layer)
+VR Overlay (Windows): SHM Local\\JarvisVROverlay (atlas + layout; consumed by `openxr-layer/`)
+Data Flow: `vr-compositor` (SHM producer) → `openxr-layer` (SHM consumer) → OpenXR runtime (quad layers)
 ```
 
 ---
@@ -148,7 +149,7 @@ Key design decisions:
 
 ## Long-term Vision
 
-- VR overlay via OpenXR layer (vr-compositor SHM foundation implemented)
+- VR overlay via OpenXR layer (implemented in `openxr-layer/`)
 - Additional aircraft support (F/A-18C, F-16C)
 - Multi-player/wingman coordination
 - AI personality customization

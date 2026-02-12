@@ -41,3 +41,6 @@
 - Where is the DCS backup module documentation? → [jarvis-utils/src/backup/README.md](jarvis-utils/src/backup/README.md)
 - How does the DCS backup system work? → [jarvis-utils/src/backup/architecture.md](jarvis-utils/src/backup/architecture.md)
 - Where is the system data flow diagram? → [docs/arch/overview.md](docs/arch/overview.md)
+- Where is the OpenXR VR overlay layer? → [openxr-layer/](openxr-layer/)
+- How do I build the OpenXR layer DLL? → `cmake --preset default && cmake --build --preset release` (from [openxr-layer/](openxr-layer/))
+
