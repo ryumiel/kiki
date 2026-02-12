@@ -17,6 +17,7 @@ add_library(JarvisVROverlay SHARED
   src/dllmain.cpp
   src/app_filter.cpp
   src/layer.cpp
+  src/overlay_renderer.cpp
   src/shmem_reader.cpp
   src/version.rc
 )
