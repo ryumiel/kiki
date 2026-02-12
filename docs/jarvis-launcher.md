@@ -17,9 +17,8 @@ Lightweight VR-ready native desktop application that replaces the Electron-based
   - [Audio Engine](#audio-engine)
   - [PTT (Push-To-Talk)](#ptt-push-to-talk)
   - [DCS Integration](#dcs-integration)
-  - [Context Bridge](#context-bridge)
-  - [Debug Overlay](#debug-overlay)
-  - [SteamVR Dashboard](#steamvr-dashboard)
+   - [Context Bridge](#context-bridge)
+   - [Debug Overlay](#debug-overlay)
 - [Technical Deep Dive](#technical-deep-dive)
 - [API Reference](#api-reference)
 - [Development Guide](#development-guide)
@@ -75,7 +74,6 @@ npm run tauri build
 |  |  +-- DCS Integration                                               | |
 |  |  |     +-- Auto-detection (autoupdate.cfg parsing)                 | |
 |  |  |     +-- VAICOM script installation (UAC elevation)              | |
-|  |  +-- SteamVR Dashboard Overlay (OpenVR)                            | |
 |  +--------------------------------------------------------------------+ |
 |  +--------------------------------------------------------------------+ |
 |  | WebView Frontend (React + TypeScript)                               | |
@@ -401,29 +399,6 @@ pub enum OverlayEvent {
 
 ---
 
-### SteamVR Dashboard
-
-**Location**: `src/ui-desktop/vr/`
-
-OpenVR dashboard overlay for in-headset status display.
-
-> **Note**: VR overlay is currently **stubbed** due to LLVM 21 + autocxx incompatibility. See [VROverlay.md](design/VROverlay.md) for the recommended OpenXR API layer approach.
-
-**Implementation Status** (`overlay.rs`):
-- Currently a no-op stub implementation
-- All methods return `Ok(())` immediately
-- `is_available()` returns `false`
-- Full implementation blocked by autocxx parsing errors with LLVM 21
-
-**Tauri Commands**:
-- `init_vr_overlay()`: No-op (returns Ok)
-- `show_vr_overlay()` / `hide_vr_overlay()`: No-op (returns Ok)
-
-**Future Implementation**:
-The recommended approach is an OpenXR API Layer (C++ DLL) that injects overlay quads into DCS World's rendering pipeline. See [VROverlay.md](design/VROverlay.md) for full design.
-
----
-
 ## Technical Deep Dive
 
 ### Windows Job Objects (Crash Safety)
@@ -520,8 +495,6 @@ fs::rename(&tmp_path, &result_path)?;
 | `start_agent` / `stop_agent` | - | `Result<()>` | Manage agent-service |
 | `get_process_status` | - | `Vec<ProcessStatus>` | Get service status |
 | `get_core_state` | - | `Value` | Get integrated core status |
-| `init_vr_overlay` | - | `Result<()>` | Initialize SteamVR overlay |
-| `show_vr_overlay` / `hide_vr_overlay` | - | `Result<()>` | Control VR overlay visibility |
 | `show_window` / `hide_window` | - | `()` | Control main window visibility |
 
 ---
@@ -559,10 +532,9 @@ launcher/
     |   +-- scripts.rs       # Script installation (UAC)
     +-- bridge/              # Agent audio streaming
     |   +-- stream.rs        # BridgeClient WebSocket connection
-    +-- overlay/             # Debug overlay
-    |   +-- events.rs        # Event system
-    +-- vr/                  # SteamVR integration
-        +-- overlay.rs       # Dashboard overlay
+     +-- overlay/             # Debug overlay
+     |   +-- events.rs        # Event system
+     +-- vr/                  # Reserved for OpenXR API layer
 ```
 
 ### Key Dependencies
@@ -683,12 +655,6 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 **Cause**: Missing application manifest in elevated-helper.
 
 **Solution**: Ensure `elevated-helper/build.rs` embeds the manifest with `requireAdministrator`.
-
-### SteamVR Overlay Not Visible
-
-**Cause**: OpenVR not initialized or SteamVR not running.
-
-**Solution**: Check `init_vr_overlay()` is called after SteamVR starts. Verify OpenVR returns success.
 
 ### E2E Tests Fail to Connect
 

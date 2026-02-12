@@ -1,8 +1,10 @@
 # Design: VR Overlay
 
-> **Status:** Research Complete, Implementation Deferred
+> **Status:** Superseded by OpenXR API Layer (see `.sisyphus/plans/vr-compositor.md` and `.sisyphus/plans/openxr-layer.md`)
 > **Priority:** LOW (post-MVP)
 > **Component:** src/ui-desktop/vr/, vr-overlay-layer/ (new C++ project)
+> 
+> The SteamVR/OpenVR approach documented below is superseded. See `.sisyphus/plans/vr-compositor.md` and `.sisyphus/plans/openxr-layer.md` for the current OpenXR implementation plan.
 
 ## Problem
 
