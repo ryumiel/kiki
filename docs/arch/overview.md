@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** February 10, 2026 (Architecture audit fixes)
+> **Last Updated:** February 13, 2026 (VR overlay compositor + shared memory IPC)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Jarvis".
 
@@ -15,6 +15,8 @@ The system follows a **Library + wrappers architecture** with a separate AI orch
    - Wrapped by **Jarvis App** (Tauri GUI in `src/ui-desktop/`).
    - Wrapped by **Headless CLI** (binary in `src/cli/`).
 2. **Agent Service** (`agent-service/`) - Node/TypeScript service handling voice agent, intent recognition, and AI orchestration.
+
+On Windows, the launcher also contains a VR overlay bridge that can publish the latest overlay visuals (atlas + layout) to named shared memory for a future OpenXR API layer.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -49,6 +51,8 @@ The system follows a **Library + wrappers architecture** with a separate AI orch
 └─────────────────────────────┘
 
 Audio Streaming: WS:8080 (PTT-gated audio from Launcher to Agent)
+
+VR Overlay (Windows): SHM Local\\JarvisVROverlay (atlas + layout; consumed by OpenXR layer)
 ```
 
 ---
@@ -132,6 +136,7 @@ Key design decisions:
 ## Authoritative Resources
 
 - **Communication Protocol**: See [IPC Documentation](../ipc/core-agent.md) for WebSocket and JSON schema details.
+- **VR Overlay Shared Memory**: See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md) for the atlas + layout shared memory protocol.
 - **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, and `/v1/command` endpoints. See `src/api/server.rs`.
 - **Audio Streaming**: See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for PTT-gated audio streaming with channel context.
 - **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). **Do not restate schema fields here.**
@@ -143,7 +148,7 @@ Key design decisions:
 
 ## Long-term Vision
 
-- VR overlay via OpenXR layer
+- VR overlay via OpenXR layer (vr-compositor SHM foundation implemented)
 - Additional aircraft support (F/A-18C, F-16C)
 - Multi-player/wingman coordination
 - AI personality customization
