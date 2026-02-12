@@ -1,5 +1,5 @@
 # Rust
-/target
+target/
 **/*.rs.bk
 *.rlib
 
@@ -29,6 +29,9 @@ Thumbs.db
 test-results/
 launcher/test-results/
 agent-service/dist/
+
+# vr-compositor output artifacts
+vr-compositor/test-output/
 
 # Lock files (optional - team decision)
 # package-lock.json
