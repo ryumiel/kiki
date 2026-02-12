@@ -33,6 +33,9 @@ gilrs = "0.11"
 rubato = "0.14"
 naval_aviation_core = { package = "naval-aviation-core", path = "../../" }
 
+[target.'cfg(windows)'.dependencies.vr-compositor]
+path = "../../vr-compositor"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",

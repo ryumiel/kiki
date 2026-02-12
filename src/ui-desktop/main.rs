@@ -9,6 +9,10 @@ mod platform;
 mod ptt;
 mod settings;
 mod supervisor;
+#[cfg(windows)]
+mod vr;
+#[cfg(windows)]
+mod vr_bridge;
 
 use audio::{AudioCapture, AudioCaptureStatus, AudioPlayback};
 use bridge::stream::BridgeClient;
