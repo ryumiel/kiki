@@ -9,7 +9,6 @@ mod platform;
 mod ptt;
 mod settings;
 mod supervisor;
-mod vr;
 
 use audio::{AudioCapture, AudioCaptureStatus, AudioPlayback};
 use bridge::stream::BridgeClient;
@@ -30,7 +29,6 @@ use tauri::{
     AppHandle, Emitter, Manager, State,
 };
 use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
-use vr::SteamVrOverlay;
 
 struct PlaybackHandle {
     inner: Arc<Mutex<AudioPlayback>>,
@@ -56,7 +54,6 @@ impl AudioPlaybackSink for PlaybackHandle {
 struct AppState {
     process_manager: Arc<ProcessManager>,
     shutdown_tx: broadcast::Sender<()>,
-    vr_overlay: Arc<Mutex<SteamVrOverlay>>,
     audio_capture: Arc<AudioCapture>,
     audio_playback: Arc<Mutex<AudioPlayback>>,
     ptt_handler: Arc<PttHandler>,
@@ -107,26 +104,6 @@ fn stop_agent(state: State<AppState>) -> Result<(), String> {
 #[tauri::command]
 fn get_process_status(state: State<AppState>) -> Vec<ProcessStatus> {
     state.process_manager.get_status()
-}
-
-#[tauri::command]
-fn init_vr_overlay(state: State<AppState>) -> Result<(), String> {
-    let mut vr = state.vr_overlay.lock();
-    vr.init()?;
-    vr.create_dashboard_overlay("com.jarvis.launcher", "Jarvis")?;
-    Ok(())
-}
-
-#[tauri::command]
-fn show_vr_overlay(state: State<AppState>) -> Result<(), String> {
-    let vr = state.vr_overlay.lock();
-    vr.show_overlay()
-}
-
-#[tauri::command]
-fn hide_vr_overlay(state: State<AppState>) -> Result<(), String> {
-    let vr = state.vr_overlay.lock();
-    vr.hide_overlay()
 }
 
 #[tauri::command]
@@ -418,7 +395,6 @@ fn main() {
                 .to_path_buf();
 
             let process_manager = Arc::new(ProcessManager::new(workspace_path)?);
-            let vr_overlay = Arc::new(Mutex::new(SteamVrOverlay::new()));
             let audio_capture = Arc::new(AudioCapture::new());
             let audio_playback = Arc::new(Mutex::new(
                 AudioPlayback::new(None).expect("Failed to create audio playback"),
@@ -549,7 +525,6 @@ fn main() {
             app.manage(AppState {
                 process_manager,
                 shutdown_tx,
-                vr_overlay,
                 audio_capture,
                 audio_playback,
                 ptt_handler,
@@ -613,9 +588,6 @@ fn main() {
             start_agent,
             stop_agent,
             get_process_status,
-            init_vr_overlay,
-            show_vr_overlay,
-            hide_vr_overlay,
             start_audio_capture,
             stop_audio_capture,
             get_audio_capture_status,
