@@ -115,7 +115,8 @@ mod tests {
     #[test]
     fn triple_buffer_concurrent_stress_has_zero_torn_reads() {
         let iterations = 10_000_u64;
-        let buffer = Arc::new(TripleBuffer::new(Frame::default()));
+        // Initialize with a valid frame (sequence=0 is valid)
+        let buffer = Arc::new(TripleBuffer::new(Frame::from_sequence(0)));
 
         let producer = Arc::clone(&buffer);
         let producer_thread = thread::spawn(move || {
