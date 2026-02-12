@@ -14,9 +14,9 @@
  * - ShmBlock: complete shared memory layout (header + layout buffer + atlas buffer)
  * 
  * Triple-buffer semantics:
- * - Producer: begin_write() → modify slot → publish() (atomic swap)
- * - Consumer: acquire() → read slot (atomic swap)
- * - No locks, no mutexes — lock-free SPSC (single producer, single consumer)
+ * - Producer: begin_write() -> modify slot -> publish() (atomic swap)
+ * - Consumer: acquire() -> read slot (atomic swap)
+ * - No locks, no mutexes -- lock-free SPSC (single producer, single consumer)
  * - Producer never blocks; consumer always gets most recent published data
  */
 
@@ -31,8 +31,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-#define SHM_MAGIC 0x4A525653U
-#define SHM_VERSION 1U
+#define SHM_MAGIC 1330796106
+
+#define SHM_VERSION 1
 
 #define MAX_WIDGETS 32
 
@@ -142,6 +143,7 @@ typedef struct ShmBlock {
   struct TripleBuffer_LayoutDescriptor layout_buffer;
   struct TripleBuffer_AtlasSlot atlas_buffer;
 } ShmBlock;
+
 
 /* Compile-time size verification using typedef trick */
 typedef char ShmHeader_size_check[(sizeof(struct ShmHeader) == 32) ? 1 : -1];

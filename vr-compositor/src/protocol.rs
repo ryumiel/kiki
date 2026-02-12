@@ -1,5 +1,8 @@
 use crate::triple_buffer::TripleBuffer;
 
+pub const SHM_MAGIC: u32 = 0x4F52_564A;
+pub const SHM_VERSION: u32 = 1;
+
 pub const MAX_WIDGETS: usize = 32;
 pub const ATLAS_WIDTH: usize = 2048;
 pub const ATLAS_HEIGHT: usize = 2048;

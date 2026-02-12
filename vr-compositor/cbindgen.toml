@@ -22,9 +22,9 @@ header = """/*
  * - ShmBlock: complete shared memory layout (header + layout buffer + atlas buffer)
  * 
  * Triple-buffer semantics:
- * - Producer: begin_write() → modify slot → publish() (atomic swap)
- * - Consumer: acquire() → read slot (atomic swap)
- * - No locks, no mutexes — lock-free SPSC (single producer, single consumer)
+ * - Producer: begin_write() -> modify slot -> publish() (atomic swap)
+ * - Consumer: acquire() -> read slot (atomic swap)
+ * - No locks, no mutexes -- lock-free SPSC (single producer, single consumer)
  * - Producer never blocks; consumer always gets most recent published data
  */
 """
@@ -71,6 +71,8 @@ export = {
         "AtlasHeader",
         "AtlasSlot",
         "ShmBlock",
+        "SHM_MAGIC",
+        "SHM_VERSION",
         "MAX_WIDGETS",
         "ATLAS_WIDTH",
         "ATLAS_HEIGHT",
@@ -86,7 +88,3 @@ ATLAS_WIDTH = "ATLAS_WIDTH"
 ATLAS_HEIGHT = "ATLAS_HEIGHT"
 ATLAS_BYTES_PER_PIXEL = "ATLAS_BYTES_PER_PIXEL"
 ATLAS_PIXEL_BYTES = "ATLAS_PIXEL_BYTES"
-
-# Magic and version constants (will be added manually if cbindgen doesn't pick them up)
-# MAGIC = 0x4A525653  # "JRVS" in little-endian
-# VERSION = 1

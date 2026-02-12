@@ -13,10 +13,7 @@ use windows::Win32::System::Memory::{
     MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
 };
 
-use crate::protocol::{AtlasHeader, AtlasSlot, LayoutDescriptor, ShmBlock};
-
-const SHM_MAGIC: u32 = u32::from_le_bytes(*b"JVRO");
-const SHM_VERSION: u32 = 1;
+use crate::protocol::{AtlasHeader, AtlasSlot, LayoutDescriptor, ShmBlock, SHM_MAGIC, SHM_VERSION};
 
 pub const DEFAULT_SHM_NAME: &str = "Local\\JarvisVROverlay";
 
