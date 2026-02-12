@@ -1,6 +1,8 @@
 #include "layer.h"
 
 #include "app_filter.h"
+#include "overlay_renderer.h"
+#include "shmem_reader.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -9,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -29,16 +32,22 @@ struct InstanceDispatch {
   PFN_xrEnumerateSwapchainImages enumerateSwapchainImages{nullptr};
   PFN_xrCreateReferenceSpace createReferenceSpace{nullptr};
   PFN_xrDestroySpace destroySpace{nullptr};
+  PFN_xrAcquireSwapchainImage acquireSwapchainImage{nullptr};
+  PFN_xrWaitSwapchainImage waitSwapchainImage{nullptr};
+  PFN_xrReleaseSwapchainImage releaseSwapchainImage{nullptr};
   PFN_xrEndFrame endFrame{nullptr};
 };
 
 struct SessionRuntimeState {
   ID3D11Device* d3d11Device{nullptr};
+  ID3D11DeviceContext* d3d11DeviceContext{nullptr};
   XrSwapchain overlaySwapchain{XR_NULL_HANDLE};
   XrSpace viewSpace{XR_NULL_HANDLE};
   int64_t selectedFormat{DXGI_FORMAT_UNKNOWN};
   uint32_t maxLayerCount{0};
   std::vector<ID3D11Texture2D*> swapchainTextures;
+  std::shared_ptr<ShmReader> shmReader;
+  std::shared_ptr<OverlayRenderer> overlayRenderer;
 };
 
 std::mutex g_stateMutex;
@@ -124,6 +133,12 @@ InstanceDispatch buildInstanceDispatch(XrInstance instance, PFN_xrGetInstancePro
   dispatch.createReferenceSpace =
       resolveWithGipa<PFN_xrCreateReferenceSpace>(gipa, instance, "xrCreateReferenceSpace");
   dispatch.destroySpace = resolveWithGipa<PFN_xrDestroySpace>(gipa, instance, "xrDestroySpace");
+  dispatch.acquireSwapchainImage =
+      resolveWithGipa<PFN_xrAcquireSwapchainImage>(gipa, instance, "xrAcquireSwapchainImage");
+  dispatch.waitSwapchainImage =
+      resolveWithGipa<PFN_xrWaitSwapchainImage>(gipa, instance, "xrWaitSwapchainImage");
+  dispatch.releaseSwapchainImage =
+      resolveWithGipa<PFN_xrReleaseSwapchainImage>(gipa, instance, "xrReleaseSwapchainImage");
   dispatch.endFrame = resolveWithGipa<PFN_xrEndFrame>(gipa, instance, "xrEndFrame");
   return dispatch;
 }
@@ -161,6 +176,14 @@ void clearSessionRuntimeState(SessionRuntimeState& state) {
     }
   }
   state.swapchainTextures.clear();
+
+  state.overlayRenderer.reset();
+  state.shmReader.reset();
+
+  if (state.d3d11DeviceContext != nullptr) {
+    state.d3d11DeviceContext->Release();
+    state.d3d11DeviceContext = nullptr;
+  }
 
   if (state.d3d11Device != nullptr) {
     state.d3d11Device->Release();
@@ -412,6 +435,9 @@ XrResult XRAPI_CALL xrCreateSession(
   PFN_xrEnumerateSwapchainImages nextEnumerateSwapchainImages = dispatch.enumerateSwapchainImages;
   PFN_xrCreateReferenceSpace nextCreateReferenceSpace = dispatch.createReferenceSpace;
   PFN_xrDestroySpace nextDestroySpace = dispatch.destroySpace;
+  PFN_xrAcquireSwapchainImage nextAcquireSwapchainImage = dispatch.acquireSwapchainImage;
+  PFN_xrWaitSwapchainImage nextWaitSwapchainImage = dispatch.waitSwapchainImage;
+  PFN_xrReleaseSwapchainImage nextReleaseSwapchainImage = dispatch.releaseSwapchainImage;
 
   if (dispatch.getInstanceProcAddr != nullptr) {
     if (nextEnumerateSwapchainFormats == nullptr) {
@@ -442,12 +468,25 @@ XrResult XRAPI_CALL xrCreateSession(
       nextDestroySpace =
           resolveWithGipa<PFN_xrDestroySpace>(dispatch.getInstanceProcAddr, instance, "xrDestroySpace");
     }
+    if (nextAcquireSwapchainImage == nullptr) {
+      nextAcquireSwapchainImage = resolveWithGipa<PFN_xrAcquireSwapchainImage>(
+          dispatch.getInstanceProcAddr, instance, "xrAcquireSwapchainImage");
+    }
+    if (nextWaitSwapchainImage == nullptr) {
+      nextWaitSwapchainImage =
+          resolveWithGipa<PFN_xrWaitSwapchainImage>(dispatch.getInstanceProcAddr, instance, "xrWaitSwapchainImage");
+    }
+    if (nextReleaseSwapchainImage == nullptr) {
+      nextReleaseSwapchainImage = resolveWithGipa<PFN_xrReleaseSwapchainImage>(
+          dispatch.getInstanceProcAddr, instance, "xrReleaseSwapchainImage");
+    }
   }
 
   if (nextEnumerateSwapchainFormats == nullptr || nextGetSystemProperties == nullptr ||
       nextCreateSwapchain == nullptr || nextDestroySwapchain == nullptr ||
       nextEnumerateSwapchainImages == nullptr || nextCreateReferenceSpace == nullptr ||
-      nextDestroySpace == nullptr) {
+      nextDestroySpace == nullptr || nextAcquireSwapchainImage == nullptr ||
+      nextWaitSwapchainImage == nullptr || nextReleaseSwapchainImage == nullptr) {
     d3d11Device->Release();
     logMessage("xrCreateSession: missing function pointers for overlay setup, forwarding only");
     return XR_SUCCESS;
@@ -578,13 +617,41 @@ XrResult XRAPI_CALL xrCreateSession(
   }
   logMessage("xrCreateSession: created view reference space");
 
+  ID3D11DeviceContext* d3d11DeviceContext = nullptr;
+  d3d11Device->GetImmediateContext(&d3d11DeviceContext);
+  if (d3d11DeviceContext == nullptr) {
+    for (ID3D11Texture2D* texture : swapchainTextures) {
+      if (texture != nullptr) {
+        texture->Release();
+      }
+    }
+    nextDestroySpace(viewSpace);
+    nextDestroySwapchain(overlaySwapchain);
+    d3d11Device->Release();
+    logMessage("xrCreateSession: failed to get D3D11 immediate context");
+    return XR_SUCCESS;
+  }
+
   SessionRuntimeState state;
   state.d3d11Device = d3d11Device;
+  state.d3d11DeviceContext = d3d11DeviceContext;
   state.overlaySwapchain = overlaySwapchain;
   state.viewSpace = viewSpace;
   state.selectedFormat = selectedFormat;
   state.maxLayerCount = maxLayerCount;
   state.swapchainTextures = std::move(swapchainTextures);
+  state.shmReader = std::make_shared<ShmReader>();
+  state.overlayRenderer = std::make_shared<OverlayRenderer>(
+      state.d3d11Device,
+      state.d3d11DeviceContext,
+      *session,
+      state.overlaySwapchain,
+      state.viewSpace,
+      state.maxLayerCount,
+      nextAcquireSwapchainImage,
+      nextWaitSwapchainImage,
+      nextReleaseSwapchainImage,
+      state.swapchainTextures);
 
   {
     std::lock_guard<std::mutex> lock(g_stateMutex);
@@ -658,12 +725,24 @@ XrResult XRAPI_CALL xrDestroySession(XrSession session) {
 }
 
 XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* frameEndInfo) {
+  if (frameEndInfo == nullptr) {
+    return XR_ERROR_VALIDATION_FAILURE;
+  }
+
   InstanceKey ownerInstance = 0;
+  std::shared_ptr<ShmReader> shmReader;
+  std::shared_ptr<OverlayRenderer> overlayRenderer;
   {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     const auto sessionIt = g_sessionOwners.find(toSessionKey(session));
     if (sessionIt != g_sessionOwners.end()) {
       ownerInstance = sessionIt->second;
+    }
+
+    const auto stateIt = g_sessionState.find(toSessionKey(session));
+    if (stateIt != g_sessionState.end()) {
+      shmReader = stateIt->second.shmReader;
+      overlayRenderer = stateIt->second.overlayRenderer;
     }
   }
 
@@ -682,8 +761,20 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* frameEnd
     return XR_ERROR_INITIALIZATION_FAILED;
   }
 
-  logMessage("xrEndFrame: intercepted and forwarded");
-  return nextEndFrame(session, frameEndInfo);
+  if (!g_active.load(std::memory_order_acquire) || shmReader == nullptr || overlayRenderer == nullptr) {
+    return nextEndFrame(session, frameEndInfo);
+  }
+
+  if (!shmReader->is_open() && !shmReader->open("Local\\JarvisVROverlay")) {
+    return nextEndFrame(session, frameEndInfo);
+  }
+
+  const XrFrameEndInfo* forwardedFrameEndInfo = overlayRenderer->render_frame(*shmReader, frameEndInfo);
+  if (forwardedFrameEndInfo == nullptr) {
+    forwardedFrameEndInfo = frameEndInfo;
+  }
+
+  return nextEndFrame(session, forwardedFrameEndInfo);
 }
 
 extern "C" __declspec(dllexport) XrResult XRAPI_CALL xrNegotiateLoaderApiLayerInterface(
