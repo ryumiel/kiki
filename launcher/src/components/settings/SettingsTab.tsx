@@ -242,6 +242,40 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
   };
 
   const renderEditor = (key: ConfigKeyInfo) => {
+    // Voice dropdown for xai.voice
+    if (key.key === "xai.voice") {
+      const voices = [
+        { id: "Ara", desc: "Warm, friendly" },
+        { id: "Eve", desc: "Energetic, upbeat" },
+        { id: "Leo", desc: "Authoritative, strong" },
+        { id: "Rex", desc: "Confident, clear" },
+        { id: "Sal", desc: "Smooth, balanced" },
+      ];
+
+      return (
+        <select
+          value={editValue}
+          onChange={(e) => setEditValue(e.target.value)}
+          autoFocus
+          style={{
+            flex: 1,
+            padding: "6px 8px",
+            borderRadius: "4px",
+            border: "1px solid var(--accent)",
+            backgroundColor: "var(--bg-primary)",
+            color: "var(--text-primary)",
+            fontSize: "0.875rem",
+          }}
+        >
+          {voices.map((v) => (
+            <option key={v.id} value={v.id}>
+              {v.id} — {v.desc}
+            </option>
+          ))}
+        </select>
+      );
+    }
+
     if (key.value_type === "bool") {
       return (
         <select
