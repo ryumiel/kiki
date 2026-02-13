@@ -22,6 +22,9 @@ Thumbs.db
 # DCS Backups (development backups - not for version control)
 .dcs-backups/
 
+# Jarvis dev app data directory
+.jarvis-dev/
+
 # Oh-My-Opencode
 .sisyphus/
 # IDE and build artifacts

@@ -15,11 +15,11 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - **Setup**:
     - `npm install` in `agent-service/` and `launcher/`.
 - **Run**:
-    - **App (GUI + Core)**: `npm run tauri dev` in `launcher/` (starts unified runtime).
-    - **Agent Service**: `npm run dev` in `agent-service/`.
-    - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
-    - **OpenXR Layer**: `cmake --preset default && cmake --build --preset release` (from `openxr-layer/`).
-- **Environment**: Set `XAI_API_KEY` in `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed.
+     - **App (GUI + Core)**: `npm run tauri dev` in `launcher/` (starts unified runtime).
+     - **Agent Service**: `npm run dev` in `agent-service/`.
+     - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
+     - **OpenXR Layer**: `cmake --preset default && cmake --build --preset release` (from `openxr-layer/`).
+- **Environment**: Set `XAI_API_KEY` in `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed. See [App Data Directories](docs/getting-started.md#app-data-directories) for `JARVIS_DATA_DIR` and `JARVIS_DEV` configuration.
 
 ## How to test
 - **Core Tests**: `cargo test --workspace` (works on both Linux and Windows).

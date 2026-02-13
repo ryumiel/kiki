@@ -132,6 +132,62 @@ LIVEKIT_API_SECRET=your_api_secret
 
 ---
 
+## App Data Directories
+
+Jarvis uses a unified app data directory system for storing configuration, logs, backups, and runtime state.
+
+### Directory Locations
+
+**Installed Mode** (production):
+- **Windows**: `%APPDATA%\Jarvis` (typically `C:\Users\YourName\AppData\Roaming\Jarvis`)
+- **Linux/macOS**: `$XDG_DATA_HOME/jarvis` or `$HOME/.local/share/jarvis`
+
+**Development Mode** (local repository):
+- **All platforms**: `<repo>/.jarvis-dev/`
+
+### Subdirectory Structure
+
+Both installed and dev modes use the same internal structure:
+
+```
+<app-data>/
+├── config/           # Configuration files (settings.json, etc.)
+├── logs/             # Application logs
+├── dcs-backups/      # DCS script backups (created by dcs-backup CLI)
+└── runtime/          # Runtime state and temporary files
+```
+
+### Environment Variables
+
+Control app data location and mode with these environment variables:
+
+| Variable | Purpose | Example |
+|----------|---------|---------|
+| `JARVIS_DATA_DIR` | Override app data directory (highest priority) | `JARVIS_DATA_DIR=/custom/path` |
+| `JARVIS_DEV` | Force development mode (use `.jarvis-dev/` in repo) | `JARVIS_DEV=1` |
+
+**Resolution Order** (first match wins):
+1. `JARVIS_DATA_DIR` environment variable (if set)
+2. `JARVIS_DEV=1` environment variable (use `.jarvis-dev/` in repo)
+3. Platform-specific installed location (Windows `%APPDATA%\Jarvis`, Unix `$XDG_DATA_HOME/jarvis` or `$HOME/.local/share/jarvis`)
+
+### Examples
+
+```bash
+# Use default installed location
+# Windows: C:\Users\YourName\AppData\Roaming\Jarvis
+# Linux: ~/.local/share/jarvis
+cargo run --bin naval-aviation-core
+
+# Force development mode (use .jarvis-dev/ in repo)
+JARVIS_DEV=1 cargo run --bin naval-aviation-core
+
+# Use custom location
+JARVIS_DATA_DIR=/mnt/data/jarvis cargo run --bin naval-aviation-core
+```
+
+---
+
 ## Running the System
 
 Start all three services in separate terminals:

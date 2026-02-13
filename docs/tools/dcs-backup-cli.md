@@ -74,9 +74,15 @@ dcs-backup backup [OPTIONS]
 - `--state <STATE>` - Backup state: `original`, `patched`, or `auto` (default: auto)
 - `--dcs-root <PATH>` - Override DCS installation path
 - `--saved-games <PATH>` - Override Saved Games path
-- `--backup-dir <PATH>` - Backup directory (default: `.dcs-backups/`)
+- `--backup-dir <PATH>` - Backup directory (default: `<app-data>/dcs-backups/`)
 - `--dry-run` - Show what would be backed up without creating backup
 - `--verbose` - Show detailed progress
+
+**Default Backup Location:**
+By default, backups are stored in `<app-data>/dcs-backups/` where `<app-data>` is determined by the [App Data Directories](../getting-started.md#app-data-directories) resolution chain:
+- Development mode (`JARVIS_DEV=1`): `.jarvis-dev/dcs-backups/`
+- Installed mode: `%APPDATA%\Jarvis\dcs-backups/` (Windows) or `$XDG_DATA_HOME/jarvis/dcs-backups/` (Unix)
+- Custom location: `$JARVIS_DATA_DIR/dcs-backups/` (if `JARVIS_DATA_DIR` is set)
 
 **Examples:**
 
