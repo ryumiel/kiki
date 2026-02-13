@@ -31,6 +31,7 @@ interface ConfigKeyInfo {
   secret: boolean;
   description: string;
   current_value: string | null;
+  default_value: string | null;
 }
 
 type GroupedKeys = Record<string, ConfigKeyInfo[]>;
@@ -112,7 +113,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
   const startEditing = (key: ConfigKeyInfo) => {
     setEditingKey(key.key);
     // For secrets, start with empty value (masked values aren't useful to edit)
-    setEditValue(key.secret ? "" : key.current_value || "");
+    setEditValue(key.secret ? "" : key.current_value || key.default_value || "");
   };
 
   const cancelEditing = () => {
@@ -208,6 +209,15 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
 
   const renderValue = (key: ConfigKeyInfo) => {
     if (key.current_value === null || key.current_value === "") {
+      // Show default value if available and not a secret
+      if (key.default_value && !key.secret) {
+        return (
+          <span style={{ color: "var(--text-secondary)" }}>
+            {key.default_value}{" "}
+            <span style={{ fontStyle: "italic" }}>(default)</span>
+          </span>
+        );
+      }
       return (
         <span style={{ color: "var(--text-secondary)", fontStyle: "italic" }}>
           not set

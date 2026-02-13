@@ -55,6 +55,16 @@ body {
   font-weight: bold;
 }
 
+.dev-badge {
+  background-color: rgba(245, 158, 11, 0.2);
+  color: #f59e0b;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  font-weight: bold;
+  margin-left: 8px;
+}
+
 .tab-nav {
   display: flex;
   background-color: var(--bg-tertiary);

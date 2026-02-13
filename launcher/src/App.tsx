@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
 import { Overlay } from "./components/overlay";
 import { SettingsTab } from "./components/settings/SettingsTab";
 import * as coreApi from "./core/coreApi";
@@ -222,6 +223,8 @@ function App() {
   const [pttState, setPttState] = useState<PttState | null>(null);
   const [coreState, setCoreState] = useState<CoreState | null>(null);
   const [coreConnected, setCoreConnected] = useState(false);
+  const [appVersion, setAppVersion] = useState("");
+  const [appMode, setAppMode] = useState("");
 
   // Dev controls: simulate holding PTT buttons via UI toggles
   const [devPttOverrides, setDevPttOverrides] = useState<Record<PttChannel, boolean>>({
@@ -328,6 +331,28 @@ function App() {
     }, 200);
     return () => clearInterval(interval);
   }, [activeTab]);
+
+  useEffect(() => {
+    const fetchVersionAndMode = async () => {
+      try {
+        const version = await getVersion();
+        setAppVersion(version);
+      } catch (e) {
+        console.error("Failed to get app version:", e);
+        setAppVersion("");
+      }
+
+      try {
+        const mode = await invoke<string>("get_app_mode");
+        setAppMode(mode);
+      } catch (e) {
+        console.error("Failed to get app mode:", e);
+        setAppMode("");
+      }
+    };
+
+    fetchVersionAndMode();
+  }, []);
 
   const formatUptime = (seconds: number) => {
     const h = Math.floor(seconds / 3600);
@@ -930,9 +955,12 @@ function App() {
   return (
     <main className="container">
       <header className="app-header">
-        <h1>Jarvis Launcher</h1>
-        <div className="version-tag">MVP</div>
-      </header>
+         <h1>Jarvis Launcher</h1>
+         <div style={{ display: "flex", alignItems: "center" }}>
+           {appVersion && <div className="version-tag">v{appVersion}</div>}
+           {appMode === "dev" && <div className="dev-badge">DEV</div>}
+         </div>
+       </header>
 
       <nav className="tab-nav">
         <button 
