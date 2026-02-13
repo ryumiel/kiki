@@ -19,7 +19,12 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
      - **Agent Service**: `npm run dev` in `agent-service/`.
      - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
      - **OpenXR Layer**: `cmake --preset default && cmake --build --preset release` (from `openxr-layer/`).
-- **Environment**: Set `XAI_API_KEY` in `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed. See [App Data Directories](docs/getting-started.md#app-data-directories) for `JARVIS_DATA_DIR` and `JARVIS_DEV` configuration.
+- **Configuration**: Use the CLI to manage settings and API keys:
+     - **List all config keys**: `cargo run --bin naval-aviation-core -- config list`
+     - **Set xAI API key**: `cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key`
+     - **Get a value**: `cargo run --bin naval-aviation-core -- config get audio.input-volume`
+     - Config files are stored in `<app-data>/config/` (`.env` for API keys, `settings.json` for preferences)
+- **Environment**: API keys can be set via CLI (recommended) or by manually editing `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed. See [App Data Directories](docs/getting-started.md#app-data-directories) for `JARVIS_DATA_DIR` and `JARVIS_DEV` configuration.
 
 ## How to test
 - **Core Tests**: `cargo test --workspace` (works on both Linux and Windows).

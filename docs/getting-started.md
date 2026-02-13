@@ -116,19 +116,53 @@ cargo build --workspace --release
 ```
 
 
-### 4. Configure Environment
+### 4. Configuration
 
-Create a `.env` file in the project root:
+Jarvis stores configuration in `<app-data>/config/`:
+- `.env` — API keys and service URLs (secrets)
+- `settings.json` — User preferences (audio, DCS paths, services)
+
+**Set your xAI API key** (required for voice agent):
 
 ```bash
-# xAI API key for voice agent
-XAI_API_KEY=your_xai_api_key_here
+# Using the CLI (recommended)
+cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key-here
 
-# Optional: LiveKit configuration
-LIVEKIT_URL=wss://your-livekit-server.com
-LIVEKIT_API_KEY=your_api_key
-LIVEKIT_API_SECRET=your_api_secret
+# Or manually edit <app-data>/config/.env
+XAI_API_KEY=sk-your-key-here
 ```
+
+**View all configuration keys**:
+
+```bash
+cargo run --bin naval-aviation-core -- config list
+```
+
+This shows all 18 configurable keys with their current values (secrets are masked).
+
+**Common configuration tasks**:
+
+```bash
+# Set xAI model
+cargo run --bin naval-aviation-core -- config set xai.model grok-2-1212
+
+# Set audio volume (0.0 to 1.0)
+cargo run --bin naval-aviation-core -- config set audio.input-volume 0.75
+
+# Get current value
+cargo run --bin naval-aviation-core -- config get xai.api-key
+# Output: sk-***key (masked)
+```
+
+**Optional LiveKit configuration** (for voice streaming):
+
+```bash
+cargo run --bin naval-aviation-core -- config set livekit.url wss://your-server.com
+cargo run --bin naval-aviation-core -- config set livekit.api-key your_api_key
+cargo run --bin naval-aviation-core -- config set livekit.api-secret your_api_secret
+```
+
+See [App Data Directories](#app-data-directories) for config file locations.
 
 ---
 
