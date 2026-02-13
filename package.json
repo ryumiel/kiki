@@ -1,0 +1,10 @@
+{
+  "name": "jarvis",
+  "version": "1.0.0",
+  "description": "Naval Aviation Voice Companion for DCS World",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "ws": "^8.17.0"
+  }
+}
