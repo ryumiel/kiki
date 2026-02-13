@@ -1,7 +1,9 @@
 pub mod checklists;
 pub mod comms;
+pub mod config_registry;
 pub mod context;
 pub mod contracts;
+pub mod dotenv;
 pub mod ingest;
 pub mod jester;
 pub mod logging;

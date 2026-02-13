@@ -1,0 +1,463 @@
+/// Configuration registry mapping dot-notation keys to storage locations.
+///
+/// This module provides a centralized inventory of all configuration keys used by the system,
+/// including environment variables and settings file entries. It enables:
+/// - Key lookup by dot-notation (e.g., "xai.api-key")
+/// - Type validation for values
+/// - Secret masking for sensitive data
+/// - Complete key enumeration for CLI and UI tools
+use std::str::FromStr;
+
+/// Enum representing the storage location of a configuration key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigFile {
+    /// Environment variable (e.g., XAI_API_KEY)
+    Env,
+    /// Settings JSON file (e.g., settings.json)
+    Settings,
+}
+
+/// Enum representing the data type of a configuration value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigType {
+    /// String value (default for most keys)
+    String,
+    /// Floating-point value (0.0-1.0 for volumes)
+    Float,
+    /// Boolean value (true/false)
+    Bool,
+    /// Integer value (port numbers, etc.)
+    Int,
+}
+
+/// A configuration key with metadata for validation and storage.
+#[derive(Debug, Clone)]
+pub struct ConfigKey {
+    /// Dot-notation key (e.g., "xai.api-key")
+    pub key: &'static str,
+    /// Storage location (Env or Settings)
+    pub file: ConfigFile,
+    /// Data type for validation
+    pub value_type: ConfigType,
+    /// Whether this key contains sensitive data (API keys, secrets)
+    pub secret: bool,
+    /// Human-readable description
+    pub description: &'static str,
+}
+
+/// Complete inventory of all configuration keys (18 total).
+/// - 9 environment variable keys (3 secrets, 3 config, 3 advanced)
+/// - 9 settings file keys (4 audio, 3 DCS, 2 services)
+pub const CONFIG_KEYS: &[ConfigKey] = &[
+    // ===== ENVIRONMENT SECRETS (3) =====
+    ConfigKey {
+        key: "xai.api-key",
+        file: ConfigFile::Env,
+        value_type: ConfigType::String,
+        secret: true,
+        description: "xAI Grok API key (XAI_API_KEY)",
+    },
+    ConfigKey {
+        key: "livekit.api-key",
+        file: ConfigFile::Env,
+        value_type: ConfigType::String,
+        secret: true,
+        description: "LiveKit API key (LIVEKIT_API_KEY)",
+    },
+    ConfigKey {
+        key: "livekit.api-secret",
+        file: ConfigFile::Env,
+        value_type: ConfigType::String,
+        secret: true,
+        description: "LiveKit API secret (LIVEKIT_API_SECRET)",
+    },
+    // ===== ENVIRONMENT CONFIG (3) =====
+    ConfigKey {
+        key: "xai.model",
+        file: ConfigFile::Env,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "xAI model name (XAI_MODEL, e.g., 'grok-2')",
+    },
+    ConfigKey {
+        key: "xai.voice",
+        file: ConfigFile::Env,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "xAI voice ID (XAI_VOICE, e.g., 'alloy')",
+    },
+    ConfigKey {
+        key: "livekit.url",
+        file: ConfigFile::Env,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "LiveKit server URL (LIVEKIT_URL)",
+    },
+    // ===== ENVIRONMENT ADVANCED (3) =====
+    ConfigKey {
+        key: "agent.ws-port",
+        file: ConfigFile::Env,
+        value_type: ConfigType::Int,
+        secret: false,
+        description: "Agent WS server port (AGENT_WS_PORT, default 7210)",
+    },
+    ConfigKey {
+        key: "agent.audio-port",
+        file: ConfigFile::Env,
+        value_type: ConfigType::Int,
+        secret: false,
+        description: "Audio WS server port (AUDIO_WS_PORT, default 8080)",
+    },
+    ConfigKey {
+        key: "core.ws-url",
+        file: ConfigFile::Env,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "Core WS URL (CORE_WS_URL, default ws://127.0.0.1:7200)",
+    },
+    // ===== SETTINGS AUDIO (4) =====
+    ConfigKey {
+        key: "audio.input-device",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "Audio input device name (AudioSettings.input_device)",
+    },
+    ConfigKey {
+        key: "audio.output-device",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "Audio output device name (AudioSettings.output_device)",
+    },
+    ConfigKey {
+        key: "audio.input-volume",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Float,
+        secret: false,
+        description: "Audio input volume (0.0-1.0, AudioSettings.input_volume)",
+    },
+    ConfigKey {
+        key: "audio.output-volume",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Float,
+        secret: false,
+        description: "Audio output volume (0.0-1.0, AudioSettings.output_volume)",
+    },
+    // ===== SETTINGS DCS (3) =====
+    ConfigKey {
+        key: "dcs.install-path",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "DCS World installation path (DcsSettings.install_path)",
+    },
+    ConfigKey {
+        key: "dcs.saved-games-path",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "DCS saved games path (DcsSettings.saved_games_path)",
+    },
+    ConfigKey {
+        key: "dcs.auto-detect",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Bool,
+        secret: false,
+        description: "Auto-detect DCS paths (DcsSettings.auto_detect)",
+    },
+    // ===== SETTINGS SERVICES (2) =====
+    ConfigKey {
+        key: "services.auto-start",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Bool,
+        secret: false,
+        description: "Auto-start services on app launch (ServiceSettings.auto_start)",
+    },
+    ConfigKey {
+        key: "services.start-on-boot",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Bool,
+        secret: false,
+        description: "Start services on system boot (ServiceSettings.start_on_boot)",
+    },
+];
+
+/// Find a configuration key by dot-notation.
+///
+/// # Arguments
+/// * `key` - Dot-notation key (e.g., "xai.api-key")
+///
+/// # Returns
+/// * `Some(&ConfigKey)` if found
+/// * `None` if not found
+///
+/// # Example
+/// ```
+/// let key = find_key("xai.api-key");
+/// assert!(key.is_some());
+/// assert!(key.unwrap().secret);
+/// ```
+pub fn find_key(key: &str) -> Option<&'static ConfigKey> {
+    CONFIG_KEYS.iter().find(|k| k.key == key)
+}
+
+/// Get all configuration keys.
+///
+/// # Returns
+/// Slice of all 18 configuration keys.
+///
+/// # Example
+/// ```
+/// let all = all_keys();
+/// assert_eq!(all.len(), 18);
+/// ```
+pub fn all_keys() -> &'static [ConfigKey] {
+    CONFIG_KEYS
+}
+
+/// Validate a configuration value against its expected type.
+///
+/// # Arguments
+/// * `key` - Configuration key to validate against
+/// * `value` - String value to validate
+///
+/// # Returns
+/// * `Ok(())` if value is valid for the key's type
+/// * `Err(String)` with error message if validation fails
+///
+/// # Example
+/// ```
+/// assert!(validate_value("audio.input-volume", "0.5").is_ok());
+/// assert!(validate_value("audio.input-volume", "invalid").is_err());
+/// assert!(validate_value("dcs.auto-detect", "true").is_ok());
+/// assert!(validate_value("agent.ws-port", "7210").is_ok());
+/// ```
+pub fn validate_value(key: &str, value: &str) -> Result<(), String> {
+    let config_key = find_key(key).ok_or_else(|| format!("Unknown key: {}", key))?;
+
+    match config_key.value_type {
+        ConfigType::String => Ok(()),
+        ConfigType::Float => f32::from_str(value)
+            .map(|_| ())
+            .map_err(|_| format!("Invalid float value for {}: {}", key, value)),
+        ConfigType::Bool => match value.to_lowercase().as_str() {
+            "true" | "false" => Ok(()),
+            _ => Err(format!(
+                "Invalid bool value for {}: {} (expected 'true' or 'false')",
+                key, value
+            )),
+        },
+        ConfigType::Int => i32::from_str(value)
+            .map(|_| ())
+            .map_err(|_| format!("Invalid int value for {}: {}", key, value)),
+    }
+}
+
+/// Mask a secret value for safe logging/display.
+///
+/// Shows first 3 and last 3 characters, masks middle with `***`.
+/// Non-secret values are returned unchanged.
+///
+/// # Arguments
+/// * `key` - Configuration key
+/// * `value` - Value to mask
+///
+/// # Returns
+/// * Masked value if key is secret
+/// * Original value if key is not secret
+/// * Error if key not found
+///
+/// # Example
+/// ```
+/// let masked = mask_secret("xai.api-key", "sk-1234567890abcdef");
+/// assert_eq!(masked.unwrap(), "sk-***abcdef");
+///
+/// let unmasked = mask_secret("xai.model", "grok-2");
+/// assert_eq!(unmasked.unwrap(), "grok-2");
+/// ```
+pub fn mask_secret(key: &str, value: &str) -> Result<String, String> {
+    let config_key = find_key(key).ok_or_else(|| format!("Unknown key: {}", key))?;
+
+    if !config_key.secret {
+        return Ok(value.to_string());
+    }
+
+    if value.len() <= 6 {
+        return Ok("***".to_string());
+    }
+
+    let first_3 = &value[..3];
+    let last_3 = &value[value.len() - 3..];
+    Ok(format!("{}***{}", first_3, last_3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_config_keys_count() {
+        assert_eq!(CONFIG_KEYS.len(), 18, "Should have exactly 18 keys");
+    }
+
+    #[test]
+    fn test_find_key_exists() {
+        let key = find_key("xai.api-key");
+        assert!(key.is_some());
+        assert_eq!(key.unwrap().key, "xai.api-key");
+        assert!(key.unwrap().secret);
+    }
+
+    #[test]
+    fn test_find_key_not_found() {
+        let key = find_key("nonexistent.key");
+        assert!(key.is_none());
+    }
+
+    #[test]
+    fn test_all_keys_returns_all() {
+        let keys = all_keys();
+        assert_eq!(keys.len(), 18);
+        assert!(keys.iter().any(|k| k.key == "xai.api-key"));
+        assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
+        assert!(keys.iter().any(|k| k.key == "services.start-on-boot"));
+    }
+
+    #[test]
+    fn test_validate_value_string() {
+        assert!(validate_value("xai.model", "grok-2").is_ok());
+        assert!(validate_value("xai.model", "").is_ok());
+    }
+
+    #[test]
+    fn test_validate_value_float() {
+        assert!(validate_value("audio.input-volume", "0.5").is_ok());
+        assert!(validate_value("audio.input-volume", "1.0").is_ok());
+        assert!(validate_value("audio.input-volume", "0.0").is_ok());
+        assert!(validate_value("audio.input-volume", "invalid").is_err());
+        assert!(validate_value("audio.input-volume", "1.5").is_ok()); // Validation accepts any f32
+    }
+
+    #[test]
+    fn test_validate_value_bool() {
+        assert!(validate_value("dcs.auto-detect", "true").is_ok());
+        assert!(validate_value("dcs.auto-detect", "false").is_ok());
+        assert!(validate_value("dcs.auto-detect", "True").is_ok());
+        assert!(validate_value("dcs.auto-detect", "FALSE").is_ok());
+        assert!(validate_value("dcs.auto-detect", "yes").is_err());
+        assert!(validate_value("dcs.auto-detect", "1").is_err());
+    }
+
+    #[test]
+    fn test_validate_value_int() {
+        assert!(validate_value("agent.ws-port", "7210").is_ok());
+        assert!(validate_value("agent.ws-port", "8080").is_ok());
+        assert!(validate_value("agent.ws-port", "0").is_ok());
+        assert!(validate_value("agent.ws-port", "invalid").is_err());
+        assert!(validate_value("agent.ws-port", "7.5").is_err());
+    }
+
+    #[test]
+    fn test_validate_value_unknown_key() {
+        let result = validate_value("unknown.key", "value");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Unknown key"));
+    }
+
+    #[test]
+    fn test_mask_secret_api_key() {
+        let masked = mask_secret("xai.api-key", "sk-1234567890abcdef").unwrap();
+        assert_eq!(masked, "sk-***def");
+    }
+
+    #[test]
+    fn test_mask_secret_short_value() {
+        let masked = mask_secret("livekit.api-secret", "short").unwrap();
+        assert_eq!(masked, "***");
+    }
+
+    #[test]
+    fn test_mask_secret_non_secret_key() {
+        let unmasked = mask_secret("xai.model", "grok-2").unwrap();
+        assert_eq!(unmasked, "grok-2");
+    }
+
+    #[test]
+    fn test_mask_secret_unknown_key() {
+        let result = mask_secret("unknown.key", "value");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Unknown key"));
+    }
+
+    #[test]
+    fn test_env_keys_have_correct_file() {
+        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("xai.")) {
+            assert_eq!(key.file, ConfigFile::Env);
+        }
+        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("livekit.")) {
+            assert_eq!(key.file, ConfigFile::Env);
+        }
+        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("agent.")) {
+            assert_eq!(key.file, ConfigFile::Env);
+        }
+        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("core.")) {
+            assert_eq!(key.file, ConfigFile::Env);
+        }
+    }
+
+    #[test]
+    fn test_settings_keys_have_correct_file() {
+        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("audio.")) {
+            assert_eq!(key.file, ConfigFile::Settings);
+        }
+        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("dcs.")) {
+            assert_eq!(key.file, ConfigFile::Settings);
+        }
+        for key in CONFIG_KEYS
+            .iter()
+            .filter(|k| k.key.starts_with("services."))
+        {
+            assert_eq!(key.file, ConfigFile::Settings);
+        }
+    }
+
+    #[test]
+    fn test_secret_keys_marked_correctly() {
+        let secret_keys = vec!["xai.api-key", "livekit.api-key", "livekit.api-secret"];
+        for key_name in secret_keys {
+            let key = find_key(key_name).unwrap();
+            assert!(key.secret, "{} should be marked as secret", key_name);
+        }
+    }
+
+    #[test]
+    fn test_type_mapping_audio_volumes() {
+        let input_vol = find_key("audio.input-volume").unwrap();
+        assert_eq!(input_vol.value_type, ConfigType::Float);
+
+        let output_vol = find_key("audio.output-volume").unwrap();
+        assert_eq!(output_vol.value_type, ConfigType::Float);
+    }
+
+    #[test]
+    fn test_type_mapping_bool_flags() {
+        let auto_detect = find_key("dcs.auto-detect").unwrap();
+        assert_eq!(auto_detect.value_type, ConfigType::Bool);
+
+        let auto_start = find_key("services.auto-start").unwrap();
+        assert_eq!(auto_start.value_type, ConfigType::Bool);
+
+        let start_on_boot = find_key("services.start-on-boot").unwrap();
+        assert_eq!(start_on_boot.value_type, ConfigType::Bool);
+    }
+
+    #[test]
+    fn test_type_mapping_ports() {
+        let agent_port = find_key("agent.ws-port").unwrap();
+        assert_eq!(agent_port.value_type, ConfigType::Int);
+
+        let audio_port = find_key("agent.audio-port").unwrap();
+        assert_eq!(audio_port.value_type, ConfigType::Int);
+    }
+}

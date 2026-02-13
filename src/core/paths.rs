@@ -63,6 +63,10 @@ impl AppPaths {
         self.config.join("settings.json")
     }
 
+    pub fn env_file(&self) -> PathBuf {
+        self.config.join(".env")
+    }
+
     fn from_root(root: PathBuf, mode: AppMode) -> Self {
         Self {
             config: root.join("config"),
