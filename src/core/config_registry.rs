@@ -43,6 +43,8 @@ pub struct ConfigKey {
     pub secret: bool,
     /// Human-readable description
     pub description: &'static str,
+    /// Default value for this key (if applicable)
+    pub default_value: Option<&'static str>,
 }
 
 /// Complete inventory of all configuration keys (18 total).
@@ -56,6 +58,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: true,
         description: "xAI Grok API key (XAI_API_KEY)",
+        default_value: None,
     },
     ConfigKey {
         key: "livekit.api-key",
@@ -63,6 +66,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: true,
         description: "LiveKit API key (LIVEKIT_API_KEY)",
+        default_value: None,
     },
     ConfigKey {
         key: "livekit.api-secret",
@@ -70,6 +74,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: true,
         description: "LiveKit API secret (LIVEKIT_API_SECRET)",
+        default_value: None,
     },
     // ===== ENVIRONMENT CONFIG (3) =====
     ConfigKey {
@@ -78,6 +83,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: false,
         description: "xAI model name (XAI_MODEL, e.g., 'grok-2')",
+        default_value: None,
     },
     ConfigKey {
         key: "xai.voice",
@@ -85,6 +91,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: false,
         description: "xAI voice ID (XAI_VOICE, e.g., 'alloy')",
+        default_value: None,
     },
     ConfigKey {
         key: "livekit.url",
@@ -92,6 +99,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: false,
         description: "LiveKit server URL (LIVEKIT_URL)",
+        default_value: None,
     },
     // ===== ENVIRONMENT ADVANCED (3) =====
     ConfigKey {
@@ -100,6 +108,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::Int,
         secret: false,
         description: "Agent WS server port (AGENT_WS_PORT, default 7210)",
+        default_value: Some("7210"),
     },
     ConfigKey {
         key: "agent.audio-port",
@@ -107,6 +116,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::Int,
         secret: false,
         description: "Audio WS server port (AUDIO_WS_PORT, default 8080)",
+        default_value: Some("8080"),
     },
     ConfigKey {
         key: "core.ws-url",
@@ -114,6 +124,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: false,
         description: "Core WS URL (CORE_WS_URL, default ws://127.0.0.1:7200)",
+        default_value: Some("ws://127.0.0.1:7200"),
     },
     // ===== SETTINGS AUDIO (4) =====
     ConfigKey {
@@ -122,6 +133,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: false,
         description: "Audio input device name (AudioSettings.input_device)",
+        default_value: None,
     },
     ConfigKey {
         key: "audio.output-device",
@@ -129,6 +141,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: false,
         description: "Audio output device name (AudioSettings.output_device)",
+        default_value: None,
     },
     ConfigKey {
         key: "audio.input-volume",
@@ -136,6 +149,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::Float,
         secret: false,
         description: "Audio input volume (0.0-1.0, AudioSettings.input_volume)",
+        default_value: None,
     },
     ConfigKey {
         key: "audio.output-volume",
@@ -143,6 +157,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::Float,
         secret: false,
         description: "Audio output volume (0.0-1.0, AudioSettings.output_volume)",
+        default_value: None,
     },
     // ===== SETTINGS DCS (3) =====
     ConfigKey {
@@ -151,6 +166,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: false,
         description: "DCS World installation path (DcsSettings.install_path)",
+        default_value: None,
     },
     ConfigKey {
         key: "dcs.saved-games-path",
@@ -158,6 +174,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::String,
         secret: false,
         description: "DCS saved games path (DcsSettings.saved_games_path)",
+        default_value: None,
     },
     ConfigKey {
         key: "dcs.auto-detect",
@@ -165,6 +182,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::Bool,
         secret: false,
         description: "Auto-detect DCS paths (DcsSettings.auto_detect)",
+        default_value: None,
     },
     // ===== SETTINGS SERVICES (2) =====
     ConfigKey {
@@ -173,6 +191,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::Bool,
         secret: false,
         description: "Auto-start services on app launch (ServiceSettings.auto_start)",
+        default_value: None,
     },
     ConfigKey {
         key: "services.start-on-boot",
@@ -180,6 +199,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         value_type: ConfigType::Bool,
         secret: false,
         description: "Start services on system boot (ServiceSettings.start_on_boot)",
+        default_value: None,
     },
 ];
 
@@ -481,5 +501,35 @@ mod tests {
 
         let audio_port = find_key("agent.audio-port").unwrap();
         assert_eq!(audio_port.value_type, ConfigType::Int);
+    }
+
+    #[test]
+    fn test_default_value_population() {
+        let some_count = CONFIG_KEYS
+            .iter()
+            .filter(|k| k.default_value.is_some())
+            .count();
+        let none_count = CONFIG_KEYS
+            .iter()
+            .filter(|k| k.default_value.is_none())
+            .count();
+
+        assert_eq!(
+            some_count, 3,
+            "Should have exactly 3 keys with Some default_value"
+        );
+        assert_eq!(
+            none_count, 15,
+            "Should have exactly 15 keys with None default_value"
+        );
+
+        let agent_ws_port = find_key("agent.ws-port").unwrap();
+        assert_eq!(agent_ws_port.default_value, Some("7210"));
+
+        let agent_audio_port = find_key("agent.audio-port").unwrap();
+        assert_eq!(agent_audio_port.default_value, Some("8080"));
+
+        let core_ws_url = find_key("core.ws-url").unwrap();
+        assert_eq!(core_ws_url.default_value, Some("ws://127.0.0.1:7200"));
     }
 }

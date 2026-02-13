@@ -15,6 +15,7 @@ pub struct ConfigKeyInfo {
     pub secret: bool,
     pub description: String,
     pub current_value: Option<String>,
+    pub default_value: Option<String>,
 }
 
 fn config_type_label(ct: ConfigType) -> &'static str {
@@ -163,6 +164,7 @@ pub fn get_all_config_keys() -> Result<Vec<ConfigKeyInfo>, String> {
             secret: config_key.secret,
             description: config_key.description.to_string(),
             current_value,
+            default_value: config_key.default_value.map(|s| s.to_string()),
         });
     }
 
@@ -182,6 +184,7 @@ mod tests {
             secret: true,
             description: "test".to_string(),
             current_value: None,
+            default_value: None,
         };
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains("xai.api-key"));
