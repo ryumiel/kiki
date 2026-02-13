@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 export type PttChannel = 
@@ -51,6 +51,18 @@ interface AudioPttTabProps {
   devPttOverrides: Record<PttChannel, boolean>;
 }
 
+interface Settings {
+  audio: {
+    input_device: string | null;
+    output_device: string | null;
+    input_volume: number;
+    output_volume: number;
+  };
+  xai?: {
+    voice?: string;
+  };
+}
+
 export function AudioPttTab({
   inputDevices,
   outputDevices,
@@ -63,6 +75,72 @@ export function AudioPttTab({
   setPttState,
   devPttOverrides,
 }: AudioPttTabProps) {
+  const [inputVolume, setInputVolume] = useState(70);
+  const [outputVolume, setOutputVolume] = useState(80);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [playingSample, setPlayingSample] = useState(false);
+
+  useEffect(() => {
+    invoke<Settings>("get_settings").then(settings => {
+      if (settings.audio) {
+        setInputVolume(settings.audio.input_volume ?? 70);
+        setOutputVolume(settings.audio.output_volume ?? 80);
+      }
+    }).catch(e => console.error("Failed to load settings:", e));
+  }, []);
+
+  useEffect(() => {
+    if (!audioCaptureStatus?.is_running) return;
+    
+    const interval = setInterval(async () => {
+      try {
+        const level = await invoke<number>("get_audio_input_level");
+        setAudioLevel(level);
+      } catch (e) {
+      }
+    }, 50);
+    
+    return () => clearInterval(interval);
+  }, [audioCaptureStatus?.is_running]);
+
+  const handlePlaySample = async () => {
+    setPlayingSample(true);
+    try {
+      const settings = await invoke<Settings>("get_settings");
+      const voiceId = settings.xai?.voice ?? "Sal";
+      await invoke("play_voice_sample", {
+        voiceId,
+        deviceName: selectedOutputDevice
+      });
+    } catch (e) {
+      console.error("Failed to play sample:", e);
+    } finally {
+      setPlayingSample(false);
+    }
+  };
+
+  const handleSaveAudioSettings = async () => {
+    try {
+      const settings = await invoke<Settings>("get_settings");
+      if (!settings.audio) {
+        settings.audio = {
+            input_device: selectedDevice,
+            output_device: selectedOutputDevice,
+            input_volume: inputVolume,
+            output_volume: outputVolume
+        };
+      } else {
+        settings.audio.input_device = selectedDevice;
+        settings.audio.output_device = selectedOutputDevice;
+        settings.audio.input_volume = inputVolume;
+        settings.audio.output_volume = outputVolume;
+      }
+      await invoke("save_settings", { settings });
+    } catch (e) {
+      console.error("Failed to save settings:", e);
+    }
+  };
+
   const handleStartCapture = async () => {
     try {
       await invoke("start_audio_capture", { deviceName: selectedDevice });
@@ -135,6 +213,32 @@ export function AudioPttTab({
         </div>
 
         <div className="form-group" style={{ marginBottom: '15px' }}>
+          <label style={{ display: 'block', marginBottom: '5px' }}>Input Volume</label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={inputVolume}
+              onChange={(e) => setInputVolume(Number(e.target.value))}
+              style={{ flex: 1 }}
+            />
+            <span style={{ minWidth: '40px', textAlign: 'right' }}>{inputVolume}%</span>
+          </div>
+          {audioCaptureStatus?.is_running && (
+            <div style={{ width: "100%", height: "8px", backgroundColor: "#333", borderRadius: "4px", marginTop: "8px" }}>
+              <div style={{
+                width: `${Math.min(audioLevel * 100, 100)}%`,
+                height: "100%",
+                backgroundColor: "var(--success, #4caf50)",
+                transition: "width 0.1s",
+                borderRadius: "4px"
+              }} />
+            </div>
+          )}
+        </div>
+
+        <div className="form-group" style={{ marginBottom: '15px' }}>
           <label style={{ display: 'block', marginBottom: '5px' }}>Output Device</label>
           <select
             value={selectedOutputDevice || ''}
@@ -154,6 +258,29 @@ export function AudioPttTab({
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="form-group" style={{ marginBottom: '15px' }}>
+          <label style={{ display: 'block', marginBottom: '5px' }}>Output Volume</label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={outputVolume}
+              onChange={(e) => setOutputVolume(Number(e.target.value))}
+              style={{ flex: 1 }}
+            />
+            <span style={{ minWidth: '40px', textAlign: 'right' }}>{outputVolume}%</span>
+          </div>
+          <button 
+            className="control-btn"
+            onClick={handlePlaySample} 
+            disabled={playingSample || !selectedOutputDevice}
+            style={{ marginTop: '8px', width: '100%', padding: '6px', cursor: 'pointer' }}
+          >
+            {playingSample ? "Playing..." : "Play Sample"}
+          </button>
         </div>
 
         <div className="status-grid" style={{ marginBottom: '15px' }}>
@@ -194,6 +321,12 @@ export function AudioPttTab({
           >
             Stop Capture
           </button>
+        </div>
+
+        <div style={{ marginTop: '15px' }}>
+           <button className="control-btn" onClick={handleSaveAudioSettings} style={{ width: '100%', padding: '10px', cursor: 'pointer' }}>
+             Save Audio Settings
+           </button>
         </div>
       </div>
 
