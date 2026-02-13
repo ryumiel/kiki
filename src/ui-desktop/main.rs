@@ -23,6 +23,7 @@ use ptt::{
     channel::{PttChannelContext, RecipientType},
     start_joystick_listener, PttBinding, PttChannel, PttEvent, PttHandler, PttState,
 };
+use settings::PttBindingConfig;
 use serde_json::{json, Value};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,6 +66,50 @@ struct AppState {
     bridge_client: Arc<TokioMutex<BridgeClient>>,
     core_runtime: Arc<RwLock<CoreRuntime>>,
     agent_connected: Arc<AtomicBool>,
+}
+
+fn ptt_binding_to_config(binding: PttBinding) -> PttBindingConfig {
+    PttBindingConfig {
+        device_uuid: binding.button.device_uuid,
+        device_name: binding.button.device_name,
+        button_code: binding.button.button_code,
+        display_name: binding.display_name,
+    }
+}
+
+fn ptt_binding_config_to_binding(config: PttBindingConfig) -> PttBinding {
+    PttBinding {
+        button: ptt::JoystickButton {
+            device_uuid: config.device_uuid,
+            device_name: config.device_name,
+            button_code: config.button_code,
+        },
+        display_name: config.display_name,
+    }
+}
+
+fn apply_ptt_binding_to_settings(
+    settings: &mut settings::Settings,
+    channel: PttChannel,
+    binding: Option<PttBinding>,
+) {
+    match binding {
+        Some(binding) => {
+            settings
+                .ptt
+                .bindings
+                .insert(channel, ptt_binding_to_config(binding));
+        }
+        None => {
+            settings.ptt.bindings.remove(&channel);
+        }
+    }
+}
+
+fn load_saved_ptt_bindings_into_handler(ptt_handler: &PttHandler, settings: &settings::Settings) {
+    for (channel, binding) in &settings.ptt.bindings {
+        ptt_handler.set_binding(*channel, Some(ptt_binding_config_to_binding(binding.clone())));
+    }
 }
 
 #[tauri::command]
@@ -163,7 +208,16 @@ fn set_ptt_binding(
     channel: PttChannel,
     binding: Option<PttBinding>,
 ) {
+    let binding_for_settings = binding.clone();
     state.ptt_handler.set_binding(channel, binding);
+
+    if let Err(error) = (|| -> Result<(), String> {
+        let mut current_settings = settings::get_settings()?;
+        apply_ptt_binding_to_settings(&mut current_settings, channel, binding_for_settings);
+        settings::save_settings(current_settings)
+    })() {
+        eprintln!("[PTT] Failed to persist PTT binding: {}", error);
+    }
 }
 
 #[tauri::command]
@@ -442,6 +496,16 @@ fn main() {
                 AudioPlayback::new(None).expect("Failed to create audio playback"),
             ));
             let ptt_handler = Arc::new(PttHandler::new());
+
+            match settings::get_settings() {
+                Ok(saved_settings) => {
+                    load_saved_ptt_bindings_into_handler(&ptt_handler, &saved_settings);
+                }
+                Err(error) => {
+                    eprintln!("[PTT] Failed to load persisted PTT bindings: {}", error);
+                }
+            }
+
             let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));
 
             let playback_handle = Arc::new(PlaybackHandle {
@@ -651,4 +715,62 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_binding(device_name: &str, button_code: u32) -> PttBinding {
+        PttBinding {
+            button: ptt::JoystickButton {
+                device_uuid: Some(format!("{}-uuid", device_name)),
+                device_name: device_name.to_string(),
+                button_code,
+            },
+            display_name: format!("{} Button {}", device_name, button_code),
+        }
+    }
+
+    #[test]
+    fn test_ptt_binding_save_reload_round_trip() {
+        let mut settings = settings::Settings {
+            version: 2,
+            ..Default::default()
+        };
+        let binding = make_binding("Warthog", 5);
+
+        apply_ptt_binding_to_settings(&mut settings, PttChannel::Radio1, Some(binding.clone()));
+
+        let json = serde_json::to_string(&settings).unwrap();
+        let reloaded_settings: settings::Settings = serde_json::from_str(&json).unwrap();
+
+        let handler = PttHandler::new();
+        load_saved_ptt_bindings_into_handler(&handler, &reloaded_settings);
+
+        let loaded = handler.get_binding(PttChannel::Radio1).unwrap();
+        assert_eq!(loaded.button.device_uuid, binding.button.device_uuid);
+        assert_eq!(loaded.button.device_name, binding.button.device_name);
+        assert_eq!(loaded.button.button_code, binding.button.button_code);
+        assert_eq!(loaded.display_name, binding.display_name);
+    }
+
+    #[test]
+    fn test_ptt_binding_clear_removes_hashmap_entry() {
+        let mut settings = settings::Settings {
+            version: 2,
+            ..Default::default()
+        };
+
+        apply_ptt_binding_to_settings(
+            &mut settings,
+            PttChannel::Radio2,
+            Some(make_binding("Warthog", 3)),
+        );
+        assert!(settings.ptt.bindings.contains_key(&PttChannel::Radio2));
+
+        apply_ptt_binding_to_settings(&mut settings, PttChannel::Radio2, None);
+
+        assert!(!settings.ptt.bindings.contains_key(&PttChannel::Radio2));
+    }
 }
