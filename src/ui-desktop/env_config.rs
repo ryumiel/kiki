@@ -1,0 +1,204 @@
+use naval_aviation_core::config_registry::{
+    all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile, ConfigType,
+};
+use naval_aviation_core::dotenv;
+use naval_aviation_core::paths::AppPaths;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
+/// Information about a configuration key for UI rendering.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigKeyInfo {
+    pub key: String,
+    pub value_type: String,
+    pub file: String,
+    pub secret: bool,
+    pub description: String,
+    pub current_value: Option<String>,
+}
+
+fn config_type_label(ct: ConfigType) -> &'static str {
+    match ct {
+        ConfigType::String => "string",
+        ConfigType::Float => "float",
+        ConfigType::Bool => "bool",
+        ConfigType::Int => "int",
+    }
+}
+
+fn config_file_label(cf: ConfigFile) -> &'static str {
+    match cf {
+        ConfigFile::Env => "env",
+        ConfigFile::Settings => "settings",
+    }
+}
+
+/// Get a single env value by dot-notation key.
+///
+/// Looks up the env var name via config_registry, reads from .env file.
+/// Secret values are returned masked.
+#[tauri::command]
+pub fn get_env_value(key: String) -> Result<Option<String>, String> {
+    let config_key = find_key(&key).ok_or_else(|| format!("Unknown configuration key: {}", key))?;
+
+    if config_key.file != ConfigFile::Env {
+        return Err(format!("Key '{}' is not an environment variable", key));
+    }
+
+    let env_var =
+        dot_key_to_env_var(&key).ok_or_else(|| format!("No env var mapping for key: {}", key))?;
+
+    let paths = AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+    let env_path = paths.env_file();
+
+    let value = dotenv::get_env_value(&env_path, env_var)
+        .map_err(|e| format!("Failed to read .env file: {}", e))?;
+
+    match value {
+        Some(v) if config_key.secret => {
+            let masked =
+                mask_secret(&key, &v).map_err(|e| format!("Failed to mask secret: {}", e))?;
+            Ok(Some(masked))
+        }
+        other => Ok(other),
+    }
+}
+
+/// Set an env value by dot-notation key.
+///
+/// Validates the value type, looks up the env var name, writes to .env file,
+/// and emits an `env-changed` Tauri event.
+#[tauri::command]
+pub fn set_env_value(app: AppHandle, key: String, value: String) -> Result<(), String> {
+    let _config_key =
+        find_key(&key).ok_or_else(|| format!("Unknown configuration key: {}", key))?;
+
+    if _config_key.file != ConfigFile::Env {
+        return Err(format!("Key '{}' is not an environment variable", key));
+    }
+
+    validate_value(&key, &value)?;
+
+    let env_var =
+        dot_key_to_env_var(&key).ok_or_else(|| format!("No env var mapping for key: {}", key))?;
+
+    let paths = AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+    paths
+        .ensure_dirs()
+        .map_err(|e| format!("Failed to create app directories: {}", e))?;
+    let env_path = paths.env_file();
+
+    dotenv::set_env_value(&env_path, env_var, &value)
+        .map_err(|e| format!("Failed to write .env file: {}", e))?;
+
+    let _ = app.emit("env-changed", serde_json::json!({ "key": key }));
+
+    Ok(())
+}
+
+/// Get all env key-value pairs with secrets masked.
+#[tauri::command]
+pub fn get_all_env_values() -> Result<Vec<(String, Option<String>)>, String> {
+    let paths = AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+    let env_path = paths.env_file();
+
+    let mut results = Vec::new();
+
+    for config_key in all_keys().iter().filter(|k| k.file == ConfigFile::Env) {
+        let env_var = match dot_key_to_env_var(config_key.key) {
+            Some(v) => v,
+            None => continue,
+        };
+
+        let raw_value = dotenv::get_env_value(&env_path, env_var)
+            .map_err(|e| format!("Failed to read .env: {}", e))?;
+
+        let display_value = match raw_value {
+            Some(v) if config_key.secret => {
+                Some(mask_secret(config_key.key, &v).unwrap_or_else(|_| "***".to_string()))
+            }
+            other => other,
+        };
+
+        results.push((config_key.key.to_string(), display_value));
+    }
+
+    Ok(results)
+}
+
+/// Get all configuration keys with metadata for UI rendering.
+#[tauri::command]
+pub fn get_all_config_keys() -> Result<Vec<ConfigKeyInfo>, String> {
+    let paths = AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+    let env_path = paths.env_file();
+
+    let mut results = Vec::new();
+
+    for config_key in all_keys() {
+        let current_value = if config_key.file == ConfigFile::Env {
+            let env_var = dot_key_to_env_var(config_key.key);
+            match env_var {
+                Some(var) => {
+                    let raw = dotenv::get_env_value(&env_path, var)
+                        .map_err(|e| format!("Failed to read .env: {}", e))?;
+                    match raw {
+                        Some(v) if config_key.secret => Some(
+                            mask_secret(config_key.key, &v).unwrap_or_else(|_| "***".to_string()),
+                        ),
+                        other => other,
+                    }
+                }
+                None => None,
+            }
+        } else {
+            // Settings keys are not read here — they come from settings.json
+            // via the existing get_settings command
+            None
+        };
+
+        results.push(ConfigKeyInfo {
+            key: config_key.key.to_string(),
+            value_type: config_type_label(config_key.value_type).to_string(),
+            file: config_file_label(config_key.file).to_string(),
+            secret: config_key.secret,
+            description: config_key.description.to_string(),
+            current_value,
+        });
+    }
+
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_key_info_serializes() {
+        let info = ConfigKeyInfo {
+            key: "xai.api-key".to_string(),
+            value_type: "string".to_string(),
+            file: "env".to_string(),
+            secret: true,
+            description: "test".to_string(),
+            current_value: None,
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(json.contains("xai.api-key"));
+        assert!(json.contains("\"secret\":true"));
+    }
+
+    #[test]
+    fn config_type_label_mapping() {
+        assert_eq!(config_type_label(ConfigType::String), "string");
+        assert_eq!(config_type_label(ConfigType::Float), "float");
+        assert_eq!(config_type_label(ConfigType::Bool), "bool");
+        assert_eq!(config_type_label(ConfigType::Int), "int");
+    }
+
+    #[test]
+    fn config_file_label_mapping() {
+        assert_eq!(config_file_label(ConfigFile::Env), "env");
+        assert_eq!(config_file_label(ConfigFile::Settings), "settings");
+    }
+}

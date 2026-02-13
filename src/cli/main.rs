@@ -1,5 +1,10 @@
 use clap::{Parser, Subcommand};
+use naval_aviation_core::config_registry::{
+    all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile,
+};
 use naval_aviation_core::dcs_bios::replay::{CapturedMessage, ReplayHarness};
+use naval_aviation_core::dotenv;
+use naval_aviation_core::paths::AppPaths;
 use naval_aviation_core::runtime;
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
@@ -39,6 +44,29 @@ enum Commands {
         #[arg(value_name = "FILE")]
         file: PathBuf,
     },
+    /// Manage configuration (get/set/list)
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigAction {
+    /// Get a config value
+    Get {
+        /// Config key in dot notation (e.g., xai.api-key)
+        key: String,
+    },
+    /// Set a config value
+    Set {
+        /// Config key in dot notation (e.g., xai.api-key)
+        key: String,
+        /// Value to set
+        value: String,
+    },
+    /// List all configurable keys
+    List,
 }
 
 #[tokio::main]
@@ -64,12 +92,202 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Some(Commands::Config { action }) => {
+            if let Err(e) = run_config(action) {
+                eprintln!("[Core] Config failed: {}", e);
+                std::process::exit(1);
+            }
+        }
         None => {
             if let Err(e) = runtime::run(args.vaicom).await {
                 eprintln!("[Core] Fatal error: {}", e);
                 std::process::exit(1);
             }
         }
+    }
+}
+
+fn run_config(action: ConfigAction) -> Result<(), String> {
+    let paths = AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+    paths
+        .ensure_dirs()
+        .map_err(|e| format!("Failed to create app directories: {}", e))?;
+
+    match action {
+        ConfigAction::Get { key } => config_get(&paths, &key),
+        ConfigAction::Set { key, value } => config_set(&paths, &key, &value),
+        ConfigAction::List => config_list(&paths),
+    }
+}
+
+fn config_get(paths: &AppPaths, key: &str) -> Result<(), String> {
+    let config_key = find_key(key).ok_or_else(|| format!("Unknown key: {}", key))?;
+
+    let value = match config_key.file {
+        ConfigFile::Env => {
+            let env_var = dot_key_to_env_var(key)
+                .ok_or_else(|| format!("No env var mapping for key: {}", key))?;
+            dotenv::get_env_value(&paths.env_file(), env_var)
+                .map_err(|e| format!("Failed to read .env: {}", e))?
+        }
+        ConfigFile::Settings => settings_get_value(paths, key)?,
+    };
+
+    match value {
+        Some(v) => {
+            let display = mask_secret(key, &v).unwrap_or(v);
+            println!("{}", display);
+        }
+        None => println!("(not set)"),
+    }
+    Ok(())
+}
+
+fn config_set(paths: &AppPaths, key: &str, value: &str) -> Result<(), String> {
+    find_key(key).ok_or_else(|| format!("Unknown key: {}", key))?;
+    validate_value(key, value)?;
+
+    let config_key = find_key(key).unwrap();
+    match config_key.file {
+        ConfigFile::Env => {
+            let env_var = dot_key_to_env_var(key)
+                .ok_or_else(|| format!("No env var mapping for key: {}", key))?;
+            dotenv::set_env_value(&paths.env_file(), env_var, value)
+                .map_err(|e| format!("Failed to write .env: {}", e))?;
+        }
+        ConfigFile::Settings => {
+            settings_set_value(paths, key, value)?;
+        }
+    }
+
+    println!("Set {} successfully", key);
+    Ok(())
+}
+
+fn config_list(paths: &AppPaths) -> Result<(), String> {
+    println!(
+        "{:<30} {:<8} {:<12} {}",
+        "Key", "Type", "File", "Value"
+    );
+    println!("{}", "-".repeat(80));
+
+    for config_key in all_keys() {
+        let value = match config_key.file {
+            ConfigFile::Env => {
+                if let Some(env_var) = dot_key_to_env_var(config_key.key) {
+                    dotenv::get_env_value(&paths.env_file(), env_var).unwrap_or(None)
+                } else {
+                    None
+                }
+            }
+            ConfigFile::Settings => settings_get_value(paths, config_key.key).unwrap_or(None),
+        };
+
+        let display_value = match value {
+            Some(v) => mask_secret(config_key.key, &v).unwrap_or(v),
+            None => "(not set)".to_string(),
+        };
+
+        let type_str = format!("{:?}", config_key.value_type);
+        let file_str = match config_key.file {
+            ConfigFile::Env => ".env",
+            ConfigFile::Settings => "settings.json",
+        };
+
+        println!(
+            "{:<30} {:<8} {:<12} {}",
+            config_key.key, type_str, file_str, display_value
+        );
+    }
+    Ok(())
+}
+
+fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>, String> {
+    let settings_path = paths.settings_file();
+    if !settings_path.exists() {
+        return Ok(None);
+    }
+
+    let content = fs::read_to_string(&settings_path)
+        .map_err(|e| format!("Failed to read settings.json: {}", e))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse settings.json: {}", e))?;
+
+    let (section, field) = dot_key_to_json_path(dot_key)?;
+    let value = json
+        .get(section)
+        .and_then(|s| s.get(field));
+
+    match value {
+        Some(serde_json::Value::Null) | None => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(v) => Ok(Some(v.to_string())),
+    }
+}
+
+fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<(), String> {
+    let settings_path = paths.settings_file();
+
+    let mut json: serde_json::Value = if settings_path.exists() {
+        let content = fs::read_to_string(&settings_path)
+            .map_err(|e| format!("Failed to read settings.json: {}", e))?;
+        serde_json::from_str(&content)
+            .map_err(|e| format!("Failed to parse settings.json: {}", e))?
+    } else {
+        serde_json::json!({
+            "version": 2,
+            "settings_folder": null,
+            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0},
+            "ptt": {"enabled": true, "bindings": {}},
+            "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
+            "services": {"auto_start": true, "start_on_boot": false}
+        })
+    };
+
+    let (section, field) = dot_key_to_json_path(dot_key)?;
+    let config_key = find_key(dot_key).unwrap();
+
+    let json_value = match config_key.value_type {
+        naval_aviation_core::config_registry::ConfigType::Float => {
+            serde_json::Value::from(value.parse::<f64>().unwrap())
+        }
+        naval_aviation_core::config_registry::ConfigType::Bool => {
+            serde_json::Value::Bool(value.to_lowercase() == "true")
+        }
+        naval_aviation_core::config_registry::ConfigType::Int => {
+            serde_json::Value::from(value.parse::<i64>().unwrap())
+        }
+        naval_aviation_core::config_registry::ConfigType::String => {
+            serde_json::Value::String(value.to_string())
+        }
+    };
+
+    if let Some(section_obj) = json.get_mut(section) {
+        if let Some(obj) = section_obj.as_object_mut() {
+            obj.insert(field.to_string(), json_value);
+        }
+    }
+
+    let content = serde_json::to_string_pretty(&json)
+        .map_err(|e| format!("Failed to serialize settings.json: {}", e))?;
+    fs::write(&settings_path, content)
+        .map_err(|e| format!("Failed to write settings.json: {}", e))?;
+
+    Ok(())
+}
+
+fn dot_key_to_json_path(dot_key: &str) -> Result<(&str, &str), String> {
+    match dot_key {
+        "audio.input-device" => Ok(("audio", "input_device")),
+        "audio.output-device" => Ok(("audio", "output_device")),
+        "audio.input-volume" => Ok(("audio", "input_volume")),
+        "audio.output-volume" => Ok(("audio", "output_volume")),
+        "dcs.install-path" => Ok(("dcs", "install_path")),
+        "dcs.saved-games-path" => Ok(("dcs", "saved_games_path")),
+        "dcs.auto-detect" => Ok(("dcs", "auto_detect")),
+        "services.auto-start" => Ok(("services", "auto_start")),
+        "services.start-on-boot" => Ok(("services", "start_on_boot")),
+        _ => Err(format!("No settings.json mapping for key: {}", dot_key)),
     }
 }
 

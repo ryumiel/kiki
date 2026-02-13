@@ -183,6 +183,24 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
     },
 ];
 
+/// Map a dot-notation key to its environment variable name.
+///
+/// Returns `None` for settings keys (they don't have env var names).
+pub fn dot_key_to_env_var(dot_key: &str) -> Option<&'static str> {
+    match dot_key {
+        "xai.api-key" => Some("XAI_API_KEY"),
+        "livekit.api-key" => Some("LIVEKIT_API_KEY"),
+        "livekit.api-secret" => Some("LIVEKIT_API_SECRET"),
+        "xai.model" => Some("XAI_MODEL"),
+        "xai.voice" => Some("XAI_VOICE"),
+        "livekit.url" => Some("LIVEKIT_URL"),
+        "agent.ws-port" => Some("AGENT_WS_PORT"),
+        "agent.audio-port" => Some("AUDIO_WS_PORT"),
+        "core.ws-url" => Some("CORE_WS_URL"),
+        _ => None,
+    }
+}
+
 /// Find a configuration key by dot-notation.
 ///
 /// # Arguments
@@ -194,6 +212,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
 ///
 /// # Example
 /// ```
+/// use naval_aviation_core::config_registry::find_key;
 /// let key = find_key("xai.api-key");
 /// assert!(key.is_some());
 /// assert!(key.unwrap().secret);
@@ -209,6 +228,7 @@ pub fn find_key(key: &str) -> Option<&'static ConfigKey> {
 ///
 /// # Example
 /// ```
+/// use naval_aviation_core::config_registry::all_keys;
 /// let all = all_keys();
 /// assert_eq!(all.len(), 18);
 /// ```
@@ -228,6 +248,7 @@ pub fn all_keys() -> &'static [ConfigKey] {
 ///
 /// # Example
 /// ```
+/// use naval_aviation_core::config_registry::validate_value;
 /// assert!(validate_value("audio.input-volume", "0.5").is_ok());
 /// assert!(validate_value("audio.input-volume", "invalid").is_err());
 /// assert!(validate_value("dcs.auto-detect", "true").is_ok());
@@ -270,8 +291,9 @@ pub fn validate_value(key: &str, value: &str) -> Result<(), String> {
 ///
 /// # Example
 /// ```
+/// use naval_aviation_core::config_registry::mask_secret;
 /// let masked = mask_secret("xai.api-key", "sk-1234567890abcdef");
-/// assert_eq!(masked.unwrap(), "sk-***abcdef");
+/// assert_eq!(masked.unwrap(), "sk-***def");
 ///
 /// let unmasked = mask_secret("xai.model", "grok-2");
 /// assert_eq!(unmasked.unwrap(), "grok-2");

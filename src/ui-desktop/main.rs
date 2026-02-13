@@ -3,6 +3,7 @@
 
 mod audio;
 mod bridge;
+mod env_config;
 mod overlay;
 mod overlay_bridge;
 mod platform;
@@ -604,6 +605,10 @@ fn main() {
             simulate_ptt,
             get_core_health,
             get_core_state,
+            env_config::get_env_value,
+            env_config::set_env_value,
+            env_config::get_all_env_values,
+            env_config::get_all_config_keys,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

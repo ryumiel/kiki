@@ -18,6 +18,10 @@ pub use self::core::paths;
 pub use self::core::rules;
 pub use self::core::tool_bridge;
 
+// Re-export config modules for CLI and external consumers
+pub use self::core::config_registry;
+pub use self::core::dotenv;
+
 // Re-export adapter modules at crate root for backward compatibility
 pub use self::adapters::dcs_bios;
 pub use self::adapters::dcs_lua;
