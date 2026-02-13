@@ -5,8 +5,11 @@
  *   echo "Hello Jarvis" | npm run text-test
  *   npm run text-test            # interactive stdin
  */
-import * as dotenv from "dotenv";
-dotenv.config({ path: "../.env" });
+import { resolveAppPaths, ensureDirs, loadEnvFile } from "./paths";
+
+const appPaths = resolveAppPaths();
+ensureDirs(appPaths);
+loadEnvFile(appPaths);
 
 import * as readline from "readline";
 import { AgentCoordinator } from "./agent/coordinator";

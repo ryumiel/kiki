@@ -1,5 +1,8 @@
-import * as dotenv from "dotenv";
-dotenv.config({ path: "../.env" });
+import { resolveAppPaths, ensureDirs, loadEnvFile } from "./paths";
+
+const appPaths = resolveAppPaths();
+ensureDirs(appPaths);
+loadEnvFile(appPaths);
 
 import { AgentCoordinator } from "./agent/coordinator";
 import { JesterHandler } from "./agent/jester-handler";
