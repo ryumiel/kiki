@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Overlay } from "./components/overlay";
+import { SettingsTab } from "./components/settings/SettingsTab";
 import * as coreApi from "./core/coreApi";
 import { getNextMsgId, updateTranscriptMessages } from "./lib/transcript-dedup";
 import type { LogMessage, TranscriptPayload } from "./lib/transcript-dedup";
@@ -207,6 +208,7 @@ function App() {
   }, []);
 
 
+  // @ts-ignore - settings will be used in Task 7 (DCS/Services settings)
   const [settings, setSettings] = useState<Settings | null>(null);
   const [processStatus, setProcessStatus] = useState<ProcessStatus[]>([]);
   const [loading, setLoading] = useState(true);
@@ -518,16 +520,13 @@ function App() {
   };
 
   const renderSettingsTab = () => (
-    <div className="tab-content settings-tab">
-      <h2>Settings</h2>
-      {settings ? (
-        <pre className="code-block">
-          {JSON.stringify(settings, null, 2)}
-        </pre>
-      ) : (
-        <p>No settings loaded.</p>
-      )}
-    </div>
+    <SettingsTab onAgentRestart={async () => { 
+      try {
+        await invoke("restart_agent");
+      } catch (e) {
+        console.error("Failed to restart agent:", e);
+      }
+    }} />
   );
 
   const renderAudioTab = () => {
