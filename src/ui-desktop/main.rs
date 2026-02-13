@@ -112,6 +112,26 @@ fn load_saved_ptt_bindings_into_handler(ptt_handler: &PttHandler, settings: &set
     }
 }
 
+#[derive(serde::Serialize)]
+struct DcsPathsResult {
+    install_path: Option<String>,
+    saved_games_path: Option<String>,
+}
+
+#[tauri::command]
+fn detect_dcs_paths() -> DcsPathsResult {
+    match jarvis_utils::patcher::detect_dcs_installation() {
+        Some(installation) => DcsPathsResult {
+            install_path: Some(installation.root.display().to_string()),
+            saved_games_path: Some(installation.saved_games.display().to_string()),
+        },
+        None => DcsPathsResult {
+            install_path: None,
+            saved_games_path: None,
+        },
+    }
+}
+
 #[tauri::command]
 fn show_window(app: AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -695,6 +715,7 @@ fn main() {
             stop_agent,
             restart_agent,
             get_process_status,
+            detect_dcs_paths,
             start_audio_capture,
             stop_audio_capture,
             get_audio_capture_status,

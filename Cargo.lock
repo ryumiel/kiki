@@ -3141,6 +3141,7 @@ dependencies = [
  "cpal",
  "futures-util",
  "gilrs",
+ "jarvis-utils",
  "log",
  "naval-aviation-core",
  "parking_lot",
