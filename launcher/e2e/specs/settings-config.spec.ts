@@ -136,4 +136,41 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
     const instructionText = tauriPage.locator('p', { hasText: /Click any value to edit/ });
     await expect(instructionText).toBeVisible();
   });
+
+  test('should display default values for env keys with known defaults', async ({ tauriPage }) => {
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    await settingsButton.click();
+
+    // Check agent.ws-port shows default value
+    const wsPortRow = tauriPage.locator('div').filter({ hasText: /agent\.ws-port/ }).first();
+    const wsPortValue = wsPortRow.locator('div').nth(1);
+    const wsPortText = await wsPortValue.textContent();
+    expect(wsPortText).toContain('7210');
+    expect(wsPortText).toContain('(default)');
+
+    // Check agent.audio-port shows default value
+    const audioPortRow = tauriPage.locator('div').filter({ hasText: /agent\.audio-port/ }).first();
+    const audioPortValue = audioPortRow.locator('div').nth(1);
+    const audioPortText = await audioPortValue.textContent();
+    expect(audioPortText).toContain('8080');
+    expect(audioPortText).toContain('(default)');
+
+    // Check core.ws-url shows default value
+    const wsUrlRow = tauriPage.locator('div').filter({ hasText: /core\.ws-url/ }).first();
+    const wsUrlValue = wsUrlRow.locator('div').nth(1);
+    const wsUrlText = await wsUrlValue.textContent();
+    expect(wsUrlText).toContain('ws://127.0.0.1:7200');
+    expect(wsUrlText).toContain('(default)');
+  });
+
+  test('should still show "not set" for env keys without defaults', async ({ tauriPage }) => {
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    await settingsButton.click();
+
+    // Check xai.model shows "not set" (no default)
+    const xaiModelRow = tauriPage.locator('div').filter({ hasText: /xai\.model/ }).first();
+    const xaiModelValue = xaiModelRow.locator('div').nth(1);
+    const xaiModelText = await xaiModelValue.textContent();
+    expect(xaiModelText).toContain('not set');
+  });
 });

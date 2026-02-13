@@ -72,4 +72,23 @@ test.describe('Jarvis Launcher - Tab Navigation', () => {
 
     await expect(statusButton).toHaveClass(/active/);
   });
+
+  test('should display version tag instead of MVP', async ({ tauriPage }) => {
+    const versionTag = tauriPage.locator('.version-tag');
+    await expect(versionTag).toBeVisible();
+
+    const versionText = await versionTag.textContent();
+    expect(versionText).toMatch(/v\d+\.\d+\.\d+/);
+
+    const pageText = await tauriPage.textContent('body');
+    expect(pageText).not.toContain('MVP');
+  });
+
+  test('should display DEV badge in dev mode', async ({ tauriPage }) => {
+    const devBadge = tauriPage.locator('.dev-badge');
+    await expect(devBadge).toBeVisible();
+
+    const badgeText = await devBadge.textContent();
+    expect(badgeText).toContain('DEV');
+  });
 });
