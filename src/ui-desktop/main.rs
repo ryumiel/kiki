@@ -200,6 +200,11 @@ fn get_audio_capture_status(state: State<AppState>) -> AudioCaptureStatus {
 }
 
 #[tauri::command]
+fn get_audio_input_level(state: State<AppState>) -> f32 {
+    state.audio_capture.get_rms_level()
+}
+
+#[tauri::command]
 fn set_output_device(state: State<AppState>, device_name: String) -> Result<(), String> {
     println!("[Tauri] Set output device: {}", device_name);
     let selected_device = if device_name.trim().is_empty() {
@@ -719,6 +724,7 @@ fn main() {
             start_audio_capture,
             stop_audio_capture,
             get_audio_capture_status,
+            get_audio_input_level,
             set_output_device,
             get_ptt_state,
             set_ptt_binding,

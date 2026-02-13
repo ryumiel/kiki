@@ -5,7 +5,7 @@ use ringbuf::traits::{Consumer, RingBuffer};
 use ringbuf::HeapRb;
 use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex as TokioMutex};
 
@@ -287,6 +287,7 @@ pub struct AudioCapture {
     stream: Mutex<Option<Stream>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
+    rms_level: Arc<AtomicU32>,
     chunk_tx: mpsc::Sender<Vec<i16>>,
     chunk_rx: TokioMutex<mpsc::Receiver<Vec<i16>>>,
     chunk_accumulator: Arc<Mutex<Vec<i16>>>,
@@ -302,6 +303,7 @@ impl AudioCapture {
             stream: Mutex::new(None),
             ring_buffer: Arc::new(Mutex::new(HeapRb::new(PREROLL_SAMPLES))),
             ptt_active: Arc::new(AtomicBool::new(false)),
+            rms_level: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             chunk_tx,
             chunk_rx: TokioMutex::new(chunk_rx),
             chunk_accumulator: Arc::new(Mutex::new(Vec::with_capacity(CHUNK_SAMPLES))),
@@ -343,6 +345,7 @@ impl AudioCapture {
         let ptt_active = self.ptt_active.clone();
         let chunk_tx = self.chunk_tx.clone();
         let chunk_accumulator = self.chunk_accumulator.clone();
+        let rms_level = self.rms_level.clone();
         let error_flag = self.error_flag.clone();
         let last_error = self.last_error.clone();
         let resampler_for_callback = resampler_arc.clone();
@@ -350,6 +353,9 @@ impl AudioCapture {
         let stream = device.build_input_stream(
             &config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                let rms = compute_rms(data);
+                rms_level.store(rms.to_bits(), Ordering::Relaxed);
+
                 let resampled_samples = resampler_for_callback.lock().process_samples(data);
                 let mut rb = ring_buffer.lock();
                 let mut acc = chunk_accumulator.lock();
@@ -395,6 +401,7 @@ impl AudioCapture {
         }
         self.error_flag.store(false, Ordering::Release);
         *self.last_error.lock() = None;
+        self.rms_level.store(0.0f32.to_bits(), Ordering::Relaxed);
     }
 
     pub fn is_running(&self) -> bool {
@@ -439,6 +446,19 @@ impl AudioCapture {
 
     pub fn get_last_error(&self) -> Option<String> {
         self.last_error.lock().clone()
+    }
+
+    pub fn get_rms_level(&self) -> f32 {
+        f32::from_bits(self.rms_level.load(Ordering::Relaxed))
+    }
+}
+
+fn compute_rms(samples: &[f32]) -> f32 {
+    if !samples.is_empty() {
+        let sum: f32 = samples.iter().map(|sample| sample * sample).sum();
+        (sum / samples.len() as f32).sqrt().clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -519,6 +539,29 @@ mod tests {
     fn test_get_last_error_returns_none_initially() {
         let capture = AudioCapture::new();
         assert!(capture.get_last_error().is_none());
+    }
+
+    #[test]
+    fn test_rms_silence() {
+        let samples = vec![0.0f32; 1024];
+        let rms = compute_rms(&samples);
+        assert_eq!(rms, 0.0);
+    }
+
+    #[test]
+    fn test_rms_full_scale() {
+        let samples = vec![1.0f32; 1024];
+        let rms = compute_rms(&samples);
+        assert_eq!(rms, 1.0);
+    }
+
+    #[test]
+    fn test_atomic_roundtrip() {
+        let atomic = AtomicU32::new(0);
+        let val = 0.707f32;
+        atomic.store(val.to_bits(), Ordering::Relaxed);
+        let retrieved = f32::from_bits(atomic.load(Ordering::Relaxed));
+        assert_eq!(retrieved, val);
     }
 
     #[test]
