@@ -3,6 +3,7 @@ use jarvis_utils::backup::{
     backup_scripts, detect_backup_state, list_backups, restore_scripts, BackupConfig, BackupState,
 };
 use jarvis_utils::patcher::{detect_dcs_installation, DcsInstallation};
+use naval_aviation_core::paths::AppPaths;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -51,9 +52,11 @@ enum Commands {
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    let backup_dir = cli
-        .backup_dir
-        .unwrap_or_else(|| PathBuf::from(".dcs-backups"));
+    let backup_dir = cli.backup_dir.unwrap_or_else(|| {
+        AppPaths::resolve()
+            .map(|p| p.dcs_backups)
+            .unwrap_or_else(|_| PathBuf::from(".dcs-backups"))
+    });
 
     if cli.verbose {
         println!("Backup Directory: {:?}", backup_dir);

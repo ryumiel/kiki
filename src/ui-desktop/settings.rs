@@ -1,3 +1,4 @@
+use naval_aviation_core::paths::AppPaths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -104,6 +105,36 @@ impl Default for ServiceSettings {
 }
 
 fn get_settings_path() -> PathBuf {
+    match AppPaths::resolve() {
+        Ok(paths) => paths.settings_file(),
+        Err(_) => {
+            // Fallback if AppPaths resolution fails entirely
+            #[cfg(windows)]
+            {
+                let app_data = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+                PathBuf::from(app_data)
+                    .join("Jarvis")
+                    .join("config")
+                    .join("settings.json")
+            }
+
+            #[cfg(unix)]
+            {
+                let config_dir = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| {
+                    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+                    format!("{}/.config", home)
+                });
+                PathBuf::from(config_dir)
+                    .join("jarvis")
+                    .join("config")
+                    .join("settings.json")
+            }
+        }
+    }
+}
+
+/// Returns the legacy settings path for backward compatibility migration.
+fn get_legacy_settings_path() -> PathBuf {
     #[cfg(windows)]
     {
         let app_data = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
@@ -136,11 +167,21 @@ pub fn get_settings() -> Result<Settings, String> {
     let path = get_settings_path();
 
     if !path.exists() {
-        let settings = Settings {
-            version: 2,
-            ..Default::default()
-        };
-        return Ok(settings);
+        let legacy_path = get_legacy_settings_path();
+        if legacy_path.exists() && legacy_path != path {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create config directory: {}", e))?;
+            }
+            fs::copy(&legacy_path, &path)
+                .map_err(|e| format!("Failed to migrate settings from legacy path: {}", e))?;
+        } else {
+            let settings = Settings {
+                version: 2,
+                ..Default::default()
+            };
+            return Ok(settings);
+        }
     }
 
     let content =
@@ -175,6 +216,12 @@ pub fn get_settings() -> Result<Settings, String> {
 
 #[tauri::command]
 pub fn save_settings(mut settings: Settings) -> Result<(), String> {
+    if let Ok(paths) = AppPaths::resolve() {
+        paths
+            .ensure_dirs()
+            .map_err(|e| format!("Failed to create app directories: {}", e))?;
+    }
+
     let path = get_settings_path();
 
     if let Some(parent) = path.parent() {
@@ -229,25 +276,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
-    fn test_settings_path_on_linux() {
+    fn test_settings_path_uses_app_paths() {
         let path = get_settings_path();
         let path_str = path.to_string_lossy();
         assert!(
-            path_str.contains("/.config/jarvis/settings.json"),
-            "Expected XDG path with .config directory, got: {}",
-            path_str
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn test_settings_path_on_windows() {
-        let path = get_settings_path();
-        let path_str = path.to_string_lossy();
-        assert!(
-            path_str.contains("jarvis") && path_str.contains("settings.json"),
-            "Expected Windows APPDATA path, got: {}",
+            path_str.contains("config") && path_str.ends_with("settings.json"),
+            "Expected AppPaths config/settings.json path, got: {}",
             path_str
         );
     }
