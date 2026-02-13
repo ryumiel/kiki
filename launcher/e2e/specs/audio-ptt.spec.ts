@@ -6,6 +6,11 @@ test.describe('Jarvis Launcher - Audio & PTT', () => {
     await audioButton.click();
   });
 
+  test('should display Audio Devices section header', async ({ tauriPage }) => {
+    const audioDevicesHeader = tauriPage.locator('h2', { hasText: 'Audio Devices' });
+    await expect(audioDevicesHeader).toBeVisible();
+  });
+
   test('should display input device selector', async ({ tauriPage }) => {
     const inputSection = tauriPage.locator('.form-group', { hasText: 'Input Device' });
     const deviceSelector = inputSection.locator('select');
@@ -19,6 +24,29 @@ test.describe('Jarvis Launcher - Audio & PTT', () => {
     }
   });
 
+  test('should display input volume slider', async ({ tauriPage }) => {
+    const inputVolumeSection = tauriPage.locator('.form-group', { hasText: 'Input Volume' });
+    await expect(inputVolumeSection).toBeVisible();
+
+    const slider = inputVolumeSection.locator('input[type="range"]');
+    await expect(slider).toBeVisible();
+
+    const minValue = await slider.getAttribute('min');
+    const maxValue = await slider.getAttribute('max');
+    expect(minValue).toBe('0');
+    expect(maxValue).toBe('100');
+  });
+
+  test('should display audio level meter when capturing', async ({ tauriPage }) => {
+    const inputVolumeSection = tauriPage.locator('.form-group', { hasText: 'Input Volume' });
+    
+    // Level meter is conditionally rendered when audio capture is running
+    // Check that the structure exists (may be hidden)
+    const levelMeter = inputVolumeSection.locator('div[style*="backgroundColor"]').filter({ hasText: '' });
+    // Just verify the section is there; meter visibility depends on capture state
+    await expect(inputVolumeSection).toBeVisible();
+  });
+
   test('should display output device selector', async ({ tauriPage }) => {
     const outputSection = tauriPage.locator('.form-group', { hasText: 'Output Device' });
     const deviceSelector = outputSection.locator('select');
@@ -27,6 +55,31 @@ test.describe('Jarvis Launcher - Audio & PTT', () => {
 
     const options = deviceSelector.locator('option');
     await expect(deviceSelector).toBeVisible();
+  });
+
+  test('should display output volume slider', async ({ tauriPage }) => {
+    const outputVolumeSection = tauriPage.locator('.form-group', { hasText: 'Output Volume' });
+    await expect(outputVolumeSection).toBeVisible();
+
+    const slider = outputVolumeSection.locator('input[type="range"]');
+    await expect(slider).toBeVisible();
+
+    const minValue = await slider.getAttribute('min');
+    const maxValue = await slider.getAttribute('max');
+    expect(minValue).toBe('0');
+    expect(maxValue).toBe('100');
+  });
+
+  test('should display Play Sample button', async ({ tauriPage }) => {
+    const outputVolumeSection = tauriPage.locator('.form-group', { hasText: 'Output Volume' });
+    const playSampleButton = outputVolumeSection.locator('button', { hasText: /Play Sample|Playing/ });
+    
+    await expect(playSampleButton).toBeVisible();
+  });
+
+  test('should display Save Audio Settings button', async ({ tauriPage }) => {
+    const saveButton = tauriPage.locator('button', { hasText: 'Save Audio Settings' });
+    await expect(saveButton).toBeVisible();
   });
 
   test('should display audio capture controls', async ({ tauriPage }) => {

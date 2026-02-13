@@ -10,13 +10,13 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
 
     const keyRows = tauriPage.locator('.settings-tab > .panel > div > div > div:has-text("xai.")');
     const rowCount = await tauriPage.locator('.settings-tab .panel').locator('div').filter({ hasText: /^[a-z]+\.[a-z-]+$/ }).count();
-    expect(rowCount).toBeGreaterThanOrEqual(18);
+    expect(rowCount).toBeGreaterThanOrEqual(14);
 
     const xaiApiKeyRow = tauriPage.locator('div', { hasText: 'xai.api-key' });
     await expect(xaiApiKeyRow).toBeVisible();
 
-    const audioInputVolumeRow = tauriPage.locator('div', { hasText: 'audio.input-volume' });
-    await expect(audioInputVolumeRow).toBeVisible();
+    const dcsAutoDetectRow = tauriPage.locator('div', { hasText: 'dcs.auto-detect' });
+    await expect(dcsAutoDetectRow).toBeVisible();
 
     const servicesStartOnBootRow = tauriPage.locator('div', { hasText: 'services.start-on-boot' });
     await expect(servicesStartOnBootRow).toBeVisible();
@@ -31,9 +31,6 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
 
     const voiceModelHeader = tauriPage.locator('h3', { hasText: /Voice & Model/i });
     await expect(voiceModelHeader).toBeVisible();
-
-    const audioHeader = tauriPage.locator('h3', { hasText: /Audio/i });
-    await expect(audioHeader).toBeVisible();
 
     const dcsHeader = tauriPage.locator('h3', { hasText: /DCS Paths/i });
     await expect(dcsHeader).toBeVisible();
@@ -68,24 +65,22 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
     const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
     await settingsButton.click();
 
-    const audioInputRow = tauriPage.locator('div').filter({ hasText: /audio\.input-volume/ }).first();
-    const valueDisplay = audioInputRow.locator('div').nth(1);
+    const xaiVoiceRow = tauriPage.locator('div').filter({ hasText: /xai\.voice/ }).first();
+    const valueDisplay = xaiVoiceRow.locator('div').nth(1);
 
     const originalValueText = await valueDisplay.textContent();
 
     await valueDisplay.click();
 
-    const inputField = audioInputRow.locator('input[type="text"]');
-    await expect(inputField).toBeVisible();
+    const selectField = xaiVoiceRow.locator('select');
+    await expect(selectField).toBeVisible();
 
-    await inputField.fill('999');
-
-    const cancelButton = audioInputRow.locator('button', { hasText: 'Cancel' });
+    const cancelButton = xaiVoiceRow.locator('button', { hasText: 'Cancel' });
     await cancelButton.click();
 
-    await expect(inputField).not.toBeVisible();
+    await expect(selectField).not.toBeVisible();
 
-    const restoredValue = audioInputRow.locator('div').nth(1);
+    const restoredValue = xaiVoiceRow.locator('div').nth(1);
     const restoredValueText = await restoredValue.textContent();
     expect(restoredValueText).toBe(originalValueText);
   });
@@ -172,5 +167,42 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
     const xaiModelValue = xaiModelRow.locator('div').nth(1);
     const xaiModelText = await xaiModelValue.textContent();
     expect(xaiModelText).toContain('not set');
+  });
+
+  test('should display voice dropdown for xai.voice key', async ({ tauriPage }) => {
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    await settingsButton.click();
+
+    const xaiVoiceRow = tauriPage.locator('div').filter({ hasText: /xai\.voice/ }).first();
+    await expect(xaiVoiceRow).toBeVisible();
+
+    const valueDisplay = xaiVoiceRow.locator('div').nth(1);
+    await valueDisplay.click();
+
+    const selectField = xaiVoiceRow.locator('select');
+    await expect(selectField).toBeVisible();
+
+    const options = selectField.locator('option');
+    const optionCount = await options.count();
+    expect(optionCount).toBeGreaterThanOrEqual(5);
+
+    const cancelButton = xaiVoiceRow.locator('button', { hasText: 'Cancel' });
+    await cancelButton.click();
+
+    await expect(selectField).not.toBeVisible();
+  });
+
+  test('should display DCS path rows with auto-detect button', async ({ tauriPage }) => {
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    await settingsButton.click();
+
+    const dcsInstallPathRow = tauriPage.locator('div').filter({ hasText: /dcs\.install-path/ }).first();
+    await expect(dcsInstallPathRow).toBeVisible();
+
+    const dcsSavedGamesPathRow = tauriPage.locator('div').filter({ hasText: /dcs\.saved-games-path/ }).first();
+    await expect(dcsSavedGamesPathRow).toBeVisible();
+
+    const dcsAutoDetectRow = tauriPage.locator('div').filter({ hasText: /dcs\.auto-detect/ }).first();
+    await expect(dcsAutoDetectRow).toBeVisible();
   });
 });
