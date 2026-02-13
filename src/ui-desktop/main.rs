@@ -200,6 +200,22 @@ async fn get_core_health(_state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn get_app_mode() -> Result<String, String> {
+    use naval_aviation_core::paths::{AppPaths, AppMode};
+    
+    let app_paths = AppPaths::resolve()
+        .map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+    
+    let mode_str = match app_paths.mode {
+        AppMode::Dev => "dev",
+        AppMode::Installed => "installed",
+        AppMode::Custom(_) => "custom",
+    };
+    
+    Ok(mode_str.to_string())
+}
+
+#[tauri::command]
 async fn get_core_state(state: State<'_, AppState>) -> Result<Value, String> {
     let rt = state.core_runtime.read().await;
     let snapshot = rt.get_snapshot().clone();
@@ -626,6 +642,7 @@ fn main() {
             poll_captured_binding,
             simulate_ptt,
             get_core_health,
+            get_app_mode,
             get_core_state,
             env_config::get_env_value,
             env_config::set_env_value,
