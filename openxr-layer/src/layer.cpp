@@ -72,12 +72,19 @@ SessionKey toSessionKey(XrSession session) {
 }
 
 std::filesystem::path getLogPath() {
-  const char* localAppData = std::getenv("LOCALAPPDATA");
-  if (localAppData == nullptr || localAppData[0] == '\0') {
-    return std::filesystem::path("JarvisVROverlay") / "layer.log";
+  // Check JARVIS_DATA_DIR env var first
+  const char* jarvisDataDir = std::getenv("JARVIS_DATA_DIR");
+  if (jarvisDataDir != nullptr && jarvisDataDir[0] != '\0') {
+    return std::filesystem::path(jarvisDataDir) / "logs" / "openxr-layer.log";
   }
 
-  return std::filesystem::path(localAppData) / "JarvisVROverlay" / "layer.log";
+  // Fallback to %APPDATA%/Jarvis/logs/openxr-layer.log
+  const char* appData = std::getenv("APPDATA");
+  if (appData == nullptr || appData[0] == '\0') {
+    return std::filesystem::path("Jarvis") / "logs" / "openxr-layer.log";
+  }
+
+  return std::filesystem::path(appData) / "Jarvis" / "logs" / "openxr-layer.log";
 }
 
 void logMessage(const std::string& message) {
