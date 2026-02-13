@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 interface SettingsTabProps {
@@ -15,195 +15,459 @@ interface Settings {
     auto_start: boolean;
     start_on_boot: boolean;
   };
-  audio: any;
+  audio: {
+    input_device?: string | null;
+    output_device?: string | null;
+    input_volume?: number | null;
+    output_volume?: number | null;
+  } | null;
   ptt: any;
 }
 
+interface ConfigKeyInfo {
+  key: string;
+  value_type: string;
+  file: string;
+  secret: boolean;
+  description: string;
+  current_value: string | null;
+}
+
+type GroupedKeys = Record<string, ConfigKeyInfo[]>;
+
 export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
-  const [apiKey, setApiKey] = useState<string>("");
-  const [showKey, setShowKey] = useState<boolean>(false);
+  const [configKeys, setConfigKeys] = useState<ConfigKeyInfo[]>([]);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState<string>("");
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const [dcsInstallPath, setDcsInstallPath] = useState<string>("");
-  const [dcsSavedGamesPath, setDcsSavedGamesPath] = useState<string>("");
-  const [dcsAutoDetect, setDcsAutoDetect] = useState<boolean>(true);
-  const [autoStart, setAutoStart] = useState<boolean>(false);
-  const [startOnBoot, setStartOnBoot] = useState<boolean>(false);
+  const loadConfig = useCallback(async () => {
+    try {
+      const [allKeys, settings] = await Promise.all([
+        invoke<ConfigKeyInfo[]>("get_all_config_keys"),
+        invoke<Settings>("get_settings"),
+      ]);
 
-  useEffect(() => {
-    const loadSettings = async () => {
-      try {
-        const s = await invoke<Settings>("get_settings");
-        setDcsInstallPath(s.dcs.install_path || "");
-        setDcsSavedGamesPath(s.dcs.saved_games_path || "");
-        setDcsAutoDetect(s.dcs.auto_detect);
-        setAutoStart(s.services.auto_start);
-        setStartOnBoot(s.services.start_on_boot);
-      } catch (e) {
-        console.error("Failed to load settings:", e);
-      }
-    };
-    loadSettings();
+      // Merge settings values into config keys
+      const merged = allKeys.map((k) => {
+        const copy = { ...k };
+        if (copy.file === "settings") {
+          const audio = settings.audio;
+          if (copy.key === "audio.input-device")
+            copy.current_value = audio?.input_device ?? null;
+          if (copy.key === "audio.output-device")
+            copy.current_value = audio?.output_device ?? null;
+          if (copy.key === "audio.input-volume")
+            copy.current_value =
+              audio?.input_volume != null
+                ? audio.input_volume.toString()
+                : null;
+          if (copy.key === "audio.output-volume")
+            copy.current_value =
+              audio?.output_volume != null
+                ? audio.output_volume.toString()
+                : null;
+          if (copy.key === "dcs.install-path")
+            copy.current_value = settings.dcs.install_path;
+          if (copy.key === "dcs.saved-games-path")
+            copy.current_value = settings.dcs.saved_games_path;
+          if (copy.key === "dcs.auto-detect")
+            copy.current_value = settings.dcs.auto_detect.toString();
+          if (copy.key === "services.auto-start")
+            copy.current_value = settings.services.auto_start.toString();
+          if (copy.key === "services.start-on-boot")
+            copy.current_value = settings.services.start_on_boot.toString();
+        }
+        return copy;
+      });
+
+      setConfigKeys(merged);
+      setLoading(false);
+    } catch (e) {
+      setError(String(e));
+      setLoading(false);
+    }
   }, []);
 
-  const handleSaveApiKey = async () => {
+  useEffect(() => {
+    loadConfig();
+  }, [loadConfig]);
+
+  const groupedKeys: GroupedKeys = {
+    "API Keys & Secrets": configKeys.filter((k) => k.secret),
+    "Voice & Model": configKeys.filter(
+      (k) =>
+        (k.key.startsWith("xai.") || k.key.startsWith("livekit.")) &&
+        !k.secret
+    ),
+    Network: configKeys.filter(
+      (k) => k.key.startsWith("agent.") || k.key.startsWith("core.")
+    ),
+    Audio: configKeys.filter((k) => k.key.startsWith("audio.")),
+    "DCS Paths": configKeys.filter((k) => k.key.startsWith("dcs.")),
+    Services: configKeys.filter((k) => k.key.startsWith("services.")),
+  };
+
+  const startEditing = (key: ConfigKeyInfo) => {
+    setEditingKey(key.key);
+    // For secrets, start with empty value (masked values aren't useful to edit)
+    setEditValue(key.secret ? "" : key.current_value || "");
+  };
+
+  const cancelEditing = () => {
+    setEditingKey(null);
+    setEditValue("");
+  };
+
+  const handleSave = async (key: ConfigKeyInfo) => {
     try {
-      await invoke("set_env_value", { key: "xai.api-key", value: apiKey });
-      onAgentRestart();
+      if (key.file === "env") {
+        await invoke("set_env_value", { key: key.key, value: editValue });
+        if (key.key === "xai.api-key") onAgentRestart();
+      } else {
+        // Settings file keys — read current, update specific field, save back
+        const current = await invoke<Settings>("get_settings");
+        const updated = { ...current };
+
+        switch (key.key) {
+          case "audio.input-device":
+            updated.audio = {
+              ...updated.audio,
+              input_device: editValue || null,
+            };
+            break;
+          case "audio.output-device":
+            updated.audio = {
+              ...updated.audio,
+              output_device: editValue || null,
+            };
+            break;
+          case "audio.input-volume":
+            updated.audio = {
+              ...updated.audio,
+              input_volume: editValue ? parseFloat(editValue) : null,
+            };
+            break;
+          case "audio.output-volume":
+            updated.audio = {
+              ...updated.audio,
+              output_volume: editValue ? parseFloat(editValue) : null,
+            };
+            break;
+          case "dcs.install-path":
+            updated.dcs = {
+              ...updated.dcs,
+              install_path: editValue || null,
+            };
+            break;
+          case "dcs.saved-games-path":
+            updated.dcs = {
+              ...updated.dcs,
+              saved_games_path: editValue || null,
+            };
+            break;
+          case "dcs.auto-detect":
+            updated.dcs = {
+              ...updated.dcs,
+              auto_detect: editValue === "true",
+            };
+            break;
+          case "services.auto-start":
+            updated.services = {
+              ...updated.services,
+              auto_start: editValue === "true",
+            };
+            break;
+          case "services.start-on-boot":
+            updated.services = {
+              ...updated.services,
+              start_on_boot: editValue === "true",
+            };
+            break;
+        }
+
+        await invoke("save_settings", { settings: updated });
+      }
+
+      setEditingKey(null);
+      setEditValue("");
+      await loadConfig();
     } catch (e) {
-      console.error("Save failed:", e);
+      console.error("Failed to save:", e);
     }
   };
 
-  const handleSaveDcs = async () => {
-    try {
-      const currentSettings = await invoke<Settings>("get_settings");
-      const updated = {
-        ...currentSettings,
-        dcs: {
-          install_path: dcsInstallPath || null,
-          saved_games_path: dcsSavedGamesPath || null,
-          auto_detect: dcsAutoDetect,
-        },
-      };
-      await invoke("save_settings", { settings: updated });
-      console.log("DCS settings saved");
-    } catch (e) {
-      console.error("Failed to save DCS settings:", e);
-    }
+  const handleKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    key: ConfigKeyInfo
+  ) => {
+    if (e.key === "Enter") handleSave(key);
+    if (e.key === "Escape") cancelEditing();
   };
 
-  const handleSaveServices = async () => {
-    try {
-      const currentSettings = await invoke<Settings>("get_settings");
-      const updated = {
-        ...currentSettings,
-        services: {
-          auto_start: autoStart,
-          start_on_boot: startOnBoot,
-        },
-      };
-      await invoke("save_settings", { settings: updated });
-      console.log("Service settings saved");
-    } catch (e) {
-      console.error("Failed to save service settings:", e);
+  const renderValue = (key: ConfigKeyInfo) => {
+    if (key.current_value === null || key.current_value === "") {
+      return (
+        <span style={{ color: "var(--text-secondary)", fontStyle: "italic" }}>
+          not set
+        </span>
+      );
     }
+    if (key.value_type === "bool") {
+      return (
+        <span
+          style={{
+            color:
+              key.current_value === "true"
+                ? "var(--success)"
+                : "var(--text-secondary)",
+          }}
+        >
+          {key.current_value}
+        </span>
+      );
+    }
+    return <span>{key.current_value}</span>;
+  };
+
+  const renderEditor = (key: ConfigKeyInfo) => {
+    if (key.value_type === "bool") {
+      return (
+        <select
+          value={editValue}
+          onChange={(e) => setEditValue(e.target.value)}
+          autoFocus
+          style={{
+            flex: 1,
+            padding: "6px 8px",
+            borderRadius: "4px",
+            border: "1px solid var(--accent)",
+            backgroundColor: "var(--bg-primary)",
+            color: "var(--text-primary)",
+            fontSize: "0.875rem",
+          }}
+        >
+          <option value="true">true</option>
+          <option value="false">false</option>
+        </select>
+      );
+    }
+
+    return (
+      <input
+        type={key.secret ? "password" : "text"}
+        value={editValue}
+        onChange={(e) => setEditValue(e.target.value)}
+        onKeyDown={(e) => handleKeyDown(e, key)}
+        autoFocus
+        placeholder={key.secret ? "Enter new value..." : key.description}
+        style={{
+          flex: 1,
+          padding: "6px 8px",
+          borderRadius: "4px",
+          border: "1px solid var(--accent)",
+          backgroundColor: "var(--bg-primary)",
+          color: "var(--text-primary)",
+          fontSize: "0.875rem",
+          outline: "none",
+        }}
+      />
+    );
   };
 
   return (
     <div className="tab-content settings-tab">
-      <div className="panel">
-        <h2>API Keys</h2>
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'block', marginBottom: '5px' }}>xAI API Key</label>
-          <div style={{ display: 'flex', gap: '10px' }}>
-            <input
-              type={showKey ? "text" : "password"}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              style={{
-                flex: 1,
-                padding: '8px',
-                borderRadius: '4px',
-                border: '1px solid #555',
-                backgroundColor: '#2a2a2a',
-                color: '#fff',
-              }}
-            />
-            <button onClick={() => setShowKey(!showKey)}>
-              {showKey ? 'Hide' : 'Show'}
-            </button>
-          </div>
+      {loading && (
+        <div
+          className="panel"
+          style={{ textAlign: "center", padding: "40px" }}
+        >
+          <span style={{ color: "var(--text-secondary)" }}>
+            Loading configuration...
+          </span>
         </div>
-        <button onClick={handleSaveApiKey}>Save API Key</button>
-      </div>
-
-      <div className="panel" style={{ marginTop: '20px' }}>
-        <h2>DCS Settings</h2>
-        
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'flex', alignItems: 'center', marginBottom: '5px' }}>
-            <input
-              type="checkbox"
-              checked={dcsAutoDetect}
-              onChange={(e) => setDcsAutoDetect(e.target.checked)}
-              style={{ marginRight: '8px' }}
-            />
-            Auto-detect DCS paths
-          </label>
+      )}
+      {error && (
+        <div
+          className="panel"
+          style={{
+            borderLeft: "3px solid var(--error)",
+            padding: "var(--spacing-md)",
+          }}
+        >
+          <span style={{ color: "var(--error)" }}>Error: {error}</span>
         </div>
-
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'block', marginBottom: '5px' }}>Install Path</label>
-          <input
-            type="text"
-            value={dcsInstallPath}
-            onChange={(e) => setDcsInstallPath(e.target.value)}
-            disabled={dcsAutoDetect}
-            placeholder="C:\Program Files\Eagle Dynamics\DCS World"
+      )}
+      {!loading && !error && (
+        <div className="panel">
+          <h2>Settings</h2>
+          <p
             style={{
-              width: '100%',
-              padding: '8px',
-              borderRadius: '4px',
-              border: '1px solid #555',
-              backgroundColor: dcsAutoDetect ? '#1a1a1a' : '#2a2a2a',
-              color: dcsAutoDetect ? '#666' : '#fff',
-              opacity: dcsAutoDetect ? 0.6 : 1,
+              color: "var(--text-secondary)",
+              fontSize: "0.85rem",
+              marginBottom: "var(--spacing-lg)",
+              marginTop: 0,
             }}
-          />
+          >
+            Click any value to edit. Press Enter to save, Escape to cancel.
+          </p>
+
+          {Object.entries(groupedKeys).map(
+            ([category, keys]) =>
+              keys.length > 0 && (
+                <div key={category} style={{ marginBottom: "28px" }}>
+                  <h3
+                    style={{
+                      fontSize: "0.95rem",
+                      color: "var(--accent)",
+                      borderBottom: "1px solid rgba(255,255,255,0.08)",
+                      paddingBottom: "var(--spacing-sm)",
+                      marginBottom: "var(--spacing-sm)",
+                      marginTop: 0,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.05em",
+                    }}
+                  >
+                    {category}
+                  </h3>
+                  {keys.map((key) => (
+                    <div
+                      key={key.key}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        padding: "10px 0",
+                        borderBottom: "1px solid rgba(255,255,255,0.03)",
+                        gap: "var(--spacing-md)",
+                      }}
+                    >
+                      {/* Key name + description */}
+                      <div style={{ flex: "0 0 220px", minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontFamily: "monospace",
+                            fontSize: "0.85rem",
+                            color: "var(--text-primary)",
+                          }}
+                        >
+                          {key.key}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: "0.75rem",
+                            color: "var(--text-secondary)",
+                            marginTop: "2px",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                          title={key.description}
+                        >
+                          {key.description}
+                        </div>
+                      </div>
+
+                      {/* Value / Editor */}
+                      <div
+                        style={{
+                          flex: 1,
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "8px",
+                          minWidth: 0,
+                        }}
+                      >
+                        {editingKey === key.key ? (
+                          <>
+                            {renderEditor(key)}
+                            <button
+                              onClick={() => handleSave(key)}
+                              style={{
+                                padding: "4px 12px",
+                                fontSize: "0.8rem",
+                                backgroundColor: "var(--accent)",
+                                color: "#fff",
+                                border: "none",
+                                borderRadius: "4px",
+                                cursor: "pointer",
+                              }}
+                            >
+                              Save
+                            </button>
+                            <button
+                              onClick={cancelEditing}
+                              style={{
+                                padding: "4px 12px",
+                                fontSize: "0.8rem",
+                                backgroundColor: "transparent",
+                                color: "var(--text-secondary)",
+                                border: "1px solid rgba(255,255,255,0.15)",
+                                borderRadius: "4px",
+                                cursor: "pointer",
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <div
+                            onClick={() => startEditing(key)}
+                            style={{
+                              cursor: "pointer",
+                              padding: "4px 8px",
+                              borderRadius: "4px",
+                              fontFamily: "monospace",
+                              fontSize: "0.85rem",
+                              backgroundColor: "rgba(255,255,255,0.03)",
+                              border: "1px solid transparent",
+                              transition:
+                                "border-color 0.15s, background-color 0.15s",
+                              flex: 1,
+                              minWidth: 0,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                            onMouseEnter={(e) => {
+                              e.currentTarget.style.borderColor =
+                                "rgba(255,255,255,0.15)";
+                              e.currentTarget.style.backgroundColor =
+                                "rgba(255,255,255,0.06)";
+                            }}
+                            onMouseLeave={(e) => {
+                              e.currentTarget.style.borderColor = "transparent";
+                              e.currentTarget.style.backgroundColor =
+                                "rgba(255,255,255,0.03)";
+                            }}
+                            title="Click to edit"
+                          >
+                            {renderValue(key)}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Type badge */}
+                      <div
+                        style={{
+                          flex: "0 0 auto",
+                          fontSize: "0.7rem",
+                          color: "var(--text-secondary)",
+                          backgroundColor: "rgba(255,255,255,0.05)",
+                          padding: "2px 8px",
+                          borderRadius: "10px",
+                          fontFamily: "monospace",
+                        }}
+                      >
+                        {key.value_type}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+          )}
         </div>
-
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'block', marginBottom: '5px' }}>Saved Games Path</label>
-          <input
-            type="text"
-            value={dcsSavedGamesPath}
-            onChange={(e) => setDcsSavedGamesPath(e.target.value)}
-            disabled={dcsAutoDetect}
-            placeholder="C:\Users\YourName\Saved Games\DCS"
-            style={{
-              width: '100%',
-              padding: '8px',
-              borderRadius: '4px',
-              border: '1px solid #555',
-              backgroundColor: dcsAutoDetect ? '#1a1a1a' : '#2a2a2a',
-              color: dcsAutoDetect ? '#666' : '#fff',
-              opacity: dcsAutoDetect ? 0.6 : 1,
-            }}
-          />
-        </div>
-
-        <button onClick={handleSaveDcs}>Save DCS Settings</button>
-      </div>
-
-      <div className="panel" style={{ marginTop: '20px' }}>
-        <h2>Service Settings</h2>
-        
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'flex', alignItems: 'center' }}>
-            <input
-              type="checkbox"
-              checked={autoStart}
-              onChange={(e) => setAutoStart(e.target.checked)}
-              style={{ marginRight: '8px' }}
-            />
-            Auto-start agent on app launch
-          </label>
-        </div>
-
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'flex', alignItems: 'center' }}>
-            <input
-              type="checkbox"
-              checked={startOnBoot}
-              onChange={(e) => setStartOnBoot(e.target.checked)}
-              style={{ marginRight: '8px' }}
-            />
-            Start on system boot
-          </label>
-        </div>
-
-        <button onClick={handleSaveServices}>Save Service Settings</button>
-      </div>
+      )}
     </div>
   );
 }
