@@ -5,6 +5,8 @@ use std::time::Instant;
 
 use crate::overlay::events::{emit_event, OverlayEvent};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use tokio::time::sleep;
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
@@ -266,6 +268,12 @@ impl ProcessManager {
         }
 
         Ok(())
+    }
+
+    pub async fn restart_agent(&self) -> Result<(), String> {
+        self.stop_agent()?;
+        sleep(Duration::from_millis(500)).await;
+        self.start_agent()
     }
 
     pub fn get_status(&self) -> Vec<ProcessStatus> {

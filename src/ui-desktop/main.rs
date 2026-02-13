@@ -107,6 +107,11 @@ fn stop_agent(state: State<AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn restart_agent(state: State<'_, AppState>) -> Result<(), String> {
+    state.process_manager.restart_agent().await
+}
+
+#[tauri::command]
 fn get_process_status(state: State<AppState>) -> Vec<ProcessStatus> {
     state.process_manager.get_status()
 }
@@ -592,6 +597,7 @@ fn main() {
             stop_core,
             start_agent,
             stop_agent,
+            restart_agent,
             get_process_status,
             start_audio_capture,
             stop_audio_capture,
