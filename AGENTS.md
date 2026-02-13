@@ -11,7 +11,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 5. **Overlay Feedback**: The Core broadcasts `overlay` updates to the desktop UI; on Windows the launcher can also publish the latest overlay state to VR shared memory for the OpenXR layer.
 
 ## How to run
-- **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (Linux or Windows).
+- **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (Linux or Windows), **cmake**.
 - **Setup**:
     - `npm install` in `agent-service/` and `launcher/`.
 - **Run**:
@@ -99,6 +99,7 @@ When changing ports, file paths, or moving files:
 ## Windows Toolchain Notes
 - Rust builds use the `rust-lld` linker (recommended)
 - No VS Dev Shell required - `cargo build` works from any terminal
+- `cmake` is required for both `openxr-layer/` (C++ OpenXR layer) and `opusic-sys` (bundled libopus C compilation used by `opusic-c` for Opus audio decoding)
 - `openxr-layer/` uses CMake with Visual Studio generator
 - IPC smoke test script: `scripts/run-ipc-smoke.ps1`
 

@@ -12,6 +12,8 @@ Complete setup guide for running Jarvis - Naval Aviation Voice Companion.
 | [DCS-BIOS](https://github.com/DCS-Skunkworks/dcs-bios) | Latest | Cockpit telemetry export |
 | [Node.js](https://nodejs.org/) | 18+ | Agent service runtime |
 | [Rust](https://rustup.rs/) | Latest stable | Core service build |
+| [cmake](https://cmake.org/) | 3.20+ | Build tool for C/C++ dependencies |
+
 
 ### Windows-Specific Requirements
 
@@ -31,6 +33,10 @@ Native Linux build is supported for the Core and CLI. For the Tauri GUI, the fol
 # Tauri 2.0 dependencies
 sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
   libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+
+# Build Tools
+sudo apt install cmake
+
 
 # Audio (cpal/ALSA)
 sudo apt install libasound2-dev pkg-config

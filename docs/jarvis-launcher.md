@@ -105,9 +105,52 @@ npm run tauri build
 
 ## Core Features
 
+### Audio Devices
+
+**Location**: `launcher/src/components/audio/AudioPttTab.tsx`
+
+The Audio & PTT tab provides centralized management for audio input/output devices and levels.
+
+**Features**:
+- **Device Selection**: Dropdowns for selecting input (microphone) and output (speakers/headset) devices.
+- **Volume Sliders**: Individual sliders for input and output volume (0–100%), persisted to `settings.json`.
+- **Input Level Meter**: Real-time VU bar showing RMS levels during active capture.
+- **Play Sample**: Plays the selected xAI voice through the chosen output device to verify configuration.
+- **Persistence**: "Save Audio Settings" button commits device and volume selections to disk.
+- **Error Handling**: Inline display for playback or capture failures.
+
+### Voice Configuration
+
+**Location**: `launcher/src/components/settings/SettingsTab.tsx`
+
+Configures the AI agent's voice profile using xAI Grok's native voices.
+
+**Configuration**:
+- **Voice Selection**: Dropdown in Settings tab featuring 5 distinct voices:
+  - **Ara**: Warm, friendly (xAI default)
+  - **Eve**: Energetic, upbeat
+  - **Leo**: Authoritative, strong
+  - **Rex**: Confident, clear
+  - **Sal**: Smooth, balanced (Jarvis default)
+- **Persistence**: Selection is saved to `.env` as `XAI_VOICE`.
+- **Note**: The `agent-service` currently requires a restart or manual update to reflect voice changes (planned enhancement).
+
+### DCS Auto-Detection
+
+**Location**: `src/ui-desktop/dcs/detect.rs`
+
+Automatically discovers DCS World installations and user profile paths to simplify setup.
+
+**Features**:
+- **Automatic Pathing**: Uses `jarvis-utils` to scan standard installation directories and the user's `Saved Games` folder.
+- **UI Display**: Detected paths for "DCS Root" and "Saved Games" are displayed in the Settings tab.
+- **Manual Override**: Users can manually specify paths if auto-detection fails or multiple installations exist.
+- **Re-detect**: One-click re-scan button to refresh path information.
+
 ### System Tray & Settings
 
 **Location**: `src/ui-desktop/settings.rs`, `src/ui-desktop/main.rs`
+
 
 The launcher runs primarily from the system tray with an optional settings window.
 
@@ -220,7 +263,17 @@ pub fn get_output_devices() -> Result<Vec<AudioDevice>, String>
 - `on_ptt_press()`: Returns pre-roll, enables streaming
 - `on_ptt_release()`: Returns remaining samples, disables streaming
 
+#### Audio Stack
+
+The launcher implements a robust audio pipeline for both capturing pilot voice and playing back AI voice samples.
+
+- **Voice Sample Format**: Samples are stored as Ogg Opus files (`.opus` extension per RFC 7845) to minimize disk footprint while maintaining high fidelity.
+- **Decoding Pipeline**: `ogg::PacketReader` parses the OGG container → `opusic_c::Decoder` decodes Opus packets to PCM16 → `AudioPlayback` manages the resampler (`rubato`) and output stream.
+- **Build Integration**: `opusic-sys` (a transitive dependency of `opusic-c`) bundles the libopus C source and compiles it automatically via `cmake` during the standard `cargo build` process. No external dependencies like `vcpkg` or `pkg-config` are required.
+- **Resampling**: All internal audio processing occurs at 48kHz (Opus native rate); the `rubato` resampler handles the conversion to the active output device's native sample rate.
+
 **Tauri Commands**:
+
 - `start_audio_capture(device_name: Option<String>)` - Start capturing from device
 - `stop_audio_capture()` - Stop audio capture
 - `get_audio_capture_status()` -> `AudioCaptureStatus` - Get current capture status
@@ -270,6 +323,11 @@ Returns `PttChannelContext`: `channel`, `radio_name`, `frequency_mhz`, `recipien
 
 **No-Listener Detection**:
 If `has_listener()` returns false, PTT press is blocked and an overlay notification is emitted via `overlay_bridge::emit_overlay()`. This prevents the AI from listening when no one is tuned in on that radio.
+
+**PTT Binding Persistence**:
+- **Auto-Save**: Bindings are automatically persisted to `settings.json` immediately upon binding a button or clearing a channel.
+- **Startup Loading**: Saved bindings are automatically loaded from `settings.json` and applied to the `PttHandler` when the application starts.
+- **Migration**: Settings v2 migration logic automatically handles the transition from older PTT formats to the current multi-channel system.
 
 **Key Binding Capture**:
 The PTT handler supports a "listening mode" for capturing new joystick bindings:
@@ -478,7 +536,8 @@ fs::rename(&tmp_path, &result_path)?;
 |---------|-----------|---------|-------------|
 | `get_settings` | - | `Settings` | Load persisted settings |
 | `save_settings` | `settings: Settings` | `()` | Persist settings to disk |
-| `detect_dcs` | - | `DcsInfo` | Auto-detect DCS installation |
+| `detect_dcs` | - | `DcsInfo` | Legacy DCS detection |
+| `detect_dcs_paths` | - | `DcsPathsResult` | Auto-detect DCS installation and Saved Games paths |
 | `get_dcs_saved_games_path` | - | `Option<String>` | Find DCS Saved Games folder |
 | `install_vaicom_scripts` | `dcs_root, backup_dir` | `ScriptResult` | Install VAICOM scripts (UAC) |
 | `restore_dcs_scripts` | `dcs_root, backup_dir` | `ScriptResult` | Restore original scripts (UAC) |
@@ -487,6 +546,9 @@ fs::rename(&tmp_path, &result_path)?;
 | `start_audio_capture` | `device_name: Option<String>` | `Result<()>` | Start audio capture on device |
 | `stop_audio_capture` | - | `()` | Stop audio capture |
 | `get_audio_capture_status` | - | `AudioCaptureStatus` | Get capture running/PTT state |
+| `get_audio_input_level` | - | `f32` | Get real-time microphone RMS level (0.0–1.0) |
+| `play_voice_sample` | `voice_id, device_name` | `Result<()>` | Play a voice sample through the output device |
+
 | `get_ptt_state` | - | `PttState` | Get multi-channel PTT state (active channel, all bindings, listening state) |
 | `set_ptt_binding` | `channel: PttChannel, binding: Option<PttBinding>` | `()` | Set or clear PTT binding for specific channel |
 | `start_ptt_listening` | `channel: PttChannel` | `()` | Enter binding capture mode for specific channel |
@@ -509,6 +571,10 @@ launcher/
 |   +-- App.tsx              # Main application
 |   +-- components/
 |       +-- overlay/         # Debug overlay widgets
+|       +-- audio/           # Audio & PTT management
+|           +-- AudioPttTab.tsx
+|   +-- assets/
+|       +-- voices/          # xAI voice sample files (*.opus)
 +-- src-tauri/               # Tauri configuration
 |   +-- Cargo.toml           # Rust dependencies
 |   +-- tauri.conf.json      # Tauri app config
@@ -550,6 +616,10 @@ launcher/
 | `windows` | 0.58 | Win32 API (Job Objects) |
 | `gilrs` | 0.11 | Cross-platform joystick/gamepad input |
 | `parking_lot` | 0.12 | Fast synchronization primitives |
+| `opusic-c` | 0.1 | OGG Opus audio decoding (bundled libopus) |
+| `ogg` | 0.9 | OGG container parsing (pure Rust) |
+| `rubato` | 0.14 | High-quality audio resampling |
+
 
 ### Testing
 
@@ -685,3 +755,5 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 | 0.1.1 | 2025-02-02 | Audio & PTT modules wired to frontend, VR overlay stubbed |
 | 0.1.2 | 2025-02-03 | E2E testing with Playwright + CDP (16 tests), replaced WebDriverIO |
 | 0.2.0 | 2026-02 | PTT Joystick Overhaul: multi-channel joystick PTT (gilrs), channel-aware AI, no-listener detection, settings v2 migration |
+| 0.2.1 | 2026-02 | Audio tab enhancements: volume sliders, level meter, voice sample playback (Opus), voice dropdown, DCS auto-detect, PTT persistence |
+

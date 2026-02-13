@@ -47,4 +47,7 @@
 - Where is the system data flow diagram? → [docs/arch/overview.md](docs/arch/overview.md)
 - Where is the OpenXR VR overlay layer? → [openxr-layer/](openxr-layer/)
 - How do I build the OpenXR layer DLL? → `cmake --preset default && cmake --build --preset release` (from [openxr-layer/](openxr-layer/))
+- Where are the voice sample files? → [launcher/src/assets/voices/](launcher/src/assets/voices/) (5 Opus files, `.opus` extension per RFC 7845)
+- How is the AudioPttTab component structured? → [launcher/src/components/audio/AudioPttTab.tsx](launcher/src/components/audio/AudioPttTab.tsx)
+- How does voice sample playback work? → OGG Opus decoding via `opusic-c` + `ogg` in [src/ui-desktop/main.rs](src/ui-desktop/main.rs)
 
