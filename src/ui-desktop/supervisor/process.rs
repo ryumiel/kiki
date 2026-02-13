@@ -170,6 +170,14 @@ impl ProcessManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        let app_paths =
+            naval_aviation_core::paths::AppPaths::resolve().expect("Failed to resolve app paths");
+        cmd.env("JARVIS_DATA_DIR", &app_paths.root);
+
+        if let Ok(dev_val) = std::env::var("JARVIS_DEV") {
+            cmd.env("JARVIS_DEV", dev_val);
+        }
+
         #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
