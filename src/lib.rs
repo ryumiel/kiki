@@ -14,6 +14,7 @@ pub use self::core::logging;
 pub use self::core::messages;
 pub use self::core::mission;
 pub use self::core::overlay;
+pub use self::core::paths;
 pub use self::core::rules;
 pub use self::core::tool_bridge;
 

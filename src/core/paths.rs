@@ -1,0 +1,292 @@
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppMode {
+    Dev,
+    Installed,
+    Custom(PathBuf),
+}
+
+#[derive(Clone, Debug)]
+pub struct AppPaths {
+    pub root: PathBuf,
+    pub config: PathBuf,
+    pub logs: PathBuf,
+    pub dcs_backups: PathBuf,
+    pub runtime: PathBuf,
+    pub mode: AppMode,
+}
+
+impl AppPaths {
+    pub fn resolve() -> io::Result<Self> {
+        let exe_path = std::env::current_exe()?;
+        Self::resolve_from_exe(&exe_path)
+    }
+
+    fn resolve_from_exe(exe_path: &Path) -> io::Result<Self> {
+        if let Ok(custom_root) = std::env::var("JARVIS_DATA_DIR") {
+            if !custom_root.trim().is_empty() {
+                let root = PathBuf::from(custom_root);
+                return Ok(Self::from_root(root.clone(), AppMode::Custom(root)));
+            }
+        }
+
+        if std::env::var("JARVIS_DEV").as_deref() == Ok("1") {
+            if let Some(repo_root) = find_repo_root_from(exe_path) {
+                let root = repo_root.join(".jarvis-dev");
+                return Ok(Self::from_root(root, AppMode::Dev));
+            }
+        }
+
+        if is_target_build_path(exe_path) {
+            if let Some(repo_root) = find_repo_root_from(exe_path) {
+                let root = repo_root.join(".jarvis-dev");
+                return Ok(Self::from_root(root, AppMode::Dev));
+            }
+        }
+
+        let root = installed_root()?;
+        Ok(Self::from_root(root, AppMode::Installed))
+    }
+
+    pub fn ensure_dirs(&self) -> io::Result<()> {
+        std::fs::create_dir_all(&self.root)?;
+        std::fs::create_dir_all(&self.config)?;
+        std::fs::create_dir_all(&self.logs)?;
+        std::fs::create_dir_all(&self.dcs_backups)?;
+        std::fs::create_dir_all(&self.runtime)?;
+        Ok(())
+    }
+
+    pub fn settings_file(&self) -> PathBuf {
+        self.config.join("settings.json")
+    }
+
+    fn from_root(root: PathBuf, mode: AppMode) -> Self {
+        Self {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("dcs-backups"),
+            runtime: root.join("runtime"),
+            root,
+            mode,
+        }
+    }
+}
+
+fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
+    let mut current = if start.is_file() {
+        start.parent()
+    } else {
+        Some(start)
+    };
+
+    while let Some(dir) = current {
+        if dir.join("Cargo.toml").is_file() {
+            return Some(dir.to_path_buf());
+        }
+        current = dir.parent();
+    }
+
+    None
+}
+
+fn is_target_build_path(path: &Path) -> bool {
+    let normalized = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    normalized.contains("/target/debug/")
+        || normalized.contains("/target/release/")
+        || normalized.ends_with("/target/debug")
+        || normalized.ends_with("/target/release")
+}
+
+fn installed_root() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let app_data = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
+        Ok(PathBuf::from(app_data).join("Jarvis"))
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(xdg_data_home) = std::env::var("XDG_DATA_HOME") {
+            if !xdg_data_home.trim().is_empty() {
+                return Ok(PathBuf::from(xdg_data_home).join("jarvis"));
+            }
+        }
+
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return Ok(PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("jarvis"));
+            }
+        }
+
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Unable to resolve installed data directory: HOME is not set",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppMode, AppPaths};
+    use serial_test::serial;
+    use std::env;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct EnvGuard {
+        key: &'static str,
+        old: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let old = env::var(key).ok();
+            env::set_var(key, value);
+            Self { key, old }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let old = env::var(key).ok();
+            env::remove_var(key);
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            if let Some(value) = &self.old {
+                env::set_var(self.key, value);
+            } else {
+                env::remove_var(self.key);
+            }
+        }
+    }
+
+    fn unique_temp_dir(prefix: &str) -> PathBuf {
+        let mut path = env::temp_dir();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time should move forward")
+            .as_nanos();
+        path.push(format!("jarvis-paths-{prefix}-{stamp}"));
+        path
+    }
+
+    #[test]
+    #[serial]
+    fn resolves_custom_dir_from_jarvis_data_dir() {
+        let custom_root = unique_temp_dir("custom");
+        let _custom = EnvGuard::set("JARVIS_DATA_DIR", custom_root.to_string_lossy().as_ref());
+        let _dev = EnvGuard::remove("JARVIS_DEV");
+
+        let resolved = AppPaths::resolve().expect("resolve should work");
+        assert_eq!(resolved.root, custom_root);
+        assert_eq!(resolved.mode, AppMode::Custom(custom_root));
+    }
+
+    #[test]
+    #[serial]
+    fn jarvis_data_dir_takes_priority_over_jarvis_dev() {
+        let custom_root = unique_temp_dir("priority");
+        let _custom = EnvGuard::set("JARVIS_DATA_DIR", custom_root.to_string_lossy().as_ref());
+        let _dev = EnvGuard::set("JARVIS_DEV", "1");
+
+        let resolved = AppPaths::resolve().expect("resolve should work");
+        assert_eq!(resolved.root, custom_root);
+        assert_eq!(resolved.mode, AppMode::Custom(custom_root));
+    }
+
+    #[test]
+    #[serial]
+    fn resolves_dev_dir_when_jarvis_dev_is_set() {
+        let _custom = EnvGuard::remove("JARVIS_DATA_DIR");
+        let _dev = EnvGuard::set("JARVIS_DEV", "1");
+
+        let resolved = AppPaths::resolve().expect("resolve should work");
+        assert!(resolved.root.ends_with(".jarvis-dev"));
+        assert_eq!(resolved.mode, AppMode::Dev);
+    }
+
+    #[test]
+    #[serial]
+    fn resolves_platform_installed_fallback() {
+        let _custom = EnvGuard::remove("JARVIS_DATA_DIR");
+        let _dev = EnvGuard::remove("JARVIS_DEV");
+
+        let fake_exe = PathBuf::from("/opt/jarvis/bin/naval-aviation-core");
+        let resolved = AppPaths::resolve_from_exe(&fake_exe).expect("resolve should work");
+        let path_str = resolved.root.to_string_lossy().to_lowercase();
+
+        #[cfg(unix)]
+        assert!(
+            path_str.contains("/jarvis") || path_str.contains("/.local/share/jarvis"),
+            "Expected XDG/HOME fallback path, got: {path_str}"
+        );
+
+        #[cfg(windows)]
+        assert!(
+            path_str.contains("jarvis"),
+            "Expected APPDATA fallback path, got: {path_str}"
+        );
+
+        assert_eq!(resolved.mode, AppMode::Installed);
+    }
+
+    #[test]
+    #[serial]
+    fn resolves_dev_dir_when_exe_is_in_target_tree() {
+        let _custom = EnvGuard::remove("JARVIS_DATA_DIR");
+        let _dev = EnvGuard::remove("JARVIS_DEV");
+
+        let repo_root = unique_temp_dir("repo-root");
+        std::fs::create_dir_all(repo_root.join("target").join("debug")).unwrap();
+        std::fs::write(repo_root.join("Cargo.toml"), "[package]\nname = \"tmp\"\n").unwrap();
+
+        let fake_exe = repo_root
+            .join("target")
+            .join("debug")
+            .join("naval-aviation-core");
+
+        let resolved = AppPaths::resolve_from_exe(&fake_exe).expect("resolve should work");
+        assert_eq!(resolved.mode, AppMode::Dev);
+        assert_eq!(resolved.root, repo_root.join(".jarvis-dev"));
+    }
+
+    #[test]
+    #[serial]
+    fn ensure_dirs_creates_required_subdirectories() {
+        let root = unique_temp_dir("ensure");
+        let _custom = EnvGuard::set("JARVIS_DATA_DIR", root.to_string_lossy().as_ref());
+        let _dev = EnvGuard::remove("JARVIS_DEV");
+
+        let resolved = AppPaths::resolve().expect("resolve should work");
+        resolved
+            .ensure_dirs()
+            .expect("ensure_dirs should create all folders");
+
+        assert!(resolved.config.exists());
+        assert!(resolved.logs.exists());
+        assert!(resolved.dcs_backups.exists());
+        assert!(resolved.runtime.exists());
+    }
+
+    #[test]
+    #[serial]
+    fn settings_file_is_under_config_directory() {
+        let root = unique_temp_dir("settings");
+        let _custom = EnvGuard::set("JARVIS_DATA_DIR", root.to_string_lossy().as_ref());
+        let _dev = EnvGuard::remove("JARVIS_DEV");
+
+        let resolved = AppPaths::resolve().expect("resolve should work");
+        assert_eq!(
+            resolved.settings_file(),
+            resolved.config.join("settings.json")
+        );
+    }
+}

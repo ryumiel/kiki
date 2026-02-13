@@ -8,5 +8,6 @@ pub mod logging;
 pub mod messages;
 pub mod mission;
 pub mod overlay;
+pub mod paths;
 pub mod rules;
 pub mod tool_bridge;
