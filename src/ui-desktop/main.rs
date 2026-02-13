@@ -25,7 +25,10 @@ use ptt::{
 };
 use settings::PttBindingConfig;
 use serde_json::{json, Value};
+use std::fs::File;
+use std::io::{Read, Seek};
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use supervisor::{ProcessManager, ProcessStatus};
@@ -67,6 +70,10 @@ struct AppState {
     core_runtime: Arc<RwLock<CoreRuntime>>,
     agent_connected: Arc<AtomicBool>,
 }
+
+const VOICE_SAMPLE_RATE_HZ: u32 = 24_000;
+const VOICE_SAMPLE_CHANNELS: u16 = 1;
+const VOICE_SAMPLE_BITS_PER_SAMPLE: u16 = 16;
 
 fn ptt_binding_to_config(binding: PttBinding) -> PttBindingConfig {
     PttBindingConfig {
@@ -130,6 +137,76 @@ fn detect_dcs_paths() -> DcsPathsResult {
             saved_games_path: None,
         },
     }
+}
+
+fn parse_wav_pcm16_mono_24khz<R>(reader: R) -> Result<Vec<u8>, String>
+where
+    R: Read + Seek,
+{
+    let mut wav_reader =
+        hound::WavReader::new(reader).map_err(|error| format!("Failed to read WAV: {error}"))?;
+    let spec = wav_reader.spec();
+
+    if spec.sample_format != hound::SampleFormat::Int
+        || spec.channels != VOICE_SAMPLE_CHANNELS
+        || spec.sample_rate != VOICE_SAMPLE_RATE_HZ
+        || spec.bits_per_sample != VOICE_SAMPLE_BITS_PER_SAMPLE
+    {
+        return Err(format!(
+            "Invalid WAV format: expected PCM16 {VOICE_SAMPLE_RATE_HZ}Hz mono"
+        ));
+    }
+
+    let samples: Vec<i16> = wav_reader
+        .samples::<i16>()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("Failed to read WAV samples: {error}"))?;
+
+    let mut bytes = Vec::with_capacity(samples.len() * 2);
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+
+    Ok(bytes)
+}
+
+fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, String> {
+    let asset_path = format!("assets/voices/{voice_id}.wav");
+    let candidate_paths = [
+        PathBuf::from(&asset_path),
+        PathBuf::from("src").join(&asset_path),
+        PathBuf::from("launcher").join("src").join(&asset_path),
+    ];
+
+    let existing_path = candidate_paths
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(&asset_path));
+
+    let file = File::open(&existing_path)
+        .map_err(|error| format!("Failed to open WAV {}: {error}", existing_path.display()))?;
+
+    parse_wav_pcm16_mono_24khz(file)
+}
+
+#[tauri::command]
+fn play_voice_sample(voice_id: String, device_name: Option<String>) -> Result<(), String> {
+    let normalized_voice_id = voice_id.trim();
+    if normalized_voice_id.is_empty() {
+        return Err("Voice ID cannot be empty".to_string());
+    }
+
+    let samples = load_voice_sample_bytes(normalized_voice_id)?;
+
+    let playback =
+        AudioPlayback::new(device_name).map_err(|error| format!("Failed to create playback: {error}"))?;
+    playback
+        .write_samples(&samples)
+        .map_err(|error| format!("Failed to write samples: {error}"))?;
+    playback.finish();
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -726,6 +803,7 @@ fn main() {
             get_audio_capture_status,
             get_audio_input_level,
             set_output_device,
+            play_voice_sample,
             get_ptt_state,
             set_ptt_binding,
             start_ptt_listening,
@@ -747,6 +825,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     fn make_binding(device_name: &str, button_code: u32) -> PttBinding {
         PttBinding {
@@ -799,5 +878,78 @@ mod tests {
         apply_ptt_binding_to_settings(&mut settings, PttChannel::Radio2, None);
 
         assert!(!settings.ptt.bindings.contains_key(&PttChannel::Radio2));
+    }
+
+    fn build_test_wav(spec: hound::WavSpec, samples_i16: &[i16], samples_i8: &[i8]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = hound::WavWriter::new(&mut cursor, spec).unwrap();
+            match spec.bits_per_sample {
+                16 => {
+                    for sample in samples_i16 {
+                        writer.write_sample(*sample).unwrap();
+                    }
+                }
+                8 => {
+                    for sample in samples_i8 {
+                        writer.write_sample(*sample).unwrap();
+                    }
+                }
+                _ => panic!("Unsupported test bit depth"),
+            }
+            writer.finalize().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn test_wav_format_validation_accepts_pcm16_mono_24khz() {
+        let wav_bytes = build_test_wav(
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 24_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+            &[i16::MIN, i16::MAX],
+            &[],
+        );
+
+        let parsed = parse_wav_pcm16_mono_24khz(Cursor::new(wav_bytes)).unwrap();
+        assert_eq!(parsed, vec![0x00, 0x80, 0xFF, 0x7F]);
+    }
+
+    #[test]
+    fn test_wav_format_validation_rejects_invalid_sample_rate() {
+        let wav_bytes = build_test_wav(
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+            &[1, 2, 3],
+            &[],
+        );
+
+        let error = parse_wav_pcm16_mono_24khz(Cursor::new(wav_bytes)).unwrap_err();
+        assert!(error.contains("Invalid WAV format"));
+    }
+
+    #[test]
+    fn test_wav_format_validation_rejects_invalid_bit_depth() {
+        let wav_bytes = build_test_wav(
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 24_000,
+                bits_per_sample: 8,
+                sample_format: hound::SampleFormat::Int,
+            },
+            &[],
+            &[1, 2, 3],
+        );
+
+        let error = parse_wav_pcm16_mono_24khz(Cursor::new(wav_bytes)).unwrap_err();
+        assert!(error.contains("Invalid WAV format"));
     }
 }

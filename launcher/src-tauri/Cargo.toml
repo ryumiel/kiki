@@ -31,6 +31,7 @@ parking_lot = "0.12"
 log = "0.4"
 gilrs = "0.11"
 rubato = "0.14"
+hound = "3.5"
 naval_aviation_core = { package = "naval-aviation-core", path = "../../" }
 jarvis-utils = { path = "../../jarvis-utils" }
 
@@ -51,4 +52,3 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
 ] }
-
