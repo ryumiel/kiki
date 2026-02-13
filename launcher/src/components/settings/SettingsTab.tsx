@@ -36,6 +36,82 @@ interface ConfigKeyInfo {
 
 type GroupedKeys = Record<string, ConfigKeyInfo[]>;
 
+interface DcsPathEditorProps {
+  configKey: ConfigKeyInfo;
+  editValue: string;
+  setEditValue: (val: string) => void;
+}
+
+function DcsPathEditor({
+  configKey,
+  editValue,
+  setEditValue,
+}: DcsPathEditorProps) {
+  const [detectedPath, setDetectedPath] = useState<string | null>(null);
+
+  const detectPaths = async () => {
+    try {
+      const result = await invoke<{
+        install_path: string | null;
+        saved_games_path: string | null;
+      }>("detect_dcs_paths");
+      if (configKey.key === "dcs.install-path") {
+        setDetectedPath(result.install_path);
+      } else {
+        setDetectedPath(result.saved_games_path);
+      }
+    } catch (e) {
+      console.error("DCS detection failed:", e);
+      setDetectedPath(null);
+    }
+  };
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: "8px",
+        flex: 1,
+      }}
+    >
+      <input
+        type="text"
+        value={editValue}
+        onChange={(e) => setEditValue(e.target.value)}
+        autoFocus
+        style={{
+          padding: "6px 8px",
+          borderRadius: "4px",
+          border: "1px solid var(--accent)",
+          backgroundColor: "var(--bg-primary)",
+          color: "var(--text-primary)",
+          fontSize: "0.875rem",
+        }}
+      />
+      {detectedPath && (
+        <div style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+          Auto-detected: {detectedPath}
+        </div>
+      )}
+      <button
+        onClick={detectPaths}
+        style={{
+          padding: "4px 8px",
+          fontSize: "0.75rem",
+          borderRadius: "4px",
+          border: "1px solid var(--accent)",
+          backgroundColor: "var(--bg-secondary)",
+          color: "var(--text-primary)",
+          cursor: "pointer",
+        }}
+      >
+        Re-detect
+      </button>
+    </div>
+  );
+}
+
 export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
   const [configKeys, setConfigKeys] = useState<ConfigKeyInfo[]>([]);
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -105,7 +181,6 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
     Network: configKeys.filter(
       (k) => k.key.startsWith("agent.") || k.key.startsWith("core.")
     ),
-    Audio: configKeys.filter((k) => k.key.startsWith("audio.")),
     "DCS Paths": configKeys.filter((k) => k.key.startsWith("dcs.")),
     Services: configKeys.filter((k) => k.key.startsWith("services.")),
   };
@@ -273,6 +348,16 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
             </option>
           ))}
         </select>
+      );
+    }
+
+    if (key.key === "dcs.install-path" || key.key === "dcs.saved-games-path") {
+      return (
+        <DcsPathEditor
+          configKey={key}
+          editValue={editValue}
+          setEditValue={setEditValue}
+        />
       );
     }
 
