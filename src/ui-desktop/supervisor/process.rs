@@ -166,8 +166,13 @@ impl ProcessManager {
         }
 
         let agent_path = self.workspace_path.join("agent-service");
-        let mut cmd = Command::new("npm");
-        cmd.args(["run", "dev"])
+        let (program, base_args): (&str, &[&str]) = if cfg!(windows) {
+            ("cmd", &["/C", "npm", "run", "dev"])
+        } else {
+            ("npm", &["run", "dev"])
+        };
+        let mut cmd = Command::new(program);
+        cmd.args(base_args)
             .current_dir(&agent_path)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

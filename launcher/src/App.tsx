@@ -490,13 +490,37 @@ function App() {
               <div className="process-controls">
                 <button 
                   className="control-btn start" 
-                  onClick={() => invoke("start_agent")}
+                  onClick={async () => {
+                    try {
+                      await invoke("start_agent");
+                    } catch (e) {
+                      console.error("Failed to start agent:", e);
+                      setMessages(prev => {
+                        const msg: LogMessage = {
+                          id: getNextMsgId(),
+                          timestamp: Date.now(),
+                          speaker: "System",
+                          text: `Agent start failed: ${e}`,
+                          isFinal: true,
+                        };
+                        const updated = [...prev, msg];
+                        if (updated.length > 100) updated.shift();
+                        return updated;
+                      });
+                    }
+                  }}
                 >
                   Start
                 </button>
                 <button 
                   className="control-btn stop" 
-                  onClick={() => invoke("stop_agent")}
+                  onClick={async () => {
+                    try {
+                      await invoke("stop_agent");
+                    } catch (e) {
+                      console.error("Failed to stop agent:", e);
+                    }
+                  }}
                 >
                   Stop
                 </button>

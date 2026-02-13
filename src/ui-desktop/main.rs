@@ -398,11 +398,27 @@ fn main() {
                 .await
             });
 
-            let workspace_path = std::env::current_dir()
-                .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                .parent()
-                .unwrap_or(&std::path::PathBuf::from("."))
-                .to_path_buf();
+            // Walk up from cwd to find the workspace root (directory containing agent-service/).
+            let workspace_path = {
+                let cwd = std::env::current_dir()
+                    .unwrap_or_else(|_| std::path::PathBuf::from("."));
+                let mut candidate = cwd.as_path();
+                loop {
+                    if candidate.join("agent-service").is_dir() {
+                        break candidate.to_path_buf();
+                    }
+                    match candidate.parent() {
+                        Some(parent) => candidate = parent,
+                        None => {
+                            log::warn!(
+                                "Could not find workspace root (no agent-service/ dir). Falling back to {:?}",
+                                cwd.parent().unwrap_or(&cwd)
+                            );
+                            break cwd.parent().unwrap_or(&cwd).to_path_buf();
+                        }
+                    }
+                }
+            };
 
             let process_manager = Arc::new(ProcessManager::new(workspace_path)?);
             let audio_capture = Arc::new(AudioCapture::new());
