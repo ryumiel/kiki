@@ -213,11 +213,11 @@ impl CoreRuntime {
         let mut handles = Vec::new();
 
         // Spawn radio message processing task
-        let radio_runtime = runtime.clone();
+        // Independent Overlay — only needs the broadcast sender, not CoreRuntime state
+        let radio_overlay = Overlay::with_sender(overlay_tx.clone());
         handles.push(tokio::spawn(async move {
             while let Some(msg) = radio_message_rx.recv().await {
-                let rt = radio_runtime.write().await;
-                rt.overlay.render_subtitle(&format!("[{}] {}", msg.sender, msg.text), OverlaySeverity::Info);
+                radio_overlay.render_subtitle(&format!("[{}] {}", msg.sender, msg.text), OverlaySeverity::Info);
             }
         }));
 
@@ -618,6 +618,7 @@ async fn handle_agent_connection(
         }
     });
 
+    let mut overlay_ignore_count: u64 = 0;
     loop {
         tokio::select! {
             msg = read.next() => {
@@ -709,8 +710,11 @@ async fn handle_agent_connection(
                                         println!("[Runtime] Agent status: {}", state);
                                         let _ = agent_status_tx.send(state);
                                     }
-                                    AgentEnvelope::Overlay { payload } => {
-                                        eprintln!("[WS] Received agent-initiated overlay (ignored): {:?}", payload);
+                                    AgentEnvelope::Overlay { payload: _ } => {
+                                        overlay_ignore_count += 1;
+                                        if overlay_ignore_count == 1 || overlay_ignore_count % 100 == 0 {
+                                            eprintln!("[WS] Agent-initiated overlay ignored (count: {})", overlay_ignore_count);
+                                        }
                                     }
                                     _ => {}
                                 }
