@@ -388,3 +388,348 @@ mod non_windows_placeholder {
     #[test]
     fn integration_full_roundtrip_not_available_on_this_platform() {}
 }
+
+mod vr_widget_flow {
+    use std::collections::VecDeque;
+
+    use vr_compositor::atlas::{Atlas, AtlasRect};
+    use vr_compositor::config::VrPreviewConfig;
+    use vr_compositor::layout::CylinderConfig;
+    use vr_compositor::protocol::{
+        LayoutDescriptor, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH, MAX_WIDGETS,
+    };
+    use vr_compositor::widgets::{
+        ChecklistStatus, CommsStatus, Severity, WIDGET_KIND_CHECKLIST, WIDGET_KIND_COMMS_CARD,
+        WIDGET_KIND_SUBTITLE,
+    };
+    use vr_compositor::zone_layout::{compute_zone_placements, AnchorZone};
+
+    const EPS: f32 = 1e-4;
+    const ZONE_SPACING_M: f32 = 0.02;
+
+    #[derive(Debug)]
+    struct ZoneQueue {
+        max_stack: usize,
+        dismiss_ms: u64,
+        entries: VecDeque<(u64, u64)>,
+    }
+
+    impl ZoneQueue {
+        fn new(max_stack: usize, dismiss_ms: u64) -> Self {
+            Self {
+                max_stack,
+                dismiss_ms,
+                entries: VecDeque::new(),
+            }
+        }
+
+        fn push(&mut self, id: u64, now_ms: u64) {
+            if self.entries.len() >= self.max_stack {
+                self.entries.pop_front();
+            }
+            self.entries.push_back((id, now_ms));
+        }
+
+        fn expire(&mut self, now_ms: u64) -> usize {
+            if self.dismiss_ms == 0 {
+                return 0;
+            }
+
+            let before = self.entries.len();
+            self.entries
+                .retain(|(_, inserted_ms)| now_ms.saturating_sub(*inserted_ms) < self.dismiss_ms);
+            before - self.entries.len()
+        }
+
+        fn ids(&self) -> Vec<u64> {
+            self.entries.iter().map(|(id, _)| *id).collect()
+        }
+
+        fn len(&self) -> usize {
+            self.entries.len()
+        }
+    }
+
+    #[derive(Debug)]
+    struct GlobalCapState {
+        subtitle: VecDeque<u64>,
+        comms: VecDeque<u64>,
+        checklist: VecDeque<u64>,
+    }
+
+    impl GlobalCapState {
+        fn new() -> Self {
+            Self {
+                subtitle: VecDeque::new(),
+                comms: VecDeque::new(),
+                checklist: VecDeque::new(),
+            }
+        }
+
+        fn total(&self) -> usize {
+            self.subtitle.len() + self.comms.len() + self.checklist.len()
+        }
+
+        fn push_subtitle_with_cap(&mut self, id: u64) {
+            self.enforce_global_cap();
+            self.subtitle.push_back(id);
+        }
+
+        fn enforce_global_cap(&mut self) {
+            while self.total() >= MAX_WIDGETS {
+                let s = self.subtitle.len();
+                let c = self.comms.len();
+                let k = self.checklist.len();
+
+                if s >= c && s >= k && s > 0 {
+                    self.subtitle.pop_front();
+                } else if c >= k && c > 0 {
+                    self.comms.pop_front();
+                } else if k > 0 {
+                    self.checklist.pop_front();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn integration_multi_zone_layout_places_widgets_in_expected_zones() {
+        let mut config = VrPreviewConfig::default();
+        config.subtitle.anchor = "top-left".to_string();
+        config.comms_card.anchor = "middle-right".to_string();
+        config.checklist.anchor = "bottom-center".to_string();
+
+        let mut atlas = Atlas::new().expect("atlas should initialize");
+        atlas.clear();
+
+        let subtitle_rect = atlas.render_subtitle("Zone subtitle", Severity::Info);
+        let comms_rect = atlas.render_comms_card(
+            "Marshal",
+            "carrier.inbound",
+            CommsStatus::Executed,
+            None,
+            None,
+        );
+        let checklist_rect = atlas.render_checklist(
+            "Startup",
+            ChecklistStatus::Active,
+            "Battery ON",
+            Some("Generator ON"),
+        );
+
+        assert!(!subtitle_rect.is_empty());
+        assert!(!comms_rect.is_empty());
+        assert!(!checklist_rect.is_empty());
+
+        let cylinder = config.cylinder_config();
+        let placement_input = [
+            (
+                config.subtitle.anchor_zone(),
+                config.subtitle.width_m,
+                config.subtitle.depth_m,
+            ),
+            (
+                config.comms_card.anchor_zone(),
+                config.comms_card.width_m,
+                config.comms_card.depth_m,
+            ),
+            (
+                config.checklist.anchor_zone(),
+                config.checklist.width_m,
+                config.checklist.depth_m,
+            ),
+        ];
+
+        let placements = compute_zone_placements(
+            &placement_input,
+            config.safe_zone_deg,
+            &cylinder,
+            ZONE_SPACING_M,
+        );
+        assert_eq!(placements.len(), 3);
+
+        let mut layout = LayoutDescriptor::default();
+        layout.widget_count = 3;
+        layout.widgets[0] = make_widget_entry(
+            &subtitle_rect,
+            placements[0].yaw_rad,
+            placements[0].height_m,
+            config.subtitle.width_m,
+            config.subtitle.depth_m,
+            config.subtitle.slice_count,
+            WIDGET_KIND_SUBTITLE,
+        );
+        layout.widgets[1] = make_widget_entry(
+            &comms_rect,
+            placements[1].yaw_rad,
+            placements[1].height_m,
+            config.comms_card.width_m,
+            config.comms_card.depth_m,
+            config.comms_card.slice_count,
+            WIDGET_KIND_COMMS_CARD,
+        );
+        layout.widgets[2] = make_widget_entry(
+            &checklist_rect,
+            placements[2].yaw_rad,
+            placements[2].height_m,
+            config.checklist.width_m,
+            config.checklist.depth_m,
+            config.checklist.slice_count,
+            WIDGET_KIND_CHECKLIST,
+        );
+
+        assert_eq!(layout.widget_count, 3);
+        assert_eq!(layout.widgets[0].widget_kind, WIDGET_KIND_SUBTITLE);
+        assert_eq!(layout.widgets[1].widget_kind, WIDGET_KIND_COMMS_CARD);
+        assert_eq!(layout.widgets[2].widget_kind, WIDGET_KIND_CHECKLIST);
+
+        let expected_subtitle = expected_zone_base(
+            config.subtitle.anchor_zone(),
+            &cylinder,
+            config.safe_zone_deg,
+        );
+        assert_approx(
+            layout.widgets[0].cylinder_placement[0],
+            expected_subtitle.0,
+            EPS,
+        );
+        assert_approx(
+            layout.widgets[0].cylinder_placement[1],
+            expected_subtitle.1,
+            EPS,
+        );
+
+        let expected_comms = expected_zone_base(
+            config.comms_card.anchor_zone(),
+            &cylinder,
+            config.safe_zone_deg,
+        );
+        assert_approx(
+            layout.widgets[1].cylinder_placement[0],
+            expected_comms.0,
+            EPS,
+        );
+        assert_approx(
+            layout.widgets[1].cylinder_placement[1],
+            expected_comms.1,
+            EPS,
+        );
+
+        let expected_checklist = expected_zone_base(
+            config.checklist.anchor_zone(),
+            &cylinder,
+            config.safe_zone_deg,
+        );
+        assert_approx(
+            layout.widgets[2].cylinder_placement[0],
+            expected_checklist.0,
+            EPS,
+        );
+        assert_approx(
+            layout.widgets[2].cylinder_placement[1],
+            expected_checklist.1,
+            EPS,
+        );
+
+        assert!(
+            layout.widgets[0].cylinder_placement[0] < 0.0,
+            "top-left should be negative yaw"
+        );
+        assert!(
+            layout.widgets[1].cylinder_placement[0] > 0.0,
+            "middle-right should be positive yaw"
+        );
+        assert!(
+            layout.widgets[2].cylinder_placement[1] < cylinder.vertical_offset_m,
+            "bottom-center should be below vertical offset"
+        );
+    }
+
+    #[test]
+    fn integration_fifo_eviction_maintains_max_stack_invariant() {
+        let mut zone = ZoneQueue::new(3, 0);
+
+        zone.push(1, 0);
+        zone.push(2, 1);
+        zone.push(3, 2);
+        zone.push(4, 3);
+
+        assert_eq!(zone.len(), 3);
+        assert_eq!(zone.ids(), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn integration_auto_dismiss_removes_widgets_after_timeout() {
+        let mut zone = ZoneQueue::new(4, 100);
+
+        zone.push(10, 0);
+        zone.push(11, 60);
+
+        let removed_at_120 = zone.expire(120);
+        assert_eq!(removed_at_120, 1);
+        assert_eq!(zone.ids(), vec![11]);
+
+        let removed_at_200 = zone.expire(200);
+        assert_eq!(removed_at_200, 1);
+        assert!(zone.ids().is_empty());
+    }
+
+    #[test]
+    fn integration_max_widgets_cap_enforced_at_32() {
+        let mut state = GlobalCapState::new();
+
+        for id in 0..33_u64 {
+            state.push_subtitle_with_cap(id);
+        }
+
+        assert_eq!(state.total(), MAX_WIDGETS);
+        assert_eq!(state.subtitle.len(), MAX_WIDGETS);
+        assert_eq!(state.subtitle.front().copied(), Some(1));
+        assert_eq!(state.subtitle.back().copied(), Some(32));
+    }
+
+    fn expected_zone_base(
+        zone: AnchorZone,
+        cylinder: &CylinderConfig,
+        safe_zone_deg: f32,
+    ) -> (f32, f32) {
+        zone.base_placement(safe_zone_deg, cylinder.radius_m, cylinder.vertical_offset_m)
+    }
+
+    fn make_widget_entry(
+        rect: &AtlasRect,
+        yaw_rad: f32,
+        height_m: f32,
+        width_m: f32,
+        depth_m: f32,
+        slice_count: u8,
+        widget_kind: u8,
+    ) -> WidgetEntry {
+        let atlas_w = ATLAS_WIDTH as f32;
+        let atlas_h = ATLAS_HEIGHT as f32;
+
+        WidgetEntry {
+            source: 0,
+            uv_rect: [
+                rect.x as f32 / atlas_w,
+                rect.y as f32 / atlas_h,
+                (rect.x + rect.width) as f32 / atlas_w,
+                (rect.y + rect.height) as f32 / atlas_h,
+            ],
+            cylinder_placement: [yaw_rad, height_m, width_m, depth_m],
+            slice_count,
+            widget_kind,
+            visibility: 1,
+            reserved: 0,
+        }
+    }
+
+    fn assert_approx(actual: f32, expected: f32, epsilon: f32) {
+        assert!(
+            (actual - expected).abs() <= epsilon,
+            "expected {expected}, got {actual}, eps={epsilon}"
+        );
+    }
+}
