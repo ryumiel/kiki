@@ -2985,6 +2985,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "jarvis-vr"
+version = "0.1.0"
+dependencies = [
+ "naval-aviation-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "vr-compositor",
+]
+
+[[package]]
 name = "javascriptcore-rs"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3151,6 +3162,7 @@ dependencies = [
  "futures-util",
  "gilrs",
  "jarvis-utils",
+ "jarvis-vr",
  "log",
  "naval-aviation-core",
  "ogg",
@@ -3166,7 +3178,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "uuid",
- "vr-compositor",
  "windows 0.58.0",
 ]
 

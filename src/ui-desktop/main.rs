@@ -10,11 +10,7 @@ mod platform;
 mod ptt;
 mod settings;
 mod supervisor;
-mod vr_settings;
-#[cfg(windows)]
-mod vr;
-#[cfg(windows)]
-mod vr_bridge;
+
 
 use audio::{
     resample_to_device_rate, AudioCapture, AudioCaptureStatus, AudioLane, AudioMixer, SfxBank,
@@ -800,7 +796,7 @@ fn main() {
                 // VrOverlay is !Send — must be created inside the thread
                 std::thread::spawn(move || {
                     let mut vr_overlay =
-                        vr::overlay::VrOverlay::with_settings(&vr_settings);
+                        jarvis_vr::VrOverlay::with_settings(&vr_settings);
                     let mut last_tick = std::time::Instant::now();
                     loop {
                         while let Ok(payload) = overlay_payload_rx.try_recv() {
