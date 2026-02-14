@@ -20,6 +20,9 @@ interface Settings {
     output_device?: string | null;
     input_volume?: number | null;
     output_volume?: number | null;
+    agent_volume?: number | null;
+    sfx_volume?: number | null;
+    system_volume?: number | null;
   } | null;
   xai?: {
     voice?: string | null;
@@ -144,12 +147,27 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
               audio?.input_volume != null
                 ? audio.input_volume.toString()
                 : null;
-          if (copy.key === "audio.output-volume")
-            copy.current_value =
-              audio?.output_volume != null
-                ? audio.output_volume.toString()
-                : null;
-          if (copy.key === "dcs.install-path")
+           if (copy.key === "audio.output-volume")
+             copy.current_value =
+               audio?.output_volume != null
+                 ? audio.output_volume.toString()
+                 : null;
+           if (copy.key === "audio.agent-volume")
+             copy.current_value =
+               audio?.agent_volume != null
+                 ? audio.agent_volume.toString()
+                 : null;
+           if (copy.key === "audio.sfx-volume")
+             copy.current_value =
+               audio?.sfx_volume != null
+                 ? audio.sfx_volume.toString()
+                 : null;
+           if (copy.key === "audio.system-volume")
+             copy.current_value =
+               audio?.system_volume != null
+                 ? audio.system_volume.toString()
+                 : null;
+           if (copy.key === "dcs.install-path")
             copy.current_value = settings.dcs.install_path;
           if (copy.key === "dcs.saved-games-path")
             copy.current_value = settings.dcs.saved_games_path;
@@ -235,6 +253,24 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
             updated.audio = {
               ...updated.audio,
               output_volume: editValue ? parseFloat(editValue) : null,
+            };
+            break;
+          case "audio.agent-volume":
+            updated.audio = {
+              ...updated.audio,
+              agent_volume: editValue ? parseFloat(editValue) : null,
+            };
+            break;
+          case "audio.sfx-volume":
+            updated.audio = {
+              ...updated.audio,
+              sfx_volume: editValue ? parseFloat(editValue) : null,
+            };
+            break;
+          case "audio.system-volume":
+            updated.audio = {
+              ...updated.audio,
+              system_volume: editValue ? parseFloat(editValue) : null,
             };
             break;
           case "dcs.install-path":

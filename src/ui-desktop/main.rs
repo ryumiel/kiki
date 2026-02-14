@@ -392,6 +392,36 @@ fn set_output_device(state: State<AppState>, device_name: String) -> Result<(), 
 }
 
 #[tauri::command]
+fn set_lane_volume(
+    state: State<AppState>,
+    lane: String,
+    volume: f32,
+) -> Result<(), String> {
+    let audio_lane = match lane.as_str() {
+        "agent" => AudioLane::Agent,
+        "sfx" => AudioLane::Sfx,
+        "system" => AudioLane::System,
+        _ => return Err(format!("Invalid lane: {}", lane)),
+    };
+
+    state.audio_mixer.lock().set_volume(audio_lane, volume);
+
+    if let Err(e) = (|| -> Result<(), String> {
+        let mut settings = settings::get_settings()?;
+        match audio_lane {
+            AudioLane::Agent => settings.audio.agent_volume = volume,
+            AudioLane::Sfx => settings.audio.sfx_volume = volume,
+            AudioLane::System => settings.audio.system_volume = volume,
+        }
+        settings::save_settings(settings)
+    })() {
+        eprintln!("[Audio] Failed to persist lane volume: {}", e);
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
 fn get_ptt_state(state: State<AppState>) -> PttState {
     state.ptt_handler.get_state()
 }
@@ -697,6 +727,13 @@ fn main() {
             match settings::get_settings() {
                 Ok(saved_settings) => {
                     load_saved_ptt_bindings_into_handler(&ptt_handler, &saved_settings);
+                    
+                    {
+                        let mut mixer = audio_mixer.lock();
+                        mixer.set_volume(AudioLane::Agent, saved_settings.audio.agent_volume);
+                        mixer.set_volume(AudioLane::Sfx, saved_settings.audio.sfx_volume);
+                        mixer.set_volume(AudioLane::System, saved_settings.audio.system_volume);
+                    }
                 }
                 Err(error) => {
                     eprintln!("[PTT] Failed to load persisted PTT bindings: {}", error);
@@ -907,6 +944,7 @@ fn main() {
             get_audio_capture_status,
             get_audio_input_level,
             set_output_device,
+            set_lane_volume,
             play_voice_sample,
             get_ptt_state,
             set_ptt_binding,

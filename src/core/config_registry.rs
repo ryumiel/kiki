@@ -47,9 +47,9 @@ pub struct ConfigKey {
     pub default_value: Option<&'static str>,
 }
 
-/// Complete inventory of all configuration keys (18 total).
+/// Complete inventory of all configuration keys (21 total).
 /// - 9 environment variable keys (3 secrets, 3 config, 3 advanced)
-/// - 9 settings file keys (4 audio, 3 DCS, 2 services)
+/// - 12 settings file keys (7 audio, 3 DCS, 2 services)
 pub const CONFIG_KEYS: &[ConfigKey] = &[
     // ===== ENVIRONMENT SECRETS (3) =====
     ConfigKey {
@@ -159,6 +159,30 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         description: "Audio output volume (0.0-1.0, AudioSettings.output_volume)",
         default_value: None,
     },
+    ConfigKey {
+        key: "audio.agent-volume",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Float,
+        secret: false,
+        description: "Agent voice volume (0.0-1.0, AudioSettings.agent_volume)",
+        default_value: None,
+    },
+    ConfigKey {
+        key: "audio.sfx-volume",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Float,
+        secret: false,
+        description: "Sound effects volume (0.0-1.0, AudioSettings.sfx_volume)",
+        default_value: None,
+    },
+    ConfigKey {
+        key: "audio.system-volume",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Float,
+        secret: false,
+        description: "System sounds volume (0.0-1.0, AudioSettings.system_volume)",
+        default_value: None,
+    },
     // ===== SETTINGS DCS (3) =====
     ConfigKey {
         key: "dcs.install-path",
@@ -243,13 +267,13 @@ pub fn find_key(key: &str) -> Option<&'static ConfigKey> {
 /// Get all configuration keys.
 ///
 /// # Returns
-/// Slice of all 18 configuration keys.
+/// Slice of all 21 configuration keys.
 ///
 /// # Example
 /// ```
 /// use naval_aviation_core::config_registry::all_keys;
 /// let all = all_keys();
-/// assert_eq!(all.len(), 18);
+/// assert_eq!(all.len(), 21);
 /// ```
 pub fn all_keys() -> &'static [ConfigKey] {
     CONFIG_KEYS
@@ -339,7 +363,7 @@ mod tests {
 
     #[test]
     fn test_config_keys_count() {
-        assert_eq!(CONFIG_KEYS.len(), 18, "Should have exactly 18 keys");
+        assert_eq!(CONFIG_KEYS.len(), 21, "Should have exactly 21 keys");
     }
 
     #[test]
@@ -359,9 +383,12 @@ mod tests {
     #[test]
     fn test_all_keys_returns_all() {
         let keys = all_keys();
-        assert_eq!(keys.len(), 18);
+        assert_eq!(keys.len(), 21);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
+        assert!(keys.iter().any(|k| k.key == "audio.agent-volume"));
+        assert!(keys.iter().any(|k| k.key == "audio.sfx-volume"));
+        assert!(keys.iter().any(|k| k.key == "audio.system-volume"));
         assert!(keys.iter().any(|k| k.key == "services.start-on-boot"));
     }
 
@@ -521,8 +548,8 @@ mod tests {
             "Should have exactly 3 keys with Some default_value"
         );
         assert_eq!(
-            none_count, 15,
-            "Should have exactly 15 keys with None default_value"
+            none_count, 18,
+            "Should have exactly 18 keys with None default_value"
         );
 
         let agent_ws_port = find_key("agent.ws-port").unwrap();

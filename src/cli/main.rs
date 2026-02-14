@@ -237,7 +237,7 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
         serde_json::json!({
             "version": 2,
             "settings_folder": null,
-            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0},
+            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "agent_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
             "ptt": {"enabled": true, "bindings": {}},
             "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
             "services": {"auto_start": true, "start_on_boot": false},
@@ -287,6 +287,9 @@ fn dot_key_to_json_path(dot_key: &str) -> Result<(&str, &str), String> {
         "audio.output-device" => Ok(("audio", "output_device")),
         "audio.input-volume" => Ok(("audio", "input_volume")),
         "audio.output-volume" => Ok(("audio", "output_volume")),
+        "audio.agent-volume" => Ok(("audio", "agent_volume")),
+        "audio.sfx-volume" => Ok(("audio", "sfx_volume")),
+        "audio.system-volume" => Ok(("audio", "system_volume")),
         "dcs.install-path" => Ok(("dcs", "install_path")),
         "dcs.saved-games-path" => Ok(("dcs", "saved_games_path")),
         "dcs.auto-detect" => Ok(("dcs", "auto_detect")),
