@@ -462,7 +462,8 @@ fn poll_captured_binding(state: State<AppState>) -> Option<PttBinding> {
 #[tauri::command]
 fn simulate_ptt(state: State<AppState>, channel: PttChannel, pressed: bool) -> Result<(), String> {
     if pressed {
-        state.ptt_handler.simulate_press(channel);
+        state.ptt_handler.simulate_press(channel)
+            .map_err(|active| format!("Channel {:?} already active", active))?;
     } else {
         state.ptt_handler.simulate_release(channel);
     }

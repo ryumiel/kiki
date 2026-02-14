@@ -59,10 +59,15 @@ pub struct PttState {
     pub listening_channel: Option<PttChannel>,
 }
 
+/// Consolidated PTT state behind a single mutex for atomic snapshots.
+struct PttInnerState {
+    active_channel: Option<PttChannel>,
+    bindings: HashMap<PttChannel, PttBinding>,
+    listening_channel: Option<PttChannel>,
+}
+
 pub struct PttHandler {
-    active_channel: Arc<Mutex<Option<PttChannel>>>,
-    bindings: Arc<Mutex<HashMap<PttChannel, PttBinding>>>,
-    listening_channel: Arc<Mutex<Option<PttChannel>>>,
+    state: Arc<Mutex<PttInnerState>>,
     event_tx: mpsc::Sender<PttEvent>,
     event_rx: Arc<TokioMutex<mpsc::Receiver<PttEvent>>>,
     captured_binding_tx: mpsc::Sender<PttBinding>,
@@ -74,9 +79,11 @@ impl PttHandler {
         let (tx, rx) = mpsc::channel(32);
         let (cap_tx, cap_rx) = mpsc::channel(1);
         Self {
-            active_channel: Arc::new(Mutex::new(None)),
-            bindings: Arc::new(Mutex::new(HashMap::new())),
-            listening_channel: Arc::new(Mutex::new(None)),
+            state: Arc::new(Mutex::new(PttInnerState {
+                active_channel: None,
+                bindings: HashMap::new(),
+                listening_channel: None,
+            })),
             event_tx: tx,
             event_rx: Arc::new(TokioMutex::new(rx)),
             captured_binding_tx: cap_tx,
@@ -86,46 +93,47 @@ impl PttHandler {
 
     /// Set a binding for a specific channel slot.
     pub fn set_binding(&self, channel: PttChannel, binding: Option<PttBinding>) {
-        let mut bindings = self.bindings.lock();
+        let mut state = self.state.lock();
         match binding {
             Some(b) => {
-                bindings.insert(channel, b);
+                state.bindings.insert(channel, b);
             }
             None => {
-                bindings.remove(&channel);
+                state.bindings.remove(&channel);
             }
         }
     }
 
     /// Get the binding for a specific channel.
     pub fn get_binding(&self, channel: PttChannel) -> Option<PttBinding> {
-        self.bindings.lock().get(&channel).cloned()
+        self.state.lock().bindings.get(&channel).cloned()
     }
 
     /// Get all bindings.
     pub fn get_bindings(&self) -> HashMap<PttChannel, PttBinding> {
-        self.bindings.lock().clone()
+        self.state.lock().bindings.clone()
     }
 
     /// Start listening for a joystick button press to bind to the given
     /// channel.
     pub fn start_listening(&self, channel: PttChannel) {
-        *self.listening_channel.lock() = Some(channel);
+        let _ = self.captured_binding_rx.lock().try_recv();
+        self.state.lock().listening_channel = Some(channel);
     }
 
     /// Stop listening mode.
     pub fn stop_listening(&self) {
-        *self.listening_channel.lock() = None;
+        self.state.lock().listening_channel = None;
     }
 
     /// Whether currently in listening mode.
     pub fn is_listening(&self) -> bool {
-        self.listening_channel.lock().is_some()
+        self.state.lock().listening_channel.is_some()
     }
 
     /// Which channel we're listening for (if any).
     pub fn listening_channel(&self) -> Option<PttChannel> {
-        *self.listening_channel.lock()
+        self.state.lock().listening_channel
     }
 
     /// Get the last captured binding (from listening mode).
@@ -148,22 +156,25 @@ impl PttHandler {
     ) -> Result<Option<PttChannel>, PttChannel> {
         // Listening mode: capture the button for the target channel
         {
-            let mut listening = self.listening_channel.lock();
-            if listening.is_some() {
+            let mut state = self.state.lock();
+            if state.listening_channel.is_some() {
                 let binding = PttBinding {
                     button: button.clone(),
                     display_name: format!("{} Button {}", button.device_name, button.button_code),
                 };
-                let _ = self.captured_binding_tx.try_send(binding);
-                *listening = None;
+                if let Err(e) = self.captured_binding_tx.try_send(binding) {
+                    eprintln!("[PTT] Failed to send captured binding: {e}");
+                }
+                state.listening_channel = None;
                 return Ok(None);
             }
         }
 
         // Normal mode: find which channel this button is bound to
         let channel = {
-            let bindings = self.bindings.lock();
-            bindings
+            let state = self.state.lock();
+            state
+                .bindings
                 .iter()
                 .find(|(_, b)| b.button == *button)
                 .map(|(ch, _)| *ch)
@@ -174,16 +185,19 @@ impl PttHandler {
         };
 
         // First-press-wins policy
-        let mut active = self.active_channel.lock();
-        if let Some(existing) = *active {
+        let mut state = self.state.lock();
+        if let Some(existing) = state.active_channel {
             if existing != channel {
                 return Err(existing);
             }
             return Ok(Some(channel));
         }
 
-        *active = Some(channel);
-        let _ = self.event_tx.try_send(PttEvent::Pressed(channel));
+        state.active_channel = Some(channel);
+        drop(state);
+        if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
+            eprintln!("[PTT] Failed to send press event: {e}");
+        }
         Ok(Some(channel))
     }
 
@@ -192,8 +206,9 @@ impl PttHandler {
     /// binding.
     pub fn on_joystick_button_up(&self, button: &JoystickButton) {
         let channel = {
-            let bindings = self.bindings.lock();
-            bindings
+            let state = self.state.lock();
+            state
+                .bindings
                 .iter()
                 .find(|(_, b)| b.button == *button)
                 .map(|(ch, _)| *ch)
@@ -203,54 +218,70 @@ impl PttHandler {
             return;
         };
 
-        let mut active = self.active_channel.lock();
-        if *active == Some(channel) {
-            *active = None;
-            let _ = self.event_tx.try_send(PttEvent::Released(channel));
+        let mut state = self.state.lock();
+        if state.active_channel == Some(channel) {
+            state.active_channel = None;
+            drop(state);
+            if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
+                eprintln!("[PTT] Failed to send release event: {e}");
+            }
         }
     }
 
-    pub fn simulate_press(&self, channel: PttChannel) {
-        let mut active = self.active_channel.lock();
-        *active = Some(channel);
-        if let Err(_) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
-            eprintln!("[PTT] Failed to send simulated press event");
+    pub fn simulate_press(&self, channel: PttChannel) -> Result<(), PttChannel> {
+        let mut state = self.state.lock();
+        if let Some(existing) = state.active_channel {
+            if existing != channel {
+                return Err(existing);
+            }
+            return Ok(());
         }
+        state.active_channel = Some(channel);
+        drop(state);
+        if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
+            eprintln!("[PTT] Failed to send simulated press event: {e}");
+        }
+        Ok(())
     }
 
     pub fn simulate_release(&self, channel: PttChannel) {
-        let mut active = self.active_channel.lock();
-        *active = None;
-        if let Err(_) = self.event_tx.try_send(PttEvent::Released(channel)) {
-            eprintln!("[PTT] Failed to send simulated release event");
+        let mut state = self.state.lock();
+        state.active_channel = None;
+        drop(state);
+        if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
+            eprintln!("[PTT] Failed to send simulated release event: {e}");
         }
     }
 
     /// Force-release any active channel (e.g. on joystick disconnect).
     pub fn release_all(&self) {
-        let mut active = self.active_channel.lock();
-        if let Some(channel) = active.take() {
-            let _ = self.event_tx.try_send(PttEvent::Released(channel));
+        let mut state = self.state.lock();
+        if let Some(channel) = state.active_channel.take() {
+            drop(state);
+            if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
+                eprintln!("[PTT] Failed to send release event in release_all: {e}");
+            }
         }
     }
 
     /// Which channel is currently active (pressed).
     pub fn active_channel(&self) -> Option<PttChannel> {
-        *self.active_channel.lock()
+        self.state.lock().active_channel
     }
 
     /// Whether any channel is currently pressed.
     pub fn is_pressed(&self) -> bool {
-        self.active_channel.lock().is_some()
+        self.state.lock().active_channel.is_some()
     }
 
     /// Snapshot of the full PTT state.
     pub fn get_state(&self) -> PttState {
+        let state = self.state.lock();
         PttState {
-            active_channel: self.active_channel(),
-            bindings: self.get_bindings(),
-            is_listening: self.is_listening(),
-            listening_channel: self.listening_channel(),
+            active_channel: state.active_channel,
+            bindings: state.bindings.clone(),
+            is_listening: state.listening_channel.is_some(),
+            listening_channel: state.listening_channel,
         }
     }
 
@@ -534,6 +565,49 @@ mod tests {
         assert!(handler.listening_channel().is_none());
     }
 
+    #[test]
+    fn test_start_listening_drains_stale_captured_binding() {
+        let handler = PttHandler::new();
+        
+        handler.start_listening(PttChannel::Radio1);
+        let button1 = make_button("Warthog", 1);
+        handler.on_joystick_button_down(&button1).unwrap();
+        
+        let captured = handler.try_get_captured_binding();
+        assert!(captured.is_some());
+        
+        handler.start_listening(PttChannel::Radio2);
+        
+        let stale = handler.try_get_captured_binding();
+        assert!(stale.is_none());
+    }
+
+    #[test]
+    fn test_simulate_press_respects_first_press_wins() {
+        let handler = PttHandler::new();
+        
+        let result1 = handler.simulate_press(PttChannel::Radio1);
+        assert_eq!(result1, Ok(()));
+        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+        
+        let result2 = handler.simulate_press(PttChannel::Radio2);
+        assert_eq!(result2, Err(PttChannel::Radio1));
+        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+    }
+
+    #[test]
+    fn test_simulate_press_same_channel_is_idempotent() {
+        let handler = PttHandler::new();
+        
+        let result1 = handler.simulate_press(PttChannel::Ics);
+        assert_eq!(result1, Ok(()));
+        
+        let result2 = handler.simulate_press(PttChannel::Ics);
+        assert_eq!(result2, Ok(()));
+        
+        assert_eq!(handler.active_channel(), Some(PttChannel::Ics));
+    }
+
     // ── PttState snapshot ──
 
     #[test]
@@ -547,6 +621,21 @@ mod tests {
         assert_eq!(state.bindings.len(), 1);
         assert!(state.is_listening);
         assert_eq!(state.listening_channel, Some(PttChannel::Radio2));
+    }
+
+    #[test]
+    fn test_get_state_is_consistent() {
+        let handler = PttHandler::new();
+        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 0)));
+        handler.set_binding(PttChannel::Ics, Some(make_binding("Warthog", 1)));
+        handler.start_listening(PttChannel::Radio2);
+        
+        let state = handler.get_state();
+        
+        assert_eq!(state.bindings.len(), 2);
+        assert!(state.is_listening);
+        assert_eq!(state.listening_channel, Some(PttChannel::Radio2));
+        assert!(state.active_channel.is_none());
     }
 
     // ── JoystickButton equality ──
@@ -598,9 +687,9 @@ mod tests {
     #[tokio::test]
     async fn test_simulate_press_emits_event() {
         let handler = PttHandler::new();
-        let mut rx = handler.get_event_rx();
+        let rx = handler.get_event_rx();
 
-        handler.simulate_press(PttChannel::JarvisDirect);
+        let _ = handler.simulate_press(PttChannel::JarvisDirect);
 
         let event = rx.lock().await.recv().await;
         assert!(matches!(event, Some(PttEvent::Pressed(PttChannel::JarvisDirect))));
@@ -609,7 +698,7 @@ mod tests {
     #[tokio::test]
     async fn test_simulate_press_sets_active_channel() {
         let handler = PttHandler::new();
-        handler.simulate_press(PttChannel::Radio1);
+        let _ = handler.simulate_press(PttChannel::Radio1);
 
         assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
         assert!(handler.is_pressed());
@@ -618,7 +707,7 @@ mod tests {
     #[tokio::test]
     async fn test_simulate_release_emits_event() {
         let handler = PttHandler::new();
-        let mut rx = handler.get_event_rx();
+        let rx = handler.get_event_rx();
 
         handler.simulate_release(PttChannel::Radio1);
 
@@ -629,7 +718,7 @@ mod tests {
     #[tokio::test]
     async fn test_simulate_release_clears_active_channel() {
         let handler = PttHandler::new();
-        handler.simulate_press(PttChannel::Ics);
+        let _ = handler.simulate_press(PttChannel::Ics);
         assert!(handler.is_pressed());
 
         handler.simulate_release(PttChannel::Ics);
@@ -641,9 +730,9 @@ mod tests {
     #[tokio::test]
     async fn test_simulate_press_and_release_sequence() {
         let handler = PttHandler::new();
-        let mut rx = handler.get_event_rx();
+        let rx = handler.get_event_rx();
 
-        handler.simulate_press(PttChannel::Radio2);
+        let _ = handler.simulate_press(PttChannel::Radio2);
         let press_event = rx.lock().await.recv().await;
         assert!(matches!(press_event, Some(PttEvent::Pressed(PttChannel::Radio2))));
         assert_eq!(handler.active_channel(), Some(PttChannel::Radio2));
