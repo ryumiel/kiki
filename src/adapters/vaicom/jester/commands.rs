@@ -198,6 +198,8 @@ mod tests {
         assert_eq!(CMD_SET_DISABLE, 10011);
         assert_eq!(CMD_SET_TRACK_UNIT, 10012);
         assert_eq!(CMD_SET_TRACK_ZONE, 10013);
+        assert_eq!(CMD_SET_TUNE_ARC182, 10015);
+        assert_eq!(CMD_SET_TUNE_TACAN, 10016);
     }
 
     #[test]
@@ -290,5 +292,41 @@ mod tests {
         assert_eq!(JesterCommand::RadarTws.name(), "radar_tws");
         assert_eq!(JesterCommand::RadarModeAuto.name(), "radar_mode_auto");
         assert_eq!(JesterCommand::NavTacan.name(), "nav_tacan");
+    }
+
+    #[test]
+    fn test_arc182_channel_encoding() {
+        let value = format!("0.{:02}", 1).parse::<f64>().unwrap();
+        assert_eq!(value, 0.01);
+
+        let value = format!("0.{:02}", 20).parse::<f64>().unwrap();
+        assert_eq!(value, 0.20);
+
+        let value = format!("0.{:02}", 30).parse::<f64>().unwrap();
+        assert_eq!(value, 0.30);
+    }
+
+    #[test]
+    fn test_tacan_value_encoding() {
+        let channel = 63;
+        let band = 0;
+        let value_str = format!("t0.{:03}{}", channel, band);
+        assert_eq!(value_str, "t0.0630");
+        let numeric_part = value_str[1..].parse::<f64>().unwrap();
+        assert_eq!(numeric_part, 0.0630);
+
+        let channel = 8;
+        let band = 1;
+        let value_str = format!("a0.{:03}{}", channel, band);
+        assert_eq!(value_str, "a0.0081");
+        let numeric_part = value_str[1..].parse::<f64>().unwrap();
+        assert_eq!(numeric_part, 0.0081);
+
+        let channel = 126;
+        let band = 0;
+        let value_str = format!("t0.{:03}{}", channel, band);
+        assert_eq!(value_str, "t0.1260");
+        let numeric_part = value_str[1..].parse::<f64>().unwrap();
+        assert_eq!(numeric_part, 0.1260);
     }
 }

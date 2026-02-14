@@ -513,4 +513,24 @@ mod tests {
             }
         });
     }
+
+    #[test]
+    fn test_atc_intents_have_atc_category() {
+        for intent in COMM_INTENTS {
+            if intent.id.starts_with("COMMS.ATC_") {
+                assert_eq!(
+                    intent.category,
+                    CommIntentCategory::Atc,
+                    "ATC intent {} should have Atc category",
+                    intent.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_atc_category_maps_to_atc_reccat() {
+        let reccat = category_to_reccat(CommIntentCategory::Atc);
+        assert_eq!(reccat, "ATC");
+    }
 }
