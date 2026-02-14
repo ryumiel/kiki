@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { VrOverlaySettings } from "./VrOverlaySettings";
 
 interface SettingsTabProps {
   onAgentRestart: () => void;
@@ -120,6 +121,7 @@ function DcsPathEditor({
 }
 
 export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
+  const [activeSubTab, setActiveSubTab] = useState<"general" | "vr">("general");
   const [configKeys, setConfigKeys] = useState<ConfigKeyInfo[]>([]);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editValue, setEditValue] = useState<string>("");
@@ -455,6 +457,43 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
 
   return (
     <div className="tab-content settings-tab">
+      <div style={{ display: "flex", borderBottom: "1px solid rgba(255,255,255,0.1)", marginBottom: "20px" }}>
+            <button 
+                onClick={() => setActiveSubTab("general")}
+                style={{
+                    padding: "10px 20px",
+                    background: "transparent",
+                    border: "none",
+                    borderBottom: activeSubTab === "general" ? "2px solid var(--accent)" : "2px solid transparent",
+                    color: activeSubTab === "general" ? "var(--text-primary)" : "var(--text-secondary)",
+                    cursor: "pointer",
+                    fontSize: "0.9rem",
+                    fontWeight: activeSubTab === "general" ? "bold" : "normal"
+                }}
+            >
+                General
+            </button>
+            <button 
+                onClick={() => setActiveSubTab("vr")}
+                style={{
+                    padding: "10px 20px",
+                    background: "transparent",
+                    border: "none",
+                    borderBottom: activeSubTab === "vr" ? "2px solid var(--accent)" : "2px solid transparent",
+                    color: activeSubTab === "vr" ? "var(--text-primary)" : "var(--text-secondary)",
+                    cursor: "pointer",
+                    fontSize: "0.9rem",
+                    fontWeight: activeSubTab === "vr" ? "bold" : "normal"
+                }}
+            >
+                VR Overlay
+            </button>
+      </div>
+
+      {activeSubTab === "vr" ? (
+        <VrOverlaySettings />
+      ) : (
+        <>
       {loading && (
         <div
           className="panel"
@@ -644,6 +683,8 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
               )
           )}
         </div>
+      )}
+      </>
       )}
     </div>
   );

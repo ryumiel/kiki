@@ -1,0 +1,396 @@
+import { useState, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
+
+interface ZoneConfig {
+  enabled: boolean;
+  anchor: string;
+  max_stack: number;
+  dismiss_ms: number;
+  width_m: number;
+  depth_m: number;
+  slice_count: number;
+}
+
+interface StyleOverridesConfig {
+  subtitle_font_size: number | null;
+  comms_font_size: number | null;
+  checklist_font_size: number | null;
+  padding_px: number | null;
+  bg_color: string | null;
+  text_color: string | null;
+  border_color: string | null;
+  opacity: number | null;
+}
+
+interface VrSettings {
+  safe_zone_deg: number;
+  cylinder_radius_m: number;
+  cylinder_vertical_offset_m: number;
+  theme_preset: string;
+  style_overrides: StyleOverridesConfig;
+  subtitle: ZoneConfig;
+  comms_card: ZoneConfig;
+  checklist: ZoneConfig;
+}
+
+interface FullSettings {
+  vr?: VrSettings;
+  [key: string]: any;
+}
+
+const ZONES = [
+  "top-left", "top-center", "top-right",
+  "middle-left", "center", "middle-right",
+  "bottom-left", "bottom-center", "bottom-right"
+];
+
+const PRESETS = [
+  { id: "dark", label: "Dark Mode" },
+  { id: "cockpit", label: "Cockpit Green" },
+  { id: "high-contrast", label: "High Contrast" },
+];
+
+export function VrOverlaySettings() {
+  const [settings, setSettings] = useState<VrSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [fullSettings, setFullSettings] = useState<FullSettings | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    loadSettings();
+  }, []);
+
+  const loadSettings = async () => {
+    try {
+      const s = await invoke<FullSettings>("get_settings");
+      setFullSettings(s);
+      if (s.vr) {
+        setSettings(s.vr);
+      } else {
+        // Fallback default if missing
+        setSettings({
+            safe_zone_deg: 5.0,
+            cylinder_radius_m: 1.5,
+            cylinder_vertical_offset_m: 0.0,
+            theme_preset: "dark",
+            style_overrides: {
+                subtitle_font_size: null, comms_font_size: null, checklist_font_size: null,
+                padding_px: null, bg_color: null, text_color: null, border_color: null, opacity: null
+            },
+            subtitle: { enabled: true, anchor: "bottom-center", max_stack: 1, dismiss_ms: 5000, width_m: 1.05, depth_m: 0.20, slice_count: 8 },
+            comms_card: { enabled: true, anchor: "bottom-left", max_stack: 2, dismiss_ms: 8000, width_m: 0.95, depth_m: 0.34, slice_count: 8 },
+            checklist: { enabled: true, anchor: "middle-right", max_stack: 1, dismiss_ms: 0, width_m: 0.95, depth_m: 0.36, slice_count: 8 }
+        });
+      }
+      setLoading(false);
+    } catch (e) {
+      console.error("Failed to load settings", e);
+      setLoading(false);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!fullSettings || !settings) return;
+    setSaving(true);
+    try {
+      const updated = { ...fullSettings, vr: settings };
+      await invoke("save_settings", { settings: updated });
+      setFullSettings(updated);
+    } catch (e) {
+      console.error("Failed to save settings", e);
+    } finally {
+        setSaving(false);
+    }
+  };
+
+  const launchPreview = async () => {
+    try {
+      await invoke("launch_preview");
+    } catch (e) {
+      console.error("Failed to launch preview", e);
+    }
+  };
+
+  const updateWidget = (widget: "subtitle" | "comms_card" | "checklist", updates: Partial<ZoneConfig>) => {
+    if (!settings) return;
+    setSettings({
+      ...settings,
+      [widget]: { ...settings[widget], ...updates }
+    });
+  };
+
+  const updateGlobal = (updates: Partial<VrSettings>) => {
+    if (!settings) return;
+    setSettings({ ...settings, ...updates });
+  };
+
+  if (loading || !settings) {
+    return (
+        <div style={{ padding: "40px", textAlign: "center", color: "var(--text-secondary)" }}>
+            Loading configuration...
+        </div>
+    );
+  }
+
+  // --- Render Helpers ---
+
+  const renderGrid = () => {
+    return (
+      <div style={{ 
+          display: "grid", 
+          gridTemplateColumns: "1fr 1fr 1fr", 
+          gap: "8px", 
+          width: "300px", 
+          aspectRatio: "1/1",
+          margin: "0 auto"
+      }}>
+        {ZONES.map(zone => {
+            const isCenter = zone === "center";
+            // Check usage
+            const usedBy: string[] = [];
+            if (settings.subtitle.enabled && settings.subtitle.anchor === zone) usedBy.push("Subtitle");
+            if (settings.comms_card.enabled && settings.comms_card.anchor === zone) usedBy.push("Comms");
+            if (settings.checklist.enabled && settings.checklist.anchor === zone) usedBy.push("Checklist");
+
+            const isOccupied = usedBy.length > 0;
+            const hasConflict = usedBy.length > 1;
+            const isWarning = isCenter && isOccupied;
+
+            return (
+                <div key={zone} style={{
+                    backgroundColor: isOccupied 
+                        ? (hasConflict ? "rgba(255, 50, 50, 0.3)" : (isWarning ? "rgba(255, 165, 0, 0.2)" : "var(--accent-dim)")) 
+                        : "rgba(255, 255, 255, 0.05)",
+                    border: `1px solid ${isOccupied ? "var(--accent)" : "rgba(255, 255, 255, 0.1)"}`,
+                    borderRadius: "4px",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontSize: "0.7rem",
+                    color: isOccupied ? "var(--text-primary)" : "var(--text-secondary)",
+                    textAlign: "center",
+                    padding: "4px"
+                }}>
+                    {usedBy.map(u => <div key={u}>{u}</div>)}
+                    {isWarning && <div style={{color: "orange", marginTop: "2px"}}>⚠️ Blocked</div>}
+                </div>
+            );
+        })}
+      </div>
+    );
+  };
+
+  const renderWidgetControl = (
+      title: string, 
+      widgetKey: "subtitle" | "comms_card" | "checklist", 
+      config: ZoneConfig
+  ) => {
+    return (
+        <div style={{ 
+            backgroundColor: "rgba(255,255,255,0.03)", 
+            padding: "16px", 
+            borderRadius: "8px",
+            marginBottom: "16px",
+            borderLeft: config.enabled ? "3px solid var(--accent)" : "3px solid transparent"
+        }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+                <div style={{ fontWeight: "bold", color: "var(--text-primary)" }}>{title}</div>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", cursor: "pointer" }}>
+                    <input 
+                        type="checkbox" 
+                        checked={config.enabled} 
+                        onChange={e => updateWidget(widgetKey, { enabled: e.target.checked })} 
+                    />
+                    Enabled
+                </label>
+            </div>
+
+            {config.enabled && (
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Zone</label>
+                        <select 
+                            value={config.anchor} 
+                            onChange={e => updateWidget(widgetKey, { anchor: e.target.value })}
+                            style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                        >
+                            {ZONES.map(z => <option key={z} value={z}>{z}</option>)}
+                        </select>
+                    </div>
+
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Max Stack (1-8)</label>
+                        <input 
+                            type="number" min="1" max="8" 
+                            value={config.max_stack} 
+                            onChange={e => updateWidget(widgetKey, { max_stack: parseInt(e.target.value) || 1 })}
+                            style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                        />
+                    </div>
+
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Dismiss (ms, 0=sticky)</label>
+                        <input 
+                            type="number" min="0" step="500"
+                            value={config.dismiss_ms} 
+                            onChange={e => updateWidget(widgetKey, { dismiss_ms: parseInt(e.target.value) || 0 })}
+                            style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                        />
+                    </div>
+
+                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                         <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Size (Width / Depth)</label>
+                         <div style={{ display: "flex", gap: "8px" }}>
+                            <div style={{flex: 1}}>
+                                <input 
+                                    type="range" min="0.5" max="2.0" step="0.05"
+                                    value={config.width_m} 
+                                    onChange={e => updateWidget(widgetKey, { width_m: parseFloat(e.target.value) })}
+                                    style={{ width: "100%" }}
+                                    title={`Width: ${config.width_m}m`}
+                                />
+                            </div>
+                            <div style={{flex: 1}}>
+                                <input 
+                                    type="range" min="0.1" max="1.0" step="0.05"
+                                    value={config.depth_m} 
+                                    onChange={e => updateWidget(widgetKey, { depth_m: parseFloat(e.target.value) })}
+                                    style={{ width: "100%" }}
+                                    title={`Depth: ${config.depth_m}m`}
+                                />
+                            </div>
+                         </div>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+  };
+
+  return (
+    <div style={{ paddingBottom: "40px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
+            <h2 style={{ margin: 0 }}>VR Overlay Config</h2>
+            <div style={{ display: "flex", gap: "12px" }}>
+                <button 
+                    onClick={launchPreview}
+                    style={{ 
+                        padding: "8px 16px", 
+                        borderRadius: "4px", 
+                        backgroundColor: "var(--bg-secondary)", 
+                        color: "var(--text-primary)", 
+                        border: "1px solid var(--accent)",
+                        cursor: "pointer" 
+                    }}
+                >
+                    Launch Preview
+                </button>
+                <button 
+                    onClick={handleSave}
+                    disabled={saving}
+                    style={{ 
+                        padding: "8px 16px", 
+                        borderRadius: "4px", 
+                        backgroundColor: "var(--accent)", 
+                        color: "white", 
+                        border: "none", 
+                        cursor: saving ? "wait" : "pointer",
+                        opacity: saving ? 0.7 : 1
+                    }}
+                >
+                    {saving ? "Saving..." : "Save Settings"}
+                </button>
+            </div>
+        </div>
+
+        <div style={{ display: "flex", gap: "24px", alignItems: "flex-start" }}>
+            {/* Left Column: Visuals & Global */}
+            <div style={{ flex: "0 0 320px" }}>
+                <div style={{ 
+                    backgroundColor: "rgba(0,0,0,0.2)", 
+                    borderRadius: "8px", 
+                    padding: "20px", 
+                    marginBottom: "20px",
+                    border: "1px solid rgba(255,255,255,0.05)"
+                }}>
+                    <div style={{ marginBottom: "16px", textAlign: "center", color: "var(--text-secondary)", fontSize: "0.8rem" }}>
+                        ZONE VISUALIZER (Pilot View)
+                    </div>
+                    {renderGrid()}
+                    <div style={{ marginTop: "12px", fontSize: "0.75rem", color: "var(--text-secondary)", textAlign: "center", fontStyle: "italic" }}>
+                        "Center" blocks HUD/sight. Use with caution.
+                    </div>
+                </div>
+
+                <div style={{ 
+                    backgroundColor: "rgba(255,255,255,0.03)", 
+                    borderRadius: "8px", 
+                    padding: "16px" 
+                }}>
+                    <h3 style={{ marginTop: 0, fontSize: "0.9rem", color: "var(--accent)", textTransform: "uppercase" }}>Global Settings</h3>
+                    
+                    <div style={{ marginBottom: "12px" }}>
+                        <label style={{ display: "block", fontSize: "0.75rem", color: "var(--text-secondary)", marginBottom: "4px" }}>
+                            Theme Preset
+                        </label>
+                        <select 
+                            value={settings.theme_preset} 
+                            onChange={e => updateGlobal({ theme_preset: e.target.value })}
+                            style={{ width: "100%", padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                        >
+                            {PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+                        </select>
+                    </div>
+
+                    <div style={{ marginBottom: "12px" }}>
+                        <label style={{ display: "flex", justifyContent: "space-between", fontSize: "0.75rem", color: "var(--text-secondary)", marginBottom: "4px" }}>
+                            <span>Safe Zone</span>
+                            <span>{settings.safe_zone_deg.toFixed(1)}°</span>
+                        </label>
+                        <input 
+                            type="range" min="0" max="20" step="0.5"
+                            value={settings.safe_zone_deg} 
+                            onChange={e => updateGlobal({ safe_zone_deg: parseFloat(e.target.value) })}
+                            style={{ width: "100%" }}
+                        />
+                    </div>
+
+                    <div style={{ marginBottom: "12px" }}>
+                        <label style={{ display: "flex", justifyContent: "space-between", fontSize: "0.75rem", color: "var(--text-secondary)", marginBottom: "4px" }}>
+                            <span>Cylinder Radius</span>
+                            <span>{settings.cylinder_radius_m.toFixed(1)}m</span>
+                        </label>
+                        <input 
+                            type="range" min="0.5" max="3.5" step="0.1"
+                            value={settings.cylinder_radius_m} 
+                            onChange={e => updateGlobal({ cylinder_radius_m: parseFloat(e.target.value) })}
+                            style={{ width: "100%" }}
+                        />
+                    </div>
+
+                    <div style={{ marginBottom: "12px" }}>
+                        <label style={{ display: "flex", justifyContent: "space-between", fontSize: "0.75rem", color: "var(--text-secondary)", marginBottom: "4px" }}>
+                            <span>Vertical Offset</span>
+                            <span>{settings.cylinder_vertical_offset_m.toFixed(2)}m</span>
+                        </label>
+                        <input 
+                            type="range" min="-1.2" max="1.2" step="0.05"
+                            value={settings.cylinder_vertical_offset_m} 
+                            onChange={e => updateGlobal({ cylinder_vertical_offset_m: parseFloat(e.target.value) })}
+                            style={{ width: "100%" }}
+                        />
+                    </div>
+                </div>
+            </div>
+
+            {/* Right Column: Widgets */}
+            <div style={{ flex: 1 }}>
+                {renderWidgetControl("Subtitle", "subtitle", settings.subtitle)}
+                {renderWidgetControl("Comms Card", "comms_card", settings.comms_card)}
+                {renderWidgetControl("Checklist", "checklist", settings.checklist)}
+            </div>
+        </div>
+    </div>
+  );
+}

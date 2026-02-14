@@ -473,7 +473,47 @@ fn simulate_ptt(state: State<AppState>, channel: PttChannel, pressed: bool) -> R
 }
 
 #[tauri::command]
-async fn get_core_health(_state: State<'_, AppState>) -> Result<Value, String> {
+fn launch_preview(_app: AppHandle) -> Result<(), String> {
+    use std::process::Command;
+
+    // In dev, we run via cargo. In prod, we expect 'preview.exe' next to the main binary.
+    #[cfg(debug_assertions)]
+    {
+        std::thread::spawn(|| {
+            // We assume 'cargo' is in PATH.
+            // We run from current dir which should be workspace root or launcher/src-tauri
+            // If we are in launcher/src-tauri, we need to go up?
+            // Actually, tauri dev runs from launcher/src-tauri usually.
+            // But let's try running relative to workspace root if possible.
+            // A simple `cargo run -p vr-compositor --bin preview` might work if we are in the workspace.
+            
+            // To be safe, we can try to find the workspace root.
+            let _ = Command::new("cargo")
+                .args(&["run", "-p", "vr-compositor", "--bin", "preview"])
+                .spawn();
+        });
+        Ok(())
+    }
+
+    #[cfg(not(debug_assertions))]
+    {
+        if let Ok(current_exe) = std::env::current_exe() {
+            if let Some(parent) = current_exe.parent() {
+                let preview_exe = parent.join("preview.exe");
+                if preview_exe.exists() {
+                    std::thread::spawn(move || {
+                        let _ = Command::new(preview_exe).spawn();
+                    });
+                    return Ok(());
+                }
+            }
+        }
+        Err("Preview binary not found (preview.exe)".to_string())
+    }
+}
+
+#[tauri::command]
+fn get_core_health(_state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION")
@@ -931,6 +971,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             settings::get_settings,
             settings::save_settings,
+            launch_preview,
             audio::devices::get_input_devices,
             audio::devices::get_output_devices,
             show_window,
