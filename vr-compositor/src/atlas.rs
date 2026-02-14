@@ -1,7 +1,8 @@
 use std::cmp;
 
 use crate::protocol::{AtlasHeader, ATLAS_BYTES_PER_PIXEL, ATLAS_HEIGHT, ATLAS_WIDTH};
-use crate::widgets::{style, ChecklistStatus, CommsStatus, Severity};
+use crate::theme::StyleConfig;
+use crate::widgets::{ChecklistStatus, CommsStatus, Severity};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AtlasRect {
@@ -136,10 +137,21 @@ impl Atlas {
         &self.pixels
     }
 
-    pub fn render_subtitle(&mut self, text: &str, severity: Severity) -> AtlasRect {
+    // ── Styled render methods ─────────────────────────────────────────
+
+    pub fn render_subtitle_styled(
+        &mut self,
+        text: &str,
+        severity: Severity,
+        config: &StyleConfig,
+    ) -> AtlasRect {
         let text_len = text.chars().count() as u32;
-        let width = (360 + text_len * 14).min(style::SUBTITLE_MAX_WIDTH);
-        let height = 92;
+        let char_width = (config.subtitle_font_size * 0.41).ceil() as u32; // ~14px at 34pt
+        let base_width = (config.subtitle_padding * 2.0).ceil() as u32 + 324;
+        let width = (base_width + text_len * char_width).min(config.subtitle_max_width);
+        let height =
+            (config.subtitle_font_size + 16.0 + config.subtitle_padding * 2.0).ceil() as u32;
+        let height = (height as f32 * config.line_height_factor).ceil() as u32;
         let rect = match self.packer.allocate(self.width, self.height, width, height) {
             Some(rect) => rect,
             None => return AtlasRect::default(),
@@ -147,15 +159,116 @@ impl Atlas {
 
         #[cfg(windows)]
         {
-            if let Ok(bitmap) = self.renderer.render_subtitle(width, height, text, severity) {
+            if let Ok(bitmap) = self
+                .renderer
+                .render_subtitle_styled(width, height, text, severity, config)
+            {
                 self.blit_bgra_to_rgba(&rect, &bitmap);
             }
         }
 
         #[cfg(not(windows))]
-        self.fill_fallback_rect(rect, severity_color(severity));
+        self.fill_fallback_rect(rect, severity_color_cfg(severity, config));
 
         rect
+    }
+
+    pub fn render_comms_card_styled(
+        &mut self,
+        recipient: &str,
+        intent: &str,
+        status: CommsStatus,
+        corrected_line: Option<&str>,
+        blocked_reason: Option<&str>,
+        config: &StyleConfig,
+    ) -> AtlasRect {
+        let line_h = (config.body_font_size + 16.0) * config.line_height_factor;
+        let title_h = (config.title_font_size + 16.0) * config.line_height_factor;
+        let label_h = (config.label_font_size + 18.0) * config.line_height_factor;
+        let mut height = config.card_padding * 2.0 + title_h + line_h;
+        if corrected_line.is_some() {
+            height += line_h;
+        }
+        if blocked_reason.is_some() {
+            height += label_h;
+        }
+        let height = height.ceil() as u32;
+
+        let width = config.card_max_width;
+        let rect = match self.packer.allocate(self.width, self.height, width, height) {
+            Some(rect) => rect,
+            None => return AtlasRect::default(),
+        };
+
+        #[cfg(windows)]
+        {
+            if let Ok(bitmap) = self.renderer.render_comms_card_styled(
+                width,
+                height,
+                recipient,
+                intent,
+                status,
+                corrected_line,
+                blocked_reason,
+                config,
+            ) {
+                self.blit_bgra_to_rgba(&rect, &bitmap);
+            }
+        }
+
+        #[cfg(not(windows))]
+        self.fill_fallback_rect(rect, status_color_cfg(status, config));
+
+        rect
+    }
+
+    pub fn render_checklist_styled(
+        &mut self,
+        title: &str,
+        status: ChecklistStatus,
+        current_step: &str,
+        next_step: Option<&str>,
+        config: &StyleConfig,
+    ) -> AtlasRect {
+        let width = config.checklist_max_width;
+        let title_h = (config.title_font_size + 16.0) * config.line_height_factor;
+        let step_h = (config.body_font_size + 16.0) * config.line_height_factor;
+        let gap = 16.0 * config.line_height_factor;
+        let mut height = config.checklist_padding * 2.0 + title_h + gap + step_h;
+        if next_step.is_some() {
+            height += step_h;
+        }
+        let height = height.ceil() as u32;
+        let rect = match self.packer.allocate(self.width, self.height, width, height) {
+            Some(rect) => rect,
+            None => return AtlasRect::default(),
+        };
+
+        #[cfg(windows)]
+        {
+            if let Ok(bitmap) = self.renderer.render_checklist_styled(
+                width,
+                height,
+                title,
+                status,
+                current_step,
+                next_step,
+                config,
+            ) {
+                self.blit_bgra_to_rgba(&rect, &bitmap);
+            }
+        }
+
+        #[cfg(not(windows))]
+        self.fill_fallback_rect(rect, checklist_status_color_cfg(status, config));
+
+        rect
+    }
+
+    // ── Backward-compatible wrappers ────────────────────────────────
+
+    pub fn render_subtitle(&mut self, text: &str, severity: Severity) -> AtlasRect {
+        self.render_subtitle_styled(text, severity, &StyleConfig::default())
     }
 
     pub fn render_comms_card(
@@ -166,39 +279,14 @@ impl Atlas {
         corrected_line: Option<&str>,
         blocked_reason: Option<&str>,
     ) -> AtlasRect {
-        let mut height = 178;
-        if corrected_line.is_some() {
-            height += 38;
-        }
-        if blocked_reason.is_some() {
-            height += 38;
-        }
-
-        let width = style::CARD_MAX_WIDTH;
-        let rect = match self.packer.allocate(self.width, self.height, width, height) {
-            Some(rect) => rect,
-            None => return AtlasRect::default(),
-        };
-
-        #[cfg(windows)]
-        {
-            if let Ok(bitmap) = self.renderer.render_comms_card(
-                width,
-                height,
-                recipient,
-                intent,
-                status,
-                corrected_line,
-                blocked_reason,
-            ) {
-                self.blit_bgra_to_rgba(&rect, &bitmap);
-            }
-        }
-
-        #[cfg(not(windows))]
-        self.fill_fallback_rect(rect, status_color(status));
-
-        rect
+        self.render_comms_card_styled(
+            recipient,
+            intent,
+            status,
+            corrected_line,
+            blocked_reason,
+            &StyleConfig::default(),
+        )
     }
 
     pub fn render_checklist(
@@ -208,31 +296,30 @@ impl Atlas {
         current_step: &str,
         next_step: Option<&str>,
     ) -> AtlasRect {
-        let width = style::CHECKLIST_MAX_WIDTH;
-        let height = if next_step.is_some() { 230 } else { 190 };
-        let rect = match self.packer.allocate(self.width, self.height, width, height) {
-            Some(rect) => rect,
-            None => return AtlasRect::default(),
-        };
+        self.render_checklist_styled(
+            title,
+            status,
+            current_step,
+            next_step,
+            &StyleConfig::default(),
+        )
+    }
 
-        #[cfg(windows)]
-        {
-            if let Ok(bitmap) = self.renderer.render_checklist(
-                width,
-                height,
-                title,
-                status,
-                current_step,
-                next_step,
-            ) {
-                self.blit_bgra_to_rgba(&rect, &bitmap);
+    // ── clear_rect ──────────────────────────────────────────────────
+
+    /// Zero out the pixels in `rect`. Does **not** reclaim packer space.
+    pub fn clear_rect(&mut self, rect: AtlasRect) {
+        if rect.is_empty() {
+            return;
+        }
+        let atlas_stride = self.width as usize * 4;
+        for row in rect.y..(rect.y + rect.height) {
+            let start = row as usize * atlas_stride + rect.x as usize * 4;
+            let end = start + rect.width as usize * 4;
+            if end <= self.pixels.len() {
+                self.pixels[start..end].fill(0);
             }
         }
-
-        #[cfg(not(windows))]
-        self.fill_fallback_rect(rect, checklist_status_color(status));
-
-        rect
     }
 
     #[cfg(windows)]
@@ -299,28 +386,28 @@ impl Atlas {
 }
 
 #[cfg(not(windows))]
-fn severity_color(severity: Severity) -> [f32; 4] {
+fn severity_color_cfg(severity: Severity, config: &StyleConfig) -> [f32; 4] {
     match severity {
-        Severity::Info => style::TEXT_INFO,
-        Severity::Warning => style::TEXT_WARNING,
-        Severity::Error => style::TEXT_ERROR,
+        Severity::Info => config.text_info,
+        Severity::Warning => config.text_warning,
+        Severity::Error => config.text_error,
     }
 }
 
 #[cfg(not(windows))]
-fn status_color(status: CommsStatus) -> [f32; 4] {
+fn status_color_cfg(status: CommsStatus, config: &StyleConfig) -> [f32; 4] {
     match status {
-        CommsStatus::Executed => style::TEXT_EXECUTED,
-        CommsStatus::Blocked => style::TEXT_BLOCKED,
+        CommsStatus::Executed => config.text_executed,
+        CommsStatus::Blocked => config.text_blocked,
     }
 }
 
 #[cfg(not(windows))]
-fn checklist_status_color(status: ChecklistStatus) -> [f32; 4] {
+fn checklist_status_color_cfg(status: ChecklistStatus, config: &StyleConfig) -> [f32; 4] {
     match status {
-        ChecklistStatus::Active => style::TEXT_INFO,
-        ChecklistStatus::Completed => style::TEXT_EXECUTED,
-        ChecklistStatus::Aborted => style::TEXT_ERROR,
+        ChecklistStatus::Active => config.text_info,
+        ChecklistStatus::Completed => config.text_executed,
+        ChecklistStatus::Aborted => config.text_error,
     }
 }
 
@@ -356,7 +443,8 @@ mod windows_impl {
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
 
-    use crate::widgets::{style, ChecklistStatus, CommsStatus, Severity};
+    use crate::theme::StyleConfig;
+    use crate::widgets::{ChecklistStatus, CommsStatus, Severity};
 
     pub struct WindowsAtlasRenderer {
         _com_initialized: bool,
@@ -386,34 +474,35 @@ mod windows_impl {
             })
         }
 
-        pub fn render_subtitle(
+        pub fn render_subtitle_styled(
             &self,
             width: u32,
             height: u32,
             text: &str,
             severity: Severity,
+            config: &StyleConfig,
         ) -> Result<Vec<u8>> {
             self.render_widget(width, height, |ctx| {
-                let panel_brush = ctx.solid_brush(style::BACKGROUND_PANEL)?;
+                let panel_brush = ctx.solid_brush(config.background_panel)?;
                 unsafe {
                     ctx.rt.FillRectangle(&ctx.full_rect(), &panel_brush);
                 }
 
-                let text_brush = ctx.solid_brush(severity_color(severity))?;
+                let text_brush = ctx.solid_brush(severity_color_cfg(severity, config))?;
                 ctx.draw_text_line(
                     text,
-                    style::SUBTITLE_FONT_SIZE,
-                    style::SUBTITLE_PADDING,
-                    style::SUBTITLE_PADDING,
-                    width as f32 - style::SUBTITLE_PADDING * 2.0,
-                    style::SUBTITLE_FONT_SIZE + 16.0,
+                    config.subtitle_font_size,
+                    config.subtitle_padding,
+                    config.subtitle_padding,
+                    width as f32 - config.subtitle_padding * 2.0,
+                    config.subtitle_font_size + 16.0,
                     false,
                     &text_brush,
                 )
             })
         }
 
-        pub fn render_comms_card(
+        pub fn render_comms_card_styled(
             &self,
             width: u32,
             height: u32,
@@ -422,81 +511,85 @@ mod windows_impl {
             status: CommsStatus,
             corrected_line: Option<&str>,
             blocked_reason: Option<&str>,
+            config: &StyleConfig,
         ) -> Result<Vec<u8>> {
             self.render_widget(width, height, |ctx| {
-                let panel = ctx.solid_brush(style::BACKGROUND_PANEL_ALT)?;
+                let panel = ctx.solid_brush(config.background_panel_alt)?;
                 unsafe {
                     ctx.rt.FillRectangle(&ctx.full_rect(), &panel);
                 }
 
-                let mut y = style::CARD_PADDING;
+                let mut y = config.card_padding;
 
-                let recipient_brush = ctx.solid_brush(style::TEXT_PRIMARY)?;
+                let recipient_brush = ctx.solid_brush(config.text_primary)?;
                 let status_text = match status {
                     CommsStatus::Executed => "SENT",
                     CommsStatus::Blocked => "BLOCKED",
                 };
-                let status_brush = ctx.solid_brush(status_color(status))?;
+                let status_brush = ctx.solid_brush(status_color_cfg(status, config))?;
+                let title_line_h = config.title_font_size + 10.0;
                 ctx.draw_text_line(
                     recipient,
-                    style::TITLE_FONT_SIZE,
-                    style::CARD_PADDING,
+                    config.title_font_size,
+                    config.card_padding,
                     y,
                     width as f32 * 0.7,
-                    40.0,
+                    title_line_h,
                     true,
                     &recipient_brush,
                 )?;
                 ctx.draw_text_line(
                     status_text,
-                    style::LABEL_FONT_SIZE,
+                    config.label_font_size,
                     width as f32 - 190.0,
                     y + 6.0,
                     170.0,
-                    34.0,
+                    config.label_font_size + 14.0,
                     true,
                     &status_brush,
                 )?;
-                y += 46.0;
+                y += (title_line_h + 6.0) * config.line_height_factor;
 
-                let intent_brush = ctx.solid_brush(style::TEXT_INFO)?;
+                let intent_brush = ctx.solid_brush(config.text_info)?;
+                let body_line_h = config.body_font_size + 16.0;
                 ctx.draw_text_line(
                     intent,
-                    style::BODY_FONT_SIZE,
-                    style::CARD_PADDING,
+                    config.body_font_size,
+                    config.card_padding,
                     y,
-                    width as f32 - style::CARD_PADDING * 2.0,
-                    40.0,
+                    width as f32 - config.card_padding * 2.0,
+                    body_line_h,
                     false,
                     &intent_brush,
                 )?;
-                y += 42.0;
+                y += body_line_h * config.line_height_factor;
 
                 if let Some(line) = corrected_line {
-                    let corrected_brush = ctx.solid_brush(style::TEXT_WARNING)?;
+                    let corrected_brush = ctx.solid_brush(config.text_warning)?;
                     ctx.draw_text_line(
                         line,
-                        style::BODY_FONT_SIZE,
-                        style::CARD_PADDING,
+                        config.body_font_size,
+                        config.card_padding,
                         y,
-                        width as f32 - style::CARD_PADDING * 2.0,
-                        38.0,
+                        width as f32 - config.card_padding * 2.0,
+                        body_line_h,
                         false,
                         &corrected_brush,
                     )?;
-                    y += 38.0;
+                    y += body_line_h * config.line_height_factor;
                 }
 
                 if let Some(reason) = blocked_reason {
-                    let reason_brush = ctx.solid_brush(style::TEXT_ERROR)?;
+                    let reason_brush = ctx.solid_brush(config.text_error)?;
                     let display_reason = reason.replace('_', " ");
+                    let label_line_h = config.label_font_size + 18.0;
                     ctx.draw_text_line(
                         &display_reason,
-                        style::LABEL_FONT_SIZE,
-                        style::CARD_PADDING,
+                        config.label_font_size,
+                        config.card_padding,
                         y,
-                        width as f32 - style::CARD_PADDING * 2.0,
-                        38.0,
+                        width as f32 - config.card_padding * 2.0,
+                        label_line_h,
                         false,
                         &reason_brush,
                     )?;
@@ -506,7 +599,7 @@ mod windows_impl {
             })
         }
 
-        pub fn render_checklist(
+        pub fn render_checklist_styled(
             &self,
             width: u32,
             height: u32,
@@ -514,22 +607,24 @@ mod windows_impl {
             status: ChecklistStatus,
             current_step: &str,
             next_step: Option<&str>,
+            config: &StyleConfig,
         ) -> Result<Vec<u8>> {
             self.render_widget(width, height, |ctx| {
-                let panel = ctx.solid_brush(style::BACKGROUND_PANEL)?;
+                let panel = ctx.solid_brush(config.background_panel)?;
                 unsafe {
                     ctx.rt.FillRectangle(&ctx.full_rect(), &panel);
                 }
 
-                let mut y = style::CHECKLIST_PADDING;
-                let title_brush = ctx.solid_brush(style::TEXT_PRIMARY)?;
+                let mut y = config.checklist_padding;
+                let title_brush = ctx.solid_brush(config.text_primary)?;
+                let title_line_h = config.title_font_size + 10.0;
                 ctx.draw_text_line(
                     title,
-                    style::TITLE_FONT_SIZE,
-                    style::CHECKLIST_PADDING,
+                    config.title_font_size,
+                    config.checklist_padding,
                     y,
-                    width as f32 - style::CHECKLIST_PADDING * 2.0,
-                    40.0,
+                    width as f32 - config.checklist_padding * 2.0,
+                    title_line_h,
                     true,
                     &title_brush,
                 )?;
@@ -539,44 +634,45 @@ mod windows_impl {
                     ChecklistStatus::Completed => "DONE",
                     ChecklistStatus::Aborted => "ABORTED",
                 };
-                let status_brush = ctx.solid_brush(checklist_status_color(status))?;
+                let status_brush = ctx.solid_brush(checklist_status_color_cfg(status, config))?;
                 ctx.draw_text_line(
                     status_label,
-                    style::LABEL_FONT_SIZE,
+                    config.label_font_size,
                     width as f32 - 210.0,
                     y + 8.0,
                     180.0,
-                    32.0,
+                    config.label_font_size + 12.0,
                     true,
                     &status_brush,
                 )?;
 
-                y += 58.0;
+                y += (title_line_h + 16.0) * config.line_height_factor;
 
-                let current_brush = ctx.solid_brush(style::TEXT_INFO)?;
+                let body_line_h = config.body_font_size + 16.0;
+                let current_brush = ctx.solid_brush(config.text_info)?;
                 let current_line = format!("> {current_step}");
                 ctx.draw_text_line(
                     &current_line,
-                    style::BODY_FONT_SIZE,
-                    style::CHECKLIST_PADDING,
+                    config.body_font_size,
+                    config.checklist_padding,
                     y,
-                    width as f32 - style::CHECKLIST_PADDING * 2.0,
-                    40.0,
+                    width as f32 - config.checklist_padding * 2.0,
+                    body_line_h,
                     false,
                     &current_brush,
                 )?;
-                y += 42.0;
+                y += body_line_h * config.line_height_factor;
 
                 if let Some(next) = next_step {
-                    let next_brush = ctx.solid_brush(style::TEXT_MUTED)?;
+                    let next_brush = ctx.solid_brush(config.text_muted)?;
                     let next_line = format!("o {next}");
                     ctx.draw_text_line(
                         &next_line,
-                        style::BODY_FONT_SIZE,
-                        style::CHECKLIST_PADDING,
+                        config.body_font_size,
+                        config.checklist_padding,
                         y,
-                        width as f32 - style::CHECKLIST_PADDING * 2.0,
-                        40.0,
+                        width as f32 - config.checklist_padding * 2.0,
+                        body_line_h,
                         false,
                         &next_brush,
                     )?;
@@ -777,26 +873,26 @@ mod windows_impl {
         }
     }
 
-    fn severity_color(severity: Severity) -> [f32; 4] {
+    fn severity_color_cfg(severity: Severity, config: &StyleConfig) -> [f32; 4] {
         match severity {
-            Severity::Info => style::TEXT_INFO,
-            Severity::Warning => style::TEXT_WARNING,
-            Severity::Error => style::TEXT_ERROR,
+            Severity::Info => config.text_info,
+            Severity::Warning => config.text_warning,
+            Severity::Error => config.text_error,
         }
     }
 
-    fn status_color(status: CommsStatus) -> [f32; 4] {
+    fn status_color_cfg(status: CommsStatus, config: &StyleConfig) -> [f32; 4] {
         match status {
-            CommsStatus::Executed => style::TEXT_EXECUTED,
-            CommsStatus::Blocked => style::TEXT_BLOCKED,
+            CommsStatus::Executed => config.text_executed,
+            CommsStatus::Blocked => config.text_blocked,
         }
     }
 
-    fn checklist_status_color(status: ChecklistStatus) -> [f32; 4] {
+    fn checklist_status_color_cfg(status: ChecklistStatus, config: &StyleConfig) -> [f32; 4] {
         match status {
-            ChecklistStatus::Active => style::TEXT_INFO,
-            ChecklistStatus::Completed => style::TEXT_EXECUTED,
-            ChecklistStatus::Aborted => style::TEXT_ERROR,
+            ChecklistStatus::Active => config.text_info,
+            ChecklistStatus::Completed => config.text_executed,
+            ChecklistStatus::Aborted => config.text_error,
         }
     }
 
@@ -860,5 +956,191 @@ mod tests {
         }
 
         assert!(last.is_empty());
+    }
+
+    #[test]
+    fn styled_default_produces_non_empty_rects() {
+        let mut atlas = Atlas::new().expect("atlas should initialize");
+        let config = StyleConfig::default();
+
+        let sub = atlas.render_subtitle_styled("Hello tower", Severity::Info, &config);
+        assert!(!sub.is_empty());
+
+        let comms = atlas.render_comms_card_styled(
+            "Marshal",
+            "carrier.inbound",
+            CommsStatus::Executed,
+            None,
+            None,
+            &config,
+        );
+        assert!(!comms.is_empty());
+
+        let cl = atlas.render_checklist_styled(
+            "Startup",
+            ChecklistStatus::Active,
+            "Battery ON",
+            Some("Generator ON"),
+            &config,
+        );
+        assert!(!cl.is_empty());
+    }
+
+    #[test]
+    fn larger_font_produces_taller_subtitle() {
+        let mut atlas = Atlas::new().expect("atlas should initialize");
+        let default_cfg = StyleConfig::default();
+        let large_cfg = StyleConfig {
+            subtitle_font_size: 68.0,
+            ..StyleConfig::default()
+        };
+
+        let normal = atlas.render_subtitle_styled("Test", Severity::Info, &default_cfg);
+        let large = atlas.render_subtitle_styled("Test", Severity::Info, &large_cfg);
+
+        assert!(!normal.is_empty());
+        assert!(!large.is_empty());
+        assert!(
+            large.height > normal.height,
+            "large {} should be taller than normal {}",
+            large.height,
+            normal.height
+        );
+    }
+
+    #[test]
+    fn larger_font_produces_taller_comms_card() {
+        let mut atlas = Atlas::new().expect("atlas should initialize");
+        let default_cfg = StyleConfig::default();
+        let large_cfg = StyleConfig {
+            title_font_size: 60.0,
+            body_font_size: 48.0,
+            ..StyleConfig::default()
+        };
+
+        let normal = atlas.render_comms_card_styled(
+            "Marshal",
+            "carrier.inbound",
+            CommsStatus::Executed,
+            None,
+            None,
+            &default_cfg,
+        );
+        let large = atlas.render_comms_card_styled(
+            "Marshal",
+            "carrier.inbound",
+            CommsStatus::Executed,
+            None,
+            None,
+            &large_cfg,
+        );
+
+        assert!(!normal.is_empty());
+        assert!(!large.is_empty());
+        assert!(
+            large.height > normal.height,
+            "large {} should be taller than normal {}",
+            large.height,
+            normal.height
+        );
+    }
+
+    #[test]
+    fn larger_font_produces_taller_checklist() {
+        let mut atlas = Atlas::new().expect("atlas should initialize");
+        let default_cfg = StyleConfig::default();
+        let large_cfg = StyleConfig {
+            title_font_size: 60.0,
+            body_font_size: 48.0,
+            ..StyleConfig::default()
+        };
+
+        let normal = atlas.render_checklist_styled(
+            "Startup",
+            ChecklistStatus::Active,
+            "Battery ON",
+            None,
+            &default_cfg,
+        );
+        let large = atlas.render_checklist_styled(
+            "Startup",
+            ChecklistStatus::Active,
+            "Battery ON",
+            None,
+            &large_cfg,
+        );
+
+        assert!(!normal.is_empty());
+        assert!(!large.is_empty());
+        assert!(
+            large.height > normal.height,
+            "large {} should be taller than normal {}",
+            large.height,
+            normal.height
+        );
+    }
+
+    #[test]
+    fn clear_rect_zeroes_pixels() {
+        let mut atlas = Atlas::new().expect("atlas should initialize");
+        let rect = AtlasRect {
+            x: 10,
+            y: 5,
+            width: 20,
+            height: 10,
+        };
+
+        let stride = atlas.width as usize * 4;
+        for row in rect.y..(rect.y + rect.height) {
+            let start = row as usize * stride + rect.x as usize * 4;
+            for i in 0..(rect.width as usize * 4) {
+                atlas.pixels[start + i] = 0xFF;
+            }
+        }
+
+        atlas.clear_rect(rect);
+
+        for row in rect.y..(rect.y + rect.height) {
+            let start = row as usize * stride + rect.x as usize * 4;
+            for i in 0..(rect.width as usize * 4) {
+                assert_eq!(
+                    atlas.pixels[start + i],
+                    0,
+                    "pixel not zeroed at row={row}, byte_offset={i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clear_rect_does_not_touch_surrounding_pixels() {
+        let mut atlas = Atlas::new().expect("atlas should initialize");
+        atlas.pixels.fill(0xAB);
+
+        let rect = AtlasRect {
+            x: 10,
+            y: 10,
+            width: 5,
+            height: 5,
+        };
+        atlas.clear_rect(rect);
+
+        let stride = atlas.width as usize * 4;
+        let above = 9_usize * stride + 10 * 4;
+        assert_eq!(atlas.pixels[above], 0xAB, "pixel above rect was touched");
+
+        let left = 10_usize * stride + 9 * 4;
+        assert_eq!(atlas.pixels[left], 0xAB, "pixel left of rect was touched");
+    }
+
+    #[test]
+    fn clear_rect_empty_is_noop() {
+        let mut atlas = Atlas::new().expect("atlas should initialize");
+        atlas.pixels.fill(0xCC);
+        let before = atlas.pixels.clone();
+
+        atlas.clear_rect(AtlasRect::default());
+
+        assert_eq!(atlas.pixels, before);
     }
 }
