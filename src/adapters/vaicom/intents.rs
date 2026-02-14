@@ -137,7 +137,7 @@ pub fn category_to_reccat(category: CommIntentCategory) -> &'static str {
 const FUZZY_THRESHOLD: f64 = 0.8;
 const MAX_SUGGESTIONS: usize = 3;
 
-fn find_intent_by_id(intent_id: &str) -> Result<&'static crate::comms::intents::CommIntent, CommError> {
+pub fn find_intent_by_id(intent_id: &str) -> Result<&'static crate::comms::intents::CommIntent, CommError> {
     COMM_INTENTS
         .iter()
         .find(|i| i.id == intent_id)
@@ -146,7 +146,7 @@ fn find_intent_by_id(intent_id: &str) -> Result<&'static crate::comms::intents::
         })
 }
 
-fn find_vaicom_mapping(intent_id: &str) -> Result<(&'static str, &'static str, u32), CommError> {
+pub fn find_vaicom_mapping(intent_id: &str) -> Result<(&'static str, &'static str, u32), CommError> {
     INTENT_TO_VAICOM
         .iter()
         .find(|(id, _, _)| *id == intent_id)
@@ -156,7 +156,7 @@ fn find_vaicom_mapping(intent_id: &str) -> Result<(&'static str, &'static str, u
         })
 }
 
-fn command_insert_and_parameters(intent_id: &str, category: CommIntentCategory) -> (bool, Vec<serde_json::Value>) {
+pub fn command_insert_and_parameters(intent_id: &str, category: CommIntentCategory) -> (bool, Vec<serde_json::Value>) {
     if category != CommIntentCategory::Ground {
         return (true, vec![]);
     }

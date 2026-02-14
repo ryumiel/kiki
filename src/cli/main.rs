@@ -87,6 +87,12 @@ enum VaicomAction {
     SendIntent {
         /// Intent ID (e.g. COMMS.GROUND_POWER_ON)
         intent_id: String,
+        /// Optional recipient callsign (e.g. "Texaco 1-1")
+        #[arg(long)]
+        recipient: Option<String>,
+        /// Optional unit ID for direct targeting
+        #[arg(long)]
+        unit_id: Option<u64>,
     },
     /// List all available comm intents
     ListIntents,
@@ -194,16 +200,71 @@ fn run_config(action: ConfigAction) -> Result<(), String> {
 async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
     match action {
         VaicomAction::Jester { action } => run_vaicom_jester(action).await,
-        VaicomAction::SendIntent { intent_id } => {
+        VaicomAction::SendIntent { intent_id, recipient, unit_id } => {
             let client = VaicomClient::new()
                 .await
                 .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
 
-            send_intent_direct(&client, &intent_id)
-                .await
-                .map_err(|e| format!("Failed to send intent {}: {}", intent_id, e))?;
+            if recipient.is_none() && unit_id.is_none() {
+                send_intent_direct(&client, &intent_id)
+                    .await
+                    .map_err(|e| format!("Failed to send intent {}: {}", intent_id, e))?;
 
-            println!("Sent intent {}", intent_id);
+                println!("Sent intent {}", intent_id);
+                return Ok(());
+            }
+
+            client
+                .send_request_update()
+                .await
+                .map_err(|e| format!("Failed to send VAICOM RequestUpdate: {}", e))?;
+
+            let state = capture_vaicom_state(Duration::from_millis(5000))?;
+            let registry = RecipientRegistry::from_state(&state);
+
+            let (selectunit, selectrecipient) = if let Some(ref name) = recipient {
+                if let Some(rec) = registry.find_exact(name) {
+                    (rec.id, rec.callsign.clone())
+                } else {
+                    let suggestions = registry.suggest_alternatives(name, 3);
+                    return Err(format!(
+                        "Recipient '{}' not found. Did you mean: {}?",
+                        name,
+                        suggestions.join(", ")
+                    ));
+                }
+            } else if let Some(id) = unit_id {
+                (id, recipient.clone().unwrap_or_default())
+            } else {
+                (0, String::new())
+            };
+
+            use naval_aviation_core::vaicom::intents::{
+                category_to_reccat, command_insert_and_parameters, find_intent_by_id,
+                find_vaicom_mapping,
+            };
+
+            let intent = find_intent_by_id(&intent_id)
+                .map_err(|e| format!("Failed to find intent {}: {}", intent_id, e))?;
+            let (_, dcsid, wmsg_id) = find_vaicom_mapping(&intent_id)
+                .map_err(|e| format!("Failed to find VAICOM mapping for {}: {}", intent_id, e))?;
+            let reccat = category_to_reccat(intent.category);
+            let (insert, parameters) = command_insert_and_parameters(&intent_id, intent.category);
+
+            client
+                .send_aicomms(
+                    wmsg_id,
+                    dcsid.to_string(),
+                    reccat.to_string(),
+                    selectunit,
+                    selectrecipient.clone(),
+                    insert,
+                    parameters,
+                )
+                .await
+                .map_err(|e| format!("Failed to send aicomms: {}", e))?;
+
+            println!("Sent intent {} to {}", intent_id, selectrecipient);
             Ok(())
         }
         VaicomAction::ListIntents => {
