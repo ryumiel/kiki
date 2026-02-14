@@ -222,13 +222,12 @@ where
 fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, String> {
     let file_name = format!("{voice_id}.opus");
     let mut candidates = vec![
-        PathBuf::from("assets").join("voices").join(&file_name),
+        // CWD = launcher/src-tauri/ (tauri dev)
+        PathBuf::from("..").join("src").join("assets").join("voices").join(&file_name),
+        // CWD = launcher/
         PathBuf::from("src").join("assets").join("voices").join(&file_name),
-        PathBuf::from("launcher")
-            .join("src")
-            .join("assets")
-            .join("voices")
-            .join(&file_name),
+        // CWD = repo root
+        PathBuf::from("launcher").join("src").join("assets").join("voices").join(&file_name),
     ];
 
     if let Ok(current_exe) = std::env::current_exe() {
