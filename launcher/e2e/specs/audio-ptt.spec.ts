@@ -120,4 +120,28 @@ test.describe('Jarvis Launcher - Audio & PTT', () => {
        await expect(listeningPrompt).toBeVisible({ timeout: 5000 });
     }
   });
+
+  test('should display per-lane volume sliders', async ({ tauriPage }) => {
+    // Check for Volume header
+    const volumeHeader = tauriPage.locator('h3', { hasText: 'Volume' });
+    await expect(volumeHeader).toBeVisible();
+
+    // Helper to check slider section
+    const checkSlider = async (labelStart: string) => {
+      // Find label containing text (e.g. "Agent Voice: 100%")
+      const label = tauriPage.locator('label', { hasText: labelStart });
+      await expect(label).toBeVisible();
+      
+      // Find slider in the same container (sibling or parent->find)
+      // Assuming structure: div > label + input
+      const container = label.locator('..');
+      const slider = container.locator('input[type="range"]');
+      await expect(slider).toBeVisible();
+      return slider;
+    };
+
+    await checkSlider('Agent Voice');
+    await checkSlider('SFX');
+    await checkSlider('System');
+  });
 });

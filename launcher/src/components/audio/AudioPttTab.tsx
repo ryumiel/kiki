@@ -57,6 +57,9 @@ interface Settings {
     output_device: string | null;
     input_volume: number;
     output_volume: number;
+    agent_volume?: number;
+    sfx_volume?: number;
+    system_volume?: number;
   };
   xai?: {
     voice?: string;
@@ -77,6 +80,9 @@ export function AudioPttTab({
 }: AudioPttTabProps) {
   const [inputVolume, setInputVolume] = useState(70);
   const [outputVolume, setOutputVolume] = useState(80);
+  const [agentVolume, setAgentVolume] = useState(100);
+  const [sfxVolume, setSfxVolume] = useState(100);
+  const [systemVolume, setSystemVolume] = useState(100);
   const [audioLevel, setAudioLevel] = useState(0);
   const [sampleError, setSampleError] = useState<string | null>(null);
 
@@ -88,6 +94,10 @@ export function AudioPttTab({
         const rawOut = settings.audio.output_volume ?? 0.8;
         setInputVolume(rawIn > 1.0 ? Math.round(rawIn) : Math.round(rawIn * 100));
         setOutputVolume(rawOut > 1.0 ? Math.round(rawOut) : Math.round(rawOut * 100));
+
+        setAgentVolume(Math.round((settings.audio.agent_volume ?? 1.0) * 100));
+        setSfxVolume(Math.round((settings.audio.sfx_volume ?? 1.0) * 100));
+        setSystemVolume(Math.round((settings.audio.system_volume ?? 1.0) * 100));
       }
     }).catch(e => console.error("Failed to load settings:", e));
   }, []);
@@ -130,13 +140,19 @@ export function AudioPttTab({
             input_device: selectedDevice,
             output_device: selectedOutputDevice,
             input_volume: inputVolume / 100,
-            output_volume: outputVolume / 100
+            output_volume: outputVolume / 100,
+            agent_volume: agentVolume / 100,
+            sfx_volume: sfxVolume / 100,
+            system_volume: systemVolume / 100
         };
       } else {
         settings.audio.input_device = selectedDevice;
         settings.audio.output_device = selectedOutputDevice;
         settings.audio.input_volume = inputVolume / 100;
         settings.audio.output_volume = outputVolume / 100;
+        settings.audio.agent_volume = agentVolume / 100;
+        settings.audio.sfx_volume = sfxVolume / 100;
+        settings.audio.system_volume = systemVolume / 100;
       }
       await invoke("save_settings", { settings });
     } catch (e) {
@@ -184,6 +200,18 @@ export function AudioPttTab({
       await invoke("set_output_device", { deviceName: deviceId });
     } catch (e) {
       console.error("Failed to set output device:", e);
+    }
+  };
+
+  const handleLaneVolumeChange = async (lane: "agent" | "sfx" | "system", value: number) => {
+    if (lane === "agent") setAgentVolume(value);
+    if (lane === "sfx") setSfxVolume(value);
+    if (lane === "system") setSystemVolume(value);
+
+    try {
+      await invoke("set_lane_volume", { lane, volume: value / 100.0 });
+    } catch (e) {
+      console.error(`Failed to set ${lane} volume:`, e);
     }
   };
 
@@ -289,6 +317,55 @@ export function AudioPttTab({
               {sampleError}
             </div>
           )}
+        </div>
+
+        <div style={{ marginTop: "20px", marginBottom: "20px", padding: "15px", backgroundColor: "#252525", borderRadius: "8px" }}>
+          <h3 style={{ marginTop: 0, marginBottom: "15px" }}>Volume</h3>
+          
+          <div style={{ marginBottom: "15px" }}>
+            <label style={{ display: 'block', marginBottom: '5px' }}>Agent Voice</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={agentVolume}
+                onChange={(e) => handleLaneVolumeChange("agent", Number(e.target.value))}
+                style={{ flex: 1 }}
+              />
+              <span style={{ minWidth: '40px', textAlign: 'right' }}>{agentVolume}%</span>
+            </div>
+          </div>
+
+          <div style={{ marginBottom: "15px" }}>
+            <label style={{ display: 'block', marginBottom: '5px' }}>SFX</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={sfxVolume}
+                onChange={(e) => handleLaneVolumeChange("sfx", Number(e.target.value))}
+                style={{ flex: 1 }}
+              />
+              <span style={{ minWidth: '40px', textAlign: 'right' }}>{sfxVolume}%</span>
+            </div>
+          </div>
+
+          <div style={{ marginBottom: "15px" }}>
+            <label style={{ display: 'block', marginBottom: '5px' }}>System</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={systemVolume}
+                onChange={(e) => handleLaneVolumeChange("system", Number(e.target.value))}
+                style={{ flex: 1 }}
+              />
+              <span style={{ minWidth: '40px', textAlign: 'right' }}>{systemVolume}%</span>
+            </div>
+          </div>
         </div>
 
         <div className="status-grid" style={{ marginBottom: '15px' }}>
