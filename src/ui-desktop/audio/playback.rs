@@ -10,11 +10,11 @@ use std::sync::Arc;
 
 const BUFFER_SAMPLES: usize = 48000;
 
-/// Input sample rate from xAI TTS audio.
-const SOURCE_RATE: u32 = 24000;
+/// Default input sample rate from xAI TTS audio.
+const DEFAULT_SOURCE_RATE: u32 = 24000;
 
-/// Chunk size in samples at the source rate (20ms at 24kHz).
-const PLAYBACK_CHUNK: usize = 480;
+/// Default chunk size in samples at the source rate (20ms at 24kHz).
+const DEFAULT_PLAYBACK_CHUNK: usize = 480;
 
 pub struct AudioPlayback {
     stream: Arc<Mutex<Option<cpal::Stream>>>,
@@ -22,12 +22,20 @@ pub struct AudioPlayback {
     flush_requested: Arc<AtomicBool>,
     current_device: Arc<Mutex<Option<String>>>,
     device_sample_rate: u32,
+    playback_chunk: usize,
     resampler: Mutex<Option<SincFixedIn<f64>>>,
     leftover_buffer: Mutex<Vec<f64>>,
 }
 
 impl AudioPlayback {
     pub fn new(device_name: Option<String>) -> Result<Self, Box<dyn Error>> {
+        Self::with_source_rate(device_name, DEFAULT_SOURCE_RATE)
+    }
+
+    pub fn with_source_rate(
+        device_name: Option<String>,
+        source_rate: u32,
+    ) -> Result<Self, Box<dyn Error>> {
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
             host.output_devices()?
@@ -50,8 +58,9 @@ impl AudioPlayback {
         }
 
         let device_sample_rate = supported_config.sample_rate();
+        let playback_chunk = (source_rate as usize) / 50; // 20ms at source rate
 
-        let resampler = if device_sample_rate != SOURCE_RATE {
+        let resampler = if device_sample_rate != source_rate {
             let params = SincInterpolationParameters {
                 sinc_len: 256,
                 f_cutoff: 0.95,
@@ -61,10 +70,10 @@ impl AudioPlayback {
             };
 
             Some(SincFixedIn::<f64>::new(
-                device_sample_rate as f64 / SOURCE_RATE as f64,
+                device_sample_rate as f64 / source_rate as f64,
                 2.0,
                 params,
-                PLAYBACK_CHUNK,
+                playback_chunk,
                 1,
             )?)
         } else {
@@ -111,6 +120,7 @@ impl AudioPlayback {
             flush_requested,
             current_device: Arc::new(Mutex::new(actual_device_name)),
             device_sample_rate,
+            playback_chunk,
             resampler: Mutex::new(resampler),
             leftover_buffer: Mutex::new(Vec::new()),
         })
@@ -136,8 +146,8 @@ impl AudioPlayback {
             leftover.extend_from_slice(&samples_f64);
 
             let mut resampled_f32: Vec<f32> = Vec::new();
-            while leftover.len() >= PLAYBACK_CHUNK {
-                let chunk: Vec<f64> = leftover.drain(..PLAYBACK_CHUNK).collect();
+            while leftover.len() >= self.playback_chunk {
+                let chunk: Vec<f64> = leftover.drain(..self.playback_chunk).collect();
                 let resampled = resampler
                     .process(&[chunk], None)
                     .unwrap_or_else(|_| vec![Vec::new()]);
@@ -168,7 +178,7 @@ impl AudioPlayback {
         if let Some(resampler) = self.resampler.lock().as_mut() {
             let mut leftover = self.leftover_buffer.lock();
             if !leftover.is_empty() {
-                leftover.resize(PLAYBACK_CHUNK, 0.0);
+                leftover.resize(self.playback_chunk, 0.0);
                 let chunk: Vec<f64> = leftover.drain(..).collect();
                 drop(leftover);
 

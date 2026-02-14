@@ -264,6 +264,8 @@ fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, String> {
     decode_ogg_opus_pcm16_mono_48khz(file)
 }
 
+const VOICE_SAMPLE_RATE: u32 = 48000;
+
 #[tauri::command]
 fn play_voice_sample(voice_id: String, device_name: Option<String>) -> Result<(), String> {
     let normalized_voice_id = voice_id.trim();
@@ -273,12 +275,15 @@ fn play_voice_sample(voice_id: String, device_name: Option<String>) -> Result<()
 
     let samples = load_voice_sample_bytes(normalized_voice_id)?;
 
-    let playback =
-        AudioPlayback::new(device_name).map_err(|error| format!("Failed to create playback: {error}"))?;
+    let playback = AudioPlayback::with_source_rate(device_name, VOICE_SAMPLE_RATE)
+        .map_err(|error| format!("Failed to create playback: {error}"))?;
     playback
         .write_samples(&samples)
         .map_err(|error| format!("Failed to write samples: {error}"))?;
     playback.finish();
+
+    let duration_secs = samples.len() as f64 / (2.0 * VOICE_SAMPLE_RATE as f64);
+    std::thread::sleep(std::time::Duration::from_secs_f64(duration_secs + 0.2));
 
     Ok(())
 }
