@@ -6,8 +6,10 @@ pub mod preview;
 pub mod protocol;
 #[cfg(windows)]
 pub mod shmem;
+pub mod theme;
 pub mod triple_buffer;
 pub mod widgets;
+pub mod zone_layout;
 
 pub fn spike_marker() -> &'static str {
     "vr-compositor-spike"
