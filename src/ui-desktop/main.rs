@@ -10,6 +10,7 @@ mod platform;
 mod ptt;
 mod settings;
 mod supervisor;
+mod vr_settings;
 #[cfg(windows)]
 mod vr;
 #[cfg(windows)]
