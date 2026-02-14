@@ -9,6 +9,7 @@ use naval_aviation_core::paths::AppPaths;
 use naval_aviation_core::runtime;
 use naval_aviation_core::vaicom::intents::INTENT_TO_VAICOM;
 use naval_aviation_core::vaicom::protocol::StateChunk;
+use naval_aviation_core::vaicom::recipients::RecipientRegistry;
 use naval_aviation_core::vaicom::state::{StateBuffer, VaicomState};
 use naval_aviation_core::vaicom::{send_intent_direct, VaicomClient, VAICOM_STATE_PORT};
 use std::collections::BTreeMap;
@@ -91,6 +92,15 @@ enum VaicomAction {
     ListIntents,
     /// Show current VAICOM state (theatre, callsign, radios, recipients)
     Status {
+        /// Timeout in milliseconds
+        #[arg(long, default_value_t = 5000)]
+        timeout_ms: u64,
+    },
+    /// List available recipients with optional category filter
+    Recipients {
+        /// Filter by category (e.g., ATC, Tanker, AWACS)
+        #[arg(long)]
+        category: Option<String>,
         /// Timeout in milliseconds
         #[arg(long, default_value_t = 5000)]
         timeout_ms: u64,
@@ -272,6 +282,9 @@ async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
 
             Ok(())
         }
+        VaicomAction::Recipients { category, timeout_ms } => {
+            run_vaicom_recipients(category, timeout_ms).await
+        }
     }
 }
 
@@ -349,6 +362,69 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+async fn run_vaicom_recipients(
+    category: Option<String>,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    let client = VaicomClient::new()
+        .await
+        .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
+
+    client
+        .send_request_update()
+        .await
+        .map_err(|e| format!("Failed to send VAICOM RequestUpdate: {}", e))?;
+
+    let state = capture_vaicom_state(Duration::from_millis(timeout_ms))?;
+    let registry = RecipientRegistry::from_state(&state);
+
+    let recipients = if let Some(cat) = &category {
+        registry.find_by_category(cat)
+    } else {
+        registry.all_recipients().collect()
+    };
+
+    if recipients.is_empty() {
+        println!("No recipients found");
+        if category.is_some() {
+            println!("(category: {})", category.unwrap());
+        }
+        return Ok(());
+    }
+
+    println!(
+        "{:<20} {:<12} {:<12} {:<10} {}",
+        "Callsign", "Category", "Freq (MHz)", "Unit ID", "Type"
+    );
+    println!("{}", "-".repeat(80));
+
+    for recipient in recipients {
+        let freq_str = recipient
+            .freq
+            .map(|f| format!("{:.1}", f))
+            .unwrap_or_else(|| "N/A".to_string());
+        let unit_id = format!("{}", recipient.id);
+        let unit_type = recipient
+            .unit_type
+            .as_ref()
+            .map(|s| s.as_str())
+            .unwrap_or("Unknown");
+
+        let cat_str = if let Some(cat) = &category {
+            cat.clone()
+        } else {
+            "Mixed".to_string()
+        };
+
+        println!(
+            "{:<20} {:<12} {:<12} {:<10} {}",
+            recipient.callsign, cat_str, freq_str, unit_id, unit_type
+        );
+    }
+
+    Ok(())
 }
 
 fn capture_vaicom_state(timeout: Duration) -> Result<VaicomState, String> {
