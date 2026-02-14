@@ -4,6 +4,7 @@
 //! wrapping the VrBridge implementation.
 
 use crate::vr_bridge::VrBridge;
+use crate::vr_settings::VrSettings;
 use naval_aviation_core::contracts::OverlayPayload;
 
 pub struct VrOverlay {
@@ -30,10 +31,40 @@ impl VrOverlay {
         Self { bridge }
     }
 
+    /// Create a VrOverlay from persisted VR settings.
+    ///
+    /// Enables the bridge only if at least one widget zone is enabled.
+    pub fn with_settings(settings: &VrSettings) -> Self {
+        let enabled =
+            settings.subtitle.enabled || settings.comms_card.enabled || settings.checklist.enabled;
+
+        if !enabled {
+            return Self { bridge: None };
+        }
+
+        let bridge = match VrBridge::with_settings(settings) {
+            Ok(bridge) => {
+                println!("[VrOverlay] VR bridge initialized from settings");
+                Some(bridge)
+            }
+            Err(e) => {
+                eprintln!("[VrOverlay] Failed to initialize VR bridge: {}", e);
+                None
+            }
+        };
+
+        Self { bridge }
+    }
+
     pub fn update(&mut self, payload: OverlayPayload) {
         if let Some(bridge) = &mut self.bridge {
             bridge.update(payload);
         }
+    }
+
+    /// Tick auto-dismiss timers. Returns `true` if any widget expired.
+    pub fn tick(&mut self) -> bool {
+        self.bridge.as_mut().map_or(false, |b| b.tick())
     }
 
     pub fn is_enabled(&self) -> bool {

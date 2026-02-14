@@ -727,7 +727,8 @@ fn main() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
 
             let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-            let (core_runtime, _handles, agent_connected, _overlay_tx, transcript_tx, agent_status_tx) = tauri::async_runtime::block_on(async {
+            #[allow(unused_variables)]
+            let (core_runtime, _handles, agent_connected, overlay_tx, transcript_tx, agent_status_tx) = tauri::async_runtime::block_on(async {
                 CoreRuntime::start_with_runtime(
                     CoreRuntimeConfig { vaicom_mode: false },
                     shutdown_rx,
@@ -781,6 +782,63 @@ fn main() {
                 Err(error) => {
                     eprintln!("[PTT] Failed to load persisted PTT bindings: {}", error);
                 }
+            }
+
+            // Wire VR overlay: dedicated thread + mpsc channel (VrOverlay is !Send)
+            #[cfg(windows)]
+            {
+                use naval_aviation_core::contracts::OverlayPayload;
+                use naval_aviation_core::transport::AgentEnvelope;
+
+                let vr_settings = settings::get_settings()
+                    .map(|s| s.vr.clone())
+                    .unwrap_or_default();
+
+                let (overlay_payload_tx, overlay_payload_rx) =
+                    std::sync::mpsc::channel::<OverlayPayload>();
+
+                // VrOverlay is !Send — must be created inside the thread
+                std::thread::spawn(move || {
+                    let mut vr_overlay =
+                        vr::overlay::VrOverlay::with_settings(&vr_settings);
+                    let mut last_tick = std::time::Instant::now();
+                    loop {
+                        while let Ok(payload) = overlay_payload_rx.try_recv() {
+                            vr_overlay.update(payload);
+                        }
+
+                        if last_tick.elapsed()
+                            >= std::time::Duration::from_millis(250)
+                        {
+                            vr_overlay.tick();
+                            last_tick = std::time::Instant::now();
+                        }
+
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                });
+
+                let mut overlay_rx = overlay_tx.subscribe();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        match overlay_rx.recv().await {
+                            Ok(json) => {
+                                if let Ok(AgentEnvelope::Overlay { payload }) =
+                                    serde_json::from_str(&json)
+                                {
+                                    let _ = overlay_payload_tx.send(payload);
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(n)) => {
+                                eprintln!(
+                                    "[VrOverlay] Lagged by {} messages",
+                                    n
+                                );
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                });
             }
 
             let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));

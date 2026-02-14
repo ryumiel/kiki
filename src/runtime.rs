@@ -528,6 +528,7 @@ async fn run_ws_server(
                         let conn_runtime = runtime.clone();
                         let conn_shutdown = shutdown.resubscribe();
                         let conn_overlay_rx = overlay_tx.subscribe();
+                        let conn_overlay_tx = overlay_tx.clone();
                         let conn_transcript_tx = transcript_tx.clone();
                         let conn_agent_status_tx = agent_status_tx.clone();
                         let conn_agent_connected = agent_connected.clone();
@@ -536,6 +537,7 @@ async fn run_ws_server(
                             conn_runtime,
                             conn_shutdown,
                             conn_overlay_rx,
+                            conn_overlay_tx,
                             conn_transcript_tx,
                             conn_agent_status_tx,
                             conn_agent_connected,
@@ -559,6 +561,7 @@ async fn handle_agent_connection(
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
     mut overlay_rx: broadcast::Receiver<String>,
+    overlay_tx: broadcast::Sender<String>,
     transcript_tx: broadcast::Sender<TranscriptEvent>,
     agent_status_tx: broadcast::Sender<String>,
     agent_connected: Arc<AtomicBool>,
@@ -692,6 +695,11 @@ async fn handle_agent_connection(
                                     AgentEnvelope::AgentStatus { state } => {
                                         println!("[Runtime] Agent status: {}", state);
                                         let _ = agent_status_tx.send(state);
+                                    }
+                                    AgentEnvelope::Overlay { payload } => {
+                                        let envelope = AgentEnvelope::Overlay { payload };
+                                        let json = serde_json::to_string(&envelope).unwrap();
+                                        let _ = overlay_tx.send(json);
                                     }
                                     _ => {}
                                 }
