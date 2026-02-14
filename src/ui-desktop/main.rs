@@ -24,7 +24,8 @@ use naval_aviation_core::{runtime::AudioPlaybackSink, CoreRuntime, CoreRuntimeCo
 use parking_lot::Mutex;
 use ptt::{
     channel::{PttChannelContext, RecipientType},
-    start_joystick_listener, PttBinding, PttChannel, PttEvent, PttHandler, PttState,
+    start_joystick_listener, CapturedBinding, PttBinding, PttChannel, PttEvent, PttHandler,
+    PttState,
 };
 use settings::PttBindingConfig;
 use serde_json::{json, Value};
@@ -455,7 +456,7 @@ fn stop_ptt_listening(state: State<AppState>) {
 }
 
 #[tauri::command]
-fn poll_captured_binding(state: State<AppState>) -> Option<PttBinding> {
+fn poll_captured_binding(state: State<AppState>) -> Option<CapturedBinding> {
     state.ptt_handler.try_get_captured_binding()
 }
 

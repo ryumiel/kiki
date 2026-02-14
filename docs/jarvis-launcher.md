@@ -333,16 +333,16 @@ If `has_listener()` returns false, PTT press is blocked and an overlay notificat
 The PTT handler supports a "listening mode" for capturing new joystick bindings:
 1. Frontend calls `start_ptt_listening(channel)` — any stale captured binding from a previous session is automatically drained
 2. Handler sets listening for that specific channel
-3. On next joystick button press, binding is captured and listening mode ends
-4. Frontend polls `poll_captured_binding()` on every tick (regardless of listening state) to retrieve the captured binding
-5. Frontend calls `set_ptt_binding(channel, binding)` to apply the new binding
+3. On next joystick button press, a `CapturedBinding { channel, binding }` is created and listening mode ends
+4. Frontend polls `poll_captured_binding()` on every tick (regardless of listening state) to retrieve the self-describing `CapturedBinding`
+5. Frontend calls `set_ptt_binding(captured.channel, captured.binding)` using the channel embedded in the capture result
 
 **Tauri Commands**:
 - `get_ptt_state()` -> `PttState` - Multi-channel state with all bindings
 - `set_ptt_binding(channel: PttChannel, binding: Option<PttBinding>)` - Set binding for specific channel
 - `start_ptt_listening(channel: PttChannel)` - Enter binding capture for specific channel
 - `stop_ptt_listening()` - Cancel binding capture
-- `poll_captured_binding()` -> `Option<PttBinding>` - Poll captured joystick button
+- `poll_captured_binding()` -> `Option<CapturedBinding>` - Poll captured joystick button (returns channel + binding)
 
 ---
 
@@ -553,7 +553,7 @@ fs::rename(&tmp_path, &result_path)?;
 | `set_ptt_binding` | `channel: PttChannel, binding: Option<PttBinding>` | `()` | Set or clear PTT binding for specific channel |
 | `start_ptt_listening` | `channel: PttChannel` | `()` | Enter binding capture mode for specific channel (drains any stale captured binding) |
 | `stop_ptt_listening` | - | `()` | Cancel binding capture mode |
-| `poll_captured_binding` | - | `Option<PttBinding>` | Poll for captured joystick button |
+| `poll_captured_binding` | - | `Option<CapturedBinding>` | Poll for captured joystick button (returns channel + binding) |
 | `simulate_ptt` | `channel: PttChannel, pressed: bool` | `Result<()>` | Simulate PTT press/release (respects first-press-wins) |
 | `start_agent` / `stop_agent` | - | `Result<()>` | Manage agent-service |
 | `get_process_status` | - | `Vec<ProcessStatus>` | Get service status |

@@ -63,6 +63,11 @@ export interface PttState {
   listening_channel: PttChannel | null;
 }
 
+export interface CapturedBinding {
+  channel: PttChannel;
+  binding: PttBinding;
+}
+
 interface AudioSettings {
   input_device: string | null;
   output_device: string | null;
@@ -318,9 +323,9 @@ function App() {
         setAudioCaptureStatus(captureStatus);
         setPttState(ptt);
         
-        const captured = await invoke<PttBinding | null>("poll_captured_binding");
-        if (captured && ptt.listening_channel) {
-          await invoke("set_ptt_binding", { channel: ptt.listening_channel, binding: captured });
+        const captured = await invoke<CapturedBinding | null>("poll_captured_binding");
+        if (captured) {
+          await invoke("set_ptt_binding", { channel: captured.channel, binding: captured.binding });
           const updatedPtt = await invoke<PttState>("get_ptt_state");
           setPttState(updatedPtt);
         }

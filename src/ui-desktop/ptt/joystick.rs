@@ -254,9 +254,10 @@ mod tests {
         let captured = handler.try_get_captured_binding();
         assert!(captured.is_some());
         let captured = captured.unwrap();
-        assert_eq!(captured.button.device_name, "Virpil");
-        assert_eq!(captured.button.button_code, 3);
-        assert!(captured.button.device_uuid.is_some());
+        assert_eq!(captured.channel, PttChannel::Radio2);
+        assert_eq!(captured.binding.button.device_name, "Virpil");
+        assert_eq!(captured.binding.button.button_code, 3);
+        assert!(captured.binding.button.device_uuid.is_some());
     }
 
     #[test]

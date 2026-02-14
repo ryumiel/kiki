@@ -59,6 +59,15 @@ pub struct PttState {
     pub listening_channel: Option<PttChannel>,
 }
 
+/// A captured binding paired with the channel it was captured for.
+/// Self-describing so the frontend doesn't need to track listening_channel
+/// independently (the backend clears it before the frontend can poll).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapturedBinding {
+    pub channel: PttChannel,
+    pub binding: PttBinding,
+}
+
 /// Consolidated PTT state behind a single mutex for atomic snapshots.
 struct PttInnerState {
     active_channel: Option<PttChannel>,
@@ -70,8 +79,8 @@ pub struct PttHandler {
     state: Arc<Mutex<PttInnerState>>,
     event_tx: mpsc::Sender<PttEvent>,
     event_rx: Arc<TokioMutex<mpsc::Receiver<PttEvent>>>,
-    captured_binding_tx: mpsc::Sender<PttBinding>,
-    captured_binding_rx: Arc<Mutex<mpsc::Receiver<PttBinding>>>,
+    captured_binding_tx: mpsc::Sender<CapturedBinding>,
+    captured_binding_rx: Arc<Mutex<mpsc::Receiver<CapturedBinding>>>,
 }
 
 impl PttHandler {
@@ -136,8 +145,7 @@ impl PttHandler {
         self.state.lock().listening_channel
     }
 
-    /// Get the last captured binding (from listening mode).
-    pub fn try_get_captured_binding(&self) -> Option<PttBinding> {
+    pub fn try_get_captured_binding(&self) -> Option<CapturedBinding> {
         self.captured_binding_rx.lock().try_recv().ok()
     }
 
@@ -157,15 +165,21 @@ impl PttHandler {
         // Listening mode: capture the button for the target channel
         {
             let mut state = self.state.lock();
-            if state.listening_channel.is_some() {
-                let binding = PttBinding {
-                    button: button.clone(),
-                    display_name: format!("{} Button {}", button.device_name, button.button_code),
+            if let Some(channel) = state.listening_channel.take() {
+                let captured = CapturedBinding {
+                    channel,
+                    binding: PttBinding {
+                        button: button.clone(),
+                        display_name: format!(
+                            "{} Button {}",
+                            button.device_name, button.button_code
+                        ),
+                    },
                 };
-                if let Err(e) = self.captured_binding_tx.try_send(binding) {
+                drop(state);
+                if let Err(e) = self.captured_binding_tx.try_send(captured) {
                     eprintln!("[PTT] Failed to send captured binding: {e}");
                 }
-                state.listening_channel = None;
                 return Ok(None);
             }
         }
@@ -550,8 +564,9 @@ mod tests {
         let captured = handler.try_get_captured_binding();
         assert!(captured.is_some());
         let captured = captured.unwrap();
-        assert_eq!(captured.button.button_code, 7);
-        assert_eq!(captured.button.device_name, "Warthog");
+        assert_eq!(captured.channel, PttChannel::Ics);
+        assert_eq!(captured.binding.button.button_code, 7);
+        assert_eq!(captured.binding.button.device_name, "Warthog");
     }
 
     #[test]
