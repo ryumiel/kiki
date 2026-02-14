@@ -66,7 +66,7 @@ pub struct CoreRuntimeConfig {
 }
 
 impl CoreRuntime {
-    pub fn new(command_tx: mpsc::Sender<DcsCommand>, vaicom_mode: bool) -> Self {
+    pub fn new(command_tx: mpsc::Sender<DcsCommand>, vaicom_mode: bool, overlay_tx: broadcast::Sender<OverlayPayload>) -> Self {
         let ingest = IngestCoordinator::new();
         let snapshot = ingest.ingest_snapshot();
 
@@ -75,7 +75,7 @@ impl CoreRuntime {
             rules: RuleEngine::new(),
             tool_bridge: ToolBridge::new(),
             checklist_engine: ChecklistEngine::new(),
-            overlay: Overlay::new(),
+            overlay: Overlay::with_sender(overlay_tx),
             audio_playback: None,
             logger: EventLogger::new(),
             snapshot,
@@ -196,10 +196,10 @@ impl CoreRuntime {
     pub async fn start_with_runtime(
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
-    ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>, Arc<AtomicBool>, broadcast::Sender<String>, broadcast::Sender<TranscriptEvent>, broadcast::Sender<String>) {
+    ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>, Arc<AtomicBool>, broadcast::Sender<OverlayPayload>, broadcast::Sender<TranscriptEvent>, broadcast::Sender<String>) {
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
-        let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, config.vaicom_mode)));
-        let (overlay_tx, _) = broadcast::channel::<String>(64);
+        let (overlay_tx, _) = broadcast::channel::<OverlayPayload>(64);
+        let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, config.vaicom_mode, overlay_tx.clone())));
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
         let (agent_status_tx, _) = broadcast::channel::<String>(16);
         let agent_connected = Arc::new(AtomicBool::new(false));
@@ -326,7 +326,7 @@ async fn run_vaicom_manager(
     mut command_rx: mpsc::Receiver<DcsCommand>,
     mut state_rx: mpsc::Receiver<VaicomState>,
     mut event_rx: mpsc::Receiver<crate::dcs_lua::protocol::MessagePayload>,
-    overlay_tx: broadcast::Sender<String>,
+    overlay_tx: broadcast::Sender<OverlayPayload>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
     use crate::vaicom::{VaicomRadioState, RecipientRegistry};
@@ -426,10 +426,7 @@ async fn run_vaicom_manager(
                     severity: Some(OverlaySeverity::Info),
                     trace_id: None,
                 };
-                let envelope = AgentEnvelope::Overlay { payload: subtitle };
-                if let Ok(json) = serde_json::to_string(&envelope) {
-                    let _ = overlay_tx.send(json);
-                }
+                let _ = overlay_tx.send(subtitle);
             }
             _ = shutdown.recv() => {
                 println!("[VAICOM] Shutting down manager.");
@@ -501,7 +498,7 @@ async fn run_udp_listener(
 async fn run_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
-    overlay_tx: broadcast::Sender<String>,
+    overlay_tx: broadcast::Sender<OverlayPayload>,
     transcript_tx: broadcast::Sender<TranscriptEvent>,
     agent_status_tx: broadcast::Sender<String>,
     agent_connected: Arc<AtomicBool>,
@@ -560,8 +557,8 @@ async fn handle_agent_connection(
     stream: tokio::net::TcpStream,
     runtime: Arc<RwLock<CoreRuntime>>,
     mut shutdown: broadcast::Receiver<()>,
-    mut overlay_rx: broadcast::Receiver<String>,
-    overlay_tx: broadcast::Sender<String>,
+    mut overlay_rx: broadcast::Receiver<OverlayPayload>,
+    overlay_tx: broadcast::Sender<OverlayPayload>,
     transcript_tx: broadcast::Sender<TranscriptEvent>,
     agent_status_tx: broadcast::Sender<String>,
     agent_connected: Arc<AtomicBool>,
@@ -595,9 +592,12 @@ async fn handle_agent_connection(
                         break;
                     }
                 }
-                Ok(overlay_msg) = overlay_rx.recv() => {
-                    if write.send(Message::Text(overlay_msg)).await.is_err() {
-                        break;
+                Ok(overlay_payload) = overlay_rx.recv() => {
+                    let envelope = AgentEnvelope::Overlay { payload: overlay_payload };
+                    if let Ok(json) = serde_json::to_string(&envelope) {
+                        if write.send(Message::Text(json)).await.is_err() {
+                            break;
+                        }
                     }
                 }
                 else => break,
@@ -697,9 +697,7 @@ async fn handle_agent_connection(
                                         let _ = agent_status_tx.send(state);
                                     }
                                     AgentEnvelope::Overlay { payload } => {
-                                        let envelope = AgentEnvelope::Overlay { payload };
-                                        let json = serde_json::to_string(&envelope).unwrap();
-                                        let _ = overlay_tx.send(json);
+                                        let _ = overlay_tx.send(payload);
                                     }
                                     _ => {}
                                 }
@@ -765,7 +763,7 @@ async fn handle_agent_connection(
 
 async fn run_dcs_lua_server(
     shutdown: broadcast::Receiver<()>,
-    overlay_tx: broadcast::Sender<String>,
+    overlay_tx: broadcast::Sender<OverlayPayload>,
     command_rx: mpsc::Receiver<DcsCommand>,
 ) {
     let (event_tx, mut event_rx) = mpsc::channel::<DcsEvent>(32);
@@ -811,10 +809,7 @@ async fn run_dcs_lua_server(
                     severity: Some(OverlaySeverity::Info),
                     trace_id: None,
                 };
-                let envelope = AgentEnvelope::Overlay { payload: subtitle };
-                if let Ok(json) = serde_json::to_string(&envelope) {
-                    let _ = overlay_tx.send(json);
-                }
+                let _ = overlay_tx.send(subtitle);
             }
         }
     }

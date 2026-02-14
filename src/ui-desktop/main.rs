@@ -822,12 +822,8 @@ fn main() {
                 tauri::async_runtime::spawn(async move {
                     loop {
                         match overlay_rx.recv().await {
-                            Ok(json) => {
-                                if let Ok(AgentEnvelope::Overlay { payload }) =
-                                    serde_json::from_str(&json)
-                                {
-                                    let _ = overlay_payload_tx.send(payload);
-                                }
+                            Ok(payload) => {
+                                let _ = overlay_payload_tx.send(payload);
                             }
                             Err(broadcast::error::RecvError::Lagged(n)) => {
                                 eprintln!(
