@@ -38,6 +38,8 @@ use tauri::{
     AppHandle, Emitter, Manager, State,
 };
 use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
+use ogg::PacketReader;
+use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate};
 
 struct PlaybackHandle {
     inner: Arc<Mutex<AudioPlayback>>,
@@ -71,9 +73,7 @@ struct AppState {
     agent_connected: Arc<AtomicBool>,
 }
 
-const VOICE_SAMPLE_RATE_HZ: u32 = 24_000;
 const VOICE_SAMPLE_CHANNELS: u16 = 1;
-const VOICE_SAMPLE_BITS_PER_SAMPLE: u16 = 16;
 
 fn ptt_binding_to_config(binding: PttBinding) -> PttBindingConfig {
     PttBindingConfig {
@@ -139,55 +139,130 @@ fn detect_dcs_paths() -> DcsPathsResult {
     }
 }
 
-fn parse_wav_pcm16_mono_24khz<R>(reader: R) -> Result<Vec<u8>, String>
+fn decode_ogg_opus_pcm16_mono_48khz<R>(reader: R) -> Result<Vec<u8>, String>
 where
     R: Read + Seek,
 {
-    let mut wav_reader =
-        hound::WavReader::new(reader).map_err(|error| format!("Failed to read WAV: {error}"))?;
-    let spec = wav_reader.spec();
+    let mut packet_reader = PacketReader::new(reader);
+    let opus_head_packet = packet_reader
+        .read_packet()
+        .map_err(|error| format!("Failed to read OGG OpusHead packet: {error}"))?
+        .ok_or_else(|| "Missing OpusHead packet".to_string())?;
 
-    if spec.sample_format != hound::SampleFormat::Int
-        || spec.channels != VOICE_SAMPLE_CHANNELS
-        || spec.sample_rate != VOICE_SAMPLE_RATE_HZ
-        || spec.bits_per_sample != VOICE_SAMPLE_BITS_PER_SAMPLE
-    {
+    let opus_head = &opus_head_packet.data;
+    if opus_head.len() < 19 {
+        return Err("Invalid OpusHead packet: header too short".to_string());
+    }
+
+    if &opus_head[0..8] != b"OpusHead" {
+        return Err("Invalid Opus stream: missing OpusHead magic".to_string());
+    }
+
+    if opus_head[8] != 1 {
         return Err(format!(
-            "Invalid WAV format: expected PCM16 {VOICE_SAMPLE_RATE_HZ}Hz mono"
+            "Unsupported OpusHead version: expected 1, got {}",
+            opus_head[8]
         ));
     }
 
-    let samples: Vec<i16> = wav_reader
-        .samples::<i16>()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("Failed to read WAV samples: {error}"))?;
+    if opus_head[9] != VOICE_SAMPLE_CHANNELS as u8 {
+        return Err(format!(
+            "Invalid Opus channel count: expected mono (1), got {}",
+            opus_head[9]
+        ));
+    }
 
-    let mut bytes = Vec::with_capacity(samples.len() * 2);
-    for sample in samples {
+    let pre_skip = u16::from_le_bytes([opus_head[10], opus_head[11]]) as usize;
+
+    let opus_tags_packet = packet_reader
+        .read_packet()
+        .map_err(|error| format!("Failed to read OGG OpusTags packet: {error}"))?
+        .ok_or_else(|| "Missing OpusTags packet".to_string())?;
+    if opus_tags_packet.data.len() < 8 || &opus_tags_packet.data[0..8] != b"OpusTags" {
+        return Err("Invalid Opus stream: missing OpusTags packet".to_string());
+    }
+
+    let mut decoder = OpusDecoder::new(Channels::Mono, SampleRate::Hz48000)
+        .map_err(|error| format!("Failed to create Opus decoder: {error:?}"))?;
+
+    let mut decoded_samples = Vec::<i16>::new();
+    let mut remaining_pre_skip = pre_skip;
+
+    while let Some(packet) = packet_reader
+        .read_packet()
+        .map_err(|error| format!("Failed to read OGG Opus packet: {error}"))?
+    {
+        if packet.data.is_empty() {
+            continue;
+        }
+
+        let mut packet_samples = [0u16; 5760];
+        let decoded_count = decoder
+            .decode_to_slice(&packet.data, &mut packet_samples, false)
+            .map_err(|error| format!("Failed to decode Opus packet: {error:?}"))?;
+
+        for raw_sample in packet_samples.iter().take(decoded_count) {
+            if remaining_pre_skip > 0 {
+                remaining_pre_skip -= 1;
+                continue;
+            }
+
+            decoded_samples.push(*raw_sample as i16);
+        }
+    }
+
+    let mut bytes = Vec::with_capacity(decoded_samples.len() * 2);
+    for sample in decoded_samples {
         bytes.extend_from_slice(&sample.to_le_bytes());
     }
 
     Ok(bytes)
 }
 
-fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, String> {
-    let asset_path = format!("assets/voices/{voice_id}.wav");
-    let candidate_paths = [
-        PathBuf::from(&asset_path),
-        PathBuf::from("src").join(&asset_path),
-        PathBuf::from("launcher").join("src").join(&asset_path),
+fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, String> {
+    let file_name = format!("{voice_id}.opus");
+    let mut candidates = vec![
+        PathBuf::from("assets").join("voices").join(&file_name),
+        PathBuf::from("src").join("assets").join("voices").join(&file_name),
+        PathBuf::from("launcher")
+            .join("src")
+            .join("assets")
+            .join("voices")
+            .join(&file_name),
     ];
 
-    let existing_path = candidate_paths
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(exe_dir) = current_exe.parent() {
+            candidates.push(exe_dir.join("assets").join("voices").join(&file_name));
+            candidates.push(exe_dir.join("voices").join(&file_name));
+        }
+    }
+
+    if let Some(existing_path) = candidates.iter().find(|path| path.is_file()) {
+        return Ok(existing_path.clone());
+    }
+
+    let tried_paths = candidates
         .iter()
-        .find(|path| path.is_file())
-        .cloned()
-        .unwrap_or_else(|| PathBuf::from(&asset_path));
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
 
-    let file = File::open(&existing_path)
-        .map_err(|error| format!("Failed to open WAV {}: {error}", existing_path.display()))?;
+    Err(format!(
+        "Voice sample '{voice_id}' not found. Tried: {tried_paths}"
+    ))
+}
 
-    parse_wav_pcm16_mono_24khz(file)
+fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, String> {
+    let voice_path = resolve_voice_path(voice_id)?;
+    let file = File::open(&voice_path).map_err(|error| {
+        format!(
+            "Failed to open voice sample {}: {error}",
+            voice_path.display()
+        )
+    })?;
+
+    decode_ogg_opus_pcm16_mono_48khz(file)
 }
 
 #[tauri::command]
@@ -879,77 +954,24 @@ mod tests {
 
         assert!(!settings.ptt.bindings.contains_key(&PttChannel::Radio2));
     }
+    const TEST_OPUS: &[u8] = include_bytes!("tests/fixtures/test_voice_sample.opus");
 
-    fn build_test_wav(spec: hound::WavSpec, samples_i16: &[i16], samples_i8: &[i8]) -> Vec<u8> {
-        let mut cursor = Cursor::new(Vec::new());
-        {
-            let mut writer = hound::WavWriter::new(&mut cursor, spec).unwrap();
-            match spec.bits_per_sample {
-                16 => {
-                    for sample in samples_i16 {
-                        writer.write_sample(*sample).unwrap();
-                    }
-                }
-                8 => {
-                    for sample in samples_i8 {
-                        writer.write_sample(*sample).unwrap();
-                    }
-                }
-                _ => panic!("Unsupported test bit depth"),
-            }
-            writer.finalize().unwrap();
-        }
-        cursor.into_inner()
+    #[test]
+    fn test_decode_valid_ogg_opus_returns_pcm16_bytes() {
+        let decoded = decode_ogg_opus_pcm16_mono_48khz(Cursor::new(TEST_OPUS)).unwrap();
+        assert!(!decoded.is_empty());
+        assert_eq!(decoded.len() % 2, 0);
     }
 
     #[test]
-    fn test_wav_format_validation_accepts_pcm16_mono_24khz() {
-        let wav_bytes = build_test_wav(
-            hound::WavSpec {
-                channels: 1,
-                sample_rate: 24_000,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            },
-            &[i16::MIN, i16::MAX],
-            &[],
-        );
-
-        let parsed = parse_wav_pcm16_mono_24khz(Cursor::new(wav_bytes)).unwrap();
-        assert_eq!(parsed, vec![0x00, 0x80, 0xFF, 0x7F]);
+    fn test_decode_invalid_ogg_opus_returns_descriptive_error() {
+        let error = decode_ogg_opus_pcm16_mono_48khz(Cursor::new([0xFF, 0xFF, 0xFF])).unwrap_err();
+        assert!(error.contains("Opus") || error.contains("invalid") || error.contains("Invalid"));
     }
 
     #[test]
-    fn test_wav_format_validation_rejects_invalid_sample_rate() {
-        let wav_bytes = build_test_wav(
-            hound::WavSpec {
-                channels: 1,
-                sample_rate: 16_000,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            },
-            &[1, 2, 3],
-            &[],
-        );
-
-        let error = parse_wav_pcm16_mono_24khz(Cursor::new(wav_bytes)).unwrap_err();
-        assert!(error.contains("Invalid WAV format"));
-    }
-
-    #[test]
-    fn test_wav_format_validation_rejects_invalid_bit_depth() {
-        let wav_bytes = build_test_wav(
-            hound::WavSpec {
-                channels: 1,
-                sample_rate: 24_000,
-                bits_per_sample: 8,
-                sample_format: hound::SampleFormat::Int,
-            },
-            &[],
-            &[1, 2, 3],
-        );
-
-        let error = parse_wav_pcm16_mono_24khz(Cursor::new(wav_bytes)).unwrap_err();
-        assert!(error.contains("Invalid WAV format"));
+    fn test_resolve_voice_path_returns_error_for_nonexistent_id() {
+        let error = resolve_voice_path("DefinitelyNonExistentVoiceId").unwrap_err();
+        assert!(error.contains("not found"));
     }
 }
