@@ -87,10 +87,10 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
     },
     ConfigKey {
         key: "xai.voice",
-        file: ConfigFile::Env,
+        file: ConfigFile::Settings,
         value_type: ConfigType::String,
         secret: false,
-        description: "xAI voice ID (XAI_VOICE, e.g., 'alloy')",
+        description: "xAI voice ID (e.g., 'Sal', 'Ara')",
         default_value: None,
     },
     ConfigKey {
@@ -212,7 +212,6 @@ pub fn dot_key_to_env_var(dot_key: &str) -> Option<&'static str> {
         "livekit.api-key" => Some("LIVEKIT_API_KEY"),
         "livekit.api-secret" => Some("LIVEKIT_API_SECRET"),
         "xai.model" => Some("XAI_MODEL"),
-        "xai.voice" => Some("XAI_VOICE"),
         "livekit.url" => Some("LIVEKIT_URL"),
         "agent.ws-port" => Some("AGENT_WS_PORT"),
         "agent.audio-port" => Some("AUDIO_WS_PORT"),
@@ -434,7 +433,10 @@ mod tests {
 
     #[test]
     fn test_env_keys_have_correct_file() {
-        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("xai.")) {
+        for key in CONFIG_KEYS
+            .iter()
+            .filter(|k| k.key.starts_with("xai.") && k.key != "xai.voice")
+        {
             assert_eq!(key.file, ConfigFile::Env);
         }
         for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("livekit.")) {

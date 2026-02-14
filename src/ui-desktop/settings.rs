@@ -14,6 +14,23 @@ pub struct Settings {
     pub ptt: PttSettings,
     pub dcs: DcsSettings,
     pub services: ServiceSettings,
+    #[serde(default)]
+    pub xai: XaiSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct XaiSettings {
+    pub voice: Option<String>,
+    pub model: Option<String>,
+}
+
+impl Default for XaiSettings {
+    fn default() -> Self {
+        Self {
+            voice: None,
+            model: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,5 +403,56 @@ mod tests {
         assert_eq!(parsed.ptt.bindings.len(), 2);
         assert!(parsed.ptt.bindings.contains_key(&PttChannel::Radio1));
         assert!(parsed.ptt.bindings.contains_key(&PttChannel::Radio2));
+    }
+
+    #[test]
+    fn test_xai_settings_with_voice() {
+        let json = r#"{
+            "version": 2,
+            "settings_folder": null,
+            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0},
+            "ptt": {"enabled": true, "bindings": {}},
+            "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
+            "services": {"auto_start": true, "start_on_boot": false},
+            "xai": {"voice": "Ara", "model": null}
+        }"#;
+
+        let settings: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(settings.xai.voice, Some("Ara".to_string()));
+        assert_eq!(settings.xai.model, None);
+    }
+
+    #[test]
+    fn test_xai_settings_backward_compat_no_xai_section() {
+        let json = r#"{
+            "version": 2,
+            "settings_folder": null,
+            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0},
+            "ptt": {"enabled": true, "bindings": {}},
+            "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
+            "services": {"auto_start": true, "start_on_boot": false}
+        }"#;
+
+        let settings: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(settings.xai.voice, None);
+        assert_eq!(settings.xai.model, None);
+    }
+
+    #[test]
+    fn test_xai_settings_roundtrip() {
+        let settings = Settings {
+            version: 2,
+            xai: XaiSettings {
+                voice: Some("Sal".to_string()),
+                model: Some("grok-2".to_string()),
+            },
+            ..Default::default()
+        };
+
+        let json = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(parsed.xai.voice, Some("Sal".to_string()));
+        assert_eq!(parsed.xai.model, Some("grok-2".to_string()));
     }
 }

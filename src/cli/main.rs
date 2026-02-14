@@ -240,7 +240,8 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
             "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0},
             "ptt": {"enabled": true, "bindings": {}},
             "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
-            "services": {"auto_start": true, "start_on_boot": false}
+            "services": {"auto_start": true, "start_on_boot": false},
+            "xai": {"voice": null, "model": null}
         })
     };
 
@@ -262,6 +263,10 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
         }
     };
 
+    // Create section if it doesn't exist
+    if !json.get(section).is_some() {
+        json[section] = serde_json::json!({});
+    }
     if let Some(section_obj) = json.get_mut(section) {
         if let Some(obj) = section_obj.as_object_mut() {
             obj.insert(field.to_string(), json_value);
@@ -287,6 +292,7 @@ fn dot_key_to_json_path(dot_key: &str) -> Result<(&str, &str), String> {
         "dcs.auto-detect" => Ok(("dcs", "auto_detect")),
         "services.auto-start" => Ok(("services", "auto_start")),
         "services.start-on-boot" => Ok(("services", "start_on_boot")),
+        "xai.voice" => Ok(("xai", "voice")),
         _ => Err(format!("No settings.json mapping for key: {}", dot_key)),
     }
 }

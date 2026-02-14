@@ -21,6 +21,10 @@ interface Settings {
     input_volume?: number | null;
     output_volume?: number | null;
   } | null;
+  xai?: {
+    voice?: string | null;
+    model?: string | null;
+  };
   ptt: any;
 }
 
@@ -126,7 +130,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
         invoke<Settings>("get_settings"),
       ]);
 
-      // Merge settings values into config keys
+       // Merge settings values into config keys
       const merged = allKeys.map((k) => {
         const copy = { ...k };
         if (copy.file === "settings") {
@@ -155,6 +159,8 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
             copy.current_value = settings.services.auto_start.toString();
           if (copy.key === "services.start-on-boot")
             copy.current_value = settings.services.start_on_boot.toString();
+          if (copy.key === "xai.voice")
+            copy.current_value = settings.xai?.voice ?? null;
         }
         return copy;
       });
@@ -259,6 +265,12 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
             updated.services = {
               ...updated.services,
               start_on_boot: editValue === "true",
+            };
+            break;
+          case "xai.voice":
+            updated.xai = {
+              ...updated.xai,
+              voice: editValue || null,
             };
             break;
         }
