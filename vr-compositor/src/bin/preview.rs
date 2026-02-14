@@ -1,16 +1,23 @@
 use eframe::egui;
 
 use vr_compositor::atlas::{Atlas, AtlasError, AtlasRect};
+use vr_compositor::config::{SettingsFile, VrPreviewConfig};
 use vr_compositor::preview::{PreviewApp, PreviewData, PreviewWidget};
 use vr_compositor::protocol::{WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH};
 use vr_compositor::widgets::{
     ChecklistStatus, CommsStatus, Severity, WIDGET_KIND_CHECKLIST, WIDGET_KIND_COMMS_CARD,
     WIDGET_KIND_SUBTITLE,
 };
+use vr_compositor::zone_layout::{compute_zone_placements, AnchorZone};
 
 fn main() -> eframe::Result<()> {
-    let preview_data =
-        build_preview_data().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+    let config_path = parse_config_arg();
+
+    let preview_data = match config_path {
+        Some(path) => build_preview_data_from_config(&path)
+            .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?,
+        None => build_preview_data().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?,
+    };
 
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -23,6 +30,156 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |_cc| Ok(Box::new(PreviewApp::new(preview_data.clone())))),
     )
+}
+
+fn parse_config_arg() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--config" {
+            if i + 1 < args.len() {
+                return Some(args[i + 1].clone());
+            } else {
+                eprintln!("error: --config requires a path argument");
+                std::process::exit(1);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn load_config(path: &str) -> Result<VrPreviewConfig, PreviewBuildError> {
+    let contents = std::fs::read_to_string(path).map_err(|err| PreviewBuildError {
+        message: format!("failed to read config file '{path}': {err}"),
+    })?;
+
+    let settings: SettingsFile =
+        serde_json::from_str(&contents).map_err(|err| PreviewBuildError {
+            message: format!("failed to parse config file '{path}': {err}"),
+        })?;
+
+    Ok(settings.vr)
+}
+
+fn build_preview_data_from_config(path: &str) -> Result<PreviewData, PreviewBuildError> {
+    let config = load_config(path)?;
+    let style = config.resolved_style();
+    let cylinder = config.cylinder_config();
+
+    let mut atlas = Atlas::new().map_err(atlas_error)?;
+    atlas.clear();
+
+    let subtitle_rect =
+        atlas.render_subtitle_styled("Marshal, Tomcat 101, inbound", Severity::Info, &style);
+    let comms_rect = atlas.render_comms_card_styled(
+        "Marshal",
+        "carrier.inbound",
+        CommsStatus::Executed,
+        Some("Marshal, Tomcat 101, request marshal"),
+        None,
+        &style,
+    );
+    let checklist_rect = atlas.render_checklist_styled(
+        "Approach Checklist",
+        ChecklistStatus::Active,
+        "Hook DOWN",
+        Some("Flaps HALF"),
+        &style,
+    );
+
+    struct WidgetRender {
+        label: &'static str,
+        rect: AtlasRect,
+        kind: u8,
+        zone: AnchorZone,
+        width_m: f32,
+        depth_m: f32,
+        slice_count: u8,
+        enabled: bool,
+    }
+
+    let widget_renders = [
+        WidgetRender {
+            label: "Subtitle",
+            rect: subtitle_rect,
+            kind: WIDGET_KIND_SUBTITLE,
+            zone: config.subtitle.anchor_zone(),
+            width_m: config.subtitle.width_m,
+            depth_m: config.subtitle.depth_m,
+            slice_count: config.subtitle.slice_count,
+            enabled: config.subtitle.enabled,
+        },
+        WidgetRender {
+            label: "Comms Card",
+            rect: comms_rect,
+            kind: WIDGET_KIND_COMMS_CARD,
+            zone: config.comms_card.anchor_zone(),
+            width_m: config.comms_card.width_m,
+            depth_m: config.comms_card.depth_m,
+            slice_count: config.comms_card.slice_count,
+            enabled: config.comms_card.enabled,
+        },
+        WidgetRender {
+            label: "Checklist",
+            rect: checklist_rect,
+            kind: WIDGET_KIND_CHECKLIST,
+            zone: config.checklist.anchor_zone(),
+            width_m: config.checklist.width_m,
+            depth_m: config.checklist.depth_m,
+            slice_count: config.checklist.slice_count,
+            enabled: config.checklist.enabled,
+        },
+    ];
+
+    let enabled: Vec<&WidgetRender> = widget_renders.iter().filter(|w| w.enabled).collect();
+
+    let zone_inputs: Vec<(AnchorZone, f32, f32)> = enabled
+        .iter()
+        .map(|w| (w.zone, w.width_m, w.depth_m))
+        .collect();
+
+    let spacing = 0.02;
+    let placements =
+        compute_zone_placements(&zone_inputs, config.safe_zone_deg, &cylinder, spacing);
+
+    let widgets: Vec<PreviewWidget> = enabled
+        .iter()
+        .zip(placements.iter())
+        .enumerate()
+        .map(|(i, (w, placement))| PreviewWidget {
+            label: w.label.to_string(),
+            entry: WidgetEntry {
+                source: i as u32,
+                uv_rect: uv_from_rect(w.rect),
+                cylinder_placement: [
+                    placement.yaw_rad,
+                    placement.height_m,
+                    placement.width_m,
+                    placement.depth_m,
+                ],
+                slice_count: w.slice_count,
+                widget_kind: w.kind,
+                visibility: 1,
+                reserved: 0,
+            },
+        })
+        .collect();
+
+    eprintln!(
+        "[preview] loaded config: theme={}, safe_zone={}°, cylinder_r={}m, {} widgets",
+        config.theme_preset,
+        config.safe_zone_deg,
+        config.cylinder_radius_m,
+        widgets.len()
+    );
+
+    Ok(PreviewData {
+        atlas_width: ATLAS_WIDTH,
+        atlas_height: ATLAS_HEIGHT,
+        atlas_rgba: atlas.pixels().to_vec(),
+        widgets,
+    })
 }
 
 #[derive(Debug)]

@@ -1,6 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod atlas;
+pub mod config;
 pub mod layout;
 pub mod preview;
 pub mod protocol;
