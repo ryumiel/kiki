@@ -46,7 +46,7 @@ cargo run -p vr-compositor --bin preview -- --config path/to/settings.json
 - Bridge: `src/ui-desktop/vr_bridge.rs` (maps `OverlayPayload` -> `VrWidget`, publishes to shared memory)
 - Wrapper: `src/ui-desktop/vr/overlay.rs`
 
-Note: the bridge is present and compiles on Windows, but is not currently wired into the launcher event flow.
+The bridge is fully wired into the launcher event flow. Overlay payloads from the Agent Service flow through the Core runtime (`src/runtime.rs`) via broadcast channel to a dedicated thread hosting `VrOverlay`, which updates the VR bridge and publishes to shared memory for OpenXR layer consumption.
 
 ## Architecture
 
