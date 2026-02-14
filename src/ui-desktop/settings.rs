@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::ptt::handler::PttChannel;
+use crate::vr_settings::VrSettings;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Settings {
@@ -16,6 +17,8 @@ pub struct Settings {
     pub services: ServiceSettings,
     #[serde(default)]
     pub xai: XaiSettings,
+    #[serde(default)]
+    pub vr: VrSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -467,6 +470,48 @@ mod tests {
 
         assert_eq!(parsed.xai.voice, Some("Sal".to_string()));
         assert_eq!(parsed.xai.model, Some("grok-2".to_string()));
+    }
+
+    // ── VR Settings Integration Tests ──
+
+    #[test]
+    fn test_vr_settings_backward_compat_no_vr_section() {
+        let json = r#"{
+            "version": 2,
+            "settings_folder": null,
+            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "agent_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
+            "ptt": {"enabled": true, "bindings": {}},
+            "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
+            "services": {"auto_start": true, "start_on_boot": false}
+        }"#;
+
+        let settings: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(settings.vr.safe_zone_deg, 5.0);
+        assert_eq!(settings.vr.cylinder_radius_m, 1.5);
+        assert_eq!(settings.vr.theme_preset, "dark");
+        assert!(settings.vr.subtitle.enabled);
+        assert_eq!(settings.vr.comms_card.anchor, "bottom-left");
+        assert_eq!(settings.vr.checklist.dismiss_ms, 0);
+    }
+
+    #[test]
+    fn test_vr_settings_roundtrip_in_settings() {
+        let settings = Settings {
+            version: 2,
+            ..Default::default()
+        };
+
+        let json = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(parsed.vr.safe_zone_deg, settings.vr.safe_zone_deg);
+        assert_eq!(parsed.vr.cylinder_radius_m, settings.vr.cylinder_radius_m);
+        assert_eq!(parsed.vr.subtitle.anchor, settings.vr.subtitle.anchor);
+        assert_eq!(
+            parsed.vr.comms_card.max_stack,
+            settings.vr.comms_card.max_stack
+        );
+        assert_eq!(parsed.vr.checklist.enabled, settings.vr.checklist.enabled);
     }
 
     // ── Lane Volume Tests (TDD) ──

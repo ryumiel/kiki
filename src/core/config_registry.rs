@@ -47,9 +47,9 @@ pub struct ConfigKey {
     pub default_value: Option<&'static str>,
 }
 
-/// Complete inventory of all configuration keys (21 total).
+/// Complete inventory of all configuration keys (37 total).
 /// - 9 environment variable keys (3 secrets, 3 config, 3 advanced)
-/// - 12 settings file keys (7 audio, 3 DCS, 2 services)
+/// - 28 settings file keys (7 audio, 3 DCS, 2 services, 16 VR)
 pub const CONFIG_KEYS: &[ConfigKey] = &[
     // ===== ENVIRONMENT SECRETS (3) =====
     ConfigKey {
@@ -225,6 +225,138 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         description: "Start services on system boot (ServiceSettings.start_on_boot)",
         default_value: None,
     },
+    // ===== SETTINGS VR (16) =====
+    ConfigKey {
+        key: "vr.safe-zone-deg",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Float,
+        secret: false,
+        description: "VR overlay safe-zone span in degrees (VrSettings.safe_zone_deg)",
+        default_value: Some("5.0"),
+    },
+    ConfigKey {
+        key: "vr.cylinder-radius",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Float,
+        secret: false,
+        description: "VR cylinder radius in metres (VrSettings.cylinder_radius_m)",
+        default_value: Some("1.5"),
+    },
+    ConfigKey {
+        key: "vr.cylinder-vertical-offset",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Float,
+        secret: false,
+        description:
+            "VR cylinder vertical offset in metres (VrSettings.cylinder_vertical_offset_m)",
+        default_value: Some("0.0"),
+    },
+    ConfigKey {
+        key: "vr.theme-preset",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "VR theme preset name: dark, cockpit, high-contrast (VrSettings.theme_preset)",
+        default_value: Some("dark"),
+    },
+    ConfigKey {
+        key: "vr.subtitle.enabled",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Bool,
+        secret: false,
+        description: "Enable subtitle widget zone (VrSettings.subtitle.enabled)",
+        default_value: Some("true"),
+    },
+    ConfigKey {
+        key: "vr.subtitle.anchor",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "Subtitle widget anchor zone (VrSettings.subtitle.anchor)",
+        default_value: Some("bottom-center"),
+    },
+    ConfigKey {
+        key: "vr.subtitle.max-stack",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Int,
+        secret: false,
+        description: "Max stacked subtitle widgets (VrSettings.subtitle.max_stack)",
+        default_value: Some("1"),
+    },
+    ConfigKey {
+        key: "vr.subtitle.dismiss-ms",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Int,
+        secret: false,
+        description: "Subtitle auto-dismiss timer in ms, 0=sticky (VrSettings.subtitle.dismiss_ms)",
+        default_value: Some("5000"),
+    },
+    ConfigKey {
+        key: "vr.comms.enabled",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Bool,
+        secret: false,
+        description: "Enable comms-card widget zone (VrSettings.comms_card.enabled)",
+        default_value: Some("true"),
+    },
+    ConfigKey {
+        key: "vr.comms.anchor",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "Comms-card widget anchor zone (VrSettings.comms_card.anchor)",
+        default_value: Some("bottom-left"),
+    },
+    ConfigKey {
+        key: "vr.comms.max-stack",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Int,
+        secret: false,
+        description: "Max stacked comms-card widgets (VrSettings.comms_card.max_stack)",
+        default_value: Some("2"),
+    },
+    ConfigKey {
+        key: "vr.comms.dismiss-ms",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Int,
+        secret: false,
+        description:
+            "Comms-card auto-dismiss timer in ms, 0=sticky (VrSettings.comms_card.dismiss_ms)",
+        default_value: Some("8000"),
+    },
+    ConfigKey {
+        key: "vr.checklist.enabled",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Bool,
+        secret: false,
+        description: "Enable checklist widget zone (VrSettings.checklist.enabled)",
+        default_value: Some("true"),
+    },
+    ConfigKey {
+        key: "vr.checklist.anchor",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "Checklist widget anchor zone (VrSettings.checklist.anchor)",
+        default_value: Some("middle-right"),
+    },
+    ConfigKey {
+        key: "vr.checklist.max-stack",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Int,
+        secret: false,
+        description: "Max stacked checklist widgets (VrSettings.checklist.max_stack)",
+        default_value: Some("1"),
+    },
+    ConfigKey {
+        key: "vr.checklist.dismiss-ms",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::Int,
+        secret: false,
+        description:
+            "Checklist auto-dismiss timer in ms, 0=sticky (VrSettings.checklist.dismiss_ms)",
+        default_value: Some("0"),
+    },
 ];
 
 /// Map a dot-notation key to its environment variable name.
@@ -267,13 +399,13 @@ pub fn find_key(key: &str) -> Option<&'static ConfigKey> {
 /// Get all configuration keys.
 ///
 /// # Returns
-/// Slice of all 21 configuration keys.
+/// Slice of all 37 configuration keys.
 ///
 /// # Example
 /// ```
 /// use naval_aviation_core::config_registry::all_keys;
 /// let all = all_keys();
-/// assert_eq!(all.len(), 21);
+/// assert_eq!(all.len(), 37);
 /// ```
 pub fn all_keys() -> &'static [ConfigKey] {
     CONFIG_KEYS
@@ -363,7 +495,7 @@ mod tests {
 
     #[test]
     fn test_config_keys_count() {
-        assert_eq!(CONFIG_KEYS.len(), 21, "Should have exactly 21 keys");
+        assert_eq!(CONFIG_KEYS.len(), 37, "Should have exactly 37 keys");
     }
 
     #[test]
@@ -383,7 +515,7 @@ mod tests {
     #[test]
     fn test_all_keys_returns_all() {
         let keys = all_keys();
-        assert_eq!(keys.len(), 21);
+        assert_eq!(keys.len(), 37);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.agent-volume"));
@@ -459,6 +591,93 @@ mod tests {
     }
 
     #[test]
+    fn test_vr_keys_exist_and_have_correct_types() {
+        let float_keys = [
+            "vr.safe-zone-deg",
+            "vr.cylinder-radius",
+            "vr.cylinder-vertical-offset",
+        ];
+        for key_name in &float_keys {
+            let key = find_key(key_name).expect(key_name);
+            assert_eq!(key.value_type, ConfigType::Float, "{}", key_name);
+            assert_eq!(key.file, ConfigFile::Settings, "{}", key_name);
+        }
+
+        let string_keys = [
+            "vr.theme-preset",
+            "vr.subtitle.anchor",
+            "vr.comms.anchor",
+            "vr.checklist.anchor",
+        ];
+        for key_name in &string_keys {
+            let key = find_key(key_name).expect(key_name);
+            assert_eq!(key.value_type, ConfigType::String, "{}", key_name);
+        }
+
+        let bool_keys = [
+            "vr.subtitle.enabled",
+            "vr.comms.enabled",
+            "vr.checklist.enabled",
+        ];
+        for key_name in &bool_keys {
+            let key = find_key(key_name).expect(key_name);
+            assert_eq!(key.value_type, ConfigType::Bool, "{}", key_name);
+        }
+
+        let int_keys = [
+            "vr.subtitle.max-stack",
+            "vr.subtitle.dismiss-ms",
+            "vr.comms.max-stack",
+            "vr.comms.dismiss-ms",
+            "vr.checklist.max-stack",
+            "vr.checklist.dismiss-ms",
+        ];
+        for key_name in &int_keys {
+            let key = find_key(key_name).expect(key_name);
+            assert_eq!(key.value_type, ConfigType::Int, "{}", key_name);
+        }
+    }
+
+    #[test]
+    fn test_vr_keys_have_default_values() {
+        assert_eq!(
+            find_key("vr.safe-zone-deg").unwrap().default_value,
+            Some("5.0")
+        );
+        assert_eq!(
+            find_key("vr.cylinder-radius").unwrap().default_value,
+            Some("1.5")
+        );
+        assert_eq!(
+            find_key("vr.theme-preset").unwrap().default_value,
+            Some("dark")
+        );
+        assert_eq!(
+            find_key("vr.subtitle.anchor").unwrap().default_value,
+            Some("bottom-center")
+        );
+        assert_eq!(
+            find_key("vr.comms.dismiss-ms").unwrap().default_value,
+            Some("8000")
+        );
+        assert_eq!(
+            find_key("vr.checklist.dismiss-ms").unwrap().default_value,
+            Some("0")
+        );
+    }
+
+    #[test]
+    fn test_vr_keys_validate_values() {
+        assert!(validate_value("vr.safe-zone-deg", "10.0").is_ok());
+        assert!(validate_value("vr.safe-zone-deg", "bad").is_err());
+        assert!(validate_value("vr.subtitle.enabled", "true").is_ok());
+        assert!(validate_value("vr.subtitle.enabled", "nope").is_err());
+        assert!(validate_value("vr.subtitle.max-stack", "3").is_ok());
+        assert!(validate_value("vr.subtitle.max-stack", "1.5").is_err());
+        assert!(validate_value("vr.theme-preset", "cockpit").is_ok());
+    }
+
+    #[test]
     fn test_env_keys_have_correct_file() {
         for key in CONFIG_KEYS
             .iter()
@@ -489,6 +708,9 @@ mod tests {
             .iter()
             .filter(|k| k.key.starts_with("services."))
         {
+            assert_eq!(key.file, ConfigFile::Settings);
+        }
+        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("vr.")) {
             assert_eq!(key.file, ConfigFile::Settings);
         }
     }
@@ -544,8 +766,8 @@ mod tests {
             .count();
 
         assert_eq!(
-            some_count, 3,
-            "Should have exactly 3 keys with Some default_value"
+            some_count, 19,
+            "Should have exactly 19 keys with Some default_value"
         );
         assert_eq!(
             none_count, 18,
