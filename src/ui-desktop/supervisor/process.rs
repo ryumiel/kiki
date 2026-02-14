@@ -185,6 +185,13 @@ impl ProcessManager {
             cmd.env("JARVIS_DEV", dev_val);
         }
 
+        // Pass xai.voice from settings to agent-service as XAI_VOICE env var
+        if let Ok(settings) = crate::settings::get_settings() {
+            if let Some(voice) = settings.xai.voice.as_deref() {
+                cmd.env("XAI_VOICE", voice);
+            }
+        }
+
         #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
