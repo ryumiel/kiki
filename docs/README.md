@@ -41,7 +41,9 @@ Detailed design docs for major features (created during MVP development):
 
 | Document | Phase | Description |
 |----------|-------|-------------|
+| [VR Widget Zone Layout](design/VrWidgetZoneLayout.md) | Post-MVP | Configurable 3x3 zone layout for VR widgets |
 | [VR Overlay](design/VROverlay.md) | Post-MVP | OpenXR API layer for VR overlay (research complete) |
+
 | [Persistent Core Loop](design/PersistentCoreLoop.md) | 20 | Async runtime with tokio |
 | [Audio Mixer](design/AudioMixer.md) | Post-MVP | Lane-based mixer for concurrent playback |
 | [System Actions](design/SystemActions.md) | 19 | Seat reset, overlay toggle, cooldowns |
@@ -84,7 +86,9 @@ docs/
 │   ├── core-agent.md      # Core <-> Agent WebSocket protocol
 │   └── launcher-agent-audio.md  # Launcher -> Agent audio streaming
 ├── design/                # Feature design docs
+│   ├── VrWidgetZoneLayout.md
 │   ├── VROverlay.md
+
 │   ├── E2ECommFlow.md
 │   ├── LiveKitVoiceAgent.md
 │   ├── PersistentCoreLoop.md

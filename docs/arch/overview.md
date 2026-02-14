@@ -53,6 +53,7 @@ On Windows, the launcher also contains a VR overlay bridge that can publish the 
 Audio Streaming: WS:8080 (PTT-gated audio from Launcher to Agent)
 
 VR Overlay (Windows): SHM Local\\JarvisVROverlay (atlas + layout; consumed by `openxr-layer/`)
+Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md).
 Data Flow: `vr-compositor` (SHM producer) → `openxr-layer` (SHM consumer) → OpenXR runtime (quad layers)
 ```
 

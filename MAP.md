@@ -52,4 +52,9 @@
 - How does voice sample playback work? → AudioMixer System lane in [src/ui-desktop/audio/mixer.rs](src/ui-desktop/audio/mixer.rs)
 - How does the audio mixer work? → [docs/design/AudioMixer.md](docs/design/AudioMixer.md)
 - How are sound effects loaded? → [src/ui-desktop/audio/sfx.rs](src/ui-desktop/audio/sfx.rs)
+- How does VR widget zone placement work? → [docs/design/VrWidgetZoneLayout.md](docs/design/VrWidgetZoneLayout.md)
+- Where is the VR zone layout engine? → [vr-compositor/src/zone_layout.rs](vr-compositor/src/zone_layout.rs)
+- Where is the VR theme system? → [vr-compositor/src/theme.rs](vr-compositor/src/theme.rs)
+- Where are the VR settings configured? → [src/ui-desktop/vr_settings.rs](src/ui-desktop/vr_settings.rs)
+- Where is the VR Overlay settings UI? → [launcher/src/components/settings/VrOverlaySettings.tsx](launcher/src/components/settings/VrOverlaySettings.tsx)
 

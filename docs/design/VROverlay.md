@@ -49,7 +49,10 @@ Based on analysis of [OpenKneeboard](https://github.com/OpenKneeboard/OpenKneebo
 
 ## Recommended Architecture
 
+For details on the layout engine used by this architecture, see [VR Widget Zone Layout](VrWidgetZoneLayout.md).
+
 ```
+
 ┌─────────────────────────────────────────────────────────────────┐
 │                    Windows System                                │
 │                                                                  │

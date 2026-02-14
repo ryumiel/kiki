@@ -9,9 +9,11 @@ OverlayPayload (Core event)
   │
   ▼
 Launcher VrBridge (src/ui-desktop/vr_bridge.rs)
-  │  - translate OverlayPayload -> VrWidget
+  │  - fetch current VrSettings (zones, themes)
+  │  - resolve widget -> ZoneConfig
+  │  - compute layouts using zone_layout.rs
+  │  - apply theme from theme.rs
   │  - render widget -> atlas
-  │  - compute layout -> LayoutDescriptor
   ▼
 Windows named shared memory (Local\JarvisVROverlay)
   │  - triple-buffered atlas slot
@@ -51,6 +53,12 @@ Key elements:
 
 - Layout output is expressed as a virtual cylinder placement (yaw + dimensions).
 - The VR renderer can approximate curvature by slicing the quad (`slice_count`) and bending across yaw.
+
+### 4) Zone-based layout
+
+- Widgets are grouped into one of 9 "anchor zones" (3x3 grid).
+- Each zone has its own stacking rules (Top zones stack down; Bottom zones stack up).
+- Layout is calculated relative to eye-level and user-defined cylinder radius.
 
 ## Failure Modes & Observability
 

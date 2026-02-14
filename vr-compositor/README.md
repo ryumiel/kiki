@@ -12,6 +12,9 @@ This crate is intentionally **standalone** and does not depend on `naval-aviatio
 
 - `vr_compositor::atlas` - DirectWrite/Direct2D text rendering into an RGBA atlas
 - `vr_compositor::layout` - cylindrical layout (virtual cylinder placements)
+- `vr_compositor::zone_layout` - 3x3 anchor zone logic and widget stacking
+- `vr_compositor::theme` - visual styling (colors, fonts, transparency)
+- `vr_compositor::config` - configuration types for zones and styles
 - `vr_compositor::protocol` - `#[repr(C)]` shared-memory structs and constants (layout + atlas)
 - `vr_compositor::shmem` (Windows) - `ShmProducer`/`ShmConsumer` for named shared memory
 - `vr_compositor::preview` - egui preview UI (2D atlas view + 3D cylindrical simulation)
@@ -33,6 +36,9 @@ cargo test -p vr-compositor
 
 # Launch preview window
 cargo run -p vr-compositor --bin preview
+
+# Launch preview with custom config (if available)
+cargo run -p vr-compositor --bin preview -- --config path/to/settings.json
 ```
 
 ## Integration (Launcher)
