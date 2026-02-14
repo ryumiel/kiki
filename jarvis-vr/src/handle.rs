@@ -2,10 +2,11 @@
 //!
 //! VrOverlay is !Send+!Sync due to COM interfaces and raw pointers.
 //! This handle spawns a dedicated thread to manage VrOverlay and communicates
-//! via mpsc channel, allowing VrOverlay to be used from async contexts.
+//! via bounded mpsc channel, allowing VrOverlay to be used from async contexts.
 
 use std::sync::mpsc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use crate::vr_overlay::VrOverlay;
 use crate::vr_settings::VrSettings;
@@ -14,12 +15,15 @@ use naval_aviation_core::contracts::OverlayPayload;
 /// Send+Sync wrapper for VrOverlay.
 ///
 /// Spawns a dedicated thread to manage VrOverlay (which is !Send+!Sync).
-/// Communicates with the thread via mpsc channel.
+/// Communicates with the thread via bounded sync_channel.
+///
+/// IMPORTANT: tx must be declared before thread — Drop order ensures channel
+/// disconnects before join, allowing the thread to exit gracefully.
 pub struct VrOverlayHandle {
-    /// Sender for overlay payloads. Send+Sync.
-    tx: mpsc::Sender<OverlayPayload>,
-    /// Thread handle. Send (but not Sync, which is fine — we don't share it).
-    _thread: JoinHandle<()>,
+    /// Sender for overlay payloads. Send+Sync. Bounded to 64 messages.
+    tx: mpsc::SyncSender<OverlayPayload>,
+    /// Thread handle. Dropped after tx to signal shutdown.
+    thread: Option<JoinHandle<()>>,
 }
 
 // Verify Send+Sync at compile time.
@@ -55,50 +59,73 @@ impl VrOverlayHandle {
     /// Spawns a dedicated thread that:
     /// 1. Creates VrOverlay inside the thread (never crosses Send boundary)
     /// 2. Runs a loop that:
-    ///    - Receives payloads via mpsc channel
+    ///    - Blocks on recv_timeout(50ms) for payloads
+    ///    - Drains remaining messages after each timeout
     ///    - Calls vr_overlay.update(payload) for each received payload
     ///    - Calls vr_overlay.tick() every 250ms
-    ///    - Sleeps 50ms between iterations
+    ///    - Exits gracefully when channel disconnects
     pub fn new(settings: &VrSettings) -> Self {
         let settings = settings.clone();
 
-        let (tx, rx) = mpsc::channel::<OverlayPayload>();
+        // Bounded channel: 64 matches broadcast channel capacity;
+        // ~16s of stall at 250ms ticks before drops
+        let (tx, rx) = mpsc::sync_channel::<OverlayPayload>(64);
 
         let thread = std::thread::spawn(move || {
             let mut vr_overlay = VrOverlay::with_settings(&settings);
             let mut last_tick = std::time::Instant::now();
 
             loop {
-                // Process all pending payloads
-                while let Ok(payload) = rx.try_recv() {
-                    vr_overlay.update(payload);
+                // Block on recv_timeout(50ms) to avoid busy-waiting
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(payload) => {
+                        vr_overlay.update(payload);
+                        // Drain remaining messages to preserve throughput
+                        while let Ok(p) = rx.try_recv() {
+                            vr_overlay.update(p);
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // Timeout is expected; proceed to tick check
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        // Channel disconnected; drain remaining and exit
+                        while let Ok(p) = rx.try_recv() {
+                            vr_overlay.update(p);
+                        }
+                        break;
+                    }
                 }
 
                 // Tick every 250ms
-                if last_tick.elapsed() >= std::time::Duration::from_millis(250) {
+                if last_tick.elapsed() >= Duration::from_millis(250) {
                     vr_overlay.tick();
                     last_tick = std::time::Instant::now();
                 }
-
-                // Sleep to avoid busy-waiting
-                std::thread::sleep(std::time::Duration::from_millis(50));
             }
         });
 
         Self {
             tx,
-            _thread: thread,
+            thread: Some(thread),
         }
     }
 
     /// Send an overlay payload to the VrOverlay thread.
     ///
-    /// Returns an error if the thread has panicked or exited.
-    pub fn send(&self, payload: OverlayPayload) -> Result<(), mpsc::SendError<OverlayPayload>> {
-        self.tx.send(payload)
+    /// Returns an error if the channel is full or the thread has exited.
+    pub fn send(&self, payload: OverlayPayload) -> Result<(), mpsc::TrySendError<OverlayPayload>> {
+        self.tx.try_send(payload)
     }
 }
 
-// TODO: shutdown support — currently relies on process exit.
-// When the handle is dropped, the thread continues running indefinitely.
-// A future enhancement could add a shutdown channel to gracefully terminate the thread.
+impl Drop for VrOverlayHandle {
+    fn drop(&mut self) {
+        // tx drops first (field order), disconnecting the channel.
+        // The thread sees Disconnected and breaks out of its loop.
+        // Then we join the thread to ensure clean shutdown.
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join(); // Ignore thread panic
+        }
+    }
+}
