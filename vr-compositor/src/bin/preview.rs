@@ -11,9 +11,29 @@ use vr_compositor::widgets::{
 use vr_compositor::zone_layout::{compute_zone_placements, AnchorZone};
 
 fn main() -> eframe::Result<()> {
-    let config_path = parse_config_arg();
+    let args = parse_args();
 
-    let preview_data = match config_path {
+    if args.headless {
+        let output_path = args.output_path.as_deref().ok_or_else(|| {
+            eframe::Error::AppCreation(Box::new(PreviewBuildError {
+                message: "--headless requires --output <path>".to_string(),
+            }))
+        })?;
+
+        let atlas = build_headless_atlas(args.config_path.as_deref())
+            .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+        write_headless_png(&atlas, output_path)
+            .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+        return Ok(());
+    }
+
+    if args.output_path.is_some() {
+        return Err(eframe::Error::AppCreation(Box::new(PreviewBuildError {
+            message: "--output can only be used with --headless".to_string(),
+        })));
+    }
+
+    let preview_data = match args.config_path {
         Some(path) => build_preview_data_from_config(&path)
             .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?,
         None => build_preview_data().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?,
@@ -32,21 +52,138 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-fn parse_config_arg() -> Option<String> {
+#[derive(Debug, Default)]
+struct PreviewArgs {
+    config_path: Option<String>,
+    headless: bool,
+    output_path: Option<String>,
+}
+
+fn parse_args() -> PreviewArgs {
     let args: Vec<String> = std::env::args().collect();
+    let mut parsed = PreviewArgs::default();
     let mut i = 1;
+
     while i < args.len() {
-        if args[i] == "--config" {
-            if i + 1 < args.len() {
-                return Some(args[i + 1].clone());
-            } else {
+        match args[i].as_str() {
+            "--config" => {
+                if i + 1 < args.len() {
+                    parsed.config_path = Some(args[i + 1].clone());
+                    i += 2;
+                    continue;
+                }
                 eprintln!("error: --config requires a path argument");
                 std::process::exit(1);
             }
+            "--headless" => {
+                parsed.headless = true;
+                i += 1;
+                continue;
+            }
+            "--output" => {
+                if i + 1 < args.len() {
+                    parsed.output_path = Some(args[i + 1].clone());
+                    i += 2;
+                    continue;
+                }
+                eprintln!("error: --output requires a path argument");
+                std::process::exit(1);
+            }
+            "--help" | "-h" => {
+                print_help();
+                std::process::exit(0);
+            }
+            other => {
+                eprintln!("error: unrecognized argument '{other}'");
+                print_help();
+                std::process::exit(1);
+            }
         }
-        i += 1;
     }
-    None
+
+    parsed
+}
+
+fn print_help() {
+    println!(
+        "VR Compositor Preview\n\nUSAGE:\n  preview [--config <path>]\n  preview --headless --output <path> [--config <path>]\n\nOPTIONS:\n  --config <path>   Load settings JSON and use vr section\n  --headless        Render atlas without opening a window\n  --output <path>   PNG output path for headless render\n  -h, --help        Show this help"
+    );
+}
+
+fn build_headless_atlas(config_path: Option<&str>) -> Result<Atlas, PreviewBuildError> {
+    let mut atlas = Atlas::new().map_err(atlas_error)?;
+    atlas.clear();
+
+    match config_path {
+        Some(path) => {
+            let config = load_config(path)?;
+            let style = config.resolved_style();
+
+            atlas.render_subtitle_styled("Marshal, Tomcat 101, inbound", Severity::Info, &style);
+            atlas.render_comms_card_styled(
+                "Marshal",
+                "carrier.inbound",
+                CommsStatus::Executed,
+                Some("Marshal, Tomcat 101, request marshal"),
+                None,
+                &style,
+            );
+            atlas.render_checklist_styled(
+                "Approach Checklist",
+                ChecklistStatus::Active,
+                "Hook DOWN",
+                Some("Flaps HALF"),
+                &style,
+            );
+        }
+        None => {
+            atlas.render_subtitle("Marshal, Tomcat 101, inbound", Severity::Info);
+            atlas.render_comms_card(
+                "Marshal",
+                "carrier.inbound",
+                CommsStatus::Executed,
+                Some("Marshal, Tomcat 101, request marshal"),
+                None,
+            );
+            atlas.render_checklist(
+                "Approach Checklist",
+                ChecklistStatus::Active,
+                "Hook DOWN",
+                Some("Flaps HALF"),
+            );
+        }
+    }
+
+    Ok(atlas)
+}
+
+fn write_headless_png(atlas: &Atlas, output_path: &str) -> Result<(), PreviewBuildError> {
+    #[cfg(windows)]
+    {
+        atlas.write_png(output_path).map_err(atlas_error)?;
+        let metadata = std::fs::metadata(output_path).map_err(|err| PreviewBuildError {
+            message: format!("failed to stat output png '{output_path}': {err}"),
+        })?;
+        if metadata.len() == 0 {
+            return Err(PreviewBuildError {
+                message: format!("output png '{output_path}' is empty"),
+            });
+        }
+        eprintln!(
+            "[preview] wrote headless atlas png: {output_path} ({} bytes)",
+            metadata.len()
+        );
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = atlas;
+        let _ = output_path;
+        Err(PreviewBuildError {
+            message: "--headless --output is only supported on Windows currently".to_string(),
+        })
+    }
 }
 
 fn load_config(path: &str) -> Result<VrPreviewConfig, PreviewBuildError> {
