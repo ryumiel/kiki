@@ -47,7 +47,55 @@
 
 ---
 
-# Part A — Comms Intents (24 total)
+### ATC Intent Reference (Implemented)
+
+The following ATC intents are implemented in `src/core/comms/intents.rs` and mapped to VAICOM wmsg_ids. Detailed spec sheets will be added as voice integration progresses.
+
+#### Airfield ATC
+
+| Intent ID | DCS ID | wmsg_id | Description |
+|-----------|--------|---------|-------------|
+| `COMMS.ATC_ENGINE_START` | `wMsgLeaderRequestEnginesLaunch` | 4099 | Request engine start clearance |
+| `COMMS.ATC_TAXI_TO_RUNWAY` | `wMsgLeaderRequestTaxiToRunway` | 4101 | Request taxi to active runway |
+| `COMMS.ATC_TAKEOFF` | `wMsgLeaderRequestTakeOff` | 4102 | Request takeoff clearance |
+| `COMMS.ATC_ABORT_TAKEOFF` | `wMsgLeaderAbortTakeoff` | 4103 | Abort takeoff |
+| `COMMS.ATC_AZIMUTH` | `wMsgLeaderRequestAzimuth` | 4104 | Request azimuth/heading |
+| `COMMS.ATC_INBOUND` | `wMsgLeaderInbound` | 4105 | Report inbound to airfield |
+| `COMMS.ATC_ABORT_INBOUND` | `wMsgLeaderAbortInbound` | 4106 | Abort inbound approach |
+| `COMMS.ATC_REQUEST_LANDING` | `wMsgLeaderRequestLanding` | 4107 | Request landing clearance |
+| `COMMS.ATC_TAXI_FOR_TAKEOFF` | `wMsgLeaderRequestTaxiForTakeoff` | 4108 | Request taxi for takeoff |
+| `COMMS.ATC_TAXI_TO_PARKING` | `wMsgLeaderRequestTaxiToParking` | 4109 | Request taxi to parking |
+| `COMMS.ATC_TOWER_TAKEOFF` | `wMsgLeaderTowerRequestTakeOff` | 4110 | Tower takeoff request |
+| `COMMS.ATC_INBOUND_STRAIGHT` | `wMsgLeaderInboundStraight` | 4111 | Inbound for straight-in approach |
+| `COMMS.ATC_APPROACH_OVERHEAD` | `wMsgLeaderApproachOverhead` | 4112 | Request overhead approach |
+| `COMMS.ATC_APPROACH_STRAIGHT` | `wMsgLeaderApproachStraight` | 4113 | Request straight-in approach |
+| `COMMS.ATC_APPROACH_INSTRUMENT` | `wMsgLeaderApproachInstrument` | 4114 | Request instrument approach |
+
+#### Carrier ATC
+
+| Intent ID | DCS ID | wmsg_id | Description |
+|-----------|--------|---------|-------------|
+| `COMMS.CARRIER_INBOUND` | `wMsgLeaderInboundCarrier` | 4188 | Report inbound to carrier |
+| `COMMS.CARRIER_CONFIRM_LANDING` | `wMsgLeaderConfirmLandingOnCarrier` | 4189 | Confirm landing on carrier |
+| `COMMS.CARRIER_REQUEST_LAUNCH` | `wMsgLeaderRequestLaunchCarrier` | 4190 | Request catapult launch |
+| `COMMS.CARRIER_REQUEST_INBOUND` | `wMsgLeaderRequestInboundCarrier` | 4191 | Request inbound clearance |
+| `COMMS.CARRIER_DECLARE_EMERGENCY` | `wMsgLeaderDeclareEmergencyCarrier` | 4192 | Declare emergency |
+| `COMMS.CARRIER_FUEL_STATE` | `wMsgLeaderFuelStateCarrier` | 4193 | Report fuel state |
+| `COMMS.CARRIER_REQUEST_MARSHALL` | `wMsgLeaderRequestMarshallCarrier` | 4194 | Request marshall stack entry |
+| `COMMS.CARRIER_MARSHALL_AT_ANGELS` | `wMsgLeaderMarshallAtAngelsCarrier` | 4195 | Marshall at specified angels |
+| `COMMS.CARRIER_COMMENCING` | `wMsgLeaderCommencingCarrier` | 4196 | Commencing approach |
+| `COMMS.CARRIER_PLATFORM` | `wMsgLeaderPlatformCarrier` | 4197 | Report at platform |
+| `COMMS.BALL_CALL` | `wMsgLeaderHornetBall` | 4198 | Ball call (LSO) |
+| `COMMS.CARRIER_CLARA_BALL` | `wMsgLeaderClaraBall` | 4199 | Clara/no ball call |
+| `COMMS.CARRIER_WAVEOFF` | `wMsgLeaderWaveoffCarrier` | 4200 | Waveoff |
+| `COMMS.CARRIER_BOLTER` | `wMsgLeaderBolterCarrier` | 4201 | Report bolter |
+| `COMMS.CARRIER_TAXI_TO_CAT` | `wMsgLeaderRequestTaxiToCatCarrier` | 4202 | Request taxi to catapult |
+| `COMMS.CARRIER_REQUEST_TAKEOFF` | `wMsgLeaderRequestTakeoffCarrier` | 4203 | Request takeoff |
+| `COMMS.CARRIER_ABORT_TAKEOFF` | `wMsgLeaderAbortTakeoffCarrier` | 4204 | Abort takeoff |
+
+> **Source**: All wmsg_ids from `third_party/VAICOM-Community/VAICOM/Database/DcsMessageTable.cs`
+
+# Part A — Comms Intents
 
 ### Air-to-air / ATC intents (12)
 

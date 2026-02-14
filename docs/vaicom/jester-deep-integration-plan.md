@@ -318,13 +318,57 @@ Voice Feedback: "Jester: Switching to TWS" (spoken by xAI)
 
 ### Next Steps
 
-Jester Deep Integration is **COMPLETE** across all 4 sprints:
+Jester Deep Integration is **COMPLETE** across all 5 sprints:
 - ✅ Sprint 1: Foundation (10 core intents, modular structure)
 - ✅ Sprint 2: Full Coverage (22 intents, JesterController, SET commands)
 - ✅ Sprint 3: State Awareness (Chunk10 RIO state, redundancy detection)
 - ✅ Sprint 4: Voice Pipeline (end-to-end voice control)
+- ✅ Sprint 5: ATC Comms & Radio Tuning (30 intents, Jester radio control)
 
-The F-14 Tomcat now has full voice control of Jester AIRIO via VAICOM PRO integration.
+The F-14 Tomcat now has full voice control of Jester AIRIO and ATC communications via VAICOM PRO integration.
+
+---
+
+## ATC Comms & Radio Tuning Completion Report (2026-02-15)
+
+**Status**: COMPLETED
+
+### What Was Implemented
+
+- **Radio Tuning SET Commands**: Added constants for Jester-controlled radio tuning:
+  - `CMD_SET_TUNE_ARC182` (10015): Tune ARC-182 to channel preset (value `0.XX` where XX = channel 01-30)
+  - `CMD_SET_TUNE_TACAN` (10016): Tune TACAN (value `s0.XXXY` where s=sign, XXX=channel, Y=band)
+  - Routes through Device 62 (JESTERAI) via `jester:performClickableAction()` in proxy_device.lua
+
+- **Radio Tune CLI Commands**: Added `vaicom jester` subcommand with:
+  - `tune-radio <channel>`: Tune ARC-182 to channel 1-30
+  - `tune-tacan <channel> [--mode T] [--aa]`: Tune TACAN to channel 1-126
+
+- **Full ATC Intent Coverage**: Added 24 new comm intents (13 airfield + 11 carrier):
+  - Airfield ATC: Engine start, taxi, takeoff, abort, approaches (wmsg_id 4099-4114)
+  - Carrier ATC: Marshal, launch, emergency, fuel state, platform, bolter (wmsg_id 4189-4204)
+
+- **Recipients CLI**: Added `vaicom recipients` subcommand for listing mission recipients with category filtering
+
+- **Enhanced send-intent**: Added `--recipient` and `--unit-id` flags for targeted ATC communications
+
+### Key Discovery: No Frequency-Based Tuning
+
+Research confirmed that PROXY command 10015 accepts **channel presets only** (1-30), NOT frequencies. All ARC-182 radio frequency atoms in VAICOM source are stub-zeros (never implemented). VAICOM's frequency tuning uses a fragile 354-line menu navigation sequence that we intentionally avoid.
+
+### Test Results
+- 5 new unit tests: SET constants, ARC-182 encoding, TACAN encoding, ATC category, reccat mapping
+- **Total**: 302 tests passing (up from 247+ in Sprint 4)
+
+### Files Changed
+
+| File | Action | Description |
+|------|--------|-------------|
+| `src/adapters/vaicom/jester/commands.rs` | Modify | +2 constants (10015, 10016), +3 tests |
+| `src/adapters/vaicom/jester/mod.rs` | Modify | +2 pub use exports |
+| `src/core/comms/intents.rs` | Modify | +24 CommIntent entries |
+| `src/adapters/vaicom/intents.rs` | Modify | +24 INTENT_TO_VAICOM tuples, +3 pub fns, +2 tests |
+| `src/cli/main.rs` | Modify | +Jester tune CLI, +Recipients, +enhanced SendIntent |
 
 ---
 

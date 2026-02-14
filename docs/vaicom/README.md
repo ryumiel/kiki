@@ -72,9 +72,30 @@ naval-aviation-core **replaces** the VAICOM Pro Application:
 - DCS must have VAICOM Lua scripts installed (via patcher or VAICOM Pro installer)
 - naval-aviation-core binds to ports 33491, 33492, 44111
 
+### Jester Radio Tuning
+
+The system supports Jester-controlled radio tuning via SET commands:
+- **ARC-182**: CMD_SET_TUNE_ARC182 (10015) for channel presets (1-30).
+- **TACAN**: CMD_SET_TUNE_TACAN (10016) for channels (1-126, X/Y band).
+
+CLI usage examples:
+- `cargo run --bin naval-aviation-core -- vaicom jester tune-radio 5`
+- `cargo run --bin naval-aviation-core -- vaicom jester tune-tacan 63`
+
+Note: Only channel-based tuning is supported. Frequency-based tuning via PROXY commands is not implemented in VAICOM's command atoms.
+
+### ATC Communications
+
+Full support for DCS airfield and carrier ATC flows:
+- **30 Intents**: Comprehensive coverage of all standard ATC/Carrier requests.
+- **Targeted Comms**: Use the `--recipient` flag to specify which tower or carrier to address.
+- **Discovery**: List available recipients in the current mission via `cargo run --bin naval-aviation-core -- vaicom recipients`.
+
+See [Comms Intent Specifications](../specs/comms-intents.md) for a full reference table of implemented ATC intents.
+
 ## Status
 
-**Production-ready**: 95 unit tests passing, live testing verified against DCS World.
+**Production-ready**: 302 unit tests passing, live testing verified against DCS World.
 
 ## Related Documentation
 

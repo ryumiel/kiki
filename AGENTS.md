@@ -26,7 +26,11 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
      - Config files are stored in `<app-data>/config/` (`.env` for API keys, `settings.json` for preferences)
 - **VAICOM CLI**: Send commands to DCS and check VAICOM status:
      - **List intents**: `cargo run --bin naval-aviation-core -- vaicom list-intents`
-     - **Send intent**: `cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.GROUND_POWER_ON`
+     - **List recipients**: `cargo run --bin naval-aviation-core -- vaicom recipients` (with `--category ATC` filter option)
+     - **Send intent**: `cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.GROUND_POWER_ON` (supports `--recipient` and `--unit-id` flags)
+     - **Send intent with recipient**: `cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.ATC_INBOUND --recipient "Batumi Tower"`
+     - **Tune radio (Jester)**: `cargo run --bin naval-aviation-core -- vaicom jester tune-radio 5`
+     - **Tune TACAN (Jester)**: `cargo run --bin naval-aviation-core -- vaicom jester tune-tacan 63`
      - **Check status**: `cargo run --bin naval-aviation-core -- vaicom status`
 - **Environment**: API keys can be set via CLI (recommended) or by manually editing `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed. See [App Data Directories](docs/getting-started.md#app-data-directories) for `JARVIS_DATA_DIR` and `JARVIS_DEV` configuration.
 
