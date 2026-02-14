@@ -1,8 +1,11 @@
 use crate::contracts::{
     ChecklistStatus, OverlayPayload, OverlaySeverity, OverlayStatus, CONTRACT_VERSION,
 };
+use tokio::sync::broadcast;
 
-pub struct Overlay;
+pub struct Overlay {
+    tx: Option<broadcast::Sender<OverlayPayload>>,
+}
 
 pub struct OverlayCard {
     recipient: String,
@@ -14,7 +17,11 @@ pub struct OverlayCard {
 
 impl Overlay {
     pub fn new() -> Self {
-        Self
+        Self { tx: None }
+    }
+
+    pub fn with_sender(tx: broadcast::Sender<OverlayPayload>) -> Self {
+        Self { tx: Some(tx) }
     }
 
     pub fn render_card(&self, card: OverlayCard) {
@@ -48,8 +55,8 @@ impl Overlay {
     }
 
     fn emit(&self, payload: OverlayPayload) {
-        if let Ok(json) = serde_json::to_string(&payload) {
-            println!("OVERLAY {}", json);
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(payload);
         }
     }
 }
