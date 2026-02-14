@@ -78,7 +78,6 @@ export function AudioPttTab({
   const [inputVolume, setInputVolume] = useState(70);
   const [outputVolume, setOutputVolume] = useState(80);
   const [audioLevel, setAudioLevel] = useState(0);
-  const [playingSample, setPlayingSample] = useState(false);
   const [sampleError, setSampleError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -108,7 +107,6 @@ export function AudioPttTab({
   }, [audioCaptureStatus?.is_running]);
 
   const handlePlaySample = async () => {
-    setPlayingSample(true);
     setSampleError(null);
     try {
       const settings = await invoke<Settings>("get_settings");
@@ -121,8 +119,6 @@ export function AudioPttTab({
       const errorMsg = String(e);
       setSampleError(errorMsg);
       setTimeout(() => setSampleError(null), 10000);
-    } finally {
-      setPlayingSample(false);
     }
   };
 
@@ -283,10 +279,10 @@ export function AudioPttTab({
           <button 
             className="control-btn"
             onClick={handlePlaySample} 
-            disabled={playingSample || !selectedOutputDevice}
+            disabled={!selectedOutputDevice}
             style={{ marginTop: '8px', width: '100%', padding: '6px', cursor: 'pointer' }}
           >
-            {playingSample ? "Playing..." : "Play Sample"}
+            Play Sample
           </button>
           {sampleError && (
             <div style={{ color: '#f44336', fontSize: '12px', marginTop: '4px' }}>

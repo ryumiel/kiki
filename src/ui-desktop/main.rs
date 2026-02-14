@@ -15,7 +15,10 @@ mod vr;
 #[cfg(windows)]
 mod vr_bridge;
 
-use audio::{AudioCapture, AudioCaptureStatus, AudioPlayback};
+use audio::{
+    resample_to_device_rate, AudioCapture, AudioCaptureStatus, AudioLane, AudioMixer, SfxBank,
+    SfxId,
+};
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{runtime::AudioPlaybackSink, CoreRuntime, CoreRuntimeConfig};
 use parking_lot::Mutex;
@@ -41,24 +44,24 @@ use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
 use ogg::PacketReader;
 use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate};
 
-struct PlaybackHandle {
-    inner: Arc<Mutex<AudioPlayback>>,
+struct MixerHandle {
+    mixer: Arc<Mutex<AudioMixer>>,
 }
 
-impl AudioPlaybackSink for PlaybackHandle {
+impl AudioPlaybackSink for MixerHandle {
     fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        let playback = self.inner.lock();
-        playback.write_samples(pcm16_bytes)
+        let mixer = self.mixer.lock();
+        mixer.write_samples(AudioLane::Agent, pcm16_bytes)
     }
 
     fn finish(&self) {
-        let playback = self.inner.lock();
-        playback.finish();
+        let mixer = self.mixer.lock();
+        mixer.finish(AudioLane::Agent);
     }
 
     fn flush(&self) {
-        let playback = self.inner.lock();
-        playback.flush();
+        let mixer = self.mixer.lock();
+        mixer.flush(AudioLane::Agent);
     }
 }
 
@@ -66,7 +69,8 @@ struct AppState {
     process_manager: Arc<ProcessManager>,
     shutdown_tx: broadcast::Sender<()>,
     audio_capture: Arc<AudioCapture>,
-    audio_playback: Arc<Mutex<AudioPlayback>>,
+    audio_mixer: Arc<Mutex<AudioMixer>>,
+    sfx_bank: Arc<Mutex<SfxBank>>,
     ptt_handler: Arc<PttHandler>,
     bridge_client: Arc<TokioMutex<BridgeClient>>,
     core_runtime: Arc<RwLock<CoreRuntime>>,
@@ -74,6 +78,12 @@ struct AppState {
 }
 
 const VOICE_SAMPLE_CHANNELS: u16 = 1;
+const VOICE_SAMPLE_RATE: u32 = 48_000;
+
+fn resolve_sfx_dir() -> PathBuf {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir.join("../../sound_effect_source")
+}
 
 fn ptt_binding_to_config(binding: PttBinding) -> PttBindingConfig {
     PttBindingConfig {
@@ -264,26 +274,21 @@ fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, String> {
     decode_ogg_opus_pcm16_mono_48khz(file)
 }
 
-const VOICE_SAMPLE_RATE: u32 = 48000;
-
 #[tauri::command]
-fn play_voice_sample(voice_id: String, device_name: Option<String>) -> Result<(), String> {
+fn play_voice_sample(
+    state: State<AppState>,
+    voice_id: String,
+    _device_name: Option<String>,
+) -> Result<(), String> {
     let normalized_voice_id = voice_id.trim();
     if normalized_voice_id.is_empty() {
         return Err("Voice ID cannot be empty".to_string());
     }
 
-    let samples = load_voice_sample_bytes(normalized_voice_id)?;
-
-    let playback = AudioPlayback::with_source_rate(device_name, VOICE_SAMPLE_RATE)
-        .map_err(|error| format!("Failed to create playback: {error}"))?;
-    playback
-        .write_samples(&samples)
-        .map_err(|error| format!("Failed to write samples: {error}"))?;
-    playback.finish();
-
-    let duration_secs = samples.len() as f64 / (2.0 * VOICE_SAMPLE_RATE as f64);
-    std::thread::sleep(std::time::Duration::from_secs_f64(duration_secs + 0.2));
+    let pcm16 = load_voice_sample_bytes(normalized_voice_id)?;
+    let mixer = state.audio_mixer.lock();
+    let f32_samples = resample_to_device_rate(&pcm16, VOICE_SAMPLE_RATE, mixer.device_sample_rate());
+    mixer.play_oneshot(AudioLane::System, &f32_samples);
 
     Ok(())
 }
@@ -369,12 +374,20 @@ fn set_output_device(state: State<AppState>, device_name: String) -> Result<(), 
         Some(device_name.clone())
     };
 
-    let new_playback = AudioPlayback::new(selected_device)
+    let new_mixer = AudioMixer::new(selected_device.as_deref())
         .map_err(|e| format!("Failed to set output device: {}", e))?;
+    let new_sfx_bank = SfxBank::load(&resolve_sfx_dir(), new_mixer.device_sample_rate())
+        .map_err(|e| format!("Failed to reload sound effects: {}", e))?;
 
-    let mut playback = state.audio_playback.lock();
-    playback.stop();
-    *playback = new_playback;
+    {
+        let mut mixer = state.audio_mixer.lock();
+        *mixer = new_mixer;
+    }
+    {
+        let mut sfx_bank = state.sfx_bank.lock();
+        *sfx_bank = new_sfx_bank;
+    }
+
     Ok(())
 }
 
@@ -673,9 +686,12 @@ fn main() {
 
             let process_manager = Arc::new(ProcessManager::new(workspace_path)?);
             let audio_capture = Arc::new(AudioCapture::new());
-            let audio_playback = Arc::new(Mutex::new(
-                AudioPlayback::new(None).expect("Failed to create audio playback"),
-            ));
+            let initial_mixer =
+                AudioMixer::new(None).expect("Failed to create lane-based audio mixer");
+            let initial_sfx_bank = SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
+                .expect("Failed to load sound effect bank");
+            let audio_mixer = Arc::new(Mutex::new(initial_mixer));
+            let sfx_bank = Arc::new(Mutex::new(initial_sfx_bank));
             let ptt_handler = Arc::new(PttHandler::new());
 
             match settings::get_settings() {
@@ -689,8 +705,8 @@ fn main() {
 
             let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));
 
-            let playback_handle = Arc::new(PlaybackHandle {
-                inner: audio_playback.clone(),
+            let playback_handle = Arc::new(MixerHandle {
+                mixer: audio_mixer.clone(),
             });
             tauri::async_runtime::block_on(async {
                 let mut rt = core_runtime.write().await;
@@ -708,6 +724,8 @@ fn main() {
             let ptt_events = ptt_handler.get_event_rx();
             let bridge_events = bridge_client.clone();
             let audio_capture_for_ptt = audio_capture.clone();
+            let audio_mixer_for_ptt = audio_mixer.clone();
+            let sfx_bank_for_ptt = sfx_bank.clone();
             let app_for_ptt = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -722,6 +740,12 @@ fn main() {
 
                     match event {
                         PttEvent::Pressed(channel) => {
+                            if let Some(ptt_sfx) = sfx_bank_for_ptt.lock().get(SfxId::PttPushed) {
+                                audio_mixer_for_ptt
+                                    .lock()
+                                    .play_oneshot(AudioLane::Sfx, ptt_sfx);
+                            }
+
                             if !audio_capture_for_ptt.is_running() {
                                 match audio_capture_for_ptt.start(None) {
                                     Ok(()) => {
@@ -813,7 +837,8 @@ fn main() {
                 process_manager,
                 shutdown_tx,
                 audio_capture,
-                audio_playback,
+                audio_mixer,
+                sfx_bank,
                 ptt_handler,
                 bridge_client,
                 core_runtime,
