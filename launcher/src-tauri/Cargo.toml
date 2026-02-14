@@ -36,8 +36,8 @@ ogg = "0.9"
 naval_aviation_core = { package = "naval-aviation-core", path = "../../" }
 jarvis-utils = { path = "../../jarvis-utils" }
 
-[target.'cfg(windows)'.dependencies.vr-compositor]
-path = "../../vr-compositor"
+[target.'cfg(windows)'.dependencies.jarvis-vr]
+path = "../../jarvis-vr"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

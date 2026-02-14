@@ -1,5 +1,5 @@
 [workspace]
-members = ["jarvis-utils", "launcher/src-tauri", "vr-compositor"]
+members = ["jarvis-utils", "jarvis-vr", "launcher/src-tauri", "vr-compositor"]
 resolver = "2"
 
 [package]

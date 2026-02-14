@@ -32,6 +32,12 @@ pub struct TranscriptEvent {
     pub timestamp: u64,
 }
 
+#[derive(Clone, Debug)]
+struct RadioMessage {
+    sender: String,
+    text: String,
+}
+
 const DCS_BIOS_MULTICAST: &str = "239.255.50.10";
 const DCS_BIOS_PORT: u16 = 5010;
 const WS_SERVER_PORT: u16 = 7200;
@@ -198,12 +204,22 @@ impl CoreRuntime {
         shutdown_rx: broadcast::Receiver<()>,
     ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>, Arc<AtomicBool>, broadcast::Sender<OverlayPayload>, broadcast::Sender<TranscriptEvent>, broadcast::Sender<String>) {
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
+        let (radio_message_tx, mut radio_message_rx) = mpsc::channel::<RadioMessage>(32);
         let (overlay_tx, _) = broadcast::channel::<OverlayPayload>(64);
         let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, config.vaicom_mode, overlay_tx.clone())));
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
         let (agent_status_tx, _) = broadcast::channel::<String>(16);
         let agent_connected = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
+
+        // Spawn radio message processing task
+        let radio_runtime = runtime.clone();
+        handles.push(tokio::spawn(async move {
+            while let Some(msg) = radio_message_rx.recv().await {
+                let rt = radio_runtime.write().await;
+                rt.overlay.render_subtitle(&format!("[{}] {}", msg.sender, msg.text), OverlaySeverity::Info);
+            }
+        }));
 
         let dcs_lua_command_rx = if config.vaicom_mode {
             match VaicomClient::new().await {
@@ -232,13 +248,13 @@ impl CoreRuntime {
                     }));
 
                     let vaicom_shutdown = shutdown_rx.resubscribe();
-                    let vaicom_overlay_tx = overlay_tx.clone();
+                    let vaicom_radio_tx = radio_message_tx.clone();
                     handles.push(tokio::spawn(run_vaicom_manager(
                         vaicom_client,
                         command_rx,
                         state_rx,
                         event_rx,
-                        vaicom_overlay_tx,
+                        vaicom_radio_tx,
                         vaicom_shutdown,
                     )));
 
@@ -279,10 +295,10 @@ impl CoreRuntime {
         handles.push(tokio::spawn(run_http_server(http_runtime, http_agent_connected, http_shutdown)));
 
         let dcs_lua_shutdown = shutdown_rx.resubscribe();
-        let dcs_lua_overlay_tx = overlay_tx.clone();
+        let dcs_lua_radio_tx = radio_message_tx.clone();
         handles.push(tokio::spawn(run_dcs_lua_server(
             dcs_lua_shutdown,
-            dcs_lua_overlay_tx,
+            dcs_lua_radio_tx,
             dcs_lua_command_rx,
         )));
 
@@ -326,7 +342,7 @@ async fn run_vaicom_manager(
     mut command_rx: mpsc::Receiver<DcsCommand>,
     mut state_rx: mpsc::Receiver<VaicomState>,
     mut event_rx: mpsc::Receiver<crate::dcs_lua::protocol::MessagePayload>,
-    overlay_tx: broadcast::Sender<OverlayPayload>,
+    radio_tx: mpsc::Sender<RadioMessage>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
     use crate::vaicom::{VaicomRadioState, RecipientRegistry};
@@ -420,13 +436,10 @@ async fn run_vaicom_manager(
             }
             Some(msg) = event_rx.recv() => {
                  let sender = msg.sender.as_deref().unwrap_or("Unknown");
-                 let subtitle = OverlayPayload::Subtitle {
-                    version: CONTRACT_VERSION.to_string(),
-                    text: format!("[{}] {}", sender, msg.text),
-                    severity: Some(OverlaySeverity::Info),
-                    trace_id: None,
-                };
-                let _ = overlay_tx.send(subtitle);
+                 let _ = radio_tx.send(RadioMessage {
+                     sender: sender.to_string(),
+                     text: msg.text.clone(),
+                 }).await;
             }
             _ = shutdown.recv() => {
                 println!("[VAICOM] Shutting down manager.");
@@ -763,7 +776,7 @@ async fn handle_agent_connection(
 
 async fn run_dcs_lua_server(
     shutdown: broadcast::Receiver<()>,
-    overlay_tx: broadcast::Sender<OverlayPayload>,
+    radio_tx: mpsc::Sender<RadioMessage>,
     command_rx: mpsc::Receiver<DcsCommand>,
 ) {
     let (event_tx, mut event_rx) = mpsc::channel::<DcsEvent>(32);
@@ -803,13 +816,10 @@ async fn run_dcs_lua_server(
                 let sender = payload.sender.as_deref().unwrap_or("Unknown");
                 println!("[DCS-Lua] Message from {}: {}", sender, payload.text);
 
-                let subtitle = OverlayPayload::Subtitle {
-                    version: CONTRACT_VERSION.to_string(),
-                    text: format!("[{}] {}", sender, payload.text),
-                    severity: Some(OverlaySeverity::Info),
-                    trace_id: None,
-                };
-                let _ = overlay_tx.send(subtitle);
+                let _ = radio_tx.send(RadioMessage {
+                    sender: sender.to_string(),
+                    text: payload.text.clone(),
+                }).await;
             }
         }
     }

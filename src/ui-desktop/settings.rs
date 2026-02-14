@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::ptt::handler::PttChannel;
-use crate::vr_settings::VrSettings;
+use jarvis_vr::VrSettings;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Settings {
