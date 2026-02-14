@@ -2,7 +2,7 @@
 
 > **Status:** Superseded by OpenXR API Layer (see `.sisyphus/plans/vr-compositor.md` and `.sisyphus/plans/openxr-layer.md`)
 > **Priority:** LOW (post-MVP)
-> **Component:** src/ui-desktop/vr/, vr-overlay-layer/ (new C++ project)
+> **Component:** `jarvis-vr/src/`, `openxr-layer/` (C++ OpenXR API layer)
 > 
 > The SteamVR/OpenVR approach documented below is superseded. See `.sisyphus/plans/vr-compositor.md` and `.sisyphus/plans/openxr-layer.md` for the current OpenXR implementation plan.
 
@@ -156,10 +156,11 @@ HKEY_LOCAL_MACHINE\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit
 
 ## Current State
 
-The VR overlay module is **stubbed** in `src/ui-desktop/vr/overlay.rs`:
-- `SteamVrOverlay` struct with no-op methods
-- `is_available()` returns `false`
-- Build succeeds, VR functionality deferred
+The VR overlay system is **fully implemented** via the OpenXR API layer approach:
+- VR runtime extracted to standalone `jarvis-vr/` crate (`VrOverlayHandle`, `VrOverlay`, `VrBridge`)
+- Atlas rendering and shared memory in `vr-compositor/`
+- OpenXR implicit API layer in `openxr-layer/` (C++)
+- The original SteamVR/OpenVR stubs have been removed
 
 ## Technical References
 

@@ -1,0 +1,71 @@
+# jarvis-vr
+
+## Purpose
+
+`jarvis-vr` is the VR runtime wrapper for Jarvis. It provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread, bridging the async Tauri launcher with the !Send COM/DirectWrite dependencies in `vr-compositor`.
+
+This crate was extracted from `src/ui-desktop/` to isolate VR-specific code into a standalone workspace member.
+
+## Public API
+
+### Exported types
+
+- `VrOverlayHandle` (Windows) — Send+Sync handle for the VR overlay thread. Receives `OverlayPayload` via bounded channel and manages lifecycle.
+- `VrOverlay` (Windows) — High-level overlay wrapper delegating to `VrBridge`.
+- `VrSettings` — Configuration for VR zone layout, themes, and widget behavior. Cross-platform (used by settings UI).
+- `ZoneConfig` — Per-zone configuration (anchor, enabled, max widgets).
+- `StyleOverridesConfig` — User style overrides (colors, fonts, opacity).
+
+### Threading model
+
+`VrOverlayHandle` spawns a dedicated OS thread:
+
+```
+Caller thread (async Tauri)
+     │
+     ▼ VrOverlayHandle::send(payload) — try_send on bounded sync_channel(64)
+VR Thread
+     │
+     ├─ recv_timeout(50ms) — blocks without busy-waiting
+     ├─ Drain remaining messages (preserves throughput)
+     ├─ VrOverlay::update(payload) → VrBridge renders to atlas + SHM
+     └─ VrOverlay::tick() every 250ms (auto-dismiss, re-render)
+```
+
+**Backpressure**: If the channel is full (64 messages), `send()` returns `TrySendError::Full` and the payload is dropped. At 250ms tick rate, this represents ~16 seconds of stall before any data loss.
+
+**Shutdown**: `VrOverlayHandle` implements `Drop`. Field declaration order ensures `tx` drops before `thread`, disconnecting the channel. The thread sees `RecvTimeoutError::Disconnected`, drains remaining messages, and exits. `Drop` joins the thread (ignoring panics).
+
+## Dependencies
+
+- `naval-aviation-core` — For `OverlayPayload` contract type
+- `vr-compositor` (Windows only) — For `VrBridge`, atlas rendering, `ShmProducer`
+
+## Build & Test
+
+```powershell
+# Build (cross-platform — VR code is cfg(windows)-gated)
+cargo build -p jarvis-vr
+
+# Tests (24 tests: VrBridge + VrSettings + Send/Sync compile checks)
+cargo test -p jarvis-vr
+```
+
+## Integration
+
+The launcher (`launcher/src-tauri/`) depends on `jarvis-vr` and wires it into the overlay event flow:
+
+1. Core creates `broadcast::channel<OverlayPayload>(64)` in `CoreRuntime`
+2. Launcher subscribes to the broadcast and creates `VrOverlayHandle::new(&vr_settings)`
+3. On each received payload, launcher calls `vr_handle.send(payload)`
+4. VR thread processes payloads → VrBridge renders → ShmProducer publishes
+5. OpenXR API layer (`openxr-layer/`) reads SHM and submits quad layers
+
+See [Architecture Overview](../docs/arch/overview.md) for the system-level VR overlay pipeline diagram.
+
+## Related
+
+- [vr-compositor](../vr-compositor/README.md) — Standalone atlas rendering and SHM library
+- [VR Overlay SHM IPC](../docs/ipc/vr-overlay-shmem.md) — Shared memory protocol
+- [VR Widget Zone Layout](../docs/design/VrWidgetZoneLayout.md) — Zone configuration design
+- [OpenXR Layer](../openxr-layer/) — SHM consumer (C++ OpenXR API layer)

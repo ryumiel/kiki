@@ -8,7 +8,7 @@ High-level goal: publish the latest VR overlay visual state as **(atlas pixels +
 OverlayPayload (Core event)
   │
   ▼
-Launcher VrBridge (src/ui-desktop/vr_bridge.rs)
+jarvis-vr VrBridge (jarvis-vr/src/vr_bridge.rs)
   │  - fetch current VrSettings (zones, themes)
   │  - resolve widget -> ZoneConfig
   │  - compute layouts using zone_layout.rs

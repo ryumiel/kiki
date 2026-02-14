@@ -2,7 +2,7 @@
 
 > **Status:** Draft
 > **Priority:** HIGH
-> **Component:** `vr-compositor/src/layout.rs`, `src/ui-desktop/vr_bridge.rs`, `launcher/`
+> **Component:** `vr-compositor/src/layout.rs`, `jarvis-vr/src/vr_bridge.rs`, `launcher/`
 
 ## Problem
 

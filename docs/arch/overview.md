@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** February 13, 2026 (OpenXR API layer implemented)
+> **Last Updated:** February 14, 2026 (jarvis-vr extraction and overlay channel hardening)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Jarvis".
 
@@ -16,7 +16,7 @@ The system follows a **Library + wrappers architecture** with a separate AI orch
    - Wrapped by **Headless CLI** (binary in `src/cli/`).
 2. **Agent Service** (`agent-service/`) - Node/TypeScript service handling voice agent, intent recognition, and AI orchestration.
 
-On Windows, the launcher also contains a VR overlay bridge that can publish the latest overlay visuals (atlas + layout) to named shared memory for the OpenXR API layer (`openxr-layer/`).
+On Windows, the `jarvis-vr` crate provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread. It receives overlay payloads from the Core via the launcher, renders them to an atlas using `vr-compositor`, and publishes the result to named shared memory for the OpenXR API layer (`openxr-layer/`).
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -52,9 +52,8 @@ On Windows, the launcher also contains a VR overlay bridge that can publish the 
 
 Audio Streaming: WS:8080 (PTT-gated audio from Launcher to Agent)
 
-VR Overlay (Windows): SHM Local\\JarvisVROverlay (atlas + layout; consumed by `openxr-layer/`)
+VR Overlay (Windows): Core → Launcher → jarvis-vr → SHM Local\\JarvisVROverlay → openxr-layer
 Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md).
-Data Flow: `vr-compositor` (SHM producer) → `openxr-layer` (SHM consumer) → OpenXR runtime (quad layers)
 ```
 
 ---
@@ -138,6 +137,39 @@ Key design decisions:
 - **System Lane**: Plays voice samples for settings verification. Pre-resampled at decode time.
 - **Volume Control**: Per-lane volume (0.0-1.0) is multiplied by the master `output_volume` setting.
 - **Non-blocking**: All playback methods return immediately; mixing happens in the high-priority `cpal` audio callback.
+
+## VR Overlay Pipeline
+
+On Windows, the Core produces overlay events (`OverlayPayload`) which are rendered into a VR-ready atlas and published to shared memory for the OpenXR API layer. The `jarvis-vr` crate owns the VR runtime, isolating `!Send` COM/DirectWrite dependencies from the async Tauri context.
+
+```
+CoreRuntime (Overlay::emit)
+     │
+     ▼ broadcast::channel(64)
+Launcher (overlay subscriber)
+     │
+     ▼ VrOverlayHandle::send() — bounded sync_channel(64)
+Dedicated VR Thread (jarvis-vr)
+     │
+     ├─► VrOverlay::update(payload)
+     │       └─► VrBridge: OverlayPayload → VrWidget
+     │               ├─ Zone assignment (3x3 grid)
+     │               ├─ FIFO eviction + auto-dismiss
+     │               ├─ Atlas render (DirectWrite/Direct2D)
+     │               └─ ShmProducer publish (triple-buffered)
+     │
+     └─► VrOverlay::tick() every 250ms
+             └─► Auto-dismiss expired widgets, re-render
+```
+
+Key design decisions:
+- **Core is sole overlay producer**: All overlay events originate from `Overlay::emit()` in the Core library via a typed `broadcast::channel<OverlayPayload>(64)`.
+- **jarvis-vr crate** (`jarvis-vr/`): Standalone workspace crate containing `VrOverlayHandle`, `VrOverlay`, `VrBridge`, and `VrSettings`. Windows-only VR code is `cfg(windows)`-gated.
+- **VrOverlayHandle**: Send+Sync wrapper that spawns a dedicated thread for `VrOverlay` (which is `!Send` due to COM). Uses bounded `sync_channel(64)` with backpressure (drops on full). Implements `Drop` for graceful shutdown via channel disconnect + thread join.
+- **VrBridge**: Translates `OverlayPayload` into `VrWidget` entries, manages zone-based layout (9-anchor grid), enforces FIFO eviction and global widget caps, renders to a 2048x2048 RGBA atlas via DirectWrite, and publishes to shared memory.
+- **Shared memory**: Triple-buffered lock-free SPSC protocol at `Local\JarvisVROverlay`. See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md).
+
+See [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md) for zone configuration and [vr-compositor](../../vr-compositor/README.md) for atlas rendering internals.
 
 ## Authoritative Resources
 

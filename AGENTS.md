@@ -37,10 +37,11 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `src/api/`: HTTP and WebSocket servers for IPC.
 - `src/adapters/`: External integrations (DCS-BIOS, VAICOM, DCS-Lua).
 - `src/cli/`: Headless CLI entry point.
-- `src/ui-desktop/`: Tauri GUI entry point and desktop integration (Audio, PTT, VR).
+- `src/ui-desktop/`: Tauri GUI entry point and desktop integration (Audio, PTT).
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing).
+- `jarvis-vr/`: VR runtime wrapper (VrOverlayHandle, VrOverlay, VrBridge, VrSettings).
 - `vr-compositor/`: Standalone VR overlay compositor (atlas + layout + shared memory + preview).
 - `openxr-layer/`: OpenXR implicit API layer DLL (C++/CMake) — injects VR overlays into DCS World
 - `contracts/`: Authoritative JSON schemas for IPC ([contracts/](contracts/)).

@@ -41,12 +41,15 @@ cargo run -p vr-compositor --bin preview
 cargo run -p vr-compositor --bin preview -- --config path/to/settings.json
 ```
 
-## Integration (Launcher)
+## Integration (Launcher via jarvis-vr)
 
-- Bridge: `src/ui-desktop/vr_bridge.rs` (maps `OverlayPayload` -> `VrWidget`, publishes to shared memory)
-- Wrapper: `src/ui-desktop/vr/overlay.rs`
+The launcher does not use `vr-compositor` directly. Instead, the `jarvis-vr` crate wraps `vr-compositor` and provides the runtime integration:
 
-The bridge is fully wired into the launcher event flow. Overlay payloads from the Agent Service flow through the Core runtime (`src/runtime.rs`) via broadcast channel to a dedicated thread hosting `VrOverlay`, which updates the VR bridge and publishes to shared memory for OpenXR layer consumption.
+- Bridge: `jarvis-vr/src/vr_bridge.rs` (maps `OverlayPayload` → `VrWidget`, renders atlas, publishes to SHM)
+- Overlay: `jarvis-vr/src/vr_overlay.rs` (high-level VrOverlay wrapper over VrBridge)
+- Handle: `jarvis-vr/src/handle.rs` (Send+Sync `VrOverlayHandle` — spawns dedicated thread)
+
+Data flow: Core broadcasts `OverlayPayload` → Launcher subscribes and forwards to `VrOverlayHandle` (bounded `sync_channel(64)`) → dedicated thread calls `VrOverlay::update()` → `VrBridge` renders to atlas and publishes via `ShmProducer` → OpenXR layer reads SHM.
 
 ## Architecture
 

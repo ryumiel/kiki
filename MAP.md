@@ -55,6 +55,9 @@
 - How does VR widget zone placement work? → [docs/design/VrWidgetZoneLayout.md](docs/design/VrWidgetZoneLayout.md)
 - Where is the VR zone layout engine? → [vr-compositor/src/zone_layout.rs](vr-compositor/src/zone_layout.rs)
 - Where is the VR theme system? → [vr-compositor/src/theme.rs](vr-compositor/src/theme.rs)
+- Where is the jarvis-vr crate? → [jarvis-vr/](jarvis-vr/) (VR runtime wrapper: VrOverlayHandle, VrOverlay, VrBridge, VrSettings)
+- Where is VrOverlayHandle (Send+Sync VR wrapper)? → [jarvis-vr/src/handle.rs](jarvis-vr/src/handle.rs)
+- Where is the VrBridge (OverlayPayload → atlas + SHM)? → [jarvis-vr/src/vr_bridge.rs](jarvis-vr/src/vr_bridge.rs)
 - Where are the VR settings configured? → [jarvis-vr/src/vr_settings.rs](jarvis-vr/src/vr_settings.rs)
 - Where is the VR Overlay settings UI? → [launcher/src/components/settings/VrOverlaySettings.tsx](launcher/src/components/settings/VrOverlaySettings.tsx)
 

@@ -29,7 +29,7 @@ This IPC is a shared-memory block (not JSON messages). It exposes three conceptu
 3. Producer writes `LayoutDescriptor` into the layout triple-buffer, then publishes.
 4. Producer updates `heartbeat`.
 
-In the launcher, this is implemented by `src/ui-desktop/vr_bridge.rs` using `vr_compositor::shmem::ShmProducer`.
+In the launcher, this is implemented by `jarvis-vr/src/vr_bridge.rs` using `vr_compositor::shmem::ShmProducer`. The Core broadcasts `OverlayPayload` events, the launcher forwards them to `jarvis-vr::VrOverlayHandle`, and the VR bridge renders widgets to the atlas and publishes to SHM.
 
 ### Consumer acquire
 
