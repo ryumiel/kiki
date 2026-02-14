@@ -56,7 +56,7 @@ struct ZoneState {
 
 impl ZoneState {
     fn new(zone_cfg: ZoneConfig) -> Self {
-        let anchor = anchor_from_str(&zone_cfg.anchor);
+        let anchor = AnchorZone::from_settings_str(&zone_cfg.anchor);
         Self {
             widgets: VecDeque::with_capacity(zone_cfg.max_stack as usize),
             zone_cfg,
@@ -134,7 +134,7 @@ impl VrBridge {
             vertical_offset_m: settings.cylinder_vertical_offset_m,
         };
 
-        let preset = theme_preset_from_str(&settings.theme_preset);
+        let preset = ThemePreset::from_settings_str(&settings.theme_preset);
         let style = preset.base_config();
 
         Ok(Self {
@@ -453,38 +453,6 @@ fn widget_kind(widget: &VrWidget) -> u8 {
     }
 }
 
-/// Map a settings anchor string to [`AnchorZone`].
-fn anchor_from_str(s: &str) -> AnchorZone {
-    match s {
-        "top-left" => AnchorZone::TopLeft,
-        "top-center" => AnchorZone::TopCenter,
-        "top-right" => AnchorZone::TopRight,
-        "middle-left" => AnchorZone::MiddleLeft,
-        "center" => AnchorZone::Center,
-        "middle-right" => AnchorZone::MiddleRight,
-        "bottom-left" => AnchorZone::BottomLeft,
-        "bottom-center" => AnchorZone::BottomCenter,
-        "bottom-right" => AnchorZone::BottomRight,
-        _ => {
-            eprintln!("[VrBridge] Unknown anchor '{s}', defaulting to BottomCenter");
-            AnchorZone::BottomCenter
-        }
-    }
-}
-
-/// Map a settings theme preset string to [`ThemePreset`].
-fn theme_preset_from_str(s: &str) -> ThemePreset {
-    match s {
-        "dark" => ThemePreset::Dark,
-        "cockpit" => ThemePreset::Cockpit,
-        "high_contrast" | "high-contrast" => ThemePreset::HighContrast,
-        _ => {
-            eprintln!("[VrBridge] Unknown theme preset '{s}', defaulting to Dark");
-            ThemePreset::Dark
-        }
-    }
-}
-
 // ── Tests ───────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -604,41 +572,6 @@ mod tests {
             checklist_status_to_vr(ChecklistStatus::Aborted),
             VrChecklistStatus::Aborted
         );
-    }
-
-    // ── anchor / theme mapping ──────────────────────────────────────
-
-    #[test]
-    fn anchor_from_str_all_nine() {
-        assert_eq!(anchor_from_str("top-left"), AnchorZone::TopLeft);
-        assert_eq!(anchor_from_str("top-center"), AnchorZone::TopCenter);
-        assert_eq!(anchor_from_str("top-right"), AnchorZone::TopRight);
-        assert_eq!(anchor_from_str("middle-left"), AnchorZone::MiddleLeft);
-        assert_eq!(anchor_from_str("center"), AnchorZone::Center);
-        assert_eq!(anchor_from_str("middle-right"), AnchorZone::MiddleRight);
-        assert_eq!(anchor_from_str("bottom-left"), AnchorZone::BottomLeft);
-        assert_eq!(anchor_from_str("bottom-center"), AnchorZone::BottomCenter);
-        assert_eq!(anchor_from_str("bottom-right"), AnchorZone::BottomRight);
-    }
-
-    #[test]
-    fn anchor_from_str_unknown_defaults() {
-        assert_eq!(anchor_from_str("nope"), AnchorZone::BottomCenter);
-    }
-
-    #[test]
-    fn theme_preset_mapping() {
-        assert_eq!(theme_preset_from_str("dark"), ThemePreset::Dark);
-        assert_eq!(theme_preset_from_str("cockpit"), ThemePreset::Cockpit);
-        assert_eq!(
-            theme_preset_from_str("high_contrast"),
-            ThemePreset::HighContrast
-        );
-        assert_eq!(
-            theme_preset_from_str("high-contrast"),
-            ThemePreset::HighContrast
-        );
-        assert_eq!(theme_preset_from_str("unknown"), ThemePreset::Dark);
     }
 
     // ── ZoneState unit tests ────────────────────────────────────────

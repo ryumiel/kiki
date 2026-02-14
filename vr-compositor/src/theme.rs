@@ -117,6 +117,23 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
+    /// Parse a theme preset from a settings string.
+    ///
+    /// Accepts: "dark", "cockpit", "high_contrast", "high-contrast".
+    ///
+    /// Falls back to `Dark` for unknown strings with a warning.
+    pub fn from_settings_str(s: &str) -> Self {
+        match s {
+            "dark" => ThemePreset::Dark,
+            "cockpit" => ThemePreset::Cockpit,
+            "high_contrast" | "high-contrast" => ThemePreset::HighContrast,
+            _ => {
+                eprintln!("[vr-compositor] unknown theme preset '{s}', falling back to dark");
+                ThemePreset::Dark
+            }
+        }
+    }
+
     /// Return the base [`StyleConfig`] for this preset.
     pub fn base_config(&self) -> StyleConfig {
         match self {
@@ -361,5 +378,29 @@ mod tests {
         assert!(hc.title_font_size > dark.title_font_size);
         assert!(hc.body_font_size > dark.body_font_size);
         assert!(hc.label_font_size > dark.label_font_size);
+    }
+
+    #[test]
+    fn from_settings_str_all_presets() {
+        assert_eq!(ThemePreset::from_settings_str("dark"), ThemePreset::Dark);
+        assert_eq!(
+            ThemePreset::from_settings_str("cockpit"),
+            ThemePreset::Cockpit
+        );
+        assert_eq!(
+            ThemePreset::from_settings_str("high_contrast"),
+            ThemePreset::HighContrast
+        );
+        assert_eq!(
+            ThemePreset::from_settings_str("high-contrast"),
+            ThemePreset::HighContrast
+        );
+    }
+
+    #[test]
+    fn from_settings_str_unknown_defaults_to_dark() {
+        assert_eq!(ThemePreset::from_settings_str("nope"), ThemePreset::Dark);
+        assert_eq!(ThemePreset::from_settings_str(""), ThemePreset::Dark);
+        assert_eq!(ThemePreset::from_settings_str("invalid"), ThemePreset::Dark);
     }
 }

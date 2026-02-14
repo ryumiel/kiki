@@ -23,6 +23,30 @@ pub enum AnchorZone {
 }
 
 impl AnchorZone {
+    /// Parse an anchor zone from a settings string.
+    ///
+    /// Accepts: "top-left", "top-center", "top-right", "middle-left", "center",
+    /// "middle-right", "bottom-left", "bottom-center", "bottom-right".
+    ///
+    /// Falls back to `BottomCenter` for unknown strings with a warning.
+    pub fn from_settings_str(s: &str) -> Self {
+        match s {
+            "top-left" => AnchorZone::TopLeft,
+            "top-center" => AnchorZone::TopCenter,
+            "top-right" => AnchorZone::TopRight,
+            "middle-left" => AnchorZone::MiddleLeft,
+            "center" => AnchorZone::Center,
+            "middle-right" => AnchorZone::MiddleRight,
+            "bottom-left" => AnchorZone::BottomLeft,
+            "bottom-center" => AnchorZone::BottomCenter,
+            "bottom-right" => AnchorZone::BottomRight,
+            _ => {
+                eprintln!("[vr-compositor] unknown anchor '{s}', falling back to bottom-center");
+                AnchorZone::BottomCenter
+            }
+        }
+    }
+
     fn col_factor(&self) -> f32 {
         match self {
             Self::TopLeft | Self::MiddleLeft | Self::BottomLeft => -1.0,
@@ -348,5 +372,57 @@ mod tests {
         assert!(placements[0].height_m > placements[2].height_m);
         assert!(placements[1].yaw_rad > 0.0);
         assert!(placements[0].yaw_rad < 0.0);
+    }
+
+    // ── from_settings_str parsing ──────────────────────────────────
+
+    #[test]
+    fn from_settings_str_all_nine_zones() {
+        assert_eq!(
+            AnchorZone::from_settings_str("top-left"),
+            AnchorZone::TopLeft
+        );
+        assert_eq!(
+            AnchorZone::from_settings_str("top-center"),
+            AnchorZone::TopCenter
+        );
+        assert_eq!(
+            AnchorZone::from_settings_str("top-right"),
+            AnchorZone::TopRight
+        );
+        assert_eq!(
+            AnchorZone::from_settings_str("middle-left"),
+            AnchorZone::MiddleLeft
+        );
+        assert_eq!(AnchorZone::from_settings_str("center"), AnchorZone::Center);
+        assert_eq!(
+            AnchorZone::from_settings_str("middle-right"),
+            AnchorZone::MiddleRight
+        );
+        assert_eq!(
+            AnchorZone::from_settings_str("bottom-left"),
+            AnchorZone::BottomLeft
+        );
+        assert_eq!(
+            AnchorZone::from_settings_str("bottom-center"),
+            AnchorZone::BottomCenter
+        );
+        assert_eq!(
+            AnchorZone::from_settings_str("bottom-right"),
+            AnchorZone::BottomRight
+        );
+    }
+
+    #[test]
+    fn from_settings_str_unknown_defaults_to_bottom_center() {
+        assert_eq!(
+            AnchorZone::from_settings_str("nope"),
+            AnchorZone::BottomCenter
+        );
+        assert_eq!(AnchorZone::from_settings_str(""), AnchorZone::BottomCenter);
+        assert_eq!(
+            AnchorZone::from_settings_str("invalid"),
+            AnchorZone::BottomCenter
+        );
     }
 }

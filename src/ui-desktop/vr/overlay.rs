@@ -46,3 +46,26 @@ impl Default for VrOverlay {
         Self::new(false)
     }
 }
+
+// Send+Sync Validation Result (Task 3):
+// VrOverlay is NOT Send+Sync due to:
+// - Atlas contains IWICImagingFactory (COM interface with NonNull<c_void>) - !Send
+// - ShmProducer contains *mut ShmBlock and HANDLE - !Sync
+// Decision: Task 2 will use dedicated thread + mpsc channel architecture.
+// See .sisyphus/notepads/vr-wiring-completion/decisions.md for details.
+
+#[cfg(test)]
+mod send_sync_check {
+    // Compile-time assertions removed after validation completed.
+    // Uncommenting these will fail compilation, proving !Send + !Sync:
+    //
+    // fn assert_send<T: Send>() {}
+    // fn assert_sync<T: Sync>() {}
+    //
+    // #[test]
+    // #[cfg(windows)]
+    // fn vr_overlay_is_send_and_sync() {
+    //     assert_send::<super::VrOverlay>();
+    //     assert_sync::<super::VrOverlay>();
+    // }
+}

@@ -192,34 +192,12 @@ impl StyleOverridesJson {
 
 /// Falls back to `BottomCenter` for unrecognised values.
 pub fn anchor_from_str(s: &str) -> AnchorZone {
-    match s {
-        "top-left" => AnchorZone::TopLeft,
-        "top-center" => AnchorZone::TopCenter,
-        "top-right" => AnchorZone::TopRight,
-        "middle-left" => AnchorZone::MiddleLeft,
-        "center" => AnchorZone::Center,
-        "middle-right" => AnchorZone::MiddleRight,
-        "bottom-left" => AnchorZone::BottomLeft,
-        "bottom-center" => AnchorZone::BottomCenter,
-        "bottom-right" => AnchorZone::BottomRight,
-        _ => {
-            eprintln!("[vr-compositor] unknown anchor '{s}', falling back to bottom-center");
-            AnchorZone::BottomCenter
-        }
-    }
+    AnchorZone::from_settings_str(s)
 }
 
 /// Falls back to `Dark` for unrecognised values.
 pub fn theme_preset_from_str(s: &str) -> ThemePreset {
-    match s {
-        "dark" => ThemePreset::Dark,
-        "cockpit" => ThemePreset::Cockpit,
-        "high_contrast" | "high-contrast" => ThemePreset::HighContrast,
-        _ => {
-            eprintln!("[vr-compositor] unknown theme preset '{s}', falling back to dark");
-            ThemePreset::Dark
-        }
-    }
+    ThemePreset::from_settings_str(s)
 }
 
 // ── Tests ───────────────────────────────────────────────────────
