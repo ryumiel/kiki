@@ -780,46 +780,21 @@ fn main() {
                 }
             }
 
-            // Wire VR overlay: dedicated thread + mpsc channel (VrOverlay is !Send)
+            // Wire VR overlay: VrOverlayHandle manages dedicated thread
             #[cfg(windows)]
             {
-                use naval_aviation_core::contracts::OverlayPayload;
-                use naval_aviation_core::transport::AgentEnvelope;
-
                 let vr_settings = settings::get_settings()
                     .map(|s| s.vr.clone())
                     .unwrap_or_default();
 
-                let (overlay_payload_tx, overlay_payload_rx) =
-                    std::sync::mpsc::channel::<OverlayPayload>();
-
-                // VrOverlay is !Send — must be created inside the thread
-                std::thread::spawn(move || {
-                    let mut vr_overlay =
-                        jarvis_vr::VrOverlay::with_settings(&vr_settings);
-                    let mut last_tick = std::time::Instant::now();
-                    loop {
-                        while let Ok(payload) = overlay_payload_rx.try_recv() {
-                            vr_overlay.update(payload);
-                        }
-
-                        if last_tick.elapsed()
-                            >= std::time::Duration::from_millis(250)
-                        {
-                            vr_overlay.tick();
-                            last_tick = std::time::Instant::now();
-                        }
-
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                    }
-                });
+                let vr_handle = jarvis_vr::VrOverlayHandle::new(&vr_settings);
 
                 let mut overlay_rx = overlay_tx.subscribe();
                 tauri::async_runtime::spawn(async move {
                     loop {
                         match overlay_rx.recv().await {
                             Ok(payload) => {
-                                let _ = overlay_payload_tx.send(payload);
+                                let _ = vr_handle.send(payload);
                             }
                             Err(broadcast::error::RecvError::Lagged(n)) => {
                                 eprintln!(
