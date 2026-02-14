@@ -112,27 +112,31 @@ DCS World                                     Jarvis App (Core Library)
 
 ## Audio Playback Pipeline
 
-The Core resamples and plays xAI TTS audio (24kHz PCM16 mono) through the system output device. The Agent Service sends audio using **binary WebSocket frames** (not JSON base64) for efficiency; see [Binary Frame Layout](../ipc/core-agent.md#binary-frame-layout) for the frame structure.
+The Core uses a lane-based `AudioMixer` to support simultaneous playback of multiple audio sources through a single `cpal` output stream. See [Audio Mixer Design](../design/AudioMixer.md) for detailed lane specifications.
 
 ```
-Agent Service                     Core (playback.rs)                 cpal Output
-   │                                  │                                  │
-   │  audio_response (binary frame)   │                                  │
-   ├─────────────────────────────────►│ decode + resample (24k→device)   │
-   │                                  │ push to VecDeque<f32>            │
-   │                                  │                    ──────────────►│ callback
-   │                                  │                    pop per-frame  │ fills buffer
-   │  audio_response (is_final:true)  │                                  │
-   ├─────────────────────────────────►│ finish(): drain leftover,        │
-   │                                  │   zero-pad, reset resampler      │
-   │                                  │   let buffer play out            │
+Agent Service           SFX Bank            Voice Samples
+(Agent Lane)           (SFX Lane)           (System Lane)
+     │                     │                     │
+     ▼                     ▼                     ▼
+┌──────────────┐      ┌──────────────┐      ┌──────────────┐
+│  Agent Lane  │      │   SFX Lane   │      │ System Lane  │
+│ (24k PCM16)  │      │ (48k Opus)   │      │ (48k Opus)   │
+└──────┬───────┘      └──────┬───────┘      └──────┬───────┘
+       │                     │                     │
+       └───────────┬─────────┴───────────┬─────────┘
+                   │                     │
+                   ▼                     ▼
+             Sum + Clamp  ───────────►  cpal Output
 ```
 
 Key design decisions:
-- Audio frames use binary WebSocket frames with 6-byte header (msg_type, sample_rate, flags) followed by raw PCM16 payload.
-- Resampling uses `rubato::SincFixedIn` (480-sample chunks at 24kHz).
-- Buffer lock is held only during final push, not during resampling, to avoid starving the ~10ms audio callback.
-- `finish()` drains remaining samples at end-of-response; `flush()` discards immediately (for PTT interruption).
+- **AudioMixer (mixer.rs)**: Manages 3 fixed lanes (Agent, SFX, System) with per-lane volume control.
+- **Agent Lane**: Plays binary WebSocket frames from agent-service. Resampled at runtime from 24kHz to device rate using `rubato::SincFixedIn`.
+- **SFX Lane**: Plays pre-loaded sound effects (PTT clicks, UI feedback). SFX are pre-resampled at load time to minimize callback latency.
+- **System Lane**: Plays voice samples for settings verification. Pre-resampled at decode time.
+- **Volume Control**: Per-lane volume (0.0-1.0) is multiplied by the master `output_volume` setting.
+- **Non-blocking**: All playback methods return immediately; mixing happens in the high-priority `cpal` audio callback.
 
 ## Authoritative Resources
 

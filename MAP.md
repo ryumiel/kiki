@@ -49,5 +49,7 @@
 - How do I build the OpenXR layer DLL? → `cmake --preset default && cmake --build --preset release` (from [openxr-layer/](openxr-layer/))
 - Where are the voice sample files? → [launcher/src/assets/voices/](launcher/src/assets/voices/) (5 Opus files, `.opus` extension per RFC 7845)
 - How is the AudioPttTab component structured? → [launcher/src/components/audio/AudioPttTab.tsx](launcher/src/components/audio/AudioPttTab.tsx)
-- How does voice sample playback work? → OGG Opus decoding via `opusic-c` + `ogg` in [src/ui-desktop/main.rs](src/ui-desktop/main.rs)
+- How does voice sample playback work? → AudioMixer System lane in [src/ui-desktop/audio/mixer.rs](src/ui-desktop/audio/mixer.rs)
+- How does the audio mixer work? → [docs/design/AudioMixer.md](docs/design/AudioMixer.md)
+- How are sound effects loaded? → [src/ui-desktop/audio/sfx.rs](src/ui-desktop/audio/sfx.rs)
 
