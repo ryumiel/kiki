@@ -4,3 +4,4 @@
 !/target
 !.dcs-backups/
 !.dcs-backups/**
+!.jarvis-dev

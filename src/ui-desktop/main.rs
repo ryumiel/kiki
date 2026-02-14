@@ -726,7 +726,7 @@ fn main() {
             #[allow(unused_variables)]
             let (core_runtime, _handles, agent_connected, overlay_tx, transcript_tx, agent_status_tx) = tauri::async_runtime::block_on(async {
                 CoreRuntime::start_with_runtime(
-                    CoreRuntimeConfig { vaicom_mode: false },
+                    CoreRuntimeConfig { vaicom_mode: true },
                     shutdown_rx,
                 )
                 .await

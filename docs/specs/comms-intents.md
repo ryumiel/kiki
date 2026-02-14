@@ -47,7 +47,9 @@
 
 ---
 
-# Part A — Comms Intents (12 total)
+# Part A — Comms Intents (24 total)
+
+### Air-to-air / ATC intents (12)
 
 You already have full spec sheets for:
 
@@ -56,6 +58,30 @@ You already have full spec sheets for:
 * `COMMS.MARSHAL_CHECKIN`
 
 Below are the **remaining 9** in the same format.
+
+### Ground crew intents (12)
+
+Ground crew commands use VAICOM's `Crew` recipient category, `insert: false` (no communicator), and `messagetype: "mission.player.aicomms"`. All share `wmsg_id: 4174`.
+
+| Intent ID | DCS ID | Parameter | Live Tested |
+|-----------|--------|-----------|-------------|
+| `COMMS.GROUND_POWER_ON` | `wMsgLeaderGroundToggleElecPower` | `[true]` | Yes |
+| `COMMS.GROUND_POWER_OFF` | `wMsgLeaderGroundToggleElecPower` | `[false]` | Yes |
+| `COMMS.GROUND_CHOCKS_PLACE` | `wMsgLeaderGroundToggleWheelChocks` | `[true]` | Yes |
+| `COMMS.GROUND_CHOCKS_REMOVE` | `wMsgLeaderGroundToggleWheelChocks` | `[false]` | Yes |
+| `COMMS.GROUND_CANOPY_OPEN` | `wMsgLeaderGroundToggleCanopy` | `[true]` | Yes |
+| `COMMS.GROUND_CANOPY_CLOSE` | `wMsgLeaderGroundToggleCanopy` | `[false]` | Yes |
+| `COMMS.GROUND_AIR_CONNECT` | `wMsgLeaderGroundToggleAir` | `[true]` | Yes |
+| `COMMS.GROUND_AIR_DISCONNECT` | `wMsgLeaderGroundToggleAir` | `[false]` | Yes |
+| `COMMS.GROUND_REPAIR` | `wMsgLeaderGroundRepair` | (none) | Yes |
+| `COMMS.GROUND_REARM` | `wMsgLeaderRequestRearming` | (none) | Yes |
+| `COMMS.GROUND_SALUTE` | `wMsgLeaderGroundGestureSalut` | `[true]` | No (needs test env) |
+| `COMMS.GROUND_CAT_LAUNCH` | `wMsgLeaderGroundRequestLaunch` | `[true]` | No (needs carrier) |
+
+**Key conventions** (confirmed by VAICOM C# source + live testing):
+- `reccat: "Crew"` — NOT `"Ground"` (which crashes the Lua scripts)
+- `insert: false` — Crew category has no recipients, so no communicator to insert
+- Toggle commands use `parameters: [true]` for ON/place/open/connect, `[false]` for OFF/remove/close/disconnect
 
 ---
 

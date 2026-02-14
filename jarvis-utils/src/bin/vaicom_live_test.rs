@@ -23,6 +23,7 @@ use jarvis_utils::live_test::{
     capture_vaicom_state, capture_vaicom_state_debug, CheckResult, ExpectationsLoader,
     LiveTestExpectations, LiveTestRepl, LiveTestResult,
 };
+use jarvis_utils::vaicom::intents::INTENT_TO_VAICOM;
 use jarvis_utils::vaicom::radio::VaicomRadioState;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -50,15 +51,121 @@ struct Args {
     /// Enable debug output
     #[arg(long)]
     debug: bool,
+
+    /// Send a comm intent directly (e.g. COMMS.GROUND_POWER_ON)
+    #[arg(long)]
+    send_intent: Option<String>,
+
+    /// List all available intents
+    #[arg(long)]
+    list_intents: bool,
+
+    /// Show current VAICOM state (theatre, callsign, radios, recipients)
+    #[arg(long)]
+    status: bool,
 }
 
 fn main() -> ExitCode {
     let args = Args::parse();
+
+    if args.list_intents {
+        println!("Available VAICOM intents:");
+        for (id, dcsid, wmsg_id) in INTENT_TO_VAICOM {
+            println!("  {:<40} dcsid={:<40} wmsg={}", id, dcsid, wmsg_id);
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if args.status {
+        return run_status(args);
+    }
+
+    if args.send_intent.is_some() {
+        return run_send_intent(args);
+    }
+
     if args.batch {
         run_batch(args)
     } else {
         run_repl();
         ExitCode::SUCCESS
+    }
+}
+
+fn run_status(args: Args) -> ExitCode {
+    let timeout = Duration::from_millis(args.timeout_ms);
+
+    let state = if args.debug {
+        capture_vaicom_state_debug(&args.bind_ip, timeout)
+    } else {
+        capture_vaicom_state(&args.bind_ip, timeout)
+    };
+
+    match state {
+        Some(s) => {
+            println!("VAICOM Status: Connected");
+            println!("  Theatre:  {}", s.theatre().unwrap_or("unknown"));
+            println!("  Callsign: {}", s.player_callsign().unwrap_or("unknown"));
+            if let Some(ref c2) = s.chunk2 {
+                println!("  Airborne: {}", c2.airborne.unwrap_or(false));
+                if let Some(ref radios) = c2.radios {
+                    println!("  Radios:");
+                    for r in radios {
+                        println!("    {} @ {:.1} MHz", r.name, r.freq / 1_000_000.0);
+                    }
+                }
+            }
+            if let Some(ref c4) = s.chunk4 {
+                if let Some(ref recipients) = c4.availablerecipients {
+                    let total: usize = recipients.values().map(|v| v.len()).sum();
+                    println!("  Recipients ({}):", total);
+                    for (category, recs) in recipients {
+                        for r in recs {
+                            let freq_str = r.freq
+                                .map(|f| format!(" @ {:.1} MHz", f / 1_000_000.0))
+                                .unwrap_or_default();
+                            println!("    [{}] {}{}", category, r.callsign, freq_str);
+                        }
+                    }
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        None => {
+            eprintln!("VAICOM Status: Not connected (no state received within {}ms)", args.timeout_ms);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_send_intent(args: Args) -> ExitCode {
+    let intent_id = args.send_intent.as_ref().unwrap();
+
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Failed to create async runtime: {}", e);
+            return ExitCode::from(2);
+        }
+    };
+
+    let result = rt.block_on(async {
+        let client = naval_aviation_core::vaicom::VaicomClient::new().await
+            .map_err(|e| format!("{}", e))?;
+        naval_aviation_core::vaicom::send_intent_direct(&client, intent_id)
+            .await
+            .map_err(|e| format!("{}", e))
+    });
+
+    match result {
+        Ok(_) => {
+            println!("Sent {} via VAICOM", intent_id);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Failed to send {}: {}", intent_id, e);
+            ExitCode::from(1)
+        }
     }
 }
 

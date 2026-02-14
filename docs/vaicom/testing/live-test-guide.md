@@ -163,6 +163,36 @@ cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test
 
 ## CLI Reference
 
+### Core CLI (recommended for quick testing)
+
+The `naval-aviation-core` binary includes built-in VAICOM commands — the single source of truth for intent tables and command logic:
+
+```
+naval-aviation-core vaicom <COMMAND>
+
+Commands:
+  send-intent <INTENT_ID>    Send a comm intent to DCS via VAICOM
+  list-intents               List all available comm intents
+  status [--timeout-ms N]    Show current VAICOM state (theatre, callsign, radios, recipients)
+```
+
+**Examples**:
+
+```powershell
+# Send ground power command
+cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.GROUND_POWER_ON
+
+# List all 24 intents with DCS IDs
+cargo run --bin naval-aviation-core -- vaicom list-intents
+
+# Check VAICOM connection status
+cargo run --bin naval-aviation-core -- vaicom status --timeout-ms 5000
+```
+
+### Live Test CLI (batch/REPL/expectations)
+
+The `vaicom-live-test` binary provides batch testing with YAML expectations and interactive REPL:
+
 ```
 vaicom-live-test [OPTIONS]
 
@@ -171,9 +201,15 @@ Options:
   --timeout-ms <TIMEOUT_MS>  Timeout in milliseconds [default: 5000]
   --expect <EXPECT>          Path to expectations YAML file
   --bind-ip <BIND_IP>        IP address to bind to [default: 127.0.0.1]
+  --send-intent <INTENT>     Send a comm intent directly
+  --list-intents             List all available intents
+  --status                   Show current VAICOM state
+  --debug                    Enable debug output
   -h, --help                 Print help
   -V, --version              Print version
 ```
+
+> **Note**: Both CLIs use the same intent table and command logic from `naval-aviation-core`. The `vaicom-live-test` `--send-intent` delegates to core's `send_intent_direct()` — there is no duplicated logic.
 
 ### Exit Codes
 
@@ -245,9 +281,10 @@ command_tests:
 
 | Symptom | Cause | Solution |
 |---------|-------|----------|
-| "Unknown intent" | Invalid intent ID | Check `INTENT_TO_VAICOM` mapping in `src/adapters/vaicom/intents.rs` |
+| "Unknown intent" | Invalid intent ID | Run `naval-aviation-core vaicom list-intents` to see available intents |
 | No events received | Recipient not in range | Ensure target is available in VAICOM's recipient list |
 | "Failed to create VAICOM client" | Command port blocked | Check port 33491 availability |
+| Ground crew command has no effect | Wrong `reccat` or `insert` | Must use `reccat: "Crew"` and `insert: false` for ground commands |
 
 ---
 

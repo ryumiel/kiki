@@ -126,6 +126,28 @@ mod tests {
     }
 
     #[test]
+    fn test_ground_power_on_serialization() {
+        let cmd = VaicomCommand::AiComms {
+            command: 4174,
+            dcsid: "wMsgLeaderGroundToggleElecPower".to_string(),
+            reccat: "Crew".to_string(),
+            selectunit: 0,
+            selectrecipient: String::new(),
+            insert: false,
+            parameters: vec![serde_json::Value::Bool(true)],
+            client: "JARVIS".to_string(),
+        };
+        let json = serde_json::to_string_pretty(&cmd).unwrap();
+        eprintln!("Ground power ON JSON:\n{}", json);
+        assert!(
+            json.contains("\"parameters\":[true]")
+                || json.contains("\"parameters\": [\n    true\n  ]")
+        );
+        assert!(json.contains("\"insert\":false") || json.contains("\"insert\": false"));
+        assert!(json.contains("\"reccat\":\"Crew\"") || json.contains("\"reccat\": \"Crew\""));
+    }
+
+    #[test]
     fn test_device_control_sequence_serialization() {
         let cmd = VaicomCommand::DeviceControl {
             device: None,

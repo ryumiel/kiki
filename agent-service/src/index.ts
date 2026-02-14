@@ -200,7 +200,7 @@ function setAgentState(newState: typeof agentState): void {
 startAudioServer({
   port: audioPort,
   onAudio: (audioBuffer, channel, isLast) => {
-    if (!xaiClient || channel?.recipient_type !== "JarvisDirect") return;
+    if (!xaiClient || (channel?.recipient_type !== "JarvisDirect" && channel?.recipient_type !== "Ics")) return;
 
     if (xaiClient.getStatus().state !== "connected") {
       if (!isLast) {

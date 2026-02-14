@@ -68,6 +68,30 @@ pub static INTENT_TO_VAICOM: &[(&str, &str, u32)] = &[
     ("COMMS.WINGMAN_COVER", "wMsgLeaderCoverMe", 4020),
     ("COMMS.WINGMAN_REJOIN", "wMsgLeaderRejoin", 4039),
     ("COMMS.GROUND_POWER_ON", "wMsgLeaderGroundToggleElecPower", 4174),
+    ("COMMS.GROUND_POWER_OFF", "wMsgLeaderGroundToggleElecPower", 4174),
+    ("COMMS.GROUND_CHOCKS_PLACE", "wMsgLeaderGroundToggleWheelChocks", 4174),
+    ("COMMS.GROUND_CHOCKS_REMOVE", "wMsgLeaderGroundToggleWheelChocks", 4174),
+    ("COMMS.GROUND_CANOPY_OPEN", "wMsgLeaderGroundToggleCanopy", 4174),
+    ("COMMS.GROUND_CANOPY_CLOSE", "wMsgLeaderGroundToggleCanopy", 4174),
+    ("COMMS.GROUND_AIR_CONNECT", "wMsgLeaderGroundToggleAir", 4174),
+    ("COMMS.GROUND_AIR_DISCONNECT", "wMsgLeaderGroundToggleAir", 4174),
+    ("COMMS.GROUND_REPAIR", "wMsgLeaderGroundRepair", 4174),
+    ("COMMS.GROUND_REARM", "wMsgLeaderRequestRearming", 4174),
+    ("COMMS.GROUND_SALUTE", "wMsgLeaderGroundGestureSalut", 4174),
+    ("COMMS.GROUND_CAT_LAUNCH", "wMsgLeaderGroundRequestLaunch", 4174),
+];
+
+const GROUND_BOOL_PARAMETERS: &[(&str, bool)] = &[
+    ("COMMS.GROUND_POWER_ON", true),
+    ("COMMS.GROUND_POWER_OFF", false),
+    ("COMMS.GROUND_CHOCKS_PLACE", true),
+    ("COMMS.GROUND_CHOCKS_REMOVE", false),
+    ("COMMS.GROUND_CANOPY_OPEN", true),
+    ("COMMS.GROUND_CANOPY_CLOSE", false),
+    ("COMMS.GROUND_AIR_CONNECT", true),
+    ("COMMS.GROUND_AIR_DISCONNECT", false),
+    ("COMMS.GROUND_SALUTE", true),
+    ("COMMS.GROUND_CAT_LAUNCH", true),
 ];
 
 /// Maps Jarvis CommIntentCategory to VAICOM reccat string
@@ -78,12 +102,49 @@ pub fn category_to_reccat(category: CommIntentCategory) -> &'static str {
         CommIntentCategory::Atc => "ATC",
         CommIntentCategory::Carrier => "ATC",
         CommIntentCategory::Wingman => "Flight",
-        CommIntentCategory::Ground => "Ground",
+        CommIntentCategory::Ground => "Crew",
     }
 }
 
 const FUZZY_THRESHOLD: f64 = 0.8;
 const MAX_SUGGESTIONS: usize = 3;
+
+fn find_intent_by_id(intent_id: &str) -> Result<&'static crate::comms::intents::CommIntent, CommError> {
+    COMM_INTENTS
+        .iter()
+        .find(|i| i.id == intent_id)
+        .ok_or_else(|| CommError::UnknownIntent {
+            intent_id: intent_id.to_string(),
+        })
+}
+
+fn find_vaicom_mapping(intent_id: &str) -> Result<(&'static str, &'static str, u32), CommError> {
+    INTENT_TO_VAICOM
+        .iter()
+        .find(|(id, _, _)| *id == intent_id)
+        .copied()
+        .ok_or_else(|| CommError::UnknownIntent {
+            intent_id: intent_id.to_string(),
+        })
+}
+
+fn command_insert_and_parameters(intent_id: &str, category: CommIntentCategory) -> (bool, Vec<serde_json::Value>) {
+    if category != CommIntentCategory::Ground {
+        return (true, vec![]);
+    }
+
+    let bool_param = GROUND_BOOL_PARAMETERS
+        .iter()
+        .find(|(id, _)| *id == intent_id)
+        .map(|(_, value)| *value);
+
+    let parameters = match bool_param {
+        Some(value) => vec![serde_json::Value::Bool(value)],
+        None => vec![],
+    };
+
+    (false, parameters)
+}
 
 pub async fn execute_comm_intent(
     client: &VaicomClient,
@@ -93,26 +154,13 @@ pub async fn execute_comm_intent(
     radio_state: &VaicomRadioState,
     registry: &RecipientRegistry,
 ) -> Result<CommResult, CommError> {
-    let intent = COMM_INTENTS
-        .iter()
-        .find(|i| i.id == intent_id)
-        .ok_or_else(|| CommError::UnknownIntent {
-            intent_id: intent_id.to_string(),
-        })?;
-
-    let mapping = INTENT_TO_VAICOM
-        .iter()
-        .find(|(id, _, _)| *id == intent_id)
-        .ok_or_else(|| CommError::UnknownIntent {
-            intent_id: intent_id.to_string(),
-        })?;
+    let intent = find_intent_by_id(intent_id)?;
+    let mapping = find_vaicom_mapping(intent_id)?;
 
     let (_, dcsid, wmsg_id) = mapping;
     let reccat = category_to_reccat(intent.category);
 
-    let is_ground_power = intent_id == "COMMS.GROUND_POWER_ON";
-
-    if !is_ground_power {
+    if intent.category != CommIntentCategory::Ground {
         if let Some(ref name) = recipient_name {
             let recipient = registry
                 .find_exact(name)
@@ -139,16 +187,44 @@ pub async fn execute_comm_intent(
             }
         }
     }
+    let (insert, parameters) = command_insert_and_parameters(intent_id, intent.category);
 
     client
         .send_aicomms(
-            *wmsg_id,
+            wmsg_id,
             dcsid.to_string(),
             reccat.to_string(),
             recipient_unit_id.unwrap_or(0),
             recipient_name.unwrap_or_default(),
-            true,
-            vec![],
+            insert,
+            parameters,
+        )
+        .await
+        .map_err(|e| CommError::VaicomError(e.to_string()))?;
+
+    Ok(CommResult::Executed)
+}
+
+/// Send a VAICOM intent directly without radio/recipient validation.
+/// For CLI testing tools - bypasses frequency checks and recipient registry.
+pub async fn send_intent_direct(
+    client: &VaicomClient,
+    intent_id: &str,
+) -> Result<CommResult, CommError> {
+    let intent = find_intent_by_id(intent_id)?;
+    let (_, dcsid, wmsg_id) = find_vaicom_mapping(intent_id)?;
+    let reccat = category_to_reccat(intent.category);
+    let (insert, parameters) = command_insert_and_parameters(intent_id, intent.category);
+
+    client
+        .send_aicomms(
+            wmsg_id,
+            dcsid.to_string(),
+            reccat.to_string(),
+            0,
+            String::new(),
+            insert,
+            parameters,
         )
         .await
         .map_err(|e| CommError::VaicomError(e.to_string()))?;
@@ -217,7 +293,7 @@ mod tests {
         assert_eq!(category_to_reccat(CommIntentCategory::Atc), "ATC");
         assert_eq!(category_to_reccat(CommIntentCategory::Carrier), "ATC");
         assert_eq!(category_to_reccat(CommIntentCategory::Wingman), "Flight");
-        assert_eq!(category_to_reccat(CommIntentCategory::Ground), "Ground");
+        assert_eq!(category_to_reccat(CommIntentCategory::Ground), "Crew");
     }
 
     #[test]

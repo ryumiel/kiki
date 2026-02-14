@@ -247,6 +247,13 @@ impl CoreRuntime {
                         }
                     }));
 
+                    // Send initial RequestUpdate so DCS starts broadcasting state chunks
+                    if let Err(e) = vaicom_client.send_request_update().await {
+                        eprintln!("[VAICOM] Initial RequestUpdate failed: {}", e);
+                    } else {
+                        println!("[VAICOM] Sent initial RequestUpdate to DCS");
+                    }
+
                     let vaicom_shutdown = shutdown_rx.resubscribe();
                     let vaicom_radio_tx = radio_message_tx.clone();
                     handles.push(tokio::spawn(run_vaicom_manager(
@@ -350,31 +357,52 @@ async fn run_vaicom_manager(
     println!("[VAICOM] Manager started.");
     let mut current_state: Option<VaicomState> = None;
     let mut in_ready_room_mode = true;
+    let mut poll_interval = tokio::time::interval(Duration::from_secs(2));
+    poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
+            _ = poll_interval.tick() => {
+                if current_state.as_ref().map_or(true, |s| s.is_stale()) {
+                    if let Err(e) = vaicom_client.send_request_update().await {
+                        eprintln!("[VAICOM] Periodic RequestUpdate failed: {}", e);
+                    }
+                }
+            }
             Some(cmd) = command_rx.recv() => {
                 let state_is_stale = current_state.as_ref().map_or(true, |s| s.is_stale());
 
                 if state_is_stale {
-                    if !in_ready_room_mode {
-                        println!("[VAICOM] State stale - entering Ready Room mode");
-                        in_ready_room_mode = true;
+                    // Request fresh state and wait briefly for it
+                    let _ = vaicom_client.send_request_update().await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+
+                    // Drain any state updates that arrived
+                    while let Ok(state) = state_rx.try_recv() {
+                        current_state = Some(state);
                     }
 
-                    match &cmd {
-                        DcsCommand::CommSend { id, payload, .. } => {
-                            let intent_id = payload.intent_id.as_deref().unwrap_or(id);
-                            eprintln!("[VAICOM] Comm intent {} blocked: STATE_STALE (Ready Room mode)", intent_id);
+                    let still_stale = current_state.as_ref().map_or(true, |s| s.is_stale());
+                    if still_stale {
+                        if !in_ready_room_mode {
+                            println!("[VAICOM] State stale - entering Ready Room mode");
+                            in_ready_room_mode = true;
                         }
-                        DcsCommand::JesterCommand { .. } => {
-                            eprintln!("[VAICOM] Jester command blocked: STATE_STALE (Ready Room mode)");
+
+                        match &cmd {
+                            DcsCommand::CommSend { id, payload, .. } => {
+                                let intent_id = payload.intent_id.as_deref().unwrap_or(id);
+                                eprintln!("[VAICOM] Comm intent {} blocked: STATE_STALE (Ready Room mode)", intent_id);
+                            }
+                            DcsCommand::JesterCommand { .. } => {
+                                eprintln!("[VAICOM] Jester command blocked: STATE_STALE (Ready Room mode)");
+                            }
+                            _ => {
+                                eprintln!("[VAICOM] Command blocked: STATE_STALE (Ready Room mode)");
+                            }
                         }
-                        _ => {
-                            eprintln!("[VAICOM] Command blocked: STATE_STALE (Ready Room mode)");
-                        }
+                        continue;
                     }
-                    continue;
                 }
 
                 match cmd {

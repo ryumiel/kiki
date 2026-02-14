@@ -109,16 +109,30 @@ impl VaicomStateListener {
 
         println!("[VAICOM] State listener started on {}", addr);
 
+        let mut total_packets = 0u64;
         loop {
-            let (len, _) = socket.recv_from(&mut buffer).await?;
+            let (len, src) = socket.recv_from(&mut buffer).await?;
+            total_packets += 1;
+            if total_packets == 1 {
+                println!("[VAICOM] First packet received from {} ({} bytes)", src, len);
+            }
             if let Ok(chunk) = serde_json::from_slice::<StateChunk>(&buffer[..len]) {
+                if total_packets <= 11 {
+                    println!("[VAICOM] Chunk {} received", chunk.cid);
+                }
                 state_buffer.add_chunk(chunk);
                 if state_buffer.is_complete() {
+                    if total_packets <= 12 {
+                        println!("[VAICOM] All 11 chunks received — state assembled");
+                    }
                     let state = state_buffer.extract_state();
                     if let Err(e) = self.sender.send(state).await {
                         eprintln!("Failed to send VAICOM state: {}", e);
                     }
                 }
+            } else if total_packets <= 3 {
+                let preview = String::from_utf8_lossy(&buffer[..len.min(100)]);
+                eprintln!("[VAICOM] Failed to parse packet from {}: {}", src, preview);
             }
         }
     }
@@ -159,71 +173,83 @@ impl StateBuffer {
 
     pub fn add_chunk(&mut self, chunk: StateChunk) {
         let payload_data = chunk.get_payload_data();
-        match chunk.cid {
+        let cid = chunk.cid;
+        match cid {
             1 => {
-                if let Ok(p) = serde_json::from_value::<Chunk1Payload>(payload_data) {
-                    self.chunk1 = Some(p);
-                    self.chunks_received[1] = true;
+                self.chunks_received[1] = true;
+                match serde_json::from_value::<Chunk1Payload>(payload_data) {
+                    Ok(p) => { self.chunk1 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             2 => {
-                if let Ok(p) = serde_json::from_value::<Chunk2Payload>(payload_data) {
-                    self.chunk2 = Some(p);
-                    self.chunks_received[2] = true;
+                self.chunks_received[2] = true;
+                match serde_json::from_value::<Chunk2Payload>(payload_data) {
+                    Ok(p) => { self.chunk2 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             3 => {
-                if let Ok(p) = serde_json::from_value::<Chunk3Payload>(payload_data) {
-                    self.chunk3 = Some(p);
-                    self.chunks_received[3] = true;
+                self.chunks_received[3] = true;
+                match serde_json::from_value::<Chunk3Payload>(payload_data) {
+                    Ok(p) => { self.chunk3 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             4 => {
-                if let Ok(p) = serde_json::from_value::<Chunk4Payload>(payload_data) {
-                    self.chunk4 = Some(p);
-                    self.chunks_received[4] = true;
+                self.chunks_received[4] = true;
+                match serde_json::from_value::<Chunk4Payload>(payload_data) {
+                    Ok(p) => { self.chunk4 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             5 => {
-                if let Ok(p) = serde_json::from_value::<Chunk5Payload>(payload_data) {
-                    self.chunk5 = Some(p);
-                    self.chunks_received[5] = true;
+                self.chunks_received[5] = true;
+                match serde_json::from_value::<Chunk5Payload>(payload_data) {
+                    Ok(p) => { self.chunk5 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             6 => {
-                if let Ok(p) = serde_json::from_value::<Chunk6Payload>(payload_data) {
-                    self.chunk6 = Some(p);
-                    self.chunks_received[6] = true;
+                self.chunks_received[6] = true;
+                match serde_json::from_value::<Chunk6Payload>(payload_data) {
+                    Ok(p) => { self.chunk6 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             7 => {
-                if let Ok(p) = serde_json::from_value::<Chunk7Payload>(payload_data) {
-                    self.chunk7 = Some(p);
-                    self.chunks_received[7] = true;
+                self.chunks_received[7] = true;
+                match serde_json::from_value::<Chunk7Payload>(payload_data) {
+                    Ok(p) => { self.chunk7 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             8 => {
-                if let Ok(p) = serde_json::from_value::<Chunk8Payload>(payload_data) {
-                    self.chunk8 = Some(p);
-                    self.chunks_received[8] = true;
+                self.chunks_received[8] = true;
+                match serde_json::from_value::<Chunk8Payload>(payload_data) {
+                    Ok(p) => { self.chunk8 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             9 => {
-                if let Ok(p) = serde_json::from_value::<Chunk9Payload>(payload_data) {
-                    self.chunk9 = Some(p);
-                    self.chunks_received[9] = true;
+                self.chunks_received[9] = true;
+                match serde_json::from_value::<Chunk9Payload>(payload_data) {
+                    Ok(p) => { self.chunk9 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             10 => {
-                if let Ok(p) = serde_json::from_value::<Chunk10Payload>(payload_data) {
-                    self.chunk10 = Some(p);
-                    self.chunks_received[10] = true;
+                self.chunks_received[10] = true;
+                match serde_json::from_value::<Chunk10Payload>(payload_data) {
+                    Ok(p) => { self.chunk10 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             11 => {
-                if let Ok(p) = serde_json::from_value::<Chunk11Payload>(payload_data) {
-                    self.chunk11 = Some(p);
-                    self.chunks_received[11] = true;
+                self.chunks_received[11] = true;
+                match serde_json::from_value::<Chunk11Payload>(payload_data) {
+                    Ok(p) => { self.chunk11 = Some(p); }
+                    Err(e) => { eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e); }
                 }
             }
             _ => {}

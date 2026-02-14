@@ -222,12 +222,19 @@ pub struct Chunk10Payload {
     pub audio: Option<serde_json::Value>,
 }
 
-/// Position data (lat/lon/alt) for player body or camera
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Position data from DCS (may be lat/lon/alt or DCS-native x/y/z)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Position {
-    pub lat: f64,
-    pub lon: f64,
-    pub alt: f64,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub alt: Option<f64>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub z: Option<f64>,
+    #[serde(rename = "type")]
+    pub cam_type: Option<f64>,
+    pub loc: Option<serde_json::Value>,
 }
 
 /// Chunk 11: Aircraft payload information
@@ -495,14 +502,14 @@ mod tests {
         let payload: Chunk10Payload = serde_json::from_str(json).unwrap();
 
         let bpos = payload.bpos.unwrap();
-        assert_eq!(bpos.lat, 41.12345);
-        assert_eq!(bpos.lon, 41.54321);
-        assert_eq!(bpos.alt, 5000.0);
+        assert_eq!(bpos.lat, Some(41.12345));
+        assert_eq!(bpos.lon, Some(41.54321));
+        assert_eq!(bpos.alt, Some(5000.0));
 
         let cpos = payload.cpos.unwrap();
-        assert_eq!(cpos.lat, 41.12340);
-        assert_eq!(cpos.lon, 41.54320);
-        assert_eq!(cpos.alt, 5100.0);
+        assert_eq!(cpos.lat, Some(41.12340));
+        assert_eq!(cpos.lon, Some(41.54320));
+        assert_eq!(cpos.alt, Some(5100.0));
 
         assert_eq!(payload.viewexternal, Some(false));
         assert!(payload.audio.is_some());
@@ -512,9 +519,19 @@ mod tests {
     fn test_position_deserialization() {
         let json = r#"{"lat": 36.123, "lon": -115.456, "alt": 1234.5}"#;
         let pos: Position = serde_json::from_str(json).unwrap();
-        assert_eq!(pos.lat, 36.123);
-        assert_eq!(pos.lon, -115.456);
-        assert_eq!(pos.alt, 1234.5);
+        assert_eq!(pos.lat, Some(36.123));
+        assert_eq!(pos.lon, Some(-115.456));
+        assert_eq!(pos.alt, Some(1234.5));
+    }
+
+    #[test]
+    fn test_position_dcs_native_xyz() {
+        let json = r#"{"x": 100.0, "y": 200.0, "z": 300.0}"#;
+        let pos: Position = serde_json::from_str(json).unwrap();
+        assert_eq!(pos.x, Some(100.0));
+        assert_eq!(pos.y, Some(200.0));
+        assert_eq!(pos.z, Some(300.0));
+        assert_eq!(pos.lat, None);
     }
 
     #[test]

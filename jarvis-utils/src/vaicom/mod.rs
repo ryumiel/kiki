@@ -1,19 +1,9 @@
-//! VAICOM types for jarvis-utils.
-//!
-//! This module duplicates the minimal set of types from naval-aviation-core
-//! needed for the live test utilities, allowing jarvis-utils to be independent.
+pub use naval_aviation_core::vaicom::chunks;
+pub use naval_aviation_core::vaicom::client;
+pub use naval_aviation_core::vaicom::intents;
+pub use naval_aviation_core::vaicom::protocol;
+pub use naval_aviation_core::vaicom::radio;
+pub use naval_aviation_core::vaicom::state;
 
-pub mod chunks;
-pub mod protocol;
-pub mod state;
-pub mod client;
-pub mod radio;
-pub mod intents;
-
-pub use state::{VaicomState, StateBuffer};
-pub use client::VaicomClient;
-pub use radio::VaicomRadioState;
-
-pub const VAICOM_DEFAULT_PORT: u16 = 33491;
-pub const VAICOM_STATE_PORT: u16 = 33492;
-pub const VAICOM_EVENTS_PORT: u16 = 44111;
+pub use naval_aviation_core::vaicom::{VaicomClient, VaicomRadioState, VaicomState};
+pub use naval_aviation_core::vaicom::{VAICOM_DEFAULT_PORT, VAICOM_EVENTS_PORT, VAICOM_STATE_PORT};

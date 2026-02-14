@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use naval_aviation_core::comms::intents::COMM_INTENTS;
 use naval_aviation_core::config_registry::{
     all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile,
 };
@@ -6,6 +7,11 @@ use naval_aviation_core::dcs_bios::replay::{CapturedMessage, ReplayHarness};
 use naval_aviation_core::dotenv;
 use naval_aviation_core::paths::AppPaths;
 use naval_aviation_core::runtime;
+use naval_aviation_core::vaicom::intents::INTENT_TO_VAICOM;
+use naval_aviation_core::vaicom::protocol::StateChunk;
+use naval_aviation_core::vaicom::state::{StateBuffer, VaicomState};
+use naval_aviation_core::vaicom::{send_intent_direct, VaicomClient, VAICOM_STATE_PORT};
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::PathBuf;
@@ -49,6 +55,11 @@ enum Commands {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// VAICOM integration commands
+    Vaicom {
+        #[command(subcommand)]
+        action: VaicomAction,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -67,6 +78,23 @@ enum ConfigAction {
     },
     /// List all configurable keys
     List,
+}
+
+#[derive(Subcommand, Debug)]
+enum VaicomAction {
+    /// Send a comm intent to DCS via VAICOM
+    SendIntent {
+        /// Intent ID (e.g. COMMS.GROUND_POWER_ON)
+        intent_id: String,
+    },
+    /// List all available comm intents
+    ListIntents,
+    /// Show current VAICOM state (theatre, callsign, radios, recipients)
+    Status {
+        /// Timeout in milliseconds
+        #[arg(long, default_value_t = 5000)]
+        timeout_ms: u64,
+    },
 }
 
 #[tokio::main]
@@ -98,6 +126,12 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Some(Commands::Vaicom { action }) => {
+            if let Err(e) = run_vaicom(action).await {
+                eprintln!("[Core] VAICOM command failed: {}", e);
+                std::process::exit(1);
+            }
+        }
         None => {
             if let Err(e) = runtime::run(args.vaicom).await {
                 eprintln!("[Core] Fatal error: {}", e);
@@ -117,6 +151,235 @@ fn run_config(action: ConfigAction) -> Result<(), String> {
         ConfigAction::Get { key } => config_get(&paths, &key),
         ConfigAction::Set { key, value } => config_set(&paths, &key, &value),
         ConfigAction::List => config_list(&paths),
+    }
+}
+
+async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
+    match action {
+        VaicomAction::SendIntent { intent_id } => {
+            let client = VaicomClient::new()
+                .await
+                .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
+
+            send_intent_direct(&client, &intent_id)
+                .await
+                .map_err(|e| format!("Failed to send intent {}: {}", intent_id, e))?;
+
+            println!("Sent intent {}", intent_id);
+            Ok(())
+        }
+        VaicomAction::ListIntents => {
+            println!(
+                "{:<36} {:<36} {:<8} {:<10} {}",
+                "Intent ID", "DCS ID", "WMSG", "Category", "Description"
+            );
+            println!("{}", "-".repeat(120));
+
+            for (intent_id, dcsid, wmsg_id) in INTENT_TO_VAICOM {
+                if let Some(intent) = COMM_INTENTS.iter().find(|intent| intent.id == *intent_id) {
+                    println!(
+                        "{:<36} {:<36} {:<8} {:<10} {}",
+                        intent_id,
+                        dcsid,
+                        wmsg_id,
+                        format!("{:?}", intent.category),
+                        intent.description
+                    );
+                }
+            }
+
+            Ok(())
+        }
+        VaicomAction::Status { timeout_ms } => {
+            let client = VaicomClient::new()
+                .await
+                .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
+
+            client
+                .send_request_update()
+                .await
+                .map_err(|e| format!("Failed to send VAICOM RequestUpdate: {}", e))?;
+
+            let state = capture_vaicom_state(Duration::from_millis(timeout_ms))?;
+
+            println!("Connection: connected");
+            println!("Theatre: {}", state.theatre().unwrap_or("unknown"));
+            println!(
+                "Callsign: {}",
+                state.player_callsign().unwrap_or("unknown")
+            );
+            println!(
+                "Airborne: {}",
+                state
+                    .is_airborne()
+                    .map(|v| if v { "yes" } else { "no" })
+                    .unwrap_or("unknown")
+            );
+
+            println!("Radios:");
+            if let Some(chunk2) = &state.chunk2 {
+                if let Some(radios) = &chunk2.radios {
+                    for radio in radios {
+                        println!("  - {}: {}", radio.name, radio.freq);
+                    }
+                } else {
+                    println!("  (none)");
+                }
+            } else {
+                println!("  (none)");
+            }
+
+            println!("Recipients:");
+            let recipients = collect_recipients_by_category(&state);
+            if recipients.is_empty() {
+                println!("  (none)");
+            } else {
+                for (category, names) in recipients {
+                    println!("  {}:", category);
+                    for name in names {
+                        println!("    - {}", name);
+                    }
+                }
+            }
+
+            Ok(())
+        }
+    }
+}
+
+fn capture_vaicom_state(timeout: Duration) -> Result<VaicomState, String> {
+    let addr = format!("0.0.0.0:{}", VAICOM_STATE_PORT);
+    let socket = UdpSocket::bind(&addr)
+        .map_err(|e| format!("Failed to bind VAICOM state socket on {}: {}", addr, e))?;
+    socket
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .map_err(|e| format!("Failed to set VAICOM state socket timeout: {}", e))?;
+
+    let mut state_buffer = StateBuffer::new();
+    let mut buffer = [0u8; 65535];
+    let start = Instant::now();
+
+    while start.elapsed() < timeout {
+        match socket.recv_from(&mut buffer) {
+            Ok((size, _)) => {
+                if let Ok(chunk) = serde_json::from_slice::<StateChunk>(&buffer[..size]) {
+                    state_buffer.add_chunk(chunk);
+                    if state_buffer.is_complete() {
+                        return Ok(state_buffer.extract_state());
+                    }
+                }
+            }
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(err) => {
+                return Err(format!("Failed to capture VAICOM state packets: {}", err));
+            }
+        }
+    }
+
+    Err(format!(
+        "Timed out after {} ms waiting for complete VAICOM state",
+        timeout.as_millis()
+    ))
+}
+
+fn collect_recipients_by_category(state: &VaicomState) -> BTreeMap<String, Vec<String>> {
+    let mut recipients = BTreeMap::<String, Vec<String>>::new();
+
+    let mut merge = |chunk: &Option<BTreeMap<String, Vec<String>>>| {
+        if let Some(chunk_recipients) = chunk {
+            for (category, names) in chunk_recipients {
+                let entry = recipients.entry(category.clone()).or_default();
+                for name in names {
+                    if !entry.contains(name) {
+                        entry.push(name.clone());
+                    }
+                }
+            }
+        }
+    };
+
+    let chunk4 = state.chunk4.as_ref().map(chunk_recipients_to_names);
+    let chunk5 = state.chunk5.as_ref().map(chunk_recipients_to_names);
+    let chunk6 = state.chunk6.as_ref().map(chunk_recipients_to_names);
+    let chunk7 = state.chunk7.as_ref().map(chunk_recipients_to_names);
+    let chunk8 = state.chunk8.as_ref().map(chunk_recipients_to_names);
+
+    merge(&chunk4);
+    merge(&chunk5);
+    merge(&chunk6);
+    merge(&chunk7);
+    merge(&chunk8);
+
+    recipients
+}
+
+fn chunk_recipients_to_names<T>(chunk: &T) -> BTreeMap<String, Vec<String>>
+where
+    T: ChunkRecipients,
+{
+    let mut result = BTreeMap::<String, Vec<String>>::new();
+    if let Some(avail) = chunk.available_recipients() {
+        for (category, recs) in avail {
+            let mut names = Vec::<String>::new();
+            for rec in recs {
+                if !rec.callsign.is_empty() {
+                    names.push(rec.callsign.clone());
+                }
+            }
+            result.insert(category.clone(), names);
+        }
+    }
+    result
+}
+
+trait ChunkRecipients {
+    fn available_recipients(
+        &self,
+    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>>;
+}
+
+impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk4Payload {
+    fn available_recipients(
+        &self,
+    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>> {
+        self.availablerecipients.as_ref()
+    }
+}
+
+impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk5Payload {
+    fn available_recipients(
+        &self,
+    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>> {
+        self.availablerecipients.as_ref()
+    }
+}
+
+impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk6Payload {
+    fn available_recipients(
+        &self,
+    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>> {
+        self.availablerecipients.as_ref()
+    }
+}
+
+impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk7Payload {
+    fn available_recipients(
+        &self,
+    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>> {
+        self.availablerecipients.as_ref()
+    }
+}
+
+impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk8Payload {
+    fn available_recipients(
+        &self,
+    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>> {
+        self.availablerecipients.as_ref()
     }
 }
 

@@ -12,10 +12,10 @@ pub mod mock;
 #[cfg(test)]
 mod tests;
 
-pub use state::{VaicomState, VaicomStateListener};
+pub use state::{StateBuffer, VaicomState, VaicomStateListener};
 pub use client::VaicomClient;
 pub use events::VaicomEventListener;
-pub use intents::{execute_comm_intent, CommResult, CommError};
+pub use intents::{execute_comm_intent, send_intent_direct, CommResult, CommError};
 pub use jester::execute_jester_command;
 pub use jester::{
     JesterCommand,

@@ -24,6 +24,10 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
      - **Set xAI API key**: `cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key`
      - **Get a value**: `cargo run --bin naval-aviation-core -- config get audio.input-volume`
      - Config files are stored in `<app-data>/config/` (`.env` for API keys, `settings.json` for preferences)
+- **VAICOM CLI**: Send commands to DCS and check VAICOM status:
+     - **List intents**: `cargo run --bin naval-aviation-core -- vaicom list-intents`
+     - **Send intent**: `cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.GROUND_POWER_ON`
+     - **Check status**: `cargo run --bin naval-aviation-core -- vaicom status`
 - **Environment**: API keys can be set via CLI (recommended) or by manually editing `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed. See [App Data Directories](docs/getting-started.md#app-data-directories) for `JARVIS_DATA_DIR` and `JARVIS_DEV` configuration.
 
 ## How to test
@@ -40,7 +44,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `src/ui-desktop/`: Tauri GUI entry point and desktop integration (Audio, PTT).
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
-- `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing).
+- `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing). VAICOM types are re-exported from `naval-aviation-core` — no local copies.
 - `jarvis-vr/`: VR runtime wrapper (VrOverlayHandle, VrOverlay, VrBridge, VrSettings).
 - `vr-compositor/`: Standalone VR overlay compositor (atlas + layout + shared memory + preview).
 - `openxr-layer/`: OpenXR implicit API layer DLL (C++/CMake) — injects VR overlays into DCS World

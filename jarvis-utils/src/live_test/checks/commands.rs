@@ -8,14 +8,13 @@
 
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::intents::INTENT_TO_VAICOM;
+use crate::vaicom::intents::category_to_reccat;
+use crate::vaicom::VAICOM_EVENTS_PORT;
 use crate::live_test::expectations::CommandTest;
 use crate::live_test::results::CheckResult;
 use crate::vaicom::protocol::RadioEvent;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
-
-/// Default port for VAICOM events
-pub const VAICOM_EVENTS_PORT: u16 = 44111;
 
 /// Configuration for command checks
 pub struct CommandCheckConfig {
@@ -255,21 +254,14 @@ impl CommandCheck {
         Ok(events)
     }
 
-    /// Map intent ID to VAICOM recipient category
-    fn intent_to_reccat(intent: &str) -> &'static str {
-        if intent.contains("TANKER") {
-            "Tanker"
-        } else if intent.contains("AWACS") {
-            "AWACS"
-        } else if intent.contains("ATC") || intent.contains("MARSHAL") || intent.contains("BALL") {
-            "ATC"
-        } else if intent.contains("WINGMAN") {
-            "Flight"
-        } else if intent.contains("GROUND") {
-            "Ground"
-        } else {
-            "Other"
-        }
+    pub fn intent_to_reccat(intent: &str) -> &'static str {
+        use naval_aviation_core::comms::intents::COMM_INTENTS;
+
+        COMM_INTENTS
+            .iter()
+            .find(|i| i.id == intent)
+            .map(|i| category_to_reccat(i.category))
+            .unwrap_or("Other")
     }
 }
 
@@ -291,7 +283,7 @@ mod tests {
         assert_eq!(CommandCheck::intent_to_reccat("COMMS.MARSHAL_CHECKIN"), "ATC");
         assert_eq!(CommandCheck::intent_to_reccat("COMMS.BALL_CALL"), "ATC");
         assert_eq!(CommandCheck::intent_to_reccat("COMMS.WINGMAN_ATTACK"), "Flight");
-        assert_eq!(CommandCheck::intent_to_reccat("COMMS.GROUND_POWER_ON"), "Ground");
+        assert_eq!(CommandCheck::intent_to_reccat("COMMS.GROUND_POWER_ON"), "Crew");
         assert_eq!(CommandCheck::intent_to_reccat("COMMS.UNKNOWN"), "Other");
     }
 
