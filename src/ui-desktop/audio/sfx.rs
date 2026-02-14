@@ -29,26 +29,26 @@ impl SfxBank {
     pub fn load(sfx_dir: &Path, device_sample_rate: u32) -> Result<Self, Box<dyn Error>> {
         let mut buffers = HashMap::new();
 
-        // Load ptt_pushed.ogg
-        let ptt_path = sfx_dir.join("ptt_pushed.ogg");
+        // Load ptt_pushed.opus
+        let ptt_path = sfx_dir.join("ptt_pushed.opus");
         let ptt_file =
-            File::open(&ptt_path).map_err(|e| format!("Failed to open ptt_pushed.ogg: {}", e))?;
+            File::open(&ptt_path).map_err(|e| format!("Failed to open ptt_pushed.opus: {}", e))?;
         let ptt_pcm16 = decode_ogg_opus_pcm16_mono_48khz(ptt_file)?;
         let ptt_f32 = resample_to_device_rate(&ptt_pcm16, 48_000, device_sample_rate);
         buffers.insert(SfxId::PttPushed, ptt_f32);
 
-        // Load error.ogg
-        let error_path = sfx_dir.join("error.ogg");
+        // Load error.opus
+        let error_path = sfx_dir.join("error.opus");
         let error_file =
-            File::open(&error_path).map_err(|e| format!("Failed to open error.ogg: {}", e))?;
+            File::open(&error_path).map_err(|e| format!("Failed to open error.opus: {}", e))?;
         let error_pcm16 = decode_ogg_opus_pcm16_mono_48khz(error_file)?;
         let error_f32 = resample_to_device_rate(&error_pcm16, 48_000, device_sample_rate);
         buffers.insert(SfxId::Error, error_f32);
 
-        // Load confirmed.ogg
-        let confirmed_path = sfx_dir.join("confirmed.ogg");
+        // Load confirmed.opus
+        let confirmed_path = sfx_dir.join("confirmed.opus");
         let confirmed_file = File::open(&confirmed_path)
-            .map_err(|e| format!("Failed to open confirmed.ogg: {}", e))?;
+            .map_err(|e| format!("Failed to open confirmed.opus: {}", e))?;
         let confirmed_pcm16 = decode_ogg_opus_pcm16_mono_48khz(confirmed_file)?;
         let confirmed_f32 = resample_to_device_rate(&confirmed_pcm16, 48_000, device_sample_rate);
         buffers.insert(SfxId::Confirmed, confirmed_f32);

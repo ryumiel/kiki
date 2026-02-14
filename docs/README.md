@@ -43,6 +43,7 @@ Detailed design docs for major features (created during MVP development):
 |----------|-------|-------------|
 | [VR Overlay](design/VROverlay.md) | Post-MVP | OpenXR API layer for VR overlay (research complete) |
 | [Persistent Core Loop](design/PersistentCoreLoop.md) | 20 | Async runtime with tokio |
+| [Audio Mixer](design/AudioMixer.md) | Post-MVP | Lane-based mixer for concurrent playback |
 | [System Actions](design/SystemActions.md) | 19 | Seat reset, overlay toggle, cooldowns |
 | [E2E Comm Flow](design/E2ECommFlow.md) | 17 | xAI → Agent → Core pipeline |
 | [LiveKit Voice Agent](design/LiveKitVoiceAgent.md) | 16 | xAI Grok Realtime integration |

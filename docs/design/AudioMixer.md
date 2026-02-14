@@ -59,7 +59,7 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 1. **Fixed 3 lanes** (not dynamic): Simplifies implementation, matches known use cases
 2. **Pre-resampling for SFX/System**: Zero runtime overhead in cpal callback (~5-10ms)
 3. **Single cpal stream**: All lanes mix into one output stream (no conflicts)
-4. **SFX as Ogg Opus**: Reuse existing `opusic-c` decoder, no new dependencies
+4. **SFX as Ogg Opus (`.opus`)**: Reuse existing `opusic-c` decoder, no new dependencies (extension per RFC 7845)
 5. **No audio ducking**: Out of scope (volume 0 = mute)
 
 ## Implementation Notes
