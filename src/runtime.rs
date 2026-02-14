@@ -697,7 +697,7 @@ async fn handle_agent_connection(
                                         let _ = agent_status_tx.send(state);
                                     }
                                     AgentEnvelope::Overlay { payload } => {
-                                        let _ = overlay_tx.send(payload);
+                                        eprintln!("[WS] Received agent-initiated overlay (ignored): {:?}", payload);
                                     }
                                     _ => {}
                                 }
