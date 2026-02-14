@@ -95,6 +95,33 @@ enum VaicomAction {
         #[arg(long, default_value_t = 5000)]
         timeout_ms: u64,
     },
+    /// Jester (RIO AI) control commands
+    Jester {
+        #[command(subcommand)]
+        action: JesterAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum JesterAction {
+    /// Tune ARC-182 radio to a preset channel
+    TuneRadio {
+        /// Channel number (1-30)
+        #[arg(value_name = "CHANNEL")]
+        channel: u32,
+    },
+    /// Tune TACAN to a channel
+    TuneTacan {
+        /// Channel number (1-126)
+        #[arg(value_name = "CHANNEL")]
+        channel: u32,
+        /// TACAN mode (T for T/R, A for A/A)
+        #[arg(long, default_value = "T")]
+        mode: String,
+        /// Air-to-air mode flag
+        #[arg(long, default_value_t = false)]
+        aa: bool,
+    },
 }
 
 #[tokio::main]
@@ -156,6 +183,7 @@ fn run_config(action: ConfigAction) -> Result<(), String> {
 
 async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
     match action {
+        VaicomAction::Jester { action } => run_vaicom_jester(action).await,
         VaicomAction::SendIntent { intent_id } => {
             let client = VaicomClient::new()
                 .await
@@ -242,6 +270,82 @@ async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
                 }
             }
 
+            Ok(())
+        }
+    }
+}
+
+async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
+    use naval_aviation_core::vaicom::protocol::{DeviceAction, VaicomCommand};
+    use naval_aviation_core::vaicom::jester::{
+        CMD_SET_TUNE_ARC182, CMD_SET_TUNE_TACAN, JESTER_DEVICE_ID,
+    };
+
+    let client = VaicomClient::new()
+        .await
+        .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
+
+    match action {
+        JesterAction::TuneRadio { channel } => {
+            if channel < 1 || channel > 30 {
+                return Err(format!("Channel must be 1-30, got {}", channel));
+            }
+            let value = format!("0.{:02}", channel).parse::<f64>()
+                .map_err(|e| format!("Failed to encode channel value: {}", e))?;
+
+            let cmd = VaicomCommand::DeviceControl {
+                device: None,
+                command: None,
+                value: None,
+                extsequence: vec![DeviceAction {
+                    device: JESTER_DEVICE_ID,
+                    command: CMD_SET_TUNE_ARC182,
+                    value,
+                }],
+                devsequence: Vec::new(),
+                client: "JARVIS".to_string(),
+            };
+
+            client
+                .send_command(cmd)
+                .await
+                .map_err(|e| format!("Failed to send tune-radio command: {}", e))?;
+
+            println!("Tuned ARC-182 to channel {}", channel);
+            Ok(())
+        }
+        JesterAction::TuneTacan { channel, mode, aa } => {
+            if channel < 1 || channel > 126 {
+                return Err(format!("TACAN channel must be 1-126, got {}", channel));
+            }
+            if mode != "T" && mode != "A" {
+                return Err(format!("TACAN mode must be T or A, got {}", mode));
+            }
+
+            let sign = if aa { "a" } else { &mode.to_lowercase() };
+            let value = format!("{}0.{:03}0", sign, channel).parse::<f64>()
+                .map_err(|e| format!("Failed to encode TACAN value: {}", e))?;
+
+            let cmd = VaicomCommand::DeviceControl {
+                device: None,
+                command: None,
+                value: None,
+                extsequence: vec![DeviceAction {
+                    device: JESTER_DEVICE_ID,
+                    command: CMD_SET_TUNE_TACAN,
+                    value,
+                }],
+                devsequence: Vec::new(),
+                client: "JARVIS".to_string(),
+            };
+
+            client
+                .send_command(cmd)
+                .await
+                .map_err(|e| format!("Failed to send tune-tacan command: {}", e))?;
+
+            let mode_str = if aa { "A/A" } else { &mode };
+            println!("Tuned TACAN to channel {} ({})", channel, mode_str);
             Ok(())
         }
     }

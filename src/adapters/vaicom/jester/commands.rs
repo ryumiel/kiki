@@ -29,6 +29,8 @@ pub const CMD_SET_SILENCE: u32 = 10010; // 1=Silence, 0=Unsilence
 pub const CMD_SET_DISABLE: u32 = 10011; // 1=Disable, 0=Enable Jester
 pub const CMD_SET_TRACK_UNIT: u32 = 10012; // 0.01-1.00 = Track unit 01-100
 pub const CMD_SET_TRACK_ZONE: u32 = 10013; // 0.01-1.00 = Track zone 01-100
+pub const CMD_SET_TUNE_ARC182: u32 = 10015; // 0.01-0.30 = Channel 01-30
+pub const CMD_SET_TUNE_TACAN: u32 = 10016; // s0.XXXY = TACAN channel (sign, XXX=channel, Y=band)
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CommandType {
