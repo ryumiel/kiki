@@ -79,12 +79,16 @@ export function AudioPttTab({
   const [outputVolume, setOutputVolume] = useState(80);
   const [audioLevel, setAudioLevel] = useState(0);
   const [playingSample, setPlayingSample] = useState(false);
+  const [sampleError, setSampleError] = useState<string | null>(null);
 
   useEffect(() => {
     invoke<Settings>("get_settings").then(settings => {
       if (settings.audio) {
-        setInputVolume(settings.audio.input_volume ?? 70);
-        setOutputVolume(settings.audio.output_volume ?? 80);
+        // Migration guard: if value > 1.0, it was saved from buggy UI in 0-100 scale
+        const rawIn = settings.audio.input_volume ?? 0.7;
+        const rawOut = settings.audio.output_volume ?? 0.8;
+        setInputVolume(rawIn > 1.0 ? Math.round(rawIn) : Math.round(rawIn * 100));
+        setOutputVolume(rawOut > 1.0 ? Math.round(rawOut) : Math.round(rawOut * 100));
       }
     }).catch(e => console.error("Failed to load settings:", e));
   }, []);
@@ -105,6 +109,7 @@ export function AudioPttTab({
 
   const handlePlaySample = async () => {
     setPlayingSample(true);
+    setSampleError(null);
     try {
       const settings = await invoke<Settings>("get_settings");
       const voiceId = settings.xai?.voice ?? "Sal";
@@ -113,7 +118,9 @@ export function AudioPttTab({
         deviceName: selectedOutputDevice
       });
     } catch (e) {
-      console.error("Failed to play sample:", e);
+      const errorMsg = String(e);
+      setSampleError(errorMsg);
+      setTimeout(() => setSampleError(null), 10000);
     } finally {
       setPlayingSample(false);
     }
@@ -126,14 +133,14 @@ export function AudioPttTab({
         settings.audio = {
             input_device: selectedDevice,
             output_device: selectedOutputDevice,
-            input_volume: inputVolume,
-            output_volume: outputVolume
+            input_volume: inputVolume / 100,
+            output_volume: outputVolume / 100
         };
       } else {
         settings.audio.input_device = selectedDevice;
         settings.audio.output_device = selectedOutputDevice;
-        settings.audio.input_volume = inputVolume;
-        settings.audio.output_volume = outputVolume;
+        settings.audio.input_volume = inputVolume / 100;
+        settings.audio.output_volume = outputVolume / 100;
       }
       await invoke("save_settings", { settings });
     } catch (e) {
@@ -281,6 +288,11 @@ export function AudioPttTab({
           >
             {playingSample ? "Playing..." : "Play Sample"}
           </button>
+          {sampleError && (
+            <div style={{ color: '#f44336', fontSize: '12px', marginTop: '4px' }}>
+              {sampleError}
+            </div>
+          )}
         </div>
 
         <div className="status-grid" style={{ marginBottom: '15px' }}>
