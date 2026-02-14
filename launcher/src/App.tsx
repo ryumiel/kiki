@@ -318,13 +318,11 @@ function App() {
         setAudioCaptureStatus(captureStatus);
         setPttState(ptt);
         
-        if (ptt.is_listening && ptt.listening_channel) {
-          const captured = await invoke<PttBinding | null>("poll_captured_binding");
-          if (captured) {
-            await invoke("set_ptt_binding", { channel: ptt.listening_channel, binding: captured });
-            const updatedPtt = await invoke<PttState>("get_ptt_state");
-            setPttState(updatedPtt);
-          }
+        const captured = await invoke<PttBinding | null>("poll_captured_binding");
+        if (captured && ptt.listening_channel) {
+          await invoke("set_ptt_binding", { channel: ptt.listening_channel, binding: captured });
+          const updatedPtt = await invoke<PttState>("get_ptt_state");
+          setPttState(updatedPtt);
         }
       } catch (e) {
         console.error("Failed to get audio/PTT status:", e);
