@@ -311,6 +311,10 @@ mod tests {
             text: "Check in".to_string(),
             sender: crate::vaicom::protocol::MsgEntity { id: 111 },
             receiver: crate::vaicom::protocol::MsgEntity { id: 222 },
+            eventkey: None,
+            parameters: None,
+            speech: None,
+            fsm: None,
         }
     }
 

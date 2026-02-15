@@ -8,6 +8,7 @@ pub use self::core::checklists;
 pub use self::core::comms;
 pub use self::core::context;
 pub use self::core::contracts;
+pub use self::core::frequency;
 pub use self::core::ingest;
 pub use self::core::jester;
 pub use self::core::logging;

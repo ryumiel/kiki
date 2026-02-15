@@ -4,6 +4,7 @@ pub mod events;
 pub mod intents;
 pub mod jester;
 pub mod mock;
+pub mod presets;
 pub mod protocol;
 pub mod radio;
 pub mod recipients;
@@ -20,6 +21,7 @@ pub use jester::{
     execute_command as execute_jester, execute_from_intent, match_intent, JesterCommand,
     JesterError, JesterState,
 };
+pub use presets::{parse_terrain_radio_lua, ChannelPreset};
 pub use radio::VaicomRadioState;
 pub use recipients::RecipientRegistry;
 pub use state::{StateBuffer, VaicomState, VaicomStateListener};
