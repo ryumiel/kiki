@@ -20,6 +20,7 @@ fn send_request_update() -> Result<(), String> {
 
     let cmd = VaicomCommand::RequestUpdate {
         client: "JARVIS".to_string(),
+        debug: false,
     };
     let json = serde_json::to_vec(&cmd)
         .map_err(|e| format!("Failed to serialize RequestUpdate: {}", e))?;

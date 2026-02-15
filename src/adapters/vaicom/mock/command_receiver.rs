@@ -104,6 +104,7 @@ mod tests {
 
         let cmd = VaicomCommand::RequestUpdate {
             client: "TEST_CLIENT".to_string(),
+            debug: false,
         };
         let json = serde_json::to_vec(&cmd).unwrap();
 
@@ -119,7 +120,7 @@ mod tests {
         assert!(!received.is_empty(), "No commands received after 500ms");
 
         match &received[0] {
-            VaicomCommand::RequestUpdate { client } => {
+            VaicomCommand::RequestUpdate { client, .. } => {
                 assert_eq!(client, "TEST_CLIENT");
             }
             _ => panic!("Expected RequestUpdate command"),

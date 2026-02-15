@@ -36,7 +36,7 @@ pub enum VaicomCommand {
         client: String,
     },
     #[serde(rename = "mission.player.requestupdate")]
-    RequestUpdate { client: String },
+    RequestUpdate { client: String, debug: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -231,5 +231,16 @@ mod tests {
         assert!(payload_data.is_object(), "payload_data should be an object");
         assert_eq!(payload_data["theatre"], "Caucasus");
         assert_eq!(payload_data["playercallsign"], "Colt11");
+    }
+
+    #[test]
+    fn test_request_update_serializes_with_debug_field() {
+        let cmd = VaicomCommand::RequestUpdate {
+            client: "JARVIS".to_string(),
+            debug: false,
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.contains("\"debug\":false") || json.contains("\"debug\": false"));
+        assert!(json.contains("\"client\":\"JARVIS\"") || json.contains("\"client\": \"JARVIS\""));
     }
 }

@@ -98,6 +98,7 @@ async fn test_command_capture() {
 
     let cmd = VaicomCommand::RequestUpdate {
         client: "TEST_INTEGRATION".to_string(),
+        debug: false,
     };
     let json = serde_json::to_vec(&cmd).expect("Failed to serialize command");
     sender_socket
@@ -114,8 +115,9 @@ async fn test_command_capture() {
     );
 
     match &received[0] {
-        VaicomCommand::RequestUpdate { client } => {
+        VaicomCommand::RequestUpdate { client, debug } => {
             assert_eq!(client, "TEST_INTEGRATION");
+            assert_eq!(*debug, false);
         }
         _ => panic!("Expected RequestUpdate command, got {:?}", received[0]),
     }

@@ -64,6 +64,7 @@ impl VaicomClient {
     pub async fn send_request_update(&self) -> Result<(), Box<dyn std::error::Error>> {
         let cmd = VaicomCommand::RequestUpdate {
             client: "JARVIS".to_string(),
+            debug: false,
         };
         self.send_command(cmd).await
     }
@@ -95,6 +96,7 @@ mod tests {
 
         let cmd = VaicomCommand::RequestUpdate {
             client: "JARVIS".into(),
+            debug: false,
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"type\":\"mission.player.requestupdate\""));
