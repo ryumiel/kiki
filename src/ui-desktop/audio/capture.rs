@@ -3,7 +3,9 @@ use cpal::Stream;
 use parking_lot::Mutex;
 use ringbuf::traits::{Consumer, RingBuffer};
 use ringbuf::HeapRb;
-use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction};
+use rubato::{
+    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -187,9 +189,7 @@ pub fn pick_best_config(ranges: &[ConfigRangeSpec]) -> Result<ConfigSelection, S
         .iter()
         .enumerate()
         .filter(|(_, spec)| {
-            contains_target(spec)
-                && spec.channels == 1
-                && spec.format == SampleFormatTag::F32
+            contains_target(spec) && spec.channels == 1 && spec.format == SampleFormatTag::F32
         })
         .max_by_key(|(idx, spec)| (spec.max_rate, *idx));
 
@@ -207,7 +207,14 @@ pub fn pick_best_config(ranges: &[ConfigRangeSpec]) -> Result<ConfigSelection, S
         .iter()
         .enumerate()
         .filter(|(_, spec)| contains_target(spec))
-        .max_by_key(|(idx, spec)| (format_rank(spec.format), channel_rank(spec.channels), spec.max_rate, *idx));
+        .max_by_key(|(idx, spec)| {
+            (
+                format_rank(spec.format),
+                channel_rank(spec.channels),
+                spec.max_rate,
+                *idx,
+            )
+        });
 
     if let Some((range_index, spec)) = tier2 {
         return Ok(ConfigSelection {
@@ -219,12 +226,17 @@ pub fn pick_best_config(ranges: &[ConfigRangeSpec]) -> Result<ConfigSelection, S
         });
     }
 
-    let tier3 = ranges
-        .iter()
-        .enumerate()
-        .max_by_key(|(idx, spec)| (spec.max_rate, format_rank(spec.format), channel_rank(spec.channels), *idx));
+    let tier3 = ranges.iter().enumerate().max_by_key(|(idx, spec)| {
+        (
+            spec.max_rate,
+            format_rank(spec.format),
+            channel_rank(spec.channels),
+            *idx,
+        )
+    });
 
-    let (range_index, spec) = tier3.ok_or_else(|| "No supported input configurations found".to_string())?;
+    let (range_index, spec) =
+        tier3.ok_or_else(|| "No supported input configurations found".to_string())?;
 
     Ok(ConfigSelection {
         range_index,
@@ -335,10 +347,10 @@ impl AudioCapture {
         let (supported_config, _needs_resampling) = select_device_config(&device)?;
         let device_rate = supported_config.sample_rate();
         let device_channels = supported_config.channels();
-        
+
         let resampler = AudioResampler::new(device_rate, device_channels, TARGET_SAMPLE_RATE)?;
         let resampler_arc = Arc::new(Mutex::new(resampler));
-        
+
         let config: cpal::StreamConfig = supported_config.clone().into();
 
         let ring_buffer = self.ring_buffer.clone();
@@ -506,28 +518,28 @@ mod tests {
         assert!(remaining.is_empty());
     }
 
-     #[test]
-     fn test_audio_capture_status_after_press() {
-         let capture = AudioCapture::new();
-         capture.on_ptt_press();
-         let status = capture.get_status();
-         assert!(status.is_ptt_active);
-     }
+    #[test]
+    fn test_audio_capture_status_after_press() {
+        let capture = AudioCapture::new();
+        capture.on_ptt_press();
+        let status = capture.get_status();
+        assert!(status.is_ptt_active);
+    }
 
-      #[test]
-      fn test_target_sample_rate_is_24khz() {
-          assert_eq!(TARGET_SAMPLE_RATE, 24000);
-      }
+    #[test]
+    fn test_target_sample_rate_is_24khz() {
+        assert_eq!(TARGET_SAMPLE_RATE, 24000);
+    }
 
-      #[test]
-      fn test_chunk_samples_is_480() {
-          assert_eq!(CHUNK_SAMPLES, 480);
-      }
+    #[test]
+    fn test_chunk_samples_is_480() {
+        assert_eq!(CHUNK_SAMPLES, 480);
+    }
 
-      #[test]
-      fn test_preroll_samples_is_12000() {
-          assert_eq!(PREROLL_SAMPLES, 12000);
-      }
+    #[test]
+    fn test_preroll_samples_is_12000() {
+        assert_eq!(PREROLL_SAMPLES, 12000);
+    }
 
     #[test]
     fn test_has_error_returns_false_initially() {

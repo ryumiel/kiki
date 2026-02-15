@@ -40,7 +40,11 @@ pub fn capture_vaicom_state_debug(bind_ip: &str, timeout: Duration) -> Option<Va
     capture_vaicom_state_inner(bind_ip, timeout, true)
 }
 
-fn capture_vaicom_state_inner(bind_ip: &str, timeout: Duration, debug: bool) -> Option<VaicomState> {
+fn capture_vaicom_state_inner(
+    bind_ip: &str,
+    timeout: Duration,
+    debug: bool,
+) -> Option<VaicomState> {
     let addr = format!("{}:{}", bind_ip, VAICOM_STATE_PORT);
     let socket = UdpSocket::bind(&addr).ok()?;
     socket

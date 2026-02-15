@@ -1,6 +1,6 @@
-mod core;
-pub mod api;
 mod adapters;
+pub mod api;
+mod core;
 pub mod runtime;
 
 // Re-export core domain modules at crate root for backward compatibility

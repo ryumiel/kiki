@@ -121,7 +121,8 @@ fn run_status(args: Args) -> ExitCode {
                     println!("  Recipients ({}):", total);
                     for (category, recs) in recipients {
                         for r in recs {
-                            let freq_str = r.freq
+                            let freq_str = r
+                                .freq
                                 .map(|f| format!(" @ {:.1} MHz", f / 1_000_000.0))
                                 .unwrap_or_default();
                             println!("    [{}] {}{}", category, r.callsign, freq_str);
@@ -132,7 +133,10 @@ fn run_status(args: Args) -> ExitCode {
             ExitCode::SUCCESS
         }
         None => {
-            eprintln!("VAICOM Status: Not connected (no state received within {}ms)", args.timeout_ms);
+            eprintln!(
+                "VAICOM Status: Not connected (no state received within {}ms)",
+                args.timeout_ms
+            );
             ExitCode::from(1)
         }
     }
@@ -150,7 +154,8 @@ fn run_send_intent(args: Args) -> ExitCode {
     };
 
     let result = rt.block_on(async {
-        let client = naval_aviation_core::vaicom::VaicomClient::new().await
+        let client = naval_aviation_core::vaicom::VaicomClient::new()
+            .await
             .map_err(|e| format!("{}", e))?;
         naval_aviation_core::vaicom::send_intent_direct(&client, intent_id)
             .await

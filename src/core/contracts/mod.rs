@@ -38,17 +38,10 @@ pub const COMMS_INTENTS: [&str; 13] = [
     "COMMS.GROUND_POWER_ON",
 ];
 
-pub const CHECKLIST_INTENTS: [&str; 4] = [
-    "CHK.STARTUP",
-    "CHK.TAKEOFF",
-    "CHK.LANDING",
-    "CHK.REFUEL",
-];
+pub const CHECKLIST_INTENTS: [&str; 4] =
+    ["CHK.STARTUP", "CHK.TAKEOFF", "CHK.LANDING", "CHK.REFUEL"];
 
-pub const SYSTEM_INTENTS: [&str; 2] = [
-    "SYS.RESET_SEAT_POSITION",
-    "SYS.TOGGLE_PERF_OVERLAY",
-];
+pub const SYSTEM_INTENTS: [&str; 2] = ["SYS.RESET_SEAT_POSITION", "SYS.TOGGLE_PERF_OVERLAY"];
 
 pub const JESTER_INTENTS: [&str; 20] = [
     "JESTER.RADAR_TWS",

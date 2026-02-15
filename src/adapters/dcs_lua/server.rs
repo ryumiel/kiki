@@ -156,7 +156,7 @@ impl DcsLuaServer {
                             println!("[DCS-Lua] DCS connected from {}", peer);
                             connection_id_counter += 1;
                             let id = connection_id_counter;
-                            
+
                             tokio::spawn(handle_connection_task(
                                 id,
                                 stream,
@@ -320,7 +320,7 @@ async fn handle_connection_task(
             }
         }
     }
-    
+
     let _ = write_task.await;
     println!("[DCS-Lua] DCS disconnected");
 

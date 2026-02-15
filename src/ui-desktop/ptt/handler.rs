@@ -583,16 +583,16 @@ mod tests {
     #[test]
     fn test_start_listening_drains_stale_captured_binding() {
         let handler = PttHandler::new();
-        
+
         handler.start_listening(PttChannel::Radio1);
         let button1 = make_button("Warthog", 1);
         handler.on_joystick_button_down(&button1).unwrap();
-        
+
         let captured = handler.try_get_captured_binding();
         assert!(captured.is_some());
-        
+
         handler.start_listening(PttChannel::Radio2);
-        
+
         let stale = handler.try_get_captured_binding();
         assert!(stale.is_none());
     }
@@ -600,11 +600,11 @@ mod tests {
     #[test]
     fn test_simulate_press_respects_first_press_wins() {
         let handler = PttHandler::new();
-        
+
         let result1 = handler.simulate_press(PttChannel::Radio1);
         assert_eq!(result1, Ok(()));
         assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
-        
+
         let result2 = handler.simulate_press(PttChannel::Radio2);
         assert_eq!(result2, Err(PttChannel::Radio1));
         assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
@@ -613,13 +613,13 @@ mod tests {
     #[test]
     fn test_simulate_press_same_channel_is_idempotent() {
         let handler = PttHandler::new();
-        
+
         let result1 = handler.simulate_press(PttChannel::Ics);
         assert_eq!(result1, Ok(()));
-        
+
         let result2 = handler.simulate_press(PttChannel::Ics);
         assert_eq!(result2, Ok(()));
-        
+
         assert_eq!(handler.active_channel(), Some(PttChannel::Ics));
     }
 
@@ -644,9 +644,9 @@ mod tests {
         handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 0)));
         handler.set_binding(PttChannel::Ics, Some(make_binding("Warthog", 1)));
         handler.start_listening(PttChannel::Radio2);
-        
+
         let state = handler.get_state();
-        
+
         assert_eq!(state.bindings.len(), 2);
         assert!(state.is_listening);
         assert_eq!(state.listening_channel, Some(PttChannel::Radio2));
@@ -707,7 +707,10 @@ mod tests {
         let _ = handler.simulate_press(PttChannel::JarvisDirect);
 
         let event = rx.lock().await.recv().await;
-        assert!(matches!(event, Some(PttEvent::Pressed(PttChannel::JarvisDirect))));
+        assert!(matches!(
+            event,
+            Some(PttEvent::Pressed(PttChannel::JarvisDirect))
+        ));
     }
 
     #[tokio::test]
@@ -727,7 +730,10 @@ mod tests {
         handler.simulate_release(PttChannel::Radio1);
 
         let event = rx.lock().await.recv().await;
-        assert!(matches!(event, Some(PttEvent::Released(PttChannel::Radio1))));
+        assert!(matches!(
+            event,
+            Some(PttEvent::Released(PttChannel::Radio1))
+        ));
     }
 
     #[tokio::test]
@@ -749,12 +755,18 @@ mod tests {
 
         let _ = handler.simulate_press(PttChannel::Radio2);
         let press_event = rx.lock().await.recv().await;
-        assert!(matches!(press_event, Some(PttEvent::Pressed(PttChannel::Radio2))));
+        assert!(matches!(
+            press_event,
+            Some(PttEvent::Pressed(PttChannel::Radio2))
+        ));
         assert_eq!(handler.active_channel(), Some(PttChannel::Radio2));
 
         handler.simulate_release(PttChannel::Radio2);
         let release_event = rx.lock().await.recv().await;
-        assert!(matches!(release_event, Some(PttEvent::Released(PttChannel::Radio2))));
+        assert!(matches!(
+            release_event,
+            Some(PttEvent::Released(PttChannel::Radio2))
+        ));
         assert!(handler.active_channel().is_none());
     }
 }

@@ -2,15 +2,15 @@
 //!
 //! Simulates VAICOM PRO by sending state chunks and receiving commands.
 
-pub mod scenario;
 pub mod command_receiver;
 pub mod event_emitter;
+pub mod scenario;
 pub mod state_emitter;
 
+pub use command_receiver::CommandReceiver;
+pub use event_emitter::{inject_radio_message, EventEmitter};
 pub use scenario::{Scenario, ScenarioLoadError, ScenarioLoader};
 pub use state_emitter::StateEmitter;
-pub use command_receiver::CommandReceiver;
-pub use event_emitter::{EventEmitter, inject_radio_message};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -70,14 +70,20 @@ impl VaicomMockServer {
             return Err(MockServerError::AlreadyRunning);
         }
 
-        let scenario = self.config.scenario.clone().unwrap_or_else(Scenario::default);
+        let scenario = self
+            .config
+            .scenario
+            .clone()
+            .unwrap_or_else(Scenario::default);
         let state_port = self.config.state_port;
         let heartbeat_interval = scenario.metadata.heartbeat_interval_ms;
         let running = self.running.clone();
         let shutdown = self.shutdown_notify.clone();
 
         tokio::spawn(async move {
-            if let Err(e) = run_state_sender(state_port, scenario, heartbeat_interval, running, shutdown).await {
+            if let Err(e) =
+                run_state_sender(state_port, scenario, heartbeat_interval, running, shutdown).await
+            {
                 eprintln!("[MockServer] State sender error: {}", e);
             }
         });
@@ -117,7 +123,8 @@ async fn run_state_sender(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
     let target = format!("127.0.0.1:{}", state_port);
-    let mut interval = tokio::time::interval(std::time::Duration::from_millis(heartbeat_interval_ms));
+    let mut interval =
+        tokio::time::interval(std::time::Duration::from_millis(heartbeat_interval_ms));
 
     loop {
         tokio::select! {

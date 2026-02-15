@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use naval_aviation_core::vaicom::mock::{
-    CommandReceiver, EventEmitter, MockServerConfig, ScenarioLoader, VaicomMockServer,
-    inject_radio_message,
+    inject_radio_message, CommandReceiver, EventEmitter, MockServerConfig, ScenarioLoader,
+    VaicomMockServer,
 };
 use naval_aviation_core::vaicom::protocol::VaicomCommand;
 use naval_aviation_core::vaicom::state::VaicomState;
@@ -46,10 +46,9 @@ async fn test_state_freshness_with_heartbeat() {
     let timeout = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let (len, _) = socket.recv_from(&mut buffer).await.expect("recv failed");
-            if let Ok(chunk) =
-                serde_json::from_slice::<naval_aviation_core::vaicom::protocol::StateChunk>(
-                    &buffer[..len],
-                )
+            if let Ok(chunk) = serde_json::from_slice::<
+                naval_aviation_core::vaicom::protocol::StateChunk,
+            >(&buffer[..len])
             {
                 if chunk.cid == 12 {
                     received_heartbeat = true;
@@ -62,11 +61,17 @@ async fn test_state_freshness_with_heartbeat() {
 
     timeout.await.expect("Timeout waiting for heartbeat");
 
-    assert!(received_heartbeat, "Should have received heartbeat (chunk 12)");
+    assert!(
+        received_heartbeat,
+        "Should have received heartbeat (chunk 12)"
+    );
 
     let state = state_buffer.to_state();
     assert!(state.is_fresh(), "State should be fresh after heartbeat");
-    assert!(!state.is_stale(), "State should not be stale after heartbeat");
+    assert!(
+        !state.is_stale(),
+        "State should not be stale after heartbeat"
+    );
 
     server.stop();
 }
@@ -103,7 +108,10 @@ async fn test_command_capture() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let received = receiver.received_commands();
-    assert!(!received.is_empty(), "Should have received at least one command");
+    assert!(
+        !received.is_empty(),
+        "Should have received at least one command"
+    );
 
     match &received[0] {
         VaicomCommand::RequestUpdate { client } => {
@@ -144,7 +152,10 @@ async fn test_command_capture_aicomms() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let received = receiver.received_commands();
-    assert!(!received.is_empty(), "Should have received the AiComms command");
+    assert!(
+        !received.is_empty(),
+        "Should have received the AiComms command"
+    );
 
     match &received[0] {
         VaicomCommand::AiComms {
@@ -178,7 +189,12 @@ async fn test_event_injection() {
     let port = listener.local_addr().unwrap().port();
 
     let emitter = EventEmitter::with_port(port);
-    let event = inject_radio_message(4162, "Ghostrider 1-1, Texaco, ready for you", 200002, 100001);
+    let event = inject_radio_message(
+        4162,
+        "Ghostrider 1-1, Texaco, ready for you",
+        200002,
+        100001,
+    );
 
     emitter
         .inject_event(&event)
@@ -262,11 +278,9 @@ async fn test_scenario_loading_carrier_approach() {
 
     let recipients = &scenario.recipients.availablerecipients;
     assert!(recipients.contains_key("ATC"));
-    assert!(
-        recipients["ATC"]
-            .iter()
-            .any(|r| r.callsign == "Kennedy Tower")
-    );
+    assert!(recipients["ATC"]
+        .iter()
+        .any(|r| r.callsign == "Kennedy Tower"));
 }
 
 #[tokio::test]

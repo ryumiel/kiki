@@ -11,21 +11,22 @@ mod ptt;
 mod settings;
 mod supervisor;
 
-
 use audio::{
     resample_to_device_rate, AudioCapture, AudioCaptureStatus, AudioLane, AudioMixer, SfxBank,
     SfxId,
 };
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{runtime::AudioPlaybackSink, CoreRuntime, CoreRuntimeConfig};
+use ogg::PacketReader;
+use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate};
 use parking_lot::Mutex;
 use ptt::{
     channel::{PttChannelContext, RecipientType},
     start_joystick_listener, CapturedBinding, PttBinding, PttChannel, PttEvent, PttHandler,
     PttState,
 };
-use settings::PttBindingConfig;
 use serde_json::{json, Value};
+use settings::PttBindingConfig;
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::net::TcpListener;
@@ -39,8 +40,6 @@ use tauri::{
     AppHandle, Emitter, Manager, State,
 };
 use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
-use ogg::PacketReader;
-use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate};
 
 struct MixerHandle {
     mixer: Arc<Mutex<AudioMixer>>,
@@ -123,7 +122,10 @@ fn apply_ptt_binding_to_settings(
 
 fn load_saved_ptt_bindings_into_handler(ptt_handler: &PttHandler, settings: &settings::Settings) {
     for (channel, binding) in &settings.ptt.bindings {
-        ptt_handler.set_binding(*channel, Some(ptt_binding_config_to_binding(binding.clone())));
+        ptt_handler.set_binding(
+            *channel,
+            Some(ptt_binding_config_to_binding(binding.clone())),
+        );
     }
 }
 
@@ -231,11 +233,22 @@ fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, String> {
     let file_name = format!("{voice_id}.opus");
     let mut candidates = vec![
         // CWD = launcher/src-tauri/ (tauri dev)
-        PathBuf::from("..").join("src").join("assets").join("voices").join(&file_name),
+        PathBuf::from("..")
+            .join("src")
+            .join("assets")
+            .join("voices")
+            .join(&file_name),
         // CWD = launcher/
-        PathBuf::from("src").join("assets").join("voices").join(&file_name),
+        PathBuf::from("src")
+            .join("assets")
+            .join("voices")
+            .join(&file_name),
         // CWD = repo root
-        PathBuf::from("launcher").join("src").join("assets").join("voices").join(&file_name),
+        PathBuf::from("launcher")
+            .join("src")
+            .join("assets")
+            .join("voices")
+            .join(&file_name),
     ];
 
     if let Ok(current_exe) = std::env::current_exe() {
@@ -285,7 +298,8 @@ fn play_voice_sample(
 
     let pcm16 = load_voice_sample_bytes(normalized_voice_id)?;
     let mixer = state.audio_mixer.lock();
-    let f32_samples = resample_to_device_rate(&pcm16, VOICE_SAMPLE_RATE, mixer.device_sample_rate());
+    let f32_samples =
+        resample_to_device_rate(&pcm16, VOICE_SAMPLE_RATE, mixer.device_sample_rate());
     mixer.play_oneshot(AudioLane::System, &f32_samples);
 
     Ok(())
@@ -390,11 +404,7 @@ fn set_output_device(state: State<AppState>, device_name: String) -> Result<(), 
 }
 
 #[tauri::command]
-fn set_lane_volume(
-    state: State<AppState>,
-    lane: String,
-    volume: f32,
-) -> Result<(), String> {
+fn set_lane_volume(state: State<AppState>, lane: String, volume: f32) -> Result<(), String> {
     let audio_lane = match lane.as_str() {
         "agent" => AudioLane::Agent,
         "sfx" => AudioLane::Sfx,
@@ -425,11 +435,7 @@ fn get_ptt_state(state: State<AppState>) -> PttState {
 }
 
 #[tauri::command]
-fn set_ptt_binding(
-    state: State<AppState>,
-    channel: PttChannel,
-    binding: Option<PttBinding>,
-) {
+fn set_ptt_binding(state: State<AppState>, channel: PttChannel, binding: Option<PttBinding>) {
     let binding_for_settings = binding.clone();
     state.ptt_handler.set_binding(channel, binding);
 
@@ -460,7 +466,9 @@ fn poll_captured_binding(state: State<AppState>) -> Option<CapturedBinding> {
 #[tauri::command]
 fn simulate_ptt(state: State<AppState>, channel: PttChannel, pressed: bool) -> Result<(), String> {
     if pressed {
-        state.ptt_handler.simulate_press(channel)
+        state
+            .ptt_handler
+            .simulate_press(channel)
             .map_err(|active| format!("Channel {:?} already active", active))?;
     } else {
         state.ptt_handler.simulate_release(channel);
@@ -482,7 +490,7 @@ fn launch_preview(_app: AppHandle) -> Result<(), String> {
             // Actually, tauri dev runs from launcher/src-tauri usually.
             // But let's try running relative to workspace root if possible.
             // A simple `cargo run -p vr-compositor --bin preview` might work if we are in the workspace.
-            
+
             // To be safe, we can try to find the workspace root.
             let _ = Command::new("cargo")
                 .args(&["run", "-p", "vr-compositor", "--bin", "preview"])
@@ -518,17 +526,17 @@ fn get_core_health(_state: State<'_, AppState>) -> Result<Value, String> {
 
 #[tauri::command]
 async fn get_app_mode() -> Result<String, String> {
-    use naval_aviation_core::paths::{AppPaths, AppMode};
-    
-    let app_paths = AppPaths::resolve()
-        .map_err(|e| format!("Failed to resolve app paths: {}", e))?;
-    
+    use naval_aviation_core::paths::{AppMode, AppPaths};
+
+    let app_paths =
+        AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+
     let mode_str = match app_paths.mode {
         AppMode::Dev => "dev",
         AppMode::Installed => "installed",
         AppMode::Custom(_) => "custom",
     };
-    
+
     Ok(mode_str.to_string())
 }
 

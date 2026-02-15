@@ -46,12 +46,10 @@ pub mod sequences;
 pub mod state;
 
 pub use commands::{
-    CommandType, JesterCommand, JESTER_DEVICE_ID,
-    CMD_SET_LANTIRN_AUTO, CMD_SET_SILENCE, CMD_SET_DISABLE,
-    CMD_SET_TRACK_UNIT, CMD_SET_TRACK_ZONE,
-    CMD_SET_TUNE_ARC182, CMD_SET_TUNE_TACAN,
-    CMD_RADAR_TWS, CMD_RADAR_RWS, CMD_RADAR_BREAK_LOCK,
-    CMD_JESTER_QUIET, CMD_MENU_TOGGLE, CMD_MENU_CLOSE,
+    CommandType, JesterCommand, CMD_JESTER_QUIET, CMD_MENU_CLOSE, CMD_MENU_TOGGLE,
+    CMD_RADAR_BREAK_LOCK, CMD_RADAR_RWS, CMD_RADAR_TWS, CMD_SET_DISABLE, CMD_SET_LANTIRN_AUTO,
+    CMD_SET_SILENCE, CMD_SET_TRACK_UNIT, CMD_SET_TRACK_ZONE, CMD_SET_TUNE_ARC182,
+    CMD_SET_TUNE_TACAN, JESTER_DEVICE_ID,
 };
 pub use intents::{list_intents, match_intent, IntentMatch, IntentPattern, INTENT_PATTERNS};
 pub use sequences::{build_command_actions, build_direct_action, build_menu_sequence};
@@ -59,10 +57,15 @@ pub use state::{JesterState, RadarMode, WeaponType};
 
 #[derive(Debug, Clone)]
 pub enum JesterError {
-    Unverified { intent_id: String },
+    Unverified {
+        intent_id: String,
+    },
     Transport(String),
     InvalidCommand(String),
-    Redundant { command: String, current_state: String },
+    Redundant {
+        command: String,
+        current_state: String,
+    },
 }
 
 impl fmt::Display for JesterError {
@@ -75,7 +78,10 @@ impl fmt::Display for JesterError {
             ),
             JesterError::Transport(msg) => write!(f, "VAICOM transport error: {}", msg),
             JesterError::InvalidCommand(msg) => write!(f, "Invalid command: {}", msg),
-            JesterError::Redundant { command, current_state } => write!(
+            JesterError::Redundant {
+                command,
+                current_state,
+            } => write!(
                 f,
                 "Command '{}' is redundant (already in {})",
                 command, current_state
@@ -87,7 +93,7 @@ impl fmt::Display for JesterError {
 impl std::error::Error for JesterError {}
 
 /// Controller for stateful Jester command execution.
-/// 
+///
 /// Uses a mutex to serialize command execution, preventing
 /// overlapping sequences that could cause menu state desync.
 pub struct JesterController {
@@ -102,7 +108,7 @@ impl JesterController {
             state: Mutex::new(JesterState::new()),
         }
     }
-    
+
     pub async fn execute(&self, command: JesterCommand) -> Result<(), JesterError> {
         let mut state = self.state.lock().await;
 
@@ -123,32 +129,32 @@ impl JesterController {
         let mut state = self.state.lock().await;
         state.update_from_chunk10(chunk);
     }
-    
+
     pub async fn execute_from_voice(&self, input: &str) -> Result<JesterCommand, JesterError> {
         let intent = match_intent(input)
             .ok_or_else(|| JesterError::InvalidCommand(format!("No match: {}", input)))?;
         self.execute(intent.command).await?;
         Ok(intent.command)
     }
-    
+
     pub async fn set_silenced(&self, silenced: bool) -> Result<(), JesterError> {
-        let command = if silenced { 
-            JesterCommand::Silence 
-        } else { 
-            JesterCommand::Unsilence 
+        let command = if silenced {
+            JesterCommand::Silence
+        } else {
+            JesterCommand::Unsilence
         };
         self.execute(command).await
     }
-    
+
     pub async fn send_set_command(&self, command: u32, value: f64) -> Result<(), JesterError> {
         use crate::vaicom::protocol::DeviceAction;
-        
+
         let action = DeviceAction {
             device: JESTER_DEVICE_ID,
             command,
             value,
         };
-        
+
         let cmd = VaicomCommand::DeviceControl {
             device: None,
             command: None,
@@ -157,12 +163,13 @@ impl JesterController {
             devsequence: Vec::new(),
             client: "JARVIS".to_string(),
         };
-        
-        self.client.send_command(cmd)
+
+        self.client
+            .send_command(cmd)
             .await
             .map_err(|e| JesterError::Transport(e.to_string()))
     }
-    
+
     pub fn state(&self) -> &Mutex<JesterState> {
         &self.state
     }
@@ -201,10 +208,7 @@ pub async fn execute_command(
         .map_err(|e| JesterError::Transport(e.to_string()))
 }
 
-pub async fn execute_from_intent(
-    client: &VaicomClient,
-    input: &str,
-) -> Result<(), JesterError> {
+pub async fn execute_from_intent(client: &VaicomClient, input: &str) -> Result<(), JesterError> {
     match match_intent(input) {
         Some(intent_match) => execute_command(client, intent_match.command).await,
         None => Err(JesterError::InvalidCommand(format!(

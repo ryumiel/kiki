@@ -1,6 +1,6 @@
-use tokio::net::UdpSocket;
-use crate::vaicom::protocol::{RadioEvent, MsgEntity};
+use crate::vaicom::protocol::{MsgEntity, RadioEvent};
 use crate::vaicom::VAICOM_EVENTS_PORT;
+use tokio::net::UdpSocket;
 
 pub struct EventEmitter {
     port: u16,
@@ -17,7 +17,10 @@ impl EventEmitter {
         Self { port }
     }
 
-    pub async fn inject_event(&self, event: &RadioEvent) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn inject_event(
+        &self,
+        event: &RadioEvent,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let socket = UdpSocket::bind("0.0.0.0:0").await?;
         let target = format!("127.0.0.1:{}", self.port);
         let json = serde_json::to_vec(event)?;
@@ -55,7 +58,7 @@ mod tests {
     async fn test_event_emitter_json_format() {
         let event = inject_radio_message(4162, "Test Message", 123, 456);
         let json = serde_json::to_string(&event).unwrap();
-        
+
         assert!(json.contains("\"domsg\":true"));
         assert!(json.contains("\"eventid\":4162"));
         assert!(json.contains("\"text\":\"Test Message\""));
@@ -67,17 +70,17 @@ mod tests {
     async fn test_inject_event_sends_data() {
         let listener = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        
+
         let emitter = EventEmitter::with_port(port);
         let event = inject_radio_message(4162, "Test Message", 123, 456);
-        
+
         emitter.inject_event(&event).await.unwrap();
-        
+
         let mut buf = [0u8; 1024];
         let (len, _) = listener.recv_from(&mut buf).await.unwrap();
         let received_json = std::str::from_utf8(&buf[..len]).unwrap();
         let received_event: RadioEvent = serde_json::from_str(received_json).unwrap();
-        
+
         assert_eq!(received_event.eventid, 4162);
         assert_eq!(received_event.text, "Test Message");
         assert_eq!(received_event.sender.id, 123);

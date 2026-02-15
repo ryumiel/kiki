@@ -1,6 +1,6 @@
-use tokio::net::UdpSocket;
 use crate::vaicom::protocol::VaicomCommand;
 use crate::vaicom::VAICOM_DEFAULT_PORT;
+use tokio::net::UdpSocket;
 
 pub struct VaicomClient {
     socket: UdpSocket,
@@ -9,7 +9,9 @@ pub struct VaicomClient {
 impl VaicomClient {
     pub async fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let socket = UdpSocket::bind("0.0.0.0:0").await?;
-        socket.connect(format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT)).await?;
+        socket
+            .connect(format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT))
+            .await?;
         Ok(Self { socket })
     }
 
@@ -78,7 +80,6 @@ mod tests {
         let _client = client_res.unwrap();
 
         let cmd = VaicomCommand::AiComms {
-
             command: 1,
             dcsid: "test".into(),
             reccat: "test".into(),

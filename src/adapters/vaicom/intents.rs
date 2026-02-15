@@ -32,15 +32,30 @@ pub enum CommError {
 impl fmt::Display for CommError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CommError::RecipientNotFound { callsign, suggestions } => {
+            CommError::RecipientNotFound {
+                callsign,
+                suggestions,
+            } => {
                 if suggestions.is_empty() {
                     write!(f, "Recipient '{}' not found", callsign)
                 } else {
-                    write!(f, "Recipient '{}' not found. Did you mean: {}?", callsign, suggestions.join(", "))
+                    write!(
+                        f,
+                        "Recipient '{}' not found. Did you mean: {}?",
+                        callsign,
+                        suggestions.join(", ")
+                    )
                 }
             }
-            CommError::FrequencyMismatch { required_freq, current_freqs } => {
-                write!(f, "Frequency mismatch: required {} MHz, tuned to {:?}", required_freq, current_freqs)
+            CommError::FrequencyMismatch {
+                required_freq,
+                current_freqs,
+            } => {
+                write!(
+                    f,
+                    "Frequency mismatch: required {} MHz, tuned to {:?}",
+                    required_freq, current_freqs
+                )
             }
             CommError::UnknownIntent { intent_id } => {
                 write!(f, "Unknown intent: {}", intent_id)
@@ -56,57 +71,193 @@ impl std::error::Error for CommError {}
 
 pub static INTENT_TO_VAICOM: &[(&str, &str, u32)] = &[
     ("COMMS.TANKER_REQUEST_REFUEL", "wMsgLeaderRefueling", 4125),
-    ("COMMS.TANKER_READY_PRECONTACT", "wMsgLeaderRefuelingReadyPre", 4127),
-    ("COMMS.TANKER_REFUELING_COMPLETE", "wMsgLeaderRefuelingDone", 4128),
+    (
+        "COMMS.TANKER_READY_PRECONTACT",
+        "wMsgLeaderRefuelingReadyPre",
+        4127,
+    ),
+    (
+        "COMMS.TANKER_REFUELING_COMPLETE",
+        "wMsgLeaderRefuelingDone",
+        4128,
+    ),
     ("COMMS.AWACS_DECLARE", "wMsgLeaderDeclareBogey", 4121),
     ("COMMS.AWACS_PICTURE", "wMsgLeaderRequestPicture", 4122),
     ("COMMS.ATC_INBOUND", "wMsgLeaderInbound", 4105),
-    ("COMMS.ATC_REQUEST_LANDING", "wMsgLeaderRequestLanding", 4107),
-    ("COMMS.ATC_REQUEST_ENGINES_LAUNCH", "wMsgLeaderRequestEnginesLaunch", 4099),
-    ("COMMS.ATC_REQUEST_TAXI_TO_RUNWAY", "wMsgLeaderRequestTaxiToRunway", 4101),
-    ("COMMS.ATC_REQUEST_TAKEOFF", "wMsgLeaderRequestTakeOff", 4102),
+    (
+        "COMMS.ATC_REQUEST_LANDING",
+        "wMsgLeaderRequestLanding",
+        4107,
+    ),
+    (
+        "COMMS.ATC_REQUEST_ENGINES_LAUNCH",
+        "wMsgLeaderRequestEnginesLaunch",
+        4099,
+    ),
+    (
+        "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY",
+        "wMsgLeaderRequestTaxiToRunway",
+        4101,
+    ),
+    (
+        "COMMS.ATC_REQUEST_TAKEOFF",
+        "wMsgLeaderRequestTakeOff",
+        4102,
+    ),
     ("COMMS.ATC_ABORT_TAKEOFF", "wMsgLeaderAbortTakeoff", 4103),
-    ("COMMS.ATC_REQUEST_AZIMUTH", "wMsgLeaderRequestAzimuth", 4104),
+    (
+        "COMMS.ATC_REQUEST_AZIMUTH",
+        "wMsgLeaderRequestAzimuth",
+        4104,
+    ),
     ("COMMS.ATC_ABORT_INBOUND", "wMsgLeaderAbortInbound", 4106),
-    ("COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF", "wMsgLeaderRequestTaxiForTakeoff", 4108),
-    ("COMMS.ATC_REQUEST_TAXI_TO_PARKING", "wMsgLeaderRequestTaxiToParking", 4109),
-    ("COMMS.ATC_TOWER_REQUEST_TAKEOFF", "wMsgLeaderTowerRequestTakeOff", 4110),
-    ("COMMS.ATC_INBOUND_STRAIGHT", "wMsgLeaderInboundStraight", 4111),
-    ("COMMS.ATC_APPROACH_OVERHEAD", "wMsgLeaderApproachOverhead", 4112),
-    ("COMMS.ATC_APPROACH_STRAIGHT", "wMsgLeaderApproachStraight", 4113),
-    ("COMMS.ATC_APPROACH_INSTRUMENT", "wMsgLeaderApproachInstrument", 4114),
+    (
+        "COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF",
+        "wMsgLeaderRequestTaxiForTakeoff",
+        4108,
+    ),
+    (
+        "COMMS.ATC_REQUEST_TAXI_TO_PARKING",
+        "wMsgLeaderRequestTaxiToParking",
+        4109,
+    ),
+    (
+        "COMMS.ATC_TOWER_REQUEST_TAKEOFF",
+        "wMsgLeaderTowerRequestTakeOff",
+        4110,
+    ),
+    (
+        "COMMS.ATC_INBOUND_STRAIGHT",
+        "wMsgLeaderInboundStraight",
+        4111,
+    ),
+    (
+        "COMMS.ATC_APPROACH_OVERHEAD",
+        "wMsgLeaderApproachOverhead",
+        4112,
+    ),
+    (
+        "COMMS.ATC_APPROACH_STRAIGHT",
+        "wMsgLeaderApproachStraight",
+        4113,
+    ),
+    (
+        "COMMS.ATC_APPROACH_INSTRUMENT",
+        "wMsgLeaderApproachInstrument",
+        4114,
+    ),
     ("COMMS.MARSHAL_CHECKIN", "wMsgATCMarshallCheckIn", 4188),
     ("COMMS.BALL_CALL", "wMsgATCLSOBallCall", 4198),
-    ("COMMS.CARRIER_CONFIRM_LANDING", "wMsgLeaderConfirmLandingOnCarrier", 4189),
-    ("COMMS.CARRIER_REQUEST_LAUNCH", "wMsgLeaderRequestLaunchCarrier", 4190),
-    ("COMMS.CARRIER_REQUEST_INBOUND", "wMsgLeaderRequestInboundCarrier", 4191),
-    ("COMMS.CARRIER_DECLARE_EMERGENCY", "wMsgLeaderDeclareEmergencyCarrier", 4192),
-    ("COMMS.CARRIER_FUEL_STATE", "wMsgLeaderFuelStateCarrier", 4193),
-    ("COMMS.CARRIER_REQUEST_MARSHALL", "wMsgLeaderRequestMarshallCarrier", 4194),
-    ("COMMS.CARRIER_MARSHALL_AT_ANGELS", "wMsgLeaderMarshallAtAngelsCarrier", 4195),
-    ("COMMS.CARRIER_COMMENCING", "wMsgLeaderCommencingCarrier", 4196),
+    (
+        "COMMS.CARRIER_CONFIRM_LANDING",
+        "wMsgLeaderConfirmLandingOnCarrier",
+        4189,
+    ),
+    (
+        "COMMS.CARRIER_REQUEST_LAUNCH",
+        "wMsgLeaderRequestLaunchCarrier",
+        4190,
+    ),
+    (
+        "COMMS.CARRIER_REQUEST_INBOUND",
+        "wMsgLeaderRequestInboundCarrier",
+        4191,
+    ),
+    (
+        "COMMS.CARRIER_DECLARE_EMERGENCY",
+        "wMsgLeaderDeclareEmergencyCarrier",
+        4192,
+    ),
+    (
+        "COMMS.CARRIER_FUEL_STATE",
+        "wMsgLeaderFuelStateCarrier",
+        4193,
+    ),
+    (
+        "COMMS.CARRIER_REQUEST_MARSHALL",
+        "wMsgLeaderRequestMarshallCarrier",
+        4194,
+    ),
+    (
+        "COMMS.CARRIER_MARSHALL_AT_ANGELS",
+        "wMsgLeaderMarshallAtAngelsCarrier",
+        4195,
+    ),
+    (
+        "COMMS.CARRIER_COMMENCING",
+        "wMsgLeaderCommencingCarrier",
+        4196,
+    ),
     ("COMMS.CARRIER_PLATFORM", "wMsgLeaderPlatformCarrier", 4197),
     ("COMMS.CARRIER_CLARA_BALL", "wMsgLeaderClaraBall", 4199),
     ("COMMS.CARRIER_WAVEOFF", "wMsgLeaderWaveoffCarrier", 4200),
     ("COMMS.CARRIER_BOLTER", "wMsgLeaderBolterCarrier", 4201),
-    ("COMMS.CARRIER_REQUEST_TAXI_TO_CAT", "wMsgLeaderRequestTaxiToCatCarrier", 4202),
-    ("COMMS.CARRIER_REQUEST_TAKEOFF", "wMsgLeaderRequestTakeoffCarrier", 4203),
-    ("COMMS.CARRIER_ABORT_TAKEOFF", "wMsgLeaderAbortTakeoffCarrier", 4204),
+    (
+        "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
+        "wMsgLeaderRequestTaxiToCatCarrier",
+        4202,
+    ),
+    (
+        "COMMS.CARRIER_REQUEST_TAKEOFF",
+        "wMsgLeaderRequestTakeoffCarrier",
+        4203,
+    ),
+    (
+        "COMMS.CARRIER_ABORT_TAKEOFF",
+        "wMsgLeaderAbortTakeoffCarrier",
+        4204,
+    ),
     ("COMMS.WINGMAN_ATTACK", "wMsgLeaderEngageMyTarget", 4003),
     ("COMMS.WINGMAN_COVER", "wMsgLeaderCoverMe", 4020),
     ("COMMS.WINGMAN_REJOIN", "wMsgLeaderRejoin", 4039),
-    ("COMMS.GROUND_POWER_ON", "wMsgLeaderGroundToggleElecPower", 4174),
-    ("COMMS.GROUND_POWER_OFF", "wMsgLeaderGroundToggleElecPower", 4174),
-    ("COMMS.GROUND_CHOCKS_PLACE", "wMsgLeaderGroundToggleWheelChocks", 4174),
-    ("COMMS.GROUND_CHOCKS_REMOVE", "wMsgLeaderGroundToggleWheelChocks", 4174),
-    ("COMMS.GROUND_CANOPY_OPEN", "wMsgLeaderGroundToggleCanopy", 4174),
-    ("COMMS.GROUND_CANOPY_CLOSE", "wMsgLeaderGroundToggleCanopy", 4174),
-    ("COMMS.GROUND_AIR_CONNECT", "wMsgLeaderGroundToggleAir", 4174),
-    ("COMMS.GROUND_AIR_DISCONNECT", "wMsgLeaderGroundToggleAir", 4174),
+    (
+        "COMMS.GROUND_POWER_ON",
+        "wMsgLeaderGroundToggleElecPower",
+        4174,
+    ),
+    (
+        "COMMS.GROUND_POWER_OFF",
+        "wMsgLeaderGroundToggleElecPower",
+        4174,
+    ),
+    (
+        "COMMS.GROUND_CHOCKS_PLACE",
+        "wMsgLeaderGroundToggleWheelChocks",
+        4174,
+    ),
+    (
+        "COMMS.GROUND_CHOCKS_REMOVE",
+        "wMsgLeaderGroundToggleWheelChocks",
+        4174,
+    ),
+    (
+        "COMMS.GROUND_CANOPY_OPEN",
+        "wMsgLeaderGroundToggleCanopy",
+        4174,
+    ),
+    (
+        "COMMS.GROUND_CANOPY_CLOSE",
+        "wMsgLeaderGroundToggleCanopy",
+        4174,
+    ),
+    (
+        "COMMS.GROUND_AIR_CONNECT",
+        "wMsgLeaderGroundToggleAir",
+        4174,
+    ),
+    (
+        "COMMS.GROUND_AIR_DISCONNECT",
+        "wMsgLeaderGroundToggleAir",
+        4174,
+    ),
     ("COMMS.GROUND_REPAIR", "wMsgLeaderGroundRepair", 4174),
     ("COMMS.GROUND_REARM", "wMsgLeaderRequestRearming", 4174),
     ("COMMS.GROUND_SALUTE", "wMsgLeaderGroundGestureSalut", 4174),
-    ("COMMS.GROUND_CAT_LAUNCH", "wMsgLeaderGroundRequestLaunch", 4174),
+    (
+        "COMMS.GROUND_CAT_LAUNCH",
+        "wMsgLeaderGroundRequestLaunch",
+        4174,
+    ),
 ];
 
 const GROUND_BOOL_PARAMETERS: &[(&str, bool)] = &[
@@ -137,7 +288,9 @@ pub fn category_to_reccat(category: CommIntentCategory) -> &'static str {
 const FUZZY_THRESHOLD: f64 = 0.8;
 const MAX_SUGGESTIONS: usize = 3;
 
-pub fn find_intent_by_id(intent_id: &str) -> Result<&'static crate::comms::intents::CommIntent, CommError> {
+pub fn find_intent_by_id(
+    intent_id: &str,
+) -> Result<&'static crate::comms::intents::CommIntent, CommError> {
     COMM_INTENTS
         .iter()
         .find(|i| i.id == intent_id)
@@ -146,7 +299,9 @@ pub fn find_intent_by_id(intent_id: &str) -> Result<&'static crate::comms::inten
         })
 }
 
-pub fn find_vaicom_mapping(intent_id: &str) -> Result<(&'static str, &'static str, u32), CommError> {
+pub fn find_vaicom_mapping(
+    intent_id: &str,
+) -> Result<(&'static str, &'static str, u32), CommError> {
     INTENT_TO_VAICOM
         .iter()
         .find(|(id, _, _)| *id == intent_id)
@@ -156,7 +311,10 @@ pub fn find_vaicom_mapping(intent_id: &str) -> Result<(&'static str, &'static st
         })
 }
 
-pub fn command_insert_and_parameters(intent_id: &str, category: CommIntentCategory) -> (bool, Vec<serde_json::Value>) {
+pub fn command_insert_and_parameters(
+    intent_id: &str,
+    category: CommIntentCategory,
+) -> (bool, Vec<serde_json::Value>) {
     if category != CommIntentCategory::Ground {
         return (true, vec![]);
     }
@@ -328,7 +486,11 @@ mod tests {
     fn test_intent_mapping_completeness() {
         for intent in COMM_INTENTS {
             let mapping = INTENT_TO_VAICOM.iter().find(|(id, _, _)| *id == intent.id);
-            assert!(mapping.is_some(), "Intent {} is missing VAICOM mapping", intent.id);
+            assert!(
+                mapping.is_some(),
+                "Intent {} is missing VAICOM mapping",
+                intent.id
+            );
         }
     }
 
@@ -336,7 +498,11 @@ mod tests {
     fn test_vaicom_mappings_have_comm_intents() {
         for (id, _, _) in INTENT_TO_VAICOM {
             let exists = COMM_INTENTS.iter().any(|i| i.id == *id);
-            assert!(exists, "VAICOM mapping ID {} does not exist in COMM_INTENTS", id);
+            assert!(
+                exists,
+                "VAICOM mapping ID {} does not exist in COMM_INTENTS",
+                id
+            );
         }
     }
 
@@ -406,7 +572,10 @@ mod tests {
                 Ok(CommResult::Blocked { reason, .. }) => {
                     assert_eq!(reason, "RECIPIENT_NOT_AVAILABLE");
                 }
-                other => panic!("Expected Blocked with RECIPIENT_NOT_AVAILABLE, got {:?}", other),
+                other => panic!(
+                    "Expected Blocked with RECIPIENT_NOT_AVAILABLE, got {:?}",
+                    other
+                ),
             }
         });
     }
@@ -438,7 +607,10 @@ mod tests {
             .await;
 
             match result {
-                Ok(CommResult::Blocked { reason, suggestions }) => {
+                Ok(CommResult::Blocked {
+                    reason,
+                    suggestions,
+                }) => {
                     assert_eq!(reason, "RECIPIENT_NOT_AVAILABLE");
                     assert!(!suggestions.is_empty(), "Suggestions should not be empty");
                     assert!(
@@ -476,7 +648,10 @@ mod tests {
             match result {
                 Err(CommError::VaicomError(_)) | Ok(CommResult::Executed) => {}
                 Ok(CommResult::Blocked { reason, .. }) => {
-                    panic!("GROUND_POWER_ON should bypass validation, but got blocked: {}", reason);
+                    panic!(
+                        "GROUND_POWER_ON should bypass validation, but got blocked: {}",
+                        reason
+                    );
                 }
                 other => panic!("Expected VaicomError or Executed, got {:?}", other),
             }

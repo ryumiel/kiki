@@ -1,7 +1,9 @@
 use crate::audio::capture::AudioCapture;
 use crate::ptt::channel::PttChannelContext;
 use futures_util::SinkExt;
-use naval_aviation_core::transport::binary_audio::{encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE};
+use naval_aviation_core::transport::binary_audio::{
+    encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE,
+};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -58,8 +60,8 @@ impl BridgeClient {
             msg_type: "ptt_start".to_string(),
             ptt_channel: channel_context,
         };
-        let ptt_start_json = serde_json::to_string(&ptt_start)
-            .map_err(|e| format!("Serialization error: {}", e))?;
+        let ptt_start_json =
+            serde_json::to_string(&ptt_start).map_err(|e| format!("Serialization error: {}", e))?;
 
         {
             let mut ws_stream = ws_stream_arc.lock().await;

@@ -7,10 +7,7 @@ use tokio::sync::mpsc;
 pub enum OverlayEvent {
     Show,
     Hide,
-    Update {
-        text: String,
-        duration: Option<u64>,
-    },
+    Update { text: String, duration: Option<u64> },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

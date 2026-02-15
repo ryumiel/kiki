@@ -43,7 +43,10 @@ impl JesterController {
             .await
     }
 
-    pub async fn execute_from_transcript(&self, transcript: &str) -> Result<&'static JesterIntent, JesterError> {
+    pub async fn execute_from_transcript(
+        &self,
+        transcript: &str,
+    ) -> Result<&'static JesterIntent, JesterError> {
         let intent = find_intent(transcript)
             .ok_or_else(|| JesterError::IntentNotFound(transcript.to_string()))?;
 
@@ -84,7 +87,10 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(16);
         let controller = JesterController::new(tx);
 
-        controller.execute_intent("JESTER.RADAR_TWS_AUTO").await.unwrap();
+        controller
+            .execute_intent("JESTER.RADAR_TWS_AUTO")
+            .await
+            .unwrap();
 
         let cmd = rx.recv().await.unwrap();
         match cmd {

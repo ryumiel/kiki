@@ -1,6 +1,6 @@
+use crate::vaicom::protocol::RadioEvent;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::Sender;
-use crate::vaicom::protocol::RadioEvent;
 
 pub struct VaicomEventListener {
     port: u16,
@@ -15,7 +15,7 @@ impl VaicomEventListener {
     pub async fn run(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let addr = format!("0.0.0.0:{}", self.port);
         let socket = UdpSocket::bind(&addr).await?;
-        
+
         let mut buf = [0u8; 65535];
         loop {
             let (len, _) = socket.recv_from(&mut buf).await?;

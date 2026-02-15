@@ -200,7 +200,11 @@ fn run_config(action: ConfigAction) -> Result<(), String> {
 async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
     match action {
         VaicomAction::Jester { action } => run_vaicom_jester(action).await,
-        VaicomAction::SendIntent { intent_id, recipient, unit_id } => {
+        VaicomAction::SendIntent {
+            intent_id,
+            recipient,
+            unit_id,
+        } => {
             let client = VaicomClient::new()
                 .await
                 .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
@@ -303,10 +307,7 @@ async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
 
             println!("Connection: connected");
             println!("Theatre: {}", state.theatre().unwrap_or("unknown"));
-            println!(
-                "Callsign: {}",
-                state.player_callsign().unwrap_or("unknown")
-            );
+            println!("Callsign: {}", state.player_callsign().unwrap_or("unknown"));
             println!(
                 "Airborne: {}",
                 state
@@ -343,17 +344,18 @@ async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
 
             Ok(())
         }
-        VaicomAction::Recipients { category, timeout_ms } => {
-            run_vaicom_recipients(category, timeout_ms).await
-        }
+        VaicomAction::Recipients {
+            category,
+            timeout_ms,
+        } => run_vaicom_recipients(category, timeout_ms).await,
     }
 }
 
 async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
-    use naval_aviation_core::vaicom::protocol::{DeviceAction, VaicomCommand};
     use naval_aviation_core::vaicom::jester::{
         CMD_SET_TUNE_ARC182, CMD_SET_TUNE_TACAN, JESTER_DEVICE_ID,
     };
+    use naval_aviation_core::vaicom::protocol::{DeviceAction, VaicomCommand};
 
     let client = VaicomClient::new()
         .await
@@ -364,7 +366,8 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
             if channel < 1 || channel > 30 {
                 return Err(format!("Channel must be 1-30, got {}", channel));
             }
-            let value = format!("0.{:02}", channel).parse::<f64>()
+            let value = format!("0.{:02}", channel)
+                .parse::<f64>()
                 .map_err(|e| format!("Failed to encode channel value: {}", e))?;
 
             let cmd = VaicomCommand::DeviceControl {
@@ -397,7 +400,8 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
             }
 
             let sign = if aa { "a" } else { &mode.to_lowercase() };
-            let value = format!("{}0.{:03}0", sign, channel).parse::<f64>()
+            let value = format!("{}0.{:03}0", sign, channel)
+                .parse::<f64>()
                 .map_err(|e| format!("Failed to encode TACAN value: {}", e))?;
 
             let cmd = VaicomCommand::DeviceControl {
@@ -425,10 +429,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
     }
 }
 
-async fn run_vaicom_recipients(
-    category: Option<String>,
-    timeout_ms: u64,
-) -> Result<(), String> {
+async fn run_vaicom_recipients(category: Option<String>, timeout_ms: u64) -> Result<(), String> {
     let client = VaicomClient::new()
         .await
         .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
@@ -581,13 +582,17 @@ where
 trait ChunkRecipients {
     fn available_recipients(
         &self,
-    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>>;
+    ) -> Option<
+        &std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>,
+    >;
 }
 
 impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk4Payload {
     fn available_recipients(
         &self,
-    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>> {
+    ) -> Option<
+        &std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>,
+    > {
         self.availablerecipients.as_ref()
     }
 }
@@ -595,7 +600,9 @@ impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk4Payload {
 impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk5Payload {
     fn available_recipients(
         &self,
-    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>> {
+    ) -> Option<
+        &std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>,
+    > {
         self.availablerecipients.as_ref()
     }
 }
@@ -603,7 +610,9 @@ impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk5Payload {
 impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk6Payload {
     fn available_recipients(
         &self,
-    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>> {
+    ) -> Option<
+        &std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>,
+    > {
         self.availablerecipients.as_ref()
     }
 }
@@ -611,7 +620,9 @@ impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk6Payload {
 impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk7Payload {
     fn available_recipients(
         &self,
-    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>> {
+    ) -> Option<
+        &std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>,
+    > {
         self.availablerecipients.as_ref()
     }
 }
@@ -619,7 +630,9 @@ impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk7Payload {
 impl ChunkRecipients for naval_aviation_core::vaicom::chunks::Chunk8Payload {
     fn available_recipients(
         &self,
-    ) -> Option<&std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>> {
+    ) -> Option<
+        &std::collections::HashMap<String, Vec<naval_aviation_core::vaicom::chunks::Recipient>>,
+    > {
         self.availablerecipients.as_ref()
     }
 }
@@ -669,10 +682,7 @@ fn config_set(paths: &AppPaths, key: &str, value: &str) -> Result<(), String> {
 }
 
 fn config_list(paths: &AppPaths) -> Result<(), String> {
-    println!(
-        "{:<30} {:<8} {:<12} {}",
-        "Key", "Type", "File", "Value"
-    );
+    println!("{:<30} {:<8} {:<12} {}", "Key", "Type", "File", "Value");
     println!("{}", "-".repeat(80));
 
     for config_key in all_keys() {
@@ -714,13 +724,11 @@ fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>,
 
     let content = fs::read_to_string(&settings_path)
         .map_err(|e| format!("Failed to read settings.json: {}", e))?;
-    let json: serde_json::Value =
-        serde_json::from_str(&content).map_err(|e| format!("Failed to parse settings.json: {}", e))?;
+    let json: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| format!("Failed to parse settings.json: {}", e))?;
 
     let (section, field) = dot_key_to_json_path(dot_key)?;
-    let value = json
-        .get(section)
-        .and_then(|s| s.get(field));
+    let value = json.get(section).and_then(|s| s.get(field));
 
     match value {
         Some(serde_json::Value::Null) | None => Ok(None),
@@ -816,11 +824,7 @@ fn run_doctor() {
     println!("DCS-BIOS probe: {}", probe_dcs_bios());
 }
 
-async fn run_trace(
-    out: PathBuf,
-    start: bool,
-    duration_secs: Option<u64>,
-) -> Result<(), String> {
+async fn run_trace(out: PathBuf, start: bool, duration_secs: Option<u64>) -> Result<(), String> {
     if !start {
         return Err("trace requires --start".to_string());
     }
@@ -918,10 +922,7 @@ fn run_replay(file: PathBuf) -> Result<(), String> {
     println!("[Replay] First: {}", first.describe());
 
     let remaining = harness.step_all();
-    let last = remaining
-        .last()
-        .cloned()
-        .unwrap_or_else(|| first.clone());
+    let last = remaining.last().cloned().unwrap_or_else(|| first.clone());
     println!("[Replay] Last: {}", last.describe());
     println!("[Replay] Replay complete: {} frames", total);
     Ok(())

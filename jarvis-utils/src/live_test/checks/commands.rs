@@ -6,13 +6,13 @@
 //! 3. Waits for matching events within a timeout
 //! 4. Records evidence (sent command, received events)
 
-use crate::vaicom::client::VaicomClient;
-use crate::vaicom::intents::INTENT_TO_VAICOM;
-use crate::vaicom::intents::category_to_reccat;
-use crate::vaicom::VAICOM_EVENTS_PORT;
 use crate::live_test::expectations::CommandTest;
 use crate::live_test::results::CheckResult;
+use crate::vaicom::client::VaicomClient;
+use crate::vaicom::intents::category_to_reccat;
+use crate::vaicom::intents::INTENT_TO_VAICOM;
 use crate::vaicom::protocol::RadioEvent;
+use crate::vaicom::VAICOM_EVENTS_PORT;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -189,8 +189,12 @@ impl CommandCheck {
     /// Wait for events on the events port
     fn wait_for_event(&self, recipient: &Option<String>) -> Result<Vec<RadioEvent>, String> {
         let addr = format!("0.0.0.0:{}", self.config.events_port);
-        let socket = UdpSocket::bind(&addr)
-            .map_err(|e| format!("Failed to bind to events port {}: {}", self.config.events_port, e))?;
+        let socket = UdpSocket::bind(&addr).map_err(|e| {
+            format!(
+                "Failed to bind to events port {}: {}",
+                self.config.events_port, e
+            )
+        })?;
 
         socket
             .set_read_timeout(Some(Duration::from_millis(100)))
@@ -207,8 +211,7 @@ impl CommandCheck {
                         // Check if event matches recipient (if specified)
                         let matches = if let Some(ref recip) = recipient {
                             // Match by text containing callsign pattern
-                            event.text.to_lowercase().contains(&recip.to_lowercase())
-                                || event.domsg
+                            event.text.to_lowercase().contains(&recip.to_lowercase()) || event.domsg
                         } else {
                             // No recipient filter, accept all events
                             event.domsg
@@ -277,13 +280,28 @@ mod tests {
 
     #[test]
     fn test_intent_to_reccat() {
-        assert_eq!(CommandCheck::intent_to_reccat("COMMS.TANKER_REQUEST_REFUEL"), "Tanker");
-        assert_eq!(CommandCheck::intent_to_reccat("COMMS.AWACS_PICTURE"), "AWACS");
+        assert_eq!(
+            CommandCheck::intent_to_reccat("COMMS.TANKER_REQUEST_REFUEL"),
+            "Tanker"
+        );
+        assert_eq!(
+            CommandCheck::intent_to_reccat("COMMS.AWACS_PICTURE"),
+            "AWACS"
+        );
         assert_eq!(CommandCheck::intent_to_reccat("COMMS.ATC_INBOUND"), "ATC");
-        assert_eq!(CommandCheck::intent_to_reccat("COMMS.MARSHAL_CHECKIN"), "ATC");
+        assert_eq!(
+            CommandCheck::intent_to_reccat("COMMS.MARSHAL_CHECKIN"),
+            "ATC"
+        );
         assert_eq!(CommandCheck::intent_to_reccat("COMMS.BALL_CALL"), "ATC");
-        assert_eq!(CommandCheck::intent_to_reccat("COMMS.WINGMAN_ATTACK"), "Flight");
-        assert_eq!(CommandCheck::intent_to_reccat("COMMS.GROUND_POWER_ON"), "Crew");
+        assert_eq!(
+            CommandCheck::intent_to_reccat("COMMS.WINGMAN_ATTACK"),
+            "Flight"
+        );
+        assert_eq!(
+            CommandCheck::intent_to_reccat("COMMS.GROUND_POWER_ON"),
+            "Crew"
+        );
         assert_eq!(CommandCheck::intent_to_reccat("COMMS.UNKNOWN"), "Other");
     }
 
