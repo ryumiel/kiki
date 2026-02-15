@@ -104,6 +104,46 @@ pub fn parse_terrain_radio_lua(content: &str) -> Vec<ChannelPreset> {
     presets
 }
 
+/// Map theatre name from VAICOM state to terrain radio.lua filename.
+///
+/// Theatre names from VAICOM chunk1 don't always match the filename exactly.
+/// Known mappings:
+/// - `"Sinai"` → `"Siani"` (typo in VAICOM terrain file)
+/// - `"Kola"` → `"Kola"` (exact match)
+/// - `"Caucasus"` → `None` (no terrain file available)
+///
+/// Returns `None` if no terrain file exists for the given theatre.
+pub fn map_theatre_to_filename(theatre: &str) -> Option<&'static str> {
+    match theatre {
+        "Sinai" => Some("Siani"),
+        "Kola" => Some("Kola"),
+        _ => None,
+    }
+}
+
+/// Load terrain presets for a given theatre name.
+///
+/// Returns `None` if the theatre has no terrain file or if parsing fails.
+pub fn load_presets_for_theatre(theatre: &str) -> Option<Vec<ChannelPreset>> {
+    let filename = map_theatre_to_filename(theatre)?;
+
+    match filename {
+        "Siani" => {
+            const SINAI_LUA: &str = include_str!(
+                "../../../third_party/VAICOM-Community/VAICOM/Resources/Files/Orig.Terrain.Siani.radio.lua"
+            );
+            Some(parse_terrain_radio_lua(SINAI_LUA))
+        }
+        "Kola" => {
+            const KOLA_LUA: &str = include_str!(
+                "../../../third_party/VAICOM-Community/VAICOM/Resources/Files/Orig.Terrain.Kola.radio.lua"
+            );
+            Some(parse_terrain_radio_lua(KOLA_LUA))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +316,53 @@ radio = {
 "#;
         let presets = parse_terrain_radio_lua(lua);
         assert!(presets.is_empty());
+    }
+
+    #[test]
+    fn map_theatre_sinai_to_siani() {
+        assert_eq!(map_theatre_to_filename("Sinai"), Some("Siani"));
+    }
+
+    #[test]
+    fn map_theatre_kola_to_kola() {
+        assert_eq!(map_theatre_to_filename("Kola"), Some("Kola"));
+    }
+
+    #[test]
+    fn map_theatre_caucasus_returns_none() {
+        assert_eq!(map_theatre_to_filename("Caucasus"), None);
+    }
+
+    #[test]
+    fn map_theatre_unknown_returns_none() {
+        assert_eq!(map_theatre_to_filename("Unknown"), None);
+    }
+
+    #[test]
+    fn load_presets_for_sinai() {
+        let presets = load_presets_for_theatre("Sinai");
+        assert!(presets.is_some());
+        let presets = presets.unwrap();
+        assert_eq!(presets.len(), 46);
+    }
+
+    #[test]
+    fn load_presets_for_kola() {
+        let presets = load_presets_for_theatre("Kola");
+        assert!(presets.is_some());
+        let presets = presets.unwrap();
+        assert_eq!(presets.len(), 28);
+    }
+
+    #[test]
+    fn load_presets_for_caucasus_returns_none() {
+        let presets = load_presets_for_theatre("Caucasus");
+        assert!(presets.is_none());
+    }
+
+    #[test]
+    fn load_presets_for_unknown_returns_none() {
+        let presets = load_presets_for_theatre("Unknown");
+        assert!(presets.is_none());
     }
 }

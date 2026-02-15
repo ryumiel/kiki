@@ -4,6 +4,7 @@ use std::time::Instant;
 use crate::context::ContextSnapshot;
 use crate::core::frequency::normalize_freq_to_mhz;
 use crate::vaicom::chunks::Recipient;
+use crate::vaicom::presets::{load_presets_for_theatre, ChannelPreset};
 use crate::vaicom::protocol::RadioEvent;
 use crate::vaicom::VaicomState;
 
@@ -28,6 +29,7 @@ pub struct CommsState {
     pub player: PlayerInfo,
     pub radios: Vec<CommsRadio>,
     pub recipients: HashMap<String, HashMap<u64, Recipient>>,
+    pub presets: Option<Vec<ChannelPreset>>,
     #[serde(skip_serializing)]
     pub last_event: Option<RadioEvent>,
 }
@@ -126,6 +128,10 @@ impl WorldModel {
             })
             .unwrap_or_default();
 
+        let presets = state
+            .theatre()
+            .and_then(|theatre| load_presets_for_theatre(theatre));
+
         let comms = CommsState {
             mission: MissionContext {
                 theatre: state.chunk1.as_ref().and_then(|c| c.theatre.clone()),
@@ -149,6 +155,7 @@ impl WorldModel {
             },
             radios,
             recipients: recipients_by_category(state),
+            presets,
             last_event: self.comms.as_ref().and_then(|c| c.last_event.clone()),
         };
 

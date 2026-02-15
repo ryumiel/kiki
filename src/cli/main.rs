@@ -130,6 +130,12 @@ enum VaicomAction {
         #[command(subcommand)]
         action: JesterAction,
     },
+    /// Show terrain channel presets for current theatre
+    Presets {
+        /// Timeout in milliseconds
+        #[arg(long, default_value_t = 5000)]
+        timeout_ms: u64,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -220,6 +226,7 @@ fn run_config(action: ConfigAction) -> Result<(), String> {
 async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
     match action {
         VaicomAction::Jester { action } => run_vaicom_jester(action).await,
+        VaicomAction::Presets { timeout_ms } => run_vaicom_presets(timeout_ms).await,
         VaicomAction::SendIntent {
             intent_id,
             recipient,
@@ -504,6 +511,60 @@ async fn run_vaicom_recipients(category: Option<String>, timeout_ms: u64) -> Res
         println!(
             "{:<20} {:<12} {:<12} {:<10} {}",
             recipient.callsign, cat_str, freq_str, unit_id, unit_type
+        );
+    }
+
+    Ok(())
+}
+
+async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), String> {
+    use naval_aviation_core::vaicom::presets::load_presets_for_theatre;
+
+    let client = VaicomClient::new()
+        .await
+        .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
+
+    client
+        .send_request_update()
+        .await
+        .map_err(|e| format!("Failed to send VAICOM RequestUpdate: {}", e))?;
+
+    let state = capture_vaicom_state(Duration::from_millis(timeout_ms))?;
+
+    let theatre = state.theatre().ok_or_else(|| {
+        "No theatre information available in VAICOM state. Is DCS running?".to_string()
+    })?;
+
+    let presets = load_presets_for_theatre(theatre).ok_or_else(|| {
+        format!(
+            "No terrain presets available for theatre '{}'. Supported: Sinai, Kola",
+            theatre
+        )
+    })?;
+
+    if presets.is_empty() {
+        println!("No presets found for theatre '{}'", theatre);
+        return Ok(());
+    }
+
+    println!("Theatre: {}", theatre);
+    println!(
+        "{:<20} {:<30} {:<12} {}",
+        "Callsign", "Role", "Freq (MHz)", "Modulation"
+    );
+    println!("{}", "-".repeat(80));
+
+    for preset in presets {
+        let freq_str = preset
+            .frequency_hz
+            .map(|f| format!("{:.1}", normalize_freq_to_mhz(f)))
+            .unwrap_or_else(|| "N/A".to_string());
+        let modulation = preset.modulation.as_deref().unwrap_or("N/A");
+        let roles = preset.roles.join(", ");
+
+        println!(
+            "{:<20} {:<30} {:<12} {}",
+            preset.callsign, roles, freq_str, modulation
         );
     }
 
