@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UnifiedState",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "string" },
+    "revision": { "type": "integer", "minimum": 0 },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dcsBios": { "$ref": "#/$defs/sourceStatus" },
+        "vaicomState": { "$ref": "#/$defs/sourceStatus" },
+        "vaicomEvents": { "$ref": "#/$defs/sourceStatus" },
+        "dcsLua": { "$ref": "#/$defs/sourceStatus" },
+        "agent": { "$ref": "#/$defs/sourceStatus" }
+      },
+      "required": ["dcsBios", "vaicomState", "vaicomEvents", "dcsLua", "agent"]
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kinematics": { "type": "object", "additionalProperties": true },
+        "config": { "type": "object", "additionalProperties": true },
+        "radio": { "type": "object", "additionalProperties": true },
+        "phase": { "type": "string" },
+        "phase_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "required": ["kinematics", "config", "radio", "phase", "phase_confidence"]
+    },
+    "comms": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "mission": { "type": "object", "additionalProperties": true },
+        "player": { "type": "object", "additionalProperties": true },
+        "radios": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+        "recipients": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+        }
+      },
+      "required": ["mission", "player", "radios", "recipients"]
+    }
+  },
+  "required": ["version", "revision", "status", "snapshot"],
+  "$defs": {
+    "sourceStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connected": { "type": "boolean" },
+        "stale": { "type": "boolean" },
+        "epoch": { "type": "integer", "minimum": 0 },
+        "lastSeenAt": { "type": ["string", "null"], "format": "date-time" }
+      },
+      "required": ["connected", "stale", "epoch", "lastSeenAt"]
+    }
+  }
+}

@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StreamFrame",
+  "oneOf": [
+    { "$ref": "#/$defs/telemetryFrame" },
+    { "$ref": "#/$defs/stateFrame" },
+    { "$ref": "#/$defs/eventFrame" },
+    { "$ref": "#/$defs/statusFrame" }
+  ],
+  "$defs": {
+    "telemetryFrame": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "telemetry" },
+        "schemaVersion": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
+        "observedAt": { "type": ["string", "null"], "format": "date-time" },
+        "sourceEpoch": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "dcsBios": { "type": "integer", "minimum": 0 },
+            "vaicom": { "type": "integer", "minimum": 0 },
+            "dcsLua": { "type": "integer", "minimum": 0 }
+          },
+          "required": ["dcsBios", "vaicom", "dcsLua"]
+        },
+        "payload": { "type": "object", "additionalProperties": true }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "seq",
+        "snapshotSeq",
+        "observedAt",
+        "sourceEpoch",
+        "payload"
+      ]
+    },
+    "stateFrame": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "state" },
+        "schemaVersion": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
+        "observedAt": { "type": ["string", "null"], "format": "date-time" },
+        "sourceEpoch": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "dcsBios": { "type": "integer", "minimum": 0 },
+            "vaicom": { "type": "integer", "minimum": 0 },
+            "dcsLua": { "type": "integer", "minimum": 0 }
+          },
+          "required": ["dcsBios", "vaicom", "dcsLua"]
+        },
+        "payload": { "type": "object", "additionalProperties": true }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "seq",
+        "snapshotSeq",
+        "observedAt",
+        "sourceEpoch",
+        "payload"
+      ]
+    },
+    "eventFrame": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "event" },
+        "schemaVersion": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
+        "observedAt": { "type": ["string", "null"], "format": "date-time" },
+        "sourceEpoch": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "dcsBios": { "type": "integer", "minimum": 0 },
+            "vaicom": { "type": "integer", "minimum": 0 },
+            "dcsLua": { "type": "integer", "minimum": 0 }
+          },
+          "required": ["dcsBios", "vaicom", "dcsLua"]
+        },
+        "payload": { "type": "object", "additionalProperties": true }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "seq",
+        "snapshotSeq",
+        "observedAt",
+        "sourceEpoch",
+        "payload"
+      ]
+    },
+    "statusFrame": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "status" },
+        "schemaVersion": { "type": "string" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
+        "observedAt": { "type": ["string", "null"], "format": "date-time" },
+        "sourceEpoch": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "dcsBios": { "type": "integer", "minimum": 0 },
+            "vaicom": { "type": "integer", "minimum": 0 },
+            "dcsLua": { "type": "integer", "minimum": 0 }
+          },
+          "required": ["dcsBios", "vaicom", "dcsLua"]
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "resync_required",
+                "source_connected",
+                "source_stale",
+                "source_epoch_changed"
+              ]
+            },
+            "source": { "type": "string" },
+            "message": { "type": "string" }
+          },
+          "required": ["kind"]
+        }
+      },
+      "required": [
+        "type",
+        "schemaVersion",
+        "seq",
+        "snapshotSeq",
+        "observedAt",
+        "sourceEpoch",
+        "payload"
+      ]
+    }
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DcsBiosDelta",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "string" },
+    "aircraft": { "type": "string" },
+    "seq": { "type": "integer", "minimum": 0 },
+    "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
+    "epoch": { "type": "integer", "minimum": 0 },
+    "observedAt": { "type": ["string", "null"], "format": "date-time" },
+    "ops": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/op" }
+    },
+    "checksum": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "algo": { "type": "string" },
+        "value": { "type": "string" }
+      },
+      "required": ["algo", "value"]
+    }
+  },
+  "required": ["version", "aircraft", "seq", "snapshotSeq", "epoch", "observedAt", "ops", "checksum"],
+  "$defs": {
+    "op": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "upsert" },
+            "id": { "type": "string" },
+            "value": {}
+          },
+          "required": ["op", "id", "value"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": { "const": "remove" },
+            "id": { "type": "string" }
+          },
+          "required": ["op", "id"]
+        }
+      ]
+    }
+  }
+}
