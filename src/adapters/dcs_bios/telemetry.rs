@@ -1,5 +1,50 @@
 use super::f14_addresses::{AddressDef, F14Addresses};
 
+const AIRSPEED_CALIBRATION: &[(f32, f32)] = &[
+    (0.000, 0.0),
+    (0.008, 60.0),
+    (0.016, 100.0),
+    (0.028, 150.0),
+    (0.041, 200.0),
+    (0.058, 220.0),
+    (0.074, 250.0),
+    (0.096, 300.0),
+    (0.124, 350.0),
+    (0.160, 400.0),
+    (0.205, 450.0),
+    (0.260, 500.0),
+    (0.330, 550.0),
+    (0.415, 600.0),
+    (0.610, 700.0),
+    (0.830, 800.0),
+    (1.000, 850.0),
+];
+
+fn airspeed_from_needle_position(normalized: f32) -> f32 {
+    let n = normalized.clamp(0.0, 1.0);
+
+    if n <= AIRSPEED_CALIBRATION[0].0 {
+        return AIRSPEED_CALIBRATION[0].1;
+    }
+
+    for window in AIRSPEED_CALIBRATION.windows(2) {
+        let (x0, y0) = window[0];
+        let (x1, y1) = window[1];
+
+        if n <= x1 {
+            let span = x1 - x0;
+            if span <= f32::EPSILON {
+                return y1;
+            }
+
+            let t = (n - x0) / span;
+            return y0 + t * (y1 - y0);
+        }
+    }
+
+    AIRSPEED_CALIBRATION[AIRSPEED_CALIBRATION.len() - 1].1
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct F14Telemetry {
     pub airspeed_normalized: Option<f32>,
@@ -45,6 +90,7 @@ impl F14Telemetry {
         let hook_threshold = 0.5;
 
         Self {
+            // Keep the current export and validate POINTER1 vs NEEDLE in live testing.
             airspeed_normalized: F14Addresses::PLT_AIRSPEED_NEEDLE.extract_normalized(memory),
             altitude_ft: Self::extract_altitude(memory),
             aoa_units: F14Addresses::PLT_AOA_UNITS.extract_normalized(memory),
@@ -67,8 +113,9 @@ impl F14Telemetry {
         let one_k = F14Addresses::PLT_ALT_METER_1000.extract_normalized(memory)? * 10.0;
         let hund = F14Addresses::PLT_ALT_METER_100.extract_normalized(memory)? * 10.0;
 
-        let altitude =
-            (ten_k.floor() * 10000.0) + (one_k.floor() * 1000.0) + (hund.floor() * 100.0);
+        let altitude = (ten_k.round() % 10.0) * 10000.0
+            + (one_k.round() % 10.0) * 1000.0
+            + (hund.round() % 10.0) * 100.0;
         Some(altitude)
     }
 
@@ -110,10 +157,7 @@ impl F14Telemetry {
     }
 
     pub fn to_indicated_airspeed_kts(&self) -> Option<f32> {
-        self.airspeed_normalized.map(|n| {
-            // F-14B airspeed indicator: 0-850 knots range (approximate)
-            n * 850.0
-        })
+        self.airspeed_normalized.map(airspeed_from_needle_position)
     }
 
     pub fn describe_aoa_status(&self) -> &'static str {
@@ -135,6 +179,15 @@ mod tests {
 
     fn create_test_memory() -> Vec<u8> {
         vec![0u8; 0x10000]
+    }
+
+    fn set_normalized(memory: &mut [u8], address: u16, normalized: f32) {
+        let clamped = normalized.clamp(0.0, 1.0);
+        let raw = (clamped * 65535.0).round() as u16;
+        let bytes = raw.to_le_bytes();
+        let offset = address as usize;
+        memory[offset] = bytes[0];
+        memory[offset + 1] = bytes[1];
     }
 
     #[test]
@@ -167,5 +220,64 @@ mod tests {
         assert!(telemetry.aoa_indexer.on_speed);
         assert!(!telemetry.aoa_indexer.fast);
         assert!(!telemetry.aoa_indexer.slow);
+    }
+
+    #[test]
+    fn test_airspeed_from_needle_position_endpoints() {
+        assert_eq!(airspeed_from_needle_position(0.0), 0.0);
+        assert_eq!(airspeed_from_needle_position(1.0), 850.0);
+    }
+
+    #[test]
+    fn test_airspeed_from_needle_position_calibration_points() {
+        assert!((airspeed_from_needle_position(0.016) - 100.0).abs() < 0.001);
+        assert!((airspeed_from_needle_position(0.058) - 220.0).abs() < 0.001);
+        assert!((airspeed_from_needle_position(0.074) - 250.0).abs() < 0.001);
+        assert!((airspeed_from_needle_position(0.260) - 500.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_airspeed_from_needle_position_interpolation() {
+        let kt = airspeed_from_needle_position(0.066);
+        assert!((kt - 235.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_airspeed_from_needle_position_clamps() {
+        assert_eq!(airspeed_from_needle_position(-1.0), 0.0);
+        assert_eq!(airspeed_from_needle_position(2.0), 850.0);
+    }
+
+    #[test]
+    fn test_extract_altitude_standard_values() {
+        let mut memory = create_test_memory();
+        set_normalized(&mut memory, 0x1346, 0.24);
+        set_normalized(&mut memory, 0x1348, 0.72);
+        set_normalized(&mut memory, 0x134A, 0.24);
+        assert_eq!(F14Telemetry::extract_altitude(&memory), Some(27200.0));
+
+        set_normalized(&mut memory, 0x1346, 0.00);
+        set_normalized(&mut memory, 0x1348, 0.00);
+        set_normalized(&mut memory, 0x134A, 0.00);
+        assert_eq!(F14Telemetry::extract_altitude(&memory), Some(0.0));
+
+        set_normalized(&mut memory, 0x1346, 0.30);
+        set_normalized(&mut memory, 0x1348, 0.50);
+        set_normalized(&mut memory, 0x134A, 0.80);
+        assert_eq!(F14Telemetry::extract_altitude(&memory), Some(35800.0));
+
+        set_normalized(&mut memory, 0x1346, 0.24);
+        set_normalized(&mut memory, 0x1348, 0.04);
+        set_normalized(&mut memory, 0x134A, 0.04);
+        assert_eq!(F14Telemetry::extract_altitude(&memory), Some(20000.0));
+    }
+
+    #[test]
+    fn test_extract_altitude_rollover_uses_rounding() {
+        let mut memory = create_test_memory();
+        set_normalized(&mut memory, 0x1346, 0.96);
+        set_normalized(&mut memory, 0x1348, 0.96);
+        set_normalized(&mut memory, 0x134A, 0.96);
+        assert_eq!(F14Telemetry::extract_altitude(&memory), Some(0.0));
     }
 }
