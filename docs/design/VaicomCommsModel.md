@@ -44,17 +44,27 @@ These should be modeled as `event` frames and also update `status` and the comms
 
 ## Events (radio messages)
 
-Port `44111` emits JSON messages. We currently parse into:
+Port `44111` emits JSON messages. The relay logic lives in `RadioCommandDialogsPanel.lua`, not the export script. The relay address defaults to `127.0.0.1` but can be overridden via the `plugins.VAICOM.VAICOMClientIP` DCS option.
 
-- `RadioEvent` (`src/adapters/vaicom/protocol.rs`)
+We parse these into `RadioEvent` (`src/adapters/vaicom/protocol.rs`).
 
-The unified data plane should forward these as `event` frames including:
+### Payload Types
 
-- text
-- sender unit id
-- receiver unit id
-- event id
-- observedAt
+- **onMsgStart (Full)**: Emitted when a radio message begins. Contains all fields including `text`, `sender`, and `receiver`.
+- **onMsgFinish (Sparse)**: Emitted when a message ends. Only includes `domsg: false` and `fsm` state. Used to track completion or state transitions.
+
+### Enriched Fields
+
+In addition to base fields, we now capture:
+
+- `eventkey`: The internal DCS message name (e.g., `wMsgLeaderInbound`).
+- `parameters`: Lua table containing message-specific data (speed, altitude, etc.).
+- `speech`: Contextual data about the voice clip being played.
+- `fsm`: The current state of the Radio Command FSM (Finite State Machine).
+
+The unified data plane forwards these as `event` frames.
+
+> **Future Note**: While VAICOM provides excellent coverage, we plan to implement custom DCS Lua scripts to fill gaps in telemetry and event capture that VAICOM does not expose.
 
 ## Frequency normalization
 

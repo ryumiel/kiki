@@ -106,14 +106,31 @@ Example Chunk 2 (player state):
 
 ### Radio Events (Port 44111)
 
-Radio message events when AI transmissions occur:
+Radio message events emitted by `RadioCommandDialogsPanel.lua`. There are two payload types:
+
+**Full Payload (`onMsgStart`):**
 ```json
 {
-  "type": "radio.message",
-  "sender": "Arco11",
-  "message": "Colt11, ready for pre-contact"
+  "domsg": true,
+  "pMsgSender": { "id_": 16777472 },
+  "pMsgReceiver": { "id_": 16778240 },
+  "eventid": 1,
+  "eventkey": "wMsgLeaderInbound",
+  "text": "Colt 1-1, Batumi, Fly heading 270, QFE 29.92, Runway 13",
+  "parameters": { "speed": 250, "altitude": 2000 },
+  "speech": { "id": "V_ATC_BATUMI" },
+  "fsm": "Tuned"
 }
 ```
+
+**Sparse Payload (`onMsgFinish`):**
+```json
+{
+  "domsg": false,
+  "fsm": "Idle"
+}
+```
+
 
 ## Verification Commands
 
