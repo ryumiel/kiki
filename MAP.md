@@ -53,6 +53,7 @@
 - How do I send targeted ATC communications? → [AGENTS.md](AGENTS.md) (VAICOM CLI section)
 - How do I configure xAI API keys and settings? → [AGENTS.md](AGENTS.md) or [docs/getting-started.md](docs/getting-started.md)
 - Where is the config CLI implementation? → [src/cli/main.rs](src/cli/main.rs) (config subcommand)
+- How do I view unified DCS state from CLI? → [src/cli/main.rs](src/cli/main.rs) (status subcommand, queries running Core's `/v1/state`)
 - Where is the config registry? → [src/core/config_registry.rs](src/core/config_registry.rs)
 - Where are the .env utilities? → [src/core/dotenv.rs](src/core/dotenv.rs)
 - How do I backup and restore DCS scripts? → [docs/tools/dcs-backup-cli.md](docs/tools/dcs-backup-cli.md)

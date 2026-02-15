@@ -14,7 +14,8 @@ use naval_aviation_core::vaicom::state::{StateBuffer, VaicomState};
 use naval_aviation_core::vaicom::{send_intent_direct, VaicomClient, VAICOM_STATE_PORT};
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+use std::io::{Read, Write as IoWrite};
+use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket as TokioUdpSocket;
@@ -33,6 +34,18 @@ struct Args {
 #[derive(Subcommand, Debug)]
 enum Commands {
     Doctor,
+    /// Show unified DCS state from running Core (hits GET /v1/state)
+    Status {
+        /// Core HTTP server host
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Core HTTP server port
+        #[arg(long, default_value_t = 7201)]
+        port: u16,
+        /// Output raw JSON instead of formatted table
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
     /// Record DCS-BIOS UDP multicast traffic to JSON
     Trace {
         /// Output JSON file path
@@ -146,6 +159,12 @@ async fn main() {
     match args.command {
         Some(Commands::Doctor) => {
             run_doctor();
+        }
+        Some(Commands::Status { host, port, json }) => {
+            if let Err(e) = run_status(&host, port, json) {
+                eprintln!("[Core] Status failed: {}", e);
+                std::process::exit(1);
+            }
         }
         Some(Commands::Trace {
             out,
@@ -822,6 +841,192 @@ fn run_doctor() {
 
     println!("VAICOM patch status: {}", check_vaicom_patch_status());
     println!("DCS-BIOS probe: {}", probe_dcs_bios());
+}
+
+fn run_status(host: &str, port: u16, raw_json: bool) -> Result<(), String> {
+    let addr = format!("{}:{}", host, port);
+    let mut stream = TcpStream::connect_timeout(
+        &addr.parse().map_err(|e| format!("Invalid address: {}", e))?,
+        Duration::from_secs(3),
+    )
+    .map_err(|e| format!("Cannot connect to Core at {} — is it running? ({})", addr, e))?;
+
+    let request = format!(
+        "GET /v1/state HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        addr
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("Failed to send request: {}", e))?;
+
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|e| format!("Failed to read response: {}", e))?;
+
+    let body = response
+        .split("\r\n\r\n")
+        .nth(1)
+        .ok_or_else(|| "Invalid HTTP response".to_string())?;
+
+    let json: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("Failed to parse JSON: {}", e))?;
+
+    if raw_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json).unwrap_or_default()
+        );
+        return Ok(());
+    }
+
+    print_unified_state(&json);
+    Ok(())
+}
+
+fn print_unified_state(state: &serde_json::Value) {
+    let version = state["version"].as_str().unwrap_or("?");
+    let revision = state["revision"].as_u64().unwrap_or(0);
+    println!("Unified DCS State  (contract {}, revision {})", version, revision);
+    println!("{}", "=".repeat(60));
+
+    println!("\nSources:");
+    let sources = [
+        ("DCS-BIOS", "dcsBios"),
+        ("VAICOM State", "vaicomState"),
+        ("VAICOM Events", "vaicomEvents"),
+        ("DCS Lua", "dcsLua"),
+        ("Agent", "agent"),
+    ];
+    for (label, key) in &sources {
+        let src = &state["status"][key];
+        let connected = src["connected"].as_bool().unwrap_or(false);
+        let stale = src["stale"].as_bool().unwrap_or(true);
+        let icon = if connected && !stale {
+            "●"
+        } else if connected {
+            "◐"
+        } else {
+            "○"
+        };
+        let status_text = if connected && !stale {
+            "connected"
+        } else if connected && stale {
+            "stale"
+        } else {
+            "disconnected"
+        };
+        println!("  {} {:<16} {}", icon, label, status_text);
+    }
+
+    let snap = &state["snapshot"];
+    println!("\nFlight:");
+    let phase = snap["phase"].as_str().unwrap_or("unknown");
+    let confidence = snap["phase_confidence"].as_f64().unwrap_or(0.0);
+    println!("  Phase:      {} ({:.0}%)", phase, confidence * 100.0);
+
+    let kin = &snap["kinematics"];
+    if let Some(ias) = kin["indicated_airspeed_kt"].as_f64() {
+        println!("  Airspeed:   {:.0} kt", ias);
+    }
+    if let Some(alt) = kin["altitude_ft"].as_f64() {
+        println!("  Altitude:   {:.0} ft", alt);
+    }
+    if let Some(vs) = kin["vertical_speed_fpm"].as_f64() {
+        println!("  VS:         {:.0} fpm", vs);
+    }
+    if let Some(aoa) = kin["angle_of_attack"].as_f64() {
+        println!("  AoA:        {:.1}°", aoa);
+    }
+
+    let cfg = &snap["config"];
+    let wow = cfg["weight_on_wheels"].as_bool();
+    let gear = cfg["gear_down"].as_bool();
+    let hook = cfg["hook_down"].as_bool();
+    let flaps = cfg["flaps_position"].as_f64();
+
+    let mut config_items = Vec::new();
+    if let Some(g) = gear {
+        config_items.push(if g { "GEAR DN" } else { "GEAR UP" });
+    }
+    if let Some(h) = hook {
+        config_items.push(if h { "HOOK DN" } else { "HOOK UP" });
+    }
+    if let Some(w) = wow {
+        config_items.push(if w { "WOW" } else { "AIRBORNE" });
+    }
+    if !config_items.is_empty() {
+        println!("  Config:     {}", config_items.join(" | "));
+    }
+    if let Some(f) = flaps {
+        println!("  Flaps:      {:.0}%", f * 100.0);
+    }
+
+    if let Some(radio) = snap["radio"].as_object() {
+        let sel = radio
+            .get("selected")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?");
+        let freq = radio
+            .get("frequency_mhz")
+            .and_then(|v| v.as_f64())
+            .map(|f| format!("{:.3} MHz", f))
+            .unwrap_or_else(|| "?".into());
+        println!("  Radio:      {} @ {}", sel, freq);
+    }
+
+    if let Some(comms) = state["comms"].as_object() {
+        println!("\nComms:");
+        if let Some(player) = comms.get("player").and_then(|v| v.as_object()) {
+            let callsign = player
+                .get("callsign")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            println!("  Callsign:   {}", callsign);
+        }
+        if let Some(mission) = comms.get("mission").and_then(|v| v.as_object()) {
+            let theatre = mission
+                .get("theatre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            println!("  Theatre:    {}", theatre);
+        }
+        if let Some(radios) = comms.get("radios").and_then(|v| v.as_array()) {
+            if !radios.is_empty() {
+                println!("  Radios:");
+                for r in radios {
+                    let name = r["name"].as_str().unwrap_or("?");
+                    let freq = r["frequency_mhz"].as_f64().unwrap_or(0.0);
+                    println!("    - {}: {:.3} MHz", name, freq);
+                }
+            }
+        }
+        if let Some(recipients) = comms.get("recipients").and_then(|v| v.as_object()) {
+            let total: usize = recipients
+                .values()
+                .filter_map(|v| v.as_array())
+                .map(|a| a.len())
+                .sum();
+            if total > 0 {
+                println!("  Recipients: {} across {} categories", total, recipients.len());
+                for (category, recs) in recipients {
+                    if let Some(arr) = recs.as_array() {
+                        let names: Vec<&str> = arr
+                            .iter()
+                            .filter_map(|r| r["callsign"].as_str())
+                            .take(5)
+                            .collect();
+                        let suffix = if arr.len() > 5 {
+                            format!(" (+{})", arr.len() - 5)
+                        } else {
+                            String::new()
+                        };
+                        println!("    {}: {}{}", category, names.join(", "), suffix);
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn run_trace(out: PathBuf, start: bool, duration_secs: Option<u64>) -> Result<(), String> {

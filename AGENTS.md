@@ -24,6 +24,10 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
      - **Set xAI API key**: `cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key`
      - **Get a value**: `cargo run --bin naval-aviation-core -- config get audio.input-volume`
      - Config files are stored in `<app-data>/config/` (`.env` for API keys, `settings.json` for preferences)
+- **Unified Status**: Query the running Core for unified DCS state:
+     - **View status**: `cargo run --bin naval-aviation-core -- status` (pretty-prints sources, flight data, comms)
+     - **JSON output**: `cargo run --bin naval-aviation-core -- status --json` (raw JSON for scripting)
+     - **Custom host/port**: `cargo run --bin naval-aviation-core -- status --host 192.168.1.10 --port 7201`
 - **VAICOM CLI**: Send commands to DCS and check VAICOM status:
      - **List intents**: `cargo run --bin naval-aviation-core -- vaicom list-intents`
      - **List recipients**: `cargo run --bin naval-aviation-core -- vaicom recipients` (with `--category ATC` filter option)
