@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH, Instant};
 
 use axum::{
     extract::{rejection::JsonRejection, State},
@@ -12,12 +12,14 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 
 use crate::context::FlightPhase;
-use crate::contracts::{ToolRequest, ToolSchemaValidator};
+use crate::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
+use crate::core::world_model::{WorldModel, SourceStatus};
 use crate::runtime::CoreRuntime;
 
 const HTTP_SERVER_PORT: u16 = 7201;
@@ -25,11 +27,81 @@ const HTTP_SERVER_PORT: u16 = 7201;
 #[derive(Clone)]
 struct HttpServerState {
     runtime: Arc<RwLock<CoreRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
     agent_connected: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Serialize)]
+struct SourceStatusResponse {
+    connected: bool,
+    stale: bool,
+    epoch: u64,
+    #[serde(serialize_with = "serialize_instant_as_rfc3339")]
+    last_seen_at: Option<Instant>,
+}
+
+fn serialize_instant_as_rfc3339<S>(instant: &Option<Instant>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    match instant {
+        Some(_) => serializer.serialize_none(),
+        None => serializer.serialize_none(),
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct CommsRadioResponse {
+    name: String,
+    frequency_mhz: f64,
+    modulation: Option<String>,
+    volume: Option<f64>,
+    guard: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct CommsResponseData {
+    mission: serde_json::Value,
+    player: serde_json::Value,
+    radios: Vec<CommsRadioResponse>,
+    recipients: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+struct SnapshotResponse {
+    kinematics: serde_json::Value,
+    config: serde_json::Value,
+    radio: Option<serde_json::Value>,
+    phase: String,
+    phase_confidence: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct StatusResponse {
+    #[serde(rename = "dcsBios")]
+    dcs_bios: SourceStatusResponse,
+    #[serde(rename = "vaicomState")]
+    vaicom_state: SourceStatusResponse,
+    #[serde(rename = "vaicomEvents")]
+    vaicom_events: SourceStatusResponse,
+    #[serde(rename = "dcsLua")]
+    dcs_lua: SourceStatusResponse,
+    agent: SourceStatusResponse,
+}
+
+#[derive(Debug, Serialize)]
+struct UnifiedStateResponse {
+    version: String,
+    revision: u64,
+    status: StatusResponse,
+    snapshot: SnapshotResponse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comms: Option<CommsResponseData>,
 }
 
 pub async fn run_http_server(
     runtime: Arc<RwLock<CoreRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
     agent_connected: Arc<AtomicBool>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
@@ -48,6 +120,7 @@ pub async fn run_http_server(
 
     let state = HttpServerState {
         runtime,
+        world_model,
         agent_connected,
     };
     
@@ -75,10 +148,10 @@ async fn health_handler() -> Json<Value> {
     }))
 }
 
-async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {
-    let rt = state.runtime.read().await;
-    let snapshot = rt.get_snapshot().clone();
-    let revision = rt.revision();
+async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStateResponse> {
+    let world_model = state.world_model.read().await;
+    let snapshot = world_model.get_snapshot();
+    let revision = world_model.revision;
 
     let radio = snapshot.radio.as_ref().map(|radio| {
         json!({
@@ -87,38 +160,80 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {
         })
     });
 
-    Json(json!({
-        "revision": revision,
-        "dcs": {
-            "connected": rt.dcs_connected(),
+    let status = StatusResponse {
+        dcs_bios: source_status_to_response(world_model.sources.get("dcs_bios")),
+        vaicom_state: source_status_to_response(world_model.sources.get("vaicom_state")),
+        vaicom_events: source_status_to_response(world_model.sources.get("vaicom_events")),
+        dcs_lua: SourceStatusResponse {
+            connected: false,
+            stale: true,
+            epoch: 0,
+            last_seen_at: None,
         },
-        "vaicom": {
-            "enabled": rt.vaicom_enabled(),
-            "connected": rt.vaicom_connected(),
+        agent: SourceStatusResponse {
+            connected: state.agent_connected.load(Ordering::SeqCst),
+            stale: false,
+            epoch: 0,
+            last_seen_at: None,
         },
-        "agent": {
-            "connected": state.agent_connected.load(Ordering::SeqCst),
+    };
+
+    let snapshot_response = SnapshotResponse {
+        kinematics: json!({
+            "indicated_airspeed_kt": snapshot.kinematics.indicated_airspeed_kt,
+            "altitude_ft": snapshot.kinematics.altitude_ft,
+            "vertical_speed_fpm": snapshot.kinematics.vertical_speed_fpm,
+            "angle_of_attack": snapshot.kinematics.angle_of_attack,
+        }),
+        config: json!({
+            "weight_on_wheels": snapshot.config.weight_on_wheels,
+            "gear_down": snapshot.config.gear_down,
+            "flaps_position": snapshot.config.flaps_position,
+            "hook_down": snapshot.config.hook_down,
+            "dlc_armed": snapshot.config.dlc_armed,
+        }),
+        radio,
+        phase: phase_label(snapshot.phase).to_string(),
+        phase_confidence: snapshot.phase_confidence as f64,
+    };
+
+    let comms = world_model.comms.as_ref().map(|c| CommsResponseData {
+        mission: serde_json::to_value(&c.mission).unwrap_or(json!({})),
+        player: serde_json::to_value(&c.player).unwrap_or(json!({})),
+        radios: c.radios.iter().map(|r| CommsRadioResponse {
+            name: r.name.clone(),
+            frequency_mhz: r.frequency_mhz,
+            modulation: r.modulation.clone(),
+            volume: r.volume,
+            guard: r.guard,
+        }).collect(),
+        recipients: serde_json::to_value(&c.recipients).unwrap_or(json!({})),
+    });
+
+    Json(UnifiedStateResponse {
+        version: CONTRACT_VERSION.to_string(),
+        revision,
+        status,
+        snapshot: snapshot_response,
+        comms,
+    })
+}
+
+fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusResponse {
+    match status {
+        Some(s) => SourceStatusResponse {
+            connected: s.connected,
+            stale: s.stale,
+            epoch: s.epoch,
+            last_seen_at: s.last_seen_at,
         },
-        "snapshot": {
-            "timestamp": snapshot.timestamp,
-            "phase": phase_label(snapshot.phase),
-            "phase_confidence": snapshot.phase_confidence,
-            "kinematics": {
-                "indicated_airspeed_kt": snapshot.kinematics.indicated_airspeed_kt,
-                "altitude_ft": snapshot.kinematics.altitude_ft,
-                "vertical_speed_fpm": snapshot.kinematics.vertical_speed_fpm,
-                "angle_of_attack": snapshot.kinematics.angle_of_attack,
-            },
-            "config": {
-                "weight_on_wheels": snapshot.config.weight_on_wheels,
-                "gear_down": snapshot.config.gear_down,
-                "flaps_position": snapshot.config.flaps_position,
-                "hook_down": snapshot.config.hook_down,
-                "dlc_armed": snapshot.config.dlc_armed,
-            },
-            "radio": radio,
-        }
-    }))
+        None => SourceStatusResponse {
+            connected: false,
+            stale: true,
+            epoch: 0,
+            last_seen_at: None,
+        },
+    }
 }
 
 async fn command_handler(

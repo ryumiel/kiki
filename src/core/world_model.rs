@@ -31,7 +31,7 @@ pub struct CommsState {
     pub last_event: Option<RadioEvent>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct MissionContext {
     pub theatre: Option<String>,
     pub title: Option<String>,
@@ -40,7 +40,7 @@ pub struct MissionContext {
     pub multiplayer: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct PlayerInfo {
     pub callsign: Option<String>,
     pub username: Option<String>,

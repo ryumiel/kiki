@@ -306,9 +306,10 @@ impl CoreRuntime {
         )));
 
         let http_runtime = runtime.clone();
+        let http_world_model = world_model.clone();
         let http_agent_connected = agent_connected.clone();
         let http_shutdown = shutdown_rx.resubscribe();
-        handles.push(tokio::spawn(run_http_server(http_runtime, http_agent_connected, http_shutdown)));
+        handles.push(tokio::spawn(run_http_server(http_runtime, http_world_model, http_agent_connected, http_shutdown)));
 
         let dcs_lua_shutdown = shutdown_rx.resubscribe();
         let dcs_lua_radio_tx = radio_message_tx.clone();
