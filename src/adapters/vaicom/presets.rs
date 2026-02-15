@@ -6,6 +6,7 @@
 
 use regex::Regex;
 use serde::Serialize;
+use std::sync::OnceLock;
 
 /// A single airfield channel preset extracted from a terrain `radio.lua` file.
 ///
@@ -35,6 +36,51 @@ pub struct ChannelPreset {
     pub modulation: Option<String>,
 }
 
+/// Module-level cache for parsed Sinai terrain presets.
+static SINAI_PRESETS: OnceLock<Vec<ChannelPreset>> = OnceLock::new();
+
+/// Module-level cache for parsed Kola terrain presets.
+static KOLA_PRESETS: OnceLock<Vec<ChannelPreset>> = OnceLock::new();
+
+/// Cached regex for matching entry blocks in terrain radio.lua files.
+fn get_block_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?s)\{\s*radioId\s*=.*?sceneObjects\s*=\s*\{[^}]*\}\s*;\s*\}")
+            .expect("block regex should compile")
+    })
+}
+
+/// Cached regex for extracting radioId field.
+fn get_radio_id_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"radioId\s*=\s*'([^']+)'").expect("radioId regex"))
+}
+
+/// Cached regex for extracting role field.
+fn get_role_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"role\s*=\s*\{([^}]*)\}"#).expect("role regex"))
+}
+
+/// Cached regex for extracting individual role items.
+fn get_role_item_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#""([^"]+)""#).expect("role item regex"))
+}
+
+/// Cached regex for extracting callsign from localization wrapper _("name").
+fn get_callsign_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"_\(\s*"([^"]+)"\s*\)"#).expect("callsign regex"))
+}
+
+/// Cached regex for extracting frequency and modulation type.
+fn get_freq_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"MODULATIONTYPE_(\w+)\s*,\s*([0-9.]+)"#).expect("freq regex"))
+}
+
 /// Parse a VAICOM terrain `radio.lua` file and extract all channel presets.
 ///
 /// Handles edge cases found across Sinai, Kola, and other theatre files:
@@ -46,17 +92,12 @@ pub struct ChannelPreset {
 /// - Multiple entries sharing the same callsign (e.g., two "RAM" in Sinai)
 /// - UTF-8 encoded callsign strings
 pub fn parse_terrain_radio_lua(content: &str) -> Vec<ChannelPreset> {
-    // Each entry block: opens with { radioId = ... and closes after sceneObjects };
-    let block_re = Regex::new(r"(?s)\{\s*radioId\s*=.*?sceneObjects\s*=\s*\{[^}]*\}\s*;\s*\}")
-        .expect("block regex should compile");
-
-    let radio_id_re = Regex::new(r"radioId\s*=\s*'([^']+)'").expect("radioId regex");
-    let role_re = Regex::new(r#"role\s*=\s*\{([^}]*)\}"#).expect("role regex");
-    let role_item_re = Regex::new(r#""([^"]+)""#).expect("role item regex");
-    // Localization wrapper: _("name")
-    let callsign_re = Regex::new(r#"_\(\s*"([^"]+)"\s*\)"#).expect("callsign regex");
-    // Frequency tuple: {MODULATIONTYPE_AM, 118500000.000000}
-    let freq_re = Regex::new(r#"MODULATIONTYPE_(\w+)\s*,\s*([0-9.]+)"#).expect("freq regex");
+    let block_re = get_block_re();
+    let radio_id_re = get_radio_id_re();
+    let role_re = get_role_re();
+    let role_item_re = get_role_item_re();
+    let callsign_re = get_callsign_re();
+    let freq_re = get_freq_re();
 
     let mut presets = Vec::new();
 
@@ -132,13 +173,21 @@ pub fn load_presets_for_theatre(theatre: &str) -> Option<Vec<ChannelPreset>> {
             const SINAI_LUA: &str = include_str!(
                 "../../../third_party/VAICOM-Community/VAICOM/Resources/Files/Orig.Terrain.Siani.radio.lua"
             );
-            Some(parse_terrain_radio_lua(SINAI_LUA))
+            Some(
+                SINAI_PRESETS
+                    .get_or_init(|| parse_terrain_radio_lua(SINAI_LUA))
+                    .clone(),
+            )
         }
         "Kola" => {
             const KOLA_LUA: &str = include_str!(
                 "../../../third_party/VAICOM-Community/VAICOM/Resources/Files/Orig.Terrain.Kola.radio.lua"
             );
-            Some(parse_terrain_radio_lua(KOLA_LUA))
+            Some(
+                KOLA_PRESETS
+                    .get_or_init(|| parse_terrain_radio_lua(KOLA_LUA))
+                    .clone(),
+            )
         }
         _ => None,
     }
