@@ -1,4 +1,3 @@
-use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -9,17 +8,18 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
     http::{HeaderMap, StatusCode},
-    response::{sse::Event, IntoResponse, Response, Sse},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
-use futures_util::Stream;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 
-use super::stream::{sse_response_with_subscriptions, StreamBroadcaster};
+use super::stream::{
+    sse_response_with_subscriptions, StreamBroadcaster, StreamRegistrationError,
+};
 use crate::context::FlightPhase;
 use crate::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
 use crate::core::subscriptions::SubscriptionError;
@@ -260,14 +260,28 @@ async fn stream_handler(
     State(state): State<HttpServerState>,
     Query(query): Query<StreamQuery>,
     headers: HeaderMap,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+) -> Response {
     let last_event_id = headers.get("last-event-id").and_then(|v| v.to_str().ok());
-    sse_response_with_subscriptions(
+    match sse_response_with_subscriptions(
         state.stream_broadcaster,
         query.subscribe,
         query.client_id,
         last_event_id,
-    )
+    ) {
+        Ok(response) => response.into_response(),
+        Err(StreamRegistrationError::MaxClientsReached) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MAX_SSE_CLIENTS_REACHED",
+            "Maximum SSE clients reached",
+            Value::String(StreamRegistrationError::MaxClientsReached.to_string()),
+        ),
+        Err(error) => error_response(
+            StatusCode::BAD_REQUEST,
+            "SSE_REGISTRATION_FAILED",
+            "Failed to register SSE stream client",
+            Value::String(error.to_string()),
+        ),
+    }
 }
 
 async fn subscriptions_handler(

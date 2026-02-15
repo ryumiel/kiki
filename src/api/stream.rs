@@ -91,7 +91,8 @@ impl<T> Default for RingBuffer<T> {
     }
 }
 
-enum ReplayPlan {
+#[derive(Debug)]
+pub enum ReplayPlan {
     Replay(Vec<StreamFrame>),
     ResyncRequired,
 }
@@ -114,6 +115,23 @@ struct StreamClientRegistration {
     guard: StreamClientGuard,
     delta_rx: mpsc::UnboundedReceiver<DcsBiosDeltaPayload>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamRegistrationError {
+    MaxClientsReached,
+    RegistrationFailed(String),
+}
+
+impl std::fmt::Display for StreamRegistrationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MaxClientsReached => write!(f, "maximum SSE clients reached"),
+            Self::RegistrationFailed(message) => write!(f, "{}", message),
+        }
+    }
+}
+
+impl std::error::Error for StreamRegistrationError {}
 
 pub struct StreamBroadcaster {
     tx: broadcast::Sender<StreamFrame>,
@@ -161,7 +179,7 @@ impl StreamBroadcaster {
         self.tx.subscribe()
     }
 
-    fn replay_since(&self, last_event_id: Option<u64>) -> ReplayPlan {
+    pub fn replay_since(&self, last_event_id: Option<u64>) -> ReplayPlan {
         let Some(last_seq) = last_event_id else {
             return ReplayPlan::Replay(Vec::new());
         };
@@ -194,15 +212,15 @@ impl StreamBroadcaster {
         ReplayPlan::Replay(buffer.frames.iter().skip(index + 1).cloned().collect())
     }
 
-    pub fn try_register_client(
+    fn try_register_client(
         &self,
         requested_client_id: Option<String>,
         initial_subscriptions: Vec<String>,
-    ) -> Result<StreamClientRegistration, String> {
+    ) -> Result<StreamClientRegistration, StreamRegistrationError> {
         let mut current = self.active_clients.load(Ordering::SeqCst);
         loop {
             if current >= MAX_SSE_CLIENTS {
-                return Err("maximum SSE clients reached".to_string());
+                return Err(StreamRegistrationError::MaxClientsReached);
             }
             match self.active_clients.compare_exchange(
                 current,
@@ -234,7 +252,9 @@ impl StreamBroadcaster {
 
                     if let Err(error) = register_result {
                         self.active_clients.fetch_sub(1, Ordering::SeqCst);
-                        return Err(error.to_string());
+                        return Err(StreamRegistrationError::RegistrationFailed(
+                            error.to_string(),
+                        ));
                     }
 
                     return Ok(StreamClientRegistration {
@@ -548,7 +568,7 @@ impl Drop for StreamClientGuard {
 pub fn sse_response(
     broadcaster: Arc<StreamBroadcaster>,
     last_event_id: Option<&str>,
-) -> Sse<BoxStream<'static, Result<Event, Infallible>>> {
+) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
     sse_response_internal(broadcaster, None, None, last_event_id)
 }
 
@@ -557,7 +577,7 @@ pub fn sse_response_with_subscriptions(
     subscribe: Option<String>,
     requested_client_id: Option<String>,
     last_event_id: Option<&str>,
-) -> Sse<BoxStream<'static, Result<Event, Infallible>>> {
+) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
     sse_response_internal(broadcaster, subscribe, requested_client_id, last_event_id)
 }
 
@@ -570,18 +590,10 @@ fn sse_response_internal(
     subscribe: Option<String>,
     requested_client_id: Option<String>,
     last_event_id: Option<&str>,
-) -> Sse<BoxStream<'static, Result<Event, Infallible>>> {
+) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
     let initial_subscriptions = parse_subscriptions(subscribe.as_deref());
 
-    let registration =
-        match broadcaster.try_register_client(requested_client_id, initial_subscriptions) {
-            Ok(registration) => registration,
-            Err(message) => {
-                let frame = broadcaster.make_resync_frame(message);
-                let event = frame_to_event(frame);
-                return Sse::new(stream::once(async { Ok(event) }).boxed());
-            }
-        };
+    let registration = broadcaster.try_register_client(requested_client_id, initial_subscriptions)?;
 
     let StreamClientRegistration { guard, delta_rx } = registration;
 
@@ -683,11 +695,11 @@ fn sse_response_internal(
 
     let stream = replay_stream.chain(live_stream);
 
-    Sse::new(stream.boxed()).keep_alive(
+    Ok(Sse::new(stream.boxed()).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .text("keepalive"),
-    )
+    ))
 }
 
 fn parse_subscriptions(raw: Option<&str>) -> Vec<String> {
@@ -866,5 +878,50 @@ fn phase_label(phase: FlightPhase) -> &'static str {
         FlightPhase::Approach => "approach",
         FlightPhase::Landing => "landing",
         FlightPhase::Shutdown => "shutdown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ninth_client_is_rejected_after_max_sse_clients() {
+        let broadcaster = StreamBroadcaster::new();
+        let mut registrations = Vec::new();
+
+        for _ in 0..MAX_SSE_CLIENTS {
+            registrations.push(
+                broadcaster
+                    .try_register_client(None, Vec::new())
+                    .expect("registration should succeed up to max"),
+            );
+        }
+
+        let result = broadcaster.try_register_client(None, Vec::new());
+        assert!(matches!(result, Err(StreamRegistrationError::MaxClientsReached)));
+    }
+
+    #[tokio::test]
+    async fn dropping_client_guard_frees_capacity_for_new_client() {
+        let broadcaster = StreamBroadcaster::new();
+        let mut registrations = Vec::new();
+
+        for _ in 0..MAX_SSE_CLIENTS {
+            registrations.push(
+                broadcaster
+                    .try_register_client(None, Vec::new())
+                    .expect("registration should succeed up to max"),
+            );
+        }
+
+        assert!(matches!(
+            broadcaster.try_register_client(None, Vec::new()),
+            Err(StreamRegistrationError::MaxClientsReached)
+        ));
+
+        drop(registrations.pop());
+
+        assert!(broadcaster.try_register_client(None, Vec::new()).is_ok());
     }
 }

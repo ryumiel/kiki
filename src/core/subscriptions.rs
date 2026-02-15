@@ -757,4 +757,40 @@ mod tests {
             _ => panic!("expected upsert op"),
         }
     }
+
+    #[test]
+    fn delta_payload_is_truncated_to_max_delta_bytes() {
+        let original_ops: Vec<DcsBiosDeltaOp> = (0..1_024)
+            .map(|index| DcsBiosDeltaOp::Upsert {
+                id: format!("CTRL_{:04}", index),
+                value: Value::String(format!("VALUE_{:04}", index)),
+            })
+            .collect();
+
+        let mut payload = DcsBiosDeltaPayload {
+            version: DELTA_SCHEMA_VERSION.to_string(),
+            aircraft: "F-14B".to_string(),
+            seq: 0,
+            snapshot_seq: Some(1),
+            epoch: 1,
+            observed_at: Some("2026-02-15T00:00:00Z".to_string()),
+            ops: original_ops.clone(),
+            checksum: None,
+        };
+
+        let oversized_before = serde_json::to_vec(&payload)
+            .map(|bytes| bytes.len())
+            .expect("payload should serialize");
+        assert!(oversized_before > MAX_DELTA_BYTES);
+
+        truncate_payload_to_max_bytes(&mut payload);
+
+        let size_after = serde_json::to_vec(&payload)
+            .map(|bytes| bytes.len())
+            .expect("payload should serialize after truncation");
+
+        assert!(size_after <= MAX_DELTA_BYTES);
+        assert!(payload.ops.len() < original_ops.len());
+        assert!(!payload.ops.is_empty());
+    }
 }
