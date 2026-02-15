@@ -12,3 +12,6 @@ The system replaces the VAICOM Pro App by consuming state updates directly from 
 
 ### [checklist-state-machine.md](checklist-state-machine.md)
 Jarvis manages interactive checklists through a unified state machine integrated with DCS telemetry. Covers lifecycle states (Inactive, Active, Completed, Aborted), global commands, and telemetry gating for automatic step verification.
+
+### [unified-dcs-data-plane-postmortem.md](unified-dcs-data-plane-postmortem.md)
+Post-mortem analysis of the 12-task Unified DCS Data Plane implementation. Covers execution timeline, drift analysis (file locations, hardcoded constants, commit boundary violations), lessons learned for plan authors and executors, and final metrics (+6,521 lines across 55 files in 1h40m).
