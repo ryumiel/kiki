@@ -52,6 +52,7 @@
 - Where are the ATC comm intent definitions? → [src/core/comms/intents.rs](src/core/comms/intents.rs)
 - How do I send targeted ATC communications? → [AGENTS.md](AGENTS.md) (VAICOM CLI section)
 - Where are the terrain-specific radio presets? → [src/adapters/vaicom/presets.rs](src/adapters/vaicom/presets.rs)
+- How do I list terrain radio presets from CLI? → [AGENTS.md](AGENTS.md) (VAICOM CLI section)
 - How do I configure xAI API keys and settings? → [AGENTS.md](AGENTS.md) or [docs/getting-started.md](docs/getting-started.md)
 - Where is the config CLI implementation? → [src/cli/main.rs](src/cli/main.rs) (config subcommand)
 - How do I view unified DCS state from CLI? → [src/cli/main.rs](src/cli/main.rs) (status subcommand, queries running Core's `/v1/state`)
