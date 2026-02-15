@@ -1,0 +1,410 @@
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::response::sse::{Event, KeepAlive};
+use axum::response::Sse;
+use futures_util::stream::{self, BoxStream};
+use futures_util::StreamExt;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::sync::broadcast;
+
+use crate::context::{ContextSnapshot, FlightPhase};
+use crate::core::world_model::{
+    SourceStatus, SourceStatusMap, WorldModel, SOURCE_DCS_BIOS, SOURCE_VAICOM_EVENTS,
+    SOURCE_VAICOM_STATE,
+};
+
+pub const TELEMETRY_COALESCE_MS: u64 = 250;
+pub const MAX_SSE_CLIENTS: usize = 8;
+const STREAM_SCHEMA_VERSION: &str = "1.0.0";
+const SOURCE_STALE_AFTER_SECS: u64 = 2;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StreamFrame {
+    #[serde(rename = "type")]
+    pub lane_type: String,
+    #[serde(rename = "schemaVersion")]
+    pub schema_version: String,
+    pub seq: u64,
+    #[serde(rename = "snapshotSeq")]
+    pub snapshot_seq: Option<u64>,
+    #[serde(rename = "observedAt")]
+    pub observed_at: Option<String>,
+    #[serde(rename = "sourceEpoch")]
+    pub source_epoch: StreamSourceEpoch,
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct StreamSourceEpoch {
+    #[serde(rename = "dcsBios")]
+    pub dcs_bios: u64,
+    pub vaicom: u64,
+    #[serde(rename = "dcsLua")]
+    pub dcs_lua: u64,
+}
+
+#[derive(Clone)]
+struct PendingTelemetry {
+    snapshot_seq: Option<u64>,
+    observed_at: Option<String>,
+    source_epoch: StreamSourceEpoch,
+    payload: Value,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SourceSignal {
+    connected: bool,
+    stale: bool,
+    epoch: u64,
+}
+
+pub struct StreamBroadcaster {
+    tx: broadcast::Sender<StreamFrame>,
+    seq: AtomicU64,
+    pending_telemetry: Mutex<Option<PendingTelemetry>>,
+    last_telemetry_emit: Mutex<Instant>,
+    last_status: Mutex<HashMap<&'static str, SourceSignal>>,
+    active_clients: Arc<AtomicUsize>,
+}
+
+impl StreamBroadcaster {
+    pub fn new() -> Arc<Self> {
+        let (tx, _) = broadcast::channel::<StreamFrame>(64);
+        let broadcaster = Arc::new(Self {
+            tx,
+            seq: AtomicU64::new(0),
+            pending_telemetry: Mutex::new(None),
+            last_telemetry_emit: Mutex::new(
+                Instant::now() - Duration::from_millis(TELEMETRY_COALESCE_MS),
+            ),
+            last_status: Mutex::new(HashMap::new()),
+            active_clients: Arc::new(AtomicUsize::new(0)),
+        });
+        broadcaster.spawn_telemetry_flush_task();
+        broadcaster
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<StreamFrame> {
+        self.tx.subscribe()
+    }
+
+    pub fn try_register_client(&self) -> Option<StreamClientGuard> {
+        let mut current = self.active_clients.load(Ordering::SeqCst);
+        loop {
+            if current >= MAX_SSE_CLIENTS {
+                return None;
+            }
+            match self.active_clients.compare_exchange(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => {
+                    return Some(StreamClientGuard {
+                        active_clients: self.active_clients.clone(),
+                    })
+                }
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    pub fn emit_telemetry(
+        &self,
+        snapshot: &ContextSnapshot,
+        snapshot_seq: u64,
+        sources: &SourceStatusMap,
+    ) {
+        let pending = PendingTelemetry {
+            snapshot_seq: Some(snapshot_seq),
+            observed_at: snapshot.timestamp.clone(),
+            source_epoch: source_epoch_from_sources(sources),
+            payload: telemetry_payload(snapshot),
+        };
+        if let Ok(mut slot) = self.pending_telemetry.lock() {
+            *slot = Some(pending);
+        }
+        self.flush_telemetry_if_due();
+    }
+
+    pub fn emit_status(&self, world_model: &WorldModel) {
+        let source_epoch = source_epoch_from_sources(&world_model.sources);
+        let observed_at = world_model.snapshot.timestamp.clone();
+        let snapshot_seq = Some(world_model.revision);
+        let current = source_signals(world_model);
+        let mut events = Vec::new();
+
+        if let Ok(mut previous) = self.last_status.lock() {
+            for (source_key, signal) in current {
+                let had_prior = previous.contains_key(source_key);
+                let prior = previous.get(source_key).copied().unwrap_or_default();
+
+                if !prior.connected && signal.connected {
+                    events.push((
+                        "source_connected",
+                        source_name(source_key),
+                        Some("source connection established".to_string()),
+                    ));
+                }
+                if had_prior && !prior.stale && signal.stale {
+                    events.push((
+                        "source_stale",
+                        source_name(source_key),
+                        Some("source updates became stale".to_string()),
+                    ));
+                }
+                if had_prior && prior.epoch > 0 && signal.epoch > prior.epoch {
+                    events.push((
+                        "source_epoch_changed",
+                        source_name(source_key),
+                        Some(format!("epoch {} -> {}", prior.epoch, signal.epoch)),
+                    ));
+                }
+
+                previous.insert(source_key, signal);
+            }
+        }
+
+        for (kind, source, message) in events {
+            let frame = self.new_frame(
+                "status",
+                snapshot_seq,
+                observed_at.clone(),
+                source_epoch.clone(),
+                status_payload(kind, &source, message),
+            );
+            let _ = self.tx.send(frame);
+        }
+    }
+
+    pub fn make_resync_frame(&self, message: impl Into<String>) -> StreamFrame {
+        self.new_frame(
+            "status",
+            None,
+            None,
+            StreamSourceEpoch::default(),
+            status_payload("resync_required", "stream", Some(message.into())),
+        )
+    }
+
+    fn spawn_telemetry_flush_task(self: &Arc<Self>) {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_millis(TELEMETRY_COALESCE_MS));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                this.flush_telemetry_if_due();
+            }
+        });
+    }
+
+    fn flush_telemetry_if_due(&self) {
+        let elapsed = if let Ok(last_emit) = self.last_telemetry_emit.lock() {
+            last_emit.elapsed()
+        } else {
+            Duration::from_millis(TELEMETRY_COALESCE_MS)
+        };
+
+        if elapsed < Duration::from_millis(TELEMETRY_COALESCE_MS) {
+            return;
+        }
+
+        let pending = if let Ok(mut slot) = self.pending_telemetry.lock() {
+            slot.take()
+        } else {
+            None
+        };
+
+        if let Some(pending) = pending {
+            if let Ok(mut last_emit) = self.last_telemetry_emit.lock() {
+                *last_emit = Instant::now();
+            }
+
+            let frame = self.new_frame(
+                "telemetry",
+                pending.snapshot_seq,
+                pending.observed_at,
+                pending.source_epoch,
+                pending.payload,
+            );
+            let _ = self.tx.send(frame);
+        }
+    }
+
+    fn new_frame(
+        &self,
+        lane_type: &str,
+        snapshot_seq: Option<u64>,
+        observed_at: Option<String>,
+        source_epoch: StreamSourceEpoch,
+        payload: Value,
+    ) -> StreamFrame {
+        StreamFrame {
+            lane_type: lane_type.to_string(),
+            schema_version: STREAM_SCHEMA_VERSION.to_string(),
+            seq: self.seq.fetch_add(1, Ordering::SeqCst),
+            snapshot_seq,
+            observed_at,
+            source_epoch,
+            payload,
+        }
+    }
+}
+
+pub struct StreamClientGuard {
+    active_clients: Arc<AtomicUsize>,
+}
+
+impl Drop for StreamClientGuard {
+    fn drop(&mut self) {
+        self.active_clients.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn sse_response(
+    broadcaster: Arc<StreamBroadcaster>,
+) -> Sse<BoxStream<'static, Result<Event, Infallible>>> {
+    let Some(guard) = broadcaster.try_register_client() else {
+        let frame = broadcaster.make_resync_frame("maximum SSE clients reached");
+        let event = frame_to_event(frame);
+        return Sse::new(stream::once(async { Ok(event) }).boxed());
+    };
+
+    let rx = broadcaster.subscribe();
+    let stream = stream::unfold(
+        (rx, broadcaster.clone(), guard),
+        |(mut rx, broadcaster, guard)| async move {
+            match rx.recv().await {
+                Ok(frame) => Some((Ok(frame_to_event(frame)), (rx, broadcaster, guard))),
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let frame = broadcaster.make_resync_frame(format!("lagged by {} frames", skipped));
+                    Some((Ok(frame_to_event(frame)), (rx, broadcaster, guard)))
+                }
+                Err(broadcast::error::RecvError::Closed) => None,
+            }
+        },
+    );
+
+    Sse::new(stream.boxed()).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keepalive"),
+    )
+}
+
+fn frame_to_event(frame: StreamFrame) -> Event {
+    let lane = frame.lane_type.clone();
+    let data = serde_json::to_string(&frame).unwrap_or_else(|_| "{}".to_string());
+    Event::default()
+        .id(frame.seq.to_string())
+        .event(lane)
+        .data(data)
+}
+
+fn telemetry_payload(snapshot: &ContextSnapshot) -> Value {
+    json!({
+        "kinematics": {
+            "indicated_airspeed_kt": snapshot.kinematics.indicated_airspeed_kt,
+            "altitude_ft": snapshot.kinematics.altitude_ft,
+            "vertical_speed_fpm": snapshot.kinematics.vertical_speed_fpm,
+            "angle_of_attack": snapshot.kinematics.angle_of_attack,
+        },
+        "phase": {
+            "name": phase_label(snapshot.phase),
+            "confidence": snapshot.phase_confidence,
+        }
+    })
+}
+
+fn status_payload(kind: &str, source: &str, message: Option<String>) -> Value {
+    let mut payload = json!({
+        "kind": kind,
+        "source": source,
+    });
+    if let Some(text) = message {
+        payload["message"] = Value::String(text);
+    }
+    payload
+}
+
+fn source_epoch_from_sources(sources: &SourceStatusMap) -> StreamSourceEpoch {
+    let dcs_bios = sources.get(SOURCE_DCS_BIOS).map(|s| s.epoch).unwrap_or(0);
+    let vaicom_state = sources.get(SOURCE_VAICOM_STATE).map(|s| s.epoch).unwrap_or(0);
+    let vaicom_events = sources.get(SOURCE_VAICOM_EVENTS).map(|s| s.epoch).unwrap_or(0);
+    StreamSourceEpoch {
+        dcs_bios,
+        vaicom: vaicom_state.max(vaicom_events),
+        dcs_lua: 0,
+    }
+}
+
+fn source_signals(world_model: &WorldModel) -> [(&'static str, SourceSignal); 4] {
+    [
+        (
+            SOURCE_DCS_BIOS,
+            map_source_signal(world_model.sources.get(SOURCE_DCS_BIOS)),
+        ),
+        (
+            SOURCE_VAICOM_STATE,
+            map_source_signal(world_model.sources.get(SOURCE_VAICOM_STATE)),
+        ),
+        (
+            SOURCE_VAICOM_EVENTS,
+            map_source_signal(world_model.sources.get(SOURCE_VAICOM_EVENTS)),
+        ),
+        (
+            "dcs_lua",
+            SourceSignal {
+                connected: false,
+                stale: true,
+                epoch: 0,
+            },
+        ),
+    ]
+}
+
+fn map_source_signal(status: Option<&SourceStatus>) -> SourceSignal {
+    let stale = status
+        .and_then(|s| {
+            s.last_seen_at
+                .map(|at| at.elapsed() > Duration::from_secs(SOURCE_STALE_AFTER_SECS))
+        })
+        .unwrap_or(true);
+    let connected = status.map(|s| s.connected).unwrap_or(false) && !stale;
+    SourceSignal {
+        connected,
+        stale: status.map(|s| s.stale).unwrap_or(true) || stale,
+        epoch: status.map(|s| s.epoch).unwrap_or(0),
+    }
+}
+
+fn source_name(source: &str) -> String {
+    match source {
+        SOURCE_DCS_BIOS => "dcsBios".to_string(),
+        SOURCE_VAICOM_STATE => "vaicomState".to_string(),
+        SOURCE_VAICOM_EVENTS => "vaicomEvents".to_string(),
+        "dcs_lua" => "dcsLua".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn phase_label(phase: FlightPhase) -> &'static str {
+    match phase {
+        FlightPhase::Startup => "startup",
+        FlightPhase::Taxi => "taxi",
+        FlightPhase::Takeoff => "takeoff",
+        FlightPhase::Enroute => "enroute",
+        FlightPhase::Bfm => "bfm",
+        FlightPhase::Refuel => "refuel",
+        FlightPhase::Approach => "approach",
+        FlightPhase::Landing => "landing",
+        FlightPhase::Shutdown => "shutdown",
+    }
+}

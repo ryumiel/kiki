@@ -3,20 +3,23 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use std::convert::Infallible;
 use std::time::{SystemTime, UNIX_EPOCH, Instant};
 
 use axum::{
     extract::{rejection::JsonRejection, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{sse::Event, IntoResponse, Response, Sse},
     routing::{get, post},
     Json, Router,
 };
+use futures_util::Stream;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 
+use super::stream::{sse_response, StreamBroadcaster};
 use crate::context::FlightPhase;
 use crate::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
 use crate::core::world_model::{WorldModel, SourceStatus};
@@ -28,6 +31,7 @@ const HTTP_SERVER_PORT: u16 = 7201;
 struct HttpServerState {
     runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
+    stream_broadcaster: Arc<StreamBroadcaster>,
     agent_connected: Arc<AtomicBool>,
 }
 
@@ -102,6 +106,7 @@ struct UnifiedStateResponse {
 pub async fn run_http_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
+    stream_broadcaster: Arc<StreamBroadcaster>,
     agent_connected: Arc<AtomicBool>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
@@ -121,12 +126,14 @@ pub async fn run_http_server(
     let state = HttpServerState {
         runtime,
         world_model,
+        stream_broadcaster,
         agent_connected,
     };
     
     let app = Router::new()
         .route("/health", get(health_handler))
         .route("/v1/state", get(state_handler))
+        .route("/v1/stream", get(stream_handler))
         .route("/v1/command", post(command_handler))
         .with_state(state);
     println!("[HTTP] Server listening on http://{}", addr);
@@ -217,6 +224,12 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStat
         snapshot: snapshot_response,
         comms,
     })
+}
+
+async fn stream_handler(
+    State(state): State<HttpServerState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    sse_response(state.stream_broadcaster)
 }
 
 fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusResponse {
