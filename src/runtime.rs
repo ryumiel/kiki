@@ -11,6 +11,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::adapters::vaicom::state::{detect_new_mission, MissionIdentity};
 use crate::api::{run_http_server, StreamBroadcaster};
 use crate::checklists::runner::ChecklistEngine;
 use crate::context::ContextSnapshot;
@@ -263,7 +264,7 @@ impl CoreRuntime {
 
                     let state_listener =
                         VaicomStateListener::new(crate::vaicom::VAICOM_STATE_PORT, state_tx)
-                            .with_lifecycle_sender(lifecycle_tx);
+                            .with_lifecycle_sender(lifecycle_tx.clone());
                     let event_listener =
                         VaicomEventListener::new(crate::vaicom::VAICOM_EVENTS_PORT, event_tx);
 
@@ -295,6 +296,7 @@ impl CoreRuntime {
                         state_rx,
                         event_rx,
                         lifecycle_rx,
+                        lifecycle_tx,
                         vaicom_world_model,
                         vaicom_stream,
                         vaicom_radio_tx,
@@ -420,6 +422,7 @@ async fn run_vaicom_manager(
     mut state_rx: mpsc::Receiver<VaicomState>,
     mut event_rx: mpsc::Receiver<crate::vaicom::protocol::RadioEvent>,
     mut lifecycle_rx: mpsc::Receiver<MissionLifecycleEvent>,
+    lifecycle_tx: mpsc::Sender<MissionLifecycleEvent>,
     world_model: Arc<RwLock<WorldModel>>,
     stream_broadcaster: Arc<StreamBroadcaster>,
     radio_tx: mpsc::Sender<RadioMessage>,
@@ -429,6 +432,7 @@ async fn run_vaicom_manager(
 
     println!("[VAICOM] Manager started.");
     let mut current_state: Option<VaicomState> = None;
+    let mut prev_mission_identity: Option<MissionIdentity> = None;
     let mut in_ready_room_mode = true;
     let mut poll_interval = tokio::time::interval(Duration::from_secs(2));
     poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -525,6 +529,11 @@ async fn run_vaicom_manager(
                 }
             }
             Some(state) = state_rx.recv() => {
+                if detect_new_mission(prev_mission_identity.as_ref(), &state) {
+                    let _ = lifecycle_tx.send(MissionLifecycleEvent::MissionStart).await;
+                }
+                prev_mission_identity = Some(MissionIdentity::from(&state));
+
                 let was_stale = current_state.as_ref().map_or(true, |s| s.is_stale());
                 let is_now_fresh = state.is_fresh();
 

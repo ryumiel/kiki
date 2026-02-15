@@ -94,6 +94,42 @@ impl VaicomState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct MissionIdentity {
+    pub id: Option<String>,
+    pub playerunitid: Option<u64>,
+    pub missiontitle: Option<String>,
+    pub easycomms: Option<bool>,
+}
+
+impl From<&VaicomState> for MissionIdentity {
+    fn from(state: &VaicomState) -> Self {
+        MissionIdentity {
+            id: state.chunk2.as_ref().and_then(|chunk| chunk.id.clone()),
+            playerunitid: state.chunk2.as_ref().and_then(|chunk| chunk.playerunitid),
+            missiontitle: state
+                .chunk3
+                .as_ref()
+                .and_then(|chunk| chunk.missiontitle.clone()),
+            easycomms: state.chunk1.as_ref().and_then(|chunk| chunk.easycomms),
+        }
+    }
+}
+
+pub fn detect_new_mission(prev: Option<&MissionIdentity>, current: &VaicomState) -> bool {
+    let current_identity = MissionIdentity::from(current);
+
+    match prev {
+        None => true,
+        Some(prev_identity) => {
+            prev_identity.id != current_identity.id
+                || prev_identity.playerunitid != current_identity.playerunitid
+                || prev_identity.missiontitle != current_identity.missiontitle
+                || prev_identity.easycomms != current_identity.easycomms
+        }
+    }
+}
+
 pub struct VaicomStateListener {
     port: u16,
     sender: Sender<VaicomState>,
@@ -174,9 +210,7 @@ impl VaicomStateListener {
 
 fn parse_beacon(text: &str) -> Option<MissionLifecycleEvent> {
     let trimmed = text.trim();
-    if trimmed == "missiondata.update.beacon.lock" {
-        Some(MissionLifecycleEvent::MissionStart)
-    } else if trimmed == "missiondata.update.beacon.unlock" {
+    if trimmed == "missiondata.update.beacon.unlock" {
         Some(MissionLifecycleEvent::MissionEnd)
     } else if trimmed.starts_with("missiondata.update.beacon.") {
         eprintln!("[VAICOM] Unknown beacon format: {}", trimmed);
@@ -376,6 +410,30 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn state_with_identity(
+        id: Option<&str>,
+        playerunitid: Option<u64>,
+        missiontitle: Option<&str>,
+        easycomms: Option<bool>,
+    ) -> VaicomState {
+        VaicomState {
+            chunk1: Some(Chunk1Payload {
+                easycomms,
+                ..Default::default()
+            }),
+            chunk2: Some(Chunk2Payload {
+                id: id.map(str::to_string),
+                playerunitid,
+                ..Default::default()
+            }),
+            chunk3: Some(Chunk3Payload {
+                missiontitle: missiontitle.map(str::to_string),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
     fn add_all_chunks(buffer: &mut StateBuffer) {
         for cid in 1..=11 {
             buffer.add_chunk(StateChunk::new(cid, "VAICOMPRO", json!({})));
@@ -566,5 +624,84 @@ mod tests {
     #[test]
     fn test_stale_timeout_constant() {
         assert_eq!(super::STALE_TIMEOUT_SECS, 2);
+    }
+
+    #[test]
+    fn test_parse_beacon_lock_returns_none() {
+        assert_eq!(parse_beacon("missiondata.update.beacon.lock"), None);
+    }
+
+    #[test]
+    fn test_parse_beacon_unlock_returns_mission_end() {
+        assert_eq!(
+            parse_beacon("missiondata.update.beacon.unlock"),
+            Some(MissionLifecycleEvent::MissionEnd)
+        );
+    }
+
+    #[test]
+    fn test_detect_new_mission_returns_true_for_first_state() {
+        let state = state_with_identity(Some("F-14B"), Some(42), Some("Persian Gulf"), Some(true));
+        assert!(detect_new_mission(None, &state));
+    }
+
+    #[test]
+    fn test_detect_new_mission_returns_true_when_id_changes() {
+        let prev = MissionIdentity {
+            id: Some("F-14A".to_string()),
+            playerunitid: Some(42),
+            missiontitle: Some("Mission".to_string()),
+            easycomms: Some(true),
+        };
+        let current = state_with_identity(Some("F-14B"), Some(42), Some("Mission"), Some(true));
+        assert!(detect_new_mission(Some(&prev), &current));
+    }
+
+    #[test]
+    fn test_detect_new_mission_returns_true_when_playerunitid_changes() {
+        let prev = MissionIdentity {
+            id: Some("F-14B".to_string()),
+            playerunitid: Some(41),
+            missiontitle: Some("Mission".to_string()),
+            easycomms: Some(true),
+        };
+        let current = state_with_identity(Some("F-14B"), Some(42), Some("Mission"), Some(true));
+        assert!(detect_new_mission(Some(&prev), &current));
+    }
+
+    #[test]
+    fn test_detect_new_mission_returns_true_when_missiontitle_changes() {
+        let prev = MissionIdentity {
+            id: Some("F-14B".to_string()),
+            playerunitid: Some(42),
+            missiontitle: Some("Mission A".to_string()),
+            easycomms: Some(true),
+        };
+        let current = state_with_identity(Some("F-14B"), Some(42), Some("Mission B"), Some(true));
+        assert!(detect_new_mission(Some(&prev), &current));
+    }
+
+    #[test]
+    fn test_detect_new_mission_returns_true_when_easycomms_changes() {
+        let prev = MissionIdentity {
+            id: Some("F-14B".to_string()),
+            playerunitid: Some(42),
+            missiontitle: Some("Mission".to_string()),
+            easycomms: Some(false),
+        };
+        let current = state_with_identity(Some("F-14B"), Some(42), Some("Mission"), Some(true));
+        assert!(detect_new_mission(Some(&prev), &current));
+    }
+
+    #[test]
+    fn test_detect_new_mission_returns_false_when_identity_is_same() {
+        let prev = MissionIdentity {
+            id: Some("F-14B".to_string()),
+            playerunitid: Some(42),
+            missiontitle: Some("Mission".to_string()),
+            easycomms: Some(true),
+        };
+        let current = state_with_identity(Some("F-14B"), Some(42), Some("Mission"), Some(true));
+        assert!(!detect_new_mission(Some(&prev), &current));
     }
 }
