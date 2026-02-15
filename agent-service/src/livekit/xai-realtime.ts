@@ -402,18 +402,15 @@ export class XaiRealtimeClient {
     this.send({ type: "response.create" });
   }
 
-  updateChannelContext(channelContext: PttChannelContext | null): void {
+  updateChannelContext(channelContext: PttChannelContext | null, dcsContext?: string): void {
     const channelPrompt = channelContext
       ? buildChannelSystemPrompt(channelContext)
       : "";
 
-    const instructions = channelPrompt
-      ? `${DEFAULT_SESSION_CONFIG.instructions}\n\n${channelPrompt}`
-      : DEFAULT_SESSION_CONFIG.instructions;
+    let instructions = DEFAULT_SESSION_CONFIG.instructions;
+    if (channelPrompt) instructions += `\n\n${channelPrompt}`;
+    if (dcsContext) instructions += `\n\n${dcsContext}`;
 
-    // xAI uses shallow merge for session.update - sending only `instructions`
-    // will NOT wipe `audio`, `turn_detection`, `voice`, or `tools` from the session.
-    // This is safe for dynamic context updates.
     this.send({
       type: "session.update",
       session: {

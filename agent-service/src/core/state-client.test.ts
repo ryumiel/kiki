@@ -1,0 +1,436 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import {
+  CoreStateClient,
+  parseSseEvent,
+  buildStateContextPrompt,
+  type TelemetryFrame,
+  type StateFrame,
+  type EventFrame,
+  type StatusFrame,
+  type StreamFrame,
+  type UnifiedState,
+} from "./state-client";
+
+describe("parseSseEvent", () => {
+  it("parses id, event, and data fields", () => {
+    const result = parseSseEvent('id: 42\nevent: telemetry\ndata: {"type":"telemetry"}');
+    expect(result.id).toBe("42");
+    expect(result.event).toBe("telemetry");
+    expect(result.data).toBe('{"type":"telemetry"}');
+  });
+
+  it("concatenates multiple data lines with newline", () => {
+    const result = parseSseEvent("data: line1\ndata: line2");
+    expect(result.data).toBe("line1\nline2");
+  });
+
+  it("handles \\r\\n line endings", () => {
+    const result = parseSseEvent("id: 1\r\ndata: hello\r\n");
+    expect(result.id).toBe("1");
+    expect(result.data).toBe("hello");
+  });
+
+  it("ignores SSE comment lines starting with ':'", () => {
+    const result = parseSseEvent(": keepalive\ndata: hello");
+    expect(result.data).toBe("hello");
+  });
+
+  it("returns undefined data when no data lines present", () => {
+    const result = parseSseEvent("event: keepalive");
+    expect(result.data).toBeUndefined();
+  });
+});
+
+describe("CoreStateClient", () => {
+  let client: CoreStateClient;
+
+  beforeEach(() => {
+    client = new CoreStateClient("http://localhost:7201");
+  });
+
+  describe("defaultState", () => {
+    it("returns valid initial state with all sources disconnected", () => {
+      const state = CoreStateClient.defaultState();
+      expect(state.version).toBe("1.0.0");
+      expect(state.revision).toBe(0);
+      expect(state.snapshot.phase).toBe("unknown");
+      expect(state.comms).toBeNull();
+      expect(state.status.dcsBios.connected).toBe(false);
+      expect(state.status.vaicomState.stale).toBe(true);
+    });
+
+    it("returns independent instances (no shared references)", () => {
+      const a = CoreStateClient.defaultState();
+      const b = CoreStateClient.defaultState();
+      a.status.dcsBios.connected = true;
+      expect(b.status.dcsBios.connected).toBe(false);
+    });
+  });
+
+  describe("initial state", () => {
+    it("starts with default state", () => {
+      expect(client.getState().revision).toBe(0);
+      expect(client.getState().snapshot.phase).toBe("unknown");
+    });
+
+    it("starts with empty event buffer", () => {
+      expect(client.getRecentEvents()).toHaveLength(0);
+    });
+
+    it("starts disconnected", () => {
+      expect(client.isConnected()).toBe(false);
+    });
+
+    it("starts with null lastSeq", () => {
+      expect(client.getLastSeq()).toBeNull();
+    });
+  });
+
+  describe("telemetry frame handling", () => {
+    it("updates kinematics and phase from payload", () => {
+      const stateChanges: UnifiedState[] = [];
+      client.onStateChanged((s) => stateChanges.push(structuredClone(s)));
+
+      const frame: TelemetryFrame = {
+        type: "telemetry",
+        schemaVersion: "1.0.0",
+        seq: 1,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        payload: {
+          kinematics: { altitude: 15000, airspeed: 350 },
+          phase: "cruise",
+          phase_confidence: 0.95,
+        },
+      };
+
+      (client as any).handleFrame(frame);
+
+      const state = client.getState();
+      expect(state.snapshot.kinematics).toEqual({ altitude: 15000, airspeed: 350 });
+      expect(state.snapshot.phase).toBe("cruise");
+      expect(state.snapshot.phase_confidence).toBe(0.95);
+      expect(state.revision).toBe(1);
+      expect(stateChanges).toHaveLength(1);
+    });
+
+    it("preserves existing fields when payload is partial", () => {
+      (client as any).handleFrame({
+        type: "telemetry",
+        schemaVersion: "1.0.0",
+        seq: 1,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        payload: { phase: "taxi", kinematics: { altitude: 0 } },
+      } as TelemetryFrame);
+
+      (client as any).handleFrame({
+        type: "telemetry",
+        schemaVersion: "1.0.0",
+        seq: 2,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 2, vaicom: 0, dcsLua: 0 },
+        payload: { phase: "takeoff" },
+      } as TelemetryFrame);
+
+      expect(client.getState().snapshot.phase).toBe("takeoff");
+      expect(client.getState().snapshot.kinematics).toEqual({ altitude: 0 });
+    });
+  });
+
+  describe("state frame handling", () => {
+    it("updates comms from state frame payload", () => {
+      const frame: StateFrame = {
+        type: "state",
+        schemaVersion: "1.0.0",
+        seq: 2,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
+        payload: {
+          mission: { theatre: "Caucasus" },
+          player: { callsign: "Sniper 1-1" },
+          radios: [{ frequencyMhz: 127.5 }],
+          recipients: { ATC: [{ id: "batumi_tower" }] },
+        },
+      };
+
+      (client as any).handleFrame(frame);
+
+      const state = client.getState();
+      expect(state.comms).not.toBeNull();
+      expect(state.comms!.mission).toEqual({ theatre: "Caucasus" });
+      expect(state.comms!.player).toEqual({ callsign: "Sniper 1-1" });
+      expect(state.comms!.radios).toHaveLength(1);
+      expect(state.comms!.recipients.ATC).toHaveLength(1);
+      expect(state.revision).toBe(1);
+    });
+  });
+
+  describe("event frame handling", () => {
+    it("buffers events and invokes callback", () => {
+      const eventCallback = vi.fn();
+      client.onEventReceived(eventCallback);
+
+      const frame: EventFrame = {
+        type: "event",
+        schemaVersion: "1.0.0",
+        seq: 3,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
+        payload: {
+          eventType: "radio_message",
+          observedAt: "2025-01-01T00:00:00Z",
+          text: "Sniper 1-1, roger",
+        },
+      };
+
+      (client as any).handleFrame(frame);
+
+      expect(client.getRecentEvents()).toHaveLength(1);
+      expect(client.getRecentEvents()[0].frame.payload.eventType).toBe("radio_message");
+      expect(eventCallback).toHaveBeenCalledWith(frame);
+    });
+
+    it("evicts oldest events when buffer exceeds 50", () => {
+      for (let i = 0; i < 55; i++) {
+        (client as any).handleFrame({
+          type: "event",
+          schemaVersion: "1.0.0",
+          seq: i,
+          snapshotSeq: null,
+          observedAt: null,
+          sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
+          payload: { eventType: "radio_message", observedAt: "2025-01-01T00:00:00Z" },
+        } as EventFrame);
+      }
+
+      expect(client.getRecentEvents()).toHaveLength(50);
+    });
+
+    it("filters events by age via getRecentEvents(maxAgeMs)", () => {
+      const now = Date.now();
+      vi.spyOn(Date, "now")
+        .mockReturnValueOnce(now - 10_000)
+        .mockReturnValueOnce(now);
+
+      (client as any).handleFrame({
+        type: "event",
+        schemaVersion: "1.0.0",
+        seq: 1,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
+        payload: { eventType: "radio_message", observedAt: "2025-01-01T00:00:00Z" },
+      } as EventFrame);
+
+      (client as any).handleFrame({
+        type: "event",
+        schemaVersion: "1.0.0",
+        seq: 2,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
+        payload: { eventType: "mission_start", observedAt: "2025-01-01T00:00:01Z" },
+      } as EventFrame);
+
+      vi.spyOn(Date, "now").mockReturnValue(now);
+      expect(client.getRecentEvents(5000)).toHaveLength(1);
+      expect(client.getRecentEvents(5000)[0].frame.payload.eventType).toBe("mission_start");
+
+      vi.restoreAllMocks();
+    });
+  });
+
+  describe("status frame handling", () => {
+    it("logs status frames without crashing", () => {
+      const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+      const frame: StatusFrame = {
+        type: "status",
+        schemaVersion: "1.0.0",
+        seq: 10,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        payload: { kind: "source_connected", source: "dcsBios" },
+      };
+
+      (client as any).handleFrame(frame);
+
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining("source_connected")
+      );
+      consoleSpy.mockRestore();
+    });
+  });
+
+  describe("SSE parsing integration", () => {
+    it("updates lastSeq from SSE id field", () => {
+      const frame: TelemetryFrame = {
+        type: "telemetry",
+        schemaVersion: "1.0.0",
+        seq: 42,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        payload: { phase: "cruise" },
+      };
+
+      (client as any).processRawEvent(`id: 42\nevent: telemetry\ndata: ${JSON.stringify(frame)}`);
+
+      expect(client.getLastSeq()).toBe(42);
+    });
+
+    it("handles malformed JSON data gracefully", () => {
+      const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+      (client as any).processRawEvent("id: 1\ndata: {invalid json}");
+
+      expect(consoleSpy).toHaveBeenCalled();
+      consoleSpy.mockRestore();
+    });
+
+    it("invokes frame callback on every parsed frame", () => {
+      const frames: StreamFrame[] = [];
+      client.onFrame((f) => frames.push(f));
+
+      const frame: TelemetryFrame = {
+        type: "telemetry",
+        schemaVersion: "1.0.0",
+        seq: 1,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        payload: { phase: "taxi" },
+      };
+
+      (client as any).processRawEvent(`id: 1\nevent: telemetry\ndata: ${JSON.stringify(frame)}`);
+
+      expect(frames).toHaveLength(1);
+      expect(frames[0].type).toBe("telemetry");
+    });
+
+    it("drains multiple events from a single buffer chunk", () => {
+      const frames: StreamFrame[] = [];
+      client.onFrame((f) => frames.push(f));
+
+      const frame1: TelemetryFrame = {
+        type: "telemetry",
+        schemaVersion: "1.0.0",
+        seq: 1,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        payload: { phase: "taxi" },
+      };
+      const frame2: TelemetryFrame = {
+        type: "telemetry",
+        schemaVersion: "1.0.0",
+        seq: 2,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 2, vaicom: 0, dcsLua: 0 },
+        payload: { phase: "takeoff" },
+      };
+
+      const raw =
+        `id: 1\nevent: telemetry\ndata: ${JSON.stringify(frame1)}\n\n` +
+        `id: 2\nevent: telemetry\ndata: ${JSON.stringify(frame2)}\n\n`;
+
+      (client as any).drainBuffer(raw);
+
+      expect(frames).toHaveLength(2);
+      expect(client.getState().snapshot.phase).toBe("takeoff");
+      expect(client.getLastSeq()).toBe(2);
+    });
+
+    it("returns incomplete event text as remaining buffer", () => {
+      const remaining = (client as any).drainBuffer("id: 1\ndata: partial");
+      expect(remaining).toBe("id: 1\ndata: partial");
+    });
+  });
+
+  describe("connection callback", () => {
+    it("invokes callback on connection state change", () => {
+      const connectionChanges: boolean[] = [];
+      client.onConnectionChanged((c) => connectionChanges.push(c));
+
+      (client as any).setConnected(true);
+      (client as any).setConnected(true);
+      (client as any).setConnected(false);
+
+      expect(connectionChanges).toEqual([true, false]);
+    });
+  });
+
+  describe("disconnect", () => {
+    it("sets shouldReconnect to false and reports disconnected", () => {
+      client.disconnect();
+      expect(client.isConnected()).toBe(false);
+      expect((client as any).shouldReconnect).toBe(false);
+    });
+  });
+});
+
+describe("buildStateContextPrompt", () => {
+  it("returns empty string for default state", () => {
+    expect(buildStateContextPrompt(CoreStateClient.defaultState())).toBe("");
+  });
+
+  it("includes flight phase when known", () => {
+    const state = CoreStateClient.defaultState();
+    state.snapshot.phase = "cruise";
+    state.snapshot.phase_confidence = 0.9;
+
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).toContain("cruise");
+    expect(prompt).toContain("90%");
+  });
+
+  it("includes kinematics when present", () => {
+    const state = CoreStateClient.defaultState();
+    state.snapshot.kinematics = { altitude: 15000, airspeed: 350, heading: 270 };
+
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).toContain("15000");
+    expect(prompt).toContain("350");
+    expect(prompt).toContain("270");
+  });
+
+  it("includes comms data when present", () => {
+    const state = CoreStateClient.defaultState();
+    state.comms = {
+      mission: {},
+      player: { callsign: "Sniper 1-1" },
+      radios: [{ frequencyMhz: 127.5 }],
+      recipients: { ATC: [{ id: "tower" }] },
+    };
+
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).toContain("Sniper 1-1");
+    expect(prompt).toContain("127.5 MHz");
+    expect(prompt).toContain("Available recipients: 1");
+  });
+
+  it("includes connected data sources", () => {
+    const state = CoreStateClient.defaultState();
+    state.status.dcsBios.connected = true;
+
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).toContain("DCS-BIOS");
+  });
+
+  it("starts with 'Current DCS state:' header when non-empty", () => {
+    const state = CoreStateClient.defaultState();
+    state.snapshot.phase = "startup";
+    state.snapshot.phase_confidence = 0.8;
+
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt.startsWith("Current DCS state:")).toBe(true);
+  });
+});

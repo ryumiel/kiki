@@ -7,6 +7,7 @@ loadEnvFile(appPaths);
 import { AgentCoordinator } from "./agent/coordinator";
 import { JesterHandler } from "./agent/jester-handler";
 import { Intent } from "./contracts/index";
+import { CoreStateClient, buildStateContextPrompt } from "./core/state-client";
 import { LiveKitClient } from "./livekit/client";
 import { loadLiveKitConfig, loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
@@ -16,9 +17,19 @@ import { startAudioServer } from "./transport/audio-ws";
 const port = Number(process.env.AGENT_WS_PORT ?? "7210");
 const audioPort = Number(process.env.AUDIO_WS_PORT ?? "8080");
 const coreUrl = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
+const coreHttpUrl = process.env.CORE_HTTP_URL ?? "http://127.0.0.1:7201";
 
 const coordinator = new AgentCoordinator(coreUrl);
 const jesterHandler = new JesterHandler(coordinator);
+
+const stateClient = new CoreStateClient(coreHttpUrl);
+stateClient.onConnectionChanged((connected) => {
+  console.log(`[CoreStateClient] SSE ${connected ? "connected" : "disconnected"}`);
+});
+stateClient.onEventReceived((event) => {
+  console.log(`[CoreStateClient] Event: ${event.payload.eventType}`);
+});
+stateClient.connect();
 
 const xaiConfig = loadXaiConfig();
 let xaiClient: XaiRealtimeClient | null = null;
@@ -212,7 +223,8 @@ startAudioServer({
     const base64Audio = audioBuffer.toString("base64");
 
     if (!pttActive && !isLast) {
-      xaiClient.updateChannelContext(channel);
+      const dcsContext = buildStateContextPrompt(stateClient.getState()) || undefined;
+      xaiClient.updateChannelContext(channel, dcsContext);
       console.log("[xAI] Channel context updated:", channel?.recipient_type);
       pttActive = true;
       setAgentState("listening");

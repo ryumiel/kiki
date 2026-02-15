@@ -1,0 +1,552 @@
+import http from "http";
+
+export interface SourceEpoch {
+  dcsBios: number;
+  vaicom: number;
+  dcsLua: number;
+}
+
+interface BaseFrame {
+  schemaVersion: string;
+  seq: number;
+  snapshotSeq: number | null;
+  observedAt: string | null;
+  sourceEpoch: SourceEpoch;
+}
+
+export interface TelemetryFrame extends BaseFrame {
+  type: "telemetry";
+  payload: Record<string, unknown>;
+}
+
+export interface StateFrame extends BaseFrame {
+  type: "state";
+  payload: Record<string, unknown>;
+}
+
+export interface EventFrame extends BaseFrame {
+  type: "event";
+  payload: {
+    eventType: string;
+    observedAt: string;
+    [key: string]: unknown;
+  };
+}
+
+export type StatusKind =
+  | "resync_required"
+  | "source_connected"
+  | "source_stale"
+  | "source_epoch_changed";
+
+export interface StatusFrame extends BaseFrame {
+  type: "status";
+  payload: {
+    kind: StatusKind;
+    source?: string;
+    message?: string;
+  };
+}
+
+export type StreamFrame = TelemetryFrame | StateFrame | EventFrame | StatusFrame;
+
+export interface SourceStatus {
+  connected: boolean;
+  stale: boolean;
+  epoch: number;
+  lastSeenAt: string | null;
+}
+
+export interface CommsRadio {
+  frequencyMhz: number;
+  [key: string]: unknown;
+}
+
+export interface Recipient {
+  id: string;
+  [key: string]: unknown;
+}
+
+export interface CommsState {
+  mission: Record<string, unknown>;
+  player: Record<string, unknown>;
+  radios: CommsRadio[];
+  recipients: Record<string, Recipient[]>;
+}
+
+export interface SnapshotState {
+  kinematics: Record<string, unknown>;
+  config: Record<string, unknown>;
+  radio: Record<string, unknown>;
+  phase: string;
+  phase_confidence: number;
+}
+
+export interface UnifiedState {
+  version: string;
+  revision: number;
+  status: {
+    dcsBios: SourceStatus;
+    vaicomState: SourceStatus;
+    vaicomEvents: SourceStatus;
+    dcsLua: SourceStatus;
+    agent: SourceStatus;
+  };
+  snapshot: SnapshotState;
+  comms: CommsState | null;
+}
+
+export interface BufferedEvent {
+  frame: EventFrame;
+  receivedAt: number;
+}
+
+export type StateChangeCallback = (state: Readonly<UnifiedState>) => void;
+export type FrameCallback = (frame: StreamFrame) => void;
+export type EventCallback = (event: EventFrame) => void;
+export type ConnectionCallback = (connected: boolean) => void;
+
+const MAX_BUFFERED_EVENTS = 50;
+const RECONNECT_BASE_MS = 3000;
+const RECONNECT_MAX_MS = 30000;
+const LOG_PREFIX = "[CoreStateClient]";
+
+interface ParsedSseEvent {
+  id?: string;
+  event?: string;
+  data?: string;
+}
+
+export function parseSseEvent(eventText: string): ParsedSseEvent {
+  const result: ParsedSseEvent = {};
+  const dataLines: string[] = [];
+
+  for (const line of eventText.split("\n")) {
+    const trimmed = line.replace(/\r$/, "");
+    if (trimmed.startsWith("id:")) {
+      result.id = trimmed.slice(3).trim();
+    } else if (trimmed.startsWith("event:")) {
+      result.event = trimmed.slice(6).trim();
+    } else if (trimmed.startsWith("data:")) {
+      dataLines.push(trimmed.slice(5).trimStart());
+    }
+  }
+
+  if (dataLines.length > 0) {
+    result.data = dataLines.join("\n");
+  }
+
+  return result;
+}
+
+export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
+  const parts: string[] = [];
+
+  const { phase, phase_confidence, kinematics } = state.snapshot;
+  if (phase !== "unknown") {
+    parts.push(
+      `Flight phase: ${phase} (confidence: ${(phase_confidence * 100).toFixed(0)}%)`
+    );
+  }
+
+  const alt = kinematics.altitude ?? kinematics.altitudeFt;
+  const speed = kinematics.airspeed ?? kinematics.airspeedKts;
+  const heading = kinematics.heading ?? kinematics.headingDeg;
+  if (alt !== undefined || speed !== undefined || heading !== undefined) {
+    const kinParts: string[] = [];
+    if (alt !== undefined) kinParts.push(`alt ${alt}ft`);
+    if (speed !== undefined) kinParts.push(`${speed}kts`);
+    if (heading !== undefined) kinParts.push(`hdg ${heading}°`);
+    parts.push(`Aircraft state: ${kinParts.join(", ")}`);
+  }
+
+  if (state.comms) {
+    const { player, radios, recipients } = state.comms;
+    if (player.callsign) {
+      parts.push(`Player callsign: ${player.callsign}`);
+    }
+    if (radios.length > 0) {
+      const radioInfo = radios
+        .map((r, i) => `Radio ${i + 1}: ${r.frequencyMhz} MHz`)
+        .join(", ");
+      parts.push(radioInfo);
+    }
+    const rcptCount = Object.values(recipients).reduce(
+      (sum, arr) => sum + arr.length,
+      0
+    );
+    if (rcptCount > 0) {
+      parts.push(`Available recipients: ${rcptCount}`);
+    }
+  }
+
+  const sources = state.status;
+  const connected: string[] = [];
+  if (sources.dcsBios.connected) connected.push("DCS-BIOS");
+  if (sources.vaicomState.connected) connected.push("VAICOM");
+  if (connected.length > 0) {
+    parts.push(`Data sources: ${connected.join(", ")}`);
+  }
+
+  if (parts.length === 0) return "";
+  return `Current DCS state:\n${parts.join("\n")}`;
+}
+
+export class CoreStateClient {
+  private baseUrl: string;
+  private state: UnifiedState;
+  private eventBuffer: BufferedEvent[] = [];
+  private lastSeq: number | null = null;
+  private request: http.ClientRequest | null = null;
+  private connected = false;
+  private shouldReconnect = true;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectDelay = RECONNECT_BASE_MS;
+
+  private stateChangeCallback: StateChangeCallback | null = null;
+  private frameCallback: FrameCallback | null = null;
+  private eventCallback: EventCallback | null = null;
+  private connectionCallback: ConnectionCallback | null = null;
+
+  constructor(baseUrl: string = "http://127.0.0.1:7201") {
+    this.baseUrl = baseUrl;
+    this.state = CoreStateClient.defaultState();
+  }
+
+  static defaultState(): UnifiedState {
+    const source = (): SourceStatus => ({
+      connected: false,
+      stale: true,
+      epoch: 0,
+      lastSeenAt: null,
+    });
+    return {
+      version: "1.0.0",
+      revision: 0,
+      status: {
+        dcsBios: source(),
+        vaicomState: source(),
+        vaicomEvents: source(),
+        dcsLua: source(),
+        agent: source(),
+      },
+      snapshot: {
+        kinematics: {},
+        config: {},
+        radio: {},
+        phase: "unknown",
+        phase_confidence: 0,
+      },
+      comms: null,
+    };
+  }
+
+  getState(): Readonly<UnifiedState> {
+    return this.state;
+  }
+
+  getRecentEvents(maxAgeMs?: number): readonly BufferedEvent[] {
+    if (maxAgeMs === undefined) return this.eventBuffer;
+    const cutoff = Date.now() - maxAgeMs;
+    return this.eventBuffer.filter((e) => e.receivedAt >= cutoff);
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  getLastSeq(): number | null {
+    return this.lastSeq;
+  }
+
+  onStateChanged(cb: StateChangeCallback): void {
+    this.stateChangeCallback = cb;
+  }
+
+  onFrame(cb: FrameCallback): void {
+    this.frameCallback = cb;
+  }
+
+  onEventReceived(cb: EventCallback): void {
+    this.eventCallback = cb;
+  }
+
+  onConnectionChanged(cb: ConnectionCallback): void {
+    this.connectionCallback = cb;
+  }
+
+  connect(): void {
+    this.shouldReconnect = true;
+    this.startStream();
+  }
+
+  disconnect(): void {
+    this.shouldReconnect = false;
+    this.clearReconnectTimer();
+    this.abortRequest();
+    this.setConnected(false);
+  }
+
+  private startStream(): void {
+    const streamUrl = new URL("/v1/stream", this.baseUrl);
+    const headers: Record<string, string> = {
+      Accept: "text/event-stream",
+      "Cache-Control": "no-cache",
+    };
+
+    if (this.lastSeq !== null) {
+      headers["Last-Event-ID"] = String(this.lastSeq);
+    }
+
+    console.log(
+      `${LOG_PREFIX} Connecting to ${streamUrl.href}` +
+        (this.lastSeq !== null ? ` (Last-Event-ID: ${this.lastSeq})` : "")
+    );
+
+    this.request = http.get(streamUrl, { headers }, (res) => {
+      if (res.statusCode !== 200) {
+        console.error(`${LOG_PREFIX} HTTP ${res.statusCode} from SSE stream`);
+        res.destroy();
+        this.scheduleReconnect();
+        return;
+      }
+
+      this.setConnected(true);
+      this.reconnectDelay = RECONNECT_BASE_MS;
+
+      let buffer = "";
+      res.setEncoding("utf-8");
+
+      res.on("data", (chunk: string) => {
+        buffer += chunk;
+        buffer = this.drainBuffer(buffer);
+      });
+
+      res.on("end", () => {
+        console.log(`${LOG_PREFIX} SSE stream ended`);
+        this.setConnected(false);
+        this.scheduleReconnect();
+      });
+
+      res.on("error", (err) => {
+        console.error(`${LOG_PREFIX} SSE stream error:`, err.message);
+        this.setConnected(false);
+        this.scheduleReconnect();
+      });
+    });
+
+    this.request.on("error", (err) => {
+      console.error(`${LOG_PREFIX} Connection error:`, err.message);
+      this.setConnected(false);
+      this.scheduleReconnect();
+    });
+  }
+
+  private drainBuffer(buffer: string): string {
+    let idx: number;
+    while ((idx = buffer.indexOf("\n\n")) !== -1) {
+      const eventText = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      if (eventText.trim()) {
+        this.processRawEvent(eventText);
+      }
+    }
+    return buffer;
+  }
+
+  private processRawEvent(eventText: string): void {
+    const parsed = parseSseEvent(eventText);
+    if (!parsed.data) return;
+
+    if (parsed.id !== undefined) {
+      const seq = parseInt(parsed.id, 10);
+      if (!isNaN(seq)) {
+        this.lastSeq = seq;
+      }
+    }
+
+    let frame: StreamFrame;
+    try {
+      frame = JSON.parse(parsed.data) as StreamFrame;
+    } catch {
+      console.error(`${LOG_PREFIX} Failed to parse SSE data`);
+      return;
+    }
+
+    if (this.frameCallback) {
+      this.frameCallback(frame);
+    }
+
+    this.handleFrame(frame);
+  }
+
+  private handleFrame(frame: StreamFrame): void {
+    switch (frame.type) {
+      case "telemetry":
+        this.handleTelemetry(frame);
+        break;
+      case "state":
+        this.handleCommsState(frame);
+        break;
+      case "event":
+        this.handleEvent(frame);
+        break;
+      case "status":
+        this.handleStatus(frame);
+        break;
+    }
+  }
+
+  private handleTelemetry(frame: TelemetryFrame): void {
+    const p = frame.payload;
+
+    if (p.kinematics && typeof p.kinematics === "object") {
+      this.state.snapshot.kinematics = p.kinematics as Record<string, unknown>;
+    }
+    if (p.config && typeof p.config === "object") {
+      this.state.snapshot.config = p.config as Record<string, unknown>;
+    }
+    if (p.radio && typeof p.radio === "object") {
+      this.state.snapshot.radio = p.radio as Record<string, unknown>;
+    }
+    if (typeof p.phase === "string") {
+      this.state.snapshot.phase = p.phase;
+    }
+    if (typeof p.phase_confidence === "number") {
+      this.state.snapshot.phase_confidence = p.phase_confidence;
+    }
+
+    this.state.revision++;
+    this.notifyStateChange();
+  }
+
+  private handleCommsState(frame: StateFrame): void {
+    const p = frame.payload;
+
+    this.state.comms = {
+      mission: (p.mission as Record<string, unknown>) ?? {},
+      player: (p.player as Record<string, unknown>) ?? {},
+      radios: (p.radios as CommsRadio[]) ?? [],
+      recipients: (p.recipients as Record<string, Recipient[]>) ?? {},
+    };
+
+    this.state.revision++;
+    this.notifyStateChange();
+  }
+
+  private handleEvent(frame: EventFrame): void {
+    this.eventBuffer.push({ frame, receivedAt: Date.now() });
+
+    while (this.eventBuffer.length > MAX_BUFFERED_EVENTS) {
+      this.eventBuffer.shift();
+    }
+
+    if (this.eventCallback) {
+      this.eventCallback(frame);
+    }
+  }
+
+  private handleStatus(frame: StatusFrame): void {
+    const { kind, source, message } = frame.payload;
+    console.log(
+      `${LOG_PREFIX} Status: ${kind}` +
+        (source ? ` (${source})` : "") +
+        (message ? ` — ${message}` : "")
+    );
+
+    if (kind === "resync_required") {
+      console.log(`${LOG_PREFIX} Resync required — fetching full state`);
+      this.fetchFullState().catch((err) => {
+        console.error(`${LOG_PREFIX} Resync fetch failed:`, err);
+      });
+    }
+  }
+
+  private fetchFullState(): Promise<void> {
+    const stateUrl = new URL("/v1/state", this.baseUrl);
+
+    return new Promise((resolve) => {
+      http
+        .get(stateUrl, (res) => {
+          if (res.statusCode !== 200) {
+            console.error(
+              `${LOG_PREFIX} GET /v1/state returned HTTP ${res.statusCode}`
+            );
+            resolve();
+            return;
+          }
+
+          let body = "";
+          res.setEncoding("utf-8");
+          res.on("data", (chunk: string) => {
+            body += chunk;
+          });
+          res.on("end", () => {
+            try {
+              const fullState = JSON.parse(body) as UnifiedState;
+              this.state = fullState;
+              this.notifyStateChange();
+              console.log(
+                `${LOG_PREFIX} Full state synced (revision ${fullState.revision})`
+              );
+            } catch {
+              console.error(
+                `${LOG_PREFIX} Failed to parse /v1/state response`
+              );
+            }
+            resolve();
+          });
+          res.on("error", () => resolve());
+        })
+        .on("error", (err) => {
+          console.error(
+            `${LOG_PREFIX} Error fetching /v1/state:`,
+            err.message
+          );
+          resolve();
+        });
+    });
+  }
+
+  private scheduleReconnect(): void {
+    if (!this.shouldReconnect) return;
+    this.clearReconnectTimer();
+
+    const delay = this.reconnectDelay;
+    this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, RECONNECT_MAX_MS);
+
+    console.log(`${LOG_PREFIX} Reconnecting in ${delay}ms...`);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.startStream();
+    }, delay);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private abortRequest(): void {
+    if (this.request) {
+      this.request.destroy();
+      this.request = null;
+    }
+  }
+
+  private setConnected(value: boolean): void {
+    if (this.connected === value) return;
+    this.connected = value;
+    if (this.connectionCallback) {
+      this.connectionCallback(value);
+    }
+  }
+
+  private notifyStateChange(): void {
+    if (this.stateChangeCallback) {
+      this.stateChangeCallback(this.state);
+    }
+  }
+}
