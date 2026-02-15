@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH, Instant};
 
 use axum::{
     extract::{rejection::JsonRejection, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{sse::Event, IntoResponse, Response, Sse},
     routing::{get, post},
     Json, Router,
@@ -228,8 +228,10 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStat
 
 async fn stream_handler(
     State(state): State<HttpServerState>,
+    headers: HeaderMap,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    sse_response(state.stream_broadcaster)
+    let last_event_id = headers.get("last-event-id").and_then(|v| v.to_str().ok());
+    sse_response(state.stream_broadcaster, last_event_id)
 }
 
 fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusResponse {

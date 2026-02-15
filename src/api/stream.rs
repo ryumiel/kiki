@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::response::sse::{Event, KeepAlive};
@@ -20,6 +20,7 @@ use crate::core::world_model::{
 
 pub const TELEMETRY_COALESCE_MS: u64 = 250;
 pub const MAX_SSE_CLIENTS: usize = 8;
+pub const MAX_RING_BUFFER_EVENTS: usize = 1024;
 const STREAM_SCHEMA_VERSION: &str = "1.0.0";
 const SOURCE_STALE_AFTER_SECS: u64 = 2;
 
@@ -63,9 +64,31 @@ struct SourceSignal {
     epoch: u64,
 }
 
+struct RingBuffer<T> {
+    frames: VecDeque<T>,
+    oldest_seq: Option<u64>,
+    newest_seq: Option<u64>,
+}
+
+impl<T> Default for RingBuffer<T> {
+    fn default() -> Self {
+        Self {
+            frames: VecDeque::new(),
+            oldest_seq: None,
+            newest_seq: None,
+        }
+    }
+}
+
+enum ReplayPlan {
+    Replay(Vec<StreamFrame>),
+    ResyncRequired,
+}
+
 pub struct StreamBroadcaster {
     tx: broadcast::Sender<StreamFrame>,
     seq: AtomicU64,
+    ring_buffer: RwLock<RingBuffer<StreamFrame>>,
     pending_telemetry: Mutex<Option<PendingTelemetry>>,
     last_telemetry_emit: Mutex<Instant>,
     last_status: Mutex<HashMap<&'static str, SourceSignal>>,
@@ -78,6 +101,7 @@ impl StreamBroadcaster {
         let broadcaster = Arc::new(Self {
             tx,
             seq: AtomicU64::new(0),
+            ring_buffer: RwLock::new(RingBuffer::default()),
             pending_telemetry: Mutex::new(None),
             last_telemetry_emit: Mutex::new(
                 Instant::now() - Duration::from_millis(TELEMETRY_COALESCE_MS),
@@ -91,6 +115,39 @@ impl StreamBroadcaster {
 
     pub fn subscribe(&self) -> broadcast::Receiver<StreamFrame> {
         self.tx.subscribe()
+    }
+
+    fn replay_since(&self, last_event_id: Option<u64>) -> ReplayPlan {
+        let Some(last_seq) = last_event_id else {
+            return ReplayPlan::Replay(Vec::new());
+        };
+
+        let Ok(buffer) = self.ring_buffer.read() else {
+            return ReplayPlan::ResyncRequired;
+        };
+
+        let Some(newest_seq) = buffer.newest_seq else {
+            return ReplayPlan::Replay(Vec::new());
+        };
+
+        if last_seq > newest_seq {
+            return ReplayPlan::Replay(Vec::new());
+        }
+
+        if let Some(oldest_seq) = buffer.oldest_seq {
+            if last_seq < oldest_seq {
+                return ReplayPlan::ResyncRequired;
+            }
+        }
+
+        let Some(index) = buffer.frames.iter().position(|frame| frame.seq == last_seq) else {
+            if last_seq == newest_seq {
+                return ReplayPlan::Replay(Vec::new());
+            }
+            return ReplayPlan::ResyncRequired;
+        };
+
+        ReplayPlan::Replay(buffer.frames.iter().skip(index + 1).cloned().collect())
     }
 
     pub fn try_register_client(&self) -> Option<StreamClientGuard> {
@@ -179,8 +236,52 @@ impl StreamBroadcaster {
                 source_epoch.clone(),
                 status_payload(kind, &source, message),
             );
-            let _ = self.tx.send(frame);
+            self.broadcast_frame(frame);
         }
+    }
+
+    /// Emit a state frame with the current comms snapshot.
+    /// Only emits when VAICOM comms data is available (on-change, low rate).
+    pub fn emit_state(&self, world_model: &WorldModel) {
+        if let Some(comms) = &world_model.comms {
+            let payload = json!({
+                "comms": serde_json::to_value(comms).unwrap_or(Value::Null)
+            });
+
+            let source_epoch = source_epoch_from_sources(&world_model.sources);
+            let frame = self.new_frame(
+                "state",
+                Some(world_model.revision),
+                world_model.snapshot.timestamp.clone(),
+                source_epoch,
+                payload,
+            );
+            self.broadcast_frame(frame);
+        }
+    }
+
+    /// Emit an event frame for radio messages, mission lifecycle, etc.
+    pub fn emit_event(
+        &self,
+        event_type: &str,
+        event_data: Value,
+        world_model: &WorldModel,
+    ) {
+        let mut payload = event_data;
+        payload["eventType"] = Value::String(event_type.to_string());
+        if payload.get("observedAt").is_none() {
+            payload["observedAt"] = Value::String(utc_now_iso8601());
+        }
+
+        let source_epoch = source_epoch_from_sources(&world_model.sources);
+        let frame = self.new_frame(
+            "event",
+            Some(world_model.revision),
+            world_model.snapshot.timestamp.clone(),
+            source_epoch,
+            payload,
+        );
+        self.broadcast_frame(frame);
     }
 
     pub fn make_resync_frame(&self, message: impl Into<String>) -> StreamFrame {
@@ -234,8 +335,22 @@ impl StreamBroadcaster {
                 pending.source_epoch,
                 pending.payload,
             );
-            let _ = self.tx.send(frame);
+            self.broadcast_frame(frame);
         }
+    }
+
+    fn broadcast_frame(&self, frame: StreamFrame) {
+        if let Ok(mut ring) = self.ring_buffer.write() {
+            if ring.frames.len() >= MAX_RING_BUFFER_EVENTS {
+                ring.frames.pop_front();
+            }
+
+            ring.frames.push_back(frame.clone());
+            ring.oldest_seq = ring.frames.front().map(|f| f.seq);
+            ring.newest_seq = ring.frames.back().map(|f| f.seq);
+        }
+
+        let _ = self.tx.send(frame);
     }
 
     fn new_frame(
@@ -270,6 +385,7 @@ impl Drop for StreamClientGuard {
 
 pub fn sse_response(
     broadcaster: Arc<StreamBroadcaster>,
+    last_event_id: Option<&str>,
 ) -> Sse<BoxStream<'static, Result<Event, Infallible>>> {
     let Some(guard) = broadcaster.try_register_client() else {
         let frame = broadcaster.make_resync_frame("maximum SSE clients reached");
@@ -278,19 +394,53 @@ pub fn sse_response(
     };
 
     let rx = broadcaster.subscribe();
-    let stream = stream::unfold(
-        (rx, broadcaster.clone(), guard),
-        |(mut rx, broadcaster, guard)| async move {
-            match rx.recv().await {
-                Ok(frame) => Some((Ok(frame_to_event(frame)), (rx, broadcaster, guard))),
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    let frame = broadcaster.make_resync_frame(format!("lagged by {} frames", skipped));
-                    Some((Ok(frame_to_event(frame)), (rx, broadcaster, guard)))
+    let parsed_last_event_id = last_event_id.and_then(|value| value.trim().parse::<u64>().ok());
+    let replay_plan = broadcaster.replay_since(parsed_last_event_id);
+
+    let (replay_frames, replay_max_seq) = match replay_plan {
+        ReplayPlan::Replay(frames) => {
+            let replay_max_seq = frames.last().map(|frame| frame.seq);
+            (frames, replay_max_seq)
+        }
+        ReplayPlan::ResyncRequired => {
+            (
+                vec![broadcaster.make_resync_frame(
+                    "last-event-id is outside replay buffer; fetch /v1/state",
+                )],
+                None,
+            )
+        }
+    };
+
+    let replay_stream = stream::iter(replay_frames.into_iter().map(|frame| Ok(frame_to_event(frame))));
+    let live_stream = stream::unfold(
+        (rx, broadcaster.clone(), guard, replay_max_seq),
+        |(mut rx, broadcaster, guard, replay_max_seq)| async move {
+            loop {
+                match rx.recv().await {
+                    Ok(frame) => {
+                        if replay_max_seq.map(|seq| frame.seq <= seq).unwrap_or(false) {
+                            continue;
+                        }
+                        return Some((
+                            Ok(frame_to_event(frame)),
+                            (rx, broadcaster, guard, replay_max_seq),
+                        ));
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        let frame = broadcaster.make_resync_frame(format!("lagged by {} frames", skipped));
+                        return Some((
+                            Ok(frame_to_event(frame)),
+                            (rx, broadcaster, guard, replay_max_seq),
+                        ));
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return None,
                 }
-                Err(broadcast::error::RecvError::Closed) => None,
             }
         },
     );
+
+    let stream = replay_stream.chain(live_stream);
 
     Sse::new(stream.boxed()).keep_alive(
         KeepAlive::new()
@@ -393,6 +543,33 @@ fn source_name(source: &str) -> String {
         "dcs_lua" => "dcsLua".to_string(),
         other => other.to_string(),
     }
+}
+
+fn utc_now_iso8601() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    let day_secs = (secs % 86400) as u32;
+    let h = day_secs / 3600;
+    let m = (day_secs % 3600) / 60;
+    let s = day_secs % 60;
+
+    // Howard Hinnant's civil_from_days algorithm
+    let z = (secs / 86400) as i64 + 719468;
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
+    let doe = (z - era * 146097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, month, d, h, m, s)
 }
 
 fn phase_label(phase: FlightPhase) -> &'static str {
