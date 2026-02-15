@@ -47,6 +47,10 @@ pub fn inject_radio_message(
         text: text.to_string(),
         sender: MsgEntity { id: sender_id },
         receiver: MsgEntity { id: receiver_id },
+        eventkey: None,
+        parameters: None,
+        speech: None,
+        fsm: None,
     }
 }
 

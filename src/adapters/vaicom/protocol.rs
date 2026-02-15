@@ -86,7 +86,8 @@ pub struct Chunk10Payload {
     pub frequencies: Vec<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RadioEvent {
     pub domsg: bool,
     pub eventid: u32,
@@ -95,11 +96,19 @@ pub struct RadioEvent {
     pub sender: MsgEntity,
     #[serde(rename = "pMsgReceiver")]
     pub receiver: MsgEntity,
+    #[serde(default)]
+    pub eventkey: Option<String>,
+    #[serde(default)]
+    pub parameters: Option<serde_json::Value>,
+    #[serde(default)]
+    pub speech: Option<serde_json::Value>,
+    #[serde(default)]
+    pub fsm: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MsgEntity {
-    #[serde(rename = "id_")]
+    #[serde(rename = "id_", default)]
     pub id: u64,
 }
 
@@ -207,6 +216,54 @@ mod tests {
         assert_eq!(event.eventid, 4162);
         assert_eq!(event.sender.id, 123);
         assert_eq!(event.receiver.id, 456);
+        assert!(event.eventkey.is_none());
+        assert!(event.parameters.is_none());
+        assert!(event.speech.is_none());
+        assert!(event.fsm.is_none());
+    }
+
+    #[test]
+    fn test_radio_event_full_on_msg_start() {
+        let json = r#"{
+            "domsg": true,
+            "eventid": 4162,
+            "eventkey": "wMsgLeaderInbound",
+            "text": "Batumi Tower, Colt11, inbound for landing",
+            "parameters": [true, 281.0],
+            "speech": {"duration": 3.5, "files": ["msg_inbound.ogg"], "subtitle": "Inbound"},
+            "pMsgSender": { "id_": 16777472 },
+            "pMsgReceiver": { "id_": 16778240 },
+            "fsm": "playing"
+        }"#;
+        let event: RadioEvent = serde_json::from_str(json).unwrap();
+        assert!(event.domsg);
+        assert_eq!(event.eventid, 4162);
+        assert_eq!(event.text, "Batumi Tower, Colt11, inbound for landing");
+        assert_eq!(event.sender.id, 16777472);
+        assert_eq!(event.receiver.id, 16778240);
+        assert_eq!(event.eventkey.as_deref(), Some("wMsgLeaderInbound"));
+        assert_eq!(event.fsm.as_deref(), Some("playing"));
+        assert!(event.parameters.is_some());
+        assert!(event.parameters.unwrap().is_array());
+        assert!(event.speech.is_some());
+        let speech = event.speech.unwrap();
+        assert_eq!(speech["duration"], 3.5);
+        assert_eq!(speech["files"][0], "msg_inbound.ogg");
+    }
+
+    #[test]
+    fn test_radio_event_sparse_on_msg_finish() {
+        let json = r#"{"domsg": false, "fsm": "idle"}"#;
+        let event: RadioEvent = serde_json::from_str(json).unwrap();
+        assert!(!event.domsg);
+        assert_eq!(event.eventid, 0);
+        assert_eq!(event.text, "");
+        assert_eq!(event.sender.id, 0);
+        assert_eq!(event.receiver.id, 0);
+        assert!(event.eventkey.is_none());
+        assert!(event.parameters.is_none());
+        assert!(event.speech.is_none());
+        assert_eq!(event.fsm.as_deref(), Some("idle"));
     }
 
     #[test]

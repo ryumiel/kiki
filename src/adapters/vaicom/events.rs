@@ -42,6 +42,10 @@ mod tests {
             text: "Message text".to_string(),
             sender: crate::vaicom::protocol::MsgEntity { id: 123 },
             receiver: crate::vaicom::protocol::MsgEntity { id: 456 },
+            eventkey: Some("wMsgTest".to_string()),
+            parameters: None,
+            speech: None,
+            fsm: Some("playing".to_string()),
         };
 
         assert_eq!(event.text, "Message text");
