@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "naval-aviation-core"
 path = "src/cli/main.rs"
 
+[[bin]]
+name = "generate-catalog"
+path = "src/bin/generate_catalog.rs"
+
 [dependencies]
 axum = "0.7"
 serde = { version = "1.0", features = ["derive"] }
