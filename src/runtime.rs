@@ -500,6 +500,7 @@ async fn run_vaicom_manager(
                 let mut model = world_model.write().await;
                 model.update_from_vaicom_state(&state);
                 stream_broadcaster.emit_status(&model);
+                stream_broadcaster.emit_state(&model);
                 current_state = Some(state);
             }
             Some(event) = event_rx.recv() => {
@@ -507,6 +508,16 @@ async fn run_vaicom_manager(
                  model.update_from_vaicom_event(&event);
                  stream_broadcaster.emit_status(&model);
                  let sender = event.sender.id.to_string();
+                 let receiver = event.receiver.id.to_string();
+                 stream_broadcaster.emit_event(
+                     "radio_message",
+                     serde_json::json!({
+                         "text": event.text,
+                         "sender": sender,
+                         "receiver": receiver,
+                     }),
+                     &model,
+                 );
                  let _ = radio_tx.send(RadioMessage {
                      sender,
                      text: event.text.clone(),
@@ -521,9 +532,20 @@ async fn run_vaicom_manager(
                             status.epoch = status.epoch.saturating_add(1);
                         }
                         stream_broadcaster.emit_status(&wm);
+                        stream_broadcaster.emit_event(
+                            "mission_start",
+                            serde_json::json!({}),
+                            &wm,
+                        );
                     }
                     MissionLifecycleEvent::MissionEnd => {
                         println!("[VAICOM] Mission ended");
+                        let wm = world_model.read().await;
+                        stream_broadcaster.emit_event(
+                            "mission_end",
+                            serde_json::json!({}),
+                            &wm,
+                        );
                     }
                 }
             }

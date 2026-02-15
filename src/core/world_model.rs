@@ -22,12 +22,13 @@ pub struct WorldModel {
     pub last_updated: Instant,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct CommsState {
     pub mission: MissionContext,
     pub player: PlayerInfo,
     pub radios: Vec<CommsRadio>,
     pub recipients: HashMap<String, HashMap<u64, Recipient>>,
+    #[serde(skip_serializing)]
     pub last_event: Option<RadioEvent>,
 }
 
@@ -49,9 +50,10 @@ pub struct PlayerInfo {
     pub airborne: Option<bool>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct CommsRadio {
     pub name: String,
+    #[serde(rename = "frequencyMhz")]
     pub frequency_mhz: f64,
     pub modulation: Option<String>,
     pub volume: Option<f64>,
