@@ -591,6 +591,9 @@ async fn run_vaicom_manager(
                             serde_json::json!({}),
                             &wm,
                         );
+                        prev_mission_identity = None;
+                        current_state = None;
+                        in_ready_room_mode = true;
                     }
                 }
             }
