@@ -751,7 +751,7 @@ fn telemetry_payload(snapshot: &ContextSnapshot) -> Value {
             "indicated_airspeed_kt": snapshot.kinematics.indicated_airspeed_kt,
             "altitude_ft": snapshot.kinematics.altitude_ft,
             "vertical_speed_fpm": snapshot.kinematics.vertical_speed_fpm,
-            "angle_of_attack": snapshot.kinematics.angle_of_attack,
+            "angle_of_attack": snapshot.kinematics.aoa_units,
         },
         "phase": {
             "name": phase_label(snapshot.phase),

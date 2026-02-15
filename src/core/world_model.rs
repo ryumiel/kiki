@@ -230,7 +230,7 @@ mod tests {
                 indicated_airspeed_kt: Some(320.0),
                 altitude_ft: Some(15_000.0),
                 vertical_speed_fpm: Some(0.0),
-                angle_of_attack: Some(7.0),
+                aoa_units: Some(7.0),
             },
             config: AircraftConfig {
                 weight_on_wheels: Some(false),

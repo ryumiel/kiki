@@ -40,7 +40,7 @@ impl IngestCoordinator {
                 indicated_airspeed_kt: telemetry.to_indicated_airspeed_kts(),
                 altitude_ft: telemetry.altitude_ft,
                 vertical_speed_fpm: None,
-                angle_of_attack: telemetry.aoa_units.map(|a| a * 30.0),
+                aoa_units: telemetry.aoa_units.map(|a| a * 30.0),
             },
             config: AircraftConfig {
                 weight_on_wheels: telemetry.weight_on_wheels,

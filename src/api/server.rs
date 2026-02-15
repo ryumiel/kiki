@@ -216,7 +216,7 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStat
             "indicated_airspeed_kt": snapshot.kinematics.indicated_airspeed_kt,
             "altitude_ft": snapshot.kinematics.altitude_ft,
             "vertical_speed_fpm": snapshot.kinematics.vertical_speed_fpm,
-            "angle_of_attack": snapshot.kinematics.angle_of_attack,
+            "angle_of_attack": snapshot.kinematics.aoa_units,
         }),
         config: json!({
             "weight_on_wheels": snapshot.config.weight_on_wheels,

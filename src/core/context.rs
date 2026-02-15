@@ -24,7 +24,8 @@ pub struct Kinematics {
     pub indicated_airspeed_kt: Option<f32>,
     pub altitude_ft: Option<f32>,
     pub vertical_speed_fpm: Option<f32>,
-    pub angle_of_attack: Option<f32>,
+    #[serde(rename = "angle_of_attack")]
+    pub aoa_units: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -97,7 +98,15 @@ impl ContextSnapshot {
         } else if weight_on_wheels && ias >= 40.0 {
             (FlightPhase::Takeoff, 0.7)
         } else if !weight_on_wheels && (gear_down || flaps_extended) {
-            (FlightPhase::Approach, 0.6)
+            let alt = self.kinematics.altitude_ft;
+            let spd = self.kinematics.indicated_airspeed_kt;
+            let alt_ok = alt.map(|a| a < 10_000.0).unwrap_or(true);
+            let spd_ok = spd.map(|s| s < 250.0).unwrap_or(true);
+            if alt_ok && spd_ok {
+                (FlightPhase::Approach, 0.6)
+            } else {
+                (FlightPhase::Enroute, 0.5)
+            }
         } else if !weight_on_wheels {
             (FlightPhase::Enroute, 0.5)
         } else {
@@ -132,7 +141,29 @@ mod tests {
                 indicated_airspeed_kt: Some(ias),
                 altitude_ft: None,
                 vertical_speed_fpm: None,
-                angle_of_attack: None,
+                aoa_units: None,
+            },
+            config: AircraftConfig {
+                weight_on_wheels: Some(wow),
+                gear_down: Some(gear),
+                flaps_position: flaps.map(String::from),
+                hook_down: None,
+                dlc_armed: None,
+            },
+            radio: None,
+            phase: FlightPhase::Startup,
+            phase_confidence: 0.0,
+        }
+    }
+
+    fn snapshot_with_alt_spd(wow: bool, ias: f32, alt: Option<f32>, gear: bool, flaps: Option<&str>) -> ContextSnapshot {
+        ContextSnapshot {
+            timestamp: None,
+            kinematics: Kinematics {
+                indicated_airspeed_kt: Some(ias),
+                altitude_ft: alt,
+                vertical_speed_fpm: None,
+                aoa_units: None,
             },
             config: AircraftConfig {
                 weight_on_wheels: Some(wow),
@@ -263,5 +294,80 @@ mod tests {
         assert_eq!(summary.phase, FlightPhase::Enroute);
         assert!(summary.has_radio);
         assert!(summary.phase_confidence > 0.0);
+    }
+
+
+    #[test]
+    fn test_aoa_units_serde_wire_compat() {
+        use serde_json::json;
+
+        let kinematics = Kinematics {
+            indicated_airspeed_kt: Some(250.0),
+            altitude_ft: Some(5000.0),
+            vertical_speed_fpm: Some(500.0),
+            aoa_units: Some(15.0),
+        };
+
+        let json = serde_json::to_value(&kinematics).unwrap();
+        assert_eq!(json["angle_of_attack"], 15.0, "Field must serialize with key 'angle_of_attack'");
+        assert!(json.get("aoa_units").is_none(), "Internal field name must not appear in JSON");
+
+        let json_input = json!({
+            "indicated_airspeed_kt": 250.0,
+            "altitude_ft": 5000.0,
+            "vertical_speed_fpm": 500.0,
+            "angle_of_attack": 20.0
+        });
+
+        let deserialized: Kinematics = serde_json::from_value(json_input).unwrap();
+        assert_eq!(deserialized.aoa_units, Some(20.0), "Deserialization must map 'angle_of_attack' JSON key to aoa_units field");
+    }
+    #[test]
+    fn test_approach_rejected_high_altitude() {
+        let mut s = snapshot_with_alt_spd(false, 150.0, Some(27_000.0), true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Enroute, "Gear down at 27k ft should not trigger Approach");
+    }
+
+    #[test]
+    fn test_approach_accepted_low_altitude_low_speed() {
+        let mut s = snapshot_with_alt_spd(false, 120.0, Some(8_000.0), true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Approach, "Gear down at 8k ft and 120 kt should be Approach");
+    }
+
+    #[test]
+    fn test_approach_flaps_low_altitude() {
+        let mut s = snapshot_with_alt_spd(false, 140.0, Some(9_500.0), false, Some("FULL"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Approach, "Flaps extended at 9.5k ft should be Approach");
+    }
+
+    #[test]
+    fn test_approach_fallback_no_telemetry() {
+        let mut s = snapshot_with(false, 150.0, true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Approach, "Gear down with missing alt/spd should default to Approach");
+    }
+
+    #[test]
+    fn test_approach_within_thresholds() {
+        let mut s = snapshot_with_alt_spd(false, 200.0, Some(5_000.0), true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Approach, "5k ft and 200 kt with gear should be Approach");
+    }
+
+    #[test]
+    fn test_approach_rejected_high_altitude_threshold() {
+        let mut s = snapshot_with_alt_spd(false, 150.0, Some(10_000.0), true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Enroute, "Gear at exactly 10k ft (boundary) should be Enroute");
+    }
+
+    #[test]
+    fn test_approach_rejected_high_speed_threshold() {
+        let mut s = snapshot_with_alt_spd(false, 250.0, Some(5_000.0), true, Some("UP"));
+        s.update_phase();
+        assert_eq!(s.phase, FlightPhase::Enroute, "Gear at exactly 250 kt (boundary) should be Enroute");
     }
 }
