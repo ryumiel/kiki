@@ -8,6 +8,8 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 - [Tool Request](../../contracts/tool-request.schema.json)
 - [Tool Response](../../contracts/tool-response.schema.json)
 - [Overlay Payload](../../contracts/overlay-payload.schema.json)
+- [Unified State](../../contracts/unified-state.schema.json)
+- [Stream Frame](../../contracts/stream-frame.schema.json)
 - [Audio Response (DEPRECATED FOR IPC)](../../contracts/audio-response.schema.json)
 
 ## Message Types
@@ -121,7 +123,7 @@ Audio frames consist of a 6-byte fixed header followed by raw PCM16 payload.
 | 5      | 1    | flags       | u8   | bit 0: `is_final`, bits 1-7: reserved (0) |
 | 6      | N    | payload     | [u8] | Raw PCM16 little-endian mono samples |
 
-- **msg_type**: Always `0x01` for Agent → Core audio.
+- **msg_type**: Always `0x01` for Agent -> Core audio.
 - **is_final**: Bit 0 of the flags byte. When set to `1`, it signals the end of the response and triggers the Core to drain the remaining resampler buffer.
 - **Payload**: Raw bytes. An empty payload is valid when `is_final` is set.
 
@@ -134,7 +136,55 @@ Audio frames consist of a 6-byte fixed header followed by raw PCM16 payload.
 └─ Message type: 0x01 (audio_data)
 ```
 
+## SSE State Streaming
+
+The Core provides a high-efficiency state and telemetry stream using Server-Sent Events (SSE). This is separate from the bidirectional tool IPC.
+
+| Channel | Protocol | Port | Purpose |
+|---------|----------|------|---------|
+| **Tool IPC** | WebSocket | 7200 | Bidirectional command execution and transcripts |
+| **State Stream**| SSE | 7201 | Unidirectional high-frequency state updates |
+
+### SSE Endpoint: `GET /v1/stream`
+
+The stream is organized into **lanes** (SSE `event` types). Each event contains a JSON [StreamFrame](../../contracts/stream-frame.schema.json).
+
+#### Lanes
+- **telemetry**: High-frequency (4Hz) kinematic and flight phase updates.
+- **state**: Differential updates to the cockpit state (DCS-BIOS) or communications context (VAICOM).
+- **event**: Discrete system or game events (e.g., mission start, landing detected).
+- **status**: Source connection health and epoch changes.
+
+### Reconnection and History
+The Core maintains a small ring buffer of recent frames. Clients can reconnect without losing data by providing the `Last-Event-ID` HTTP header.
+
+- If the requested ID is in the buffer, the Core replays all frames since that ID.
+- If the requested ID is too old or unknown, the Core sends a `resync_required` status frame, indicating the client should fetch the full state from `GET /v1/state`.
+
+### Example Stream Frame
+```json
+{
+  "type": "telemetry",
+  "schemaVersion": "1.0.0",
+  "seq": 1234,
+  "snapshotSeq": 42,
+  "observedAt": "2026-02-15T12:00:00.001Z",
+  "sourceEpoch": {
+    "dcsBios": 7,
+    "vaicom": 3,
+    "dcsLua": 0
+  },
+  "payload": {
+    "kinematics": {
+      "indicated_airspeed_kt": 350.5,
+      "altitude_ft": 15000.0
+    }
+  }
+}
+```
+
 ## Invariants & Edge Cases
+
 - **Port**: The Rust Core listens on the canonical WebSocket port `7200`.
 - **Trace Correlation**: All request-response pairs MUST share the same `traceId`.
 - **Reconnect Behavior**: The Agent Service should implement exponential backoff if the connection to the Core is dropped.

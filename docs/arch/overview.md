@@ -34,7 +34,7 @@ On Windows, the `jarvis-vr` crate provides a Send+Sync `VrOverlayHandle` that ma
         ┌──────────────┼──────────────┐                       │
         │              │              │                       │
    WS:7200        HTTP:7201      WS:7210              UDP:5010 (Multicast)
-   (JSON IPC)    (REST API)   (Agent WS)                      │
+   (JSON IPC)   (REST + SSE)   (Agent WS)                      │
         │              │              │                       ▼
         ▼              ▼              ▼                       ▼
 ┌─────────────────────────────┐               ┌─────────────────────────────┐
@@ -92,16 +92,23 @@ DCS World                                     Jarvis App (Core Library)
 │  Export.lua  │  239.255.50.10:5010          └────────┬────────┘
 │             │                                       │
 └─────────────┘                                       ▼
-                                               ┌─────────────────┐
-                                               │  DcsBiosParser  │
-                                               │  (sync+frames)  │
-                                               └────────┬────────┘
-                                                        │
-                                                        ▼
-                                               ┌─────────────────┐
-                                               │  ContextSnapshot │
-                                               │  (phase detect) │
-                                               └─────────────────┘
+                                                ┌─────────────────┐
+                                                │  DcsBiosParser  │
+                                                │  (sync+frames)  │
+                                                └────────┬────────┘
+                                                         │
+                                                         ▼
+                                                ┌─────────────────┐
+                                                │   WorldModel    │◄──VAICOM State/Events
+                                                │ (unified state) │
+                                                └────────┬────────┘
+                                                         │
+                                                         ▼
+                                                ┌─────────────────┐
+                                                │  ContextSnapshot │
+                                                │  (phase detect) │
+                                                └─────────────────┘
+
 ```
 
 **Additional Data Paths:**
@@ -175,9 +182,9 @@ See [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md) for zone configurat
 
 - **Communication Protocol**: See [IPC Documentation](../ipc/core-agent.md) for WebSocket and JSON schema details.
 - **VR Overlay Shared Memory**: See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md) for the atlas + layout shared memory protocol.
-- **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, and `/v1/command` endpoints. See `src/api/server.rs`.
+- **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, `/v1/command`, and `/v1/stream` (SSE) endpoints. See `src/api/server.rs`.
 - **Audio Streaming**: See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for PTT-gated audio streaming with channel context.
-- **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). **Do not restate schema fields here.**
+- **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). Notable new contracts include [Unified State](../../contracts/unified-state.schema.json) and [Stream Frame](../../contracts/stream-frame.schema.json). **Do not restate schema fields here.**
 - **VAICOM Integration**: Detailed protocol and integration notes are in [docs/vaicom/README.md](../vaicom/README.md).
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
 - **Audio WebSocket Port**: The Launcher streams audio to the Agent Service on port `8080`.
