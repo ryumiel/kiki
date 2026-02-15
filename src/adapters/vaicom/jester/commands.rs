@@ -3,6 +3,9 @@
 /// Jester Device ID
 pub const JESTER_DEVICE_ID: u32 = 62;
 
+/// DCS F-14 PROXY device — routes SET commands (10000+) to internal handlers
+pub const PROXY_DEVICE_ID: u32 = 1;
+
 // Menu control (Source: VAICOM-Community/RIO/Atoms.cs)
 pub const CMD_MENU_TOGGLE: u32 = 3550; // value 1 = toggle, -1 = open
 pub const CMD_MENU_OPTION_1: u32 = 3551; // through CMD_MENU_OPTION_8 = 3558
@@ -200,6 +203,13 @@ mod tests {
         assert_eq!(CMD_SET_TRACK_ZONE, 10013);
         assert_eq!(CMD_SET_TUNE_ARC182, 10015);
         assert_eq!(CMD_SET_TUNE_TACAN, 10016);
+    }
+
+    #[test]
+    fn test_proxy_device_id_is_1() {
+        assert_eq!(PROXY_DEVICE_ID, 1);
+        assert_eq!(JESTER_DEVICE_ID, 62);
+        assert_ne!(PROXY_DEVICE_ID, JESTER_DEVICE_ID);
     }
 
     #[test]

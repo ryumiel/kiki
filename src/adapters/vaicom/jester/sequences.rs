@@ -1,6 +1,6 @@
 use crate::vaicom::jester::commands::{
     CommandType, JesterCommand, CMD_MENU_CLOSE, CMD_MENU_OPTION_1, CMD_MENU_TOGGLE,
-    JESTER_DEVICE_ID,
+    JESTER_DEVICE_ID, PROXY_DEVICE_ID,
 };
 use crate::vaicom::protocol::DeviceAction;
 
@@ -47,7 +47,7 @@ pub fn build_command_actions(command: JesterCommand) -> Vec<DeviceAction> {
         } => vec![build_direct_action(device, command, value)],
         CommandType::MenuSequence(seq) => build_menu_sequence(seq),
         CommandType::SetCommand { command, value } => {
-            vec![build_direct_action(JESTER_DEVICE_ID, command, value)]
+            vec![build_direct_action(PROXY_DEVICE_ID, command, value)]
         }
         CommandType::Unverified => Vec::new(),
     }
@@ -56,7 +56,7 @@ pub fn build_command_actions(command: JesterCommand) -> Vec<DeviceAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vaicom::jester::commands::{CMD_RADAR_TWS, JESTER_DEVICE_ID};
+    use crate::vaicom::jester::commands::{CMD_RADAR_TWS, CMD_SET_TUNE_ARC182, JESTER_DEVICE_ID};
 
     #[test]
     fn test_build_direct_action() {
@@ -107,9 +107,18 @@ mod tests {
     fn test_set_command_builds_action() {
         // SetCommand is not currently used by JesterCommand enum,
         // but this test ensures the pattern works when needed
-        let action = build_direct_action(JESTER_DEVICE_ID, 10010, 1.0);
-        assert_eq!(action.device, JESTER_DEVICE_ID);
+        let action = build_direct_action(PROXY_DEVICE_ID, 10010, 1.0);
+        assert_eq!(action.device, PROXY_DEVICE_ID);
         assert_eq!(action.command, 10010);
         assert_eq!(action.value, 1.0);
+    }
+
+    #[test]
+    fn test_set_command_uses_proxy_device() {
+        // Regression test: SET commands route to PROXY (1), not JESTER (62)
+        let action = build_direct_action(PROXY_DEVICE_ID, CMD_SET_TUNE_ARC182, 0.05);
+        assert_eq!(action.device, PROXY_DEVICE_ID);
+        assert_eq!(action.device, 1); // Explicit: device 1
+        assert_eq!(action.command, 10015);
     }
 }

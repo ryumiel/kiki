@@ -372,7 +372,7 @@ async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
 
 async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
     use naval_aviation_core::vaicom::jester::{
-        CMD_SET_TUNE_ARC182, CMD_SET_TUNE_TACAN, JESTER_DEVICE_ID,
+        CMD_SET_TUNE_ARC182, CMD_SET_TUNE_TACAN, PROXY_DEVICE_ID,
     };
     use naval_aviation_core::vaicom::protocol::{DeviceAction, VaicomCommand};
 
@@ -394,7 +394,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
                 command: None,
                 value: None,
                 extsequence: vec![DeviceAction {
-                    device: JESTER_DEVICE_ID,
+                    device: PROXY_DEVICE_ID,
                     command: CMD_SET_TUNE_ARC182,
                     value,
                 }],
@@ -428,7 +428,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
                 command: None,
                 value: None,
                 extsequence: vec![DeviceAction {
-                    device: JESTER_DEVICE_ID,
+                    device: PROXY_DEVICE_ID,
                     command: CMD_SET_TUNE_TACAN,
                     value,
                 }],
