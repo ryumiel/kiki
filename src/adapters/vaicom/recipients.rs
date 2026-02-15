@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use strsim::normalized_levenshtein;
 
+use crate::core::frequency::normalize_freq_to_mhz;
 use crate::vaicom::chunks::Recipient;
 use crate::vaicom::state::VaicomState;
 
@@ -18,6 +19,7 @@ pub struct RecipientRegistry {
 
 impl RecipientRegistry {
     /// Build registry from VAICOM state, merging recipients from chunks 4-8.
+    /// Normalizes all frequencies from Hz to MHz at construction time.
     pub fn from_state(state: &VaicomState) -> Self {
         let mut recipients: HashMap<String, Vec<Recipient>> = HashMap::new();
 
@@ -25,10 +27,18 @@ impl RecipientRegistry {
         let mut merge_chunk = |chunk: &Option<HashMap<String, Vec<Recipient>>>| {
             if let Some(avail) = chunk {
                 for (category, recs) in avail {
+                    let normalized_recs: Vec<Recipient> = recs
+                        .iter()
+                        .map(|rec| {
+                            let mut normalized = rec.clone();
+                            normalized.freq = normalized.freq.map(normalize_freq_to_mhz);
+                            normalized
+                        })
+                        .collect();
                     recipients
                         .entry(category.clone())
                         .or_default()
-                        .extend(recs.clone());
+                        .extend(normalized_recs);
                 }
             }
         };
@@ -337,5 +347,57 @@ mod tests {
 
         let atc = registry.find_by_category("ATC");
         assert_eq!(atc.len(), 1);
+    }
+
+    #[test]
+    fn test_from_state_normalizes_hz_to_mhz() {
+        use crate::vaicom::chunks::Chunk4Payload;
+
+        let mut state = VaicomState::default();
+
+        let mut chunk4_recipients = HashMap::new();
+        chunk4_recipients.insert(
+            "Tanker".to_string(),
+            vec![Recipient {
+                id: 1,
+                callsign: "Texaco".to_string(),
+                freq: Some(242_000_000.0),
+                ..Default::default()
+            }],
+        );
+        state.chunk4 = Some(Chunk4Payload {
+            availablerecipients: Some(chunk4_recipients),
+        });
+
+        let registry = RecipientRegistry::from_state(&state);
+        let texaco = registry.find_exact("Texaco").unwrap();
+
+        assert_eq!(texaco.freq, Some(242.0));
+    }
+
+    #[test]
+    fn test_from_state_keeps_mhz_unchanged() {
+        use crate::vaicom::chunks::Chunk4Payload;
+
+        let mut state = VaicomState::default();
+
+        let mut chunk4_recipients = HashMap::new();
+        chunk4_recipients.insert(
+            "Tanker".to_string(),
+            vec![Recipient {
+                id: 1,
+                callsign: "Texaco".to_string(),
+                freq: Some(242.0),
+                ..Default::default()
+            }],
+        );
+        state.chunk4 = Some(Chunk4Payload {
+            availablerecipients: Some(chunk4_recipients),
+        });
+
+        let registry = RecipientRegistry::from_state(&state);
+        let texaco = registry.find_exact("Texaco").unwrap();
+
+        assert_eq!(texaco.freq, Some(242.0));
     }
 }

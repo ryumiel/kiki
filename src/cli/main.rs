@@ -5,6 +5,7 @@ use naval_aviation_core::config_registry::{
 };
 use naval_aviation_core::dcs_bios::replay::{CapturedMessage, ReplayHarness};
 use naval_aviation_core::dotenv;
+use naval_aviation_core::frequency::normalize_freq_to_mhz;
 use naval_aviation_core::paths::AppPaths;
 use naval_aviation_core::runtime;
 use naval_aviation_core::vaicom::intents::INTENT_TO_VAICOM;
@@ -339,7 +340,8 @@ async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
             if let Some(chunk2) = &state.chunk2 {
                 if let Some(radios) = &chunk2.radios {
                     for radio in radios {
-                        println!("  - {}: {}", radio.name, radio.freq);
+                        let freq_mhz = normalize_freq_to_mhz(radio.freq);
+                        println!("  - {}: {:.1} MHz", radio.name, freq_mhz);
                     }
                 } else {
                     println!("  (none)");
