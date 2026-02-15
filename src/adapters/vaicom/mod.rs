@@ -31,3 +31,12 @@ pub use recipients::RecipientRegistry;
 pub const VAICOM_DEFAULT_PORT: u16 = 33491;
 pub const VAICOM_STATE_PORT: u16 = 33492;
 pub const VAICOM_EVENTS_PORT: u16 = 44111;
+
+/// Mission lifecycle events parsed from VAICOM beacons
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissionLifecycleEvent {
+    /// Mission start (beacon: "missiondata.update.beacon.lock")
+    MissionStart,
+    /// Mission end (beacon: "missiondata.update.beacon.unlock")
+    MissionEnd,
+}

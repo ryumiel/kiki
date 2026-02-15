@@ -23,7 +23,7 @@ use crate::overlay::{Overlay, OverlayCard};
 use crate::rules::RuleEngine;
 use crate::tool_bridge::ToolBridge;
 use crate::transport::AgentEnvelope;
-use crate::vaicom::{VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener};
+use crate::vaicom::{VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener, MissionLifecycleEvent};
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct TranscriptEvent {
@@ -232,9 +232,11 @@ impl CoreRuntime {
                     let (state_tx, state_rx) = mpsc::channel::<VaicomState>(32);
                     let (event_tx, event_rx) =
                         mpsc::channel::<crate::vaicom::protocol::RadioEvent>(32);
+                    let (lifecycle_tx, lifecycle_rx) = mpsc::channel::<MissionLifecycleEvent>(32);
 
                     let state_listener =
-                        VaicomStateListener::new(crate::vaicom::VAICOM_STATE_PORT, state_tx);
+                        VaicomStateListener::new(crate::vaicom::VAICOM_STATE_PORT, state_tx)
+                            .with_lifecycle_sender(lifecycle_tx);
                     let event_listener =
                         VaicomEventListener::new(crate::vaicom::VAICOM_EVENTS_PORT, event_tx);
 
@@ -264,6 +266,7 @@ impl CoreRuntime {
                         command_rx,
                         state_rx,
                         event_rx,
+                        lifecycle_rx,
                         vaicom_world_model,
                         vaicom_radio_tx,
                         vaicom_shutdown,
@@ -359,6 +362,7 @@ async fn run_vaicom_manager(
     mut command_rx: mpsc::Receiver<DcsCommand>,
     mut state_rx: mpsc::Receiver<VaicomState>,
     mut event_rx: mpsc::Receiver<crate::vaicom::protocol::RadioEvent>,
+    mut lifecycle_rx: mpsc::Receiver<MissionLifecycleEvent>,
     world_model: Arc<RwLock<WorldModel>>,
     radio_tx: mpsc::Sender<RadioMessage>,
     mut shutdown: broadcast::Receiver<()>,
@@ -481,6 +485,20 @@ async fn run_vaicom_manager(
                      sender,
                      text: event.text.clone(),
                  }).await;
+            }
+            Some(lifecycle_event) = lifecycle_rx.recv() => {
+                match lifecycle_event {
+                    MissionLifecycleEvent::MissionStart => {
+                        println!("[VAICOM] Mission started");
+                        let mut wm = world_model.write().await;
+                        if let Some(status) = wm.sources.get_mut(crate::core::world_model::SOURCE_VAICOM_STATE) {
+                            status.epoch = status.epoch.saturating_add(1);
+                        }
+                    }
+                    MissionLifecycleEvent::MissionEnd => {
+                        println!("[VAICOM] Mission ended");
+                    }
+                }
             }
             _ = shutdown.recv() => {
                 println!("[VAICOM] Shutting down manager.");

@@ -10,6 +10,7 @@ use crate::vaicom::chunks::{
 };
 use crate::vaicom::jester::JesterState;
 use crate::vaicom::protocol::StateChunk;
+use crate::vaicom::MissionLifecycleEvent;
 
 /// Timeout in seconds after which VAICOM state is considered stale.
 pub const STALE_TIMEOUT_SECS: u64 = 2;
@@ -94,11 +95,21 @@ impl VaicomState {
 pub struct VaicomStateListener {
     port: u16,
     sender: Sender<VaicomState>,
+    lifecycle_sender: Option<Sender<MissionLifecycleEvent>>,
 }
 
 impl VaicomStateListener {
     pub fn new(port: u16, sender: Sender<VaicomState>) -> Self {
-        Self { port, sender }
+        Self { 
+            port, 
+            sender,
+            lifecycle_sender: None,
+        }
+    }
+
+    pub fn with_lifecycle_sender(mut self, lifecycle_sender: Sender<MissionLifecycleEvent>) -> Self {
+        self.lifecycle_sender = Some(lifecycle_sender);
+        self
     }
 
     pub async fn run(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -116,7 +127,22 @@ impl VaicomStateListener {
             if total_packets == 1 {
                 println!("[VAICOM] First packet received from {} ({} bytes)", src, len);
             }
-            if let Ok(chunk) = serde_json::from_slice::<StateChunk>(&buffer[..len]) {
+
+            let data = &buffer[..len];
+
+            if let Some(lifecycle_tx) = &self.lifecycle_sender {
+                if let Ok(text) = std::str::from_utf8(data) {
+                    if let Some(event) = parse_beacon(text) {
+                        println!("[VAICOM] Beacon detected: {:?}", event);
+                        if let Err(e) = lifecycle_tx.send(event).await {
+                            eprintln!("[VAICOM] Failed to send lifecycle event: {}", e);
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            if let Ok(chunk) = serde_json::from_slice::<StateChunk>(data) {
                 if total_packets <= 11 {
                     println!("[VAICOM] Chunk {} received", chunk.cid);
                 }
@@ -135,6 +161,20 @@ impl VaicomStateListener {
                 eprintln!("[VAICOM] Failed to parse packet from {}: {}", src, preview);
             }
         }
+    }
+}
+
+fn parse_beacon(text: &str) -> Option<MissionLifecycleEvent> {
+    let trimmed = text.trim();
+    if trimmed == "missiondata.update.beacon.lock" {
+        Some(MissionLifecycleEvent::MissionStart)
+    } else if trimmed == "missiondata.update.beacon.unlock" {
+        Some(MissionLifecycleEvent::MissionEnd)
+    } else if trimmed.starts_with("missiondata.update.beacon.") {
+        eprintln!("[VAICOM] Unknown beacon format: {}", trimmed);
+        None
+    } else {
+        None
     }
 }
 
