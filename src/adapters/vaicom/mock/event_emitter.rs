@@ -47,10 +47,10 @@ pub fn inject_radio_message(
         text: text.to_string(),
         sender: MsgEntity { id: sender_id },
         receiver: MsgEntity { id: receiver_id },
-        eventkey: None,
-        parameters: None,
-        speech: None,
-        fsm: None,
+        eventkey: Some("wMsgLeaderCheckIn".to_string()),
+        parameters: Some(serde_json::json!([true, 251.0])),
+        speech: Some(serde_json::json!({"duration": 2.5, "files": ["msg_checkin.ogg"], "subtitle": "Check in"})),
+        fsm: Some("playing".to_string()),
     }
 }
 
@@ -68,6 +68,8 @@ mod tests {
         assert!(json.contains("\"text\":\"Test Message\""));
         assert!(json.contains("\"pMsgSender\":{\"id_\":123}"));
         assert!(json.contains("\"pMsgReceiver\":{\"id_\":456}"));
+        assert!(json.contains("\"eventkey\":\"wMsgLeaderCheckIn\""));
+        assert!(json.contains("\"fsm\":\"playing\""));
     }
 
     #[tokio::test]
