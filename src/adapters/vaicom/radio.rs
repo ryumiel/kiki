@@ -2,16 +2,9 @@
 //!
 //! Provides a convenient interface to query player radio frequencies.
 
+use crate::core::frequency::normalize_freq_to_mhz;
 use crate::vaicom::chunks::{Chunk2Payload, RadioInfo};
 use crate::vaicom::state::VaicomState;
-
-fn normalize_freq_to_mhz(freq_raw: f64) -> f64 {
-    if freq_raw > 100_000.0 {
-        freq_raw / 1_000_000.0
-    } else {
-        freq_raw
-    }
-}
 
 /// Radio state extracted from VAICOM chunk 2.
 #[derive(Debug, Clone, Default)]

@@ -13,6 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::api::run_http_server;
 use crate::checklists::runner::ChecklistEngine;
+use crate::core::world_model::WorldModel;
 use crate::context::ContextSnapshot;
 use crate::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION};
 use crate::dcs_lua::{DcsCommand, DcsEvent, DcsLuaServer};
@@ -207,6 +208,7 @@ impl CoreRuntime {
         let (radio_message_tx, mut radio_message_rx) = mpsc::channel::<RadioMessage>(32);
         let (overlay_tx, _) = broadcast::channel::<OverlayPayload>(64);
         let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, config.vaicom_mode, overlay_tx.clone())));
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
         let (agent_status_tx, _) = broadcast::channel::<String>(16);
         let agent_connected = Arc::new(AtomicBool::new(false));
@@ -229,7 +231,7 @@ impl CoreRuntime {
 
                     let (state_tx, state_rx) = mpsc::channel::<VaicomState>(32);
                     let (event_tx, event_rx) =
-                        mpsc::channel::<crate::dcs_lua::protocol::MessagePayload>(32);
+                        mpsc::channel::<crate::vaicom::protocol::RadioEvent>(32);
 
                     let state_listener =
                         VaicomStateListener::new(crate::vaicom::VAICOM_STATE_PORT, state_tx);
@@ -256,11 +258,13 @@ impl CoreRuntime {
 
                     let vaicom_shutdown = shutdown_rx.resubscribe();
                     let vaicom_radio_tx = radio_message_tx.clone();
+                    let vaicom_world_model = world_model.clone();
                     handles.push(tokio::spawn(run_vaicom_manager(
                         vaicom_client,
                         command_rx,
                         state_rx,
                         event_rx,
+                        vaicom_world_model,
                         vaicom_radio_tx,
                         vaicom_shutdown,
                     )));
@@ -278,8 +282,13 @@ impl CoreRuntime {
         };
 
         let udp_runtime = runtime.clone();
+        let udp_world_model = world_model.clone();
         let udp_shutdown = shutdown_rx.resubscribe();
-        handles.push(tokio::spawn(run_udp_listener(udp_runtime, udp_shutdown)));
+        handles.push(tokio::spawn(run_udp_listener(
+            udp_runtime,
+            udp_world_model,
+            udp_shutdown,
+        )));
 
         let ws_runtime = runtime.clone();
         let ws_shutdown = shutdown_rx.resubscribe();
@@ -348,7 +357,8 @@ async fn run_vaicom_manager(
     vaicom_client: Arc<VaicomClient>,
     mut command_rx: mpsc::Receiver<DcsCommand>,
     mut state_rx: mpsc::Receiver<VaicomState>,
-    mut event_rx: mpsc::Receiver<crate::dcs_lua::protocol::MessagePayload>,
+    mut event_rx: mpsc::Receiver<crate::vaicom::protocol::RadioEvent>,
+    world_model: Arc<RwLock<WorldModel>>,
     radio_tx: mpsc::Sender<RadioMessage>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
@@ -460,13 +470,15 @@ async fn run_vaicom_manager(
                     in_ready_room_mode = false;
                 }
 
+                world_model.write().await.update_from_vaicom_state(&state);
                 current_state = Some(state);
             }
-            Some(msg) = event_rx.recv() => {
-                 let sender = msg.sender.as_deref().unwrap_or("Unknown");
+            Some(event) = event_rx.recv() => {
+                 world_model.write().await.update_from_vaicom_event(&event);
+                 let sender = event.sender.id.to_string();
                  let _ = radio_tx.send(RadioMessage {
-                     sender: sender.to_string(),
-                     text: msg.text.clone(),
+                     sender,
+                     text: event.text.clone(),
                  }).await;
             }
             _ = shutdown.recv() => {
@@ -479,6 +491,7 @@ async fn run_vaicom_manager(
 
 async fn run_udp_listener(
     runtime: Arc<RwLock<CoreRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
     let bind_addr: SocketAddr = format!("0.0.0.0:{}", DCS_BIOS_PORT).parse().unwrap();
@@ -511,9 +524,13 @@ async fn run_udp_listener(
                     Ok((len, _)) => {
                         let mut rt = runtime.write().await;
                         rt.process_telemetry(&buf[..len]);
+                        let snapshot = rt.get_snapshot().clone();
+                        drop(rt);
+                        world_model.write().await.update_from_telemetry(snapshot);
                         packet_count += 1;
 
                         if packet_count % 1000 == 0 {
+                            let rt = runtime.read().await;
                             let snapshot = rt.get_snapshot();
                             println!(
                                 "[UDP] {} packets | Phase: {:?} | IAS: {:.0} kts",

@@ -7,6 +7,8 @@ use tempfile::TempDir;
 
 #[test]
 fn test_full_backup_restore_workflow() {
+    std::env::set_var("JARVIS_SKIP_DCS_RUNNING_CHECK", "1");
+
     let dcs_root_tmp = TempDir::new().expect("Failed to create temp dir for DCS root");
     let backup_dir_tmp = TempDir::new().expect("Failed to create temp dir for backups");
 
@@ -48,6 +50,8 @@ fn test_full_backup_restore_workflow() {
         .unwrap_or(dcs_root)
         .join(".dcs-restore-safety");
     assert!(safety_dir.exists());
+
+    std::env::remove_var("JARVIS_SKIP_DCS_RUNNING_CHECK");
 }
 
 fn setup_fake_dcs(root: &Path) {
