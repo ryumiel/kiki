@@ -274,3 +274,104 @@ The injection script `scripts/inject-vaicom-debug.ps1`:
 - Adds logging at key points: init, loop, receive, process, send
 - Requires admin privileges (editing Program Files)
 - Requires DCS restart (file loaded at startup)
+
+---
+
+## Case Study: Mission Re-Entry Detection Failure (2026-02)
+
+### Symptom
+
+VAICOM state detection works perfectly on the first mission entry. However, if the pilot exits to the main menu and re-enters the same (or a different) mission, the system remains in "Ready Room" mode or fails to initialize properly. No state updates are processed despite DCS-BIOS telemetry flowing correctly.
+
+### Root Cause
+
+State variables in `src/runtime.rs` were not being reset when a mission ended. 
+
+Specifically, `prev_mission_identity` retained the identity of the previous mission. When re-entering the same mission, the state detection logic in `src/adapters/vaicom/state.rs` would compare the "new" mission identity against the "old" one. Since they matched, it concluded no new mission had started and skipped initialization.
+
+```rust
+// src/adapters/vaicom/state.rs
+pub fn detect_new_mission(prev: Option<&MissionIdentity>, current: &WorldModelSnapshot) -> bool {
+    match prev {
+        None => true, // Always true if no previous state
+        Some(p) => {
+            // If identity matches, returns false -> initialization skipped
+            p.theatre != current.theatre || p.mission_name != current.mission_name
+        }
+    }
+}
+```
+
+### Fix
+
+Added an explicit state reset in the `MissionLifecycleEvent::MissionEnd` handler in `src/runtime.rs`:
+
+```rust
+MissionLifecycleEvent::MissionEnd => {
+    println!("[VAICOM] Mission ended");
+    // ... emit event ...
+    prev_mission_identity = None;
+    current_state = None;
+    in_ready_room_mode = true;
+}
+```
+
+By setting `prev_mission_identity` to `None`, the next call to `detect_new_mission` returns `true` unconditionally, forcing a fresh initialization.
+
+### Lessons Learned
+
+1. **Lifecycle handlers must clean up ALL state** — Don't just log the event; ensure the system is ready for the next cycle.
+
+2. **Compare against reference implementations** — The fix mirrors the VAICOM C# behavior where `EndMission()` resets the internal state object (`currentstate = new ServerState()`).
+
+3. **Stateless logic requires stateful management** — The detection function was correct, but it relied on the caller to manage the "previous" state lifecycle correctly.
+
+---
+
+## Case Study: Jester PROXY Device Routing (2026-02)
+
+### Symptom
+
+Sending a "tune-radio" or "tune-tacan" command via the CLI or Voice Agent returned a success message, but the cockpit dials in the F-14 remained unchanged. DCS-BIOS confirmed no values were being updated.
+
+### Root Cause
+
+Commands were being sent to the wrong DCS device ID. We were sending all Jester-related commands to Device 62 (`JESTERAI`), but F-14 "SET" commands (used for radio and TACAN tuning) must be routed through Device 1 (`PROXY`).
+
+**DCS Device Architecture for F-14**:
+- **Device 62 (JESTERAI)**: Handles menu navigation (commands 3550-3725) and direct radar/crew interactions.
+- **Device 1 (PROXY)**: Handles a special range of "SET" commands (10000-10099) that bypass the menu system to update internal RIO state directly.
+
+DCS silently drops commands sent to the wrong device ID. There is no error message in `dcs.log` and no feedback to the caller.
+
+### Fix
+
+Introduced `PROXY_DEVICE_ID = 1` in `commands.rs` and updated all SET command call sites to use it.
+
+```rust
+// src/adapters/vaicom/jester/commands.rs
+pub const PROXY_DEVICE_ID: u32 = 1;
+pub const JESTER_DEVICE_ID: u32 = 62;
+```
+
+Call sites (e.g., in `sequences.rs`) now differentiate based on command type:
+```rust
+CommandType::SetCommand { command, value } => {
+    actions.push(DeviceAction {
+        device: PROXY_DEVICE_ID, // Device 1
+        command,
+        value,
+    });
+}
+```
+
+### Lessons Learned
+
+1. **Silent failure is the norm for DCS device routing** — If a command has no effect, verify the Device ID first.
+
+2. **Read the actual module source** — Examining the F-14 `devices.lua` and `proxy_device.lua` (found in the DCS installation or VAICOM resources) is the only way to confirm exact device assignments.
+
+3. **Device names can be misleading** — One might assume "Jester commands go to the Jester device," but the F-14 uses the Proxy device as a bridge for many AI-RIO interactions.
+
+4. **Verify by ID, not by assumption** — Use PowerShell or a small Lua snippet to test a command against multiple device IDs if the documentation is unclear.
+

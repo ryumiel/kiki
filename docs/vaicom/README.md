@@ -36,6 +36,7 @@ Documentation for VAICOM PRO integration with naval-aviation-core.
 |----------|-------------|
 | [Protocol & Ports](architecture/protocol-and-ports.md) | UDP port architecture, message types, communication flow |
 | [Dynamic Patching](architecture/dynamic-patching.md) | How VAICOM patches DCS scripts at runtime |
+| [F-14 PROXY Device](architecture/f14-proxy-device.md) | DCS F-14 PROXY device command routing architecture |
 
 ### Tools
 
@@ -74,7 +75,7 @@ naval-aviation-core **replaces** the VAICOM Pro Application:
 
 ### Jester Radio Tuning
 
-The system supports Jester-controlled radio tuning via SET commands:
+The system supports Jester-controlled radio tuning via SET commands routed through the DCS F-14 **PROXY device (device 1)**:
 - **ARC-182**: CMD_SET_TUNE_ARC182 (10015) for channel presets (1-30).
 - **TACAN**: CMD_SET_TUNE_TACAN (10016) for channels (1-126, X/Y band).
 
@@ -82,7 +83,7 @@ CLI usage examples:
 - `cargo run --bin naval-aviation-core -- vaicom jester tune-radio 5`
 - `cargo run --bin naval-aviation-core -- vaicom jester tune-tacan 63`
 
-Note: Only channel-based tuning is supported. Frequency-based tuning via PROXY commands is not implemented in VAICOM's command atoms.
+Note: Only channel-based tuning is supported. Frequency-based tuning via PROXY commands is not implemented in VAICOM's command atoms. See [F-14 PROXY Device Architecture](architecture/f14-proxy-device.md) for details on DCS command routing.
 
 ### ATC Communications
 
