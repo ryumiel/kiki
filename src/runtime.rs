@@ -560,6 +560,9 @@ async fn run_vaicom_manager(
                          "text": event.text,
                          "sender": sender,
                          "receiver": receiver,
+                         "eventid": event.eventid,
+                         "eventkey": event.eventkey,
+                         "fsm": event.fsm,
                      }),
                      &model,
                  );
