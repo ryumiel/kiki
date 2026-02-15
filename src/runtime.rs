@@ -13,9 +13,11 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::api::{run_http_server, StreamBroadcaster};
 use crate::checklists::runner::ChecklistEngine;
-use crate::core::world_model::WorldModel;
 use crate::context::ContextSnapshot;
-use crate::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION};
+use crate::contracts::{
+    OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION,
+};
+use crate::core::world_model::WorldModel;
 use crate::dcs_lua::{DcsCommand, DcsEvent, DcsLuaServer};
 use crate::ingest::IngestCoordinator;
 use crate::logging::EventLogger;
@@ -23,7 +25,9 @@ use crate::overlay::{Overlay, OverlayCard};
 use crate::rules::RuleEngine;
 use crate::tool_bridge::ToolBridge;
 use crate::transport::AgentEnvelope;
-use crate::vaicom::{VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener, MissionLifecycleEvent};
+use crate::vaicom::{
+    MissionLifecycleEvent, VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener,
+};
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct TranscriptEvent {
@@ -73,7 +77,11 @@ pub struct CoreRuntimeConfig {
 }
 
 impl CoreRuntime {
-    pub fn new(command_tx: mpsc::Sender<DcsCommand>, vaicom_mode: bool, overlay_tx: broadcast::Sender<OverlayPayload>) -> Self {
+    pub fn new(
+        command_tx: mpsc::Sender<DcsCommand>,
+        vaicom_mode: bool,
+        overlay_tx: broadcast::Sender<OverlayPayload>,
+    ) -> Self {
         let ingest = IngestCoordinator::new();
         let snapshot = ingest.ingest_snapshot();
 
@@ -140,9 +148,10 @@ impl CoreRuntime {
         if response.executed {
             self.overlay
                 .render_card(OverlayCard::executed("Agent", &intent));
-            
+
             if intent.starts_with("COMMS.") {
-                let cmd = crate::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(&intent, None);
+                let cmd =
+                    crate::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(&intent, None);
                 if let crate::dcs_lua::protocol::DcsCommand::CommSend { id, .. } = &cmd {
                     println!("[Core] Enqueued command {}", id);
                 }
@@ -203,11 +212,22 @@ impl CoreRuntime {
     pub async fn start_with_runtime(
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
-    ) -> (Arc<RwLock<CoreRuntime>>, Vec<JoinHandle<()>>, Arc<AtomicBool>, broadcast::Sender<OverlayPayload>, broadcast::Sender<TranscriptEvent>, broadcast::Sender<String>) {
+    ) -> (
+        Arc<RwLock<CoreRuntime>>,
+        Vec<JoinHandle<()>>,
+        Arc<AtomicBool>,
+        broadcast::Sender<OverlayPayload>,
+        broadcast::Sender<TranscriptEvent>,
+        broadcast::Sender<String>,
+    ) {
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let (radio_message_tx, mut radio_message_rx) = mpsc::channel::<RadioMessage>(32);
         let (overlay_tx, _) = broadcast::channel::<OverlayPayload>(64);
-        let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, config.vaicom_mode, overlay_tx.clone())));
+        let runtime = Arc::new(RwLock::new(CoreRuntime::new(
+            command_tx,
+            config.vaicom_mode,
+            overlay_tx.clone(),
+        )));
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         let stream_broadcaster = StreamBroadcaster::new();
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
@@ -220,7 +240,10 @@ impl CoreRuntime {
         let radio_overlay = Overlay::with_sender(overlay_tx.clone());
         handles.push(tokio::spawn(async move {
             while let Some(msg) = radio_message_rx.recv().await {
-                radio_overlay.render_subtitle(&format!("[{}] {}", msg.sender, msg.text), OverlaySeverity::Info);
+                radio_overlay.render_subtitle(
+                    &format!("[{}] {}", msg.sender, msg.text),
+                    OverlaySeverity::Info,
+                );
             }
         }));
 
@@ -228,7 +251,10 @@ impl CoreRuntime {
             match VaicomClient::new().await {
                 Ok(client) => {
                     let vaicom_client = Arc::new(client);
-                    runtime.write().await.set_vaicom_client(vaicom_client.clone());
+                    runtime
+                        .write()
+                        .await
+                        .set_vaicom_client(vaicom_client.clone());
 
                     let (state_tx, state_rx) = mpsc::channel::<VaicomState>(32);
                     let (event_tx, event_rx) =
@@ -279,7 +305,10 @@ impl CoreRuntime {
                     rx
                 }
                 Err(e) => {
-                    println!("[VAICOM] Initialization failed: {}. Running without VAICOM manager.", e);
+                    println!(
+                        "[VAICOM] Initialization failed: {}. Running without VAICOM manager.",
+                        e
+                    );
                     command_rx
                 }
             }
@@ -343,7 +372,14 @@ impl CoreRuntime {
             dcs_lua_command_rx,
         )));
 
-        (runtime, handles, agent_connected, overlay_tx, transcript_tx, agent_status_tx)
+        (
+            runtime,
+            handles,
+            agent_connected,
+            overlay_tx,
+            transcript_tx,
+            agent_status_tx,
+        )
     }
 
     pub async fn start(
@@ -389,7 +425,7 @@ async fn run_vaicom_manager(
     radio_tx: mpsc::Sender<RadioMessage>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
-    use crate::vaicom::{VaicomRadioState, RecipientRegistry};
+    use crate::vaicom::{RecipientRegistry, VaicomRadioState};
 
     println!("[VAICOM] Manager started.");
     let mut current_state: Option<VaicomState> = None;
@@ -597,6 +633,7 @@ async fn run_udp_listener(
                         drop(rt);
                         let mut model = world_model.write().await;
                         model.update_from_telemetry(snapshot);
+                        stream_broadcaster.ingest_dcs_bios_packet(&buf[..len], &model);
                         stream_broadcaster.emit_telemetry(&model.snapshot, model.revision, &model.sources);
                         stream_broadcaster.emit_status(&model);
                         packet_count += 1;
@@ -831,7 +868,7 @@ async fn handle_agent_connection(
                                     AgentEnvelope::Transcript { text, speaker, is_final } => {
                                         let text_str = text.clone().unwrap_or_default();
                                         println!("[Runtime] Received transcript: speaker={:?}, final={:?}, text={}", speaker, is_final, text_str);
-                                        
+
                                         let event = TranscriptEvent {
                                             text: text_str,
                                             speaker: speaker.clone(),
@@ -841,7 +878,7 @@ async fn handle_agent_connection(
                                                 .unwrap_or_default()
                                                 .as_millis() as u64,
                                         };
-                                        
+
                                         let _ = transcript_tx.send(event);
                                     }
                                     AgentEnvelope::AgentStatus { state } => {
@@ -958,10 +995,12 @@ async fn run_dcs_lua_server(
                 let sender = payload.sender.as_deref().unwrap_or("Unknown");
                 println!("[DCS-Lua] Message from {}: {}", sender, payload.text);
 
-                let _ = radio_tx.send(RadioMessage {
-                    sender: sender.to_string(),
-                    text: payload.text.clone(),
-                }).await;
+                let _ = radio_tx
+                    .send(RadioMessage {
+                        sender: sender.to_string(),
+                        text: payload.text.clone(),
+                    })
+                    .await;
             }
         }
     }

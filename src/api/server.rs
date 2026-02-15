@@ -1,28 +1,29 @@
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::convert::Infallible;
-use std::time::{SystemTime, UNIX_EPOCH, Instant};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::{
-    extract::{rejection::JsonRejection, State},
+    extract::{rejection::JsonRejection, Query, State},
     http::{HeaderMap, StatusCode},
     response::{sse::Event, IntoResponse, Response, Sse},
     routing::{get, post},
     Json, Router,
 };
 use futures_util::Stream;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 
-use super::stream::{sse_response, StreamBroadcaster};
+use super::stream::{sse_response_with_subscriptions, StreamBroadcaster};
 use crate::context::FlightPhase;
 use crate::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
-use crate::core::world_model::{WorldModel, SourceStatus};
+use crate::core::subscriptions::SubscriptionError;
+use crate::core::world_model::{SourceStatus, WorldModel};
 use crate::runtime::CoreRuntime;
 
 const HTTP_SERVER_PORT: u16 = 7201;
@@ -44,7 +45,10 @@ struct SourceStatusResponse {
     last_seen_at: Option<Instant>,
 }
 
-fn serialize_instant_as_rfc3339<S>(instant: &Option<Instant>, serializer: S) -> Result<S::Ok, S::Error>
+fn serialize_instant_as_rfc3339<S>(
+    instant: &Option<Instant>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
 {
@@ -103,6 +107,27 @@ struct UnifiedStateResponse {
     comms: Option<CommsResponseData>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct StreamQuery {
+    subscribe: Option<String>,
+    #[serde(rename = "clientId")]
+    client_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SubscriptionQuery {
+    #[serde(rename = "clientId")]
+    client_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SubscriptionUpdateRequest {
+    #[serde(default)]
+    subscribe: Vec<String>,
+    #[serde(default)]
+    unsubscribe: Vec<String>,
+}
+
 pub async fn run_http_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
@@ -129,11 +154,12 @@ pub async fn run_http_server(
         stream_broadcaster,
         agent_connected,
     };
-    
+
     let app = Router::new()
         .route("/health", get(health_handler))
         .route("/v1/state", get(state_handler))
         .route("/v1/stream", get(stream_handler))
+        .route("/v1/subscriptions", post(subscriptions_handler))
         .route("/v1/command", post(command_handler))
         .with_state(state);
     println!("[HTTP] Server listening on http://{}", addr);
@@ -207,13 +233,17 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStat
     let comms = world_model.comms.as_ref().map(|c| CommsResponseData {
         mission: serde_json::to_value(&c.mission).unwrap_or(json!({})),
         player: serde_json::to_value(&c.player).unwrap_or(json!({})),
-        radios: c.radios.iter().map(|r| CommsRadioResponse {
-            name: r.name.clone(),
-            frequency_mhz: r.frequency_mhz,
-            modulation: r.modulation.clone(),
-            volume: r.volume,
-            guard: r.guard,
-        }).collect(),
+        radios: c
+            .radios
+            .iter()
+            .map(|r| CommsRadioResponse {
+                name: r.name.clone(),
+                frequency_mhz: r.frequency_mhz,
+                modulation: r.modulation.clone(),
+                volume: r.volume,
+                guard: r.guard,
+            })
+            .collect(),
         recipients: serde_json::to_value(&c.recipients).unwrap_or(json!({})),
     });
 
@@ -228,10 +258,54 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStat
 
 async fn stream_handler(
     State(state): State<HttpServerState>,
+    Query(query): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let last_event_id = headers.get("last-event-id").and_then(|v| v.to_str().ok());
-    sse_response(state.stream_broadcaster, last_event_id)
+    sse_response_with_subscriptions(
+        state.stream_broadcaster,
+        query.subscribe,
+        query.client_id,
+        last_event_id,
+    )
+}
+
+async fn subscriptions_handler(
+    State(state): State<HttpServerState>,
+    Query(query): Query<SubscriptionQuery>,
+    payload: Result<Json<SubscriptionUpdateRequest>, JsonRejection>,
+) -> Response {
+    let payload = match payload {
+        Ok(Json(payload)) => payload,
+        Err(rejection) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_JSON",
+                "Malformed JSON request body",
+                Value::String(rejection.to_string()),
+            );
+        }
+    };
+
+    match state.stream_broadcaster.update_subscriptions(
+        &query.client_id,
+        payload.subscribe,
+        payload.unsubscribe,
+    ) {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(SubscriptionError::UnknownClient(client_id)) => error_response(
+            StatusCode::NOT_FOUND,
+            "UNKNOWN_SUBSCRIPTION_CLIENT",
+            "Client is not connected to /v1/stream",
+            Value::String(client_id),
+        ),
+        Err(error) => error_response(
+            StatusCode::BAD_REQUEST,
+            "SUBSCRIPTION_UPDATE_FAILED",
+            "Subscription update was rejected",
+            Value::String(error.to_string()),
+        ),
+    }
 }
 
 fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusResponse {
@@ -302,8 +376,12 @@ fn apply_defaults(payload: Value) -> Value {
         other => return other,
     };
 
-    ensure_field(&mut payload, "contextId", || Value::String("http".to_string()));
-    ensure_field(&mut payload, "traceId", || Value::String(uuid::Uuid::new_v4().to_string()));
+    ensure_field(&mut payload, "contextId", || {
+        Value::String("http".to_string())
+    });
+    ensure_field(&mut payload, "traceId", || {
+        Value::String(uuid::Uuid::new_v4().to_string())
+    });
     ensure_field(&mut payload, "timestamp", default_timestamp_value);
     ensure_field(&mut payload, "payload", || Value::Object(Map::new()));
 
@@ -357,12 +435,7 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
     (year as i32, month as u32, day as u32)
 }
 
-fn error_response(
-    status: StatusCode,
-    code: &str,
-    message: &str,
-    details: Value,
-) -> Response {
+fn error_response(status: StatusCode, code: &str, message: &str, details: Value) -> Response {
     let body = json!({
         "error": {
             "code": code,

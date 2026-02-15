@@ -10,9 +10,13 @@ use futures_util::stream::{self, BoxStream};
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::context::{ContextSnapshot, FlightPhase};
+use crate::core::subscriptions::{
+    DcsBiosDeltaPayload, DeltaEngine, DeltaMeta, SubscriptionError, SubscriptionManager,
+    SubscriptionUpdateResult, DELTA_COALESCE_MS,
+};
 use crate::core::world_model::{
     SourceStatus, SourceStatusMap, WorldModel, SOURCE_DCS_BIOS, SOURCE_VAICOM_EVENTS,
     SOURCE_VAICOM_STATE,
@@ -57,6 +61,13 @@ struct PendingTelemetry {
     payload: Value,
 }
 
+#[derive(Clone)]
+struct PendingStateDelta {
+    snapshot_seq: Option<u64>,
+    observed_at: Option<String>,
+    source_epoch: StreamSourceEpoch,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct SourceSignal {
     connected: bool,
@@ -85,31 +96,64 @@ enum ReplayPlan {
     ResyncRequired,
 }
 
+struct SubscriptionRuntime {
+    manager: SubscriptionManager,
+    engine: DeltaEngine,
+}
+
+impl SubscriptionRuntime {
+    fn new() -> Result<Self, SubscriptionError> {
+        Ok(Self {
+            manager: SubscriptionManager::new()?,
+            engine: DeltaEngine::new(),
+        })
+    }
+}
+
+struct StreamClientRegistration {
+    guard: StreamClientGuard,
+    delta_rx: mpsc::UnboundedReceiver<DcsBiosDeltaPayload>,
+}
+
 pub struct StreamBroadcaster {
     tx: broadcast::Sender<StreamFrame>,
     seq: AtomicU64,
+    client_seq: AtomicU64,
     ring_buffer: RwLock<RingBuffer<StreamFrame>>,
     pending_telemetry: Mutex<Option<PendingTelemetry>>,
+    pending_state_delta: Mutex<Option<PendingStateDelta>>,
     last_telemetry_emit: Mutex<Instant>,
+    last_state_emit: Mutex<Instant>,
     last_status: Mutex<HashMap<&'static str, SourceSignal>>,
+    subscriptions: Arc<Mutex<SubscriptionRuntime>>,
     active_clients: Arc<AtomicUsize>,
 }
 
 impl StreamBroadcaster {
     pub fn new() -> Arc<Self> {
         let (tx, _) = broadcast::channel::<StreamFrame>(64);
+        let subscriptions = Arc::new(Mutex::new(
+            SubscriptionRuntime::new().expect("F-14 catalog should parse"),
+        ));
+
         let broadcaster = Arc::new(Self {
             tx,
             seq: AtomicU64::new(0),
+            client_seq: AtomicU64::new(1),
             ring_buffer: RwLock::new(RingBuffer::default()),
             pending_telemetry: Mutex::new(None),
+            pending_state_delta: Mutex::new(None),
             last_telemetry_emit: Mutex::new(
                 Instant::now() - Duration::from_millis(TELEMETRY_COALESCE_MS),
             ),
+            last_state_emit: Mutex::new(Instant::now() - Duration::from_millis(DELTA_COALESCE_MS)),
             last_status: Mutex::new(HashMap::new()),
+            subscriptions,
             active_clients: Arc::new(AtomicUsize::new(0)),
         });
+
         broadcaster.spawn_telemetry_flush_task();
+        broadcaster.spawn_state_flush_task();
         broadcaster
     }
 
@@ -150,11 +194,15 @@ impl StreamBroadcaster {
         ReplayPlan::Replay(buffer.frames.iter().skip(index + 1).cloned().collect())
     }
 
-    pub fn try_register_client(&self) -> Option<StreamClientGuard> {
+    pub fn try_register_client(
+        &self,
+        requested_client_id: Option<String>,
+        initial_subscriptions: Vec<String>,
+    ) -> Result<StreamClientRegistration, String> {
         let mut current = self.active_clients.load(Ordering::SeqCst);
         loop {
             if current >= MAX_SSE_CLIENTS {
-                return None;
+                return Err("maximum SSE clients reached".to_string());
             }
             match self.active_clients.compare_exchange(
                 current,
@@ -163,13 +211,79 @@ impl StreamBroadcaster {
                 Ordering::SeqCst,
             ) {
                 Ok(_) => {
-                    return Some(StreamClientGuard {
-                        active_clients: self.active_clients.clone(),
-                    })
+                    let client_id = requested_client_id
+                        .map(|value| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or_else(|| {
+                            format!("sse-{}", self.client_seq.fetch_add(1, Ordering::SeqCst))
+                        });
+
+                    let (delta_tx, delta_rx) = mpsc::unbounded_channel();
+
+                    let register_result = if let Ok(mut subscriptions) = self.subscriptions.lock() {
+                        subscriptions.manager.register_client(
+                            client_id.clone(),
+                            delta_tx,
+                            &initial_subscriptions,
+                        )
+                    } else {
+                        Err(SubscriptionError::Internal(
+                            "subscription state lock poisoned".to_string(),
+                        ))
+                    };
+
+                    if let Err(error) = register_result {
+                        self.active_clients.fetch_sub(1, Ordering::SeqCst);
+                        return Err(error.to_string());
+                    }
+
+                    return Ok(StreamClientRegistration {
+                        guard: StreamClientGuard {
+                            active_clients: self.active_clients.clone(),
+                            subscriptions: self.subscriptions.clone(),
+                            client_id,
+                        },
+                        delta_rx,
+                    });
                 }
                 Err(actual) => current = actual,
             }
         }
+    }
+
+    pub fn update_subscriptions(
+        &self,
+        client_id: &str,
+        subscribe: Vec<String>,
+        unsubscribe: Vec<String>,
+    ) -> Result<SubscriptionUpdateResult, SubscriptionError> {
+        if let Ok(mut subscriptions) = self.subscriptions.lock() {
+            subscriptions
+                .manager
+                .update_client(client_id, &subscribe, &unsubscribe)
+        } else {
+            Err(SubscriptionError::Internal(
+                "subscription state lock poisoned".to_string(),
+            ))
+        }
+    }
+
+    pub fn ingest_dcs_bios_packet(&self, packet: &[u8], world_model: &WorldModel) {
+        if let Ok(mut subscriptions) = self.subscriptions.lock() {
+            subscriptions.engine.process_packet(packet);
+        }
+
+        let pending = PendingStateDelta {
+            snapshot_seq: Some(world_model.revision),
+            observed_at: world_model.snapshot.timestamp.clone(),
+            source_epoch: source_epoch_from_sources(&world_model.sources),
+        };
+
+        if let Ok(mut slot) = self.pending_state_delta.lock() {
+            *slot = Some(pending);
+        }
+
+        self.flush_state_if_due();
     }
 
     pub fn emit_telemetry(
@@ -240,8 +354,6 @@ impl StreamBroadcaster {
         }
     }
 
-    /// Emit a state frame with the current comms snapshot.
-    /// Only emits when VAICOM comms data is available (on-change, low rate).
     pub fn emit_state(&self, world_model: &WorldModel) {
         if let Some(comms) = &world_model.comms {
             let payload = json!({
@@ -260,13 +372,7 @@ impl StreamBroadcaster {
         }
     }
 
-    /// Emit an event frame for radio messages, mission lifecycle, etc.
-    pub fn emit_event(
-        &self,
-        event_type: &str,
-        event_data: Value,
-        world_model: &WorldModel,
-    ) {
+    pub fn emit_event(&self, event_type: &str, event_data: Value, world_model: &WorldModel) {
         let mut payload = event_data;
         payload["eventType"] = Value::String(event_type.to_string());
         if payload.get("observedAt").is_none() {
@@ -306,6 +412,18 @@ impl StreamBroadcaster {
         });
     }
 
+    fn spawn_state_flush_task(self: &Arc<Self>) {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_millis(DELTA_COALESCE_MS));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                this.flush_state_if_due();
+            }
+        });
+    }
+
     fn flush_telemetry_if_due(&self) {
         let elapsed = if let Ok(last_emit) = self.last_telemetry_emit.lock() {
             last_emit.elapsed()
@@ -336,6 +454,45 @@ impl StreamBroadcaster {
                 pending.payload,
             );
             self.broadcast_frame(frame);
+        }
+    }
+
+    fn flush_state_if_due(&self) {
+        let elapsed = if let Ok(last_emit) = self.last_state_emit.lock() {
+            last_emit.elapsed()
+        } else {
+            Duration::from_millis(DELTA_COALESCE_MS)
+        };
+
+        if elapsed < Duration::from_millis(DELTA_COALESCE_MS) {
+            return;
+        }
+
+        let pending = if let Ok(mut slot) = self.pending_state_delta.lock() {
+            slot.take()
+        } else {
+            None
+        };
+
+        let Some(pending) = pending else {
+            return;
+        };
+
+        if let Ok(mut last_emit) = self.last_state_emit.lock() {
+            *last_emit = Instant::now();
+        }
+
+        if let Ok(mut subscriptions) = self.subscriptions.lock() {
+            let runtime = &mut *subscriptions;
+            let deltas = runtime.engine.collect_deltas(
+                &mut runtime.manager,
+                DeltaMeta {
+                    snapshot_seq: pending.snapshot_seq,
+                    observed_at: pending.observed_at,
+                    epoch: pending.source_epoch.dcs_bios,
+                },
+            );
+            runtime.manager.dispatch_deltas(deltas);
         }
     }
 
@@ -375,10 +532,15 @@ impl StreamBroadcaster {
 
 pub struct StreamClientGuard {
     active_clients: Arc<AtomicUsize>,
+    subscriptions: Arc<Mutex<SubscriptionRuntime>>,
+    client_id: String,
 }
 
 impl Drop for StreamClientGuard {
     fn drop(&mut self) {
+        if let Ok(mut subscriptions) = self.subscriptions.lock() {
+            subscriptions.manager.unregister_client(&self.client_id);
+        }
         self.active_clients.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -387,11 +549,41 @@ pub fn sse_response(
     broadcaster: Arc<StreamBroadcaster>,
     last_event_id: Option<&str>,
 ) -> Sse<BoxStream<'static, Result<Event, Infallible>>> {
-    let Some(guard) = broadcaster.try_register_client() else {
-        let frame = broadcaster.make_resync_frame("maximum SSE clients reached");
-        let event = frame_to_event(frame);
-        return Sse::new(stream::once(async { Ok(event) }).boxed());
-    };
+    sse_response_internal(broadcaster, None, None, last_event_id)
+}
+
+pub fn sse_response_with_subscriptions(
+    broadcaster: Arc<StreamBroadcaster>,
+    subscribe: Option<String>,
+    requested_client_id: Option<String>,
+    last_event_id: Option<&str>,
+) -> Sse<BoxStream<'static, Result<Event, Infallible>>> {
+    sse_response_internal(broadcaster, subscribe, requested_client_id, last_event_id)
+}
+
+pub fn parse_subscribe_query(subscribe: Option<&str>) -> Vec<String> {
+    parse_subscriptions(subscribe)
+}
+
+fn sse_response_internal(
+    broadcaster: Arc<StreamBroadcaster>,
+    subscribe: Option<String>,
+    requested_client_id: Option<String>,
+    last_event_id: Option<&str>,
+) -> Sse<BoxStream<'static, Result<Event, Infallible>>> {
+    let initial_subscriptions = parse_subscriptions(subscribe.as_deref());
+
+    let registration =
+        match broadcaster.try_register_client(requested_client_id, initial_subscriptions) {
+            Ok(registration) => registration,
+            Err(message) => {
+                let frame = broadcaster.make_resync_frame(message);
+                let event = frame_to_event(frame);
+                return Sse::new(stream::once(async { Ok(event) }).boxed());
+            }
+        };
+
+    let StreamClientRegistration { guard, delta_rx } = registration;
 
     let rx = broadcaster.subscribe();
     let parsed_last_event_id = last_event_id.and_then(|value| value.trim().parse::<u64>().ok());
@@ -402,21 +594,69 @@ pub fn sse_response(
             let replay_max_seq = frames.last().map(|frame| frame.seq);
             (frames, replay_max_seq)
         }
-        ReplayPlan::ResyncRequired => {
-            (
-                vec![broadcaster.make_resync_frame(
-                    "last-event-id is outside replay buffer; fetch /v1/state",
-                )],
-                None,
-            )
-        }
+        ReplayPlan::ResyncRequired => (
+            vec![broadcaster
+                .make_resync_frame("last-event-id is outside replay buffer; fetch /v1/state")],
+            None,
+        ),
     };
 
-    let replay_stream = stream::iter(replay_frames.into_iter().map(|frame| Ok(frame_to_event(frame))));
+    let replay_stream = stream::iter(
+        replay_frames
+            .into_iter()
+            .map(|frame| Ok(frame_to_event(frame))),
+    );
     let live_stream = stream::unfold(
-        (rx, broadcaster.clone(), guard, replay_max_seq),
-        |(mut rx, broadcaster, guard, replay_max_seq)| async move {
+        (
+            rx,
+            Some(delta_rx),
+            broadcaster.clone(),
+            guard,
+            replay_max_seq,
+        ),
+        |(mut rx, mut delta_rx, broadcaster, guard, replay_max_seq)| async move {
             loop {
+                if let Some(client_delta_rx) = delta_rx.as_mut() {
+                    tokio::select! {
+                        recv_result = rx.recv() => {
+                            match recv_result {
+                                Ok(frame) => {
+                                    if replay_max_seq.map(|seq| frame.seq <= seq).unwrap_or(false) {
+                                        continue;
+                                    }
+                                    return Some((
+                                        Ok(frame_to_event(frame)),
+                                        (rx, delta_rx, broadcaster, guard, replay_max_seq),
+                                    ));
+                                }
+                                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                    let frame = broadcaster.make_resync_frame(format!("lagged by {} frames", skipped));
+                                    return Some((
+                                        Ok(frame_to_event(frame)),
+                                        (rx, delta_rx, broadcaster, guard, replay_max_seq),
+                                    ));
+                                }
+                                Err(broadcast::error::RecvError::Closed) => return None,
+                            }
+                        }
+                        maybe_delta = client_delta_rx.recv() => {
+                            match maybe_delta {
+                                Some(delta_payload) => {
+                                    let frame = delta_payload_to_frame(&broadcaster, delta_payload);
+                                    return Some((
+                                        Ok(frame_to_event(frame)),
+                                        (rx, delta_rx, broadcaster, guard, replay_max_seq),
+                                    ));
+                                }
+                                None => {
+                                    delta_rx = None;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 match rx.recv().await {
                     Ok(frame) => {
                         if replay_max_seq.map(|seq| frame.seq <= seq).unwrap_or(false) {
@@ -424,14 +664,15 @@ pub fn sse_response(
                         }
                         return Some((
                             Ok(frame_to_event(frame)),
-                            (rx, broadcaster, guard, replay_max_seq),
+                            (rx, delta_rx, broadcaster, guard, replay_max_seq),
                         ));
                     }
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        let frame = broadcaster.make_resync_frame(format!("lagged by {} frames", skipped));
+                        let frame =
+                            broadcaster.make_resync_frame(format!("lagged by {} frames", skipped));
                         return Some((
                             Ok(frame_to_event(frame)),
-                            (rx, broadcaster, guard, replay_max_seq),
+                            (rx, delta_rx, broadcaster, guard, replay_max_seq),
                         ));
                     }
                     Err(broadcast::error::RecvError::Closed) => return None,
@@ -446,6 +687,40 @@ pub fn sse_response(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .text("keepalive"),
+    )
+}
+
+fn parse_subscriptions(raw: Option<&str>) -> Vec<String> {
+    raw.map(|value| {
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn delta_payload_to_frame(
+    broadcaster: &StreamBroadcaster,
+    payload: DcsBiosDeltaPayload,
+) -> StreamFrame {
+    let snapshot_seq = payload.snapshot_seq;
+    let observed_at = payload.observed_at.clone();
+    let source_epoch = StreamSourceEpoch {
+        dcs_bios: payload.epoch,
+        vaicom: 0,
+        dcs_lua: 0,
+    };
+
+    let payload_json = serde_json::to_value(payload).unwrap_or_else(|_| json!({ "ops": [] }));
+    broadcaster.new_frame(
+        "state",
+        snapshot_seq,
+        observed_at,
+        source_epoch,
+        payload_json,
     )
 }
 
@@ -486,8 +761,14 @@ fn status_payload(kind: &str, source: &str, message: Option<String>) -> Value {
 
 fn source_epoch_from_sources(sources: &SourceStatusMap) -> StreamSourceEpoch {
     let dcs_bios = sources.get(SOURCE_DCS_BIOS).map(|s| s.epoch).unwrap_or(0);
-    let vaicom_state = sources.get(SOURCE_VAICOM_STATE).map(|s| s.epoch).unwrap_or(0);
-    let vaicom_events = sources.get(SOURCE_VAICOM_EVENTS).map(|s| s.epoch).unwrap_or(0);
+    let vaicom_state = sources
+        .get(SOURCE_VAICOM_STATE)
+        .map(|s| s.epoch)
+        .unwrap_or(0);
+    let vaicom_events = sources
+        .get(SOURCE_VAICOM_EVENTS)
+        .map(|s| s.epoch)
+        .unwrap_or(0);
     StreamSourceEpoch {
         dcs_bios,
         vaicom: vaicom_state.max(vaicom_events),
@@ -557,7 +838,6 @@ fn utc_now_iso8601() -> String {
     let m = (day_secs % 3600) / 60;
     let s = day_secs % 60;
 
-    // Howard Hinnant's civil_from_days algorithm
     let z = (secs / 86400) as i64 + 719468;
     let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
     let doe = (z - era * 146097) as u32;
@@ -569,7 +849,10 @@ fn utc_now_iso8601() -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if month <= 2 { y + 1 } else { y };
 
-    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, month, d, h, m, s)
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year, month, d, h, m, s
+    )
 }
 
 fn phase_label(phase: FlightPhase) -> &'static str {

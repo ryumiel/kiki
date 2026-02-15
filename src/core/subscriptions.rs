@@ -1,0 +1,760 @@
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Number, Value};
+use tokio::sync::mpsc;
+
+use crate::dcs_bios::DcsBiosParser;
+
+pub const MAX_SUBSCRIBED_IDS: usize = 256;
+pub const MAX_DELTA_BYTES: usize = 16_384;
+pub const DELTA_COALESCE_MS: u64 = 100;
+
+const DELTA_SCHEMA_VERSION: &str = "1.0.0";
+const F14_CATALOG_JSON: &str = include_str!("../../contracts/f14-catalog.json");
+
+#[derive(Debug)]
+pub enum SubscriptionError {
+    CatalogLoad(String),
+    DuplicateClient(String),
+    UnknownClient(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for SubscriptionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CatalogLoad(message) => write!(f, "catalog load failed: {}", message),
+            Self::DuplicateClient(client_id) => {
+                write!(f, "client already registered: {}", client_id)
+            }
+            Self::UnknownClient(client_id) => write!(f, "unknown client: {}", client_id),
+            Self::Internal(message) => write!(f, "internal subscription error: {}", message),
+        }
+    }
+}
+
+impl std::error::Error for SubscriptionError {}
+
+#[derive(Debug, Clone, Default)]
+pub struct SubscriptionSet {
+    ids: HashSet<String>,
+}
+
+impl SubscriptionSet {
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    fn insert(&mut self, id: String) -> bool {
+        self.ids.insert(id)
+    }
+
+    fn remove(&mut self, id: &str) -> bool {
+        self.ids.remove(id)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &String> {
+        self.ids.iter()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionUpdateResult {
+    pub client_id: String,
+    pub subscribed: Vec<String>,
+    pub unsubscribed: Vec<String>,
+    pub rejected_unknown: Vec<String>,
+    pub rejected_limit: Vec<String>,
+    pub total_subscribed: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DcsBiosDeltaPayload {
+    pub version: String,
+    pub aircraft: String,
+    pub seq: u64,
+    pub snapshot_seq: Option<u64>,
+    pub epoch: u64,
+    pub observed_at: Option<String>,
+    pub ops: Vec<DcsBiosDeltaOp>,
+    pub checksum: Option<DeltaChecksum>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeltaChecksum {
+    pub algo: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum DcsBiosDeltaOp {
+    Upsert { id: String, value: Value },
+    Remove { id: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct DeltaMeta {
+    pub snapshot_seq: Option<u64>,
+    pub observed_at: Option<String>,
+    pub epoch: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClientDelta {
+    pub client_id: String,
+    pub payload: DcsBiosDeltaPayload,
+}
+
+struct SubscriptionClient {
+    subscriptions: SubscriptionSet,
+    pending_removals: HashSet<String>,
+    last_values: HashMap<String, Value>,
+    delta_seq: u64,
+    tx: mpsc::UnboundedSender<DcsBiosDeltaPayload>,
+}
+
+pub struct SubscriptionManager {
+    aircraft: String,
+    catalog: HashMap<String, CatalogControl>,
+    clients: HashMap<String, SubscriptionClient>,
+}
+
+impl SubscriptionManager {
+    pub fn new() -> Result<Self, SubscriptionError> {
+        Self::from_catalog_json(F14_CATALOG_JSON)
+    }
+
+    pub fn from_catalog_json(catalog_json: &str) -> Result<Self, SubscriptionError> {
+        let parsed: CatalogFile = serde_json::from_str(catalog_json)
+            .map_err(|error| SubscriptionError::CatalogLoad(error.to_string()))?;
+
+        let mut catalog = HashMap::new();
+        for control in parsed.controls {
+            catalog.insert(control.id.clone(), control);
+        }
+
+        Ok(Self {
+            aircraft: parsed.aircraft,
+            catalog,
+            clients: HashMap::new(),
+        })
+    }
+
+    pub fn register_client(
+        &mut self,
+        client_id: String,
+        tx: mpsc::UnboundedSender<DcsBiosDeltaPayload>,
+        initial_subscribe: &[String],
+    ) -> Result<SubscriptionUpdateResult, SubscriptionError> {
+        if self.clients.contains_key(&client_id) {
+            return Err(SubscriptionError::DuplicateClient(client_id));
+        }
+
+        self.clients.insert(
+            client_id.clone(),
+            SubscriptionClient {
+                subscriptions: SubscriptionSet::default(),
+                pending_removals: HashSet::new(),
+                last_values: HashMap::new(),
+                delta_seq: 0,
+                tx,
+            },
+        );
+
+        self.update_client(&client_id, initial_subscribe, &[])
+    }
+
+    pub fn unregister_client(&mut self, client_id: &str) {
+        self.clients.remove(client_id);
+    }
+
+    pub fn update_client(
+        &mut self,
+        client_id: &str,
+        subscribe: &[String],
+        unsubscribe: &[String],
+    ) -> Result<SubscriptionUpdateResult, SubscriptionError> {
+        let catalog = &self.catalog;
+
+        let Some(client) = self.clients.get_mut(client_id) else {
+            return Err(SubscriptionError::UnknownClient(client_id.to_string()));
+        };
+
+        let subscribe_ids = dedupe_ids(subscribe);
+        let unsubscribe_ids = dedupe_ids(unsubscribe);
+
+        let mut result = SubscriptionUpdateResult {
+            client_id: client_id.to_string(),
+            ..SubscriptionUpdateResult::default()
+        };
+
+        for id in unsubscribe_ids {
+            if client.subscriptions.remove(&id) {
+                result.unsubscribed.push(id.clone());
+                if client.last_values.remove(&id).is_some() {
+                    client.pending_removals.insert(id);
+                }
+            }
+        }
+
+        for id in subscribe_ids {
+            if !catalog.contains_key(&id) {
+                result.rejected_unknown.push(id);
+                continue;
+            }
+
+            if client.subscriptions.contains(&id) {
+                continue;
+            }
+
+            if client.subscriptions.len() >= MAX_SUBSCRIBED_IDS {
+                result.rejected_limit.push(id);
+                continue;
+            }
+
+            if client.subscriptions.insert(id.clone()) {
+                client.pending_removals.remove(&id);
+                result.subscribed.push(id);
+            }
+        }
+
+        result.total_subscribed = client.subscriptions.len();
+        Ok(result)
+    }
+
+    pub fn build_deltas(&mut self, memory: &[u8], meta: DeltaMeta) -> Vec<ClientDelta> {
+        let catalog = &self.catalog;
+        let mut client_ids: Vec<String> = self.clients.keys().cloned().collect();
+        client_ids.sort();
+
+        let mut out = Vec::new();
+
+        for client_id in client_ids {
+            let Some(client) = self.clients.get_mut(&client_id) else {
+                continue;
+            };
+
+            let mut ops = Vec::new();
+
+            let mut removals: Vec<String> = client.pending_removals.drain().collect();
+            removals.sort();
+            for id in removals {
+                ops.push(DcsBiosDeltaOp::Remove { id });
+            }
+
+            let mut subscribed_ids: Vec<String> = client.subscriptions.iter().cloned().collect();
+            subscribed_ids.sort();
+
+            for id in subscribed_ids {
+                let Some(control) = catalog.get(&id) else {
+                    continue;
+                };
+
+                match extract_control_value(control, memory) {
+                    Some(value) => {
+                        let changed = client
+                            .last_values
+                            .get(&id)
+                            .map(|previous| previous != &value)
+                            .unwrap_or(true);
+
+                        if changed {
+                            client.last_values.insert(id.clone(), value.clone());
+                            ops.push(DcsBiosDeltaOp::Upsert { id, value });
+                        }
+                    }
+                    None => {
+                        if client.last_values.remove(&id).is_some() {
+                            ops.push(DcsBiosDeltaOp::Remove { id });
+                        }
+                    }
+                }
+            }
+
+            if ops.is_empty() {
+                continue;
+            }
+
+            let mut payload = DcsBiosDeltaPayload {
+                version: DELTA_SCHEMA_VERSION.to_string(),
+                aircraft: self.aircraft.clone(),
+                seq: client.delta_seq,
+                snapshot_seq: meta.snapshot_seq,
+                epoch: meta.epoch,
+                observed_at: meta.observed_at.clone(),
+                ops,
+                checksum: None,
+            };
+
+            truncate_payload_to_max_bytes(&mut payload);
+
+            if payload.ops.is_empty() {
+                continue;
+            }
+
+            client.delta_seq = client.delta_seq.saturating_add(1);
+            out.push(ClientDelta {
+                client_id: client_id.clone(),
+                payload,
+            });
+        }
+
+        out
+    }
+
+    pub fn dispatch_deltas(&mut self, deltas: Vec<ClientDelta>) {
+        for delta in deltas {
+            let client_id = delta.client_id;
+            let send_failed = if let Some(client) = self.clients.get(&client_id) {
+                client.tx.send(delta.payload).is_err()
+            } else {
+                false
+            };
+
+            if send_failed {
+                self.clients.remove(&client_id);
+            }
+        }
+    }
+
+    pub fn is_subscribed(&self, client_id: &str, id: &str) -> bool {
+        self.clients
+            .get(client_id)
+            .map(|client| client.subscriptions.contains(id))
+            .unwrap_or(false)
+    }
+}
+
+pub struct DeltaEngine {
+    parser: DcsBiosParser,
+}
+
+impl DeltaEngine {
+    pub fn new() -> Self {
+        Self {
+            parser: DcsBiosParser::new(),
+        }
+    }
+
+    pub fn process_packet(&mut self, packet: &[u8]) {
+        self.parser.parse_packet(packet);
+    }
+
+    pub fn collect_deltas(
+        &self,
+        manager: &mut SubscriptionManager,
+        meta: DeltaMeta,
+    ) -> Vec<ClientDelta> {
+        manager.build_deltas(self.parser.memory(), meta)
+    }
+}
+
+impl Default for DeltaEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogFile {
+    aircraft: String,
+    controls: Vec<CatalogControl>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogControl {
+    id: String,
+    data_type: ControlDataType,
+    read: CatalogReadSpec,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogReadSpec {
+    address: u16,
+    mask: Option<u16>,
+    shift: Option<u8>,
+    max_value: Option<u32>,
+    length: Option<u16>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+enum ControlDataType {
+    #[serde(rename = "bool")]
+    Bool,
+    #[serde(rename = "u16")]
+    U16,
+    #[serde(rename = "i16")]
+    I16,
+    #[serde(rename = "f32")]
+    F32,
+    #[serde(rename = "string")]
+    String,
+    #[serde(rename = "enum")]
+    Enum,
+    #[serde(rename = "bitfield")]
+    Bitfield,
+}
+
+fn dedupe_ids(ids: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    for id in ids {
+        let normalized = id.trim();
+        if normalized.is_empty() {
+            continue;
+        }
+
+        let owned = normalized.to_string();
+        if seen.insert(owned.clone()) {
+            out.push(owned);
+        }
+    }
+
+    out
+}
+
+fn extract_control_value(control: &CatalogControl, memory: &[u8]) -> Option<Value> {
+    if let Some(length) = control.read.length {
+        return extract_string_value(&control.read, length, memory).map(Value::String);
+    }
+
+    let raw = extract_raw_word(&control.read, memory)?;
+
+    match control.data_type {
+        ControlDataType::Bool => Some(Value::Bool(raw != 0)),
+        ControlDataType::U16 | ControlDataType::Enum | ControlDataType::Bitfield => {
+            Some(Value::Number(Number::from(raw as u64)))
+        }
+        ControlDataType::I16 => Some(Value::Number(Number::from(raw as i16 as i64))),
+        ControlDataType::F32 => {
+            let max_value = control.read.max_value.unwrap_or(u16::MAX as u32).max(1);
+            let normalized = raw as f64 / max_value as f64;
+            Number::from_f64(normalized).map(Value::Number)
+        }
+        ControlDataType::String => {
+            extract_string_value(&control.read, 0, memory).map(Value::String)
+        }
+    }
+}
+
+fn extract_raw_word(read: &CatalogReadSpec, memory: &[u8]) -> Option<u16> {
+    let offset = read.address as usize;
+    if offset + 2 > memory.len() {
+        return None;
+    }
+
+    let raw = u16::from_le_bytes([memory[offset], memory[offset + 1]]);
+    let mask = read.mask.unwrap_or(u16::MAX);
+    let shift = read.shift.unwrap_or(0);
+
+    Some((raw & mask) >> shift)
+}
+
+fn extract_string_value(
+    read: &CatalogReadSpec,
+    fallback_len: u16,
+    memory: &[u8],
+) -> Option<String> {
+    let length = read.length.unwrap_or(fallback_len) as usize;
+    if length == 0 {
+        return Some(String::new());
+    }
+
+    let start = read.address as usize;
+    let end = start.checked_add(length)?;
+    if end > memory.len() {
+        return None;
+    }
+
+    let bytes = &memory[start..end];
+    let nul_pos = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
+
+    Some(String::from_utf8_lossy(&bytes[..nul_pos]).to_string())
+}
+
+fn truncate_payload_to_max_bytes(payload: &mut DcsBiosDeltaPayload) {
+    loop {
+        let payload_size = serde_json::to_vec(payload)
+            .map(|bytes| bytes.len())
+            .unwrap_or(0);
+        if payload_size <= MAX_DELTA_BYTES {
+            break;
+        }
+
+        if payload.ops.pop().is_none() {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bool_control(id: &str, address: u16, mask: u16, shift: u8) -> CatalogControl {
+        CatalogControl {
+            id: id.to_string(),
+            data_type: ControlDataType::Bool,
+            read: CatalogReadSpec {
+                address,
+                mask: Some(mask),
+                shift: Some(shift),
+                max_value: Some(1),
+                length: None,
+            },
+        }
+    }
+
+    fn u16_control(id: &str, address: u16) -> CatalogControl {
+        CatalogControl {
+            id: id.to_string(),
+            data_type: ControlDataType::U16,
+            read: CatalogReadSpec {
+                address,
+                mask: Some(u16::MAX),
+                shift: Some(0),
+                max_value: Some(u16::MAX as u32),
+                length: None,
+            },
+        }
+    }
+
+    fn manager_with_controls(controls: Vec<CatalogControl>) -> SubscriptionManager {
+        let mut catalog = HashMap::new();
+        for control in controls {
+            catalog.insert(control.id.clone(), control);
+        }
+
+        SubscriptionManager {
+            aircraft: "F-14B".to_string(),
+            catalog,
+            clients: HashMap::new(),
+        }
+    }
+
+    fn packet(address: u16, value: u16) -> Vec<u8> {
+        let mut out = vec![0x55, 0x55, 0x55, 0x55];
+        out.extend_from_slice(&address.to_le_bytes());
+        out.extend_from_slice(&(2u16).to_le_bytes());
+        out.extend_from_slice(&value.to_le_bytes());
+        out
+    }
+
+    fn frame(address: u16, value: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&address.to_le_bytes());
+        out.extend_from_slice(&(2u16).to_le_bytes());
+        out.extend_from_slice(&value.to_le_bytes());
+        out
+    }
+
+    fn delta_meta() -> DeltaMeta {
+        DeltaMeta {
+            snapshot_seq: Some(42),
+            observed_at: Some("2026-02-15T00:00:00Z".to_string()),
+            epoch: 7,
+        }
+    }
+
+    #[test]
+    fn subscription_accepts_valid_catalog_ids() {
+        let mut manager =
+            manager_with_controls(vec![bool_control("PLT_GEAR_LEVER", 0x1200, 0x8000, 15)]);
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        manager
+            .register_client("client-1".to_string(), tx, &[])
+            .expect("client registration should succeed");
+
+        let result = manager
+            .update_client("client-1", &["PLT_GEAR_LEVER".to_string()], &[])
+            .expect("subscription update should succeed");
+
+        assert_eq!(result.subscribed, vec!["PLT_GEAR_LEVER".to_string()]);
+        assert!(manager.is_subscribed("client-1", "PLT_GEAR_LEVER"));
+    }
+
+    #[test]
+    fn subscription_rejects_unknown_ids() {
+        let mut manager = manager_with_controls(vec![bool_control("KNOWN", 0x1200, 0x0001, 0)]);
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        manager
+            .register_client("client-1".to_string(), tx, &[])
+            .expect("client registration should succeed");
+
+        let result = manager
+            .update_client(
+                "client-1",
+                &["KNOWN".to_string(), "UNKNOWN".to_string()],
+                &[],
+            )
+            .expect("subscription update should succeed");
+
+        assert_eq!(result.subscribed, vec!["KNOWN".to_string()]);
+        assert_eq!(result.rejected_unknown, vec!["UNKNOWN".to_string()]);
+        assert!(!manager.is_subscribed("client-1", "UNKNOWN"));
+    }
+
+    #[test]
+    fn max_subscribed_ids_is_enforced() {
+        let controls: Vec<CatalogControl> = (0..300)
+            .map(|index| u16_control(&format!("CTRL_{:03}", index), 0x2000 + (index as u16 * 2)))
+            .collect();
+
+        let mut manager = manager_with_controls(controls);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager
+            .register_client("client-1".to_string(), tx, &[])
+            .expect("client registration should succeed");
+
+        let subscribe: Vec<String> = (0..300).map(|index| format!("CTRL_{:03}", index)).collect();
+
+        let result = manager
+            .update_client("client-1", &subscribe, &[])
+            .expect("subscription update should succeed");
+
+        assert_eq!(result.subscribed.len(), MAX_SUBSCRIBED_IDS);
+        assert_eq!(result.rejected_limit.len(), 300 - MAX_SUBSCRIBED_IDS);
+        assert_eq!(result.total_subscribed, MAX_SUBSCRIBED_IDS);
+    }
+
+    #[test]
+    fn unsubscribe_removes_ids() {
+        let controls = vec![
+            bool_control("CTRL_A", 0x1200, 0x0001, 0),
+            bool_control("CTRL_B", 0x1200, 0x0002, 1),
+        ];
+        let mut manager = manager_with_controls(controls);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager
+            .register_client("client-1".to_string(), tx, &[])
+            .expect("client registration should succeed");
+
+        manager
+            .update_client(
+                "client-1",
+                &["CTRL_A".to_string(), "CTRL_B".to_string()],
+                &[],
+            )
+            .expect("subscription update should succeed");
+
+        let result = manager
+            .update_client("client-1", &[], &["CTRL_A".to_string()])
+            .expect("unsubscribe should succeed");
+
+        assert_eq!(result.unsubscribed, vec!["CTRL_A".to_string()]);
+        assert!(!manager.is_subscribed("client-1", "CTRL_A"));
+        assert!(manager.is_subscribed("client-1", "CTRL_B"));
+    }
+
+    #[test]
+    fn deltas_contain_only_subscribed_control_changes() {
+        let controls = vec![
+            bool_control("CTRL_A", 0x1200, 0x0001, 0),
+            bool_control("CTRL_B", 0x1202, 0x0001, 0),
+        ];
+        let mut manager = manager_with_controls(controls);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager
+            .register_client("client-1".to_string(), tx, &["CTRL_A".to_string()])
+            .expect("client registration should succeed");
+
+        let mut engine = DeltaEngine::new();
+        engine.process_packet(&packet(0x1200, 1));
+        engine.process_packet(&packet(0x1202, 1));
+
+        let deltas = engine.collect_deltas(&mut manager, delta_meta());
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].payload.ops.len(), 1);
+
+        match &deltas[0].payload.ops[0] {
+            DcsBiosDeltaOp::Upsert { id, value } => {
+                assert_eq!(id, "CTRL_A");
+                assert_eq!(value, &Value::Bool(true));
+            }
+            _ => panic!("expected upsert op"),
+        }
+    }
+
+    #[test]
+    fn delta_ops_match_upsert_and_remove_schema_shape() {
+        let controls = vec![bool_control("CTRL_A", 0x1200, 0x0001, 0)];
+        let mut manager = manager_with_controls(controls);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager
+            .register_client("client-1".to_string(), tx, &["CTRL_A".to_string()])
+            .expect("client registration should succeed");
+
+        let mut engine = DeltaEngine::new();
+        engine.process_packet(&packet(0x1200, 1));
+        let deltas = engine.collect_deltas(&mut manager, delta_meta());
+        assert_eq!(deltas.len(), 1);
+
+        match &deltas[0].payload.ops[0] {
+            DcsBiosDeltaOp::Upsert { id, value } => {
+                assert_eq!(id, "CTRL_A");
+                assert_eq!(value, &Value::Bool(true));
+            }
+            _ => panic!("expected upsert op"),
+        }
+
+        manager
+            .update_client("client-1", &[], &["CTRL_A".to_string()])
+            .expect("unsubscribe should succeed");
+
+        let deltas = engine.collect_deltas(&mut manager, delta_meta());
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].payload.ops.len(), 1);
+        assert_eq!(
+            deltas[0].payload.ops[0],
+            DcsBiosDeltaOp::Remove {
+                id: "CTRL_A".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn rapid_changes_coalesce_to_single_delta_payload() {
+        let controls = vec![u16_control("CTRL_A", 0x1200)];
+        let mut manager = manager_with_controls(controls);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager
+            .register_client("client-1".to_string(), tx, &["CTRL_A".to_string()])
+            .expect("client registration should succeed");
+
+        let mut engine = DeltaEngine::new();
+        let mut burst = packet(0x1200, 10);
+        burst.extend(frame(0x1200, 20));
+        burst.extend(frame(0x1200, 30));
+        engine.process_packet(&burst);
+
+        let deltas = engine.collect_deltas(&mut manager, delta_meta());
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].payload.ops.len(), 1);
+
+        match &deltas[0].payload.ops[0] {
+            DcsBiosDeltaOp::Upsert { id, value } => {
+                assert_eq!(id, "CTRL_A");
+                assert_eq!(value.as_u64(), Some(30));
+            }
+            _ => panic!("expected upsert op"),
+        }
+    }
+}
