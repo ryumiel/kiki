@@ -107,7 +107,11 @@ if (xaiConfig) {
   xaiClient = client;
 
   client.onTranscript((text, isFinal) => {
-    console.log(`[Transcript${isFinal ? " FINAL" : ""}] ${text}`);
+    if (isFinal) {
+      const session = getSessionContext();
+      const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
+      console.log(`[Transcript FINAL] ${text}${delta !== null ? ` (Δ=${delta}ms)` : ""}`);
+    }
     coordinator.sendTranscript(text, "pilot", isFinal);
   });
 
@@ -126,6 +130,9 @@ if (xaiConfig) {
   });
 
   client.onResponseDone(() => {
+    const session = getSessionContext();
+    const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
+    console.log(`[Agent] Response complete${delta !== null ? ` (Δ=${delta}ms)` : ""}`);
     setAgentState("idle");
   });
 
@@ -313,6 +320,9 @@ startAudioServer({
       audioChunkCount = 0;
       audioTotalBytes = 0;
       pttActive = true;
+      // NEW: milestone log
+      const firstDelta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
+      console.log(`[Audio:sid=${sid}] First audio Δ=${firstDelta}ms`);
       setAgentState("listening");
     }
     

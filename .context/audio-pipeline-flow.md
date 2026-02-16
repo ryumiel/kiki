@@ -22,9 +22,15 @@ Instrumentation in `src/ui-desktop/bridge/stream.rs` tracks the lifecycle of the
 ### Hop 2: Agent Service Ingest
 The agent service logs receipt of audio and calculates the ingestion delay.
 
+**Milestone Logs** (always visible):
 - **PTT Start**: `[Audio:sid=1] PTT start received (Δ=12ms from PTT press)`
-- **Audio Chunk**: `[Audio:sid=1] onAudio: buf=3200B isLast=false pttActive=true audioSent=true Δ=450ms`
+- **First Audio**: `[Audio:sid=1] First audio Δ=45ms` (fires once per PTT press, inside `!pttActive && !isLast` guard)
+- **Transcript FINAL**: `[Transcript FINAL] "request vectors" (Δ=450ms)` (only logs final transcripts with Δ)
 - **PTT End**: `[Audio:sid=1] PTT end: chunks=45 totalBytes=144000 audioSent=true Δ=1200ms`
+- **Response Complete**: `[Agent] Response complete (Δ=2100ms)` (fires once when xAI response finishes)
+
+**Debug Logs** (suppressed by default, re-enabled with `JARVIS_DEBUG=1`):
+- **Audio Chunk**: `[Audio:sid=1] onAudio: buf=3200B isLast=false pttActive=true audioSent=true Δ=450ms` (fires ~50x/sec, use `console.debug`)
 
 ### Hop 3: xAI Realtime API
 The upstream integration logs connectivity issues and state changes.
@@ -51,10 +57,11 @@ The `Δ` value in Agent Service logs represents the time elapsed since the physi
 | Symptom | Log Pattern to Check |
 |---------|---------------------|
 | No audio reaching agent | `[Bridge:sid=X] Session started` (Rust) vs `[Audio:sid=X] PTT start` (TS) |
-| High latency | `Δ=...ms` in `[Audio:sid=X] onAudio` logs |
+| High latency | `Δ=...ms` in milestone logs (`[Audio:sid=X] First audio`, `[Transcript FINAL]`, `[Agent] Response complete`) |
 | Audio dropped by agent | `[Audio:sid=X] Rejected: client=false` or `xAI not connected` |
 | Upstream drops | `[xAI] Send dropped` in agent service logs |
 | Producer failures | `[Bridge:sid=X] Audio producer exited` before session end |
+| Need detailed per-frame logs | Enable debug mode: `JARVIS_DEBUG=1 npm run dev` (re-enables `console.debug` logs like `[Audio:sid=X] onAudio: buf=...`) |
 
 ## Pointers
 - Rust Bridge: `src/ui-desktop/bridge/stream.rs`
