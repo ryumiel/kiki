@@ -15,10 +15,34 @@ pub const SOURCE_VAICOM_EVENTS: &str = "vaicom_events";
 
 pub type SourceStatusMap = HashMap<String, SourceStatus>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveTx {
+    #[default]
+    None,
+    Radio(usize),
+    Ics,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolValidationContext {
+    pub active_tx: ActiveTx,
+    pub radio_freqs_khz: Vec<u32>,
+    pub recipients_on_active_freq: Vec<(String, String)>,
+    pub all_recipients: Vec<(String, String, Option<u32>)>,
+    pub weight_on_wheels: Option<bool>,
+}
+
+impl ToolValidationContext {
+    pub fn any_radio_tuned_to_khz(&self, freq_khz: u32) -> bool {
+        self.radio_freqs_khz.contains(&freq_khz)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WorldModel {
     pub snapshot: ContextSnapshot,
     pub comms: Option<CommsState>,
+    pub active_tx: ActiveTx,
     pub sources: SourceStatusMap,
     pub revision: u64,
     pub last_updated: Instant,
@@ -93,6 +117,7 @@ impl Default for WorldModel {
         Self {
             snapshot: ContextSnapshot::default(),
             comms: None,
+            active_tx: ActiveTx::None,
             sources,
             revision: 0,
             last_updated: Instant::now(),
@@ -179,6 +204,79 @@ impl WorldModel {
         self.bump_revision();
     }
 
+    pub fn set_active_tx(&mut self, tx: ActiveTx) {
+        self.active_tx = tx;
+        self.bump_revision();
+    }
+
+    pub fn active_radio_frequency(&self) -> Option<f64> {
+        let index = match self.active_tx {
+            ActiveTx::Radio(index) => index,
+            ActiveTx::None | ActiveTx::Ics => return None,
+        };
+
+        let comms = self.comms.as_ref()?;
+        comms.radios.get(index).map(|radio| radio.frequency_mhz)
+    }
+
+    pub fn resolve_recipients_on_active_freq(&self) -> Vec<(String, String)> {
+        let active_freq_khz = match self.active_radio_frequency() {
+            Some(freq_mhz) => freq_to_khz(freq_mhz),
+            None => return vec![],
+        };
+        let comms = match self.comms.as_ref() {
+            Some(comms) => comms,
+            None => return vec![],
+        };
+
+        let mut matches = Vec::new();
+        for (category, recipients) in &comms.recipients {
+            for recipient in recipients.values() {
+                if let Some(recipient_freq_mhz) = recipient.freq {
+                    if freq_to_khz(recipient_freq_mhz) == active_freq_khz {
+                        matches.push((recipient.callsign.clone(), category.clone()));
+                    }
+                }
+            }
+        }
+
+        matches
+    }
+
+    pub fn validation_context(&self) -> ToolValidationContext {
+        let (radio_freqs_khz, all_recipients) = match self.comms.as_ref() {
+            Some(comms) => {
+                let radio_freqs_khz = comms
+                    .radios
+                    .iter()
+                    .map(|radio| freq_to_khz(radio.frequency_mhz))
+                    .collect();
+
+                let mut all_recipients = Vec::new();
+                for (category, recipients) in &comms.recipients {
+                    for recipient in recipients.values() {
+                        all_recipients.push((
+                            recipient.callsign.clone(),
+                            category.clone(),
+                            recipient.freq.map(freq_to_khz),
+                        ));
+                    }
+                }
+
+                (radio_freqs_khz, all_recipients)
+            }
+            None => (vec![], vec![]),
+        };
+
+        ToolValidationContext {
+            active_tx: self.active_tx,
+            radio_freqs_khz,
+            recipients_on_active_freq: self.resolve_recipients_on_active_freq(),
+            all_recipients,
+            weight_on_wheels: self.snapshot.config.weight_on_wheels,
+        }
+    }
+
     fn touch_source(&mut self, source: &str) {
         let now = Instant::now();
         let entry = self.sources.entry(source.to_string()).or_default();
@@ -192,6 +290,10 @@ impl WorldModel {
         self.revision = self.revision.saturating_add(1);
         self.last_updated = Instant::now();
     }
+}
+
+fn freq_to_khz(mhz: f64) -> u32 {
+    (mhz * 1000.0).round() as u32
 }
 
 fn recipients_by_category(state: &VaicomState) -> HashMap<String, HashMap<u64, Recipient>> {
@@ -336,10 +438,83 @@ mod tests {
         }
     }
 
+    fn sample_vaicom_state_for_frequency_resolution() -> VaicomState {
+        let mut recipients = HashMap::new();
+        recipients.insert(
+            "ATC".to_string(),
+            vec![
+                Recipient {
+                    id: 2001,
+                    callsign: "Batumi Tower".to_string(),
+                    freq: Some(132_550_000.0),
+                    ..Default::default()
+                },
+                Recipient {
+                    id: 2002,
+                    callsign: "Kutaisi Tower".to_string(),
+                    freq: Some(251_000_000.0),
+                    ..Default::default()
+                },
+            ],
+        );
+        recipients.insert(
+            "AWACS".to_string(),
+            vec![Recipient {
+                id: 3001,
+                callsign: "Overlord".to_string(),
+                freq: Some(251_000_000.0),
+                ..Default::default()
+            }],
+        );
+
+        VaicomState {
+            chunk1: Some(Chunk1Payload {
+                theatre: Some("Caucasus".to_string()),
+                ..Default::default()
+            }),
+            chunk2: Some(Chunk2Payload {
+                radios: Some(vec![
+                    RadioInfo {
+                        name: "VHF".to_string(),
+                        freq: 132_550_000.0,
+                        modulation: Some("AM".to_string()),
+                        volume: Some(1.0),
+                        guard: Some(false),
+                        on: None,
+                        intercom: None,
+                        deviceid: None,
+                        isavailable: None,
+                        am: None,
+                        fm: None,
+                    },
+                    RadioInfo {
+                        name: "UHF".to_string(),
+                        freq: 251_000_000.0,
+                        modulation: Some("AM".to_string()),
+                        volume: Some(1.0),
+                        guard: Some(false),
+                        on: None,
+                        intercom: None,
+                        deviceid: None,
+                        isavailable: None,
+                        am: None,
+                        fm: None,
+                    },
+                ]),
+                ..Default::default()
+            }),
+            chunk4: Some(Chunk4Payload {
+                availablerecipients: Some(recipients),
+            }),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn world_model_defaults_are_sensible() {
         let model = WorldModel::default();
         assert!(model.comms.is_none());
+        assert_eq!(model.active_tx, ActiveTx::None);
         assert_eq!(model.revision, 0);
         assert_eq!(model.snapshot.phase, FlightPhase::Startup);
 
@@ -482,5 +657,71 @@ mod tests {
 
         model.update_from_vaicom_event(&sample_event());
         assert_eq!(model.revision, 3);
+    }
+
+    #[test]
+    fn set_active_tx_updates_state_and_bumps_revision() {
+        let mut model = WorldModel::default();
+
+        model.set_active_tx(ActiveTx::Radio(1));
+
+        assert_eq!(model.active_tx, ActiveTx::Radio(1));
+        assert_eq!(model.revision, 1);
+    }
+
+    #[test]
+    fn freq_to_khz_converts_expected_values() {
+        assert_eq!(freq_to_khz(265.0), 265_000);
+        assert_eq!(freq_to_khz(132.55), 132_550);
+        assert_eq!(freq_to_khz(251.0), 251_000);
+    }
+
+    #[test]
+    fn resolve_recipients_on_active_freq_matches_by_integer_khz() {
+        let mut model = WorldModel::default();
+        model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
+
+        model.set_active_tx(ActiveTx::Radio(1));
+        let resolved = model.resolve_recipients_on_active_freq();
+
+        assert_eq!(resolved.len(), 2);
+        assert!(resolved.contains(&("Kutaisi Tower".to_string(), "ATC".to_string())));
+        assert!(resolved.contains(&("Overlord".to_string(), "AWACS".to_string())));
+    }
+
+    #[test]
+    fn validation_context_builds_complete_snapshot() {
+        let mut model = WorldModel::default();
+        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
+        model.set_active_tx(ActiveTx::Radio(0));
+
+        let context = model.validation_context();
+
+        assert_eq!(context.active_tx, ActiveTx::Radio(0));
+        assert_eq!(context.radio_freqs_khz, vec![132_550, 251_000]);
+        assert_eq!(context.recipients_on_active_freq.len(), 1);
+        assert!(context
+            .recipients_on_active_freq
+            .contains(&("Batumi Tower".to_string(), "ATC".to_string())));
+        assert_eq!(context.weight_on_wheels, Some(false));
+        assert_eq!(context.all_recipients.len(), 3);
+        assert!(context.any_radio_tuned_to_khz(132_550));
+        assert!(!context.any_radio_tuned_to_khz(305_000));
+        assert!(context.all_recipients.contains(&(
+            "Batumi Tower".to_string(),
+            "ATC".to_string(),
+            Some(132_550)
+        )));
+        assert!(context.all_recipients.contains(&(
+            "Kutaisi Tower".to_string(),
+            "ATC".to_string(),
+            Some(251_000)
+        )));
+        assert!(context.all_recipients.contains(&(
+            "Overlord".to_string(),
+            "AWACS".to_string(),
+            Some(251_000)
+        )));
     }
 }
