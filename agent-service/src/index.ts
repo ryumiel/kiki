@@ -291,6 +291,8 @@ startAudioServer({
       const dcsContext = buildStateContextPrompt(stateClient.getState()) || undefined;
       xaiClient.updateChannelContext(channel, dcsContext);
       console.log("[xAI] Channel context updated:", channel?.recipient_type);
+      xaiClient.clearAudioBuffer();
+      console.log("[xAI] Audio buffer cleared for new PTT cycle");
       pttActive = true;
       setAgentState("listening");
     }

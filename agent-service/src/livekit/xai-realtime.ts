@@ -178,6 +178,8 @@ export class XaiRealtimeClient {
   private lastError: string | null = null;
   private isResponding = false;
   private pendingCommit = false;
+  private responseTimer: ReturnType<typeof setTimeout> | null = null;
+  private cancelSent = false;
 
   private transcriptCallback: TranscriptCallback | null = null;
   private functionCallCallback: FunctionCallCallback | null = null;
@@ -222,12 +224,24 @@ export class XaiRealtimeClient {
       this.ws.on("error", (error) => {
         this.state = "error";
         this.lastError = error.message;
+        this.isResponding = false;
+        this.pendingCommit = false;
+        this.clearResponseTimer();
+        if (this.responseDoneCallback) {
+          this.responseDoneCallback();
+        }
         console.error("[xAI Realtime] Error:", error.message);
         reject(error);
       });
 
       this.ws.on("close", (code, reason) => {
         this.state = "idle";
+        this.isResponding = false;
+        this.pendingCommit = false;
+        this.clearResponseTimer();
+        if (this.responseDoneCallback) {
+          this.responseDoneCallback();
+        }
         console.log(
           `[xAI Realtime] Closed: ${code} ${reason.toString()}`
         );
@@ -240,6 +254,12 @@ export class XaiRealtimeClient {
   }
 
   async disconnect(): Promise<void> {
+    this.clearResponseTimer();
+    this.isResponding = false;
+    this.pendingCommit = false;
+    if (this.responseDoneCallback) {
+      this.responseDoneCallback();
+    }
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -325,6 +345,7 @@ export class XaiRealtimeClient {
           break;
 
         case "response.done":
+          this.clearResponseTimer();
           console.log("[xAI Realtime] Response complete");
           this.isResponding = false;
           if (this.responseDoneCallback) {
@@ -338,6 +359,12 @@ export class XaiRealtimeClient {
 
         case "error":
           console.error("[xAI Realtime] Error event:", event.error);
+          this.isResponding = false;
+          this.pendingCommit = false;
+          this.clearResponseTimer();
+          if (this.responseDoneCallback) {
+            this.responseDoneCallback();
+          }
           break;
 
         default:
@@ -371,6 +398,7 @@ export class XaiRealtimeClient {
       });
 
       this.isResponding = true;
+      this.startResponseTimer();
       this.send({ type: "response.create" });
     } catch (error) {
       console.error("[xAI Realtime] Function call error:", error);
@@ -388,6 +416,46 @@ export class XaiRealtimeClient {
     this.send({ type: "input_audio_buffer.commit" });
   }
 
+  clearAudioBuffer(): void {
+    this.send({ type: "input_audio_buffer.clear" });
+  }
+
+  private startResponseTimer(): void {
+    this.clearResponseTimer();
+    this.cancelSent = false;
+    this.responseTimer = setTimeout(() => {
+      if (this.cancelSent) {
+        return;
+      }
+
+      console.warn("[xAI] Response timeout (30s) - sending response.cancel");
+      this.send({ type: "response.cancel" });
+      this.cancelSent = true;
+
+      this.responseTimer = setTimeout(() => {
+        console.warn("[xAI] Grace period expired - force resetting response state");
+        this.forceResetResponseState();
+      }, 2000);
+    }, 30000);
+  }
+
+  private clearResponseTimer(): void {
+    if (this.responseTimer !== null) {
+      clearTimeout(this.responseTimer);
+      this.responseTimer = null;
+    }
+    this.cancelSent = false;
+  }
+
+  private forceResetResponseState(): void {
+    this.isResponding = false;
+    this.pendingCommit = false;
+    this.clearResponseTimer();
+    if (this.responseDoneCallback) {
+      this.responseDoneCallback();
+    }
+  }
+
   commitAndRespond(): void {
     if (this.isResponding) {
       this.pendingCommit = true;
@@ -399,6 +467,7 @@ export class XaiRealtimeClient {
 
     this.send({ type: "input_audio_buffer.commit" });
     this.isResponding = true;
+    this.startResponseTimer();
     this.send({ type: "response.create" });
   }
 
