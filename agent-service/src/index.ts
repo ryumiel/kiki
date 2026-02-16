@@ -4,6 +4,10 @@ const appPaths = resolveAppPaths();
 ensureDirs(appPaths);
 loadEnvFile(appPaths);
 
+if (!process.env.JARVIS_DEBUG) {
+  console.debug = () => {};
+}
+
 import { AgentCoordinator } from "./agent/coordinator";
 import { JesterHandler } from "./agent/jester-handler";
 import { Intent, BlockedReason } from "./contracts/index";
