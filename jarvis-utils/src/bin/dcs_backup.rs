@@ -4,7 +4,7 @@ use jarvis_utils::backup::{
 };
 use jarvis_utils::patcher::{detect_dcs_installation, DcsInstallation};
 use naval_aviation_core::paths::AppPaths;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser, Debug)]
@@ -127,7 +127,7 @@ fn handle_status(dcs: &DcsInstallation) -> ExitCode {
 
 fn handle_backup(
     dcs: &DcsInstallation,
-    backup_dir: &PathBuf,
+    backup_dir: &Path,
     state_arg: Option<String>,
     dry_run: bool,
     verbose: bool,
@@ -156,7 +156,7 @@ fn handle_backup(
     let config = BackupConfig {
         dcs_root: dcs.root.clone(),
         saved_games: dcs.saved_games.clone(),
-        backup_dir: backup_dir.clone(),
+        backup_dir: backup_dir.to_path_buf(),
         state,
     };
 
@@ -184,7 +184,7 @@ fn handle_backup(
 
 fn handle_restore(
     dcs: &DcsInstallation,
-    backup_dir: &PathBuf,
+    backup_dir: &Path,
     version: &str,
     state: &str,
     force: bool,
@@ -236,7 +236,7 @@ fn handle_restore(
     }
 }
 
-fn handle_list(backup_dir: &PathBuf) -> ExitCode {
+fn handle_list(backup_dir: &Path) -> ExitCode {
     if !backup_dir.exists() {
         println!("No backups found at {:?}", backup_dir);
         return ExitCode::SUCCESS;
