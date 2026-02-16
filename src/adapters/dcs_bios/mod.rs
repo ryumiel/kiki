@@ -9,6 +9,8 @@ mod checkpoint;
 mod f14_addresses;
 mod parser;
 pub mod replay;
+#[cfg(test)]
+mod runtime_json_tests;
 mod telemetry;
 mod udp;
 
