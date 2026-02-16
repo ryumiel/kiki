@@ -282,6 +282,9 @@ export class XaiRealtimeClient {
   private send(event: unknown): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(event));
+    } else {
+      const eventType = (event as Record<string, unknown>)?.type ?? "unknown";
+      console.log(`[xAI] Send dropped: type=${eventType} ws=${this.ws ? `readyState=${this.ws.readyState}` : "null"}`);
     }
   }
 
@@ -346,7 +349,7 @@ export class XaiRealtimeClient {
 
         case "response.done":
           this.clearResponseTimer();
-          console.log("[xAI Realtime] Response complete");
+          console.log(`[xAI] response.done: status=${(event as any).response?.status ?? "unknown"}`);
           this.isResponding = false;
           if (this.responseDoneCallback) {
             this.responseDoneCallback();
@@ -457,6 +460,7 @@ export class XaiRealtimeClient {
   }
 
   commitAndRespond(): void {
+    console.log(`[xAI] commitAndRespond: isResponding=${this.isResponding} pendingCommit=${this.pendingCommit}`);
     if (this.isResponding) {
       this.pendingCommit = true;
       console.log(

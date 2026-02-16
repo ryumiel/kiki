@@ -12,7 +12,7 @@ import { LiveKitClient } from "./livekit/client";
 import { loadLiveKitConfig, loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
 import { startAgentServer } from "./transport/ws";
-import { startAudioServer } from "./transport/audio-ws";
+import { startAudioServer, getSessionContext } from "./transport/audio-ws";
 
 /**
  * Maps blocked reasons to specific TTS messages for voice feedback.
@@ -265,6 +265,8 @@ startAgentServer({ port });
 let pttActive = false;
 let audioSentSinceCommit = false;
 let agentState: "idle" | "listening" | "processing" | "responding" = "idle";
+let audioChunkCount = 0;
+let audioTotalBytes = 0;
 
 function setAgentState(newState: typeof agentState): void {
   if (agentState !== newState) {
@@ -276,11 +278,19 @@ function setAgentState(newState: typeof agentState): void {
 startAudioServer({
   port: audioPort,
   onAudio: (audioBuffer, channel, isLast) => {
-    if (!xaiClient || (channel?.recipient_type !== "JarvisDirect" && channel?.recipient_type !== "Ics")) return;
+    const session = getSessionContext();
+    const sid = session.sessionId ?? "?";
+    const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
+    console.log(`[Audio:sid=${sid}] onAudio: buf=${audioBuffer.length}B isLast=${isLast} pttActive=${pttActive} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`);
+
+    if (!xaiClient || (channel?.recipient_type !== "JarvisDirect" && channel?.recipient_type !== "Ics")) {
+      console.log(`[Audio:sid=${sid}] Rejected: client=${!!xaiClient} type=${channel?.recipient_type}`);
+      return;
+    }
 
     if (xaiClient.getStatus().state !== "connected") {
       if (!isLast) {
-        console.warn("[Audio] xAI not connected yet, dropping audio");
+        console.warn(`[Audio:sid=${sid}] xAI not connected, dropping audio (state=${xaiClient.getStatus().state})`);
       }
       return;
     }
@@ -293,6 +303,8 @@ startAudioServer({
       console.log("[xAI] Channel context updated:", channel?.recipient_type);
       xaiClient.clearAudioBuffer();
       console.log("[xAI] Audio buffer cleared for new PTT cycle");
+      audioChunkCount = 0;
+      audioTotalBytes = 0;
       pttActive = true;
       setAgentState("listening");
     }
@@ -300,9 +312,12 @@ startAudioServer({
     if (base64Audio) {
       xaiClient.sendAudio(base64Audio);
       audioSentSinceCommit = true;
+      audioChunkCount++;
+      audioTotalBytes += audioBuffer.length;
     }
 
     if (isLast) {
+      console.log(`[Audio:sid=${sid}] PTT end: chunks=${audioChunkCount} totalBytes=${audioTotalBytes} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`);
       pttActive = false;
       if (!audioSentSinceCommit) {
         setAgentState("idle");
