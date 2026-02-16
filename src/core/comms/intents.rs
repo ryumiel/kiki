@@ -514,6 +514,10 @@ pub fn find_comm_intent(transcript: &str) -> Option<&'static CommIntent> {
         .find(|intent| intent.matches(transcript))
 }
 
+pub fn find_comm_intent_by_id(id: &str) -> Option<&'static CommIntent> {
+    COMM_INTENTS.iter().find(|intent| intent.id == id)
+}
+
 pub fn build_intent_map() -> HashMap<&'static str, &'static CommIntent> {
     COMM_INTENTS.iter().map(|i| (i.id, i)).collect()
 }

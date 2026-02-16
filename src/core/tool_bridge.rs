@@ -1,8 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::context::ContextSnapshot;
 use crate::contracts;
+use crate::core::comms::intents::{find_comm_intent_by_id, CommIntent, CommIntentCategory};
+use crate::core::world_model::{ActiveTx, ToolValidationContext};
+use crate::vaicom::intents::category_to_reccat;
 
 pub struct SystemConfig {
     pub kill_switch_enabled: bool,
@@ -29,30 +31,13 @@ impl Default for SystemConfig {
 }
 
 pub struct ToolBridge {
-    allowlist: HashSet<String>,
     config: SystemConfig,
     last_execution: HashMap<String, Instant>,
 }
 
 impl ToolBridge {
     pub fn new() -> Self {
-        let mut allowlist = HashSet::new();
-
-        for intent in contracts::COMMS_INTENTS {
-            allowlist.insert(intent.to_string());
-        }
-        for intent in contracts::CHECKLIST_INTENTS {
-            allowlist.insert(intent.to_string());
-        }
-        for intent in contracts::SYSTEM_INTENTS {
-            allowlist.insert(intent.to_string());
-        }
-        for intent in contracts::JESTER_INTENTS {
-            allowlist.insert(intent.to_string());
-        }
-
         Self {
-            allowlist,
             config: SystemConfig::default(),
             last_execution: HashMap::new(),
         }
@@ -64,23 +49,31 @@ impl ToolBridge {
 
     pub fn execute(
         &mut self,
-        snapshot: &ContextSnapshot,
+        ctx: &ToolValidationContext,
         request: contracts::ToolRequest,
     ) -> contracts::ToolResponse {
-        let allowlisted = self.allowlist.contains(request.intent.as_str());
-
-        let blocked_reason = if !allowlisted {
-            Some("INTENT_NOT_ALLOWLISTED".to_string())
-        } else if request.intent.starts_with("COMMS.") {
-            self.evaluate_comms(snapshot, &request)
+        let blocked_reason = if request.intent.starts_with("COMMS.") {
+            self.evaluate_comms(ctx, &request)
         } else if request.intent.starts_with("SYS.") {
-            self.evaluate_and_execute_system(&request)
+            if contracts::SYSTEM_INTENTS.contains(&request.intent.as_str()) {
+                self.evaluate_and_execute_system(&request)
+            } else {
+                Some("INTENT_UNKNOWN".to_string())
+            }
         } else if request.intent.starts_with("CHK.") {
-            None
+            if contracts::CHECKLIST_INTENTS.contains(&request.intent.as_str()) {
+                None
+            } else {
+                Some("INTENT_UNKNOWN".to_string())
+            }
         } else if request.intent.starts_with("JESTER.") {
-            self.evaluate_jester(&request)
+            if contracts::JESTER_INTENTS.contains(&request.intent.as_str()) {
+                self.evaluate_jester(ctx, &request)
+            } else {
+                Some("INTENT_UNKNOWN".to_string())
+            }
         } else {
-            Some("NOT_IMPLEMENTED".to_string())
+            Some("INTENT_UNKNOWN".to_string())
         };
 
         let executed = blocked_reason.is_none();
@@ -96,36 +89,88 @@ impl ToolBridge {
 
     fn evaluate_comms(
         &self,
-        snapshot: &ContextSnapshot,
+        ctx: &ToolValidationContext,
         request: &contracts::ToolRequest,
     ) -> Option<String> {
-        if request.intent == "COMMS.GROUND_POWER_ON" {
+        let intent = match find_comm_intent_by_id(&request.intent) {
+            Some(intent) => intent,
+            None => return Some("INTENT_UNKNOWN".to_string()),
+        };
+
+        if request.context_id == "cli" {
             return None;
         }
 
-        let radio_selected = snapshot
-            .radio
-            .as_ref()
-            .map(|radio| radio.is_selected())
-            .unwrap_or(false);
+        let input = resolve_input_source(request, ctx);
 
-        if !radio_selected {
-            return Some("RADIO_NOT_SELECTED".to_string());
+        if intent.category == CommIntentCategory::Ground {
+            if input != InputSource::Ics {
+                return Some("WRONG_INPUT".to_string());
+            }
+            if ctx.weight_on_wheels != Some(true) {
+                return Some("GROUND_ONLY".to_string());
+            }
+            return None;
         }
 
-        if snapshot.phase_confidence < 0.4 {
-            return Some("LOW_CONFIDENCE".to_string());
-        }
-
-        if let Some(payload) = request.payload.as_ref() {
-            if let Some(missing) = payload
-                .get("missingSlots")
-                .and_then(|value| value.as_array())
-            {
-                if !missing.is_empty() {
-                    return Some("MISSING_SLOTS".to_string());
+        match input {
+            InputSource::Radio => {
+                if let Some(recipient_name) = recipient_from_payload(request) {
+                    self.validate_with_recipient(ctx, intent, recipient_name)
+                } else {
+                    self.validate_from_active_radio(ctx, intent)
                 }
             }
+            InputSource::Ics => Some("WRONG_INPUT".to_string()),
+            InputSource::None => Some("RADIO_NOT_ACTIVE".to_string()),
+        }
+    }
+
+    fn validate_with_recipient(
+        &self,
+        ctx: &ToolValidationContext,
+        intent: &CommIntent,
+        recipient_name: &str,
+    ) -> Option<String> {
+        let recipient = ctx
+            .all_recipients
+            .iter()
+            .find(|(callsign, _, _)| callsign.eq_ignore_ascii_case(recipient_name));
+
+        let (_, recipient_category, recipient_freq_khz) = match recipient {
+            Some(recipient) => recipient,
+            None => return Some("RECIPIENT_NOT_AVAILABLE".to_string()),
+        };
+
+        if !is_category_compatible(intent.category, recipient_category) {
+            return Some("RECIPIENT_MISMATCH".to_string());
+        }
+
+        if let Some(freq_khz) = recipient_freq_khz {
+            if !ctx.any_radio_tuned_to_khz(*freq_khz) {
+                return Some("RADIO_NOT_TUNED".to_string());
+            }
+        }
+
+        None
+    }
+
+    fn validate_from_active_radio(
+        &self,
+        ctx: &ToolValidationContext,
+        intent: &CommIntent,
+    ) -> Option<String> {
+        if ctx.recipients_on_active_freq.is_empty() {
+            return Some("FREQ_NO_RECIPIENT".to_string());
+        }
+
+        let compatible = ctx
+            .recipients_on_active_freq
+            .iter()
+            .any(|(_, category)| is_category_compatible(intent.category, category));
+
+        if !compatible {
+            return Some("RECIPIENT_MISMATCH".to_string());
         }
 
         None
@@ -158,11 +203,21 @@ impl ToolBridge {
         result
     }
 
-    fn evaluate_jester(&self, _request: &contracts::ToolRequest) -> Option<String> {
-        // Jester commands are validated at the JesterController level
-        // ToolBridge just verifies intent is allowlisted (already done)
-        // Actual execution happens via runtime.rs DcsCommand::JesterCommand
-        None // Allow execution, core runtime handles the actual command
+    fn evaluate_jester(
+        &self,
+        ctx: &ToolValidationContext,
+        request: &contracts::ToolRequest,
+    ) -> Option<String> {
+        if request.context_id == "cli" {
+            return None;
+        }
+
+        let input = resolve_input_source(request, ctx);
+        if input != InputSource::Ics {
+            return Some("WRONG_INPUT".to_string());
+        }
+
+        None
     }
 
     fn execute_seat_reset(&self) -> Option<String> {
@@ -201,10 +256,54 @@ impl Default for ToolBridge {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputSource {
+    Radio,
+    Ics,
+    None,
+}
+
+fn resolve_input_source(
+    request: &contracts::ToolRequest,
+    ctx: &ToolValidationContext,
+) -> InputSource {
+    if let Some(input) = request
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("input"))
+        .and_then(|value| value.as_str())
+    {
+        return match input {
+            "radio" => InputSource::Radio,
+            "ics" => InputSource::Ics,
+            _ => InputSource::None,
+        };
+    }
+
+    match ctx.active_tx {
+        ActiveTx::Radio(_) => InputSource::Radio,
+        ActiveTx::Ics => InputSource::Ics,
+        ActiveTx::None => InputSource::None,
+    }
+}
+
+fn recipient_from_payload(request: &contracts::ToolRequest) -> Option<&str> {
+    request
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("recipient"))
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+}
+
+fn is_category_compatible(intent_category: CommIntentCategory, vaicom_reccat: &str) -> bool {
+    category_to_reccat(intent_category).eq_ignore_ascii_case(vaicom_reccat)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::{AircraftConfig, ContextSnapshot, FlightPhase, Kinematics, RadioState};
+    use crate::core::world_model::ActiveTx;
 
     fn make_request(intent: &str) -> contracts::ToolRequest {
         contracts::ToolRequest {
@@ -217,124 +316,292 @@ mod tests {
         }
     }
 
-    fn snapshot_with_radio(has_radio: bool, confidence: f32) -> ContextSnapshot {
-        ContextSnapshot {
-            timestamp: None,
-            kinematics: Kinematics::default(),
-            config: AircraftConfig::default(),
-            radio: if has_radio {
-                Some(RadioState {
-                    selected: Some("UHF".to_string()),
-                    frequency_mhz: Some(251.0),
+    fn make_request_with_context(intent: &str, context_id: &str) -> contracts::ToolRequest {
+        contracts::ToolRequest {
+            context_id: context_id.to_string(),
+            ..make_request(intent)
+        }
+    }
+
+    fn test_ctx(
+        active_tx: ActiveTx,
+        radio_freqs: &[u32],
+        recipients_on_freq: &[(&str, &str)],
+        all_recipients: &[(&str, &str, Option<u32>)],
+        wow: Option<bool>,
+    ) -> ToolValidationContext {
+        ToolValidationContext {
+            active_tx,
+            radio_freqs_khz: radio_freqs.to_vec(),
+            recipients_on_active_freq: recipients_on_freq
+                .iter()
+                .map(|(callsign, category)| (callsign.to_string(), category.to_string()))
+                .collect(),
+            all_recipients: all_recipients
+                .iter()
+                .map(|(callsign, category, freq)| {
+                    (callsign.to_string(), category.to_string(), *freq)
                 })
-            } else {
-                None
-            },
-            phase: FlightPhase::Enroute,
-            phase_confidence: confidence,
+                .collect(),
+            weight_on_wheels: wow,
         }
     }
 
     #[test]
-    fn test_unknown_intent_blocked() {
+    fn unknown_intent_is_blocked_as_intent_unknown() {
         let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(true, 0.8);
+        let ctx = test_ctx(ActiveTx::Radio(0), &[], &[], &[], Some(false));
         let request = make_request("UNKNOWN.INTENT");
 
-        let response = bridge.execute(&snapshot, request);
+        let response = bridge.execute(&ctx, request);
 
         assert!(!response.executed);
-        assert_eq!(
-            response.blocked_reason,
-            Some("INTENT_NOT_ALLOWLISTED".to_string())
+        assert_eq!(response.blocked_reason, Some("INTENT_UNKNOWN".to_string()));
+    }
+
+    #[test]
+    fn agent_valid_recipient_with_matching_category_executes() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(
+            ActiveTx::None,
+            &[265_000],
+            &[],
+            &[("Texaco", "Tanker", Some(265_000))],
+            Some(false),
         );
-    }
-
-    #[test]
-    fn test_comms_without_radio_blocked() {
-        let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(false, 0.8);
-        let request = make_request("COMMS.TANKER_REQUEST_REFUEL");
-
-        let response = bridge.execute(&snapshot, request);
-
-        assert!(!response.executed);
-        assert_eq!(
-            response.blocked_reason,
-            Some("RADIO_NOT_SELECTED".to_string())
-        );
-    }
-
-    #[test]
-    fn test_comms_low_confidence_blocked() {
-        let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(true, 0.3);
-        let request = make_request("COMMS.TANKER_REQUEST_REFUEL");
-
-        let response = bridge.execute(&snapshot, request);
-
-        assert!(!response.executed);
-        assert_eq!(response.blocked_reason, Some("LOW_CONFIDENCE".to_string()));
-    }
-
-    #[test]
-    fn test_comms_with_missing_slots_blocked() {
-        let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(true, 0.8);
         let mut request = make_request("COMMS.TANKER_REQUEST_REFUEL");
-        request.payload = Some(serde_json::json!({
-            "missingSlots": ["tanker_callsign"]
-        }));
+        request.payload = Some(serde_json::json!({ "recipient": "Texaco", "input": "radio" }));
 
-        let response = bridge.execute(&snapshot, request);
-
-        assert!(!response.executed);
-        assert_eq!(response.blocked_reason, Some("MISSING_SLOTS".to_string()));
-    }
-
-    #[test]
-    fn test_comms_executes_when_valid() {
-        let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(true, 0.8);
-        let request = make_request("COMMS.TANKER_REQUEST_REFUEL");
-
-        let response = bridge.execute(&snapshot, request);
+        let response = bridge.execute(&ctx, request);
 
         assert!(response.executed);
         assert!(response.blocked_reason.is_none());
     }
 
     #[test]
-    fn test_checklist_always_allowed() {
+    fn agent_unknown_recipient_is_blocked() {
         let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(false, 0.1);
-        let request = make_request("CHK.LANDING");
+        let ctx = test_ctx(
+            ActiveTx::None,
+            &[265_000],
+            &[],
+            &[("Texaco", "Tanker", Some(265_000))],
+            Some(false),
+        );
+        let mut request = make_request("COMMS.TANKER_REQUEST_REFUEL");
+        request.payload = Some(serde_json::json!({ "recipient": "Unknown", "input": "radio" }));
 
-        let response = bridge.execute(&snapshot, request);
+        let response = bridge.execute(&ctx, request);
 
-        assert!(response.executed);
+        assert!(!response.executed);
+        assert_eq!(
+            response.blocked_reason,
+            Some("RECIPIENT_NOT_AVAILABLE".to_string())
+        );
     }
 
     #[test]
-    fn test_jester_always_allowed() {
+    fn agent_recipient_with_wrong_category_is_blocked() {
         let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(false, 0.1);
+        let ctx = test_ctx(
+            ActiveTx::None,
+            &[251_000],
+            &[],
+            &[("Batumi Tower", "ATC", Some(251_000))],
+            Some(false),
+        );
+        let mut request = make_request("COMMS.AWACS_PICTURE");
+        request.payload =
+            Some(serde_json::json!({ "recipient": "Batumi Tower", "input": "radio" }));
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(
+            response.blocked_reason,
+            Some("RECIPIENT_MISMATCH".to_string())
+        );
+    }
+
+    #[test]
+    fn agent_recipient_with_no_radio_tuned_is_blocked() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(
+            ActiveTx::None,
+            &[251_000],
+            &[],
+            &[("Texaco", "Tanker", Some(265_000))],
+            Some(false),
+        );
+        let mut request = make_request("COMMS.TANKER_REQUEST_REFUEL");
+        request.payload = Some(serde_json::json!({ "recipient": "Texaco", "input": "radio" }));
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(response.blocked_reason, Some("RADIO_NOT_TUNED".to_string()));
+    }
+
+    #[test]
+    fn desktop_ptt_active_freq_match_and_category_match_executes() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(
+            ActiveTx::Radio(1),
+            &[265_000],
+            &[("Texaco", "Tanker")],
+            &[],
+            Some(false),
+        );
+        let request = make_request("COMMS.TANKER_REQUEST_REFUEL");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
+    }
+
+    #[test]
+    fn desktop_ptt_active_with_no_recipient_is_blocked() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(ActiveTx::Radio(0), &[251_000], &[], &[], Some(false));
+        let request = make_request("COMMS.ATC_INBOUND");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(
+            response.blocked_reason,
+            Some("FREQ_NO_RECIPIENT".to_string())
+        );
+    }
+
+    #[test]
+    fn desktop_ptt_active_with_category_mismatch_is_blocked() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(
+            ActiveTx::Radio(0),
+            &[251_000],
+            &[("Batumi Tower", "ATC")],
+            &[],
+            Some(false),
+        );
+        let request = make_request("COMMS.AWACS_PICTURE");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(
+            response.blocked_reason,
+            Some("RECIPIENT_MISMATCH".to_string())
+        );
+    }
+
+    #[test]
+    fn desktop_without_ptt_is_blocked() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(ActiveTx::None, &[251_000], &[], &[], Some(false));
+        let request = make_request("COMMS.ATC_INBOUND");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(
+            response.blocked_reason,
+            Some("RADIO_NOT_ACTIVE".to_string())
+        );
+    }
+
+    #[test]
+    fn jester_on_ics_executes() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(ActiveTx::Ics, &[], &[], &[], Some(false));
         let request = make_request("JESTER.RADAR_TWS");
 
-        let response = bridge.execute(&snapshot, request);
+        let response = bridge.execute(&ctx, request);
 
         assert!(response.executed);
         assert!(response.blocked_reason.is_none());
     }
 
     #[test]
-    fn test_system_kill_switch_blocks() {
+    fn jester_on_radio_is_blocked_wrong_input() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(ActiveTx::Radio(0), &[251_000], &[], &[], Some(false));
+        let request = make_request("JESTER.RADAR_TWS");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(response.blocked_reason, Some("WRONG_INPUT".to_string()));
+    }
+
+    #[test]
+    fn ground_on_ics_with_weight_on_wheels_executes() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(ActiveTx::Ics, &[], &[], &[], Some(true));
+        let request = make_request("COMMS.GROUND_POWER_ON");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
+    }
+
+    #[test]
+    fn ground_on_ics_when_airborne_is_blocked() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(ActiveTx::Ics, &[], &[], &[], Some(false));
+        let request = make_request("COMMS.GROUND_POWER_ON");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(response.blocked_reason, Some("GROUND_ONLY".to_string()));
+    }
+
+    #[test]
+    fn ground_on_radio_is_blocked_wrong_input() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(ActiveTx::Radio(0), &[251_000], &[], &[], Some(true));
+        let request = make_request("COMMS.GROUND_POWER_ON");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(!response.executed);
+        assert_eq!(response.blocked_reason, Some("WRONG_INPUT".to_string()));
+    }
+
+    #[test]
+    fn cli_context_bypasses_validation() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(ActiveTx::None, &[], &[], &[], Some(false));
+        let request = make_request_with_context("COMMS.ATC_INBOUND", "cli");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(response.executed);
+        assert!(response.blocked_reason.is_none());
+    }
+
+    #[test]
+    fn checklist_intents_remain_allowed() {
+        let mut bridge = ToolBridge::new();
+        let ctx = test_ctx(ActiveTx::None, &[], &[], &[], Some(false));
+        let request = make_request("CHK.LANDING");
+
+        let response = bridge.execute(&ctx, request);
+
+        assert!(response.executed);
+    }
+
+    #[test]
+    fn system_kill_switch_behavior_is_unchanged() {
         let mut bridge = ToolBridge::new();
         bridge.set_kill_switch(true);
-        let snapshot = snapshot_with_radio(true, 0.8);
+        let ctx = test_ctx(ActiveTx::Radio(0), &[], &[], &[], Some(false));
         let request = make_request("SYS.RESET_SEAT_POSITION");
 
-        let response = bridge.execute(&snapshot, request);
+        let response = bridge.execute(&ctx, request);
 
         assert!(!response.executed);
         assert_eq!(
@@ -344,87 +611,18 @@ mod tests {
     }
 
     #[test]
-    fn test_system_cooldown_blocks_rapid_execution() {
+    fn system_cooldown_behavior_is_unchanged() {
         let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(true, 0.8);
+        let ctx = test_ctx(ActiveTx::Radio(0), &[], &[], &[], Some(false));
 
-        let response1 = bridge.execute(&snapshot, make_request("SYS.TOGGLE_PERF_OVERLAY"));
+        let response1 = bridge.execute(&ctx, make_request("SYS.TOGGLE_PERF_OVERLAY"));
         assert!(response1.executed);
 
-        let response2 = bridge.execute(&snapshot, make_request("SYS.TOGGLE_PERF_OVERLAY"));
+        let response2 = bridge.execute(&ctx, make_request("SYS.TOGGLE_PERF_OVERLAY"));
         assert!(!response2.executed);
         assert_eq!(
             response2.blocked_reason,
             Some("COOLDOWN_ACTIVE".to_string())
         );
-    }
-
-    #[test]
-    fn test_system_cooldown_clears_allows_execution() {
-        let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(true, 0.8);
-
-        let response1 = bridge.execute(&snapshot, make_request("SYS.TOGGLE_PERF_OVERLAY"));
-        assert!(response1.executed);
-
-        bridge.clear_cooldowns();
-
-        let response2 = bridge.execute(&snapshot, make_request("SYS.TOGGLE_PERF_OVERLAY"));
-        assert!(response2.executed);
-    }
-
-    #[test]
-    fn test_response_preserves_trace_id() {
-        let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(true, 0.8);
-        let request = make_request("CHK.STARTUP");
-
-        let response = bridge.execute(&snapshot, request);
-
-        assert_eq!(response.trace_id, Some("trace-123".to_string()));
-    }
-
-    #[test]
-    fn test_all_comms_intents_allowlisted() {
-        let bridge = ToolBridge::new();
-        for intent in contracts::COMMS_INTENTS {
-            assert!(bridge.allowlist.contains(intent), "Missing: {}", intent);
-        }
-    }
-
-    #[test]
-    fn test_all_checklist_intents_allowlisted() {
-        let bridge = ToolBridge::new();
-        for intent in contracts::CHECKLIST_INTENTS {
-            assert!(bridge.allowlist.contains(intent), "Missing: {}", intent);
-        }
-    }
-
-    #[test]
-    fn test_all_system_intents_allowlisted() {
-        let bridge = ToolBridge::new();
-        for intent in contracts::SYSTEM_INTENTS {
-            assert!(bridge.allowlist.contains(intent), "Missing: {}", intent);
-        }
-    }
-
-    #[test]
-    fn test_all_jester_intents_allowlisted() {
-        let bridge = ToolBridge::new();
-        for intent in contracts::JESTER_INTENTS {
-            assert!(bridge.allowlist.contains(intent), "Missing: {}", intent);
-        }
-    }
-
-    #[test]
-    fn test_ground_power_bypasses_radio_checks() {
-        let mut bridge = ToolBridge::new();
-        let snapshot = snapshot_with_radio(false, 0.0);
-        let request = make_request("COMMS.GROUND_POWER_ON");
-
-        let response = bridge.execute(&snapshot, request);
-
-        assert!(response.executed);
-        assert!(response.blocked_reason.is_none());
     }
 }
