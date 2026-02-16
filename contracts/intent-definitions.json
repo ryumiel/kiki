@@ -54,7 +54,7 @@
       }
     },
     {
-      "id": "COMMS.TANKER_DISCONNECT",
+      "id": "COMMS.TANKER_REFUELING_COMPLETE",
       "category": "comms",
       "triggers": ["disconnect", "abort refueling", "breakaway"],
       "goldLines": {
@@ -106,20 +106,7 @@
       }
     },
     {
-      "id": "COMMS.CASE_I_INITIAL",
-      "category": "comms",
-      "triggers": ["initial", "see you at 10"],
-      "goldLines": {
-        "dcs": "{CARRIER}, {CALLSIGN}, initial."
-      },
-      "slots": {
-        "required": ["carrier_name", "own_callsign"],
-        "recommended": [],
-        "optional": ["side"]
-      }
-    },
-    {
-      "id": "COMMS.TOWER_TAKEOFF_REQUEST",
+      "id": "COMMS.ATC_TOWER_REQUEST_TAKEOFF",
       "category": "comms",
       "triggers": ["request takeoff", "ready for departure"],
       "goldLines": {
@@ -145,7 +132,7 @@
       }
     },
     {
-      "id": "COMMS.WINGMAN_ENGAGE_BANDITS",
+      "id": "COMMS.WINGMAN_ATTACK",
       "category": "comms",
       "triggers": ["engage bandits", "cover me"],
       "goldLines": {
