@@ -64,7 +64,7 @@ impl VrOverlay {
 
     /// Tick auto-dismiss timers. Returns `true` if any widget expired.
     pub fn tick(&mut self) -> bool {
-        self.bridge.as_mut().map_or(false, |b| b.tick())
+        self.bridge.as_mut().is_some_and(|b| b.tick())
     }
 
     pub fn is_enabled(&self) -> bool {

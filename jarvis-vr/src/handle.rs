@@ -114,6 +114,7 @@ impl VrOverlayHandle {
     /// Send an overlay payload to the VrOverlay thread.
     ///
     /// Returns an error if the channel is full or the thread has exited.
+    #[allow(clippy::result_large_err)]
     pub fn send(&self, payload: OverlayPayload) -> Result<(), mpsc::TrySendError<OverlayPayload>> {
         self.tx.try_send(payload)
     }
