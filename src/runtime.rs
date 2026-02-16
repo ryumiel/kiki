@@ -19,7 +19,7 @@ use crate::contracts::{
     OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION,
 };
 use crate::core::world_model::{ToolValidationContext, WorldModel};
-use crate::dcs_lua::{DcsCommand, DcsEvent, DcsLuaServer};
+use crate::dcs_lua::{DcsCommand, DcsEvent, DcsLuaServer, TelemetryPayload};
 use crate::ingest::IngestCoordinator;
 use crate::logging::EventLogger;
 use crate::overlay::{Overlay, OverlayCard};
@@ -225,6 +225,7 @@ impl CoreRuntime {
         broadcast::Sender<OverlayPayload>,
         broadcast::Sender<TranscriptEvent>,
         broadcast::Sender<String>,
+        mpsc::Receiver<TelemetryPayload>,
     ) {
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let (radio_message_tx, mut radio_message_rx) = mpsc::channel::<RadioMessage>(32);
@@ -373,12 +374,14 @@ impl CoreRuntime {
             http_shutdown,
         )));
 
+        let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
         let dcs_lua_shutdown = shutdown_rx.resubscribe();
         let dcs_lua_radio_tx = radio_message_tx.clone();
         handles.push(tokio::spawn(run_dcs_lua_server(
             dcs_lua_shutdown,
             dcs_lua_radio_tx,
             dcs_lua_command_rx,
+            lua_telemetry_tx,
         )));
 
         (
@@ -389,6 +392,7 @@ impl CoreRuntime {
             overlay_tx,
             transcript_tx,
             agent_status_tx,
+            lua_telemetry_rx,
         )
     }
 
@@ -396,7 +400,7 @@ impl CoreRuntime {
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> Vec<JoinHandle<()>> {
-        let (_, _, handles, _, _, _, _) = Self::start_with_runtime(config, shutdown_rx).await;
+        let (_, _, handles, _, _, _, _, _) = Self::start_with_runtime(config, shutdown_rx).await;
         handles
     }
 }
@@ -1032,6 +1036,7 @@ async fn run_dcs_lua_server(
     shutdown: broadcast::Receiver<()>,
     radio_tx: mpsc::Sender<RadioMessage>,
     command_rx: mpsc::Receiver<DcsCommand>,
+    telemetry_tx: mpsc::Sender<TelemetryPayload>,
 ) {
     let (event_tx, mut event_rx) = mpsc::channel::<DcsEvent>(32);
 
@@ -1090,14 +1095,13 @@ async fn run_dcs_lua_server(
                     .mach_number
                     .map(|v| format!("{:.2}", v))
                     .unwrap_or_else(|| "N/A".to_string());
-                let time = payload
-                    .model_time_s
-                    .map(|v| format!("{:.1}", v))
-                    .unwrap_or_else(|| "N/A".to_string());
                 println!(
-                    "[DCS-Lua] Telemetry: IAS={} kts, VS={} fpm, Mach={}, Time={}s",
-                    ias, vs, mach, time
+                    "[DCS-Lua] Telemetry: IAS={}kt VS={}fpm Mach={}",
+                    ias, vs, mach
                 );
+                if let Err(e) = telemetry_tx.send(payload).await {
+                    eprintln!("[DCS-Lua] Failed to send telemetry: {}", e);
+                }
             }
         }
     }
