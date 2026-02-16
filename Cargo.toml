@@ -38,6 +38,7 @@ tracing = "0.1.44"
 ringbuf = "0.4"
 base64 = "0.22"
 parking_lot = "0.12"
+ureq = { version = "3", features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["winuser"] }
