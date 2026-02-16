@@ -1077,6 +1077,28 @@ async fn run_dcs_lua_server(
                     })
                     .await;
             }
+            DcsEvent::Telemetry { payload } => {
+                let ias = payload
+                    .indicated_airspeed_kt
+                    .map(|v| format!("{:.0}", v))
+                    .unwrap_or_else(|| "N/A".to_string());
+                let vs = payload
+                    .vertical_speed_fpm
+                    .map(|v| format!("{:.0}", v))
+                    .unwrap_or_else(|| "N/A".to_string());
+                let mach = payload
+                    .mach_number
+                    .map(|v| format!("{:.2}", v))
+                    .unwrap_or_else(|| "N/A".to_string());
+                let time = payload
+                    .model_time_s
+                    .map(|v| format!("{:.1}", v))
+                    .unwrap_or_else(|| "N/A".to_string());
+                println!(
+                    "[DCS-Lua] Telemetry: IAS={} kts, VS={} fpm, Mach={}, Time={}s",
+                    ias, vs, mach, time
+                );
+            }
         }
     }
 

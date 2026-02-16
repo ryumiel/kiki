@@ -71,6 +71,7 @@ pub enum DcsEvent {
     MissionChange { payload: MissionChangePayload },
     SimulationStop { payload: serde_json::Value },
     Message { payload: MessagePayload },
+    Telemetry { payload: TelemetryPayload },
     Response(DcsResponse),
 }
 
@@ -102,6 +103,18 @@ pub struct MessagePayload {
     pub message_type: Option<String>,
     #[serde(default)]
     pub frequency_hz: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TelemetryPayload {
+    #[serde(default)]
+    pub indicated_airspeed_kt: Option<f64>,
+    #[serde(default)]
+    pub vertical_speed_fpm: Option<f64>,
+    #[serde(default)]
+    pub mach_number: Option<f64>,
+    #[serde(default)]
+    pub model_time_s: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -252,5 +265,55 @@ mod tests {
             }
             _ => panic!("Expected Message event"),
         }
+    }
+
+    #[test]
+    fn deserialize_telemetry() {
+        let json = r#"{"type":"telemetry","payload":{"indicated_airspeed_kt":293.0,"vertical_speed_fpm":-500.0,"mach_number":0.82,"model_time_s":3456.7}}"#;
+        let event: DcsEvent = serde_json::from_str(json).unwrap();
+
+        match event {
+            DcsEvent::Telemetry { payload } => {
+                assert_eq!(payload.indicated_airspeed_kt, Some(293.0));
+                assert_eq!(payload.vertical_speed_fpm, Some(-500.0));
+                assert_eq!(payload.mach_number, Some(0.82));
+                assert_eq!(payload.model_time_s, Some(3456.7));
+            }
+            _ => panic!("Expected Telemetry event"),
+        }
+    }
+
+    #[test]
+    fn deserialize_telemetry_partial() {
+        let json = r#"{"type":"telemetry","payload":{"indicated_airspeed_kt":250.0,"vertical_speed_fpm":100.0}}"#;
+        let event: DcsEvent = serde_json::from_str(json).unwrap();
+
+        match event {
+            DcsEvent::Telemetry { payload } => {
+                assert_eq!(payload.indicated_airspeed_kt, Some(250.0));
+                assert_eq!(payload.vertical_speed_fpm, Some(100.0));
+                assert_eq!(payload.mach_number, None);
+                assert_eq!(payload.model_time_s, None);
+            }
+            _ => panic!("Expected Telemetry event"),
+        }
+    }
+
+    #[test]
+    fn deserialize_existing_events_no_regression() {
+        // Verify Hello still works
+        let hello_json = r#"{"type":"hello","version":"1.0.0","source":"dcs"}"#;
+        let hello_event: DcsEvent = serde_json::from_str(hello_json).unwrap();
+        assert!(matches!(hello_event, DcsEvent::Hello(_)));
+
+        // Verify MissionChange still works
+        let mission_json = r#"{"type":"mission_change","payload":{"mission_name":"Test"}}"#;
+        let mission_event: DcsEvent = serde_json::from_str(mission_json).unwrap();
+        assert!(matches!(mission_event, DcsEvent::MissionChange { .. }));
+
+        // Verify Message still works
+        let message_json = r#"{"type":"message","payload":{"text":"Test message"}}"#;
+        let message_event: DcsEvent = serde_json::from_str(message_json).unwrap();
+        assert!(matches!(message_event, DcsEvent::Message { .. }));
     }
 }
