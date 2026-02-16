@@ -7,8 +7,30 @@ import { encodeBinaryAudioFrame, MSG_TYPE_AUDIO_DATA } from "../transport/binary
 export type ToolRequestCallback = (request: ToolRequest) => void;
 export type ToolResponseHandler = (response: ToolResponse) => void;
 
+/**
+ * Determines the input source ("radio" or "ics") for an intent.
+ * 
+ * Priority:
+ * 1. If intent starts with "JESTER." → "ics"
+ * 2. If intent starts with "COMMS.GROUND_" → "ics"
+ * 3. Otherwise → "radio"
+ */
+export function determineInputSource(intent: Intent): "radio" | "ics" {
+  const intentStr = intent as string;
+  
+  if (intentStr.startsWith("JESTER.")) {
+    return "ics";
+  }
+  
+  if (intentStr.startsWith("COMMS.GROUND_")) {
+    return "ics";
+  }
+  
+  return "radio";
+}
+
 type InternalToolResponse = Omit<ToolResponse, "blockedReason"> & {
-  blockedReason?: BlockedReason | "CORE_UNAVAILABLE" | "TIMEOUT" | null;
+  blockedReason?: BlockedReason | "CORE_UNAVAILABLE" | "TIMEOUT" | "INTENT_NOT_ALLOWLISTED" | "RADIO_NOT_SELECTED" | "FREQ_MISMATCH" | null;
 };
 
 type PendingRequest = {
@@ -114,10 +136,16 @@ export class AgentCoordinator {
     }
 
     const traceId = randomUUID();
+    const inputSource = determineInputSource(intent);
+    const payload = {
+      ...args,
+      input: inputSource,
+    };
+    
     const request: ToolRequest = {
       version: CONTRACT_VERSION,
       intent,
-      payload: args,
+      payload,
       contextId: "xai-voice",
       traceId,
       timestamp: new Date().toISOString(),
@@ -144,7 +172,7 @@ export class AgentCoordinator {
         })
       );
 
-      console.log(`[AgentCoordinator] Sent tool request: ${intent}`, args);
+      console.log(`[AgentCoordinator] Sent tool request: ${intent}`, payload);
     });
   }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import WebSocket from "ws";
-import { AgentCoordinator } from "./coordinator";
+import { AgentCoordinator, determineInputSource } from "./coordinator";
 import { CONTRACT_VERSION } from "../contracts/index";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
 
@@ -204,6 +204,103 @@ describe("AgentCoordinator", () => {
       expect(parsed.type).toBe("tool_request");
       expect(parsed.payload.intent).toBe("COMMS.TANKER_REQUEST_REFUEL");
       expect(parsed.payload.context_id).toBe("test-context");
+    });
+  });
+
+  describe("determineInputSource", () => {
+    it("returns 'ics' for JESTER intents", () => {
+      expect(determineInputSource("JESTER.RADAR_TWS")).toBe("ics");
+      expect(determineInputSource("JESTER.WEAPON_PHOENIX")).toBe("ics");
+      expect(determineInputSource("JESTER.NAV_TACAN")).toBe("ics");
+    });
+
+    it("returns 'ics' for COMMS.GROUND_ intents", () => {
+      expect(determineInputSource("COMMS.GROUND_POWER_ON")).toBe("ics");
+      expect(determineInputSource("COMMS.GROUND_POWER_OFF")).toBe("ics");
+      expect(determineInputSource("COMMS.GROUND_CHOCKS_PLACE")).toBe("ics");
+      expect(determineInputSource("COMMS.GROUND_REARM")).toBe("ics");
+    });
+
+    it("returns 'radio' for other COMMS intents", () => {
+      expect(determineInputSource("COMMS.TANKER_REQUEST_REFUEL")).toBe("radio");
+      expect(determineInputSource("COMMS.AWACS_DECLARE")).toBe("radio");
+      expect(determineInputSource("COMMS.ATC_INBOUND")).toBe("radio");
+      expect(determineInputSource("COMMS.MARSHAL_CHECKIN")).toBe("radio");
+    });
+
+    it("returns 'radio' for CHECKLIST intents", () => {
+      expect(determineInputSource("CHK.STARTUP")).toBe("radio");
+      expect(determineInputSource("CHK.LANDING")).toBe("radio");
+    });
+
+    it("returns 'radio' for SYSTEM intents", () => {
+      expect(determineInputSource("SYS.RESET_SEAT_POSITION")).toBe("radio");
+      expect(determineInputSource("SYS.TOGGLE_PERF_OVERLAY")).toBe("radio");
+    });
+  });
+
+  describe("sendToolRequest with payload.input", () => {
+    it("includes input='ics' for JESTER intents", async () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+
+      const promise = coordinator.sendToolRequest("JESTER.RADAR_TWS", {});
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sentData = mockSend.mock.calls[0][0];
+      const parsed = JSON.parse(sentData);
+      
+      expect(parsed.type).toBe("tool_request");
+      expect(parsed.payload.intent).toBe("JESTER.RADAR_TWS");
+      expect(parsed.payload.payload.input).toBe("ics");
+    });
+
+    it("includes input='ics' for COMMS.GROUND_ intents", async () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+
+      const promise = coordinator.sendToolRequest("COMMS.GROUND_POWER_ON", { recipient: "Ground Crew" });
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sentData = mockSend.mock.calls[0][0];
+      const parsed = JSON.parse(sentData);
+      
+      expect(parsed.type).toBe("tool_request");
+      expect(parsed.payload.intent).toBe("COMMS.GROUND_POWER_ON");
+      expect(parsed.payload.payload.input).toBe("ics");
+      expect(parsed.payload.payload.recipient).toBe("Ground Crew");
+    });
+
+    it("includes input='radio' for other COMMS intents", async () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+
+      const promise = coordinator.sendToolRequest("COMMS.TANKER_REQUEST_REFUEL", { recipient: "Texaco" });
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sentData = mockSend.mock.calls[0][0];
+      const parsed = JSON.parse(sentData);
+      
+      expect(parsed.type).toBe("tool_request");
+      expect(parsed.payload.intent).toBe("COMMS.TANKER_REQUEST_REFUEL");
+      expect(parsed.payload.payload.input).toBe("radio");
+      expect(parsed.payload.payload.recipient).toBe("Texaco");
+    });
+
+    it("preserves existing payload fields when adding input", async () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+
+      const promise = coordinator.sendToolRequest("COMMS.ATC_INBOUND", {
+        recipient: "Batumi Tower",
+        callsign: "Enfield 1-1",
+        position: "10 miles south",
+      });
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sentData = mockSend.mock.calls[0][0];
+      const parsed = JSON.parse(sentData);
+      
+      expect(parsed.payload.payload.input).toBe("radio");
+      expect(parsed.payload.payload.recipient).toBe("Batumi Tower");
+      expect(parsed.payload.payload.callsign).toBe("Enfield 1-1");
+      expect(parsed.payload.payload.position).toBe("10 miles south");
     });
   });
 });
