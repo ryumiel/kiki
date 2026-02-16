@@ -117,6 +117,8 @@ enum Commands {
 
 #[tokio::main]
 async fn main() {
+    naval_aviation_core::logging::init_logging();
+
     let args = Args::parse();
     let client = CoreClient::new(&args.host, args.port);
 
