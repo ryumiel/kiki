@@ -30,7 +30,7 @@ describe("recognizeIntent", () => {
     it("matches disconnect", () => {
       const result = recognizeIntent("Arco, disconnecting");
       expect(result).not.toBeNull();
-      expect(result!.intent).toBe("COMMS.TANKER_DISCONNECT");
+      expect(result!.intent).toBe("COMMS.TANKER_REFUELING_COMPLETE");
     });
 
     it("matches AWACS declare", () => {
@@ -48,7 +48,7 @@ describe("recognizeIntent", () => {
     it("matches tower takeoff", () => {
       const result = recognizeIntent("Tower, Viper 1, request takeoff");
       expect(result).not.toBeNull();
-      expect(result!.intent).toBe("COMMS.TOWER_TAKEOFF_REQUEST");
+      expect(result!.intent).toBe("COMMS.ATC_TOWER_REQUEST_TAKEOFF");
     });
 
     it("matches wingman rejoin", () => {
@@ -60,7 +60,7 @@ describe("recognizeIntent", () => {
     it("matches wingman engage", () => {
       const result = recognizeIntent("Two, engage bandits");
       expect(result).not.toBeNull();
-      expect(result!.intent).toBe("COMMS.WINGMAN_ENGAGE_BANDITS");
+      expect(result!.intent).toBe("COMMS.WINGMAN_ATTACK");
     });
   });
 

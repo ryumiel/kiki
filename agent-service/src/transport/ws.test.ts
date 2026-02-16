@@ -179,14 +179,13 @@ describe("IPC Protocol", () => {
         "COMMS.BALL_CALL",
         "COMMS.MARSHAL_CHECKIN",
         "COMMS.TANKER_READY_PRECONTACT",
-        "COMMS.TANKER_DISCONNECT",
+        "COMMS.TANKER_REFUELING_COMPLETE",
         "COMMS.AWACS_DECLARE",
         "COMMS.AWACS_PICTURE",
         "COMMS.ATC_INBOUND",
-        "COMMS.CASE_I_INITIAL",
-        "COMMS.TOWER_TAKEOFF_REQUEST",
+        "COMMS.ATC_TOWER_REQUEST_TAKEOFF",
         "COMMS.WINGMAN_REJOIN",
-        "COMMS.WINGMAN_ENGAGE_BANDITS",
+        "COMMS.WINGMAN_ATTACK",
         "COMMS.GROUND_POWER_ON",
       ];
 
@@ -197,16 +196,17 @@ describe("IPC Protocol", () => {
 
     it("includes all blocked reasons", () => {
       const expectedReasons = [
-        "RADIO_NOT_SELECTED",
-        "FREQ_MISMATCH",
+        "INTENT_UNKNOWN",
+        "RADIO_NOT_ACTIVE",
+        "RADIO_NOT_TUNED",
+        "FREQ_NO_RECIPIENT",
         "RECIPIENT_NOT_AVAILABLE",
-        "LOW_CONFIDENCE",
+        "RECIPIENT_MISMATCH",
+        "WRONG_INPUT",
+        "GROUND_ONLY",
         "COOLDOWN_ACTIVE",
         "KILL_SWITCH_ENABLED",
-        "INTENT_NOT_ALLOWLISTED",
         "NOT_IMPLEMENTED",
-        "INVALID_PAYLOAD",
-        "MISSING_SLOTS",
       ];
 
       expectedReasons.forEach((reason) => {
