@@ -899,9 +899,18 @@ fn main() {
 
             let bridge_connect = bridge_client.clone();
             tauri::async_runtime::spawn(async move {
-                let mut client = bridge_connect.lock().await;
-                if client.connect("ws://localhost:8080/audio").await.is_err() {
-                    println!("[Bridge] Agent Service not running at ws://localhost:8080 — audio bridge will connect on PTT press");
+                match BridgeClient::connect_ws("ws://localhost:8080/audio").await {
+                    Ok((control_tx, audio_tx, writer_handle)) => {
+                        let mut client = bridge_connect.lock().await;
+                        if client.is_connected_and_alive() {
+                            writer_handle.abort();
+                        } else {
+                            client.install_writer(control_tx, audio_tx, writer_handle);
+                        }
+                    }
+                    Err(_) => {
+                        println!("[Bridge] Agent Service not running at ws://localhost:8080 — audio bridge will connect on PTT press");
+                    }
                 }
             });
 
@@ -958,14 +967,61 @@ fn main() {
                                 continue;
                             }
 
-                            let mut client = bridge_events.lock().await;
-                            if client.ws_stream.is_none() {
-                                if let Err(error) = client.connect("ws://localhost:8080/audio").await {
-                                    eprintln!("[Bridge] Cannot stream audio — Agent Service unavailable: {}", error);
-                                    continue;
+                            let preroll_samples = audio_capture_for_ptt.on_ptt_press();
+                            let preroll: Vec<u8> =
+                                preroll_samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+
+                            let should_connect = {
+                                let mut client = bridge_events.lock().await;
+                                if client.is_connected_and_alive() {
+                                    false
+                                } else {
+                                    client.mark_disconnected();
+                                    true
+                                }
+                            };
+
+                            if should_connect {
+                                let mut new_connection = Some(
+                                    match BridgeClient::connect_ws("ws://localhost:8080/audio").await {
+                                        Ok(connection) => connection,
+                                        Err(error) => {
+                                            eprintln!(
+                                                "[Bridge] Cannot stream audio — Agent Service unavailable: {}",
+                                                error
+                                            );
+                                            continue;
+                                        }
+                                    },
+                                );
+
+                                let mut client = bridge_events.lock().await;
+                                if client.is_connected_and_alive() {
+                                    if let Some((_control_tx, _audio_tx, writer_handle)) = new_connection.take() {
+                                        writer_handle.abort();
+                                    }
+                                } else if let Some((control_tx, audio_tx, writer_handle)) =
+                                    new_connection.take()
+                                {
+                                    client.install_writer(control_tx, audio_tx, writer_handle);
                                 }
                             }
-                            if let Err(error) = client.start_audio_streaming(Some(context)).await {
+
+                            let start_command = {
+                                let mut client = bridge_events.lock().await;
+                                match client.prepare_start_audio_streaming(Some(context), preroll) {
+                                    Ok(command) => command,
+                                    Err(error) => {
+                                        eprintln!("BridgeClient start streaming failed: {}", error);
+                                        continue;
+                                    }
+                                }
+                            };
+
+                            let (control_tx, command) = start_command;
+                            if let Err(error) = control_tx.send(command).await {
+                                let mut client = bridge_events.lock().await;
+                                client.mark_disconnected();
                                 eprintln!("BridgeClient start streaming failed: {}", error);
                             }
                         }
@@ -975,7 +1031,7 @@ fn main() {
                             drop(model);
 
                             let mut client = bridge_events.lock().await;
-                            client.stop_audio_streaming().await;
+                            client.stop_audio_streaming();
                         }
                     }
                 }

@@ -1,16 +1,53 @@
 use crate::audio::capture::AudioCapture;
 use crate::ptt::channel::PttChannelContext;
-use futures_util::SinkExt;
+use futures_util::{Sink, SinkExt, StreamExt};
 use naval_aviation_core::transport::binary_audio::{
     encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE,
 };
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::net::TcpStream;
-use tokio::sync::Mutex as TokioMutex;
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::connect_async;
+
+enum AudioCommand {
+    Start {
+        session_id: u64,
+        context: Option<PttChannelContext>,
+        preroll: Vec<u8>,
+    },
+    Chunk {
+        session_id: u64,
+        data: Vec<u8>,
+    },
+    FinalFrame {
+        session_id: u64,
+        data: Vec<u8>,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) enum WriterControl {
+    Start {
+        session_id: u64,
+        context: Option<PttChannelContext>,
+        preroll: Vec<u8>,
+    },
+    FinalFrame {
+        session_id: u64,
+        data: Vec<u8>,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) struct AudioChunk {
+    session_id: u64,
+    data: Vec<u8>,
+}
 
 #[derive(Serialize)]
 struct PttStartMessage {
@@ -20,135 +57,529 @@ struct PttStartMessage {
 }
 
 pub struct BridgeClient {
-    pub ws_stream: Option<Arc<TokioMutex<WebSocketStream<MaybeTlsStream<TcpStream>>>>>,
+    control_tx: Option<mpsc::Sender<WriterControl>>,
+    audio_tx: Option<mpsc::Sender<AudioChunk>>,
+    writer_handle: Option<JoinHandle<()>>,
     pub audio_capture: Arc<AudioCapture>,
     pub streaming: Arc<AtomicBool>,
+    session_counter: u64,
     channel_context: Option<PttChannelContext>,
+}
+
+fn encode_capture_frame(data: Vec<u8>, is_final: bool) -> Vec<u8> {
+    let frame = BinaryAudioFrame {
+        msg_type: MSG_TYPE_AUDIO_CAPTURE,
+        sample_rate: 24000,
+        is_final,
+        payload: data,
+    };
+
+    encode(&frame)
+}
+
+fn pcm16_to_bytes(samples: &[i16]) -> Vec<u8> {
+    samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+}
+
+async fn close_sink_with_timeout<S>(sink: &mut S)
+where
+    S: Sink<Message> + Unpin,
+{
+    let _ = timeout(Duration::from_secs(5), sink.close()).await;
+}
+
+async fn send_sink_with_timeout<S>(
+    sink: &mut S,
+    message: Message,
+    session_id: u64,
+    frame_name: &str,
+) -> Result<(), ()>
+where
+    S: Sink<Message> + Unpin,
+    <S as Sink<Message>>::Error: std::fmt::Display,
+{
+    match timeout(Duration::from_secs(5), sink.send(message)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => {
+            log::warn!(
+                "[Bridge] WebSocket send failed for {frame_name} (session {session_id}): {error}"
+            );
+            close_sink_with_timeout(sink).await;
+            Err(())
+        }
+        Err(_) => {
+            log::warn!(
+                "[Bridge] WebSocket send timeout for {frame_name} (session {session_id})"
+            );
+            close_sink_with_timeout(sink).await;
+            Err(())
+        }
+    }
+}
+
+async fn writer_loop<S>(
+    mut sink: S,
+    mut control_rx: mpsc::Receiver<WriterControl>,
+    mut audio_rx: mpsc::Receiver<AudioChunk>,
+)
+where
+    S: Sink<Message> + Unpin,
+    <S as Sink<Message>>::Error: std::fmt::Display,
+{
+    let mut current_session: Option<u64> = None;
+    let mut control_closed = false;
+    let mut audio_closed = false;
+
+    loop {
+        if control_closed && audio_closed {
+            break;
+        }
+
+        let next_command = tokio::select! {
+            biased;
+            control = control_rx.recv(), if !control_closed => {
+                match control {
+                    Some(WriterControl::Start {
+                        session_id,
+                        context,
+                        preroll,
+                    }) => Some(AudioCommand::Start {
+                        session_id,
+                        context,
+                        preroll,
+                    }),
+                    Some(WriterControl::FinalFrame { session_id, data }) => {
+                        Some(AudioCommand::FinalFrame { session_id, data })
+                    }
+                    None => {
+                        control_closed = true;
+                        None
+                    }
+                }
+            }
+            audio = audio_rx.recv(), if !audio_closed => {
+                match audio {
+                    Some(AudioChunk { session_id, data }) => {
+                        Some(AudioCommand::Chunk { session_id, data })
+                    }
+                    None => {
+                        audio_closed = true;
+                        None
+                    }
+                }
+            }
+        };
+
+        let Some(command) = next_command else {
+            continue;
+        };
+
+        match command {
+            AudioCommand::Start {
+                session_id,
+                context,
+                preroll,
+            } => {
+                let ptt_start = PttStartMessage {
+                    msg_type: "ptt_start".to_string(),
+                    ptt_channel: context,
+                };
+
+                let ptt_start_json = match serde_json::to_string(&ptt_start) {
+                    Ok(json) => json,
+                    Err(error) => {
+                        log::warn!(
+                            "[Bridge] Failed to serialize ptt_start for session {session_id}: {error}"
+                        );
+                        continue;
+                    }
+                };
+
+                if send_sink_with_timeout(
+                    &mut sink,
+                    Message::Text(ptt_start_json),
+                    session_id,
+                    "ptt_start",
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+
+                let preroll_binary = encode_capture_frame(preroll, false);
+                if send_sink_with_timeout(
+                    &mut sink,
+                    Message::Binary(preroll_binary),
+                    session_id,
+                    "preroll",
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+
+                current_session = Some(session_id);
+            }
+            AudioCommand::Chunk { session_id, data } => {
+                if current_session != Some(session_id) {
+                    log::debug!(
+                        "[Bridge] Dropping stale audio chunk for session {session_id}; active session: {:?}",
+                        current_session
+                    );
+                    continue;
+                }
+
+                let binary = encode_capture_frame(data, false);
+                if send_sink_with_timeout(
+                    &mut sink,
+                    Message::Binary(binary),
+                    session_id,
+                    "audio_chunk",
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+            }
+            AudioCommand::FinalFrame { session_id, data } => {
+                if current_session != Some(session_id) {
+                    log::debug!(
+                        "[Bridge] Dropping stale final frame for session {session_id}; active session: {:?}",
+                        current_session
+                    );
+                    continue;
+                }
+
+                let final_binary = encode_capture_frame(data, true);
+                if send_sink_with_timeout(
+                    &mut sink,
+                    Message::Binary(final_binary),
+                    session_id,
+                    "final_frame",
+                )
+                .await
+                .is_err()
+                {
+                    break;
+                }
+
+                current_session = None;
+            }
+        }
+    }
+
+    close_sink_with_timeout(&mut sink).await;
 }
 
 impl BridgeClient {
     pub fn new(audio_capture: Arc<AudioCapture>) -> Self {
         Self {
-            ws_stream: None,
+            control_tx: None,
+            audio_tx: None,
+            writer_handle: None,
             audio_capture,
             streaming: Arc::new(AtomicBool::new(false)),
+            session_counter: 0,
             channel_context: None,
         }
     }
 
-    pub async fn connect(&mut self, url: &str) -> Result<(), String> {
-        let (ws_stream, _) = connect_async(url)
+    pub(crate) async fn connect_ws(
+        url: &str,
+    ) -> Result<
+        (
+            mpsc::Sender<WriterControl>,
+            mpsc::Sender<AudioChunk>,
+            JoinHandle<()>,
+        ),
+        String,
+    > {
+        let connect_result = timeout(Duration::from_secs(10), connect_async(url))
             .await
-            .map_err(|e| format!("Failed to connect: {}", e))?;
+            .map_err(|_| format!("Failed to connect: timeout after 10s ({url})"))?;
 
-        self.ws_stream = Some(Arc::new(TokioMutex::new(ws_stream)));
-        Ok(())
+        let (ws_stream, _) = connect_result.map_err(|e| format!("Failed to connect: {}", e))?;
+        let (write_half, _read_half) = ws_stream.split();
+        let (control_tx, control_rx) = mpsc::channel(4);
+        let (audio_tx, audio_rx) = mpsc::channel(32);
+        let handle = tokio::spawn(writer_loop(write_half, control_rx, audio_rx));
+
+        Ok((control_tx, audio_tx, handle))
     }
 
-    pub async fn start_audio_streaming(
+    pub(crate) fn is_connected_and_alive(&self) -> bool {
+        self.control_tx.is_some()
+            && self
+                .writer_handle
+                .as_ref()
+                .is_some_and(|writer_handle| !writer_handle.is_finished())
+    }
+
+    pub(crate) fn mark_disconnected(&mut self) {
+        self.control_tx = None;
+        self.audio_tx = None;
+        self.writer_handle = None;
+        self.channel_context = None;
+        self.streaming.store(false, Ordering::SeqCst);
+    }
+
+    pub(crate) fn install_writer(
         &mut self,
-        channel_context: Option<PttChannelContext>,
-    ) -> Result<(), String> {
-        let ws_stream_arc = self.ws_stream.as_ref().ok_or("Not connected")?.clone();
+        control_tx: mpsc::Sender<WriterControl>,
+        audio_tx: mpsc::Sender<AudioChunk>,
+        writer_handle: JoinHandle<()>,
+    ) {
+        self.control_tx = Some(control_tx);
+        self.audio_tx = Some(audio_tx);
+        self.writer_handle = Some(writer_handle);
+    }
 
-        self.streaming.store(true, Ordering::SeqCst);
-        self.channel_context = channel_context.clone();
-
-        let preroll = self.audio_capture.on_ptt_press();
-
-        let ptt_start = PttStartMessage {
-            msg_type: "ptt_start".to_string(),
-            ptt_channel: channel_context,
-        };
-        let ptt_start_json =
-            serde_json::to_string(&ptt_start).map_err(|e| format!("Serialization error: {}", e))?;
-
-        {
-            let mut ws_stream = ws_stream_arc.lock().await;
-            ws_stream
-                .send(Message::Text(ptt_start_json))
-                .await
-                .map_err(|e| format!("Send error: {}", e))?;
-        }
-
-        let preroll_bytes: Vec<u8> = preroll.iter().flat_map(|s| s.to_le_bytes()).collect();
-        let preroll_frame = BinaryAudioFrame {
-            msg_type: MSG_TYPE_AUDIO_CAPTURE,
-            sample_rate: 24000,
-            is_final: false,
-            payload: preroll_bytes,
-        };
-        let preroll_binary = encode(&preroll_frame);
-
-        {
-            let mut ws_stream = ws_stream_arc.lock().await;
-            ws_stream
-                .send(Message::Binary(preroll_binary))
-                .await
-                .map_err(|e| format!("Send error: {}", e))?;
-        }
-
-        let streaming = self.streaming.clone();
-        let audio_capture = self.audio_capture.clone();
-
+    fn spawn_audio_producer(
+        streaming: Arc<AtomicBool>,
+        audio_capture: Arc<AudioCapture>,
+        audio_tx: mpsc::Sender<AudioChunk>,
+        session_id: u64,
+    ) {
         tokio::spawn(async move {
             while streaming.load(Ordering::SeqCst) {
                 let chunk = audio_capture.recv_chunk().await;
 
-                if let Some(audio_chunk) = chunk {
-                    let audio_bytes: Vec<u8> =
-                        audio_chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
-                    let frame = BinaryAudioFrame {
-                        msg_type: MSG_TYPE_AUDIO_CAPTURE,
-                        sample_rate: 24000,
-                        is_final: false,
-                        payload: audio_bytes,
-                    };
-                    let binary = encode(&frame);
+                let Some(audio_chunk) = chunk else {
+                    break;
+                };
 
-                    let mut ws_stream = ws_stream_arc.lock().await;
-                    if let Err(e) = ws_stream.send(Message::Binary(binary)).await {
-                        eprintln!("Failed to send audio chunk: {}", e);
+                let data = pcm16_to_bytes(&audio_chunk);
+                match audio_tx.try_send(AudioChunk { session_id, data }) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        log::debug!(
+                            "[Bridge] Dropping audio chunk: writer channel full for session {session_id}"
+                        );
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        log::debug!(
+                            "[Bridge] Dropping audio chunk: writer channel closed for session {session_id}"
+                        );
                         break;
                     }
-                } else {
-                    break;
                 }
             }
         });
-
-        Ok(())
     }
 
-    pub async fn stop_audio_streaming(&mut self) {
+    pub(crate) fn prepare_start_audio_streaming(
+        &mut self,
+        channel_context: Option<PttChannelContext>,
+        preroll: Vec<u8>,
+    ) -> Result<(mpsc::Sender<WriterControl>, WriterControl), String> {
+        let control_tx = self.control_tx.as_ref().ok_or("Not connected")?.clone();
+        let audio_tx = self.audio_tx.as_ref().ok_or("Not connected")?.clone();
+
+        self.streaming.store(true, Ordering::SeqCst);
+        self.channel_context = channel_context.clone();
+        self.session_counter = self.session_counter.wrapping_add(1);
+        let session_id = self.session_counter;
+
+        Self::spawn_audio_producer(
+            self.streaming.clone(),
+            self.audio_capture.clone(),
+            audio_tx,
+            session_id,
+        );
+
+        let start_command = WriterControl::Start {
+            session_id,
+            context: channel_context,
+            preroll,
+        };
+
+        Ok((control_tx, start_command))
+    }
+
+    pub(crate) fn stop_audio_streaming(&mut self) {
         self.streaming.store(false, Ordering::SeqCst);
         self.channel_context = None;
 
         let remaining_samples = self.audio_capture.on_ptt_release();
+        let Some(control_tx) = self.control_tx.as_ref().cloned() else {
+            return;
+        };
 
-        if let Some(ws_stream_arc) = self.ws_stream.as_ref() {
-            let remaining_bytes: Vec<u8> = remaining_samples
-                .iter()
-                .flat_map(|s| s.to_le_bytes())
-                .collect();
-            let final_frame = BinaryAudioFrame {
-                msg_type: MSG_TYPE_AUDIO_CAPTURE,
-                sample_rate: 24000,
-                is_final: true,
-                payload: remaining_bytes,
-            };
-            let final_binary = encode(&final_frame);
-
-            let mut ws_stream = ws_stream_arc.lock().await;
-            let _ = ws_stream.send(Message::Binary(final_binary)).await;
+        let remaining_bytes = pcm16_to_bytes(&remaining_samples);
+        match control_tx.try_send(WriterControl::FinalFrame {
+            session_id: self.session_counter,
+            data: remaining_bytes,
+        }) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                log::warn!(
+                    "[Bridge] Dropping final audio frame: control channel full (session {})",
+                    self.session_counter
+                );
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                log::warn!(
+                    "[Bridge] Failed to send final audio frame: writer channel closed (session {})",
+                    self.session_counter
+                );
+                self.mark_disconnected();
+            }
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn shutdown(&mut self) {
+        self.control_tx = None;
+        self.audio_tx = None;
+        if let Some(writer_handle) = self.writer_handle.take() {
+            writer_handle.abort();
+        }
+        self.channel_context = None;
+        self.streaming.store(false, Ordering::SeqCst);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::task::{Context, Poll};
     use naval_aviation_core::transport::binary_audio::{decode, MSG_TYPE_AUDIO_CAPTURE};
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use tokio::time::{sleep, timeout};
+
+    const TEST_SESSION_ID: u64 = 1;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ChannelSinkError {
+        Full,
+        Closed,
+    }
+
+    impl std::fmt::Display for ChannelSinkError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                ChannelSinkError::Full => write!(f, "capture channel full"),
+                ChannelSinkError::Closed => write!(f, "capture channel closed"),
+            }
+        }
+    }
+
+    impl std::error::Error for ChannelSinkError {}
+
+    struct ChannelSink {
+        tx: mpsc::Sender<Message>,
+    }
+
+    impl Sink<Message> for ChannelSink {
+        type Error = ChannelSinkError;
+
+        fn poll_ready(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            let this = self.get_mut();
+            this.tx.try_send(item).map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => ChannelSinkError::Full,
+                mpsc::error::TrySendError::Closed(_) => ChannelSinkError::Closed,
+            })
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn spawn_capture_writer(
+        control_capacity: usize,
+        audio_capacity: usize,
+        sink_capacity: usize,
+    ) -> (
+        mpsc::Sender<WriterControl>,
+        mpsc::Sender<AudioChunk>,
+        mpsc::Receiver<Message>,
+        JoinHandle<()>,
+    ) {
+        let (capture_tx, capture_rx) = mpsc::channel(sink_capacity);
+        let sink = ChannelSink { tx: capture_tx };
+        let (control_tx, control_rx) = mpsc::channel(control_capacity);
+        let (audio_tx, audio_rx) = mpsc::channel(audio_capacity);
+        let writer_handle = tokio::spawn(writer_loop(sink, control_rx, audio_rx));
+        (control_tx, audio_tx, capture_rx, writer_handle)
+    }
+
+    fn spawn_capture_writer_with_channels(
+        control_rx: mpsc::Receiver<WriterControl>,
+        audio_rx: mpsc::Receiver<AudioChunk>,
+        sink_capacity: usize,
+    ) -> (mpsc::Receiver<Message>, JoinHandle<()>) {
+        let (capture_tx, capture_rx) = mpsc::channel(sink_capacity);
+        let sink = ChannelSink { tx: capture_tx };
+        let writer_handle = tokio::spawn(writer_loop(sink, control_rx, audio_rx));
+        (capture_rx, writer_handle)
+    }
+
+    async fn recv_message_or_panic(rx: &mut mpsc::Receiver<Message>, label: &str) -> Message {
+        timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {label}"))
+            .unwrap_or_else(|| panic!("writer closed before {label}"))
+    }
+
+    fn assert_binary_payload(message: Message, expected_payload: &[u8], is_final: bool) {
+        match message {
+            Message::Binary(bytes) => {
+                let decoded = decode(&bytes).expect("binary audio frame should decode");
+                assert_eq!(
+                    decoded.msg_type, MSG_TYPE_AUDIO_CAPTURE,
+                    "binary message should be audio-capture type"
+                );
+                assert_eq!(
+                    decoded.sample_rate, 24000,
+                    "binary message should use 24kHz sample rate"
+                );
+                assert_eq!(
+                    decoded.payload, expected_payload,
+                    "binary payload should match expected bytes"
+                );
+                assert_eq!(
+                    decoded.is_final, is_final,
+                    "final-frame marker mismatch for binary message"
+                );
+            }
+            other => panic!("expected binary message, got {other:?}"),
+        }
+    }
+
+    async fn shutdown_writer(
+        control_tx: mpsc::Sender<WriterControl>,
+        audio_tx: mpsc::Sender<AudioChunk>,
+        writer_handle: JoinHandle<()>,
+    ) {
+        drop(control_tx);
+        drop(audio_tx);
+        timeout(Duration::from_secs(1), writer_handle)
+            .await
+            .expect("writer should stop after channels are dropped")
+            .expect("writer task should not panic");
+    }
 
     #[test]
     fn test_ptt_start_message_is_json() {
@@ -259,5 +690,196 @@ mod tests {
         assert_eq!(&bytes[0..2], &[0x00, 0x80]); // i16::MIN LE
         assert_eq!(&bytes[2..4], &[0x00, 0x00]);
         assert_eq!(&bytes[4..6], &[0xFF, 0x7F]); // i16::MAX LE
+    }
+
+    #[tokio::test]
+    async fn test_writer_sends_frames_in_order() {
+        let (control_tx, audio_tx, mut capture_rx, writer_handle) =
+            spawn_capture_writer(8, 8, 32);
+
+        control_tx
+            .send(WriterControl::Start {
+                session_id: TEST_SESSION_ID,
+                context: None,
+                preroll: vec![0x10, 0x20],
+            })
+            .await
+            .expect("start command should queue");
+
+        let start_message = recv_message_or_panic(&mut capture_rx, "ptt_start text frame").await;
+        match start_message {
+            Message::Text(text) => {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&text).expect("ptt_start should be valid JSON");
+                assert_eq!(parsed["type"], "ptt_start", "start frame type mismatch");
+                assert!(
+                    parsed["ptt_channel"].is_null(),
+                    "ptt_channel should be null for this test"
+                );
+            }
+            other => panic!("expected text start frame, got {other:?}"),
+        }
+
+        let preroll_message = recv_message_or_panic(&mut capture_rx, "preroll frame").await;
+        assert_binary_payload(preroll_message, &[0x10, 0x20], false);
+
+        let chunk_payloads = [vec![1, 2], vec![3, 4], vec![5, 6]];
+        for payload in chunk_payloads {
+            audio_tx
+                .send(AudioChunk {
+                    session_id: TEST_SESSION_ID,
+                    data: payload.clone(),
+                })
+                .await
+                .expect("audio chunk should queue");
+            let message = recv_message_or_panic(&mut capture_rx, "audio chunk frame").await;
+            assert_binary_payload(message, &payload, false);
+        }
+
+        control_tx
+            .send(WriterControl::FinalFrame {
+                session_id: TEST_SESSION_ID,
+                data: vec![0xFA, 0xFB],
+            })
+            .await
+            .expect("final-frame command should queue");
+
+        let final_message = recv_message_or_panic(&mut capture_rx, "final frame").await;
+        assert_binary_payload(final_message, &[0xFA, 0xFB], true);
+
+        shutdown_writer(control_tx, audio_tx, writer_handle).await;
+    }
+
+    #[tokio::test]
+    async fn test_stale_chunks_discarded_by_session_id() {
+        let (control_tx, audio_tx, mut capture_rx, writer_handle) =
+            spawn_capture_writer(8, 8, 32);
+
+        control_tx
+            .send(WriterControl::Start {
+                session_id: TEST_SESSION_ID,
+                context: None,
+                preroll: vec![0xAA],
+            })
+            .await
+            .expect("start command should queue");
+
+        let _ = recv_message_or_panic(&mut capture_rx, "ptt_start text frame").await;
+        let _ = recv_message_or_panic(&mut capture_rx, "preroll frame").await;
+
+        audio_tx
+            .send(AudioChunk {
+                session_id: TEST_SESSION_ID + 1,
+                data: vec![9, 9],
+            })
+            .await
+            .expect("stale chunk should queue");
+        audio_tx
+            .send(AudioChunk {
+                session_id: TEST_SESSION_ID,
+                data: vec![1, 2, 3],
+            })
+            .await
+            .expect("valid chunk should queue");
+
+        let next_message = recv_message_or_panic(&mut capture_rx, "valid chunk frame").await;
+        assert_binary_payload(next_message, &[1, 2, 3], false);
+
+        let no_more = timeout(Duration::from_millis(100), capture_rx.recv()).await;
+        assert!(
+            no_more.is_err(),
+            "stale chunk should be dropped; no additional message expected"
+        );
+
+        shutdown_writer(control_tx, audio_tx, writer_handle).await;
+    }
+
+    #[tokio::test]
+    async fn test_stop_audio_streaming_completes_instantly() {
+        let audio_capture = Arc::new(AudioCapture::new());
+        let mut client = BridgeClient::new(audio_capture);
+
+        timeout(Duration::from_millis(10), async {
+            client.stop_audio_streaming();
+        })
+        .await
+        .expect("stop_audio_streaming should not block");
+    }
+
+    #[tokio::test]
+    async fn test_rapid_ptt_toggle_100_cycles() {
+        let audio_capture = Arc::new(AudioCapture::new());
+        let mut client = BridgeClient::new(audio_capture);
+
+        let (control_tx, audio_tx, _capture_rx, writer_handle) =
+            spawn_capture_writer(16, 64, 2048);
+        client.install_writer(control_tx, audio_tx, writer_handle);
+
+        timeout(Duration::from_secs(5), async {
+            for _ in 0..100 {
+                let preroll = client.audio_capture.on_ptt_press();
+                let preroll_bytes = pcm16_to_bytes(&preroll);
+                let (control_tx, start_command) = client
+                    .prepare_start_audio_streaming(None, preroll_bytes)
+                    .expect("client should be connected");
+                control_tx
+                    .send(start_command)
+                    .await
+                    .expect("start command should queue");
+                sleep(Duration::from_millis(1)).await;
+                client.stop_audio_streaming();
+            }
+        })
+        .await
+        .expect("100 rapid start/stop cycles should finish within 5 seconds");
+
+        client.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_control_channel_priority_over_audio() {
+        let (control_tx, control_rx) = mpsc::channel(8);
+        let (audio_tx, audio_rx) = mpsc::channel(32);
+
+        control_tx
+            .send(WriterControl::Start {
+                session_id: TEST_SESSION_ID,
+                context: None,
+                preroll: vec![0x11],
+            })
+            .await
+            .expect("start command should queue");
+
+        for idx in 0..32u8 {
+            audio_tx
+                .try_send(AudioChunk {
+                    session_id: TEST_SESSION_ID,
+                    data: vec![idx],
+                })
+                .expect("audio channel should accept up to capacity");
+        }
+
+        control_tx
+            .send(WriterControl::FinalFrame {
+                session_id: TEST_SESSION_ID,
+                data: vec![0xFE],
+            })
+            .await
+            .expect("final-frame command should queue");
+
+        let (mut capture_rx, writer_handle) =
+            spawn_capture_writer_with_channels(control_rx, audio_rx, 64);
+
+        let _ = recv_message_or_panic(&mut capture_rx, "ptt_start text frame").await;
+        let _ = recv_message_or_panic(&mut capture_rx, "preroll frame").await;
+        let next = recv_message_or_panic(&mut capture_rx, "priority final frame").await;
+        assert_binary_payload(next, &[0xFE], true);
+
+        drop(control_tx);
+        drop(audio_tx);
+        timeout(Duration::from_secs(1), writer_handle)
+            .await
+            .expect("writer should stop after channels close")
+            .expect("writer should not panic");
     }
 }
