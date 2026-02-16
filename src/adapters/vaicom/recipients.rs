@@ -32,6 +32,9 @@ impl RecipientRegistry {
                         .map(|rec| {
                             let mut normalized = rec.clone();
                             normalized.freq = normalized.freq.map(normalize_freq_to_mhz);
+                            normalized.altfreq = normalized
+                                .altfreq
+                                .map(|v| v.into_iter().map(normalize_freq_to_mhz).collect());
                             normalized
                         })
                         .collect();
@@ -129,6 +132,18 @@ impl RecipientRegistry {
     /// Get all recipients across all categories.
     pub fn all_recipients(&self) -> impl Iterator<Item = &Recipient> {
         self.recipients.values().flatten()
+    }
+
+    /// Iterate all recipients with their category, preserving category context.
+    pub fn iter_by_category(&self) -> impl Iterator<Item = (&str, &Recipient)> {
+        self.recipients
+            .iter()
+            .flat_map(|(cat, recs)| recs.iter().map(move |r| (cat.as_str(), r)))
+    }
+
+    /// Get all category keys in the registry.
+    pub fn categories(&self) -> impl Iterator<Item = &str> {
+        self.recipients.keys().map(|s| s.as_str())
     }
 
     /// Get the number of recipients in the registry.
@@ -362,6 +377,7 @@ mod tests {
                 id: 1,
                 callsign: "Texaco".to_string(),
                 freq: Some(242_000_000.0),
+                altfreq: Some(vec![243_000_000.0, 121_500_000.0]),
                 ..Default::default()
             }],
         );
@@ -373,6 +389,7 @@ mod tests {
         let texaco = registry.find_exact("Texaco").unwrap();
 
         assert_eq!(texaco.freq, Some(242.0));
+        assert_eq!(texaco.altfreq, Some(vec![243.0, 121.5]));
     }
 
     #[test]
@@ -399,5 +416,86 @@ mod tests {
         let texaco = registry.find_exact("Texaco").unwrap();
 
         assert_eq!(texaco.freq, Some(242.0));
+    }
+
+    #[test]
+    fn test_altfreq_empty_vec_stays_empty() {
+        use crate::vaicom::chunks::Chunk4Payload;
+
+        let mut state = VaicomState::default();
+
+        let mut chunk4_recipients = HashMap::new();
+        chunk4_recipients.insert(
+            "Tanker".to_string(),
+            vec![Recipient {
+                id: 1,
+                callsign: "Texaco".to_string(),
+                freq: Some(242_000_000.0),
+                altfreq: Some(vec![]),
+                ..Default::default()
+            }],
+        );
+        state.chunk4 = Some(Chunk4Payload {
+            availablerecipients: Some(chunk4_recipients),
+        });
+
+        let registry = RecipientRegistry::from_state(&state);
+        let texaco = registry.find_exact("Texaco").unwrap();
+
+        assert_eq!(texaco.altfreq, Some(vec![]));
+    }
+
+    #[test]
+    fn test_altfreq_mixed_hz_mhz_normalized_correctly() {
+        use crate::vaicom::chunks::Chunk4Payload;
+
+        let mut state = VaicomState::default();
+
+        let mut chunk4_recipients = HashMap::new();
+        chunk4_recipients.insert(
+            "Tanker".to_string(),
+            vec![Recipient {
+                id: 1,
+                callsign: "Texaco".to_string(),
+                freq: Some(242_000_000.0),
+                altfreq: Some(vec![243_000_000.0, 121.5]),
+                ..Default::default()
+            }],
+        );
+        state.chunk4 = Some(Chunk4Payload {
+            availablerecipients: Some(chunk4_recipients),
+        });
+
+        let registry = RecipientRegistry::from_state(&state);
+        let texaco = registry.find_exact("Texaco").unwrap();
+
+        assert_eq!(texaco.altfreq, Some(vec![243.0, 121.5]));
+    }
+
+    #[test]
+    fn test_altfreq_none_stays_none() {
+        use crate::vaicom::chunks::Chunk4Payload;
+
+        let mut state = VaicomState::default();
+
+        let mut chunk4_recipients = HashMap::new();
+        chunk4_recipients.insert(
+            "Tanker".to_string(),
+            vec![Recipient {
+                id: 1,
+                callsign: "Texaco".to_string(),
+                freq: Some(242_000_000.0),
+                altfreq: None,
+                ..Default::default()
+            }],
+        );
+        state.chunk4 = Some(Chunk4Payload {
+            availablerecipients: Some(chunk4_recipients),
+        });
+
+        let registry = RecipientRegistry::from_state(&state);
+        let texaco = registry.find_exact("Texaco").unwrap();
+
+        assert_eq!(texaco.altfreq, None);
     }
 }

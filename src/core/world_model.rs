@@ -204,6 +204,9 @@ fn recipients_by_category(state: &VaicomState) -> HashMap<String, HashMap<u64, R
                 for recipient in list {
                     let mut normalized = recipient.clone();
                     normalized.freq = normalized.freq.map(normalize_freq_to_mhz);
+                    normalized.altfreq = normalized
+                        .altfreq
+                        .map(|v| v.into_iter().map(normalize_freq_to_mhz).collect());
                     category_map.insert(normalized.id, normalized);
                 }
             }
@@ -274,6 +277,7 @@ mod tests {
                     id: 1001,
                     callsign: "Overlord Duplicate".to_string(),
                     freq: Some(251_000_000.0),
+                    altfreq: Some(vec![243_000_000.0, 121_500_000.0]),
                     ..Default::default()
                 },
             ],
@@ -445,6 +449,7 @@ mod tests {
         let awacs = comms.recipients.get("AWACS").unwrap();
         let recipient = awacs.get(&1001).unwrap();
         assert_eq!(recipient.freq, Some(251.0));
+        assert_eq!(recipient.altfreq, Some(vec![243.0, 121.5]));
     }
 
     #[test]
