@@ -37,7 +37,7 @@ impl IngestCoordinator {
         ContextSnapshot {
             timestamp: None,
             kinematics: Kinematics {
-                indicated_airspeed_kt: telemetry.to_indicated_airspeed_kts(),
+                indicated_airspeed_kt: None,
                 altitude_ft: telemetry.altitude_ft,
                 vertical_speed_fpm: None,
                 aoa_units: telemetry.aoa_units.map(|a| a * 30.0),

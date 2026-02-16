@@ -34,26 +34,6 @@ const REQUIRED_CONTROL_IDS: [&str; 26] = [
     "PLT_RADARALTI_NEEDLE",
 ];
 
-const AIRSPEED_CALIBRATION: &[(f32, f32)] = &[
-    (0.000, 0.0),
-    (0.008, 60.0),
-    (0.016, 100.0),
-    (0.028, 150.0),
-    (0.041, 200.0),
-    (0.058, 220.0),
-    (0.074, 250.0),
-    (0.096, 300.0),
-    (0.124, 350.0),
-    (0.160, 400.0),
-    (0.205, 450.0),
-    (0.260, 500.0),
-    (0.330, 550.0),
-    (0.415, 600.0),
-    (0.610, 700.0),
-    (0.830, 800.0),
-    (1.000, 850.0),
-];
-
 static F14_CATALOG: LazyLock<HashMap<String, AddressDef>> = LazyLock::new(load_f14_catalog);
 
 #[derive(Debug, Clone, Copy)]
@@ -170,31 +150,6 @@ fn catalog_address(control_id: &str) -> &'static AddressDef {
         .unwrap_or_else(|| panic!("required telemetry control missing from catalog: {control_id}"))
 }
 
-fn airspeed_from_needle_position(normalized: f32) -> f32 {
-    let n = normalized.clamp(0.0, 1.0);
-
-    if n <= AIRSPEED_CALIBRATION[0].0 {
-        return AIRSPEED_CALIBRATION[0].1;
-    }
-
-    for window in AIRSPEED_CALIBRATION.windows(2) {
-        let (x0, y0) = window[0];
-        let (x1, y1) = window[1];
-
-        if n <= x1 {
-            let span = x1 - x0;
-            if span <= f32::EPSILON {
-                return y1;
-            }
-
-            let t = (n - x0) / span;
-            return y0 + t * (y1 - y0);
-        }
-    }
-
-    AIRSPEED_CALIBRATION[AIRSPEED_CALIBRATION.len() - 1].1
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct F14Telemetry {
     pub airspeed_normalized: Option<f32>,
@@ -306,10 +261,6 @@ impl F14Telemetry {
         Some(nose || left || right)
     }
 
-    pub fn to_indicated_airspeed_kts(&self) -> Option<f32> {
-        self.airspeed_normalized.map(airspeed_from_needle_position)
-    }
-
     pub fn describe_aoa_status(&self) -> &'static str {
         if self.aoa_indexer.on_speed {
             "ON_SPEED"
@@ -400,32 +351,6 @@ mod tests {
         assert!(telemetry.aoa_indexer.on_speed);
         assert!(!telemetry.aoa_indexer.fast);
         assert!(!telemetry.aoa_indexer.slow);
-    }
-
-    #[test]
-    fn test_airspeed_from_needle_position_endpoints() {
-        assert_eq!(airspeed_from_needle_position(0.0), 0.0);
-        assert_eq!(airspeed_from_needle_position(1.0), 850.0);
-    }
-
-    #[test]
-    fn test_airspeed_from_needle_position_calibration_points() {
-        assert!((airspeed_from_needle_position(0.016) - 100.0).abs() < 0.001);
-        assert!((airspeed_from_needle_position(0.058) - 220.0).abs() < 0.001);
-        assert!((airspeed_from_needle_position(0.074) - 250.0).abs() < 0.001);
-        assert!((airspeed_from_needle_position(0.260) - 500.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn test_airspeed_from_needle_position_interpolation() {
-        let kt = airspeed_from_needle_position(0.066);
-        assert!((kt - 235.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn test_airspeed_from_needle_position_clamps() {
-        assert_eq!(airspeed_from_needle_position(-1.0), 0.0);
-        assert_eq!(airspeed_from_needle_position(2.0), 850.0);
     }
 
     #[test]

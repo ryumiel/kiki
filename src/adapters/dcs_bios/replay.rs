@@ -97,7 +97,7 @@ impl ReplayFrame {
     pub fn describe(&self) -> String {
         let t = &self.telemetry;
         format!(
-            "Frame {} (t={:.3}s): WoW={:?}, Gear={}/{}/{}, AoA={}, IAS={:.0}kts, Alt={:.0}ft, Fuel={}lbs",
+            "Frame {} (t={:.3}s): WoW={:?}, Gear={}/{}/{}, AoA={}, IAS=N/A, Alt={:.0}ft, Fuel={}lbs",
             self.frame_index,
             self.timing,
             t.weight_on_wheels,
@@ -105,7 +105,6 @@ impl ReplayFrame {
             if t.gear.left_down { "D" } else { "U" },
             if t.gear.right_down { "D" } else { "U" },
             t.describe_aoa_status(),
-            t.to_indicated_airspeed_kts().unwrap_or(0.0),
             t.altitude_ft.unwrap_or(0.0),
             t.fuel_lbs.unwrap_or(0),
         )
