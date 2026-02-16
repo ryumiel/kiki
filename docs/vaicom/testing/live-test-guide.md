@@ -174,6 +174,7 @@ Commands:
   send-intent <INTENT_ID>    Send a comm intent to DCS via VAICOM
   list-intents               List all available comm intents
   status [--timeout-ms N]    Show current VAICOM state (theatre, callsign, radios, recipients)
+  recipients [--category C] [--raw] List mission recipients
 ```
 
 **Examples**:

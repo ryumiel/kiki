@@ -90,7 +90,7 @@ Note: Only channel-based tuning is supported. Frequency-based tuning via PROXY c
 Full support for DCS airfield and carrier ATC flows:
 - **30 Intents**: Comprehensive coverage of all standard ATC/Carrier requests.
 - **Targeted Comms**: Use the `--recipient` flag to specify which tower or carrier to address.
-- **Discovery**: List available recipients in the current mission via `cargo run --bin naval-aviation-core -- vaicom recipients`.
+- **Discovery**: List available recipients in the current mission via `cargo run --bin naval-aviation-core -- vaicom recipients`. Use `--raw` for a full debug dump of the recipient payload.
 
 See [Comms Intent Specifications](../specs/comms-intents.md) for a full reference table of implemented ATC intents.
 

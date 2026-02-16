@@ -37,7 +37,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - **VAICOM CLI (Debug Tools)**: Standalone tools that interact directly with VAICOM/DCS without requiring the Core to be running:
      - **List library intents**: `cargo run --bin naval-aviation-core -- vaicom list-intents`
      - **Check VAICOM status**: `cargo run --bin naval-aviation-core -- vaicom status`
-     - **List recipients (direct)**: `cargo run --bin naval-aviation-core -- vaicom recipients`
+     - **List recipients (direct)**: `cargo run --bin naval-aviation-core -- vaicom recipients` (with `--category ATC` filter and `--raw` debug dump)
      - **Send intent (direct)**: `cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.GROUND_POWER_ON`
      - **Tune radio (Jester)**: `cargo run --bin naval-aviation-core -- vaicom jester tune-radio 5`
      - **Show presets**: `cargo run --bin naval-aviation-core -- vaicom presets`
