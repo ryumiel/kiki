@@ -110,7 +110,7 @@ export const startAudioServer = (options: AudioServerOptions): void => {
         return;
       }
 
-      console.log(`[Audio] Received ${decoded.payload.length / 2} samples (binary)`);
+      console.debug(`[Audio] Received ${decoded.payload.length / 2} samples (binary)`);
 
       if (options.onAudio) {
         options.onAudio(decoded.payload, currentChannel, decoded.isFinal);
@@ -164,9 +164,9 @@ function handleTextMessage(
   }
 
   if (payload.ptt_channel) {
-    console.log(formatChannelLog(payload.ptt_channel));
+    console.debug(formatChannelLog(payload.ptt_channel));
   }
-  console.log(`[Audio] Received ${payload.audio_chunk.length} samples`);
+  console.debug(`[Audio] Received ${payload.audio_chunk.length} samples`);
 
   if (options.onAudio) {
     const pcm16 = new Int16Array(payload.audio_chunk);

@@ -448,7 +448,9 @@ export class CoreStateClient {
 
   private handleStatus(frame: StatusFrame): void {
     const { kind, source, message } = frame.payload;
-    console.log(
+    const isNoisy = kind === "source_epoch_changed" || kind === "source_stale" || kind === "source_connected";
+    const log = isNoisy ? console.debug : console.log;
+    log(
       `${LOG_PREFIX} Status: ${kind}` +
         (source ? ` (${source})` : "") +
         (message ? ` — ${message}` : "")

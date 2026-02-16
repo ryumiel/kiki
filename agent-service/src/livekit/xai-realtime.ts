@@ -299,7 +299,7 @@ export class XaiRealtimeClient {
           break;
 
         case "session.updated":
-          console.log("[xAI Realtime] Session configured");
+          console.debug("[xAI Realtime] Session configured");
           break;
 
         case "conversation.item.input_audio_transcription.completed":
@@ -344,7 +344,7 @@ export class XaiRealtimeClient {
           break;
 
         case "conversation.item.added":
-          console.log("[xAI Realtime] Conversation item added:", event.item);
+          console.debug("[xAI Realtime] Conversation item added:", event.item);
           break;
 
         case "response.done":
