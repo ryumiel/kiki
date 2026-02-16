@@ -113,8 +113,8 @@ fn print_unified_state(state: &serde_json::Value) {
         if let Some(recipients) = comms.get("recipients").and_then(|v| v.as_object()) {
             let total: usize = recipients
                 .values()
-                .filter_map(|v| v.as_array())
-                .map(|a| a.len())
+                .filter_map(|v| v.as_object())
+                .map(|obj| obj.len())
                 .sum();
             println!("  Recipients: {}", total);
         }
@@ -177,8 +177,11 @@ pub fn run_recipients(
     }
 
     let filter_upper = category.map(|c| c.to_uppercase());
-    println!("{:<24} {:<12} {:<8}", "Name", "Category", "Unit ID");
-    println!("{}", "-".repeat(48));
+    println!(
+        "{:<24} {:<12} {:<12} {:<24} {:<12} {:<10}",
+        "Name", "Category", "Freq (MHz)", "Fullname", "Coalition", "Unit ID"
+    );
+    println!("{}", "-".repeat(94));
 
     let mut count = 0u32;
     for (cat_key, recs) in recipients {
@@ -187,14 +190,23 @@ pub fn run_recipients(
                 continue;
             }
         }
-        if let Some(arr) = recs.as_array() {
-            for r in arr {
+        if let Some(obj) = recs.as_object() {
+            for (_id_key, r) in obj {
                 let callsign = r["callsign"].as_str().unwrap_or("?");
-                let unit_id = r["unitId"]
+                let freq = r["freq"]
+                    .as_f64()
+                    .map(|f| format!("{:.3}", f))
+                    .unwrap_or_else(|| "-".into());
+                let fullname = r["fullname"].as_str().unwrap_or("-");
+                let coalition = r["coalition"].as_str().unwrap_or("-");
+                let unit_id = r["id_"]
                     .as_u64()
                     .map(|id| id.to_string())
                     .unwrap_or_else(|| "-".into());
-                println!("{:<24} {:<12} {:<8}", callsign, cat_key, unit_id);
+                println!(
+                    "{:<24} {:<12} {:<12} {:<24} {:<12} {:<10}",
+                    callsign, cat_key, freq, fullname, coalition, unit_id
+                );
                 count += 1;
             }
         }
@@ -282,8 +294,8 @@ fn find_recipient_category(
     let needle = recipient_name.to_lowercase();
 
     for (cat_key, recs) in recipients {
-        if let Some(arr) = recs.as_array() {
-            let found = arr.iter().any(|r| {
+        if let Some(obj) = recs.as_object() {
+            let found = obj.values().any(|r| {
                 r["callsign"]
                     .as_str()
                     .map(|c| c.to_lowercase().contains(&needle))
