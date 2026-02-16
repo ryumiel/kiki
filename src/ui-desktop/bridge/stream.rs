@@ -60,6 +60,7 @@ pub struct BridgeClient {
     control_tx: Option<mpsc::Sender<WriterControl>>,
     audio_tx: Option<mpsc::Sender<AudioChunk>>,
     writer_handle: Option<JoinHandle<()>>,
+    producer_handle: Option<JoinHandle<()>>,
     pub audio_capture: Arc<AudioCapture>,
     pub streaming: Arc<AtomicBool>,
     session_counter: u64,
@@ -280,6 +281,7 @@ impl BridgeClient {
             control_tx: None,
             audio_tx: None,
             writer_handle: None,
+            producer_handle: None,
             audio_capture,
             streaming: Arc::new(AtomicBool::new(false)),
             session_counter: 0,
@@ -321,6 +323,9 @@ impl BridgeClient {
     pub(crate) fn mark_disconnected(&mut self) {
         self.control_tx = None;
         self.audio_tx = None;
+        if let Some(handle) = self.producer_handle.take() {
+            handle.abort();
+        }
         self.writer_handle = None;
         self.channel_context = None;
         self.streaming.store(false, Ordering::SeqCst);
@@ -342,8 +347,9 @@ impl BridgeClient {
         audio_capture: Arc<AudioCapture>,
         audio_tx: mpsc::Sender<AudioChunk>,
         session_id: u64,
-    ) {
+    ) -> JoinHandle<()> {
         tokio::spawn(async move {
+            log::debug!("[Bridge] Audio producer started for session {session_id}");
             while streaming.load(Ordering::SeqCst) {
                 let chunk = audio_capture.recv_chunk().await;
 
@@ -367,7 +373,8 @@ impl BridgeClient {
                     }
                 }
             }
-        });
+            log::debug!("[Bridge] Audio producer exited for session {session_id}");
+        })
     }
 
     pub(crate) fn prepare_start_audio_streaming(
@@ -375,6 +382,11 @@ impl BridgeClient {
         channel_context: Option<PttChannelContext>,
         preroll: Vec<u8>,
     ) -> Result<(mpsc::Sender<WriterControl>, WriterControl), String> {
+        if let Some(handle) = self.producer_handle.take() {
+            log::debug!("[Bridge] Aborting previous audio producer before starting a new stream");
+            handle.abort();
+        }
+
         let control_tx = self.control_tx.as_ref().ok_or("Not connected")?.clone();
         let audio_tx = self.audio_tx.as_ref().ok_or("Not connected")?.clone();
 
@@ -383,12 +395,12 @@ impl BridgeClient {
         self.session_counter = self.session_counter.wrapping_add(1);
         let session_id = self.session_counter;
 
-        Self::spawn_audio_producer(
+        self.producer_handle = Some(Self::spawn_audio_producer(
             self.streaming.clone(),
             self.audio_capture.clone(),
             audio_tx,
             session_id,
-        );
+        ));
 
         let start_command = WriterControl::Start {
             session_id,
@@ -401,6 +413,9 @@ impl BridgeClient {
 
     pub(crate) fn stop_audio_streaming(&mut self) {
         self.streaming.store(false, Ordering::SeqCst);
+        if let Some(handle) = self.producer_handle.take() {
+            handle.abort();
+        }
         self.channel_context = None;
 
         let remaining_samples = self.audio_capture.on_ptt_release();
@@ -436,6 +451,9 @@ impl BridgeClient {
         self.audio_tx = None;
         if let Some(writer_handle) = self.writer_handle.take() {
             writer_handle.abort();
+        }
+        if let Some(handle) = self.producer_handle.take() {
+            handle.abort();
         }
         self.channel_context = None;
         self.streaming.store(false, Ordering::SeqCst);
