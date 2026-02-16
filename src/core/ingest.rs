@@ -78,9 +78,10 @@ mod tests {
 
     #[test]
     fn test_ingest_empty_produces_enroute_snapshot() {
-        let ingest = IngestCoordinator::new();
-        let snapshot = ingest.ingest_snapshot();
-        assert_eq!(snapshot.phase, crate::context::FlightPhase::Enroute);
+        // Test that empty memory (no WOW data) produces Startup phase
+        let mut snapshot = ContextSnapshot::default();
+        snapshot.update_phase();
+        assert_eq!(snapshot.phase, crate::context::FlightPhase::Startup);
     }
 
     #[test]

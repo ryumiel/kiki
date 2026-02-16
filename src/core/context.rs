@@ -76,7 +76,16 @@ pub struct SnapshotSummary {
 
 impl ContextSnapshot {
     pub fn update_phase(&mut self) {
-        let weight_on_wheels = self.config.weight_on_wheels.unwrap_or(false);
+        // Handle missing WOW data: None means no telemetry yet, default to Startup
+        let weight_on_wheels = match self.config.weight_on_wheels {
+            None => {
+                self.phase = FlightPhase::Startup;
+                self.phase_confidence = 0.3;
+                return;
+            }
+            Some(wow) => wow,
+        };
+
         let ias = self.kinematics.indicated_airspeed_kt.unwrap_or(0.0);
         let gear_down = self.config.gear_down.unwrap_or(false);
         let flaps_extended = self
@@ -264,7 +273,7 @@ mod tests {
     fn test_missing_data_defaults_to_enroute() {
         let mut s = ContextSnapshot::default();
         s.update_phase();
-        assert_eq!(s.phase, FlightPhase::Enroute);
+        assert_eq!(s.phase, FlightPhase::Startup);
     }
 
     #[test]
