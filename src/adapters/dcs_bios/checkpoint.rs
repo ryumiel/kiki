@@ -84,15 +84,18 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
     let ingest = IngestCoordinator::new();
     let mut results = Vec::new();
     let mut checkpoint_idx = 0;
+    let mut cumulative_time = 0.0;
 
     while let Some(frame) = harness.step() {
+        cumulative_time += frame.timing;
+
         if checkpoint_idx >= CHECKPOINTS.len() {
             break;
         }
 
         let checkpoint = &CHECKPOINTS[checkpoint_idx];
 
-        if frame.timing >= checkpoint.offset_seconds {
+        if cumulative_time >= checkpoint.offset_seconds {
             let snapshot = ingest.update_from_telemetry(&frame.telemetry);
             let mut failures = Vec::new();
 
@@ -138,7 +141,7 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
             results.push(CheckpointResult {
                 checkpoint: checkpoint.name,
                 frame_index: frame.frame_index,
-                timing: frame.timing,
+                timing: cumulative_time,
                 snapshot,
                 passed: failures.is_empty(),
                 failures,
@@ -158,7 +161,7 @@ mod tests {
 
     fn full_flight_capture_path() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json")
+            .join("test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json")
     }
 
     fn skip_if_missing(path: &Path) -> bool {
@@ -188,6 +191,11 @@ mod tests {
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
             }
+            assert!(
+                result.passed,
+                "Checkpoint {} failed: {:?}",
+                result.checkpoint, result.failures
+            );
         }
     }
 
@@ -209,6 +217,11 @@ mod tests {
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
             }
+            assert!(
+                result.passed,
+                "Checkpoint {} failed: {:?}",
+                result.checkpoint, result.failures
+            );
         }
     }
 
@@ -230,6 +243,11 @@ mod tests {
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
             }
+            assert!(
+                result.passed,
+                "Checkpoint {} failed: {:?}",
+                result.checkpoint, result.failures
+            );
         }
     }
 
@@ -251,6 +269,11 @@ mod tests {
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
             }
+            assert!(
+                result.passed,
+                "Checkpoint {} failed: {:?}",
+                result.checkpoint, result.failures
+            );
         }
     }
 
@@ -272,6 +295,11 @@ mod tests {
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
             }
+            assert!(
+                result.passed,
+                "Checkpoint {} failed: {:?}",
+                result.checkpoint, result.failures
+            );
         }
     }
 
@@ -293,6 +321,46 @@ mod tests {
             for failure in &result.failures {
                 println!("  FAIL: {}", failure);
             }
+            assert!(
+                result.passed,
+                "Checkpoint {} failed: {:?}",
+                result.checkpoint, result.failures
+            );
+        }
+    }
+
+    #[test]
+    fn test_all_checkpoints_pass() {
+        let path = full_flight_capture_path();
+        if skip_if_missing(&path) {
+            return;
+        }
+
+        let results = run_checkpoint_test(&path).unwrap();
+
+        println!("\n=== All Checkpoints Validation ===");
+        for result in &results {
+            let status = if result.passed { "PASS" } else { "FAIL" };
+            println!(
+                "[{}] {} @ t={:.1}s, phase={:?}",
+                status, result.checkpoint, result.timing, result.snapshot.phase
+            );
+            for failure in &result.failures {
+                println!("       {}", failure);
+            }
+        }
+
+        let passed = results.iter().filter(|r| r.passed).count();
+        let total = results.len();
+        println!("\nResult: {}/{} checkpoints passed", passed, total);
+
+        // Assert that ALL checkpoints passed
+        for result in &results {
+            assert!(
+                result.passed,
+                "Checkpoint {} failed: {:?}",
+                result.checkpoint, result.failures
+            );
         }
     }
 
