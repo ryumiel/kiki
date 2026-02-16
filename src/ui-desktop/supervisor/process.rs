@@ -173,9 +173,19 @@ impl ProcessManager {
         };
         let mut cmd = Command::new(program);
         cmd.args(base_args)
-            .current_dir(&agent_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .current_dir(&agent_path);
+
+        // Determine if running in dev mode
+        let is_dev = std::env::var("JARVIS_DEV").is_ok();
+        if is_dev {
+            cmd.stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+            log::info!("[Supervisor] Agent stdio: inherited (dev mode)");
+        } else {
+            cmd.stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            log::info!("[Supervisor] Agent stdio: piped with forwarding (prod mode)");
+        }
 
         let app_paths =
             naval_aviation_core::paths::AppPaths::resolve().expect("Failed to resolve app paths");
@@ -201,12 +211,34 @@ impl ProcessManager {
             });
         }
 
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to start agent: {}", e))?;
 
         let pid = child.id();
         self.assign_to_job(pid)?;
+
+        // Spawn reader threads for piped output (prod mode only)
+        if !is_dev {
+            if let Some(stdout) = child.stdout.take() {
+                std::thread::spawn(move || {
+                    use std::io::BufRead;
+                    let reader = std::io::BufReader::new(stdout);
+                    for line in reader.lines().map_while(Result::ok) {
+                        log::info!("[Agent] {}", line);
+                    }
+                });
+            }
+            if let Some(stderr) = child.stderr.take() {
+                std::thread::spawn(move || {
+                    use std::io::BufRead;
+                    let reader = std::io::BufReader::new(stderr);
+                    for line in reader.lines().map_while(Result::ok) {
+                        log::warn!("[Agent:err] {}", line);
+                    }
+                });
+            }
+        }
 
         {
             let mut process = self
