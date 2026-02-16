@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use crate::context::ContextSnapshot;
 use crate::core::frequency::normalize_freq_to_mhz;
+use crate::core::transcript::TranscriptBuffer;
 use crate::vaicom::chunks::Recipient;
 use crate::vaicom::presets::{load_presets_for_theatre, ChannelPreset};
 use crate::vaicom::protocol::RadioEvent;
@@ -32,6 +33,7 @@ pub struct CommsState {
     pub presets: Option<Vec<ChannelPreset>>,
     #[serde(skip_serializing)]
     pub last_event: Option<RadioEvent>,
+    pub transcripts: TranscriptBuffer,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -157,6 +159,11 @@ impl WorldModel {
             recipients: recipients_by_category(state),
             presets,
             last_event: self.comms.as_ref().and_then(|c| c.last_event.clone()),
+            transcripts: self
+                .comms
+                .as_ref()
+                .map(|c| c.transcripts.clone())
+                .unwrap_or_default(),
         };
 
         self.comms = Some(comms);

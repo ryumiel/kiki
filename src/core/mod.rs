@@ -15,4 +15,5 @@ pub mod paths;
 pub mod rules;
 pub mod subscriptions;
 pub mod tool_bridge;
+pub mod transcript;
 pub mod world_model;
