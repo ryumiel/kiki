@@ -1,4 +1,8 @@
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use naval_aviation_core::comms::intents::{CommIntentCategory, COMM_INTENTS};
 use serde_json::json;
@@ -430,21 +434,210 @@ pub fn run_send(
     Ok(())
 }
 
-pub fn run_transcript(
-    _client: &CoreClient,
-    _category: &str,
-    _raw_json: bool,
-) -> Result<(), String> {
-    println!("[TODO] Not yet implemented — coming in Task 5/6");
+pub fn run_transcript(client: &CoreClient, category: &str, raw_json: bool) -> Result<(), String> {
+    let category_param = normalize_transcript_category(category);
+    let json = client
+        .get_json_with_query("/v1/transcripts", &[("category", category_param)])
+        .map_err(|e| connection_error(client, &e))?;
+
+    if raw_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json).unwrap_or_default()
+        );
+        return Ok(());
+    }
+
+    let entries = json["entries"].as_array();
+    let total = json["total"].as_u64().unwrap_or(0);
+    let capacity = json["capacity"].as_u64().unwrap_or(0);
+
+    match entries {
+        Some(arr) if !arr.is_empty() => {
+            for entry in arr {
+                let ts = entry["timestamp"].as_u64().unwrap_or(0);
+                let cat = entry["category"].as_str().unwrap_or("?");
+                let speaker = entry["speaker"].as_str().unwrap_or("Unknown");
+                let text = entry["text"].as_str().unwrap_or("");
+
+                let tag = match cat {
+                    "in_game" => "INGAME",
+                    "agent" => "AGENT",
+                    other => other,
+                };
+
+                println!(
+                    "[{}] [{}] {}: {}",
+                    format_timestamp_ms(ts),
+                    tag,
+                    speaker,
+                    text
+                );
+            }
+        }
+        _ => {
+            println!("No transcript entries");
+        }
+    }
+
+    println!("\nShowing {}/{} entries", total, capacity);
     Ok(())
 }
 
-pub fn run_briefing(_client: &CoreClient, _raw_json: bool) -> Result<(), String> {
-    println!("[TODO] Not yet implemented — coming in Task 5/6");
+pub fn run_briefing(client: &CoreClient, raw_json: bool) -> Result<(), String> {
+    let json = client
+        .get_json("/v1/briefing")
+        .map_err(|e| connection_error(client, &e))?;
+
+    if raw_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json).unwrap_or_default()
+        );
+        return Ok(());
+    }
+
+    println!("Mission Briefing");
+    println!("================");
+
+    let theatre = json["theatre"].as_str().unwrap_or("N/A");
+    let title = json["title"].as_str().unwrap_or("N/A");
+    let multiplayer = match json["multiplayer"].as_bool() {
+        Some(true) => "Yes",
+        Some(false) => "No",
+        None => "N/A",
+    };
+
+    println!("Theatre:      {}", theatre);
+    println!("Title:        {}", title);
+    println!("Multiplayer:  {}", multiplayer);
+
+    println!();
+    println!("Briefing:");
+    match json["briefing"].as_str() {
+        Some(text) if !text.is_empty() => println!("  {}", text),
+        _ => println!("  N/A"),
+    }
+
+    println!();
+    println!("Details:");
+    match json["details"].as_str() {
+        Some(text) if !text.is_empty() => println!("  {}", text),
+        _ => println!("  N/A"),
+    }
+
     Ok(())
 }
 
-pub fn run_monitor(_client: &CoreClient) -> Result<(), String> {
-    println!("[TODO] Not yet implemented — coming in Task 5/6");
+pub fn run_monitor(client: &CoreClient) -> Result<(), String> {
+    let reader = client
+        .get_sse("/v1/stream?subscribe=telemetry")
+        .map_err(|e| connection_error(client, &e))?;
+
+    let running = Arc::new(AtomicBool::new(true));
+    let r = running.clone();
+    ctrlc::set_handler(move || {
+        r.store(false, Ordering::SeqCst);
+    })
+    .map_err(|e| format!("Failed to set signal handler: {}", e))?;
+
+    println!(
+        "Streaming telemetry from {} (Ctrl+C to stop)",
+        client.base_url()
+    );
+    println!("{}", "-".repeat(60));
+
+    let mut buf_reader = BufReader::new(reader);
+    let mut event_type = String::new();
+    let mut data_lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+
+    while running.load(Ordering::SeqCst) {
+        line.clear();
+        match buf_reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                let trimmed = line.trim_end();
+                if trimmed.is_empty() {
+                    if !data_lines.is_empty() && event_type == "telemetry" {
+                        let data = data_lines.join("\n");
+                        print_telemetry_update(&data);
+                    }
+                    event_type.clear();
+                    data_lines.clear();
+                } else if let Some(rest) = trimmed.strip_prefix("event:") {
+                    event_type = rest.trim().to_string();
+                } else if let Some(rest) = trimmed.strip_prefix("data:") {
+                    data_lines.push(rest.trim().to_string());
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    println!("\nStream ended.");
     Ok(())
+}
+
+fn normalize_transcript_category(category: &str) -> &str {
+    match category.to_lowercase().as_str() {
+        "ingame" | "in_game" | "in-game" => "in_game",
+        "agent" => "agent",
+        "all" => "all",
+        _ => category,
+    }
+}
+
+fn print_telemetry_update(data: &str) {
+    let json: serde_json::Value = match serde_json::from_str(data) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+
+    let payload = &json["payload"];
+    let kin = &payload["kinematics"];
+    let phase = &payload["phase"];
+
+    let airspeed = kin["indicated_airspeed_kt"]
+        .as_f64()
+        .map(|v| format!("{:.0}kt", v))
+        .unwrap_or_else(|| "?".into());
+    let altitude = kin["altitude_ft"]
+        .as_f64()
+        .map(|v| format!("{:.0}ft", v))
+        .unwrap_or_else(|| "?".into());
+    let aoa = kin["angle_of_attack"]
+        .as_f64()
+        .map(|v| format!("{:.1}deg", v))
+        .unwrap_or_else(|| "?".into());
+    let phase_name = phase["name"].as_str().unwrap_or("?");
+
+    println!(
+        "[{}] Airspeed: {} | Alt: {} | AoA: {} | Phase: {}",
+        now_hms(),
+        airspeed,
+        altitude,
+        aoa,
+        phase_name
+    );
+}
+
+fn format_timestamp_ms(ts_ms: u64) -> String {
+    let total_secs = ts_ms / 1000;
+    let h = (total_secs / 3600) % 24;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    format!("{:02}:{:02}:{:02}", h, m, s)
+}
+
+fn now_hms() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let day_secs = (secs % 86400) as u32;
+    let h = day_secs / 3600;
+    let m = (day_secs % 3600) / 60;
+    let s = day_secs % 60;
+    format!("{:02}:{:02}:{:02}", h, m, s)
 }

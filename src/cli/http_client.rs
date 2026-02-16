@@ -106,8 +106,9 @@ impl CoreClient {
     ///
     pub fn get_sse(&self, path: &str) -> Result<Box<dyn Read + Send + Sync>, String> {
         let url = format!("{}{}", self.base_url(), path);
-        let resp = self
-            .agent
+        let config = ureq::Agent::config_builder().timeout_global(None).build();
+        let streaming_agent: ureq::Agent = config.into();
+        let resp = streaming_agent
             .get(&url)
             .header("Accept", "text/event-stream")
             .call()
