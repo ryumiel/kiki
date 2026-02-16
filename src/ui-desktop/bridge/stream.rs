@@ -134,6 +134,7 @@ where
     let mut current_session: Option<u64> = None;
     let mut control_closed = false;
     let mut audio_closed = false;
+    let mut chunks_sent: u64 = 0;
 
     loop {
         if control_closed && audio_closed {
@@ -188,6 +189,11 @@ where
                 preroll,
                 ptt_start_ms,
             } => {
+                let channel_name = context.as_ref()
+                    .and_then(|c| c.recipient.as_deref())
+                    .unwrap_or("none")
+                    .to_string();
+                
                 let ptt_start = PttStartMessage {
                     msg_type: "ptt_start".to_string(),
                     ptt_channel: context,
@@ -217,6 +223,11 @@ where
                     break;
                 }
 
+                log::info!(
+                    "[Bridge:sid={session_id}] Session started: preroll={}B channel={channel_name}",
+                    preroll.len()
+                );
+
                 let preroll_binary = encode_capture_frame(preroll, false);
                 if send_sink_with_timeout(
                     &mut sink,
@@ -231,6 +242,7 @@ where
                 }
 
                 current_session = Some(session_id);
+                chunks_sent = 0;
             }
             AudioCommand::Chunk { session_id, data } => {
                 if current_session != Some(session_id) {
@@ -253,6 +265,7 @@ where
                 {
                     break;
                 }
+                chunks_sent += 1;
             }
             AudioCommand::FinalFrame { session_id, data } => {
                 if current_session != Some(session_id) {
@@ -263,7 +276,7 @@ where
                     continue;
                 }
 
-                let final_binary = encode_capture_frame(data, true);
+                let final_binary = encode_capture_frame(data.clone(), true);
                 if send_sink_with_timeout(
                     &mut sink,
                     Message::Binary(final_binary),
@@ -275,6 +288,11 @@ where
                 {
                     break;
                 }
+
+                log::info!(
+                    "[Bridge:sid={session_id}] Session ended: chunks_sent={chunks_sent} final_frame={}B",
+                    data.len()
+                );
 
                 current_session = None;
             }
@@ -330,6 +348,7 @@ impl BridgeClient {
     }
 
     pub(crate) fn mark_disconnected(&mut self) {
+        log::info!("[Bridge] Marked disconnected — writer dropped");
         self.control_tx = None;
         self.audio_tx = None;
         if let Some(handle) = self.producer_handle.take() {
@@ -349,6 +368,7 @@ impl BridgeClient {
         self.control_tx = Some(control_tx);
         self.audio_tx = Some(audio_tx);
         self.writer_handle = Some(writer_handle);
+        log::info!("[Bridge] Writer installed — connection active");
     }
 
     fn spawn_audio_producer(
@@ -358,7 +378,7 @@ impl BridgeClient {
         session_id: u64,
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
-            log::debug!("[Bridge] Audio producer started for session {session_id}");
+            log::info!("[Bridge:sid={session_id}] Audio producer started");
             while streaming.load(Ordering::SeqCst) {
                 let chunk = audio_capture.recv_chunk().await;
 
@@ -382,7 +402,7 @@ impl BridgeClient {
                     }
                 }
             }
-            log::debug!("[Bridge] Audio producer exited for session {session_id}");
+            log::info!("[Bridge:sid={session_id}] Audio producer exited");
         })
     }
 

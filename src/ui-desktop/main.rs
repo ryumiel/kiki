@@ -1071,10 +1071,7 @@ fn main() {
                             };
 
                             if should_connect {
-                                log::info!(
-                                    "[{}] BridgeClient: connecting",
-                                    utc_timestamp_ms()
-                                );
+                                log::info!("[Bridge] Not connected — initiating connection to ws://localhost:8080/audio");
                                 let mut new_connection = Some(
                                     match BridgeClient::connect_ws("ws://localhost:8080/audio").await {
                                         Ok(connection) => connection,
