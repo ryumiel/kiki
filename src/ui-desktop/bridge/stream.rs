@@ -19,6 +19,7 @@ enum AudioCommand {
         session_id: u64,
         context: Option<PttChannelContext>,
         preroll: Vec<u8>,
+        ptt_start_ms: u64,
     },
     Chunk {
         session_id: u64,
@@ -36,6 +37,7 @@ pub(crate) enum WriterControl {
         session_id: u64,
         context: Option<PttChannelContext>,
         preroll: Vec<u8>,
+        ptt_start_ms: u64,
     },
     FinalFrame {
         session_id: u64,
@@ -54,6 +56,8 @@ struct PttStartMessage {
     #[serde(rename = "type")]
     msg_type: String,
     ptt_channel: Option<PttChannelContext>,
+    session_id: u64,
+    ptt_start_ms: u64,
 }
 
 pub struct BridgeClient {
@@ -144,10 +148,12 @@ where
                         session_id,
                         context,
                         preroll,
+                        ptt_start_ms,
                     }) => Some(AudioCommand::Start {
                         session_id,
                         context,
                         preroll,
+                        ptt_start_ms,
                     }),
                     Some(WriterControl::FinalFrame { session_id, data }) => {
                         Some(AudioCommand::FinalFrame { session_id, data })
@@ -180,10 +186,13 @@ where
                 session_id,
                 context,
                 preroll,
+                ptt_start_ms,
             } => {
                 let ptt_start = PttStartMessage {
                     msg_type: "ptt_start".to_string(),
                     ptt_channel: context,
+                    session_id,
+                    ptt_start_ms,
                 };
 
                 let ptt_start_json = match serde_json::to_string(&ptt_start) {
@@ -381,6 +390,7 @@ impl BridgeClient {
         &mut self,
         channel_context: Option<PttChannelContext>,
         preroll: Vec<u8>,
+        ptt_start_ms: u64,
     ) -> Result<(mpsc::Sender<WriterControl>, WriterControl), String> {
         if let Some(handle) = self.producer_handle.take() {
             log::debug!("[Bridge] Aborting previous audio producer before starting a new stream");
@@ -406,6 +416,7 @@ impl BridgeClient {
             session_id,
             context: channel_context,
             preroll,
+            ptt_start_ms,
         };
 
         Ok((control_tx, start_command))
@@ -604,6 +615,8 @@ mod tests {
         let ptt_start = PttStartMessage {
             msg_type: "ptt_start".to_string(),
             ptt_channel: None,
+            session_id: TEST_SESSION_ID,
+            ptt_start_ms: 0,
         };
 
         let json = serde_json::to_string(&ptt_start).expect("Serialization failed");
@@ -626,6 +639,8 @@ mod tests {
         let ptt_start = PttStartMessage {
             msg_type: "ptt_start".to_string(),
             ptt_channel: Some(ctx),
+            session_id: TEST_SESSION_ID,
+            ptt_start_ms: 0,
         };
 
         let json = serde_json::to_string(&ptt_start).expect("Serialization failed");
@@ -720,6 +735,7 @@ mod tests {
                 session_id: TEST_SESSION_ID,
                 context: None,
                 preroll: vec![0x10, 0x20],
+                ptt_start_ms: 0,
             })
             .await
             .expect("start command should queue");
@@ -734,6 +750,8 @@ mod tests {
                     parsed["ptt_channel"].is_null(),
                     "ptt_channel should be null for this test"
                 );
+                assert_eq!(parsed["session_id"], TEST_SESSION_ID);
+                assert_eq!(parsed["ptt_start_ms"], 0);
             }
             other => panic!("expected text start frame, got {other:?}"),
         }
@@ -778,6 +796,7 @@ mod tests {
                 session_id: TEST_SESSION_ID,
                 context: None,
                 preroll: vec![0xAA],
+                ptt_start_ms: 0,
             })
             .await
             .expect("start command should queue");
@@ -838,7 +857,7 @@ mod tests {
                 let preroll = client.audio_capture.on_ptt_press();
                 let preroll_bytes = pcm16_to_bytes(&preroll);
                 let (control_tx, start_command) = client
-                    .prepare_start_audio_streaming(None, preroll_bytes)
+                    .prepare_start_audio_streaming(None, preroll_bytes, 0)
                     .expect("client should be connected");
                 control_tx
                     .send(start_command)
@@ -864,6 +883,7 @@ mod tests {
                 session_id: TEST_SESSION_ID,
                 context: None,
                 preroll: vec![0x11],
+                ptt_start_ms: 0,
             })
             .await
             .expect("start command should queue");

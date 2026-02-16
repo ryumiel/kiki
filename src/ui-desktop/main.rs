@@ -725,6 +725,10 @@ fn utc_timestamp_ms() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+fn utc_timestamp_epoch_ms() -> u64 {
+    chrono::Utc::now().timestamp_millis() as u64
+}
+
 fn active_tx_for_channel(channel: PttChannel) -> ActiveTx {
     match channel {
         PttChannel::Radio1 => ActiveTx::Radio(0),
@@ -790,6 +794,8 @@ fn resolve_channel_context_from_world_model(
 }
 
 fn main() {
+    naval_aviation_core::logging::init_logging();
+
     #[cfg(all(debug_assertions, windows))]
     unsafe {
         std::env::set_var(
@@ -997,6 +1003,7 @@ fn main() {
                             }
 
                             let preroll_samples = audio_capture_for_ptt.on_ptt_press();
+                            let ptt_start_ms = utc_timestamp_epoch_ms();
                             let preroll: Vec<u8> =
                                 preroll_samples.iter().flat_map(|s| s.to_le_bytes()).collect();
                             if let Some(ptt_sfx) = sfx_bank_for_ptt.lock().get(SfxId::PttPushed) {
@@ -1104,7 +1111,11 @@ fn main() {
 
                             let start_command = {
                                 let mut client = bridge_events.lock().await;
-                                match client.prepare_start_audio_streaming(Some(context), preroll) {
+                                match client.prepare_start_audio_streaming(
+                                    Some(context),
+                                    preroll,
+                                    ptt_start_ms,
+                                ) {
                                     Ok(command) => command,
                                     Err(error) => {
                                         log::warn!(

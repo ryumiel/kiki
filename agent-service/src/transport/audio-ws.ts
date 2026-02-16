@@ -82,6 +82,9 @@ export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
   return `Pilot is transmitting on ${ctx.channel} (${radio} ${freq}) to ${rcptLabel}. Respond as if you are handling this radio communication.`;
 };
 
+let currentSessionId: number | null = null;
+let currentPttStartMs: number | null = null;
+
 export const startAudioServer = (options: AudioServerOptions): void => {
   const { port } = options;
   const server = new WebSocketServer({ port });
@@ -137,9 +140,19 @@ function handleTextMessage(
   }
 
   if (payload && typeof payload === "object" && (payload as { type?: string }).type === "ptt_start") {
-    const pttMsg = payload as { ptt_channel?: PttChannelContext };
+    const pttMsg = payload as {
+      ptt_channel?: PttChannelContext;
+      session_id?: number;
+      ptt_start_ms?: number;
+    };
     const channel = pttMsg.ptt_channel ?? null;
+    currentSessionId = pttMsg.session_id ?? null;
+    currentPttStartMs = pttMsg.ptt_start_ms ?? null;
     setChannel(channel);
+    const latencyMs = Date.now() - (currentPttStartMs ?? Date.now());
+    console.log(
+      `[Audio:sid=${currentSessionId}] PTT start received (Δ=${latencyMs}ms from PTT press)`,
+    );
     if (channel) {
       console.log(formatChannelLog(channel));
     }
@@ -160,4 +173,8 @@ function handleTextMessage(
     const buf = Buffer.from(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
     options.onAudio(buf, payload.ptt_channel, payload.is_last ?? false);
   }
+}
+
+export function getSessionContext(): { sessionId: number | null; pttStartMs: number | null } {
+  return { sessionId: currentSessionId, pttStartMs: currentPttStartMs };
 }
