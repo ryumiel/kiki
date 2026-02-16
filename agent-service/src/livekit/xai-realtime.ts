@@ -419,10 +419,6 @@ export class XaiRealtimeClient {
     this.send({ type: "input_audio_buffer.commit" });
   }
 
-  clearAudioBuffer(): void {
-    this.send({ type: "input_audio_buffer.clear" });
-  }
-
   private startResponseTimer(): void {
     this.clearResponseTimer();
     this.cancelSent = false;

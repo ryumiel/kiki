@@ -102,21 +102,6 @@ describe("XaiRealtimeClient response lifecycle", () => {
     expect(responseCreate.type).toBe("response.create");
   });
 
-  it("sends buffer clear before first append", () => {
-    const { client, mockSend } = createConnectedClient();
-
-    client.clearAudioBuffer();
-    client.sendAudio("SGVsbG8=");
-
-    expect(mockSend).toHaveBeenCalledTimes(2);
-
-    const clear = JSON.parse(mockSend.mock.calls[0][0]);
-    expect(clear.type).toBe("input_audio_buffer.clear");
-
-    const append = JSON.parse(mockSend.mock.calls[1][0]);
-    expect(append.type).toBe("input_audio_buffer.append");
-  });
-
   it("sends response.cancel on 30s timeout then force resets after 2s grace", () => {
     vi.useFakeTimers();
     const { client, mockSend } = createConnectedClient();

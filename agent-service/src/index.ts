@@ -301,8 +301,11 @@ startAudioServer({
       const dcsContext = buildStateContextPrompt(stateClient.getState()) || undefined;
       xaiClient.updateChannelContext(channel, dcsContext);
       console.log("[xAI] Channel context updated:", channel?.recipient_type);
-      xaiClient.clearAudioBuffer();
-      console.log("[xAI] Audio buffer cleared for new PTT cycle");
+      // NOTE: Do NOT call input_audio_buffer.clear here.
+      // xAI Grok's server rejects this event (despite their docs listing it),
+      // which kills the WebSocket connection and drops all audio.
+      // The buffer is already clean: fresh connections start empty,
+      // and prior PTT cycles flush via commit.
       audioChunkCount = 0;
       audioTotalBytes = 0;
       pttActive = true;
