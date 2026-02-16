@@ -108,7 +108,7 @@ fn config_set(paths: &AppPaths, key: &str, value: &str) -> Result<(), String> {
 }
 
 fn config_list(paths: &AppPaths) -> Result<(), String> {
-    println!("{:<30} {:<8} {:<12} {}", "Key", "Type", "File", "Value");
+    println!("{:<30} {:<8} {:<12} Value", "Key", "Type", "File");
     println!("{}", "-".repeat(80));
 
     for config_key in all_keys() {
@@ -201,7 +201,7 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
         }
     };
 
-    if !json.get(section).is_some() {
+    if json.get(section).is_none() {
         json[section] = serde_json::json!({});
     }
     if let Some(section_obj) = json.get_mut(section) {

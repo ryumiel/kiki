@@ -173,8 +173,8 @@ async fn run_vaicom_send_intent(
 
 fn run_vaicom_list_intents() -> Result<(), String> {
     println!(
-        "{:<36} {:<36} {:<8} {:<10} {}",
-        "Intent ID", "DCS ID", "WMSG", "Category", "Description"
+        "{:<36} {:<36} {:<8} {:<10} Description",
+        "Intent ID", "DCS ID", "WMSG", "Category"
     );
     println!("{}", "-".repeat(120));
 
@@ -349,7 +349,8 @@ async fn run_vaicom_recipients(category: Option<String>, raw: bool, timeout_ms: 
 
     if raw {
         println!("--- Raw recipient payloads (pre-normalization) ---");
-        let chunk_sources: &[(&str, &Option<std::collections::HashMap<String, Vec<Recipient>>>)] = &[
+        type RecipientMap = Option<std::collections::HashMap<String, Vec<Recipient>>>;
+        let chunk_sources: &[(&str, &RecipientMap)] = &[
             ("chunk4", &state.chunk4.as_ref().and_then(|c| c.availablerecipients.clone())),
             ("chunk5", &state.chunk5.as_ref().and_then(|c| c.availablerecipients.clone())),
             ("chunk6", &state.chunk6.as_ref().and_then(|c| c.availablerecipients.clone())),
@@ -387,7 +388,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
 
     match action {
         JesterAction::TuneRadio { channel } => {
-            if channel < 1 || channel > 30 {
+            if !(1..=30).contains(&channel) {
                 return Err(format!("Channel must be 1-30, got {}", channel));
             }
             let value = format!("0.{:02}", channel)
@@ -416,7 +417,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
             Ok(())
         }
         JesterAction::TuneTacan { channel, mode, aa } => {
-            if channel < 1 || channel > 126 {
+            if !(1..=126).contains(&channel) {
                 return Err(format!("TACAN channel must be 1-126, got {}", channel));
             }
             if mode != "T" && mode != "A" {
@@ -499,8 +500,8 @@ async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), String> {
 
     println!("Theatre: {}", theatre);
     println!(
-        "{:<20} {:<30} {:<12} {}",
-        "Callsign", "Role", "Freq (MHz)", "Modulation"
+        "{:<20} {:<30} {:<12} Modulation",
+        "Callsign", "Role", "Freq (MHz)"
     );
     println!("{}", "-".repeat(80));
 

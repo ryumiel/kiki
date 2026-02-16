@@ -80,8 +80,8 @@ impl MemoryMap {
     }
 
     fn get_or_create(&mut self, address: u16) -> u8 {
-        if !self.entries.contains_key(&address) {
-            self.entries.insert(address, 0);
+        if let std::collections::btree_map::Entry::Vacant(e) = self.entries.entry(address) {
+            e.insert(0);
             if address > self.last_address {
                 self.last_address = address;
             }
@@ -488,24 +488,24 @@ fn parse_define_line(line: &str) -> Option<ParsedDefine> {
         "reserveIntValue" => {
             let max_val = parse_reserve_int(args).unwrap_or(65535);
             // Allocate space but don't emit a control
-            return Some(ParsedDefine {
+            Some(ParsedDefine {
                 id: String::new(), // sentinel: empty id means skip
                 data_type: "",
                 allocation: Allocation::Int(max_val),
                 category: None,
                 description: None,
-            });
+            })
         }
 
         "reserveStringValue" => {
             let length = parse_reserve_int(args).unwrap_or(1) as u16;
-            return Some(ParsedDefine {
+            Some(ParsedDefine {
                 id: String::new(),
                 data_type: "",
                 allocation: Allocation::Str(length),
                 category: None,
                 description: None,
-            });
+            })
         }
 
         // ── Input-only controls (no allocation) ──
@@ -672,7 +672,7 @@ fn epoch_days_to_ymd(mut days: u64) -> (u64, u64, u64) {
 }
 
 fn is_leap(y: u64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400)
 }
 
 fn compute_hash(content: &str) -> Option<String> {

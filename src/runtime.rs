@@ -81,7 +81,7 @@ impl CoreRuntime {
     pub fn new(
         command_tx: mpsc::Sender<DcsCommand>,
         vaicom_mode: bool,
-        overlay_tx: broadcast::Sender<OverlayPayload>,
+    overlay_tx: broadcast::Sender<OverlayPayload>,
     ) -> Self {
         let ingest = IngestCoordinator::new();
         let snapshot = ingest.ingest_snapshot();
@@ -160,7 +160,7 @@ impl CoreRuntime {
                 if let crate::dcs_lua::protocol::DcsCommand::CommSend { id, .. } = &cmd {
                     println!("[Core] Enqueued command {}", id);
                 }
-                if let Err(_) = self.command_tx.try_send(cmd) {
+                if self.command_tx.try_send(cmd).is_err() {
                     println!("[Core] Dropped: Command Queue Full");
                 }
             } else if intent.starts_with("JESTER.") {
@@ -172,7 +172,7 @@ impl CoreRuntime {
                             intent_id: Some(intent.clone()),
                         },
                     };
-                    if let Err(_) = self.command_tx.try_send(cmd) {
+                    if self.command_tx.try_send(cmd).is_err() {
                         println!("[Core] Dropped: Jester Command Queue Full");
                     }
                 }
@@ -424,6 +424,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_vaicom_manager(
     vaicom_client: Arc<VaicomClient>,
     mut command_rx: mpsc::Receiver<DcsCommand>,
@@ -448,14 +449,14 @@ async fn run_vaicom_manager(
     loop {
         tokio::select! {
             _ = poll_interval.tick() => {
-                if current_state.as_ref().map_or(true, |s| s.is_stale()) {
+                if current_state.as_ref().is_none_or(|s| s.is_stale()) {
                     if let Err(e) = vaicom_client.send_request_update().await {
                         eprintln!("[VAICOM] Periodic RequestUpdate failed: {}", e);
                     }
                 }
             }
             Some(cmd) = command_rx.recv() => {
-                let state_is_stale = current_state.as_ref().map_or(true, |s| s.is_stale());
+                let state_is_stale = current_state.as_ref().is_none_or(|s| s.is_stale());
 
                 if state_is_stale {
                     // Request fresh state and wait briefly for it
@@ -467,7 +468,7 @@ async fn run_vaicom_manager(
                         current_state = Some(state);
                     }
 
-                    let still_stale = current_state.as_ref().map_or(true, |s| s.is_stale());
+                    let still_stale = current_state.as_ref().is_none_or(|s| s.is_stale());
                     if still_stale {
                         if !in_ready_room_mode {
                             println!("[VAICOM] State stale - entering Ready Room mode");
@@ -496,7 +497,7 @@ async fn run_vaicom_manager(
                         println!("[VAICOM] Routing comm intent {}", intent_id);
 
                         let radio_state = current_state.as_ref()
-                            .and_then(|s| VaicomRadioState::from_state(s))
+                            .and_then(VaicomRadioState::from_state)
                             .unwrap_or_default();
                         let registry = current_state.as_ref()
                             .map(RecipientRegistry::from_state)
@@ -542,7 +543,7 @@ async fn run_vaicom_manager(
                 }
                 prev_mission_identity = Some(MissionIdentity::from(&state));
 
-                let was_stale = current_state.as_ref().map_or(true, |s| s.is_stale());
+                let was_stale = current_state.as_ref().is_none_or(|s| s.is_stale());
                 let is_now_fresh = state.is_fresh();
 
                 if was_stale && is_now_fresh && in_ready_room_mode {
@@ -677,7 +678,7 @@ async fn run_udp_listener(
                         stream_broadcaster.emit_status(&model);
                         packet_count += 1;
 
-                        if packet_count % 1000 == 0 {
+                        if packet_count.is_multiple_of(1000) {
                             let rt = runtime.read().await;
                             let snapshot = rt.get_snapshot();
                             println!(
@@ -783,13 +784,14 @@ async fn run_ws_server(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_agent_connection(
     stream: tokio::net::TcpStream,
     runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
     mut shutdown: broadcast::Receiver<()>,
     mut overlay_rx: broadcast::Receiver<OverlayPayload>,
-    overlay_tx: broadcast::Sender<OverlayPayload>,
+    _overlay_tx: broadcast::Sender<OverlayPayload>,
     transcript_tx: broadcast::Sender<TranscriptEvent>,
     agent_status_tx: broadcast::Sender<String>,
     agent_connected: Arc<AtomicBool>,
@@ -950,7 +952,7 @@ async fn handle_agent_connection(
                                     }
                                     AgentEnvelope::Overlay { payload: _ } => {
                                         overlay_ignore_count += 1;
-                                        if overlay_ignore_count == 1 || overlay_ignore_count % 100 == 0 {
+                                        if overlay_ignore_count == 1 || overlay_ignore_count.is_multiple_of(100) {
                                             eprintln!("[WS] Agent-initiated overlay ignored (count: {})", overlay_ignore_count);
                                         }
                                     }

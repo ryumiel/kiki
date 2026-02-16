@@ -581,6 +581,7 @@ pub fn sse_response_with_subscriptions(
     sse_response_internal(broadcaster, subscribe, requested_client_id, last_event_id)
 }
 
+#[allow(dead_code)]
 pub fn parse_subscribe_query(subscribe: Option<&str>) -> Vec<String> {
     parse_subscriptions(subscribe)
 }
