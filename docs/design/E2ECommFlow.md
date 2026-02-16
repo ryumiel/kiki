@@ -45,10 +45,11 @@ Texaco, Sniper 3-1, 10 miles south, request refuel, state 6.5
 
 | Rule | Condition | Blocked Reason |
 |------|-----------|----------------|
-| Radio selected | UHF/VHF tuned | `RADIO_NOT_SELECTED` |
-| Tanker available | Tanker in mission | `RECIPIENT_NOT_AVAILABLE` |
-| Not on ground | WoW = false | `INVALID_PHASE` |
-| Cooldown | 30s since last | `COOLDOWN_ACTIVE` |
+| Intent recognized | Category exists in COMM_INTENTS | `INTENT_UNKNOWN` |
+| Radio path | Recipient tuned on active radio | `RADIO_NOT_TUNED` |
+| Frequency match | Recipient available on frequency | `FREQ_NO_RECIPIENT` |
+| Cockpit state | Weight on Wheels (WoW) is false | `GROUND_ONLY` |
+| Cooldown | 30s since last intent | `COOLDOWN_ACTIVE` |
 
 ## Data Flow
 
@@ -72,18 +73,18 @@ Texaco, Sniper 3-1, 10 miles south, request refuel, state 6.5
 │                          ▼                                       │
 │  5. Agent → Core: ToolRequest                                    │
 │     { intent: "COMMS.TANKER_REQUEST_REFUEL",                    │
-│       payload: { recipient, callsign, correctedLine } }         │
+│       payload: { recipient: "Texaco", input: "1" } }            │
 │                          │                                       │
 │                          ▼                                       │
-│  6. Core: Gating check against ContextSnapshot                   │
-│     - Radio selected? ✓                                          │
-│     - Tanker available? ✓                                        │
-│     - Not on ground? ✓                                           │
-│     - Cooldown clear? ✓                                          │
+│  6. Core: Gating check (Radio-Aware Validation)                  │
+│     - Intent & Category recognized? ✓                            │
+│     - Recipient matches radio tuning? ✓                          │
+│     - Recipient available on frequency? ✓                        │
+│     - Cockpit state allows (WoW)? ✓                              │
 │                          │                                       │
 │                          ▼                                       │
 │  7. Core: Execute DCS comm menu action                           │
-│     (Send key sequence to DCS)                                   │
+│     (Send key sequence to DCS via VAICOM)                        │
 │                          │                                       │
 │                          ▼                                       │
 │  8. Core → Agent: ToolResponse                                   │
@@ -147,7 +148,8 @@ Texaco, Sniper 3-1, 10 miles south, request refuel, state 6.5
 ## Success Criteria
 
 - [ ] Transcript "Texaco, Sniper 3-1, request refuel" → tool executed
-- [ ] Missing slot → blocked with explanation
-- [ ] Wrong phase (on ground) → blocked with explanation
+- [ ] Missing slot → blocked with `WRONG_INPUT`
+- [ ] Wrong phase (on ground) → blocked with `GROUND_ONLY`
+- [ ] Radio mismatch → blocked with `RADIO_NOT_TUNED`
 - [ ] Overlay card shows user line + gold line + grade
-- [ ] Cooldown prevents spam within 30s
+- [ ] Cooldown prevents spam within 30s (`COOLDOWN_ACTIVE`)

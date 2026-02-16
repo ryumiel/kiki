@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The Launcher streams PTT-gated audio from the pilot's microphone to the Agent Service for voice recognition. Each audio message includes channel context (radio, frequency, recipient) so the AI can tailor its responses to the communication context.
+The Launcher streams PTT-gated audio from the pilot's microphone to the Agent Service for voice recognition. Each audio message includes channel context (radio, frequency, recipient) sourced from the `WorldModel` so the AI can tailor its responses to the communication context.
 
 This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). The Launcher connects directly to the Agent Service's audio server.
 
@@ -51,6 +51,8 @@ All subsequent audio chunks (including pre-roll) are sent as binary frames.
 
 ### PttChannelContext
 
+The `PttChannelContext` is constructed by the Launcher by querying the `WorldModel`. While the fields remain compatible with the previous VAICOM-direct implementation, the `WorldModel` now serves as the authoritative source, integrating both cockpit telemetry and communication state.
+
 | Field | Type | Description |
 |-------|------|-------------|
 | `channel` | `PttChannel` | Enum: `Radio1`, `Radio2`, `Ics`, `JarvisDirect`, `ReservedMp` |
@@ -67,25 +69,28 @@ All subsequent audio chunks (including pre-roll) are sent as binary frames.
 Joystick ──button press──► PttHandler ──PttEvent::Pressed(channel)──► PTT Event Loop
                                                                          │
                                                                     resolve channel
-                                                                    context (VAICOM)
+                                                                    context (WorldModel)
                                                                          │
                                                                     has_listener()?
                                                                     ┌────┴────┐
                                                                    YES       NO
                                                                     │         │
-                                                              start stream   emit overlay
-                                                              via BridgeClient  "No listener"
+                                                               start stream   emit overlay
+                                                               via BridgeClient  "No listener"
                                                                     │
                                                                ┌─────────────┐
                                                                │  ptt_start  │──JSON WS──► Agent Service
                                                                │   (JSON)    │             (port 8080)
                                                                └──────┬──────┘
-                                                                      │
-                                                               ┌──────┴──────┐
-                                                               │ audio_frame │──Binary───► Agent Service
-                                                               │  (Binary)   │             (port 8080)
-                                                               └─────────────┘
+                                                                       │
+                                                                ┌──────┴──────┐
+                                                                │ audio_frame │──Binary───► Agent Service
+                                                                │  (Binary)   │             (port 8080)
+                                                                └─────────────┘
 ```
+
+The `WorldModel` serves as the single source of truth for channel context. When a PTT button is pressed, the system updates the `active_tx` state in the `WorldModel`, which then resolves the appropriate frequency and recipient based on the current cockpit state (DCS-BIOS) and communication library (VAICOM).
+
 
 ### Channel-Aware AI Prompting
 

@@ -43,6 +43,7 @@ Detailed design docs for major features (created during MVP development):
 |----------|-------|-------------|
 | [VR Widget Zone Layout](design/VrWidgetZoneLayout.md) | Post-MVP | Configurable 3x3 zone layout for VR widgets |
 | [VR Overlay](design/VROverlay.md) | Post-MVP | OpenXR API layer for VR overlay (research complete) |
+| [Intent Routing & Radio Gating](design/IntentRoutingAndRadioGating.md) | Phase 1 | Unified radio selection and frequency gating |
 
 | [Persistent Core Loop](design/PersistentCoreLoop.md) | 20 | Async runtime with tokio |
 | [Audio Mixer](design/AudioMixer.md) | Post-MVP | Lane-based mixer for concurrent playback |

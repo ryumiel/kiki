@@ -36,6 +36,7 @@
 - Design: DCS-BIOS Catalog & Subscriptions → [docs/design/DcsBiosCatalogAndSubscriptions.md](docs/design/DcsBiosCatalogAndSubscriptions.md)
 - Design: Agent Context Frames → [docs/design/AgentContextFrames.md](docs/design/AgentContextFrames.md)
 - Design: VAICOM Comms Model → [docs/design/VaicomCommsModel.md](docs/design/VaicomCommsModel.md)
+- Design: Intent Routing & Radio Gating → [docs/design/IntentRoutingAndRadioGating.md](docs/design/IntentRoutingAndRadioGating.md)
 - Where are the DCS API references? → [docs/dcs-references/](docs/dcs-references/)
 - Where is the integration knowledge base? → [docs/knowledge/](docs/knowledge/)
 - Where are the system automation and setup scripts? → [scripts/](scripts/)

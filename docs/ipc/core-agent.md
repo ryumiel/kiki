@@ -35,6 +35,13 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 2. Core processes the request (e.g., interacting with DCS-BIOS).
 3. Core returns a `tool_response` with the matching `traceId`.
 
+**Bypass & Contexts:**
+- `contextId: "voice"`: Default path for agent-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
+- `contextId: "cli"`: Bypass path used by the Core CLI; skips most gating checks for debugging.
+
+**Blocked Reasons:**
+If execution fails due to gating, the `tool_response` will include a `reason` code. See [Blocked Reasons](../../contracts/blocked-reasons.json) for the full list of canonical codes.
+
 **Example:**
 ```json
 // Tool Request (Agent -> Core)
@@ -42,11 +49,14 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
   "type": "tool_request",
   "payload": {
     "version": "1.0.0",
-    "intent": "reset_seat",
+    "intent": "COMMS.TANKER_REQUEST_REFUEL",
     "contextId": "voice",
     "traceId": "550e8400-e29b-41d4-a716-446655440000",
     "timestamp": "2026-02-05T12:00:00.000Z",
-    "payload": {}
+    "payload": {
+      "recipient": "Texaco",
+      "input": "1"
+    }
   }
 }
 

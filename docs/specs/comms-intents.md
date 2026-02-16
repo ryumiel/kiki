@@ -20,13 +20,18 @@
 
 ### Standard blocked reasons
 
-* `RADIO_NOT_SELECTED`
-* `FREQ_MISMATCH`
+*See [contracts/blocked-reasons.json](../../contracts/blocked-reasons.json) for authoritative definitions.*
+
+* `INTENT_UNKNOWN`
+* `RADIO_NOT_ACTIVE`
+* `RADIO_NOT_TUNED`
+* `FREQ_NO_RECIPIENT`
 * `RECIPIENT_NOT_AVAILABLE`
-* `LOW_CONFIDENCE`
+* `RECIPIENT_MISMATCH`
+* `WRONG_INPUT`
+* `GROUND_ONLY`
 * `COOLDOWN_ACTIVE`
 * `KILL_SWITCH_ENABLED`
-* `INTENT_NOT_ALLOWLISTED`
 * `NOT_IMPLEMENTED`
 
 ### Automation policy (default)
@@ -55,17 +60,17 @@ The following ATC intents are implemented in `src/core/comms/intents.rs` and map
 
 | Intent ID | DCS ID | wmsg_id | Description |
 |-----------|--------|---------|-------------|
-| `COMMS.ATC_ENGINE_START` | `wMsgLeaderRequestEnginesLaunch` | 4099 | Request engine start clearance |
-| `COMMS.ATC_TAXI_TO_RUNWAY` | `wMsgLeaderRequestTaxiToRunway` | 4101 | Request taxi to active runway |
-| `COMMS.ATC_TAKEOFF` | `wMsgLeaderRequestTakeOff` | 4102 | Request takeoff clearance |
+| `COMMS.ATC_REQUEST_ENGINES_LAUNCH` | `wMsgLeaderRequestEnginesLaunch` | 4099 | Request engine start clearance |
+| `COMMS.ATC_REQUEST_TAXI_TO_RUNWAY` | `wMsgLeaderRequestTaxiToRunway` | 4101 | Request taxi to active runway |
+| `COMMS.ATC_REQUEST_TAKEOFF` | `wMsgLeaderRequestTakeOff` | 4102 | Request takeoff clearance |
 | `COMMS.ATC_ABORT_TAKEOFF` | `wMsgLeaderAbortTakeoff` | 4103 | Abort takeoff |
-| `COMMS.ATC_AZIMUTH` | `wMsgLeaderRequestAzimuth` | 4104 | Request azimuth/heading |
+| `COMMS.ATC_REQUEST_AZIMUTH` | `wMsgLeaderRequestAzimuth` | 4104 | Request azimuth/heading |
 | `COMMS.ATC_INBOUND` | `wMsgLeaderInbound` | 4105 | Report inbound to airfield |
 | `COMMS.ATC_ABORT_INBOUND` | `wMsgLeaderAbortInbound` | 4106 | Abort inbound approach |
 | `COMMS.ATC_REQUEST_LANDING` | `wMsgLeaderRequestLanding` | 4107 | Request landing clearance |
-| `COMMS.ATC_TAXI_FOR_TAKEOFF` | `wMsgLeaderRequestTaxiForTakeoff` | 4108 | Request taxi for takeoff |
-| `COMMS.ATC_TAXI_TO_PARKING` | `wMsgLeaderRequestTaxiToParking` | 4109 | Request taxi to parking |
-| `COMMS.ATC_TOWER_TAKEOFF` | `wMsgLeaderTowerRequestTakeOff` | 4110 | Tower takeoff request |
+| `COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF` | `wMsgLeaderRequestTaxiForTakeoff` | 4108 | Request taxi for takeoff |
+| `COMMS.ATC_REQUEST_TAXI_TO_PARKING` | `wMsgLeaderRequestTaxiToParking` | 4109 | Request taxi to parking |
+| `COMMS.ATC_TOWER_REQUEST_TAKEOFF` | `wMsgLeaderTowerRequestTakeOff` | 4110 | Tower takeoff request |
 | `COMMS.ATC_INBOUND_STRAIGHT` | `wMsgLeaderInboundStraight` | 4111 | Inbound for straight-in approach |
 | `COMMS.ATC_APPROACH_OVERHEAD` | `wMsgLeaderApproachOverhead` | 4112 | Request overhead approach |
 | `COMMS.ATC_APPROACH_STRAIGHT` | `wMsgLeaderApproachStraight` | 4113 | Request straight-in approach |
@@ -75,7 +80,7 @@ The following ATC intents are implemented in `src/core/comms/intents.rs` and map
 
 | Intent ID | DCS ID | wmsg_id | Description |
 |-----------|--------|---------|-------------|
-| `COMMS.CARRIER_INBOUND` | `wMsgLeaderInboundCarrier` | 4188 | Report inbound to carrier |
+| `COMMS.CARRIER_REQUEST_INBOUND` | `wMsgLeaderInboundCarrier` | 4188 | Report inbound to carrier |
 | `COMMS.CARRIER_CONFIRM_LANDING` | `wMsgLeaderConfirmLandingOnCarrier` | 4189 | Confirm landing on carrier |
 | `COMMS.CARRIER_REQUEST_LAUNCH` | `wMsgLeaderRequestLaunchCarrier` | 4190 | Request catapult launch |
 | `COMMS.CARRIER_REQUEST_INBOUND` | `wMsgLeaderRequestInboundCarrier` | 4191 | Request inbound clearance |
@@ -89,7 +94,7 @@ The following ATC intents are implemented in `src/core/comms/intents.rs` and map
 | `COMMS.CARRIER_CLARA_BALL` | `wMsgLeaderClaraBall` | 4199 | Clara/no ball call |
 | `COMMS.CARRIER_WAVEOFF` | `wMsgLeaderWaveoffCarrier` | 4200 | Waveoff |
 | `COMMS.CARRIER_BOLTER` | `wMsgLeaderBolterCarrier` | 4201 | Report bolter |
-| `COMMS.CARRIER_TAXI_TO_CAT` | `wMsgLeaderRequestTaxiToCatCarrier` | 4202 | Request taxi to catapult |
+| `COMMS.CARRIER_REQUEST_TAXI_TO_CAT` | `wMsgLeaderRequestTaxiToCatCarrier` | 4202 | Request taxi to catapult |
 | `COMMS.CARRIER_REQUEST_TAKEOFF` | `wMsgLeaderRequestTakeoffCarrier` | 4203 | Request takeoff |
 | `COMMS.CARRIER_ABORT_TAKEOFF` | `wMsgLeaderAbortTakeoffCarrier` | 4204 | Abort takeoff |
 
@@ -97,7 +102,7 @@ The following ATC intents are implemented in `src/core/comms/intents.rs` and map
 
 # Part A — Comms Intents
 
-### Air-to-air / ATC intents (12)
+### Air-to-air / ATC intents (11)
 
 You already have full spec sheets for:
 
@@ -105,7 +110,7 @@ You already have full spec sheets for:
 * `COMMS.BALL_CALL`
 * `COMMS.MARSHAL_CHECKIN`
 
-Below are the **remaining 9** in the same format.
+Below are the **remaining 8** in the same format.
 
 ### Ground crew intents (12)
 
@@ -197,7 +202,7 @@ Tell the tanker you are stabilized and ready to move from observation to precont
 
 ---
 
-## 2) `COMMS.TANKER_DISCONNECT`
+## 2) `COMMS.TANKER_REFUELING_COMPLETE`
 
 ### Purpose
 
@@ -249,7 +254,7 @@ Initiate disconnect/abort/refuel stop, or respond to a need to break away.
 
 ### Automation action
 
-* `dcs_comms.invoke(intent="DISCONNECT", recipient=tanker_callsign)`
+* `dcs_comms.invoke(intent="REFUELING_COMPLETE", recipient=tanker_callsign)`
 * For breakaway: `dcs_comms.invoke(intent="BREAKAWAY", recipient=tanker_callsign)` if exists; else map to best available.
 
 ### VR overlay behavior
@@ -457,70 +462,7 @@ Tell carrier/ATC you are inbound for recovery and request instructions (carrier 
 
 ---
 
-## 6) `COMMS.CASE_I_INITIAL`
-
-### Purpose
-
-Make the CASE I “initial” call (typically at 3 NM, 800 ft, 350 kts, straight-in initial).
-
-### Trigger phrases
-
-* “Initial”
-* “{Carrier}, {callsign}, initial”
-* “See you at 10” (optional mapping)
-
-### Slots
-
-**Required**
-
-* `carrier_name` (spoken or inferred)
-* `own_callsign`
-* `call_type` = `initial`
-
-**Recommended**
-
-* `side` (port/starboard initial) if you care
-* `state` fuel (optional)
-
-**Optional**
-
-* `angels/altitude` (not typical; optional)
-
-### Gold output templates
-
-**NATOPS-ish**
-
-* “{CARRIER}, {OWN_CALLSIGN}, initial.”
-
-**DCS-practical**
-
-* “{OWN_CALLSIGN}, initial.” (if already on correct freq; still show inferred carrier on card)
-
-### Grading rubric (0–10)
-
-* (4) Correct “initial” call and brevity
-* (3) Correct recipient (spoken or inferred)
-* (2) Own callsign
-* (1) Timing hint (bonus): if phase/position implies appropriate moment (optional)
-
-### Automation prerequisites
-
-* Carrier/ATC available
-* Radio gating
-* Optional phase gating: if far from recovery, ask confirm
-
-### Automation action
-
-* `dcs_comms.invoke(intent="CASE_I_INITIAL", recipient=carrier_name)`
-
-### VR overlay behavior
-
-* COMMS_CARD: corrected line + status
-* If missing callsign: suggest adding it (depending on style)
-
----
-
-## 7) `COMMS.TOWER_TAKEOFF_REQUEST`
+## 6) `COMMS.ATC_TOWER_REQUEST_TAKEOFF`
 
 ### Purpose
 
@@ -573,7 +515,7 @@ Request takeoff clearance or signal ready for departure at an airfield.
 
 ### Automation action
 
-* `dcs_comms.invoke(intent="REQUEST_TAKEOFF", recipient=atc_unit_name)`
+* `dcs_comms.invoke(intent="ATC_TOWER_REQUEST_TAKEOFF", recipient=atc_unit_name)`
 
 ### VR overlay behavior
 
@@ -581,7 +523,7 @@ Request takeoff clearance or signal ready for departure at an airfield.
 
 ---
 
-## 8) `COMMS.WINGMAN_REJOIN`
+## 7) `COMMS.WINGMAN_REJOIN`
 
 ### Purpose
 
@@ -641,7 +583,7 @@ Command AI wingman to rejoin/form up.
 
 ---
 
-## 9) `COMMS.WINGMAN_ENGAGE_BANDITS`
+## 8) `COMMS.WINGMAN_ATTACK`
 
 ### Purpose
 
@@ -692,7 +634,7 @@ Command wingman/element to engage.
 
 ### Automation action
 
-* `dcs_comms.invoke(intent="WINGMAN_ENGAGE", recipient="WINGMAN", args={command})`
+* `dcs_comms.invoke(intent="WINGMAN_ATTACK", recipient="WINGMAN", args={command})`
 
 ### VR overlay behavior
 
@@ -890,7 +832,7 @@ Reduce workload during AAR: config reminders and comm prompts.
 
   * `COMMS.TANKER_REQUEST_REFUEL`
   * `COMMS.TANKER_READY_PRECONTACT`
-  * `COMMS.TANKER_DISCONNECT`
+  * `COMMS.TANKER_REFUELING_COMPLETE`
 
 ### VR overlay
 
