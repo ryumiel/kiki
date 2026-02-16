@@ -210,7 +210,9 @@ impl VaicomStateListener {
 
 fn parse_beacon(text: &str) -> Option<MissionLifecycleEvent> {
     let trimmed = text.trim();
-    if trimmed == "missiondata.update.beacon.unlock" {
+    if trimmed == "missiondata.update.beacon.lock" {
+        Some(MissionLifecycleEvent::MissionStart)
+    } else if trimmed == "missiondata.update.beacon.unlock" {
         Some(MissionLifecycleEvent::MissionEnd)
     } else if trimmed.starts_with("missiondata.update.beacon.") {
         eprintln!("[VAICOM] Unknown beacon format: {}", trimmed);
@@ -633,8 +635,11 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_beacon_lock_returns_none() {
-        assert_eq!(parse_beacon("missiondata.update.beacon.lock"), None);
+    fn test_parse_beacon_lock_returns_mission_start() {
+        assert_eq!(
+            parse_beacon("missiondata.update.beacon.lock"),
+            Some(MissionLifecycleEvent::MissionStart)
+        );
     }
 
     #[test]
