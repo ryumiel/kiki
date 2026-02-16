@@ -1,7 +1,7 @@
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::dcs_lua::{DcsCommand, DcsResponse, JesterCommandPayload};
+use crate::dcs_lua::{DcsCommand, JesterCommandPayload};
 
 use super::intents::{find_intent, JesterIntent};
 

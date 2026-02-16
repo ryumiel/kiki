@@ -149,6 +149,7 @@ impl MessageCorrelator {
     }
 }
 
+#[allow(dead_code)]
 pub fn get_response_patterns(intent_id: &str) -> Vec<ResponsePattern> {
     let patterns: HashMap<&str, Vec<(&str, &str)>> = [
         (

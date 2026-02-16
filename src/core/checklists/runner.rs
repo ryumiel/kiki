@@ -5,6 +5,12 @@ pub struct ChecklistEngine {
     runtime: ChecklistRuntime,
 }
 
+impl Default for ChecklistEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ChecklistEngine {
     pub fn new() -> Self {
         Self {

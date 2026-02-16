@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FlightPhase {
+    #[default]
     Startup,
     Taxi,
     Takeoff,
@@ -11,12 +12,6 @@ pub enum FlightPhase {
     Approach,
     Landing,
     Shutdown,
-}
-
-impl Default for FlightPhase {
-    fn default() -> Self {
-        Self::Startup
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -156,7 +151,13 @@ mod tests {
         }
     }
 
-    fn snapshot_with_alt_spd(wow: bool, ias: f32, alt: Option<f32>, gear: bool, flaps: Option<&str>) -> ContextSnapshot {
+    fn snapshot_with_alt_spd(
+        wow: bool,
+        ias: f32,
+        alt: Option<f32>,
+        gear: bool,
+        flaps: Option<&str>,
+    ) -> ContextSnapshot {
         ContextSnapshot {
             timestamp: None,
             kinematics: Kinematics {
@@ -296,7 +297,6 @@ mod tests {
         assert!(summary.phase_confidence > 0.0);
     }
 
-
     #[test]
     fn test_aoa_units_serde_wire_compat() {
         use serde_json::json;
@@ -309,8 +309,14 @@ mod tests {
         };
 
         let json = serde_json::to_value(&kinematics).unwrap();
-        assert_eq!(json["angle_of_attack"], 15.0, "Field must serialize with key 'angle_of_attack'");
-        assert!(json.get("aoa_units").is_none(), "Internal field name must not appear in JSON");
+        assert_eq!(
+            json["angle_of_attack"], 15.0,
+            "Field must serialize with key 'angle_of_attack'"
+        );
+        assert!(
+            json.get("aoa_units").is_none(),
+            "Internal field name must not appear in JSON"
+        );
 
         let json_input = json!({
             "indicated_airspeed_kt": 250.0,
@@ -320,54 +326,86 @@ mod tests {
         });
 
         let deserialized: Kinematics = serde_json::from_value(json_input).unwrap();
-        assert_eq!(deserialized.aoa_units, Some(20.0), "Deserialization must map 'angle_of_attack' JSON key to aoa_units field");
+        assert_eq!(
+            deserialized.aoa_units,
+            Some(20.0),
+            "Deserialization must map 'angle_of_attack' JSON key to aoa_units field"
+        );
     }
     #[test]
     fn test_approach_rejected_high_altitude() {
         let mut s = snapshot_with_alt_spd(false, 150.0, Some(27_000.0), true, Some("UP"));
         s.update_phase();
-        assert_eq!(s.phase, FlightPhase::Enroute, "Gear down at 27k ft should not trigger Approach");
+        assert_eq!(
+            s.phase,
+            FlightPhase::Enroute,
+            "Gear down at 27k ft should not trigger Approach"
+        );
     }
 
     #[test]
     fn test_approach_accepted_low_altitude_low_speed() {
         let mut s = snapshot_with_alt_spd(false, 120.0, Some(8_000.0), true, Some("UP"));
         s.update_phase();
-        assert_eq!(s.phase, FlightPhase::Approach, "Gear down at 8k ft and 120 kt should be Approach");
+        assert_eq!(
+            s.phase,
+            FlightPhase::Approach,
+            "Gear down at 8k ft and 120 kt should be Approach"
+        );
     }
 
     #[test]
     fn test_approach_flaps_low_altitude() {
         let mut s = snapshot_with_alt_spd(false, 140.0, Some(9_500.0), false, Some("FULL"));
         s.update_phase();
-        assert_eq!(s.phase, FlightPhase::Approach, "Flaps extended at 9.5k ft should be Approach");
+        assert_eq!(
+            s.phase,
+            FlightPhase::Approach,
+            "Flaps extended at 9.5k ft should be Approach"
+        );
     }
 
     #[test]
     fn test_approach_fallback_no_telemetry() {
         let mut s = snapshot_with(false, 150.0, true, Some("UP"));
         s.update_phase();
-        assert_eq!(s.phase, FlightPhase::Approach, "Gear down with missing alt/spd should default to Approach");
+        assert_eq!(
+            s.phase,
+            FlightPhase::Approach,
+            "Gear down with missing alt/spd should default to Approach"
+        );
     }
 
     #[test]
     fn test_approach_within_thresholds() {
         let mut s = snapshot_with_alt_spd(false, 200.0, Some(5_000.0), true, Some("UP"));
         s.update_phase();
-        assert_eq!(s.phase, FlightPhase::Approach, "5k ft and 200 kt with gear should be Approach");
+        assert_eq!(
+            s.phase,
+            FlightPhase::Approach,
+            "5k ft and 200 kt with gear should be Approach"
+        );
     }
 
     #[test]
     fn test_approach_rejected_high_altitude_threshold() {
         let mut s = snapshot_with_alt_spd(false, 150.0, Some(10_000.0), true, Some("UP"));
         s.update_phase();
-        assert_eq!(s.phase, FlightPhase::Enroute, "Gear at exactly 10k ft (boundary) should be Enroute");
+        assert_eq!(
+            s.phase,
+            FlightPhase::Enroute,
+            "Gear at exactly 10k ft (boundary) should be Enroute"
+        );
     }
 
     #[test]
     fn test_approach_rejected_high_speed_threshold() {
         let mut s = snapshot_with_alt_spd(false, 250.0, Some(5_000.0), true, Some("UP"));
         s.update_phase();
-        assert_eq!(s.phase, FlightPhase::Enroute, "Gear at exactly 250 kt (boundary) should be Enroute");
+        assert_eq!(
+            s.phase,
+            FlightPhase::Enroute,
+            "Gear at exactly 250 kt (boundary) should be Enroute"
+        );
     }
 }

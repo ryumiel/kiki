@@ -6,6 +6,12 @@ pub struct ToolSchemaValidator {
     response: JSONSchema,
 }
 
+impl Default for ToolSchemaValidator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ToolSchemaValidator {
     pub fn new() -> Self {
         let request_schema = load_schema("tool-request.schema.json");

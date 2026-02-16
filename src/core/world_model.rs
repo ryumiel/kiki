@@ -155,9 +155,7 @@ impl WorldModel {
             })
             .unwrap_or_default();
 
-        let presets = state
-            .theatre()
-            .and_then(|theatre| load_presets_for_theatre(theatre));
+        let presets = state.theatre().and_then(load_presets_for_theatre);
 
         let comms = CommsState {
             mission: MissionContext {

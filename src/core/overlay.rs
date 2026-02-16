@@ -15,6 +15,12 @@ pub struct OverlayCard {
     blocked_reason: Option<String>,
 }
 
+impl Default for Overlay {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Overlay {
     pub fn new() -> Self {
         Self { tx: None }
