@@ -3,6 +3,7 @@ use naval_aviation_core::comms::intents::COMM_INTENTS;
 use naval_aviation_core::frequency::normalize_freq_to_mhz;
 use naval_aviation_core::vaicom::intents::INTENT_TO_VAICOM;
 use naval_aviation_core::vaicom::protocol::StateChunk;
+use naval_aviation_core::vaicom::chunks::Recipient;
 use naval_aviation_core::vaicom::recipients::RecipientRegistry;
 use naval_aviation_core::vaicom::state::{StateBuffer, VaicomState};
 use naval_aviation_core::vaicom::{send_intent_direct, VaicomClient, VAICOM_STATE_PORT};
@@ -38,6 +39,9 @@ pub enum VaicomAction {
         /// Filter by category (e.g., ATC, Tanker, AWACS)
         #[arg(long)]
         category: Option<String>,
+        /// Show raw recipient payloads (pre-normalization)
+        #[arg(long)]
+        raw: bool,
         /// Timeout in milliseconds
         #[arg(long, default_value_t = 5000)]
         timeout_ms: u64,
@@ -90,8 +94,9 @@ pub async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
         VaicomAction::Status { timeout_ms } => run_vaicom_status(timeout_ms).await,
         VaicomAction::Recipients {
             category,
+            raw,
             timeout_ms,
-        } => run_vaicom_recipients(category, timeout_ms).await,
+        } => run_vaicom_recipients(category, raw, timeout_ms).await,
     }
 }
 
@@ -231,7 +236,7 @@ async fn run_vaicom_status(timeout_ms: u64) -> Result<(), String> {
         if let Some(radios) = &chunk2.radios {
             for radio in radios {
                 let freq_mhz = normalize_freq_to_mhz(radio.freq);
-                println!("  - {}: {:.1} MHz", radio.name, freq_mhz);
+                println!("  - {}: {:.3} MHz", radio.name, freq_mhz);
             }
         } else {
             println!("  (none)");
@@ -256,7 +261,7 @@ async fn run_vaicom_status(timeout_ms: u64) -> Result<(), String> {
     Ok(())
 }
 
-async fn run_vaicom_recipients(category: Option<String>, timeout_ms: u64) -> Result<(), String> {
+async fn run_vaicom_recipients(category: Option<String>, raw: bool, timeout_ms: u64) -> Result<(), String> {
     // Check if Core is running on default port
     let core_client = CoreClient::new("127.0.0.1", 7201);
     if core_client.is_core_running() {
@@ -283,48 +288,88 @@ async fn run_vaicom_recipients(category: Option<String>, timeout_ms: u64) -> Res
     let state = capture_vaicom_state(Duration::from_millis(timeout_ms))?;
     let registry = RecipientRegistry::from_state(&state);
 
-    let recipients = if let Some(cat) = &category {
-        registry.find_by_category(cat)
+    let recipients: Vec<(&str, &Recipient)> = if let Some(cat) = &category {
+        let cat_lower = cat.to_lowercase();
+        registry.iter_by_category()
+            .filter(|(c, _)| c.to_lowercase() == cat_lower)
+            .collect()
     } else {
-        registry.all_recipients().collect()
+        registry.iter_by_category().collect()
     };
 
     if recipients.is_empty() {
         println!("No recipients found");
-        if category.is_some() {
-            println!("(category: {})", category.unwrap());
+        if let Some(cat) = &category {
+            println!("(category: {})", cat);
         }
         return Ok(());
     }
 
-    println!(
-        "{:<20} {:<12} {:<12} {:<10} {}",
-        "Callsign", "Category", "Freq (MHz)", "Unit ID", "Type"
-    );
-    println!("{}", "-".repeat(80));
-
-    for recipient in recipients {
-        let freq_str = recipient
-            .freq
-            .map(|f| format!("{:.1}", f))
-            .unwrap_or_else(|| "N/A".to_string());
-        let unit_id = format!("{}", recipient.id);
-        let unit_type = recipient
-            .unit_type
-            .as_ref()
-            .map(|s| s.as_str())
-            .unwrap_or("Unknown");
-
-        let cat_str = if let Some(cat) = &category {
-            cat.clone()
-        } else {
-            "Mixed".to_string()
-        };
+    for (cat, recipient) in recipients {
+        let fullname = recipient.fullname.as_deref().unwrap_or("");
+        let coalition = recipient.coalition.as_deref().unwrap_or("");
+        let modulation = recipient.modulation.as_deref().unwrap_or("");
+        let ishuman_str = if recipient.ishuman.unwrap_or(false) { "  [human]" } else { "" };
+        let playerid_str = recipient.playerid.as_ref().map(|p| format!("  player:{}", p)).unwrap_or_default();
 
         println!(
-            "{:<20} {:<12} {:<12} {:<10} {}",
-            recipient.callsign, cat_str, freq_str, unit_id, unit_type
+            "{} ({})  {}  {}  {}{}{}",
+            recipient.callsign,
+            fullname,
+            cat,
+            coalition,
+            modulation,
+            ishuman_str,
+            playerid_str
         );
+
+        if let Some(f) = recipient.freq {
+            let marker = if f >= 100.0 { "*" } else { "" };
+            println!("  Freq:  {:.3}{}", f, marker);
+        }
+
+        if let Some(altfreqs) = &recipient.altfreq {
+            if !altfreqs.is_empty() {
+                let parts: Vec<String> = altfreqs
+                    .iter()
+                    .map(|af| {
+                        let marker = if *af >= 100.0 { "*" } else { "" };
+                        format!("{:.3}{}", af, marker)
+                    })
+                    .collect();
+                println!("  Alt:   {}", parts.join("  "));
+            }
+        }
+
+        println!();
+    }
+
+    println!("(* = F-14 tunable, >= 100 MHz)");
+    println!();
+
+    if raw {
+        println!("--- Raw recipient payloads (pre-normalization) ---");
+        let chunk_sources: &[(&str, &Option<std::collections::HashMap<String, Vec<Recipient>>>)] = &[
+            ("chunk4", &state.chunk4.as_ref().and_then(|c| c.availablerecipients.clone())),
+            ("chunk5", &state.chunk5.as_ref().and_then(|c| c.availablerecipients.clone())),
+            ("chunk6", &state.chunk6.as_ref().and_then(|c| c.availablerecipients.clone())),
+            ("chunk7", &state.chunk7.as_ref().and_then(|c| c.availablerecipients.clone())),
+            ("chunk8", &state.chunk8.as_ref().and_then(|c| c.availablerecipients.clone())),
+        ];
+        for (label, data) in chunk_sources {
+            if let Some(by_cat) = data {
+                for (cat, recs) in by_cat {
+                    for rec in recs {
+                        println!(
+                            "[{}] [{}] {}",
+                            label,
+                            cat,
+                            serde_json::to_string(rec).unwrap_or_else(|_| "?".into())
+                        );
+                    }
+                }
+            }
+        }
     }
 
     Ok(())
@@ -462,7 +507,7 @@ async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), String> {
     for preset in presets {
         let freq_str = preset
             .frequency_hz
-            .map(|f| format!("{:.1}", normalize_freq_to_mhz(f)))
+            .map(|f| format!("{:.3}", normalize_freq_to_mhz(f)))
             .unwrap_or_else(|| "N/A".to_string());
         let modulation = preset.modulation.as_deref().unwrap_or("N/A");
         let roles = preset.roles.join(", ");
