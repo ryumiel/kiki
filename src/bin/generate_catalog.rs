@@ -770,7 +770,6 @@ fn compute_hash(content: &str) -> Option<String> {
 
 // ───────────────────────── Validation ────────────────────────────────────
 
-/// The 24 control IDs from f14_addresses.rs that MUST appear in the catalog.
 const KNOWN_CONTROLS: &[&str] = &[
     "PLT_AIRSPEED_NEEDLE",
     "PLT_AIRSPEED_INNER",
@@ -895,7 +894,7 @@ fn main() {
         catalog.controls.len()
     );
     println!(
-        "All {} known controls from f14_addresses.rs present.",
+        "All {} known telemetry controls present.",
         KNOWN_CONTROLS.len()
     );
 }

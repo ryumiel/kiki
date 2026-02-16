@@ -5,9 +5,6 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use super::f14_addresses::F14Addresses;
-use super::telemetry::AddressDef;
-
 const TELEMETRY_CONTROL_IDS: [&str; 26] = [
     "PLT_AIRSPEED_NEEDLE",
     "PLT_AIRSPEED_INNER",
@@ -172,37 +169,6 @@ fn load_catalog_control_map() -> HashMap<String, RuntimeAddressDef> {
         .collect()
 }
 
-fn catalog_control_map() -> HashMap<&'static str, AddressDef> {
-    HashMap::from([
-        ("PLT_AIRSPEED_NEEDLE", F14Addresses::PLT_AIRSPEED_NEEDLE),
-        ("PLT_AIRSPEED_INNER", F14Addresses::PLT_AIRSPEED_INNER),
-        ("PLT_ALTIMETER_NEEDLE", F14Addresses::PLT_ALTIMETER_NEEDLE),
-        ("PLT_ALT_METER_10000", F14Addresses::PLT_ALT_METER_10000),
-        ("PLT_ALT_METER_1000", F14Addresses::PLT_ALT_METER_1000),
-        ("PLT_ALT_METER_100", F14Addresses::PLT_ALT_METER_100),
-        ("PLT_AOA_UNITS", F14Addresses::PLT_AOA_UNITS),
-        ("PLT_AOA_FAST", F14Addresses::PLT_AOA_FAST),
-        ("PLT_AOA_OPT", F14Addresses::PLT_AOA_OPT),
-        ("PLT_AOA_SLOW", F14Addresses::PLT_AOA_SLOW),
-        ("PLT_GEAR_LEVER", F14Addresses::PLT_GEAR_LEVER),
-        ("PLT_GEAR_NOSE_IND", F14Addresses::PLT_GEAR_NOSE_IND),
-        ("PLT_GEAR_L_IND", F14Addresses::PLT_GEAR_L_IND),
-        ("PLT_GEAR_R_IND", F14Addresses::PLT_GEAR_R_IND),
-        ("PLT_GEAR_NOSE_IND_L", F14Addresses::PLT_GEAR_NOSE_IND_L),
-        ("PLT_GEAR_L_IND_L", F14Addresses::PLT_GEAR_L_IND_L),
-        ("PLT_GEAR_R_IND_L", F14Addresses::PLT_GEAR_R_IND_L),
-        ("PLT_HOOK_LEVER", F14Addresses::PLT_HOOK_LEVER),
-        ("EXT_HOOK", F14Addresses::EXT_HOOK),
-        ("PLT_FLAPS_LEVER", F14Addresses::PLT_FLAPS_LEVER),
-        ("PLT_FLAPS_IND", F14Addresses::PLT_FLAPS_IND),
-        ("EXT_WOW_NOSE", F14Addresses::EXT_WOW_NOSE),
-        ("EXT_WOW_LEFT", F14Addresses::EXT_WOW_LEFT),
-        ("EXT_WOW_RIGHT", F14Addresses::EXT_WOW_RIGHT),
-        ("PLT_FUEL_TOTAL_DISP", F14Addresses::PLT_FUEL_TOTAL_DISP),
-        ("PLT_RADARALTI_NEEDLE", F14Addresses::PLT_RADARALTI_NEEDLE),
-    ])
-}
-
 #[test]
 fn test_runtime_json_wow_addresses() {
     let runtime = load_runtime_control_map();
@@ -292,7 +258,7 @@ fn test_runtime_json_wow_addresses() {
 #[test]
 fn test_all_telemetry_controls_in_runtime_json() {
     let runtime = load_runtime_control_map();
-    let catalog = catalog_control_map();
+    let catalog = load_catalog_control_map();
 
     let mut missing = Vec::new();
     for control_id in TELEMETRY_CONTROL_IDS {

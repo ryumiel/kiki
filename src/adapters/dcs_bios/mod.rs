@@ -6,7 +6,6 @@
 //! - Converting raw values to meaningful units
 
 mod checkpoint;
-mod f14_addresses;
 mod parser;
 pub mod replay;
 #[cfg(test)]
