@@ -16,7 +16,12 @@ use audio::{
     SfxId,
 };
 use bridge::stream::BridgeClient;
-use naval_aviation_core::{runtime::AudioPlaybackSink, CoreRuntime, CoreRuntimeConfig};
+use naval_aviation_core::{
+    runtime::AudioPlaybackSink,
+    world_model::ActiveTx,
+    CoreRuntime,
+    CoreRuntimeConfig,
+};
 use ogg::PacketReader;
 use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate};
 use parking_lot::Mutex;
@@ -713,6 +718,70 @@ fn has_listener_stub(context: &PttChannelContext) -> bool {
     }
 }
 
+fn active_tx_for_channel(channel: PttChannel) -> ActiveTx {
+    match channel {
+        PttChannel::Radio1 => ActiveTx::Radio(0),
+        PttChannel::Radio2 => ActiveTx::Radio(1),
+        PttChannel::Ics => ActiveTx::Ics,
+        PttChannel::JarvisDirect | PttChannel::ReservedMp => ActiveTx::None,
+    }
+}
+
+fn resolve_channel_context_from_world_model(
+    model: &naval_aviation_core::world_model::WorldModel,
+    channel: PttChannel,
+) -> PttChannelContext {
+    match channel {
+        PttChannel::Ics => PttChannelContext {
+            channel,
+            radio_name: None,
+            frequency_mhz: None,
+            recipient: None,
+            recipient_type: RecipientType::Ics,
+        },
+        PttChannel::JarvisDirect => PttChannelContext {
+            channel,
+            radio_name: None,
+            frequency_mhz: None,
+            recipient: None,
+            recipient_type: RecipientType::JarvisDirect,
+        },
+        PttChannel::ReservedMp => PttChannelContext {
+            channel,
+            radio_name: None,
+            frequency_mhz: None,
+            recipient: None,
+            recipient_type: RecipientType::ReservedMp,
+        },
+        PttChannel::Radio1 | PttChannel::Radio2 => {
+            let radio_index = match channel {
+                PttChannel::Radio1 => 0,
+                PttChannel::Radio2 => 1,
+                _ => unreachable!(),
+            };
+
+            let comms = model.comms.as_ref();
+            let radio = comms.and_then(|c| c.radios.get(radio_index));
+
+            let (radio_name, frequency_mhz) = match radio {
+                Some(r) => (Some(r.name.clone()), Some(r.frequency_mhz)),
+                None => (None, None),
+            };
+
+            let recipients = model.resolve_recipients_on_active_freq();
+            let recipient = recipients.first().map(|(callsign, _category)| callsign.clone());
+
+            PttChannelContext {
+                channel,
+                radio_name,
+                frequency_mhz,
+                recipient,
+                recipient_type: RecipientType::Radio,
+            }
+        }
+    }
+}
+
 fn main() {
     #[cfg(all(debug_assertions, windows))]
     unsafe {
@@ -732,7 +801,7 @@ fn main() {
 
             let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
             #[allow(unused_variables)]
-            let (core_runtime, _handles, agent_connected, overlay_tx, transcript_tx, agent_status_tx) = tauri::async_runtime::block_on(async {
+            let (core_runtime, world_model, _handles, agent_connected, overlay_tx, transcript_tx, agent_status_tx) = tauri::async_runtime::block_on(async {
                 CoreRuntime::start_with_runtime(
                     CoreRuntimeConfig { vaicom_mode: true },
                     shutdown_rx,
@@ -840,6 +909,7 @@ fn main() {
             let audio_mixer_for_ptt = audio_mixer.clone();
             let sfx_bank_for_ptt = sfx_bank.clone();
             let app_for_ptt = app.handle().clone();
+            let world_model_for_ptt = world_model.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     let event = {
@@ -853,6 +923,13 @@ fn main() {
 
                     match event {
                         PttEvent::Pressed(channel) => {
+                            let mut model = world_model_for_ptt.write().await;
+                            model.set_active_tx(active_tx_for_channel(channel));
+                            
+                            // Read resolved context from WorldModel
+                            let context = resolve_channel_context_from_world_model(&model, channel);
+                            drop(model);
+
                             if let Some(ptt_sfx) = sfx_bank_for_ptt.lock().get(SfxId::PttPushed) {
                                 audio_mixer_for_ptt
                                     .lock()
@@ -869,7 +946,6 @@ fn main() {
                                     }
                                 }
                             }
-                            let context = create_stub_channel_context(channel);
                             
                             if !has_listener_stub(&context) {
                                 overlay_bridge::emit_overlay(
@@ -892,6 +968,10 @@ fn main() {
                             }
                         }
                         PttEvent::Released(_channel) => {
+                            let mut model = world_model_for_ptt.write().await;
+                            model.set_active_tx(ActiveTx::None);
+                            drop(model);
+
                             let mut client = bridge_events.lock().await;
                             client.stop_audio_streaming().await;
                         }
@@ -1117,5 +1197,29 @@ mod tests {
     fn test_resolve_voice_path_returns_error_for_nonexistent_id() {
         let error = resolve_voice_path("DefinitelyNonExistentVoiceId").unwrap_err();
         assert!(error.contains("not found"));
+    }
+
+    #[test]
+    fn test_resolve_channel_context_from_world_model_ics() {
+        let model = naval_aviation_core::world_model::WorldModel::default();
+        let context = resolve_channel_context_from_world_model(&model, PttChannel::Ics);
+        
+        assert_eq!(context.channel, PttChannel::Ics);
+        assert_eq!(context.recipient_type, RecipientType::Ics);
+        assert!(context.radio_name.is_none());
+        assert!(context.frequency_mhz.is_none());
+        assert!(context.recipient.is_none());
+    }
+
+    #[test]
+    fn test_resolve_channel_context_from_world_model_radio_no_comms() {
+        let model = naval_aviation_core::world_model::WorldModel::default();
+        let context = resolve_channel_context_from_world_model(&model, PttChannel::Radio1);
+        
+        assert_eq!(context.channel, PttChannel::Radio1);
+        assert_eq!(context.recipient_type, RecipientType::Radio);
+        assert!(context.radio_name.is_none());
+        assert!(context.frequency_mhz.is_none());
+        assert!(context.recipient.is_none());
     }
 }
