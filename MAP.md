@@ -9,6 +9,7 @@
 - What does the Agent Service handle? → [agent-service/README.md](agent-service/README.md)
 - How do the Core and Agent communicate? → [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
 - How does PTT audio streaming work? → [docs/ipc/launcher-agent-audio.md](docs/ipc/launcher-agent-audio.md)
+- How does the PTT audio pipeline work end-to-end? → [.context/audio-pipeline-flow.md](.context/audio-pipeline-flow.md)
 - How does the VR overlay shared memory IPC work? → [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md)
 - Where is the VR overlay shared memory contract defined? → [contracts/vr-overlay-shmem.schema.json](contracts/vr-overlay-shmem.schema.json)
 - Where is the VR compositor module documented? → [vr-compositor/README.md](vr-compositor/README.md)
