@@ -5,12 +5,14 @@ use tokio::sync::watch;
 use crate::context::ContextSnapshot;
 use crate::core::frequency::normalize_freq_to_mhz;
 use crate::core::transcript::TranscriptBuffer;
+use crate::dcs_lua::TelemetryPayload;
 use crate::vaicom::chunks::Recipient;
 use crate::vaicom::presets::{load_presets_for_theatre, ChannelPreset};
 use crate::vaicom::protocol::RadioEvent;
 use crate::vaicom::VaicomState;
 
 pub const SOURCE_DCS_BIOS: &str = "dcs_bios";
+pub const SOURCE_DCS_LUA: &str = "dcs_lua";
 pub const SOURCE_VAICOM_STATE: &str = "vaicom_state";
 pub const SOURCE_VAICOM_EVENTS: &str = "vaicom_events";
 
@@ -114,6 +116,7 @@ impl Default for WorldModel {
         let (_tx, active_tx_rx) = watch::channel(ActiveTx::None);
         let mut sources = SourceStatusMap::new();
         sources.insert(SOURCE_DCS_BIOS.to_string(), SourceStatus::default());
+        sources.insert(SOURCE_DCS_LUA.to_string(), SourceStatus::default());
         sources.insert(SOURCE_VAICOM_STATE.to_string(), SourceStatus::default());
         sources.insert(SOURCE_VAICOM_EVENTS.to_string(), SourceStatus::default());
 
@@ -150,6 +153,24 @@ impl WorldModel {
     pub fn update_from_telemetry(&mut self, snapshot: ContextSnapshot) {
         self.snapshot = snapshot;
         self.touch_source(SOURCE_DCS_BIOS);
+        self.bump_revision();
+    }
+
+    /// Merge DCS Lua telemetry into the current snapshot.
+    /// Lua IAS overrides DCS-BIOS IAS when present; VS and timestamp are
+    /// populated only from Lua (DCS-BIOS provides neither).
+    pub fn update_from_lua_telemetry(&mut self, payload: &TelemetryPayload) {
+        if let Some(ias) = payload.indicated_airspeed_kt {
+            self.snapshot.kinematics.indicated_airspeed_kt = Some(ias as f32);
+        }
+        if let Some(vs) = payload.vertical_speed_fpm {
+            self.snapshot.kinematics.vertical_speed_fpm = Some(vs as f32);
+        }
+        if let Some(t) = payload.model_time_s {
+            self.snapshot.timestamp = Some(format!("{:.1}", t));
+        }
+        self.snapshot.update_phase();
+        self.touch_source(SOURCE_DCS_LUA);
         self.bump_revision();
     }
 

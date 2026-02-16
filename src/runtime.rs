@@ -225,7 +225,6 @@ impl CoreRuntime {
         broadcast::Sender<OverlayPayload>,
         broadcast::Sender<TranscriptEvent>,
         broadcast::Sender<String>,
-        mpsc::Receiver<TelemetryPayload>,
     ) {
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let (radio_message_tx, mut radio_message_rx) = mpsc::channel::<RadioMessage>(32);
@@ -384,6 +383,16 @@ impl CoreRuntime {
             lua_telemetry_tx,
         )));
 
+        let lua_world_model = world_model.clone();
+        let lua_stream = stream_broadcaster.clone();
+        let lua_shutdown = shutdown_rx.resubscribe();
+        handles.push(tokio::spawn(run_lua_telemetry_consumer(
+            lua_telemetry_rx,
+            lua_world_model,
+            lua_stream,
+            lua_shutdown,
+        )));
+
         (
             runtime,
             world_model,
@@ -392,7 +401,6 @@ impl CoreRuntime {
             overlay_tx,
             transcript_tx,
             agent_status_tx,
-            lua_telemetry_rx,
         )
     }
 
@@ -400,7 +408,7 @@ impl CoreRuntime {
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> Vec<JoinHandle<()>> {
-        let (_, _, handles, _, _, _, _, _) = Self::start_with_runtime(config, shutdown_rx).await;
+        let (_, _, handles, _, _, _, _) = Self::start_with_runtime(config, shutdown_rx).await;
         handles
     }
 }
@@ -710,6 +718,29 @@ async fn run_udp_listener(
             }
             _ = shutdown.recv() => {
                 println!("[UDP] Shutting down listener.");
+                break;
+            }
+        }
+    }
+}
+
+async fn run_lua_telemetry_consumer(
+    mut telemetry_rx: mpsc::Receiver<TelemetryPayload>,
+    world_model: Arc<RwLock<WorldModel>>,
+    stream_broadcaster: Arc<StreamBroadcaster>,
+    mut shutdown: broadcast::Receiver<()>,
+) {
+    println!("[DCS-Lua] Telemetry consumer started");
+    loop {
+        tokio::select! {
+            Some(payload) = telemetry_rx.recv() => {
+                let mut model = world_model.write().await;
+                model.update_from_lua_telemetry(&payload);
+                stream_broadcaster.emit_telemetry(&model.snapshot, model.revision, &model.sources);
+                stream_broadcaster.emit_status(&model);
+            }
+            _ = shutdown.recv() => {
+                println!("[DCS-Lua] Telemetry consumer shutting down");
                 break;
             }
         }
