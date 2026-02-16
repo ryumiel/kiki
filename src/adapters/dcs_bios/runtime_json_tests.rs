@@ -60,6 +60,27 @@ struct RuntimeOutput {
     max_value: Option<u16>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogFile {
+    controls: Vec<CatalogControl>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CatalogControl {
+    id: String,
+    read: CatalogRead,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogRead {
+    address: u16,
+    mask: Option<u16>,
+    shift: Option<u8>,
+    max_value: Option<u16>,
+}
+
 fn runtime_fixture_path() -> PathBuf {
     if let Some(path) = env::var_os("DCS_BIOS_RUNTIME_JSON") {
         PathBuf::from(path)
@@ -72,6 +93,13 @@ fn load_runtime_json() -> String {
     let path = runtime_fixture_path();
     fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!("failed to read runtime JSON at {}: {error}", path.display())
+    })
+}
+
+fn load_catalog_json() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("contracts/f14-catalog.json");
+    fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!("failed to read catalog JSON at {}: {error}", path.display())
     })
 }
 
@@ -116,6 +144,27 @@ fn load_runtime_control_map() -> HashMap<String, RuntimeAddressDef> {
                     mask,
                     shift,
                     max_value,
+                },
+            )
+        })
+        .collect()
+}
+
+fn load_catalog_control_map() -> HashMap<String, RuntimeAddressDef> {
+    let catalog: CatalogFile = serde_json::from_str(&load_catalog_json())
+        .expect("catalog JSON fixture must be valid JSON");
+
+    catalog
+        .controls
+        .into_iter()
+        .map(|control| {
+            (
+                control.id,
+                RuntimeAddressDef {
+                    address: control.read.address,
+                    mask: control.read.mask.unwrap_or(u16::MAX),
+                    shift: control.read.shift.unwrap_or(0),
+                    max_value: control.read.max_value.unwrap_or(u16::MAX),
                 },
             )
         })
@@ -287,4 +336,62 @@ fn test_all_telemetry_controls_in_runtime_json() {
             status
         );
     }
+}
+
+#[test]
+fn test_catalog_addresses_match_runtime_json() {
+    let runtime = load_runtime_control_map();
+    let catalog = load_catalog_control_map();
+
+    let mut mismatches = Vec::new();
+
+    for control_id in TELEMETRY_CONTROL_IDS {
+        let runtime_def = runtime
+            .get(control_id)
+            .unwrap_or_else(|| panic!("{control_id} missing from runtime JSON"));
+        let catalog_def = catalog
+            .get(control_id)
+            .unwrap_or_else(|| panic!("{control_id} missing from contracts/f14-catalog.json"));
+
+        if runtime_def != catalog_def {
+            mismatches.push(format!(
+                "{control_id}: runtime=({:#06X},{:#06X},{},{}) catalog=({:#06X},{:#06X},{},{})",
+                runtime_def.address,
+                runtime_def.mask,
+                runtime_def.shift,
+                runtime_def.max_value,
+                catalog_def.address,
+                catalog_def.mask,
+                catalog_def.shift,
+                catalog_def.max_value
+            ));
+        }
+    }
+
+    let runtime_wow_nose = runtime
+        .get("EXT_WOW_NOSE")
+        .expect("EXT_WOW_NOSE missing from runtime JSON");
+    let runtime_hook = runtime
+        .get("EXT_HOOK")
+        .expect("EXT_HOOK missing from runtime JSON");
+    let catalog_wow_nose = catalog
+        .get("EXT_WOW_NOSE")
+        .expect("EXT_WOW_NOSE missing from catalog JSON");
+    let catalog_hook = catalog
+        .get("EXT_HOOK")
+        .expect("EXT_HOOK missing from catalog JSON");
+
+    assert_eq!(runtime_wow_nose.address, 0x1478);
+    assert_eq!(runtime_hook.address, 0x14B8);
+    assert_ne!(catalog_wow_nose.address, 0x1472);
+    assert_eq!(catalog_hook.address, 0x14B8);
+
+    println!("catalog/runtime mismatch count: {}", mismatches.len());
+
+    assert!(
+        mismatches.is_empty(),
+        "catalog/runtime mismatches ({}):\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
 }

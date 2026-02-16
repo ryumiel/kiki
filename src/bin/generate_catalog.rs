@@ -6,9 +6,10 @@
 //! Usage: `cargo run --bin generate-catalog`
 
 use regex::Regex;
+use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 // ───────────────────────────── Schema Types ──────────────────────────────
 
@@ -163,6 +164,20 @@ struct ParsedDefine {
     allocation: Allocation,
     category: Option<String>,
     description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RuntimeControl {
+    outputs: Vec<RuntimeOutput>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RuntimeOutput {
+    address: u16,
+    mask: Option<u16>,
+    #[serde(rename = "shift_by")]
+    shift: Option<u8>,
+    max_value: Option<u16>,
 }
 
 // ───────────────────────── Lua Parser ────────────────────────────────────
@@ -623,6 +638,74 @@ fn generate_catalog(lua_content: &str, lua_path: &str) -> Catalog {
     }
 }
 
+fn parse_runtime_control_map(json: &str) -> HashMap<String, ReadSpec> {
+    let categories: HashMap<String, HashMap<String, RuntimeControl>> =
+        serde_json::from_str(json).expect("runtime JSON must be valid");
+
+    let mut controls = HashMap::new();
+    for category_controls in categories.into_values() {
+        for (control_id, control) in category_controls {
+            let Some(output) = control.outputs.into_iter().next() else {
+                continue;
+            };
+
+            controls.insert(
+                control_id,
+                ReadSpec {
+                    address: output.address,
+                    mask: output.mask,
+                    shift: output.shift,
+                    max_value: output.max_value.map(u32::from),
+                    length: None,
+                },
+            );
+        }
+    }
+
+    controls
+}
+
+fn overlay_runtime_addresses(
+    catalog: &mut Catalog,
+    runtime_control_map: &HashMap<String, ReadSpec>,
+) {
+    for control in &mut catalog.controls {
+        let Some(runtime_read) = runtime_control_map.get(&control.id) else {
+            continue;
+        };
+
+        control.read.address = runtime_read.address;
+        control.read.mask = runtime_read.mask;
+        control.read.shift = runtime_read.shift;
+        control.read.max_value = runtime_read.max_value;
+    }
+}
+
+fn load_runtime_control_map(root: &Path) -> Option<HashMap<String, ReadSpec>> {
+    let runtime_path = root.join("test-data/dcs-bios/F-14-runtime.json");
+    if !runtime_path.exists() {
+        eprintln!(
+            "warning: runtime JSON fixture not found at {}; using Lua allocation only",
+            runtime_path.display()
+        );
+        return None;
+    }
+
+    let runtime_json = std::fs::read_to_string(&runtime_path).unwrap_or_else(|error| {
+        eprintln!(
+            "warning: failed to read runtime JSON fixture at {}: {error}",
+            runtime_path.display()
+        );
+        String::new()
+    });
+
+    if runtime_json.is_empty() {
+        return None;
+    }
+
+    Some(parse_runtime_control_map(&runtime_json))
+}
+
 /// Simple ISO 8601 UTC timestamp without chrono dependency.
 fn chrono_like_now() -> String {
     use std::time::SystemTime;
@@ -783,6 +866,11 @@ fn main() {
         .replace('\\', "/");
 
     let catalog = generate_catalog(&lua_content, &relative_path);
+    let mut catalog = catalog;
+
+    if let Some(runtime_map) = load_runtime_control_map(&root) {
+        overlay_runtime_addresses(&mut catalog, &runtime_map);
+    }
 
     // Validate
     let errors = validate_catalog(&catalog);
