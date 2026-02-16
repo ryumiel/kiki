@@ -1,4 +1,5 @@
 use super::protocol::SYNC_BYTES;
+use std::time::{Duration, Instant};
 
 const MEMORY_SIZE: usize = 0x10000; // 64KB address space
 
@@ -8,6 +9,8 @@ pub struct DcsBiosParser {
     frame_address: u16,
     frame_length: u16,
     frame_bytes_read: u16,
+    last_update: Instant,
+    reset_gap: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -32,6 +35,8 @@ impl DcsBiosParser {
             frame_address: 0,
             frame_length: 0,
             frame_bytes_read: 0,
+            last_update: Instant::now(),
+            reset_gap: Duration::from_secs(5),
         }
     }
 
@@ -40,6 +45,10 @@ impl DcsBiosParser {
     }
 
     pub fn process_bytes(&mut self, data: &[u8]) -> Vec<ParsedUpdate> {
+        if !data.is_empty() && self.last_update.elapsed() > self.reset_gap {
+            self.reset_memory();
+        }
+
         let mut updates = Vec::new();
         let mut i = 0;
 
@@ -109,11 +118,23 @@ impl DcsBiosParser {
             }
         }
 
+        if !data.is_empty() {
+            self.last_update = Instant::now();
+        }
+
         updates
     }
 
     pub fn parse_packet(&mut self, packet: &[u8]) -> Vec<ParsedUpdate> {
         self.process_bytes(packet)
+    }
+
+    pub fn reset_memory(&mut self) {
+        self.memory.fill(0);
+    }
+
+    pub fn set_reset_gap(&mut self, gap: Duration) {
+        self.reset_gap = gap;
     }
 }
 
@@ -126,6 +147,7 @@ impl Default for DcsBiosParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn test_parse_simple_frame() {
@@ -163,5 +185,61 @@ mod tests {
         assert_eq!(updates.len(), 2);
         assert_eq!(parser.memory[0x1200], 0xAA);
         assert_eq!(parser.memory[0x1202], 0xCC);
+    }
+
+    #[test]
+    fn test_parser_reset_after_gap() {
+        let mut parser = DcsBiosParser::new();
+
+        let first_packet = [0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x02, 0x00, 0xAA, 0xBB];
+        parser.parse_packet(&first_packet);
+        assert_eq!(parser.memory()[0x1200], 0xAA);
+        assert_eq!(parser.memory()[0x1201], 0xBB);
+
+        parser.set_reset_gap(Duration::from_secs(5));
+        parser.last_update = Instant::now() - Duration::from_secs(6);
+
+        let second_packet = [0x00, 0x13, 0x02, 0x00, 0xCC, 0xDD];
+        parser.parse_packet(&second_packet);
+
+        assert_eq!(parser.memory()[0x1200], 0x00);
+        assert_eq!(parser.memory()[0x1201], 0x00);
+        assert_eq!(parser.memory()[0x1300], 0xCC);
+        assert_eq!(parser.memory()[0x1301], 0xDD);
+    }
+
+    #[test]
+    fn test_parser_no_reset_during_active_stream() {
+        let mut parser = DcsBiosParser::new();
+        parser.set_reset_gap(Duration::from_secs(5));
+
+        let packet_one = [0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 0x02, 0x00, 0x10, 0x20];
+        let packet_two = [0x02, 0x12, 0x02, 0x00, 0x30, 0x40];
+
+        parser.parse_packet(&packet_one);
+        parser.parse_packet(&packet_two);
+
+        assert_eq!(parser.memory()[0x1200], 0x10);
+        assert_eq!(parser.memory()[0x1201], 0x20);
+        assert_eq!(parser.memory()[0x1202], 0x30);
+        assert_eq!(parser.memory()[0x1203], 0x40);
+    }
+
+    #[test]
+    fn test_parser_reset_preserves_new_cycle_data() {
+        let mut parser = DcsBiosParser::new();
+
+        let first_packet = [0x55, 0x55, 0x55, 0x55, 0x00, 0x14, 0x02, 0x00, 0x11, 0x22];
+        parser.parse_packet(&first_packet);
+
+        parser.set_reset_gap(Duration::from_secs(5));
+        parser.last_update = Instant::now() - Duration::from_secs(6);
+
+        let second_packet = [0x01, 0x14, 0x02, 0x00, 0x33, 0x44];
+        parser.parse_packet(&second_packet);
+
+        assert_eq!(parser.memory()[0x1400], 0x00);
+        assert_eq!(parser.memory()[0x1401], 0x33);
+        assert_eq!(parser.memory()[0x1402], 0x44);
     }
 }
