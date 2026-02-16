@@ -498,7 +498,7 @@ fn launch_preview(_app: AppHandle) -> Result<(), String> {
 
             // To be safe, we can try to find the workspace root.
             let _ = Command::new("cargo")
-                .args(&["run", "-p", "vr-compositor", "--bin", "preview"])
+                .args(["run", "-p", "vr-compositor", "--bin", "preview"])
                 .spawn();
         });
         Ok(())
@@ -671,12 +671,14 @@ fn ensure_tcp_port_available(port: u16) -> Result<(), String> {
     }
 }
 
+#[allow(dead_code)]
 fn coordinate_shutdown(app: &AppHandle) {
     let state = app.state::<AppState>();
     let _ = state.shutdown_tx.send(());
     let _ = state.process_manager.stop_agent();
 }
 
+#[allow(dead_code)]
 fn create_stub_channel_context(channel: PttChannel) -> PttChannelContext {
     match channel {
         PttChannel::Ics => PttChannelContext {
@@ -846,7 +848,7 @@ fn main() {
                     load_saved_ptt_bindings_into_handler(&ptt_handler, &saved_settings);
                     
                     {
-                        let mut mixer = audio_mixer.lock();
+                        let mixer = audio_mixer.lock();
                         mixer.set_volume(AudioLane::Agent, saved_settings.audio.agent_volume);
                         mixer.set_volume(AudioLane::Sfx, saved_settings.audio.sfx_volume);
                         mixer.set_volume(AudioLane::System, saved_settings.audio.system_volume);
@@ -898,7 +900,7 @@ fn main() {
             let bridge_connect = bridge_client.clone();
             tauri::async_runtime::spawn(async move {
                 let mut client = bridge_connect.lock().await;
-                if let Err(_) = client.connect("ws://localhost:8080/audio").await {
+                if client.connect("ws://localhost:8080/audio").await.is_err() {
                     println!("[Bridge] Agent Service not running at ws://localhost:8080 — audio bridge will connect on PTT press");
                 }
             });

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Channel resolution: maps PTT channel → VAICOM radio freq → recipient.
 //!
 //! Given a [`PttChannel`], looks up the corresponding radio frequency from

@@ -6,7 +6,6 @@ use rubato::{
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::File;
-use std::io::Cursor;
 use std::path::Path;
 
 /// Sound effect identifiers
@@ -21,6 +20,7 @@ pub enum SfxId {
 /// Stores pre-resampled f32 mono buffers at device sample rate
 pub struct SfxBank {
     buffers: HashMap<SfxId, Vec<f32>>,
+    #[allow(dead_code)]
     device_sample_rate: u32,
 }
 

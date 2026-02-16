@@ -16,6 +16,7 @@ pub enum PttChannel {
 
 impl PttChannel {
     /// All channel variants for iteration.
+    #[allow(dead_code)]
     pub const ALL: [PttChannel; 5] = [
         PttChannel::Radio1,
         PttChannel::Radio2,
@@ -114,11 +115,13 @@ impl PttHandler {
     }
 
     /// Get the binding for a specific channel.
+    #[allow(dead_code)]
     pub fn get_binding(&self, channel: PttChannel) -> Option<PttBinding> {
         self.state.lock().bindings.get(&channel).cloned()
     }
 
     /// Get all bindings.
+    #[allow(dead_code)]
     pub fn get_bindings(&self) -> HashMap<PttChannel, PttBinding> {
         self.state.lock().bindings.clone()
     }
@@ -136,11 +139,13 @@ impl PttHandler {
     }
 
     /// Whether currently in listening mode.
+    #[allow(dead_code)]
     pub fn is_listening(&self) -> bool {
         self.state.lock().listening_channel.is_some()
     }
 
     /// Which channel we're listening for (if any).
+    #[allow(dead_code)]
     pub fn listening_channel(&self) -> Option<PttChannel> {
         self.state.lock().listening_channel
     }
@@ -279,11 +284,13 @@ impl PttHandler {
     }
 
     /// Which channel is currently active (pressed).
+    #[allow(dead_code)]
     pub fn active_channel(&self) -> Option<PttChannel> {
         self.state.lock().active_channel
     }
 
     /// Whether any channel is currently pressed.
+    #[allow(dead_code)]
     pub fn is_pressed(&self) -> bool {
         self.state.lock().active_channel.is_some()
     }
@@ -299,6 +306,7 @@ impl PttHandler {
         }
     }
 
+    #[allow(dead_code)]
     pub fn get_event_tx(&self) -> mpsc::Sender<PttEvent> {
         self.event_tx.clone()
     }

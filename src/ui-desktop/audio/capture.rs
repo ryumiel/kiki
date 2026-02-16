@@ -279,8 +279,7 @@ pub fn select_device_config(
     let range = ranges
         .get(selection.range_index)
         .ok_or_else(|| "Selected configuration index out of bounds".to_string())?;
-    let config = range
-        .clone()
+    let config = (*range)
         .try_with_sample_rate(selection.sample_rate)
         .ok_or_else(|| "Selected sample rate not supported by device".to_string())?;
 
@@ -333,13 +332,13 @@ impl AudioCapture {
             host.input_devices()?
                 .find(|x| {
                     x.description()
-                        .map(|d| d.name().to_string() == *name)
+                        .map(|d| d.name() == name.as_str())
                         .unwrap_or(false)
                 })
                 .ok_or_else(|| format!("Device not found: {}", name))?
         } else {
             host.default_input_device()
-                .ok_or_else(|| "No default input device found")?
+                .ok_or("No default input device found")?
         };
 
         let actual_device_name = device.description().ok().map(|d| d.name().to_string());
@@ -428,6 +427,7 @@ impl AudioCapture {
         }
     }
 
+    #[allow(dead_code)]
     pub fn ptt_active_flag(&self) -> Arc<AtomicBool> {
         self.ptt_active.clone()
     }
@@ -448,14 +448,17 @@ impl AudioCapture {
         self.chunk_accumulator.lock().drain(..).collect()
     }
 
+    #[allow(dead_code)]
     pub fn is_active(&self) -> bool {
         self.ptt_active.load(Ordering::Acquire)
     }
 
+    #[allow(dead_code)]
     pub fn has_error(&self) -> bool {
         self.error_flag.load(Ordering::Acquire)
     }
 
+    #[allow(dead_code)]
     pub fn get_last_error(&self) -> Option<String> {
         self.last_error.lock().clone()
     }

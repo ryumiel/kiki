@@ -21,19 +21,10 @@ pub struct Settings {
     pub vr: VrSettings,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct XaiSettings {
     pub voice: Option<String>,
     pub model: Option<String>,
-}
-
-impl Default for XaiSettings {
-    fn default() -> Self {
-        Self {
-            voice: None,
-            model: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,23 +60,12 @@ impl Default for AudioSettings {
 }
 
 /// v2 PTT binding configuration for a single channel.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PttBindingConfig {
     pub device_uuid: Option<String>,
     pub device_name: String,
     pub button_code: u32,
     pub display_name: String,
-}
-
-impl Default for PttBindingConfig {
-    fn default() -> Self {
-        Self {
-            device_uuid: None,
-            device_name: String::new(),
-            button_code: 0,
-            display_name: String::new(),
-        }
-    }
 }
 
 /// v2 PTT settings with multi-binding support (HashMap<PttChannel, PttBindingConfig>).

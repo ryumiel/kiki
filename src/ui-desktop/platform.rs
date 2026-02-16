@@ -4,6 +4,7 @@
 
 /// Detect WSL markers in /proc/version content.
 /// This is the testable pure function — no I/O, fully deterministic.
+#[allow(dead_code)]
 pub fn is_wsl_from_proc_content(content: &str) -> bool {
     let lower = content.to_lowercase();
     lower.contains("microsoft") || lower.contains("wsl")
@@ -11,6 +12,7 @@ pub fn is_wsl_from_proc_content(content: &str) -> bool {
 
 /// Detect if running inside Windows Subsystem for Linux.
 /// Reads `/proc/version` and delegates to `is_wsl_from_proc_content`.
+#[allow(dead_code)]
 pub fn is_wsl() -> bool {
     #[cfg(target_os = "linux")]
     {

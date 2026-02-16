@@ -41,11 +41,7 @@ impl AudioMixer {
         let host = cpal::default_host();
         let device = if let Some(name) = device_name {
             host.output_devices()?
-                .find(|x| {
-                    x.description()
-                        .map(|d| d.name().to_string() == name)
-                        .unwrap_or(false)
-                })
+                .find(|x| x.description().map(|d| d.name() == name).unwrap_or(false))
                 .ok_or_else(|| format!("Device not found: {name}"))?
         } else {
             host.default_output_device()

@@ -10,26 +10,18 @@ pub enum OverlayEvent {
     Update { text: String, duration: Option<u64> },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct OverlayState {
     pub visible: bool,
     pub current_text: String,
     pub hide_timer: Option<Duration>,
 }
 
-impl Default for OverlayState {
-    fn default() -> Self {
-        Self {
-            visible: false,
-            current_text: String::new(),
-            hide_timer: None,
-        }
-    }
-}
-
 static SENDER: OnceLock<mpsc::Sender<OverlayEvent>> = OnceLock::new();
 static RECEIVER: Mutex<Option<mpsc::Receiver<OverlayEvent>>> = Mutex::new(None);
 
+#[allow(dead_code)]
 pub fn subscribe_to_events() -> mpsc::Receiver<OverlayEvent> {
     if SENDER.get().is_none() {
         let (tx, rx) = mpsc::channel(100);
@@ -61,6 +53,7 @@ pub fn emit_event(event: OverlayEvent) {
     });
 }
 
+#[allow(dead_code)]
 pub fn get_state() -> Arc<Mutex<OverlayState>> {
     static STATE: OnceLock<Arc<Mutex<OverlayState>>> = OnceLock::new();
     STATE
