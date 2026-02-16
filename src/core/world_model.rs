@@ -206,6 +206,17 @@ impl WorldModel {
                 .unwrap_or_default(),
         };
 
+        // Populate snapshot.radio from VAICOM state
+        self.snapshot.radio = state
+            .chunk2
+            .as_ref()
+            .and_then(|chunk| chunk.radios.as_ref())
+            .and_then(|radios| radios.first())
+            .map(|radio| crate::context::RadioState {
+                selected: Some(radio.name.clone()),
+                frequency_mhz: Some(normalize_freq_to_mhz(radio.freq) as f32),
+            });
+
         self.comms = Some(comms);
         self.touch_source(SOURCE_VAICOM_STATE);
         self.bump_revision();
