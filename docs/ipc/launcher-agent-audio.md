@@ -109,8 +109,34 @@ The Agent Service uses `PttChannelContext` to build a system prompt for the AI:
 - **Lazy Connection**: The Launcher attempts connection to the Agent audio server on first PTT press if not already connected.
 - **First-Press-Wins**: Only one PTT channel can be active at a time. If a button is already held, subsequent presses are ignored.
 - **Pre-roll**: Audio capture runs continuously with a 500ms ring buffer. On PTT press, the buffer is drained as the first audio chunk to avoid clipping the first syllable.
+- **Single Writer**: Only one task sends frames to the WS. No shared mutex on the socket.
+- **Non-blocking Stop**: PTT release handler never blocks on WS operations (uses `try_send` on control channel).
 
 ## Related
 
 - [Core-Agent IPC](core-agent.md) — Tool execution and telemetry (port 7200)
 - [Jarvis Launcher](../jarvis-launcher.md) — Full launcher documentation
+
+## Concurrency Model
+
+The Context Bridge uses a persistent writer actor pattern to eliminate deadlocks:
+
+- **Single Writer Task**: Owns the WebSocket write half exclusively (no shared mutex)
+- **Control Channel**: `mpsc::Receiver<WriterControl>` for Start/FinalFrame commands (buffer: 4)
+- **Audio Channel**: `mpsc::Receiver<AudioChunk>` for audio frames (buffer: 32)
+- **Priority Selection**: `tokio::select! { biased; }` ensures control messages process before audio backlog
+- **Session-Based Routing**: Monotonic session IDs ensure stale chunks from previous PTT presses are discarded
+- **Timeout Guards**: 5s per WS send, 10s for connection handshake
+
+See `.context/ptt-audio-concurrency.md` for detailed concurrency analysis.
+
+## Failure Modes
+
+| Failure | Detection | Recovery |
+|---------|-----------|----------|
+| WS connection lost during streaming | Timeout on `ws.send()` (5s) | Writer exits, bridge marks disconnected, next PTT press reconnects |
+| Agent-service backpressure (slow consumer) | Timeout fires, WS closed | Clean reconnect on next press |
+| Rapid PTT toggle (stale chunks) | Session ID mismatch | Writer discards chunks not matching current session |
+| Bridge writer task death | `writer_handle.is_finished()` check | Bridge clears senders + streaming flag, lazy-reconnect on next press |
+
+All failures result in clean state: bridge marks itself disconnected, streaming flag cleared, next PTT press triggers reconnection.

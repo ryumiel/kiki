@@ -388,17 +388,25 @@ WebSocket client connecting to the Agent Service's audio server for PTT-gated au
 - Sends JSON `ptt_start` frame with channel context
 - Streams binary audio frames (pre-roll + continuous chunks)
 - Sends final frame with `is_final` flag on PTT release
+- Uses a **persistent writer actor** to ensure thread-safe, non-blocking WebSocket access
 
 ```rust
 pub struct BridgeClient {
-    pub ws_stream: Option<Arc<TokioMutex<WebSocketStream<MaybeTlsStream<TcpStream>>>>>,
+    control_tx: Option<mpsc::Sender<WriterControl>>,
+    audio_tx: Option<mpsc::Sender<AudioChunk>>,
+    writer_handle: Option<JoinHandle<()>>,
     pub audio_capture: Arc<AudioCapture>,
     pub streaming: Arc<AtomicBool>,
+    session_counter: u64,
     channel_context: Option<PttChannelContext>,
 }
 ```
 
+For detailed concurrency analysis, see [PTT Audio Concurrency Deep Dive](.context/ptt-audio-concurrency.md).
+
 **Audio Streaming Protocol**:
+The bridge uses a **persistent writer actor** that owns the WebSocket connection exclusively. PTT events trigger `Start`/`FinalFrame` control commands and audio chunk streams via separate mpsc channels, with session IDs ensuring rapid toggle safety.
+
 1. **PTT Start (JSON)**: Single text frame with channel context
    ```json
    {

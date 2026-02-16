@@ -90,4 +90,9 @@
 - Where is the VrBridge (OverlayPayload → atlas + SHM)? → [jarvis-vr/src/vr_bridge.rs](jarvis-vr/src/vr_bridge.rs)
 - Where are the VR settings configured? → [jarvis-vr/src/vr_settings.rs](jarvis-vr/src/vr_settings.rs)
 - Where is the VR Overlay settings UI? → [launcher/src/components/settings/VrOverlaySettings.tsx](launcher/src/components/settings/VrOverlaySettings.tsx)
+- Where is the audio bridge module? → [src/ui-desktop/bridge/README.md](src/ui-desktop/bridge/README.md)
+- Where is the PTT handler module? → [src/ui-desktop/ptt/README.md](src/ui-desktop/ptt/README.md)
+- How does PTT audio concurrency work? → [.context/ptt-audio-concurrency.md](.context/ptt-audio-concurrency.md)
+- What are the audio streaming failure modes? → [docs/ipc/launcher-agent-audio.md#failure-modes](docs/ipc/launcher-agent-audio.md#failure-modes)
+
 
