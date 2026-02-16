@@ -381,8 +381,13 @@ async fn command_handler(
         }
     };
 
+    let validation_ctx = {
+        let wm = state.world_model.read().await;
+        wm.validation_context()
+    };
+
     let mut rt = state.runtime.write().await;
-    let response = rt.process_tool_request(request);
+    let response = rt.process_tool_request(&validation_ctx, request);
     (StatusCode::OK, Json(response)).into_response()
 }
 

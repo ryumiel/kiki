@@ -18,7 +18,7 @@ use crate::context::ContextSnapshot;
 use crate::contracts::{
     OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION,
 };
-use crate::core::world_model::WorldModel;
+use crate::core::world_model::{ToolValidationContext, WorldModel};
 use crate::dcs_lua::{DcsCommand, DcsEvent, DcsLuaServer};
 use crate::ingest::IngestCoordinator;
 use crate::logging::EventLogger;
@@ -140,11 +140,15 @@ impl CoreRuntime {
         self.checklist_engine.advance_if_confident(&self.snapshot);
     }
 
-    pub fn process_tool_request(&mut self, request: ToolRequest) -> ToolResponse {
+    pub fn process_tool_request(
+        &mut self,
+        validation_ctx: &ToolValidationContext,
+        request: ToolRequest,
+    ) -> ToolResponse {
         let intent = request.intent.clone();
         let trace_id = request.trace_id.clone();
 
-        let response = self.tool_bridge.execute(&self.snapshot, request);
+        let response = self.tool_bridge.execute(validation_ctx, request);
 
         if response.executed {
             self.overlay
@@ -215,6 +219,7 @@ impl CoreRuntime {
         shutdown_rx: broadcast::Receiver<()>,
     ) -> (
         Arc<RwLock<CoreRuntime>>,
+        Arc<RwLock<WorldModel>>,
         Vec<JoinHandle<()>>,
         Arc<AtomicBool>,
         broadcast::Sender<OverlayPayload>,
@@ -378,6 +383,7 @@ impl CoreRuntime {
 
         (
             runtime,
+            world_model,
             handles,
             agent_connected,
             overlay_tx,
@@ -390,7 +396,7 @@ impl CoreRuntime {
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> Vec<JoinHandle<()>> {
-        let (_, handles, _, _, _, _) = Self::start_with_runtime(config, shutdown_rx).await;
+        let (_, _, handles, _, _, _, _) = Self::start_with_runtime(config, shutdown_rx).await;
         handles
     }
 }
@@ -851,8 +857,12 @@ async fn handle_agent_connection(
                                         }
                                     }
                                     AgentEnvelope::ToolRequest { payload } => {
+                                        let validation_ctx = {
+                                            let wm = world_model.read().await;
+                                            wm.validation_context()
+                                        };
                                         let mut rt = runtime.write().await;
-                                        let response = rt.process_tool_request(payload);
+                                        let response = rt.process_tool_request(&validation_ctx, payload);
                                         let response_envelope = AgentEnvelope::ToolResponse { payload: response };
                                         let response_json = serde_json::to_string(&response_envelope).unwrap();
                                         let _ = response_tx.send(response_json).await;
