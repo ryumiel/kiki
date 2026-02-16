@@ -39,7 +39,7 @@ impl ShmProducer {
                 size as u32,
                 &wide_name,
             )
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+            .map_err(|e| io::Error::other(e.to_string()))?;
 
             let view = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, size);
 

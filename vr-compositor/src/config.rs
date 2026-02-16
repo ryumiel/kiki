@@ -12,18 +12,10 @@ use crate::zone_layout::AnchorZone;
 
 // ── Top-level config ────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct SettingsFile {
     pub vr: VrPreviewConfig,
-}
-
-impl Default for SettingsFile {
-    fn default() -> Self {
-        Self {
-            vr: VrPreviewConfig::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -502,6 +502,7 @@ mod windows_impl {
             })
         }
 
+        #[allow(clippy::too_many_arguments)]
         pub fn render_comms_card_styled(
             &self,
             width: u32,
@@ -599,6 +600,7 @@ mod windows_impl {
             })
         }
 
+        #[allow(clippy::too_many_arguments)]
         pub fn render_checklist_styled(
             &self,
             width: u32,

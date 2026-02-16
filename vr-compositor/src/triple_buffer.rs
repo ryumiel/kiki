@@ -22,6 +22,7 @@ impl<T: Clone> TripleBuffer<T> {
         }
     }
 
+    #[allow(clippy::mut_from_ref)] // Intentional: UnsafeCell provides interior mutability
     pub fn producer_begin_write(&self) -> &mut T {
         let write_index = self.write_index.load(Ordering::Acquire);
         debug_assert!(write_index < 3);
