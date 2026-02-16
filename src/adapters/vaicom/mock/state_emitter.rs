@@ -32,7 +32,7 @@ impl StateEmitter {
             1 => serde_json::to_value(&scenario.chunk1).unwrap_or_default(),
             2 => serde_json::to_value(&scenario.chunk2).unwrap_or_default(),
             3 => serde_json::to_value(&scenario.chunk3).unwrap_or_default(),
-            4 | 5 | 6 | 7 | 8 => serde_json::to_value(&scenario.recipients).unwrap_or_default(),
+            4..=8 => serde_json::to_value(&scenario.recipients).unwrap_or_default(),
             10 => serde_json::to_value(&scenario.chunk10).unwrap_or_default(),
             12 => json!({}),
             _ => json!({}),

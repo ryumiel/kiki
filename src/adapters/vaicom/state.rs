@@ -235,6 +235,12 @@ pub struct StateBuffer {
     chunks_received: [bool; 12],
 }
 
+impl Default for StateBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl StateBuffer {
     pub fn new() -> Self {
         Self {

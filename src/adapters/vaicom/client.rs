@@ -21,6 +21,7 @@ impl VaicomClient {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_aicomms(
         &self,
         command: u32,

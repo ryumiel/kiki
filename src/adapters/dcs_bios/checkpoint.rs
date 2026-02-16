@@ -1,4 +1,4 @@
-use super::replay::{CapturedMessage, ReplayFrame, ReplayHarness};
+use super::replay::ReplayHarness;
 use crate::context::{ContextSnapshot, FlightPhase};
 use crate::ingest::IngestCoordinator;
 use std::path::Path;
@@ -81,7 +81,7 @@ pub struct CheckpointResult {
 
 pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResult>, String> {
     let mut harness = ReplayHarness::from_json_file(&path)?;
-    let mut ingest = IngestCoordinator::new();
+    let ingest = IngestCoordinator::new();
     let mut results = Vec::new();
     let mut checkpoint_idx = 0;
 

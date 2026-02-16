@@ -74,7 +74,7 @@ impl VaicomMockServer {
             .config
             .scenario
             .clone()
-            .unwrap_or_else(Scenario::default);
+            .unwrap_or_default();
         let state_port = self.config.state_port;
         let heartbeat_interval = scenario.metadata.heartbeat_interval_ms;
         let running = self.running.clone();
@@ -148,7 +148,7 @@ fn build_chunk(cid: u32, scenario: &Scenario) -> StateChunk {
         1 => serde_json::to_value(&scenario.chunk1).unwrap_or_default(),
         2 => serde_json::to_value(&scenario.chunk2).unwrap_or_default(),
         3 => serde_json::to_value(&scenario.chunk3).unwrap_or_default(),
-        4 | 5 | 6 | 7 | 8 => serde_json::to_value(&scenario.recipients).unwrap_or_default(),
+        4..=8 => serde_json::to_value(&scenario.recipients).unwrap_or_default(),
         10 => serde_json::to_value(&scenario.chunk10).unwrap_or_default(),
         12 => serde_json::json!({}),
         _ => serde_json::json!({}),

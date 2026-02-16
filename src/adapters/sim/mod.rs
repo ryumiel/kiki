@@ -3,8 +3,10 @@ use crate::rules::{RuleEngine, RuleOutcome};
 
 pub fn run_snapshot_harness() -> Vec<String> {
     let mut engine = RuleEngine::new();
-    let mut snapshot = ContextSnapshot::default();
-    snapshot.phase = FlightPhase::Approach;
+    let snapshot = ContextSnapshot {
+        phase: FlightPhase::Approach,
+        ..Default::default()
+    };
 
     engine
         .evaluate(&snapshot)

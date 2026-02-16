@@ -50,6 +50,7 @@ pub enum CommandType {
     Unverified,
 }
 
+#[allow(clippy::manual_non_exhaustive)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum JesterCommand {
     // RADAR - Verified
