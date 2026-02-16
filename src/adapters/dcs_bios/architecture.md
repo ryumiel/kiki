@@ -1,0 +1,61 @@
+# DCS-BIOS Adapter Architecture
+
+## Data Flow
+
+```
+┌───────────┐      ┌──────────────┐      ┌───────────────┐
+│ DCS World │ UDP  │ UdpListener  │ Byte │ DcsBiosParser │
+│ (Export)  ├─────►│ (Multicast)  ├─────►│ (Sync/Frame)  │
+└───────────┘ 5010 └──────────────┘ Stream└──────┬────────┘
+                                                 │
+                                                 ▼
+┌───────────────┐      ┌────────────────┐      ┌───────────┐
+│ F14Telemetry  │ Addr │  f14-catalog   │ Mem  │  64KB     │
+│ (Extraction)  │◄─────┤ (Lookup Map)   │◄─────┤ Memory Map│
+└──────┬────────┘ Map  └────────────────┘ Map  └───────────┘
+       │
+       ▼
+┌───────────────┐
+│ Unified State │
+│ (Core Runtime)│
+└───────────────┘
+```
+
+## Key Decisions
+
+### 1. Catalog as Single Source of Truth
+
+**Decision:** Eliminate hardcoded memory addresses in `telemetry.rs` and rely exclusively on `contracts/f14-catalog.json`.
+**Rationale:** 
+- Prevents desync between implementation and protocol definitions.
+- Allows updating telemetry points without recompiling code (in development).
+- Enables automated validation against DCS-BIOS runtime JSON exports.
+
+### 2. Gap-Based Memory Reset
+
+**Decision:** Reset the 64KB memory map only after 5 seconds of silence, rather than every frame.
+**Rationale:** 
+- DCS-BIOS sends "end-of-cycle" markers (address 0x0000, length 0) 30 times per second. 
+- Zeroing 64KB at 30Hz would cause flickering in telemetry values that are only updated occasionally.
+- 5-second gap detection (using `Instant::now()`) reliably identifies simulation pauses or crashes.
+
+### 3. Build-Time Catalog Inclusion
+
+**Decision:** Use `include_str!` to embed the catalog JSON into the binary.
+**Rationale:**
+- Zero runtime I/O overhead for loading metadata.
+- Ensures the binary always has a compatible version of the catalog.
+- Simplifies deployment as a single headless executable.
+
+## Non-Obvious Constraints
+
+- **End-of-Cycle Logic**: The parser detects address 0x0000 with length 0 as the signal that a full cockpit update has been sent. This triggers the `TelemetryUpdated` event.
+- **Address Overlays**: Some controls (like WOW) require multiple address lookups and bit-masking. These are handled as derived properties in `F14Telemetry`.
+
+## Failure Modes & Observability
+
+- **Missing Catalog ID**: If a required control ID (defined in `telemetry.rs`) is missing from the catalog, the module will panic on startup.
+- **Sync Loss**: If the parser loses synchronization with the 4-byte `0x55` sequence, it drops bytes until the next sync window is found.
+- **Runtime Validation**: `runtime_json_tests.rs` compares the embedded catalog against a known-good DCS-BIOS export (`test-data/dcs-bios/F-14-runtime.json`) to detect regressions in address mapping.
+
+See [.context/dcs-bios-address-validation.md](../../../.context/dcs-bios-address-validation.md) for the specific address corrections made during the refactoring.

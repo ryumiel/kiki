@@ -20,7 +20,11 @@
 - Where is the DCS-BIOS catalog schema? → [contracts/dcs-bios-catalog.schema.json](contracts/dcs-bios-catalog.schema.json)
 - Where is the DCS-BIOS delta update schema? → [contracts/dcs-bios-delta.schema.json](contracts/dcs-bios-delta.schema.json)
 - Where is the F-14 DCS-BIOS control catalog? → [contracts/f14-catalog.json](contracts/f14-catalog.json)
+- How does the DCS-BIOS adapter work? → [src/adapters/dcs_bios/README.md](src/adapters/dcs_bios/README.md)
+- What is the architecture of the DCS-BIOS adapter? → [src/adapters/dcs_bios/architecture.md](src/adapters/dcs_bios/architecture.md)
+- Where are the DCS-BIOS address validation findings? → [.context/dcs-bios-address-validation.md](.context/dcs-bios-address-validation.md)
 - How do I integrate with VAICOM PRO? → [docs/vaicom/README.md](docs/vaicom/README.md)
+
 
 - Where is the DCS-BIOS protocol reference? → [third_party/dcs-bios/Scripts/DCS-BIOS/doc/](third_party/dcs-bios/Scripts/DCS-BIOS/doc/)
 - What are the supported comm intent specifications? → [docs/specs/comms-intents.md](docs/specs/comms-intents.md)
