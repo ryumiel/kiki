@@ -596,21 +596,26 @@ async fn run_vaicom_manager(
                      text: event.text.clone(),
                  }).await;
             }
-            Some(lifecycle_event) = lifecycle_rx.recv() => {
-                match lifecycle_event {
-                    MissionLifecycleEvent::MissionStart => {
-                        println!("[VAICOM] Mission started");
-                        let mut wm = world_model.write().await;
-                        if let Some(status) = wm.sources.get_mut(crate::core::world_model::SOURCE_VAICOM_STATE) {
-                            status.epoch = status.epoch.saturating_add(1);
-                        }
-                        stream_broadcaster.emit_status(&wm);
-                        stream_broadcaster.emit_event(
-                            "mission_start",
-                            serde_json::json!({}),
-                            &wm,
-                        );
-                    }
+             Some(lifecycle_event) = lifecycle_rx.recv() => {
+                 match lifecycle_event {
+                     MissionLifecycleEvent::MissionStart => {
+                         println!("[VAICOM] Mission started");
+                         // Dedup guard: update prev_mission_identity from current_state to prevent
+                         // detect_new_mission from also firing MissionStart on the next state update
+                         if let Some(state) = &current_state {
+                             prev_mission_identity = Some(MissionIdentity::from(state));
+                         }
+                         let mut wm = world_model.write().await;
+                         if let Some(status) = wm.sources.get_mut(crate::core::world_model::SOURCE_VAICOM_STATE) {
+                             status.epoch = status.epoch.saturating_add(1);
+                         }
+                         stream_broadcaster.emit_status(&wm);
+                         stream_broadcaster.emit_event(
+                             "mission_start",
+                             serde_json::json!({}),
+                             &wm,
+                         );
+                     }
                     MissionLifecycleEvent::MissionEnd => {
                         println!("[VAICOM] Mission ended");
                         let wm = world_model.read().await;
@@ -681,11 +686,16 @@ async fn run_udp_listener(
                         if packet_count.is_multiple_of(1000) {
                             let rt = runtime.read().await;
                             let snapshot = rt.get_snapshot();
+                            let ias_str = snapshot
+                                .kinematics
+                                .indicated_airspeed_kt
+                                .map(|ias| format!("{:.0}", ias))
+                                .unwrap_or_else(|| "N/A".to_string());
                             println!(
-                                "[UDP] {} packets | Phase: {:?} | IAS: {:.0} kts",
+                                "[UDP] {} packets | Phase: {:?} | IAS: {} kts",
                                 packet_count,
                                 snapshot.phase,
-                                snapshot.summary().phase_confidence * 100.0
+                                ias_str
                             );
                         }
                     }
