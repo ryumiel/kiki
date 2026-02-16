@@ -339,6 +339,7 @@ impl CoreRuntime {
         )));
 
         let ws_runtime = runtime.clone();
+        let ws_world_model = world_model.clone();
         let ws_shutdown = shutdown_rx.resubscribe();
         let ws_overlay_tx = overlay_tx.clone();
         let ws_transcript_tx = transcript_tx.clone();
@@ -346,6 +347,7 @@ impl CoreRuntime {
         let ws_agent_connected = agent_connected.clone();
         handles.push(tokio::spawn(run_ws_server(
             ws_runtime,
+            ws_world_model,
             ws_shutdown,
             ws_overlay_tx,
             ws_transcript_tx,
@@ -396,11 +398,7 @@ impl CoreRuntime {
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("[Core] Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
-    let handles = CoreRuntime::start(
-        CoreRuntimeConfig { vaicom_mode: true },
-        shutdown_rx,
-    )
-    .await;
+    let handles = CoreRuntime::start(CoreRuntimeConfig { vaicom_mode: true }, shutdown_rx).await;
 
     println!("[Core] Ready. Press Ctrl+C to stop.");
 
@@ -555,6 +553,22 @@ async fn run_vaicom_manager(
             Some(event) = event_rx.recv() => {
                  let mut model = world_model.write().await;
                  model.update_from_vaicom_event(&event);
+
+                 if let Some(comms) = &mut model.comms {
+                     use crate::core::transcript::{TranscriptCategory, TranscriptEntry};
+                     let ts = std::time::SystemTime::now()
+                         .duration_since(std::time::UNIX_EPOCH)
+                         .unwrap_or_default()
+                         .as_millis() as u64;
+                     comms.transcripts.push(TranscriptEntry {
+                         text: event.text.clone(),
+                         speaker: Some(event.sender.id.to_string()),
+                         category: TranscriptCategory::InGame,
+                         timestamp: ts,
+                         is_final: Some(true),
+                     });
+                 }
+
                  stream_broadcaster.emit_status(&model);
                  let sender = event.sender.id.to_string();
                  let receiver = event.receiver.id.to_string();
@@ -704,6 +718,7 @@ async fn run_stream_status_monitor(
 
 async fn run_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
     mut shutdown: broadcast::Receiver<()>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
     transcript_tx: broadcast::Sender<TranscriptEvent>,
@@ -730,6 +745,7 @@ async fn run_ws_server(
                     Ok((stream, peer)) => {
                         println!("[WS] Client connected from {}", peer);
                         let conn_runtime = runtime.clone();
+                        let conn_world_model = world_model.clone();
                         let conn_shutdown = shutdown.resubscribe();
                         let conn_overlay_rx = overlay_tx.subscribe();
                         let conn_overlay_tx = overlay_tx.clone();
@@ -739,6 +755,7 @@ async fn run_ws_server(
                         tokio::spawn(handle_agent_connection(
                             stream,
                             conn_runtime,
+                            conn_world_model,
                             conn_shutdown,
                             conn_overlay_rx,
                             conn_overlay_tx,
@@ -763,6 +780,7 @@ async fn run_ws_server(
 async fn handle_agent_connection(
     stream: tokio::net::TcpStream,
     runtime: Arc<RwLock<CoreRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
     mut shutdown: broadcast::Receiver<()>,
     mut overlay_rx: broadcast::Receiver<OverlayPayload>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
@@ -888,14 +906,30 @@ async fn handle_agent_connection(
                                         let text_str = text.clone().unwrap_or_default();
                                         println!("[Runtime] Received transcript: speaker={:?}, final={:?}, text={}", speaker, is_final, text_str);
 
+                                        let ts = std::time::SystemTime::now()
+                                            .duration_since(std::time::UNIX_EPOCH)
+                                            .unwrap_or_default()
+                                            .as_millis() as u64;
+
+                                        {
+                                            use crate::core::transcript::{TranscriptCategory, TranscriptEntry};
+                                            let mut wm = world_model.write().await;
+                                            if let Some(comms) = &mut wm.comms {
+                                                comms.transcripts.push(TranscriptEntry {
+                                                    text: text_str.clone(),
+                                                    speaker: speaker.clone(),
+                                                    category: TranscriptCategory::Agent,
+                                                    timestamp: ts,
+                                                    is_final,
+                                                });
+                                            }
+                                        }
+
                                         let event = TranscriptEvent {
                                             text: text_str,
                                             speaker: speaker.clone(),
-                                            is_final: is_final,
-                                            timestamp: std::time::SystemTime::now()
-                                                .duration_since(std::time::UNIX_EPOCH)
-                                                .unwrap_or_default()
-                                                .as_millis() as u64,
+                                            is_final,
+                                            timestamp: ts,
                                         };
 
                                         let _ = transcript_tx.send(event);

@@ -161,6 +161,8 @@ pub async fn run_http_server(
         .route("/v1/stream", get(stream_handler))
         .route("/v1/subscriptions", post(subscriptions_handler))
         .route("/v1/command", post(command_handler))
+        .route("/v1/transcripts", get(transcripts_handler))
+        .route("/v1/briefing", get(briefing_handler))
         .with_state(state);
     println!("[HTTP] Server listening on http://{}", addr);
 
@@ -458,6 +460,123 @@ fn error_response(status: StatusCode, code: &str, message: &str, details: Value)
         }
     });
     (status, Json(body)).into_response()
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct TranscriptsQuery {
+    category: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct TranscriptsResponse {
+    entries: Vec<TranscriptEntryResponse>,
+    total: usize,
+    capacity: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct TranscriptEntryResponse {
+    text: String,
+    speaker: Option<String>,
+    category: String,
+    timestamp: u64,
+    is_final: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct BriefingResponse {
+    theatre: Option<String>,
+    title: Option<String>,
+    briefing: Option<String>,
+    details: Option<String>,
+    multiplayer: Option<bool>,
+}
+
+async fn transcripts_handler(
+    State(state): State<HttpServerState>,
+    Query(query): Query<TranscriptsQuery>,
+) -> Response {
+    use crate::core::transcript::TranscriptCategory;
+
+    let wm = state.world_model.read().await;
+    let (entries_raw, capacity) = match &wm.comms {
+        Some(comms) => {
+            let category_filter = match query.category.as_deref() {
+                Some("in_game" | "ingame") => Some(TranscriptCategory::InGame),
+                Some("agent") => Some(TranscriptCategory::Agent),
+                Some("all") | None => None,
+                Some(unknown) => {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_CATEGORY",
+                        "Valid categories: in_game, agent, all",
+                        Value::String(unknown.to_string()),
+                    );
+                }
+            };
+
+            let filtered: Vec<_> = match &category_filter {
+                Some(cat) => comms
+                    .transcripts
+                    .filter_by_category(cat)
+                    .into_iter()
+                    .cloned()
+                    .collect(),
+                None => comms.transcripts.entries().iter().cloned().collect(),
+            };
+
+            (filtered, crate::core::transcript::DEFAULT_TRANSCRIPT_CAPACITY)
+        }
+        None => (vec![], crate::core::transcript::DEFAULT_TRANSCRIPT_CAPACITY),
+    };
+
+    let total = entries_raw.len();
+    let entries = entries_raw
+        .into_iter()
+        .map(|e| {
+            let cat = match e.category {
+                TranscriptCategory::InGame => "in_game",
+                TranscriptCategory::Agent => "agent",
+            };
+            TranscriptEntryResponse {
+                text: e.text,
+                speaker: e.speaker,
+                category: cat.to_string(),
+                timestamp: e.timestamp,
+                is_final: e.is_final,
+            }
+        })
+        .collect();
+
+    (
+        StatusCode::OK,
+        Json(TranscriptsResponse {
+            entries,
+            total,
+            capacity,
+        }),
+    )
+        .into_response()
+}
+
+async fn briefing_handler(State(state): State<HttpServerState>) -> Json<BriefingResponse> {
+    let wm = state.world_model.read().await;
+    match &wm.comms {
+        Some(comms) => Json(BriefingResponse {
+            theatre: comms.mission.theatre.clone(),
+            title: comms.mission.title.clone(),
+            briefing: comms.mission.briefing.clone(),
+            details: comms.mission.details.clone(),
+            multiplayer: comms.mission.multiplayer,
+        }),
+        None => Json(BriefingResponse {
+            theatre: None,
+            title: None,
+            briefing: None,
+            details: None,
+            multiplayer: None,
+        }),
+    }
 }
 
 fn phase_label(phase: FlightPhase) -> &'static str {

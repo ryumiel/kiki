@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TranscriptsResponse",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "text": { "type": "string" },
+          "speaker": { "type": ["string", "null"] },
+          "category": { "type": "string", "enum": ["in_game", "agent"] },
+          "timestamp": { "type": "integer", "minimum": 0 },
+          "is_final": { "type": ["boolean", "null"] }
+        },
+        "required": ["text", "category", "timestamp"]
+      }
+    },
+    "total": { "type": "integer", "minimum": 0 },
+    "capacity": { "type": "integer", "minimum": 1 }
+  },
+  "required": ["entries", "total", "capacity"]
+}

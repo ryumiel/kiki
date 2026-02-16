@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BriefingResponse",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "theatre": { "type": ["string", "null"] },
+    "title": { "type": ["string", "null"] },
+    "briefing": { "type": ["string", "null"] },
+    "details": { "type": ["string", "null"] },
+    "multiplayer": { "type": ["boolean", "null"] }
+  },
+  "required": ["theatre", "title", "briefing", "details", "multiplayer"]
+}
