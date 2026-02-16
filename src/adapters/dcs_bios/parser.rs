@@ -126,6 +126,12 @@ impl DcsBiosParser {
     }
 
     pub fn parse_packet(&mut self, packet: &[u8]) -> Vec<ParsedUpdate> {
+        if packet.len() >= 4 && packet[..4] == SYNC_BYTES {
+            self.sync_state = SyncState::WaitingForSync;
+            self.frame_address = 0;
+            self.frame_length = 0;
+            self.frame_bytes_read = 0;
+        }
         self.process_bytes(packet)
     }
 

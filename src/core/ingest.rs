@@ -44,7 +44,7 @@ impl IngestCoordinator {
             },
             config: AircraftConfig {
                 weight_on_wheels: telemetry.weight_on_wheels,
-                gear_down: Some(telemetry.gear.lever_down),
+                gear_down: Some(telemetry.gear.all_down()),
                 flaps_position,
                 hook_down: telemetry.hook_down,
                 dlc_armed: None,
