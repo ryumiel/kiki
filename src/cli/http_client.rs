@@ -116,3 +116,32 @@ impl CoreClient {
         Ok(Box::new(resp.into_body().into_reader()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_url_construction() {
+        let client = CoreClient::new("192.168.1.10", 8080);
+        assert_eq!(client.base_url(), "http://192.168.1.10:8080");
+    }
+
+    #[test]
+    fn base_url_default_values() {
+        let client = CoreClient::new("127.0.0.1", 7201);
+        assert_eq!(client.base_url(), "http://127.0.0.1:7201");
+    }
+
+    #[test]
+    fn base_url_ipv6_localhost() {
+        let client = CoreClient::new("::1", 7201);
+        assert_eq!(client.base_url(), "http://::1:7201");
+    }
+
+    #[test]
+    fn base_url_custom_host_and_port() {
+        let client = CoreClient::new("10.0.0.1", 9999);
+        assert_eq!(client.base_url(), "http://10.0.0.1:9999");
+    }
+}

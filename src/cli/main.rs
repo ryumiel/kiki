@@ -163,3 +163,195 @@ async fn main() {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn parse_no_subcommand_defaults() {
+        let args = Args::try_parse_from(["app"]).unwrap();
+        assert!(args.command.is_none());
+        assert_eq!(args.host, "127.0.0.1");
+        assert_eq!(args.port, 7201);
+    }
+
+    #[test]
+    fn parse_global_host_port() {
+        let args =
+            Args::try_parse_from(["app", "--host", "10.0.0.1", "--port", "9999", "status"])
+                .unwrap();
+        assert_eq!(args.host, "10.0.0.1");
+        assert_eq!(args.port, 9999);
+    }
+
+    #[test]
+    fn parse_status() {
+        let args = Args::try_parse_from(["app", "status"]).unwrap();
+        match args.command {
+            Some(Commands::Status { json }) => assert!(!json),
+            other => panic!("Expected Status, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_status_json() {
+        let args = Args::try_parse_from(["app", "status", "--json"]).unwrap();
+        match args.command {
+            Some(Commands::Status { json }) => assert!(json),
+            other => panic!("Expected Status --json, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_recipients_with_category() {
+        let args =
+            Args::try_parse_from(["app", "recipients", "--category", "ATC", "--json"]).unwrap();
+        match args.command {
+            Some(Commands::Recipients { category, json }) => {
+                assert_eq!(category.as_deref(), Some("ATC"));
+                assert!(json);
+            }
+            other => panic!("Expected Recipients, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_intents_with_recipient() {
+        let args = Args::try_parse_from(["app", "intents", "--recipient", "Texaco"]).unwrap();
+        match args.command {
+            Some(Commands::Intents { recipient, json }) => {
+                assert_eq!(recipient.as_deref(), Some("Texaco"));
+                assert!(!json);
+            }
+            other => panic!("Expected Intents, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_radio() {
+        let args = Args::try_parse_from(["app", "radio"]).unwrap();
+        assert!(matches!(args.command, Some(Commands::Radio { json: false })));
+    }
+
+    #[test]
+    fn parse_send_with_recipient() {
+        let args = Args::try_parse_from([
+            "app",
+            "send",
+            "COMMS.INBOUND",
+            "--recipient",
+            "Batumi Tower",
+        ])
+        .unwrap();
+        match args.command {
+            Some(Commands::Send {
+                intent_id,
+                recipient,
+            }) => {
+                assert_eq!(intent_id, "COMMS.INBOUND");
+                assert_eq!(recipient.as_deref(), Some("Batumi Tower"));
+            }
+            other => panic!("Expected Send, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_send_without_recipient() {
+        let args = Args::try_parse_from(["app", "send", "COMMS.GROUND_POWER_ON"]).unwrap();
+        match args.command {
+            Some(Commands::Send {
+                intent_id,
+                recipient,
+            }) => {
+                assert_eq!(intent_id, "COMMS.GROUND_POWER_ON");
+                assert!(recipient.is_none());
+            }
+            other => panic!("Expected Send, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_transcript_default_category() {
+        let args = Args::try_parse_from(["app", "transcript"]).unwrap();
+        match args.command {
+            Some(Commands::Transcript { category, json }) => {
+                assert_eq!(category, "all");
+                assert!(!json);
+            }
+            other => panic!("Expected Transcript, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_transcript_ingame_category() {
+        let args =
+            Args::try_parse_from(["app", "transcript", "--category", "ingame"]).unwrap();
+        match args.command {
+            Some(Commands::Transcript { category, .. }) => {
+                assert_eq!(category, "ingame");
+            }
+            other => panic!("Expected Transcript, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_briefing() {
+        let args = Args::try_parse_from(["app", "briefing"]).unwrap();
+        assert!(matches!(args.command, Some(Commands::Briefing { json: false })));
+    }
+
+    #[test]
+    fn parse_monitor() {
+        let args = Args::try_parse_from(["app", "monitor"]).unwrap();
+        assert!(matches!(args.command, Some(Commands::Monitor)));
+    }
+
+    #[test]
+    fn parse_doctor() {
+        let args = Args::try_parse_from(["app", "doctor"]).unwrap();
+        assert!(matches!(args.command, Some(Commands::Doctor)));
+    }
+
+    #[test]
+    fn parse_trace() {
+        let args =
+            Args::try_parse_from(["app", "trace", "--out", "dump.json", "--start"]).unwrap();
+        match args.command {
+            Some(Commands::Trace {
+                out,
+                start,
+                duration_secs,
+            }) => {
+                assert_eq!(out, PathBuf::from("dump.json"));
+                assert!(start);
+                assert!(duration_secs.is_none());
+            }
+            other => panic!("Expected Trace, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_replay() {
+        let args = Args::try_parse_from(["app", "replay", "capture.json"]).unwrap();
+        match args.command {
+            Some(Commands::Replay { file }) => {
+                assert_eq!(file, PathBuf::from("capture.json"));
+            }
+            other => panic!("Expected Replay, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn vaicom_flag_rejected() {
+        let result = Args::try_parse_from(["app", "--vaicom"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn unknown_subcommand_rejected() {
+        let result = Args::try_parse_from(["app", "nonexistent"]);
+        assert!(result.is_err());
+    }
+}
+
