@@ -24,19 +24,23 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
      - **Set xAI API key**: `cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key`
      - **Get a value**: `cargo run --bin naval-aviation-core -- config get audio.input-volume`
      - Config files are stored in `<app-data>/config/` (`.env` for API keys, `settings.json` for preferences)
-- **Unified Status**: Query the running Core for unified DCS state:
-     - **View status**: `cargo run --bin naval-aviation-core -- status` (pretty-prints sources, flight data, comms)
-     - **JSON output**: `cargo run --bin naval-aviation-core -- status --json` (raw JSON for scripting)
-     - **Custom host/port**: `cargo run --bin naval-aviation-core -- status --host 192.168.1.10 --port 7201`
-- **VAICOM CLI**: Send commands to DCS and check VAICOM status:
-     - **List intents**: `cargo run --bin naval-aviation-core -- vaicom list-intents`
-     - **List recipients**: `cargo run --bin naval-aviation-core -- vaicom recipients` (with `--category ATC` filter option)
-     - **Send intent**: `cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.GROUND_POWER_ON` (supports `--recipient` and `--unit-id` flags)
-     - **Send intent with recipient**: `cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.ATC_INBOUND --recipient "Batumi Tower"`
+- **Core-Client CLI**: Query the running Core via HTTP (default: 127.0.0.1:7201). Use `--host` and `--port` for custom address:
+     - **View unified state**: `cargo run --bin naval-aviation-core -- status` (pretty-prints sources, flight data, comms)
+     - **JSON output**: `cargo run --bin naval-aviation-core -- status --json`
+     - **List recipients**: `cargo run --bin naval-aviation-core -- recipients` (with `--category ATC` filter option)
+     - **List intents**: `cargo run --bin naval-aviation-core -- intents` (with `--recipient "Batumi Tower"` filter option)
+     - **Show radio state**: `cargo run --bin naval-aviation-core -- radio`
+     - **Send intent**: `cargo run --bin naval-aviation-core -- send COMMS.ATC_INBOUND` (with `--recipient` option)
+     - **View transcripts**: `cargo run --bin naval-aviation-core -- transcript` (with `--category ingame|agent|all` filter)
+     - **View briefing**: `cargo run --bin naval-aviation-core -- briefing`
+     - **Monitor telemetry**: `cargo run --bin naval-aviation-core -- monitor` (live SSE stream)
+- **VAICOM CLI (Debug Tools)**: Standalone tools that interact directly with VAICOM/DCS without requiring the Core to be running:
+     - **List library intents**: `cargo run --bin naval-aviation-core -- vaicom list-intents`
+     - **Check VAICOM status**: `cargo run --bin naval-aviation-core -- vaicom status`
+     - **List recipients (direct)**: `cargo run --bin naval-aviation-core -- vaicom recipients`
+     - **Send intent (direct)**: `cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.GROUND_POWER_ON`
      - **Tune radio (Jester)**: `cargo run --bin naval-aviation-core -- vaicom jester tune-radio 5`
-     - **Tune TACAN (Jester)**: `cargo run --bin naval-aviation-core -- vaicom jester tune-tacan 63`
-      - **Check status**: `cargo run --bin naval-aviation-core -- vaicom status`
-      - **Show presets**: `cargo run --bin naval-aviation-core -- vaicom presets`
+     - **Show presets**: `cargo run --bin naval-aviation-core -- vaicom presets`
 - **Environment**: API keys can be set via CLI (recommended) or by manually editing `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed. See [App Data Directories](docs/getting-started.md#app-data-directories) for `JARVIS_DATA_DIR` and `JARVIS_DEV` configuration.
 
 ## How to test

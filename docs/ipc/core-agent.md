@@ -100,6 +100,10 @@ The Agent Service sends `transcript` messages to relay voice transcription with 
 }
 ```
 
+> **Note:** The Core stores received transcripts in a `TranscriptBuffer` (ring buffer, capacity 500).
+> Both Agent-originated transcripts and in-game radio messages (via VAICOM events)
+> are stored and queryable via `GET /v1/transcripts`. See [transcripts-response.schema.json](../../contracts/transcripts-response.schema.json).
+
 **Example (final done — text may be omitted):**
 ```json
 {
