@@ -18,7 +18,17 @@ import { startAudioServer } from "./transport/audio-ws";
  * Maps blocked reasons to specific TTS messages for voice feedback.
  * Handles both new Phase 3 reasons and legacy reasons for backward compatibility.
  */
-function getBlockedReasonMessage(reason: BlockedReason | "CORE_UNAVAILABLE" | "TIMEOUT" | null | undefined): string {
+function getBlockedReasonMessage(
+  reason:
+    | BlockedReason
+    | "CORE_UNAVAILABLE"
+    | "TIMEOUT"
+    | "INTENT_NOT_ALLOWLISTED"
+    | "RADIO_NOT_SELECTED"
+    | "FREQ_MISMATCH"
+    | null
+    | undefined
+): string {
   if (!reason) {
     return "Command blocked for unknown reason.";
   }
