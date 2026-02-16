@@ -248,7 +248,7 @@ describe("CoreStateClient", () => {
 
   describe("status frame handling", () => {
     it("logs status frames without crashing", () => {
-      const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => undefined);
 
       const frame: StatusFrame = {
         type: "status",
@@ -262,10 +262,10 @@ describe("CoreStateClient", () => {
 
       (client as any).handleFrame(frame);
 
-      expect(consoleSpy).toHaveBeenCalledWith(
+      expect(debugSpy).toHaveBeenCalledWith(
         expect.stringContaining("source_connected")
       );
-      consoleSpy.mockRestore();
+      debugSpy.mockRestore();
     });
   });
 

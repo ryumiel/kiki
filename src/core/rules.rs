@@ -71,7 +71,6 @@ impl Default for RuleEngine {
 mod tests {
     use super::*;
     use crate::context::{AircraftConfig, ContextSnapshot, FlightPhase, Kinematics};
-    use std::thread::sleep;
 
     fn make_snapshot(phase: FlightPhase) -> ContextSnapshot {
         ContextSnapshot {

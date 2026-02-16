@@ -43,7 +43,7 @@ describe("audio-ws", () => {
   // --- Legacy JSON tests (backward compat) ---
 
   it("logs receipt for audio chunks (legacy JSON)", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080 });
@@ -65,8 +65,8 @@ describe("audio-ws", () => {
 
     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
 
-    expect(logSpy).toHaveBeenCalledWith("[Audio] Received 3 samples");
-    logSpy.mockRestore();
+    expect(debugSpy).toHaveBeenCalledWith("[Audio] Received 3 samples");
+    debugSpy.mockRestore();
   });
 
   it("accepts legacy JSON audio message with is_last: true", async () => {

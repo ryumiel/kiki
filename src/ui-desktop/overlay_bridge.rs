@@ -43,8 +43,6 @@ pub fn emit_overlay(app_handle: &AppHandle, message: &str, duration_ms: Option<u
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn test_overlay_payload_serialization() {
         #[derive(serde::Serialize)]
