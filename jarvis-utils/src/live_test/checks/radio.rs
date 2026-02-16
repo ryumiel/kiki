@@ -13,20 +13,18 @@ impl RadioFrequencyCheck {
 
         let message = if success {
             None
+        } else if freqs.is_empty() {
+            Some("No radios detected".to_string())
         } else {
-            if freqs.is_empty() {
-                Some("No radios detected".to_string())
-            } else {
-                Some(format!(
-                    "Expected ~{} MHz, but found: {}",
-                    expected_freq,
-                    freqs
-                        .iter()
-                        .map(|f| format!("{:.3}", f))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
-            }
+            Some(format!(
+                "Expected ~{} MHz, but found: {}",
+                expected_freq,
+                freqs
+                    .iter()
+                    .map(|f| format!("{:.3}", f))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
         };
 
         CheckResult {

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LuaFileType {
@@ -23,11 +23,11 @@ impl LuaFile {
         base.join(self.install_folder).join(self.filename)
     }
 
-    pub fn orig_source_path(&self, vaicom_files: &PathBuf) -> PathBuf {
+    pub fn orig_source_path(&self, vaicom_files: &Path) -> PathBuf {
         vaicom_files.join(self.orig_resource)
     }
 
-    pub fn append_source_path(&self, vaicom_files: &PathBuf) -> PathBuf {
+    pub fn append_source_path(&self, vaicom_files: &Path) -> PathBuf {
         vaicom_files.join(self.append_resource)
     }
 }

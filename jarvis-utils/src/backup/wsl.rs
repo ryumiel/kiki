@@ -1,10 +1,9 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn is_wsl() -> bool {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(content) = fs::read_to_string("/proc/version") {
+        if let Ok(content) = std::fs::read_to_string("/proc/version") {
             let content = content.to_lowercase();
             return content.contains("microsoft") || content.contains("wsl");
         }
@@ -47,10 +46,9 @@ fn get_wsl_mount_root() -> String {
 }
 
 pub fn windows_to_wsl_path(path: &str) -> PathBuf {
-    if path.starts_with(r"\\") {
+    if let Some(unc_part) = path.strip_prefix(r"\\") {
         let mount_root = get_wsl_mount_root();
         let mut wsl_path = PathBuf::from(mount_root);
-        let unc_part = &path[2..];
         for component in unc_part.split('\\') {
             if !component.is_empty() {
                 wsl_path.push(component);
@@ -74,7 +72,7 @@ pub fn windows_to_wsl_path(path: &str) -> PathBuf {
         };
 
         if !relative.is_empty() {
-            for component in relative.split(|c| c == '\\' || c == '/') {
+            for component in relative.split(['\\', '/']) {
                 if !component.is_empty() {
                     wsl_path.push(component);
                 }

@@ -153,7 +153,7 @@ impl CommandCheck {
                 } else {
                     // For blocked, success means we got the expected reason or no response
                     events.is_empty()
-                        || test.expected_reason.as_ref().map_or(false, |reason| {
+                        || test.expected_reason.as_ref().is_some_and(|reason| {
                             event_texts.iter().any(|t| t.contains(reason))
                         })
                 };
@@ -221,7 +221,7 @@ impl CommandCheck {
                             events.push(event);
                             // Found at least one matching event, but continue collecting
                             // for a short additional time to capture follow-up events
-                            if events.len() >= 1 {
+                            if !events.is_empty() {
                                 // Wait a bit more for additional events
                                 let additional_wait = Duration::from_millis(500);
                                 let collect_until = Instant::now() + additional_wait;

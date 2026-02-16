@@ -1,7 +1,7 @@
 use super::config::PatcherConfig;
 use super::lua_files::{LuaFile, LuaFileType, CORE_LUA_FILES};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PatchStatus {
@@ -74,7 +74,7 @@ impl PatchOperation {
         results
     }
 
-    fn apply_single(&self, lua_file: &LuaFile, vaicom_files: &PathBuf) -> PatchResult {
+    fn apply_single(&self, lua_file: &LuaFile, vaicom_files: &Path) -> PatchResult {
         let target = lua_file.target_path(&self.config.dcs.root, &self.config.dcs.saved_games);
         let orig_source = lua_file.orig_source_path(vaicom_files);
         let append_source = lua_file.append_source_path(vaicom_files);
@@ -158,7 +158,7 @@ impl PatchOperation {
         }
     }
 
-    fn revert_single(&self, lua_file: &LuaFile, vaicom_files: &PathBuf) -> PatchResult {
+    fn revert_single(&self, lua_file: &LuaFile, vaicom_files: &Path) -> PatchResult {
         let target = lua_file.target_path(&self.config.dcs.root, &self.config.dcs.saved_games);
         let orig_source = lua_file.orig_source_path(vaicom_files);
 
