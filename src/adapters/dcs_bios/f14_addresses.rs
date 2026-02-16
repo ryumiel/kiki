@@ -3,10 +3,14 @@
 //! These addresses are derived from the DCS-BIOS F-14B module JSON.
 //! Each address maps to a specific cockpit control or gauge.
 
+use super::telemetry::AddressDef;
+
 /// F-14B DCS-BIOS address map for key telemetry values.
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct F14Addresses;
 
+#[allow(dead_code)]
 impl F14Addresses {
     // ========== AIRSPEED ==========
     /// PILOT Airspeed Outer Needle (0.0 - 1.0 normalized)
@@ -224,69 +228,4 @@ impl F14Addresses {
         shift: 0,
         max_value: 65535,
     };
-}
-
-/// Definition of a DCS-BIOS address with extraction parameters.
-#[derive(Debug, Clone, Copy)]
-pub struct AddressDef {
-    /// Memory address in DCS-BIOS export
-    pub address: u16,
-    /// Bit mask to apply after reading
-    pub mask: u16,
-    /// Number of bits to shift right after masking
-    pub shift: u8,
-    /// Maximum value after extraction
-    pub max_value: u16,
-}
-
-impl AddressDef {
-    /// Extract a value from the memory buffer at this address.
-    pub fn extract(&self, memory: &[u8]) -> Option<u16> {
-        let offset = self.address as usize;
-        if offset + 2 > memory.len() {
-            return None;
-        }
-
-        // DCS-BIOS uses little-endian
-        let raw = u16::from_le_bytes([memory[offset], memory[offset + 1]]);
-        let masked = raw & self.mask;
-        let shifted = masked >> self.shift;
-        Some(shifted)
-    }
-
-    /// Extract and normalize to 0.0 - 1.0 range.
-    pub fn extract_normalized(&self, memory: &[u8]) -> Option<f32> {
-        self.extract(memory)
-            .map(|v| v as f32 / self.max_value as f32)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_extract_full_word() {
-        let mut memory = vec![0u8; 0x2000];
-        // Set value at 0x1302 (PLT_AIRSPEED_NEEDLE)
-        memory[0x1302] = 0x00;
-        memory[0x1303] = 0x80; // 0x8000 = 32768 = 50%
-
-        let value = F14Addresses::PLT_AIRSPEED_NEEDLE.extract(&memory);
-        assert_eq!(value, Some(0x8000));
-
-        let normalized = F14Addresses::PLT_AIRSPEED_NEEDLE.extract_normalized(&memory);
-        assert!((normalized.unwrap() - 0.5).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_extract_bit_field() {
-        let mut memory = vec![0u8; 0x2000];
-        // Set gear lever bit at 0x1200, bit 15
-        memory[0x1200] = 0x00;
-        memory[0x1201] = 0x80; // bit 15 set = gear down
-
-        let value = F14Addresses::PLT_GEAR_LEVER.extract(&memory);
-        assert_eq!(value, Some(1));
-    }
 }

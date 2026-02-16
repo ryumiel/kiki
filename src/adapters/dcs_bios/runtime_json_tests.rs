@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use super::f14_addresses::{AddressDef, F14Addresses};
+use super::f14_addresses::F14Addresses;
+use super::telemetry::AddressDef;
 
 const TELEMETRY_CONTROL_IDS: [&str; 26] = [
     "PLT_AIRSPEED_NEEDLE",

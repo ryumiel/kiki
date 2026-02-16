@@ -15,7 +15,6 @@ mod telemetry;
 mod udp;
 
 pub use checkpoint::{run_checkpoint_test, CheckpointResult, FlightCheckpoint, CHECKPOINTS};
-pub use f14_addresses::F14Addresses;
 pub use parser::DcsBiosParser;
 pub use replay::{run_replay_test, ReplayHarness};
 pub use telemetry::F14Telemetry;
