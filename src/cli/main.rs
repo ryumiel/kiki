@@ -26,10 +26,6 @@ use tokio::net::UdpSocket as TokioUdpSocket;
 struct Args {
     #[command(subcommand)]
     command: Option<Commands>,
-
-    /// Enable VAICOM integration
-    #[arg(long, default_value_t = false)]
-    vaicom: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -202,7 +198,7 @@ async fn main() {
             }
         }
         None => {
-            if let Err(e) = runtime::run(args.vaicom).await {
+            if let Err(e) = runtime::run().await {
                 eprintln!("[Core] Fatal error: {}", e);
                 std::process::exit(1);
             }

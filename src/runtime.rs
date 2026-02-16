@@ -393,10 +393,14 @@ impl CoreRuntime {
     }
 }
 
-pub async fn run(vaicom_mode: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("[Core] Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
-    let handles = CoreRuntime::start(CoreRuntimeConfig { vaicom_mode }, shutdown_rx).await;
+    let handles = CoreRuntime::start(
+        CoreRuntimeConfig { vaicom_mode: true },
+        shutdown_rx,
+    )
+    .await;
 
     println!("[Core] Ready. Press Ctrl+C to stop.");
 
