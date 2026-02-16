@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::time::Instant;
+use tokio::sync::watch;
 
 use crate::context::ContextSnapshot;
 use crate::core::frequency::normalize_freq_to_mhz;
@@ -42,6 +43,7 @@ impl ToolValidationContext {
 pub struct WorldModel {
     pub snapshot: ContextSnapshot,
     pub comms: Option<CommsState>,
+    active_tx_rx: watch::Receiver<ActiveTx>,
     pub active_tx: ActiveTx,
     pub sources: SourceStatusMap,
     pub revision: u64,
@@ -109,6 +111,7 @@ impl Default for SourceStatus {
 
 impl Default for WorldModel {
     fn default() -> Self {
+        let (_tx, active_tx_rx) = watch::channel(ActiveTx::None);
         let mut sources = SourceStatusMap::new();
         sources.insert(SOURCE_DCS_BIOS.to_string(), SourceStatus::default());
         sources.insert(SOURCE_VAICOM_STATE.to_string(), SourceStatus::default());
@@ -117,6 +120,7 @@ impl Default for WorldModel {
         Self {
             snapshot: ContextSnapshot::default(),
             comms: None,
+            active_tx_rx,
             active_tx: ActiveTx::None,
             sources,
             revision: 0,
@@ -126,8 +130,21 @@ impl Default for WorldModel {
 }
 
 impl WorldModel {
+    pub fn set_active_tx_receiver(&mut self, active_tx_rx: watch::Receiver<ActiveTx>) {
+        self.active_tx_rx = active_tx_rx;
+        self.active_tx = *self.active_tx_rx.borrow();
+    }
+
     pub fn get_snapshot(&self) -> &ContextSnapshot {
         &self.snapshot
+    }
+
+    #[cfg(test)]
+    pub fn new_with_active_tx_sender() -> (Self, watch::Sender<ActiveTx>) {
+        let (tx, rx) = watch::channel(ActiveTx::None);
+        let mut model = Self::default();
+        model.active_tx_rx = rx;
+        (model, tx)
     }
 
     pub fn update_from_telemetry(&mut self, snapshot: ContextSnapshot) {
@@ -203,12 +220,19 @@ impl WorldModel {
     }
 
     pub fn set_active_tx(&mut self, tx: ActiveTx) {
+        let (tx_sender, tx_receiver) = watch::channel(tx);
+        drop(tx_sender);
+        self.active_tx_rx = tx_receiver;
         self.active_tx = tx;
         self.bump_revision();
     }
 
     pub fn active_radio_frequency(&self) -> Option<f64> {
-        let index = match self.active_tx {
+        self.active_radio_frequency_for(*self.active_tx_rx.borrow())
+    }
+
+    fn active_radio_frequency_for(&self, active_tx: ActiveTx) -> Option<f64> {
+        let index = match active_tx {
             ActiveTx::Radio(index) => index,
             ActiveTx::None | ActiveTx::Ics => return None,
         };
@@ -218,7 +242,11 @@ impl WorldModel {
     }
 
     pub fn resolve_recipients_on_active_freq(&self) -> Vec<(String, String)> {
-        let active_freq_khz = match self.active_radio_frequency() {
+        self.resolve_recipients_on_active_freq_for(*self.active_tx_rx.borrow())
+    }
+
+    fn resolve_recipients_on_active_freq_for(&self, active_tx: ActiveTx) -> Vec<(String, String)> {
+        let active_freq_khz = match self.active_radio_frequency_for(active_tx) {
             Some(freq_mhz) => freq_to_khz(freq_mhz),
             None => return vec![],
         };
@@ -242,6 +270,7 @@ impl WorldModel {
     }
 
     pub fn validation_context(&self) -> ToolValidationContext {
+        let active_tx = *self.active_tx_rx.borrow();
         let (radio_freqs_khz, all_recipients) = match self.comms.as_ref() {
             Some(comms) => {
                 let radio_freqs_khz = comms
@@ -267,9 +296,9 @@ impl WorldModel {
         };
 
         ToolValidationContext {
-            active_tx: self.active_tx,
+            active_tx,
             radio_freqs_khz,
-            recipients_on_active_freq: self.resolve_recipients_on_active_freq(),
+            recipients_on_active_freq: self.resolve_recipients_on_active_freq_for(active_tx),
             all_recipients,
             weight_on_wheels: self.snapshot.config.weight_on_wheels,
         }
@@ -339,6 +368,7 @@ mod tests {
     use crate::vaicom::chunks::{
         Chunk1Payload, Chunk2Payload, Chunk3Payload, Chunk4Payload, RadioInfo,
     };
+    use tokio::sync::{mpsc, RwLock};
 
     fn telemetry_snapshot() -> ContextSnapshot {
         ContextSnapshot {
@@ -664,6 +694,7 @@ mod tests {
         model.set_active_tx(ActiveTx::Radio(1));
 
         assert_eq!(model.active_tx, ActiveTx::Radio(1));
+        assert_eq!(*model.active_tx_rx.borrow(), ActiveTx::Radio(1));
         assert_eq!(model.revision, 1);
     }
 
@@ -676,10 +707,10 @@ mod tests {
 
     #[test]
     fn resolve_recipients_on_active_freq_matches_by_integer_khz() {
-        let mut model = WorldModel::default();
+        let (mut model, tx) = WorldModel::new_with_active_tx_sender();
         model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
 
-        model.set_active_tx(ActiveTx::Radio(1));
+        tx.send(ActiveTx::Radio(1)).unwrap();
         let resolved = model.resolve_recipients_on_active_freq();
 
         assert_eq!(resolved.len(), 2);
@@ -689,10 +720,10 @@ mod tests {
 
     #[test]
     fn validation_context_builds_complete_snapshot() {
-        let mut model = WorldModel::default();
+        let (mut model, tx) = WorldModel::new_with_active_tx_sender();
         model.update_from_telemetry(telemetry_snapshot());
         model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
-        model.set_active_tx(ActiveTx::Radio(0));
+        tx.send(ActiveTx::Radio(0)).unwrap();
 
         let context = model.validation_context();
 
@@ -721,5 +752,78 @@ mod tests {
             "AWACS".to_string(),
             Some(251_000)
         )));
+    }
+
+    #[tokio::test]
+    async fn test_active_tx_watch_propagates_to_validation_context() {
+        let (model, tx) = WorldModel::new_with_active_tx_sender();
+
+        tx.send(ActiveTx::Radio(0)).unwrap();
+
+        let ctx = model.validation_context();
+        assert_eq!(ctx.active_tx, ActiveTx::Radio(0));
+    }
+
+    #[tokio::test]
+    async fn test_active_tx_watch_no_write_lock_required() {
+        let (model, tx) = WorldModel::new_with_active_tx_sender();
+        let model = RwLock::new(model);
+
+        let read_guard = model.read().await;
+        tx.send(ActiveTx::Radio(1)).unwrap();
+
+        let ctx = read_guard.validation_context();
+        assert_eq!(ctx.active_tx, ActiveTx::Radio(1));
+        drop(read_guard);
+    }
+
+    #[tokio::test]
+    async fn test_stale_ptt_events_coalesced_last_wins() {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum SimPttEvent {
+            Pressed(u8),
+            Released(u8),
+        }
+
+        let (tx, mut rx) = mpsc::channel(8);
+        tx.send(SimPttEvent::Pressed(1)).await.unwrap();
+        tx.send(SimPttEvent::Released(1)).await.unwrap();
+        tx.send(SimPttEvent::Pressed(2)).await.unwrap();
+
+        let mut coalesced = rx.recv().await.expect("expected initial queued event");
+        let mut drained_count = 0u32;
+        while let Ok(next) = rx.try_recv() {
+            coalesced = next;
+            drained_count = drained_count.saturating_add(1);
+        }
+
+        assert_eq!(drained_count, 2, "should drain stale queued PTT events");
+        assert_eq!(
+            coalesced,
+            SimPttEvent::Pressed(2),
+            "coalescing must preserve only the most recent event"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_validation_context_reads_from_watch() {
+        let (mut model, tx) = WorldModel::new_with_active_tx_sender();
+        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
+
+        model.active_tx = ActiveTx::Ics;
+        tx.send(ActiveTx::Radio(0)).unwrap();
+
+        let context = model.validation_context();
+        assert_eq!(context.active_tx, ActiveTx::Radio(0));
+        assert_eq!(context.recipients_on_active_freq.len(), 1);
+        assert!(context
+            .recipients_on_active_freq
+            .contains(&("Batumi Tower".to_string(), "ATC".to_string())));
+        assert_ne!(
+            context.active_tx,
+            model.active_tx,
+            "validation context must read ActiveTx from watch receiver"
+        );
     }
 }

@@ -38,13 +38,14 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 use supervisor::{ProcessManager, ProcessStatus};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, State,
 };
-use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
+use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
 
 struct MixerHandle {
     mixer: Arc<Mutex<AudioMixer>>,
@@ -720,6 +721,10 @@ fn has_listener_stub(context: &PttChannelContext) -> bool {
     }
 }
 
+fn utc_timestamp_ms() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 fn active_tx_for_channel(channel: PttChannel) -> ActiveTx {
     match channel {
         PttChannel::Radio1 => ActiveTx::Radio(0),
@@ -833,6 +838,12 @@ fn main() {
                 }
             };
 
+            let (active_tx_tx, active_tx_rx) = watch::channel(ActiveTx::None);
+            tauri::async_runtime::block_on(async {
+                let mut model = world_model.write().await;
+                model.set_active_tx_receiver(active_tx_rx);
+            });
+
             let process_manager = Arc::new(ProcessManager::new(workspace_path)?);
             let audio_capture = Arc::new(AudioCapture::new());
             let initial_mixer =
@@ -921,42 +932,113 @@ fn main() {
             let sfx_bank_for_ptt = sfx_bank.clone();
             let app_for_ptt = app.handle().clone();
             let world_model_for_ptt = world_model.clone();
+            let active_tx_for_ptt = active_tx_tx.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    let event = {
+                    let (event, drained_count, recv_wait) = {
                         let mut rx = ptt_events.lock().await;
-                        rx.recv().await
+                        let recv_started_at = Instant::now();
+                        let first_event = rx.recv().await;
+                        let recv_wait = recv_started_at.elapsed();
+
+                        let Some(mut event) = first_event else {
+                            break;
+                        };
+
+                        let mut drained = 0u32;
+                        while let Ok(next) = rx.try_recv() {
+                            event = next;
+                            drained = drained.saturating_add(1);
+                        }
+
+                        (event, drained, recv_wait)
                     };
 
-                    let Some(event) = event else {
-                        break;
-                    };
+                    if drained_count > 0 {
+                        log::warn!(
+                            "[{}] PTT EventLoop: coalesced {} stale events, processing final {:?}",
+                            utc_timestamp_ms(),
+                            drained_count,
+                            event
+                        );
+                    }
+
+                    log::info!(
+                        "[{}] PTT EventLoop: received {:?} (recv_wait_ms={}, queue_event_age_ms=unknown)",
+                        utc_timestamp_ms(),
+                        event,
+                        recv_wait.as_millis()
+                    );
 
                     match event {
                         PttEvent::Pressed(channel) => {
-                            let mut model = world_model_for_ptt.write().await;
-                            model.set_active_tx(active_tx_for_channel(channel));
-                            
-                            // Read resolved context from WorldModel
-                            let context = resolve_channel_context_from_world_model(&model, channel);
-                            drop(model);
+                            log::info!(
+                                "[{}] PTT Pressed: begin channel={:?}",
+                                utc_timestamp_ms(),
+                                channel
+                            );
 
+                            if !audio_capture_for_ptt.is_running() {
+                                match audio_capture_for_ptt.start(None) {
+                                    Ok(()) => {
+                                        log::info!(
+                                            "[{}] PTT Pressed: audio capture started (default device)",
+                                            utc_timestamp_ms()
+                                        );
+                                    }
+                                    Err(error) => {
+                                        log::warn!(
+                                            "[{}] PTT Pressed: audio capture start failed: {}",
+                                            utc_timestamp_ms(),
+                                            error
+                                        );
+                                    }
+                                }
+                            }
+
+                            let preroll_samples = audio_capture_for_ptt.on_ptt_press();
+                            let preroll: Vec<u8> =
+                                preroll_samples.iter().flat_map(|s| s.to_le_bytes()).collect();
                             if let Some(ptt_sfx) = sfx_bank_for_ptt.lock().get(SfxId::PttPushed) {
                                 audio_mixer_for_ptt
                                     .lock()
                                     .play_oneshot(AudioLane::Sfx, ptt_sfx);
                             }
+                            log::info!(
+                                "[{}] PTT Pressed: on_ptt_press captured preroll_samples={}",
+                                utc_timestamp_ms(),
+                                preroll_samples.len()
+                            );
 
-                            if !audio_capture_for_ptt.is_running() {
-                                match audio_capture_for_ptt.start(None) {
-                                    Ok(()) => {
-                                        println!("[Audio] Auto-started capture on PTT press (default device)");
-                                    }
-                                    Err(error) => {
-                                        eprintln!("[Audio] Auto-start capture failed on PTT press: {}", error);
-                                    }
-                                }
+                            let previous_active_tx = *active_tx_for_ptt.borrow();
+                            let next_active_tx = active_tx_for_channel(channel);
+                            if let Err(error) = active_tx_for_ptt.send(next_active_tx) {
+                                log::warn!(
+                                    "[{}] ActiveTx update failed {:?} -> {:?}: {}",
+                                    utc_timestamp_ms(),
+                                    previous_active_tx,
+                                    next_active_tx,
+                                    error
+                                );
+                            } else {
+                                log::info!(
+                                    "[{}] ActiveTx: {:?} -> {:?}",
+                                    utc_timestamp_ms(),
+                                    previous_active_tx,
+                                    next_active_tx
+                                );
                             }
+
+                            let context = {
+                                let model = world_model_for_ptt.read().await;
+                                resolve_channel_context_from_world_model(&model, channel)
+                            };
+                            log::info!(
+                                "[{}] PTT Pressed: context resolved channel={:?} listener={}",
+                                utc_timestamp_ms(),
+                                channel,
+                                has_listener_stub(&context)
+                            );
                             
                             if !has_listener_stub(&context) {
                                 overlay_bridge::emit_overlay(
@@ -964,12 +1046,12 @@ fn main() {
                                     "No listener on this frequency",
                                     Some(3000),
                                 );
+                                log::warn!(
+                                    "[{}] PTT Pressed: no listener on frequency, skipping stream start",
+                                    utc_timestamp_ms()
+                                );
                                 continue;
                             }
-
-                            let preroll_samples = audio_capture_for_ptt.on_ptt_press();
-                            let preroll: Vec<u8> =
-                                preroll_samples.iter().flat_map(|s| s.to_le_bytes()).collect();
 
                             let should_connect = {
                                 let mut client = bridge_events.lock().await;
@@ -982,12 +1064,17 @@ fn main() {
                             };
 
                             if should_connect {
+                                log::info!(
+                                    "[{}] BridgeClient: connecting",
+                                    utc_timestamp_ms()
+                                );
                                 let mut new_connection = Some(
                                     match BridgeClient::connect_ws("ws://localhost:8080/audio").await {
                                         Ok(connection) => connection,
                                         Err(error) => {
-                                            eprintln!(
-                                                "[Bridge] Cannot stream audio — Agent Service unavailable: {}",
+                                            log::warn!(
+                                                "[{}] BridgeClient: connect failed, cannot stream audio: {}",
+                                                utc_timestamp_ms(),
                                                 error
                                             );
                                             continue;
@@ -999,11 +1086,19 @@ fn main() {
                                 if client.is_connected_and_alive() {
                                     if let Some((_control_tx, _audio_tx, writer_handle)) = new_connection.take() {
                                         writer_handle.abort();
+                                        log::info!(
+                                            "[{}] BridgeClient: concurrent connection already active; dropped duplicate",
+                                            utc_timestamp_ms()
+                                        );
                                     }
                                 } else if let Some((control_tx, audio_tx, writer_handle)) =
                                     new_connection.take()
                                 {
                                     client.install_writer(control_tx, audio_tx, writer_handle);
+                                    log::info!(
+                                        "[{}] BridgeClient: connection installed",
+                                        utc_timestamp_ms()
+                                    );
                                 }
                             }
 
@@ -1012,7 +1107,11 @@ fn main() {
                                 match client.prepare_start_audio_streaming(Some(context), preroll) {
                                     Ok(command) => command,
                                     Err(error) => {
-                                        eprintln!("BridgeClient start streaming failed: {}", error);
+                                        log::warn!(
+                                            "[{}] BridgeClient: prepare start streaming failed: {}",
+                                            utc_timestamp_ms(),
+                                            error
+                                        );
                                         continue;
                                     }
                                 }
@@ -1022,16 +1121,49 @@ fn main() {
                             if let Err(error) = control_tx.send(command).await {
                                 let mut client = bridge_events.lock().await;
                                 client.mark_disconnected();
-                                eprintln!("BridgeClient start streaming failed: {}", error);
+                                log::warn!(
+                                    "[{}] BridgeClient: start_audio_streaming send failed: {}",
+                                    utc_timestamp_ms(),
+                                    error
+                                );
+                            } else {
+                                log::info!(
+                                    "[{}] PTT Pressed: streaming started",
+                                    utc_timestamp_ms()
+                                );
                             }
                         }
-                        PttEvent::Released(_channel) => {
-                            let mut model = world_model_for_ptt.write().await;
-                            model.set_active_tx(ActiveTx::None);
-                            drop(model);
+                        PttEvent::Released(channel) => {
+                            log::info!(
+                                "[{}] PTT Released: begin channel={:?}",
+                                utc_timestamp_ms(),
+                                channel
+                            );
+
+                            let previous_active_tx = *active_tx_for_ptt.borrow();
+                            if let Err(error) = active_tx_for_ptt.send(ActiveTx::None) {
+                                log::warn!(
+                                    "[{}] ActiveTx update failed {:?} -> {:?}: {}",
+                                    utc_timestamp_ms(),
+                                    previous_active_tx,
+                                    ActiveTx::None,
+                                    error
+                                );
+                            } else {
+                                log::info!(
+                                    "[{}] ActiveTx: {:?} -> {:?}",
+                                    utc_timestamp_ms(),
+                                    previous_active_tx,
+                                    ActiveTx::None
+                                );
+                            }
 
                             let mut client = bridge_events.lock().await;
                             client.stop_audio_streaming();
+                            log::info!(
+                                "[{}] BridgeClient: stop_audio_streaming",
+                                utc_timestamp_ms()
+                            );
                         }
                     }
                 }
