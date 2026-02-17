@@ -1002,7 +1002,13 @@ mod tests {
     #[test]
     fn validation_context_builds_complete_snapshot() {
         let (mut model, tx) = WorldModel::new_with_active_tx_sender();
-        model.update_from_telemetry(telemetry_snapshot(), &F14Telemetry::default());
+        model.update_from_telemetry(
+            telemetry_snapshot(),
+            &F14Telemetry {
+                weight_on_wheels: Some(false),
+                ..Default::default()
+            },
+        );
         model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
         tx.send(ActiveTx::Radio(0)).unwrap();
 
@@ -1147,11 +1153,22 @@ mod tests {
 
     #[test]
     fn test_lua_update_preserves_bios_fields_in_v2() {
+        use crate::dcs_bios::GearState as BiosGearState;
         let mut model = WorldModel::default();
-        let mut snapshot = telemetry_snapshot();
-        snapshot.config.gear_down = Some(true);
 
-        model.update_from_telemetry(snapshot, &bios_telemetry_for_snapshot());
+        let bios_telemetry = F14Telemetry {
+            airspeed_normalized: Some(320.0 / 850.0),
+            altitude_ft: Some(15_000.0),
+            gear: BiosGearState {
+                lever_down: true,
+                nose_down: true,
+                left_down: true,
+                right_down: true,
+            },
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(telemetry_snapshot(), &bios_telemetry);
         model.update_from_lua_telemetry(&TelemetryPayload {
             indicated_airspeed_kt: None,
             vertical_speed_fpm: None,
