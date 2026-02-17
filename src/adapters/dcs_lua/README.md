@@ -1,0 +1,15 @@
+# DCS Lua Adapter
+
+## Purpose
+The `dcs_lua` adapter provides a bidirectional TCP bridge between the DCS World Lua environment and the Jarvis Core. It provides high-fidelity telemetry that DCS-BIOS sometimes lacks (e.g., identity, fuel totals, exact engine actuals).
+
+## Public API / entry points
+- `LuaServer`: Handles the TCP listener on port 44100.
+- `TelemetryPayload`: The structured data received from the `Jarvis.lua` export script.
+
+## Dependencies
+- `tokio`: For async TCP handling.
+- `serde_json`: For parsing the Lua JSON frames.
+
+## Quickstart
+The adapter starts automatically with the `CoreRuntime`. Ensure `Jarvis.lua` is installed in your DCS `Scripts` directory.

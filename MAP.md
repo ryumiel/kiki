@@ -5,7 +5,9 @@
 - How do I run the system locally? → [AGENTS.md](AGENTS.md)
 - What is the documentation standard for this repo? → [DOCUMENTATION.md](DOCUMENTATION.md)
 - What is the overall architecture? → [docs/arch/overview.md](docs/arch/overview.md)
+- How does telemetry ingestion work? → [src/core/ingest.rs](src/core/ingest.rs)
 - What does the Rust Core handle? → [docs/arch/overview.md](docs/arch/overview.md)
+
 - What does the Agent Service handle? → [agent-service/README.md](agent-service/README.md)
 - How do the Core and Agent communicate? → [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
 - How does PTT audio streaming work? → [docs/ipc/launcher-agent-audio.md](docs/ipc/launcher-agent-audio.md)

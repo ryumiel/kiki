@@ -6,6 +6,11 @@ The Launcher streams PTT-gated audio from the pilot's microphone to the Agent Se
 
 This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). The Launcher connects directly to the Agent Service's audio server.
 
+## Contract(s)
+
+- **PTT Start**: `contracts/ptt-start.schema.json` (Note: Schema creation pending, current definition in prose below)
+- **Audio Capture**: Binary frame layout (no JSON schema, see [Message Format](#message-format))
+
 ## Transport
 
 | Parameter | Value |

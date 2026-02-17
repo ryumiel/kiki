@@ -113,8 +113,19 @@ DCS World                                     Jarvis App (Core Library)
 
 **Additional Data Paths:**
 - **DCS Lua TCP (port 44100)**: Bidirectional channel for mission events, comm commands, and Jester AIRIO control. See `src/adapters/dcs_lua/`.
+- **Lua Telemetry Data Flow**: 
+  - **Source**: DCS Lua TCP adapter → `TelemetryPayload` (`src/adapters/dcs_lua/protocol.rs`).
+  - **Path**: `WorldModel::update_from_lua_telemetry()` → `update_lua_sections()` → `ContextSnapshotV2` fields.
+  - **Source Mapping & Priority**:
+    | Field Category | Source Priority | Notes |
+    |----------------|-----------------|-------|
+    | **Lua Exclusive** | Lua only | `afterburner_l/r`, engine actuals, identity, armament, fuel totals |
+    | **BIOS Exclusive** | BIOS only | Engine indicated (RPM/TIT), systems, controls, warnings |
+    | **Overwrites** | Lua > BIOS | `radar_alt_ft` (Lua always overwrites BIOS) |
+    | **Fallbacks** | BIOS > Lua | `altitude_ft` (Lua `altitude_ft_fallback` only writes if BIOS is `None`) |
+    | **Shared** | Last-writer-wins | `ias_kts`, `vs_fpm`, `mach_number` |
 - **VAICOM Integration**: State and event listeners on ports 33491-33492, 44111. Enables comm menu automation, message interception with enriched events, and terrain-specific radio presets (Sinai, Kola). See [VAICOM docs](../vaicom/README.md).
-- **V2 Data Flow**: The system has migrated to `ContextSnapshotV2` as the authoritative world model. It provides a logically sectioned model (Kinematics, Engine, Fuel, Controls, etc.) with improved multi-source reconciliation. The original `ContextSnapshot` (v1) is deprecated.
+- **V2 Data Flow**: The system has migrated to `ContextSnapshotV2` as the authoritative world model. It provides a logically sectioned model (Kinematics, Engine, Fuel, Controls, etc.) with improved multi-source reconciliation. The original `ContextSnapshot` (v1) is deprecated and used only for internal phase heuristics.
 
 
 ---

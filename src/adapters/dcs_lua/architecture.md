@@ -1,0 +1,20 @@
+# DCS Lua Adapter Architecture
+
+## Data Flow
+The `Jarvis.lua` script in DCS connects as a client to the Core's TCP server (port 44100). It streams JSON-encoded payloads containing cockpit state.
+
+1. **DCS**: `Jarvis.lua` collects data using `LoGet*` functions.
+2. **TCP**: Data sent as newline-delimited JSON.
+3. **Core**: `LuaServer` receives, `TelemetryPayload` parses.
+4. **WorldModel**: `update_from_lua_telemetry()` merges data into the global state.
+
+## Key Decisions
+- **TCP over UDP**: Used for reliability and bidirectional command support (though currently primarily used for telemetry).
+- **JSON Format**: Simplifies extensibility compared to the bit-packed BIOS protocol.
+
+## Non-obvious Constraints
+- **Performance**: Excessive data collection in Lua can impact DCS frame rates. Payloads are tuned for minimal overhead.
+- **Port**: Default is 44100.
+
+## Failure Modes & Observability
+- **Connection Loss**: Core detects socket closure and marks `dcsLua` source as disconnected in `UnifiedState`.
