@@ -3,7 +3,7 @@ use std::time::Instant;
 use tokio::sync::watch;
 
 use crate::context::ContextSnapshot;
-use crate::core::context_v2::{ContextSnapshotV2, GearState as SnapshotGearState};
+use crate::core::context_v2::{ContextSnapshotV2, GearState as SnapshotGearState, PowerState};
 use crate::core::frequency::normalize_freq_to_mhz;
 use crate::core::transcript::TranscriptBuffer;
 use crate::dcs_bios::F14Telemetry;
@@ -222,6 +222,9 @@ impl WorldModel {
             self.snapshot_v2.systems.gun_rate_low = Some(v);
         }
 
+        self.snapshot_v2.power_state =
+            determine_power_state(telemetry.gun_rate_high, telemetry.gun_rate_low);
+
         if let Some(v) = telemetry.speedbrake_ind {
             self.snapshot_v2.controls.speedbrake_normalized = Some(v);
         }
@@ -296,6 +299,32 @@ impl WorldModel {
     }
 
     fn update_lua_sections(&mut self, payload: &TelemetryPayload) {
+        if let Some(v) = payload.engine_rpm_pct_l {
+            self.snapshot_v2.engine.left.rpm_pct = Some(v as f32);
+        }
+        if let Some(v) = payload.engine_rpm_pct_r {
+            self.snapshot_v2.engine.right.rpm_pct = Some(v as f32);
+        }
+        if let Some(v) = payload.engine_tit_c_l {
+            self.snapshot_v2.engine.left.tit_c = Some(v as f32);
+        }
+        if let Some(v) = payload.engine_tit_c_r {
+            self.snapshot_v2.engine.right.tit_c = Some(v as f32);
+        }
+        if let Some(v) = payload.engine_ff_kgs_l {
+            self.snapshot_v2.engine.left.ff_kgs = Some(v as f32);
+        }
+        if let Some(v) = payload.engine_ff_kgs_r {
+            self.snapshot_v2.engine.right.ff_kgs = Some(v as f32);
+        }
+
+        if let Some(v) = payload.fuel_internal_kg {
+            self.snapshot_v2.fuel.internal_kg = Some(v as f32);
+        }
+        if let Some(v) = payload.fuel_external_kg {
+            self.snapshot_v2.fuel.external_kg = Some(v as f32);
+        }
+
         if let Some(mach) = payload.mach_number {
             self.snapshot_v2.kinematics.mach_number = Some(mach as f32);
         }
@@ -318,9 +347,25 @@ impl WorldModel {
             self.snapshot_v2.kinematics.slip_ball = Some(v as f32);
         }
 
+        if let Some(v) = &payload.aircraft_type {
+            self.snapshot_v2.identity.aircraft_type = Some(v.clone());
+        }
+        if let Some(v) = &payload.pilot_name {
+            self.snapshot_v2.identity.pilot_name = Some(v.clone());
+        }
+        if let Some(v) = payload.mission_start_s {
+            self.snapshot_v2.identity.mission_start_s = Some(v);
+        }
+
         let now = std::time::Instant::now();
+        self.snapshot_v2.engine_meta.source = Some(SOURCE_DCS_LUA.to_string());
+        self.snapshot_v2.engine_meta.updated_at = Some(now);
+        self.snapshot_v2.fuel_meta.source = Some(SOURCE_DCS_LUA.to_string());
+        self.snapshot_v2.fuel_meta.updated_at = Some(now);
         self.snapshot_v2.kinematics_meta.source = Some(SOURCE_DCS_LUA.to_string());
         self.snapshot_v2.kinematics_meta.updated_at = Some(now);
+        self.snapshot_v2.identity_meta.source = Some(SOURCE_DCS_LUA.to_string());
+        self.snapshot_v2.identity_meta.updated_at = Some(now);
     }
 
     pub fn update_from_vaicom_state(&mut self, state: &VaicomState) {
@@ -502,6 +547,26 @@ impl WorldModel {
 
 fn freq_to_khz(mhz: f64) -> u32 {
     (mhz * 1000.0).round() as u32
+}
+
+fn determine_power_state(gun_rate_high: Option<bool>, gun_rate_low: Option<bool>) -> PowerState {
+    match (gun_rate_high, gun_rate_low) {
+        (None, None) => PowerState::Unknown,
+        (Some(high), Some(low)) => {
+            if high || low {
+                PowerState::Running
+            } else {
+                PowerState::Unpowered
+            }
+        }
+        (Some(v), None) | (None, Some(v)) => {
+            if v {
+                PowerState::Running
+            } else {
+                PowerState::Unknown
+            }
+        }
+    }
 }
 
 fn recipients_by_category(state: &VaicomState) -> HashMap<String, HashMap<u64, Recipient>> {
@@ -1088,6 +1153,234 @@ mod tests {
         assert_eq!(
             model.get_snapshot_v2().kinematics_meta.source,
             Some("dcs_lua".to_string())
+        );
+    }
+
+    #[test]
+    fn test_lua_engine_actuals_populate_v2() {
+        let mut model = WorldModel::default();
+        let payload = TelemetryPayload {
+            engine_rpm_pct_l: Some(85.0),
+            engine_tit_c_l: Some(650.0),
+            engine_ff_kgs_l: Some(1.5),
+            fuel_internal_kg: Some(3000.0),
+            ..Default::default()
+        };
+
+        model.update_from_lua_telemetry(&payload);
+
+        assert_eq!(model.snapshot_v2.engine.left.rpm_pct, Some(85.0f32));
+        assert_eq!(model.snapshot_v2.fuel.internal_kg, Some(3000.0f32));
+    }
+
+    #[test]
+    fn test_lua_identity_populates_v2() {
+        let mut model = WorldModel::default();
+        let payload = TelemetryPayload {
+            aircraft_type: Some("F-14B".to_string()),
+            pilot_name: Some("Maverick".to_string()),
+            mission_start_s: Some(0.0),
+            ..Default::default()
+        };
+
+        model.update_from_lua_telemetry(&payload);
+
+        assert_eq!(
+            model.snapshot_v2.identity.aircraft_type,
+            Some("F-14B".to_string())
+        );
+        assert_eq!(
+            model.snapshot_v2.identity.pilot_name,
+            Some("Maverick".to_string())
+        );
+    }
+
+    #[test]
+    fn test_lua_provenance_is_dcs_lua() {
+        let mut model = WorldModel::default();
+        model.update_from_lua_telemetry(&TelemetryPayload::default());
+
+        assert_eq!(
+            model.snapshot_v2.engine_meta.source,
+            Some("dcs_lua".to_string())
+        );
+        assert_eq!(
+            model.snapshot_v2.identity_meta.source,
+            Some("dcs_lua".to_string())
+        );
+    }
+
+    #[test]
+    fn test_cold_dark_both_leds_off() {
+        let mut model = WorldModel::default();
+        let telemetry = F14Telemetry {
+            gun_rate_high: Some(false),
+            gun_rate_low: Some(false),
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(telemetry_snapshot());
+        model.update_bios_sections(&telemetry);
+
+        assert_eq!(model.snapshot_v2.power_state, PowerState::Unpowered);
+    }
+
+    #[test]
+    fn test_running_gun_rate_high_on() {
+        let mut model = WorldModel::default();
+        let telemetry = F14Telemetry {
+            gun_rate_high: Some(true),
+            gun_rate_low: Some(false),
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(telemetry_snapshot());
+        model.update_bios_sections(&telemetry);
+
+        assert_eq!(model.snapshot_v2.power_state, PowerState::Running);
+    }
+
+    #[test]
+    fn test_running_gun_rate_low_on() {
+        let mut model = WorldModel::default();
+        let telemetry = F14Telemetry {
+            gun_rate_high: Some(false),
+            gun_rate_low: Some(true),
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(telemetry_snapshot());
+        model.update_bios_sections(&telemetry);
+
+        assert_eq!(model.snapshot_v2.power_state, PowerState::Running);
+    }
+
+    #[test]
+    fn test_power_state_unknown_no_data() {
+        let mut model = WorldModel::default();
+        let telemetry = F14Telemetry {
+            gun_rate_high: None,
+            gun_rate_low: None,
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(telemetry_snapshot());
+        model.update_bios_sections(&telemetry);
+
+        assert_eq!(model.snapshot_v2.power_state, PowerState::Unknown);
+    }
+
+    /// Task 14: Verify dual-emit bridge — v1 snapshot stays intact when Lua
+    /// updates arrive after BIOS, and v2 accumulates values from both paths.
+    #[test]
+    fn test_v1_snapshot_unchanged_during_dual_emit() {
+        let mut model = WorldModel::default();
+
+        // Step 1: Ingest BIOS telemetry (v1 path)
+        let bios_snapshot = telemetry_snapshot(); // IAS=320, alt=15000, gear=false
+        model.update_from_telemetry(bios_snapshot);
+
+        // Verify v1 has BIOS values
+        assert_eq!(
+            model.snapshot.kinematics.indicated_airspeed_kt,
+            Some(320.0),
+            "v1 IAS should be 320 after BIOS update"
+        );
+        assert_eq!(
+            model.snapshot.kinematics.altitude_ft,
+            Some(15_000.0),
+            "v1 altitude should be 15000 after BIOS update"
+        );
+        assert_eq!(model.snapshot.phase, FlightPhase::Enroute);
+
+        // Step 2: Ingest Lua telemetry (v2 Lua-owned sections)
+        let lua_payload = TelemetryPayload {
+            mach_number: Some(0.92),
+            g_force: Some(1.2),
+            heading_rad: Some(1.57),
+            pitch_rad: Some(0.05),
+            bank_rad: Some(-0.1),
+            true_airspeed_ms: Some(280.0),
+            slip_ball: Some(0.01),
+            // Lua IAS intentionally None — should NOT wipe v1 IAS
+            indicated_airspeed_kt: None,
+            vertical_speed_fpm: None,
+            model_time_s: None,
+            ..Default::default()
+        };
+        model.update_from_lua_telemetry(&lua_payload);
+
+        // v1 snapshot must still have original BIOS values
+        assert_eq!(
+            model.snapshot.kinematics.indicated_airspeed_kt,
+            Some(320.0),
+            "v1 IAS must be preserved after Lua update (Lua IAS was None)"
+        );
+        assert_eq!(
+            model.snapshot.kinematics.altitude_ft,
+            Some(15_000.0),
+            "v1 altitude must be preserved after Lua update"
+        );
+        assert_eq!(
+            model.snapshot.config.gear_down,
+            Some(false),
+            "v1 gear_down must be preserved after Lua update"
+        );
+
+        // v2 snapshot must have Lua-specific fields
+        let v2 = model.get_snapshot_v2();
+        assert_eq!(v2.kinematics.mach_number, Some(0.92f32));
+        assert_eq!(v2.kinematics.g_force, Some(1.2f32));
+        assert_eq!(v2.kinematics.heading_rad, Some(1.57f32));
+        assert_eq!(v2.kinematics.pitch_rad, Some(0.05f32));
+        assert_eq!(v2.kinematics.bank_rad, Some(-0.1f32));
+        assert_eq!(v2.kinematics.tas_ms, Some(280.0f32));
+        assert_eq!(v2.kinematics.slip_ball, Some(0.01f32));
+
+        // v2 should also retain BIOS-sourced kinematics from update_bios_sections
+        assert_eq!(
+            v2.kinematics.ias_kts,
+            Some(320.0),
+            "v2 should carry forward BIOS IAS via update_bios_sections"
+        );
+        assert_eq!(
+            v2.kinematics.altitude_ft,
+            Some(15_000.0),
+            "v2 should carry forward BIOS altitude via update_bios_sections"
+        );
+    }
+
+    /// Task 14: Verify `get_snapshot_v2()` accessor returns a reference to the
+    /// internal ContextSnapshotV2, allowing read access without cloning.
+    #[test]
+    fn test_v2_accessor_available() {
+        let mut model = WorldModel::default();
+
+        // Accessor works on default state
+        let v2_ref = model.get_snapshot_v2();
+        assert!(
+            v2_ref.kinematics.ias_kts.is_none(),
+            "default v2 should have no IAS"
+        );
+
+        // After BIOS update, accessor reflects changes
+        model.update_from_telemetry(telemetry_snapshot());
+        let v2_ref = model.get_snapshot_v2();
+        assert_eq!(
+            v2_ref.kinematics.ias_kts,
+            Some(320.0),
+            "v2 accessor should reflect BIOS-sourced IAS"
+        );
+        assert_eq!(
+            v2_ref.kinematics.altitude_ft,
+            Some(15_000.0),
+            "v2 accessor should reflect BIOS-sourced altitude"
+        );
+
+        // The accessor returns a reference to the same data as direct field
+        assert!(
+            std::ptr::eq(model.get_snapshot_v2(), &model.snapshot_v2),
+            "get_snapshot_v2() must return a reference to the internal snapshot_v2 field"
         );
     }
 }

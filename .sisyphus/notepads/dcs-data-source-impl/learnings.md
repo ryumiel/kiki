@@ -184,3 +184,34 @@ These names from the investigation doc are WRONG. Always use the runtime-verifie
 - All new sections NOT added to `required` array — existing clients can ignore v2 sections.
 - Validation: `npm run validate:contracts` passes (exit code 0).
 - Evidence: `.sisyphus/evidence/task-16-schema.txt`.
+
+## Task 13: Cold-dark detection via gun rate LED bus power sensing
+- Implemented power state derivation in `src/core/world_model.rs` using `PLT_GUN_RATE_HIGH` and `PLT_GUN_RATE_LOW` (`F14Telemetry.gun_rate_high/low`) as the primary bus-power signal.
+- Added `determine_power_state(gun_rate_high, gun_rate_low) -> PowerState` and wired it in `update_bios_sections()`.
+- Final logic:
+  - `(None, None)` => `PowerState::Unknown`
+  - `(Some(high), Some(low))` => `Running` if `high || low`, else `Unpowered`
+  - Partial data `(Some(v), None)` or `(None, Some(v))` => `Running` if `v`, else `Unknown`
+- Added RED/GREEN tests in `src/core/world_model.rs`:
+  - `test_cold_dark_both_leds_off`
+  - `test_running_gun_rate_high_on`
+  - `test_running_gun_rate_low_on`
+  - `test_power_state_unknown_no_data`
+- Confirmed TDD sequence: red failures on powered/unpowered assertions before implementation, then green on all four tests.
+- Guardrail reinforced: generator switches remain informational only and are not used for primary power detection.
+- Evidence: `.sisyphus/evidence/task-13-cold-dark.txt`.
+
+## Task 12: Merge extended Lua telemetry into v2 snapshot sections
+- Added RED tests in `src/core/world_model.rs` for Lua-driven v2 mapping:
+  - `test_lua_engine_actuals_populate_v2`
+  - `test_lua_identity_populates_v2`
+  - `test_lua_provenance_is_dcs_lua`
+- Extended `update_lua_sections()` to map Lua-owned v2 fields without touching v1 behavior:
+  - Engine actuals (`engine_rpm_pct_*`, `engine_tit_c_*`, `engine_ff_kgs_*`) -> `snapshot_v2.engine.left/right`
+  - Fuel actuals (`fuel_internal_kg`, `fuel_external_kg`) -> `snapshot_v2.fuel`
+  - Kinematics extensions (`mach_number`, `g_force`, `heading_rad`, `pitch_rad`, `bank_rad`, `true_airspeed_ms`, `slip_ball`) -> `snapshot_v2.kinematics`
+  - Identity (`aircraft_type`, `pilot_name`, `mission_start_s`) -> `snapshot_v2.identity`
+- Provenance/source is now set to `dcs_lua` for `engine_meta`, `fuel_meta`, `kinematics_meta`, and `identity_meta`.
+- Guardrail re-validated: BIOS-owned kinematics (`ias_kts`, `altitude_ft`, `vs_fpm`, `aoa_deg`) are still only set by BIOS merge path.
+- Validation: all three targeted tests pass and `cargo test --workspace` passes.
+- Evidence: `.sisyphus/evidence/task-12-lua-merge.txt`.
