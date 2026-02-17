@@ -234,3 +234,11 @@ These names from the investigation doc are WRONG. Always use the runtime-verifie
 - All v2 fields are optional — existing tests pass unchanged (267 passed, 11 skipped, same as baseline).
 - No `@ts-ignore` or `as any` added; all type assertions use proper interface types.
 - Evidence: `.sisyphus/evidence/task-17-state-client.txt`.
+
+## Task 18: update_phase_v2() using v2 fields
+- Added `update_phase_v2(snapshot: &ContextSnapshotV2) -> FlightPhase` in `src/core/context_v2.rs` and kept v1 `update_phase()` in `src/core/context.rs` unchanged.
+- Implemented required ordering: `Unpowered => Startup`, `Unknown => v1 fallback`, then v2 approach gate (`radar_alt_ft < 1500` + gear down + `ias_kts < 200`) before fallback.
+- Used a v1 fallback adapter that maps v2 fields into a temporary `ContextSnapshot` and calls existing `update_phase()` to preserve legacy heuristics.
+- RED confirmed by missing-symbol failures for new tests until function was implemented; GREEN confirmed with both new tests passing.
+- Regression safety: existing `context::tests` and full `cargo test --workspace` pass with no v1 behavior changes.
+- Evidence: `.sisyphus/evidence/task-18-phase-v2.txt`.

@@ -3,6 +3,8 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::context::{AircraftConfig, ContextSnapshot, FlightPhase, Kinematics};
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 pub struct GearState {
     pub lever_down: bool,
@@ -146,11 +148,98 @@ pub struct ContextSnapshotV2 {
     pub power_state: PowerState,
 }
 
+#[allow(dead_code)]
+pub fn update_phase_v2(snapshot: &ContextSnapshotV2) -> FlightPhase {
+    if snapshot.power_state == PowerState::Unpowered {
+        return FlightPhase::Startup;
+    }
+
+    if snapshot.power_state == PowerState::Unknown {
+        return update_phase_v1_fallback(snapshot);
+    }
+
+    let gear_down = snapshot
+        .controls
+        .gear
+        .map(|gear| gear.lever_down || (gear.nose_down && gear.left_down && gear.right_down))
+        .unwrap_or(false);
+
+    if snapshot
+        .kinematics
+        .radar_alt_ft
+        .map(|radar_alt| radar_alt < 1500.0)
+        .unwrap_or(false)
+        && gear_down
+        && snapshot
+            .kinematics
+            .ias_kts
+            .map(|ias| ias < 200.0)
+            .unwrap_or(false)
+    {
+        return FlightPhase::Approach;
+    }
+
+    update_phase_v1_fallback(snapshot)
+}
+
+#[allow(dead_code)]
+fn update_phase_v1_fallback(snapshot: &ContextSnapshotV2) -> FlightPhase {
+    let flaps_position = snapshot.controls.flaps_normalized.map(|flaps| {
+        if flaps < 0.1 {
+            "UP".to_string()
+        } else if flaps < 0.5 {
+            "HALF".to_string()
+        } else {
+            "FULL".to_string()
+        }
+    });
+
+    let ias = snapshot.kinematics.ias_kts;
+    let radar_alt_ft = snapshot.kinematics.radar_alt_ft;
+    let weight_on_wheels = match (ias, radar_alt_ft) {
+        (Some(ias), _) if ias < 5.0 => Some(true),
+        (Some(ias), _) if ias >= 40.0 => Some(false),
+        (_, Some(radar_alt)) if radar_alt > 50.0 => Some(false),
+        _ => None,
+    };
+
+    let mut fallback = ContextSnapshot {
+        timestamp: None,
+        kinematics: Kinematics {
+            indicated_airspeed_kt: ias,
+            altitude_ft: snapshot
+                .kinematics
+                .altitude_ft
+                .or(snapshot.kinematics.radar_alt_ft),
+            vertical_speed_fpm: snapshot.kinematics.vs_fpm,
+            aoa_units: snapshot.kinematics.aoa_deg,
+            mach_number: snapshot.kinematics.mach_number,
+            radar_alt_ft,
+        },
+        config: AircraftConfig {
+            weight_on_wheels,
+            gear_down: snapshot.controls.gear.map(|gear| {
+                gear.lever_down || (gear.nose_down && gear.left_down && gear.right_down)
+            }),
+            flaps_position,
+            hook_down: snapshot.controls.hook_down,
+            dlc_armed: None,
+        },
+        radio: None,
+        phase: FlightPhase::Startup,
+        phase_confidence: 0.3,
+    };
+
+    fallback.update_phase();
+    fallback.phase
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::context::FlightPhase;
 
     #[test]
     fn test_v2_default_is_safe() {
@@ -235,6 +324,38 @@ mod tests {
 
         let roundtrip: ContextSnapshotV2 = serde_json::from_value(json).unwrap();
         assert_eq!(roundtrip, snapshot);
+    }
+
+    #[test]
+    fn test_phase_v2_cold_dark_is_startup() {
+        let mut snapshot = ContextSnapshotV2::default();
+        snapshot.power_state = PowerState::Unpowered;
+        snapshot.controls.gear = Some(GearState {
+            lever_down: true,
+            nose_down: true,
+            left_down: true,
+            right_down: true,
+        });
+
+        let phase = update_phase_v2(&snapshot);
+        assert_eq!(phase, FlightPhase::Startup);
+    }
+
+    #[test]
+    fn test_phase_v2_approach_with_radar_alt() {
+        let mut snapshot = ContextSnapshotV2::default();
+        snapshot.power_state = PowerState::Running;
+        snapshot.kinematics.radar_alt_ft = Some(800.0);
+        snapshot.kinematics.ias_kts = Some(150.0);
+        snapshot.controls.gear = Some(GearState {
+            lever_down: true,
+            nose_down: true,
+            left_down: true,
+            right_down: true,
+        });
+
+        let phase = update_phase_v2(&snapshot);
+        assert_eq!(phase, FlightPhase::Approach);
     }
 
     #[test]
