@@ -65,7 +65,7 @@ weight-on-wheels aggregate, total fuel display, and radar altimeter needle norma
 
 Current implementation behavior with major downstream impact:
 - IAS from BIOS is intentionally suppressed in `src/core/ingest.rs:40`.
-- AoA from BIOS is scaled to naval units with `x 30.0` in `src/core/ingest.rs:44`.
+- AoA from BIOS is scaled to naval units with `x 30.0` in `src/core/ingest.rs:43`.
 
 ### VAICOM Pro
 
@@ -141,7 +141,7 @@ Coverage notes:
 
 ## Field-by-Field Source Matrix
 
-> Matrix curated to Jarvis-relevant fields (78 rows).
+> Matrix curated to Jarvis-relevant fields (83 rows).
 > For complete DCS-BIOS catalog (1,041 controls), see `contracts/f14-catalog.json`.
 
 ### Kinematics
@@ -155,7 +155,7 @@ Coverage notes:
 | Altitude 1000 drum | Indicated | PLT_ALT_METER_1000 | - | - | DCS-BIOS | - | drum digit | MP-Immune | 30Hz | Implemented | Part of current 3-drum decoding path |
 | Altitude 100 drum | Indicated | PLT_ALT_METER_100 | - | - | DCS-BIOS | - | drum digit | MP-Immune | 30Hz | Implemented | Part of current 3-drum decoding path |
 | Altitude (barometric composite) | Indicated | PLT_ALT_METER_10000/1000/100 | LoGetAltitudeAboveSeaLevel (optional) | - | DCS-BIOS | JarvisExport | ft | MP-Immune primary | 30Hz | Implemented | Already decoded from BIOS drums in telemetry extractor |
-| AoA units | Indicated | PLT_AOA_UNITS | LoGetAngleOfAttack | - | DCS-BIOS | JarvisExport | naval units (0-30) | MP-Immune | 30Hz | Implemented | F-14 mapping uses `x 30.0` in `ingest.rs:44`; not degrees |
+| AoA units | Indicated | PLT_AOA_UNITS | LoGetAngleOfAttack | - | DCS-BIOS | JarvisExport | naval units (0-30) | MP-Immune | 30Hz | Implemented | F-14 mapping uses `x 30.0` in `ingest.rs:43`; not degrees |
 | AoA indexer FAST | Discrete | PLT_AOA_FAST | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | Implemented | On-speed cue source for carrier pattern semantics |
 | AoA indexer ON_SPEED | Discrete | PLT_AOA_OPT | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | Implemented | Key cue for approach quality |
 | AoA indexer SLOW | Discrete | PLT_AOA_SLOW | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | Implemented | Key cue for approach quality |
@@ -185,7 +185,7 @@ Coverage notes:
 | Fuel flow L/R (indicated) | Indicated | PLT_FF_L/PLT_FF_R | - | - | DCS-BIOS | JarvisExport | normalized 0-1 | MP-Immune | 30Hz | New | Pilot-gauge perspective for checklist logic |
 | Nozzle position L/R | Indicated | PLT_NOZZLE_POS_L/PLT_NOZZLE_POS_R | - | - | DCS-BIOS | - | normalized 0-1 | MP-Immune | 30Hz | New | Unique cockpit metric not directly provided by LoGetEngineInfo |
 | Afterburner zone L/R | Discrete | AFTERBURNER_ZONE_L/AFTERBURNER_ZONE_R | - | - | DCS-BIOS | LoGetEngineInfo flags if available | zone enum | MP-Immune | 30Hz | New | Null-category hidden gem gives immediate burner region |
-| Afterburner state L/R | Discrete | - | LoGetEngineInfo().Afterburner.left/right | - | DCS-BIOS | JarvisExport | bool | MP-Immune | 30Hz | New | Prefer discrete cockpit/BIOS signal, use Lua when BIOS mapping absent |
+| Afterburner state L/R | Discrete | - | LoGetEngineInfo().Afterburner.left/right | - | JarvisExport | DCS-BIOS (if mapped) | bool | MP-Immune | 30Hz | New | JarvisExport is the usable primary; DCS-BIOS mapping aspirational |
 
 ### Fuel
 
@@ -216,8 +216,8 @@ Coverage notes:
 | WOW nose | Discrete | EXT_WOW_NOSE | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | Implemented | Required control ID in current WOW aggregate |
 | WOW left | Discrete | EXT_WOW_LEFT | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | Implemented | Required control ID in current WOW aggregate |
 | WOW right | Discrete | EXT_WOW_RIGHT | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | Implemented | Required control ID in current WOW aggregate |
-| Speedbrake position | Indicated | PLT_SPDBRK_IND | - | - | DCS-BIOS | - | normalized 0-1 | MP-Immune | 30Hz | Implemented | Already used as candidate DLC input |
-| Spoiler inner L/R | Indicated | PLT_SPOILER_IND_IL/PLT_SPOILER_IND_IR | - | - | DCS-BIOS | - | normalized 0-1 | MP-Immune | 30Hz | Implemented | Already used as candidate DLC input |
+| Speedbrake position | Indicated | PLT_SPDBRK_IND | - | - | DCS-BIOS | - | normalized 0-1 | MP-Immune | 30Hz | New | Proposed DLC input; control ID not yet in REQUIRED_CONTROL_IDS |
+| Spoiler inner L/R | Indicated | PLT_SPOILER_IND_IL/PLT_SPOILER_IND_IR | - | - | DCS-BIOS | - | normalized 0-1 | MP-Immune | 30Hz | New | Proposed DLC input; control IDs not yet in REQUIRED_CONTROL_IDS |
 | Wing sweep commanded/actual | Indicated | PLT_WING_SWEEP_CMD/PLT_WING_SWEEP_ACT | - | - | DCS-BIOS | - | deg or normalized | MP-Immune | 30Hz | New | Supports approach config and oversweep detection |
 
 ### Systems & Discrete State
@@ -302,7 +302,7 @@ For practical interpretation, use stable linear first-pass mappings and clearly 
 ### AoA Units
 
 `PLT_AOA_UNITS` is not degrees and must stay in F-14 naval units.
-Core currently applies the conversion in `src/core/ingest.rs:44` by scaling normalized AoA with `x 30.0`.
+Core currently applies the conversion in `src/core/ingest.rs:43` by scaling normalized AoA with `x 30.0`.
 This yields a 0-30 unit domain aligned with F-14 carrier pattern conventions and the AoA indexer cues.
 
 ### Fuel
