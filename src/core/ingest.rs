@@ -41,6 +41,9 @@ impl IngestCoordinator {
                 altitude_ft: telemetry.altitude_ft,
                 vertical_speed_fpm: None,
                 aoa_units: telemetry.aoa_units.map(|a| a * 30.0),
+                mach_number: None,
+                // estimated: 0-5000ft gauge range
+                radar_alt_ft: telemetry.radar_alt_normalized.map(|v| v * 5000.0),
             },
             config: AircraftConfig {
                 weight_on_wheels: telemetry.weight_on_wheels,
@@ -99,5 +102,21 @@ mod tests {
         ingest.process_dcs_bios_packet(&packet);
         let telemetry = ingest.current_telemetry();
         assert!(telemetry.gear.lever_down);
+    }
+
+    #[test]
+    fn test_radar_alt_propagated() {
+        let mut telemetry = F14Telemetry::default();
+        telemetry.altitude_ft = Some(15_000.0);
+        telemetry.weight_on_wheels = Some(false);
+        telemetry.radar_alt_normalized = Some(0.5);
+
+        let snapshot = IngestCoordinator::telemetry_to_snapshot(&telemetry);
+
+        assert_eq!(
+            snapshot.kinematics.radar_alt_ft,
+            Some(2500.0),
+            "radar_alt_ft should be 0.5 * 5000.0 = 2500.0 ft"
+        );
     }
 }

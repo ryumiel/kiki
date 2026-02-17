@@ -21,6 +21,8 @@ pub struct Kinematics {
     pub vertical_speed_fpm: Option<f32>,
     #[serde(rename = "angle_of_attack")]
     pub aoa_units: Option<f32>,
+    pub mach_number: Option<f32>,
+    pub radar_alt_ft: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -152,6 +154,8 @@ mod tests {
                 altitude_ft: None,
                 vertical_speed_fpm: None,
                 aoa_units: None,
+                mach_number: None,
+                radar_alt_ft: None,
             },
             config: AircraftConfig {
                 weight_on_wheels: Some(wow),
@@ -180,6 +184,8 @@ mod tests {
                 altitude_ft: alt,
                 vertical_speed_fpm: None,
                 aoa_units: None,
+                mach_number: None,
+                radar_alt_ft: None,
             },
             config: AircraftConfig {
                 weight_on_wheels: Some(wow),
@@ -321,6 +327,8 @@ mod tests {
             altitude_ft: Some(5000.0),
             vertical_speed_fpm: Some(500.0),
             aoa_units: Some(15.0),
+            mach_number: None,
+            radar_alt_ft: None,
         };
 
         let json = serde_json::to_value(&kinematics).unwrap();
@@ -432,6 +440,8 @@ mod tests {
                 altitude_ft: None,
                 vertical_speed_fpm: None,
                 aoa_units: None,
+                mach_number: None,
+                radar_alt_ft: None,
             },
             config: AircraftConfig {
                 weight_on_wheels: Some(wow),

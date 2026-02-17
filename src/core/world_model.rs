@@ -166,6 +166,9 @@ impl WorldModel {
         if let Some(vs) = payload.vertical_speed_fpm {
             self.snapshot.kinematics.vertical_speed_fpm = Some(vs as f32);
         }
+        if let Some(mach) = payload.mach_number {
+            self.snapshot.kinematics.mach_number = Some(mach as f32);
+        }
         if let Some(t) = payload.model_time_s {
             self.snapshot.timestamp = Some(format!("{:.1}", t));
         }
@@ -410,6 +413,8 @@ mod tests {
                 altitude_ft: Some(15_000.0),
                 vertical_speed_fpm: Some(0.0),
                 aoa_units: Some(7.0),
+                mach_number: None,
+                radar_alt_ft: None,
             },
             config: AircraftConfig {
                 weight_on_wheels: Some(false),
@@ -856,6 +861,25 @@ mod tests {
             context.active_tx,
             model.active_tx,
             "validation context must read ActiveTx from watch receiver"
+        );
+    }
+
+    #[test]
+    fn test_mach_orphan_resolved() {
+        let (mut model, _tx) = WorldModel::new_with_active_tx_sender();
+        let payload = TelemetryPayload {
+            indicated_airspeed_kt: Some(320.0),
+            vertical_speed_fpm: Some(500.0),
+            mach_number: Some(0.85),
+            model_time_s: Some(1234.5),
+        };
+
+        model.update_from_lua_telemetry(&payload);
+
+        assert_eq!(
+            model.snapshot.kinematics.mach_number,
+            Some(0.85f32),
+            "mach_number should be propagated from TelemetryPayload to Kinematics"
         );
     }
 }
