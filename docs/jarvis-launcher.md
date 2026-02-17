@@ -135,6 +135,15 @@ Configures the AI agent's voice profile using xAI Grok's native voices.
 - **Persistence**: Selection is saved to `.env` as `XAI_VOICE`.
 - **Note**: The `agent-service` currently requires a restart or manual update to reflect voice changes (planned enhancement).
 
+### State Viewer
+
+The Status tab includes a **State Viewer** for inspecting the full core state:
+
+- **View State** button opens a modal showing all backend data in foldable sections
+- Sections adapt dynamically to backend schema changes — no frontend updates needed when new fields are added
+- **Copy JSON** button copies the full state JSON to clipboard with "Copied!" feedback
+- Modal snapshots state at open time (does not live-update while open)
+
 ### DCS Auto-Detection
 
 **Location**: `src/ui-desktop/dcs/detect.rs`
@@ -441,27 +450,18 @@ See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for full protocol spe
 
 ### Debug Overlay
 
-**Location**: `src/ui-desktop/overlay/`, `src/components/overlay/`
+The Debug Overlay tab is a 5-panel development dashboard for monitoring Jarvis runtime state:
 
-Event-driven notification system for debugging and VR reuse.
+- **Jarvis Message Log** — Scrollable transcript of all agent/pilot messages with status bar showing agent connection state
+- **PTT & Audio Status** — Real-time audio capture status, PTT active state, active channel, and device names
+- **Dev Controls** — PTT simulation buttons for each radio channel (Radio1, Radio2, ICS, JarvisDirect, ReservedMp)
+- **Core State Inspector** — DCS, VAICOM, and Agent connection status from the unified state API
+- **Agent Status** — Agent service connection and xAI connection status
 
-**Events** (`events.rs`):
-```rust
-pub enum OverlayEvent {
-    ProcessStateChanged { name: String, state: ProcessState },
-    DcsContextUpdated { aircraft: Option<String>, phase: Option<String> },
-    AudioSessionStarted,
-    AudioSessionEnded,
-    PttPressed,
-    PttReleased,
-    Error { message: String },
-}
-```
+The panels are arranged in a CSS grid layout with the message log spanning the left column.
 
-**React Component** (`Overlay.tsx`):
-- Auto-hiding notifications
-- Smooth fade animations
-- Shows process status, DCS updates, errors
+> **Note**: The Debug Overlay tab is distinct from the popup notification overlay (`OverlayEvent` system), which displays transient messages in the corner of the screen during flight.
+
 
 ---
 
@@ -565,7 +565,7 @@ fs::rename(&tmp_path, &result_path)?;
 | `simulate_ptt` | `channel: PttChannel, pressed: bool` | `Result<()>` | Simulate PTT press/release (respects first-press-wins) |
 | `start_agent` / `stop_agent` | - | `Result<()>` | Manage agent-service |
 | `get_process_status` | - | `Vec<ProcessStatus>` | Get service status |
-| `get_core_state` | - | `Value` | Get integrated core status |
+| `get_core_state` | - | `UnifiedStateResponse` | Returns the full `UnifiedStateResponse` shape (see `src/api/server.rs:84-99`), including `status`, `snapshot`, `comms` (optional), `engine`, `fuel`, `controls`, `systems`, `warnings`, `armament`, `identity`, and `power_state`. Matches the HTTP `/v1/state` endpoint format. |
 | `show_window` / `hide_window` | - | `()` | Control main window visibility |
 
 ---
@@ -579,9 +579,11 @@ launcher/
 +-- src/                     # React frontend
 |   +-- App.tsx              # Main application
 |   +-- components/
-|       +-- overlay/         # Debug overlay widgets
+|       +-- overlay/         # Popup overlay widgets for in-flight notifications (distinct from the Debug Overlay tab)
 |       +-- audio/           # Audio & PTT management
 |           +-- AudioPttTab.tsx
+|       +-- StateViewerModal.tsx  — State inspection modal with dynamic foldable sections; renders any JSON shape
+|       +-- StateViewerModal.css  — Styling for the state viewer modal
 |   +-- assets/
 |       +-- voices/          # xAI voice sample files (*.opus)
 +-- src-tauri/               # Tauri configuration
