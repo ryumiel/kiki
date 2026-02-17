@@ -31,6 +31,15 @@
     - engine_ff_kgs_l/r: Fuel flow kg/s (LoGetEngineInfo().FuelConsumption)
     - fuel_internal_kg: Internal fuel kg (LoGetEngineInfo().fuel_internal)
     - fuel_external_kg: External fuel kg (LoGetEngineInfo().fuel_external)
+    - afterburner_l/r: Afterburner state boolean (LoGetEngineInfo().Afterburner)
+    
+    ARMAMENT FIELDS (ownship-gated, nil in restricted MP):
+    - weapon_stations: Array of {index, count, weapon_name} (LoGetPayloadInfo)
+    - cannon_shells: Cannon shell count (LoGetPayloadInfo().Cannon.shells)
+    - radar_alt_ft: Radar altimeter in feet (LoGetRadarAltimeter)
+    
+    ALWAYS-AVAILABLE FIELDS (no ownship gate):
+    - altitude_ft_fallback: Barometric altitude in feet (LoGetAltitude, meters->ft)
 ]=]
 
 local socket = require("socket")
@@ -254,6 +263,10 @@ function jarvis.sendTelemetry()
             payload.engine_ff_kgs_r = engine.FuelConsumption and engine.FuelConsumption.right
             payload.fuel_internal_kg = engine.fuel_internal
             payload.fuel_external_kg = engine.fuel_external
+            if engine.Afterburner then
+                payload.afterburner_l = engine.Afterburner.left
+                payload.afterburner_r = engine.Afterburner.right
+            end
         end
 
         -- Kinematics group (ownship-gated)
@@ -282,6 +295,36 @@ function jarvis.sendTelemetry()
                 payload.bank_rad = bank
             end
         end
+
+        -- Armament group (ownship-gated)
+        local ok_payload, pinfo = pcall(LoGetPayloadInfo)
+        if ok_payload and pinfo then
+            local stations = {}
+            if pinfo.Stations then
+                for idx, station in pairs(pinfo.Stations) do
+                    if station.count and station.count > 0 then
+                        local ok_name, wname = pcall(LoGetNameByType,
+                            station.weapon.level1, station.weapon.level2,
+                            station.weapon.level3, station.weapon.level4)
+                        stations[#stations + 1] = {
+                            index = idx,
+                            count = station.count,
+                            weapon_name = ok_name and wname or nil
+                        }
+                    end
+                end
+            end
+            payload.weapon_stations = stations
+            if pinfo.Cannon then
+                payload.cannon_shells = pinfo.Cannon.shells
+            end
+        end
+
+        -- Radar altimeter (ownship-gated, returns direct feet)
+        local ok_ra, ra = pcall(LoGetRadarAltimeter)
+        if ok_ra and ra then
+            payload.radar_alt_ft = ra
+        end
     end
 
     -- Identity group (always-available, outside ownship gate)
@@ -293,6 +336,15 @@ function jarvis.sendTelemetry()
     ok, val = pcall(LoGetMissionStartTime)
     if ok and val then
         payload.mission_start_s = val
+    end
+
+    -- Altitude fallback (ALWAYS-available, outside ownship gate)
+    -- LoGetAltitude() returns meters; convert to feet for consistency
+    do
+        local ok_alt, alt = pcall(LoGetAltitude)
+        if ok_alt and alt then
+            payload.altitude_ft_fallback = alt * 3.28084
+        end
     end
 
     return jarvis.send({ type = "telemetry", payload = payload })

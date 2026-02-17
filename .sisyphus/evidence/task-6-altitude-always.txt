@@ -1,0 +1,23 @@
+Task 6 Evidence: LoGetAltitude OUTSIDE Ownship Gate
+=====================================================
+Date: 2026-02-17
+File: scripts/dcs/JarvisExport.lua
+
+Grep for altitude_ft_fallback:
+  Line 42 (header): - altitude_ft_fallback: Barometric altitude in feet (LoGetAltitude, meters->ft)
+  Line 346 (code):  payload.altitude_ft_fallback = alt * 3.28084
+
+Structural verification:
+  Line 328: end  -- closes `if mp_caps.ownship then` block
+  Line 341: -- Altitude fallback (ALWAYS-available, outside ownship gate)
+  Line 344: local ok_alt, alt = pcall(LoGetAltitude)
+  Line 346: payload.altitude_ft_fallback = alt * 3.28084
+
+CONFIRMED: altitude_ft_fallback is at line 346, which is OUTSIDE the ownship gate
+that closes at line 328. It follows the identity group pattern (lines 330-339)
+which is also always-available.
+
+Per DcsDataSourceInvestigation.md line 406:
+  "Always APIs: LoGetModelTime, LoGetAltitude, LoGetPilotName, LoGetMissionStartTime, LoGetNameByType"
+
+LoGetAltitude returns meters. Converted to feet with * 3.28084.
