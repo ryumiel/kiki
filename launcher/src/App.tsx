@@ -8,6 +8,7 @@ import { AudioPttTab } from "./components/audio/AudioPttTab";
 import { StateViewerModal } from "./components/StateViewerModal";
 import * as coreApi from "./core/coreApi";
 import { getNextMsgId, updateTranscriptMessages } from "./lib/transcript-dedup";
+import { asRecord } from "./lib/state-viewer-utils";
 import type { LogMessage, TranscriptPayload } from "./lib/transcript-dedup";
 import type { UnifiedState } from "./core/coreApi";
 import "./App.css";
@@ -56,43 +57,11 @@ export interface CapturedBinding {
   binding: PttBinding;
 }
 
-interface AudioSettings {
-  input_device: string | null;
-  output_device: string | null;
-  input_volume: number;
-  output_volume: number;
-}
-
-interface PttSettings {
-  enabled: boolean;
-  binding: PttBinding | null;
-}
-
-interface DcsSettings {
-  install_path: string | null;
-  saved_games_path: string | null;
-  auto_detect: boolean;
-}
-
-interface ServiceSettings {
-  auto_start: boolean;
-  start_on_boot: boolean;
-}
-
 interface ProcessStatus {
   name: string;
   state: "Stopped" | "Starting" | "Running" | "Stopping" | { Failed: string };
   pid: number | null;
   uptime_seconds: number | null;
-}
-
-interface Settings {
-  version: number;
-  settings_folder: string | null;
-  audio: AudioSettings;
-  ptt: PttSettings;
-  dcs: DcsSettings;
-  services: ServiceSettings;
 }
 
 type Tab = "status" | "settings" | "audio" | "overlay";
@@ -203,11 +172,8 @@ function App() {
   }, []);
 
 
-  // @ts-ignore - settings will be used in Task 7 (DCS/Services settings)
-  const [settings, setSettings] = useState<Settings | null>(null);
   const [processStatus, setProcessStatus] = useState<ProcessStatus[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   
   const [inputDevices, setInputDevices] = useState<AudioDevice[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
@@ -275,26 +241,23 @@ function App() {
   useEffect(() => {
     async function loadData() {
       try {
-        const [loadedSettings, devices, outDevices] = await Promise.all([
-          invoke<Settings>("get_settings"),
+        const [devices, outDevices] = await Promise.all([
           invoke<AudioDevice[]>("get_input_devices"),
           invoke<AudioDevice[]>("get_output_devices"),
         ]);
-        setSettings(loadedSettings);
         setInputDevices(devices);
-        const defaultDevice = devices.find(d => d.is_default);
+        const defaultDevice = devices.find((d: AudioDevice) => d.is_default);
         if (defaultDevice) {
           setSelectedDevice(defaultDevice.id);
         }
 
         setOutputDevices(outDevices);
-        const defaultOutput = outDevices.find(d => d.is_default);
+        const defaultOutput = outDevices.find((d: AudioDevice) => d.is_default);
         if (defaultOutput) {
           setSelectedOutputDevice(defaultOutput.id);
         }
       } catch (e) {
         console.error("Failed to load data:", e);
-        setError(typeof e === "string" ? e : "Unknown error loading data");
       } finally {
         setLoading(false);
       }
@@ -387,64 +350,6 @@ function App() {
      const agentConnected = coreState?.status?.agent?.connected ?? false;
      const agentStatusLabel = coreConnected ? (agentConnected ? "Connected" : "Disconnected") : "Unknown";
      const agentStatusClass = coreConnected ? (agentConnected ? "ok" : "error") : "warning";
-    const renderProcessRow = (label: string, name: string, startCmd: string, stopCmd: string) => {
-      const proc = processStatus.find(p => p.name === name);
-      let statusText = "Unknown";
-      let statusClass = "unknown";
-      let isRunning = false;
-      let isStarting = false;
-
-      if (proc) {
-        if (typeof proc.state === 'string') {
-          statusText = proc.state;
-          if (proc.state === "Running") {
-            statusClass = "ok";
-            isRunning = true;
-          } else if (proc.state === "Starting") {
-            statusClass = "warning";
-            isStarting = true;
-          } else if (proc.state === "Stopped") {
-            statusClass = "stopped";
-          } else {
-            statusClass = "warning";
-          }
-        } else if ('Failed' in proc.state) {
-          statusText = `Failed: ${proc.state.Failed}`;
-          statusClass = "error";
-        }
-      }
-
-      return (
-        <div className="process-item">
-          <div className="process-details">
-            <span className="label">{label}</span>
-            <div className="status-line">
-              <span className={`value ${statusClass}`}>{statusText}</span>
-              {proc?.pid ? <span className="meta">PID: {proc.pid}</span> : null}
-              {proc?.uptime_seconds ? <span className="meta">Up: {formatUptime(proc.uptime_seconds)}</span> : null}
-            </div>
-          </div>
-          <div className="process-controls">
-            <button 
-              className="control-btn start" 
-              onClick={() => invoke(startCmd)}
-              disabled={isRunning || isStarting}
-            >
-              Start
-            </button>
-            <button 
-              className="control-btn stop" 
-              onClick={() => invoke(stopCmd)}
-              disabled={!isRunning}
-            >
-              Stop
-            </button>
-          </div>
-        </div>
-      );
-    };
-    void renderProcessRow;
-
     const renderCoreServiceRow = () => {
       const proc = processStatus.find(p => p.name === "Core");
       let statusText = "Running (in-process)";
@@ -485,6 +390,9 @@ function App() {
       );
     };
 
+    const controls = asRecord(coreState?.controls);
+    const weightOnWheels = controls?.['weight_on_wheels'];
+
     return (
       <div className="tab-content status-tab">
         <div className="panel status-panel">
@@ -519,29 +427,29 @@ function App() {
                 </span>
               </div>
             )}
-            {coreState?.snapshot?.kinematics && (coreState.snapshot.kinematics as any).ias_kts !== undefined && (coreState.snapshot.kinematics as any).ias_kts !== null && (
+            {coreState?.snapshot?.kinematics && coreState.snapshot.kinematics['ias_kts'] != null && (
               <div className="status-item">
                 <span className="label">Airspeed</span>
-                <span className="value">{((coreState.snapshot.kinematics as any).ias_kts as number).toFixed(1)} kts</span>
+                <span className="value">{coreState.snapshot.kinematics['ias_kts']!.toFixed(1)} kts</span>
               </div>
             )}
-            {coreState?.snapshot?.kinematics && (coreState.snapshot.kinematics as any).altitude_ft !== undefined && (coreState.snapshot.kinematics as any).altitude_ft !== null && (
+            {coreState?.snapshot?.kinematics && coreState.snapshot.kinematics['altitude_ft'] != null && (
               <div className="status-item">
                 <span className="label">Altitude</span>
-                <span className="value">{((coreState.snapshot.kinematics as any).altitude_ft as number).toFixed(0)} ft</span>
+                <span className="value">{coreState.snapshot.kinematics['altitude_ft']!.toFixed(0)} ft</span>
               </div>
             )}
-            {coreState && (coreState.power_state as any) && (
+            {coreState && typeof coreState.power_state === 'string' && (
               <div className="status-item">
                 <span className="label">Power State</span>
-                <span className="value">{coreState.power_state as any}</span>
+                <span className="value">{coreState.power_state}</span>
               </div>
             )}
-            {coreState && (coreState.controls as any)?.weight_on_wheels !== undefined && (coreState.controls as any).weight_on_wheels !== null && (
+            {weightOnWheels != null && (
               <div className="status-item">
                 <span className="label">Weight on Wheels</span>
-                <span className={`value ${(coreState.controls as any).weight_on_wheels ? "ok" : "warning"}`}>
-                  {(coreState.controls as any).weight_on_wheels ? "On Ground" : "Airborne"}
+                <span className={`value ${weightOnWheels ? "ok" : "warning"}`}>
+                  {weightOnWheels ? "On Ground" : "Airborne"}
                 </span>
               </div>
             )}
@@ -795,10 +703,6 @@ function App() {
 
   if (loading) {
     return <div className="loading-screen">Loading Jarvis...</div>;
-  }
-
-  if (error) {
-    return <div className="error-screen">Error: {error}</div>;
   }
 
   return (

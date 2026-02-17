@@ -547,17 +547,18 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
                   >
                     {category}
                   </h3>
-                  {keys.map((key) => (
-                    <div
-                      key={key.key}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        padding: "10px 0",
-                        borderBottom: "1px solid rgba(255,255,255,0.03)",
-                        gap: "var(--spacing-md)",
-                      }}
-                    >
+                   {keys.map((key) => (
+                     <div
+                       key={key.key}
+                       data-testid={`config-row-${key.key}`}
+                       style={{
+                         display: "flex",
+                         alignItems: "center",
+                         padding: "10px 0",
+                         borderBottom: "1px solid rgba(255,255,255,0.03)",
+                         gap: "var(--spacing-md)",
+                       }}
+                     >
                       {/* Key name + description */}
                       <div style={{ flex: "0 0 220px", minWidth: 0 }}>
                         <div
@@ -626,38 +627,39 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
                               Cancel
                             </button>
                           </>
-                        ) : (
-                          <div
-                            onClick={() => startEditing(key)}
-                            style={{
-                              cursor: "pointer",
-                              padding: "4px 8px",
-                              borderRadius: "4px",
-                              fontFamily: "monospace",
-                              fontSize: "0.85rem",
-                              backgroundColor: "rgba(255,255,255,0.03)",
-                              border: "1px solid transparent",
-                              transition:
-                                "border-color 0.15s, background-color 0.15s",
-                              flex: 1,
-                              minWidth: 0,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                            onMouseEnter={(e) => {
-                              e.currentTarget.style.borderColor =
-                                "rgba(255,255,255,0.15)";
-                              e.currentTarget.style.backgroundColor =
-                                "rgba(255,255,255,0.06)";
-                            }}
-                            onMouseLeave={(e) => {
-                              e.currentTarget.style.borderColor = "transparent";
-                              e.currentTarget.style.backgroundColor =
-                                "rgba(255,255,255,0.03)";
-                            }}
-                            title="Click to edit"
-                          >
+                         ) : (
+                           <div
+                             onClick={() => startEditing(key)}
+                             data-testid={`config-value-${key.key}`}
+                             style={{
+                               cursor: "pointer",
+                               padding: "4px 8px",
+                               borderRadius: "4px",
+                               fontFamily: "monospace",
+                               fontSize: "0.85rem",
+                               backgroundColor: "rgba(255,255,255,0.03)",
+                               border: "1px solid transparent",
+                               transition:
+                                 "border-color 0.15s, background-color 0.15s",
+                               flex: 1,
+                               minWidth: 0,
+                               overflow: "hidden",
+                               textOverflow: "ellipsis",
+                               whiteSpace: "nowrap",
+                             }}
+                             onMouseEnter={(e) => {
+                               e.currentTarget.style.borderColor =
+                                 "rgba(255,255,255,0.15)";
+                               e.currentTarget.style.backgroundColor =
+                                 "rgba(255,255,255,0.06)";
+                             }}
+                             onMouseLeave={(e) => {
+                               e.currentTarget.style.borderColor = "transparent";
+                               e.currentTarget.style.backgroundColor =
+                                 "rgba(255,255,255,0.03)";
+                             }}
+                             title="Click to edit"
+                           >
                             {renderValue(key)}
                           </div>
                         )}

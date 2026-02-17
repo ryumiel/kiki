@@ -15,7 +15,7 @@ test.describe('Jarvis Launcher - Tab Navigation', () => {
   });
 
   test('should navigate to Settings tab', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
     const settingsHeader = tauriPage.locator('h2', { hasText: 'Settings' });
@@ -40,7 +40,7 @@ test.describe('Jarvis Launcher - Tab Navigation', () => {
     const audioButton = tauriPage.getByRole('button', { name: 'Audio & PTT' });
     await audioButton.click();
 
-    const audioHeader = tauriPage.locator('h2', { hasText: 'Audio Input' });
+    const audioHeader = tauriPage.locator('h2', { hasText: 'Audio Devices' });
     await expect(audioHeader).toBeVisible();
 
     // "Push-To-Talk" header is still there, but "Dev Controls" moved.

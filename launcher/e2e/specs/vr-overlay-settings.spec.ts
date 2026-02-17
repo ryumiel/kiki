@@ -4,7 +4,7 @@ test.describe('Jarvis Launcher - VR Overlay Settings', () => {
   
   test.beforeEach(async ({ tauriPage }) => {
     // Navigation: Settings -> VR Overlay
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
     
     const vrOverlayTab = tauriPage.getByRole('button', { name: 'VR Overlay' });
@@ -31,10 +31,10 @@ test.describe('Jarvis Launcher - VR Overlay Settings', () => {
   });
 
   test('should display 3x3 grid visualizer', async ({ tauriPage }) => {
-    const visualizerHeader = tauriPage.locator('div', { hasText: 'ZONE VISUALIZER (Pilot View)' });
+    const visualizerHeader = tauriPage.getByText('ZONE VISUALIZER (Pilot View)', { exact: true });
     await expect(visualizerHeader).toBeVisible();
     
-    const warningText = tauriPage.locator('div', { hasText: '"Center" blocks HUD/sight' });
+    const warningText = tauriPage.locator('div', { hasText: '"Center" blocks HUD/sight' }).last();
     await expect(warningText).toBeVisible();
   });
 

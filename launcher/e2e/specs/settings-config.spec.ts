@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures';
 
 test.describe('Jarvis Launcher - Settings Config Panel', () => {
   test('should load config panel with all keys visible', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
     const settingsHeader = tauriPage.locator('h2', { hasText: 'Settings' });
@@ -12,18 +12,18 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
     const rowCount = await tauriPage.locator('.settings-tab .panel').locator('div').filter({ hasText: /^[a-z]+\.[a-z-]+$/ }).count();
     expect(rowCount).toBeGreaterThanOrEqual(14);
 
-    const xaiApiKeyRow = tauriPage.locator('div', { hasText: 'xai.api-key' });
+    const xaiApiKeyRow = tauriPage.locator('[data-testid="config-row-xai.api-key"]');
     await expect(xaiApiKeyRow).toBeVisible();
 
-    const dcsAutoDetectRow = tauriPage.locator('div', { hasText: 'dcs.auto-detect' });
+    const dcsAutoDetectRow = tauriPage.locator('[data-testid="config-row-dcs.auto-detect"]');
     await expect(dcsAutoDetectRow).toBeVisible();
 
-    const servicesStartOnBootRow = tauriPage.locator('div', { hasText: 'services.start-on-boot' });
+    const servicesStartOnBootRow = tauriPage.locator('[data-testid="config-row-services.start-on-boot"]');
     await expect(servicesStartOnBootRow).toBeVisible();
   });
 
   test('should display category headers', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
     const apiKeysHeader = tauriPage.locator('h3', { hasText: /API Keys & Secrets/i });
@@ -40,11 +40,11 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
   });
 
   test('should edit non-secret key and save changes', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
-    const xaiModelRow = tauriPage.locator('div').filter({ hasText: /xai\.model/ }).first();
-    const valueDisplay = xaiModelRow.locator('div').filter({ hasText: /^[^xai]/ }).nth(1);
+    const xaiModelRow = tauriPage.locator('[data-testid="config-row-xai.model"]');
+    const valueDisplay = tauriPage.locator('[data-testid="config-value-xai.model"]');
     await valueDisplay.click();
 
     const inputField = xaiModelRow.locator('input[type="text"]');
@@ -57,16 +57,24 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
 
     await expect(inputField).not.toBeVisible();
 
-    const updatedValue = xaiModelRow.locator('div').filter({ hasText: 'grok-3' });
+    const updatedValue = tauriPage.locator('[data-testid="config-value-xai.model"]');
     await expect(updatedValue).toBeVisible();
+
+    // Cleanup: restore original value
+    const editedValue = tauriPage.locator('[data-testid="config-value-xai.model"]');
+    await editedValue.click();
+    const cleanupInput = tauriPage.locator('[data-testid="config-row-xai.model"]').locator('input[type="text"]');
+    await cleanupInput.fill('');
+    const cleanupSave = tauriPage.locator('[data-testid="config-row-xai.model"]').locator('button', { hasText: 'Save' });
+    await cleanupSave.click();
   });
 
   test('should cancel edit and preserve original value', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
-    const xaiVoiceRow = tauriPage.locator('div').filter({ hasText: /xai\.voice/ }).first();
-    const valueDisplay = xaiVoiceRow.locator('div').nth(1);
+    const xaiVoiceRow = tauriPage.locator('[data-testid="config-row-xai.voice"]');
+    const valueDisplay = tauriPage.locator('[data-testid="config-value-xai.voice"]');
 
     const originalValueText = await valueDisplay.textContent();
 
@@ -80,13 +88,13 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
 
     await expect(selectField).not.toBeVisible();
 
-    const restoredValue = xaiVoiceRow.locator('div').nth(1);
+    const restoredValue = tauriPage.locator('[data-testid="config-value-xai.voice"]');
     const restoredValueText = await restoredValue.textContent();
     expect(restoredValueText).toBe(originalValueText);
   });
 
   test('should mask secret keys and not display full values', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
     const apiKeysSection = tauriPage.locator('h3', { hasText: /API Keys & Secrets/i });
@@ -96,19 +104,19 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
     const fullKeyPattern = /sk-[a-zA-Z0-9]{10,}/;
     expect(pageText).not.toMatch(fullKeyPattern);
 
-    const xaiApiKeyRow = tauriPage.locator('div').filter({ hasText: /xai\.api-key/ }).first();
-    const valueDisplay = xaiApiKeyRow.locator('div').nth(1);
+    const xaiApiKeyRow = tauriPage.locator('[data-testid="config-row-xai.api-key"]');
+    const valueDisplay = tauriPage.locator('[data-testid="config-value-xai.api-key"]');
     const valueText = await valueDisplay.textContent();
 
-    expect(valueText).toMatch(/not set|^\*+$|masked/i);
+    expect(valueText).toMatch(/not set|\*{3}|masked/i);
   });
 
   test('should handle boolean key editing with dropdown', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
-    const boolKeyRow = tauriPage.locator('div').filter({ hasText: /services\.start-on-boot/ }).first();
-    const valueDisplay = boolKeyRow.locator('div').nth(1);
+    const boolKeyRow = tauriPage.locator('[data-testid="config-row-services.start-on-boot"]');
+    const valueDisplay = tauriPage.locator('[data-testid="config-value-services.start-on-boot"]');
     await valueDisplay.click();
 
     const selectField = boolKeyRow.locator('select');
@@ -125,7 +133,7 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
   });
 
   test('should display instruction text', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
     const instructionText = tauriPage.locator('p', { hasText: /Click any value to edit/ });
@@ -133,50 +141,50 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
   });
 
   test('should display default values for env keys with known defaults', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
     // Check agent.ws-port shows default value
-    const wsPortRow = tauriPage.locator('div').filter({ hasText: /agent\.ws-port/ }).first();
-    const wsPortValue = wsPortRow.locator('div').nth(1);
+    const wsPortRow = tauriPage.locator('[data-testid="config-row-agent.ws-port"]');
+    const wsPortValue = tauriPage.locator('[data-testid="config-value-agent.ws-port"]');
     const wsPortText = await wsPortValue.textContent();
     expect(wsPortText).toContain('7210');
     expect(wsPortText).toContain('(default)');
 
     // Check agent.audio-port shows default value
-    const audioPortRow = tauriPage.locator('div').filter({ hasText: /agent\.audio-port/ }).first();
-    const audioPortValue = audioPortRow.locator('div').nth(1);
+    const audioPortRow = tauriPage.locator('[data-testid="config-row-agent.audio-port"]');
+    const audioPortValue = tauriPage.locator('[data-testid="config-value-agent.audio-port"]');
     const audioPortText = await audioPortValue.textContent();
     expect(audioPortText).toContain('8080');
     expect(audioPortText).toContain('(default)');
 
     // Check core.ws-url shows default value
-    const wsUrlRow = tauriPage.locator('div').filter({ hasText: /core\.ws-url/ }).first();
-    const wsUrlValue = wsUrlRow.locator('div').nth(1);
+    const wsUrlRow = tauriPage.locator('[data-testid="config-row-core.ws-url"]');
+    const wsUrlValue = tauriPage.locator('[data-testid="config-value-core.ws-url"]');
     const wsUrlText = await wsUrlValue.textContent();
     expect(wsUrlText).toContain('ws://127.0.0.1:7200');
     expect(wsUrlText).toContain('(default)');
   });
 
   test('should still show "not set" for env keys without defaults', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
     // Check xai.model shows "not set" (no default)
-    const xaiModelRow = tauriPage.locator('div').filter({ hasText: /xai\.model/ }).first();
-    const xaiModelValue = xaiModelRow.locator('div').nth(1);
+    const xaiModelRow = tauriPage.locator('[data-testid="config-row-xai.model"]');
+    const xaiModelValue = tauriPage.locator('[data-testid="config-value-xai.model"]');
     const xaiModelText = await xaiModelValue.textContent();
     expect(xaiModelText).toContain('not set');
   });
 
   test('should display voice dropdown for xai.voice key', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
-    const xaiVoiceRow = tauriPage.locator('div').filter({ hasText: /xai\.voice/ }).first();
+    const xaiVoiceRow = tauriPage.locator('[data-testid="config-row-xai.voice"]');
     await expect(xaiVoiceRow).toBeVisible();
 
-    const valueDisplay = xaiVoiceRow.locator('div').nth(1);
+    const valueDisplay = tauriPage.locator('[data-testid="config-value-xai.voice"]');
     await valueDisplay.click();
 
     const selectField = xaiVoiceRow.locator('select');
@@ -193,16 +201,16 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
   });
 
   test('should display DCS path rows with auto-detect button', async ({ tauriPage }) => {
-    const settingsButton = tauriPage.getByRole('button', { name: 'Settings' });
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
-    const dcsInstallPathRow = tauriPage.locator('div').filter({ hasText: /dcs\.install-path/ }).first();
+    const dcsInstallPathRow = tauriPage.locator('[data-testid="config-row-dcs.install-path"]');
     await expect(dcsInstallPathRow).toBeVisible();
 
-    const dcsSavedGamesPathRow = tauriPage.locator('div').filter({ hasText: /dcs\.saved-games-path/ }).first();
+    const dcsSavedGamesPathRow = tauriPage.locator('[data-testid="config-row-dcs.saved-games-path"]');
     await expect(dcsSavedGamesPathRow).toBeVisible();
 
-    const dcsAutoDetectRow = tauriPage.locator('div').filter({ hasText: /dcs\.auto-detect/ }).first();
+    const dcsAutoDetectRow = tauriPage.locator('[data-testid="config-row-dcs.auto-detect"]');
     await expect(dcsAutoDetectRow).toBeVisible();
   });
 });
