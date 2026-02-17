@@ -48,10 +48,10 @@ impl IngestCoordinator {
             warnings.insert("rgen".to_string(), value);
         }
         if let Some(value) = telemetry.warn_fuel_low_l {
-            warnings.insert("lfuellow".to_string(), value);
+            warnings.insert("fuel_low_l".to_string(), value);
         }
         if let Some(value) = telemetry.warn_fuel_low_r {
-            warnings.insert("rfuellow".to_string(), value);
+            warnings.insert("fuel_low_r".to_string(), value);
         }
 
         ContextSnapshotV2 {
@@ -128,6 +128,8 @@ impl IngestCoordinator {
             identity: Default::default(),
             identity_meta: section_meta(),
             power_state: Default::default(),
+            phase: Default::default(),
+            phase_confidence: 0.0,
         }
     }
 

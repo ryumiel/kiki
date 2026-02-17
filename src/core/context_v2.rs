@@ -137,16 +137,38 @@ pub struct ContextSnapshotV2 {
     pub identity: SnapshotIdentity,
     pub identity_meta: SectionMeta,
     pub power_state: PowerState,
+    #[serde(default)]
+    pub phase: FlightPhase,
+    #[serde(default)]
+    pub phase_confidence: f32,
 }
 
-#[allow(dead_code)]
-pub fn update_phase_v2(snapshot: &ContextSnapshotV2) -> FlightPhase {
+fn calculate_confidence_v2(snapshot: &ContextSnapshotV2) -> f32 {
+    let mut confidence: f32 = 0.5;
+
+    if snapshot.power_state != PowerState::Unknown {
+        confidence += 0.2;
+    }
+
+    if snapshot.controls.gear.is_some() {
+        confidence += 0.15;
+    }
+
+    if snapshot.kinematics.ias_kts.is_some() {
+        confidence += 0.15;
+    }
+
+    confidence.min(1.0)
+}
+
+pub fn update_phase_v2(snapshot: &ContextSnapshotV2) -> (FlightPhase, f32) {
     if snapshot.power_state == PowerState::Unpowered {
-        return FlightPhase::Startup;
+        return (FlightPhase::Startup, 1.0);
     }
 
     if snapshot.power_state == PowerState::Unknown {
-        return update_phase_v1_fallback(snapshot);
+        let phase = update_phase_v1_fallback(snapshot);
+        return (phase, 0.3);
     }
 
     let gear_down = snapshot
@@ -167,10 +189,13 @@ pub fn update_phase_v2(snapshot: &ContextSnapshotV2) -> FlightPhase {
             .map(|ias| ias < 200.0)
             .unwrap_or(false)
     {
-        return FlightPhase::Approach;
+        let confidence = calculate_confidence_v2(snapshot);
+        return (FlightPhase::Approach, confidence);
     }
 
-    update_phase_v1_fallback(snapshot)
+    let phase = update_phase_v1_fallback(snapshot);
+    let confidence = calculate_confidence_v2(snapshot);
+    (phase, confidence)
 }
 
 #[allow(dead_code)]
@@ -328,8 +353,9 @@ mod tests {
             right_down: true,
         });
 
-        let phase = update_phase_v2(&snapshot);
+        let (phase, confidence) = update_phase_v2(&snapshot);
         assert_eq!(phase, FlightPhase::Startup);
+        assert_eq!(confidence, 1.0);
     }
 
     #[test]
@@ -345,8 +371,9 @@ mod tests {
             right_down: true,
         });
 
-        let phase = update_phase_v2(&snapshot);
+        let (phase, confidence) = update_phase_v2(&snapshot);
         assert_eq!(phase, FlightPhase::Approach);
+        assert!(confidence > 0.0 && confidence <= 1.0);
     }
 
     #[test]
@@ -358,5 +385,48 @@ mod tests {
 
         let json = serde_json::to_value(&meta).unwrap();
         assert_eq!(json["source"], "dcs_bios");
+    }
+
+    #[test]
+    fn test_v2_phase_fields_exist() {
+        let snapshot = ContextSnapshotV2::default();
+        // Test that phase field exists and defaults to Startup
+        assert_eq!(snapshot.phase, FlightPhase::Startup);
+        // Test that phase_confidence field exists and defaults to 0.0
+        assert_eq!(snapshot.phase_confidence, 0.0);
+    }
+
+    #[test]
+    fn test_v2_serde_includes_phase() {
+        let snapshot = ContextSnapshotV2 {
+            phase: FlightPhase::Approach,
+            phase_confidence: 0.75,
+            ..Default::default()
+        };
+
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert!(json.get("phase").is_some());
+        assert!(json.get("phase_confidence").is_some());
+        assert_eq!(json["phase"], "Approach");
+        assert_eq!(json["phase_confidence"], 0.75);
+    }
+
+    #[test]
+    fn test_update_phase_v2_returns_confidence() {
+        let mut snapshot = ContextSnapshotV2::default();
+        snapshot.power_state = PowerState::Running;
+        snapshot.kinematics.ias_kts = Some(150.0);
+        snapshot.kinematics.radar_alt_ft = Some(800.0);
+        snapshot.controls.gear = Some(GearState {
+            lever_down: true,
+            nose_down: true,
+            left_down: true,
+            right_down: true,
+        });
+
+        let (phase, confidence) = update_phase_v2(&snapshot);
+        assert_eq!(phase, FlightPhase::Approach);
+        // Confidence should be between 0.0 and 1.0
+        assert!(confidence >= 0.0 && confidence <= 1.0);
     }
 }
