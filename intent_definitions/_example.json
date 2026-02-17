@@ -1,0 +1,23 @@
+{
+  "recipient_class": "ATC",
+  "intents": [
+    {
+      "id": "COMMS.ATC_REQUEST_TAKEOFF",
+      "description": "Request takeoff clearance from tower",
+      "phrases": ["request takeoff", "ready for takeoff", "request departure"],
+      "vaicom_slug": "wMsgLeaderRequestTakeOff"
+    },
+    {
+      "id": "COMMS.ATC_INBOUND",
+      "description": "Request recovery/landing clearance",
+      "phrases": ["inbound", "request recovery", "inbound for landing"],
+      "vaicom_slug": "wMsgLeaderInbound"
+    },
+    {
+      "id": "COMMS.ATC_REQUEST_VECTORS",
+      "description": "Request radar vectors from ATC",
+      "phrases": ["request vectors", "need vectors", "request heading"],
+      "vaicom_slug": "wMsgLeaderRequestVectors"
+    }
+  ]
+}

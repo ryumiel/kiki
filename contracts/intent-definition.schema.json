@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema",
+  "title": "IntentDefinition",
+  "description": "Schema for per-recipient-class intent definition files used by Vosk speech recognition pipeline",
+  "$comment": "[unk] is added at grammar level, not per-intent. Each phrase is matched against Vosk output (always lowercase).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "recipient_class": {
+      "type": "string",
+      "enum": ["ATC", "Carrier", "AWACS", "Tanker", "Flight", "Crew", "JTAC"],
+      "description": "Recipient class this intent definition file targets"
+    },
+    "intents": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Array of intent definitions for this recipient class",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^COMMS\\.[A-Z0-9_]+$",
+            "description": "Unique intent identifier in format COMMS.{CATEGORY}_{ACTION}"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Human-readable description of this intent"
+          },
+          "phrases": {
+            "type": "array",
+            "minItems": 1,
+            "description": "Array of lowercase phrases that trigger this intent",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9 '\\-\\[\\]]+$",
+              "minLength": 1,
+              "description": "Lowercase phrase (Vosk output is always lowercase)"
+            }
+          },
+          "vaicom_slug": {
+            "type": "string",
+            "description": "Optional VAICOM message key for traceability (e.g., wMsgLeaderRequestTakeOff)"
+          }
+        },
+        "required": ["id", "description", "phrases"]
+      }
+    }
+  },
+  "required": ["recipient_class", "intents"]
+}
