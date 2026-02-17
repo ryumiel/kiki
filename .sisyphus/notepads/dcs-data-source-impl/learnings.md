@@ -172,3 +172,15 @@ These names from the investigation doc are WRONG. Always use the runtime-verifie
 - All APIs wrapped in pcall() for safety. Identity fields are always-available per DCS API classification.
 - Manual block-balance syntax verification passed (luac unavailable on Windows). All 11 blocks balanced correctly.
 - Evidence: `.sisyphus/evidence/task-9-syntax.txt` and `.sisyphus/evidence/task-9-identity-always.txt`.
+
+## Task 16: Update unified-state.schema.json with v2 sections
+- Updated `contracts/unified-state.schema.json` to include all v2 sections from `ContextSnapshotV2` struct.
+- Added 7 new optional sections: `engine`, `fuel`, `controls`, `systems`, `warnings`, `armament`, `identity`.
+- Added `power_state` enum field with values: `["unknown", "unpowered", "running", null]`.
+- All new sections follow existing schema pattern: `additionalProperties: false` with strict property definitions.
+- Nullable fields use `{ "type": ["type", "null"] }` pattern matching Rust `Option<T>` serialization.
+- `warnings.warnings` uses `additionalProperties: { "type": "boolean" }` to match Rust `HashMap<String, bool>`.
+- Updated schema title to "UnifiedState (v2)" and added description indicating backward compatibility.
+- All new sections NOT added to `required` array — existing clients can ignore v2 sections.
+- Validation: `npm run validate:contracts` passes (exit code 0).
+- Evidence: `.sisyphus/evidence/task-16-schema.txt`.

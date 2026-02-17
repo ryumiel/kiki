@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "UnifiedState",
+  "title": "UnifiedState (v2)",
+  "description": "Unified state snapshot with v2 sections: engine, fuel, controls, systems, warnings, armament, identity, power_state. All v2 sections are optional for backward compatibility.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -43,6 +44,112 @@
         }
       },
       "required": ["mission", "player", "radios", "recipients"]
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "rpm_pct": { "type": ["number", "null"] },
+            "tit_c": { "type": ["number", "null"] },
+            "ff_kgs": { "type": ["number", "null"] },
+            "rpm_indicated": { "type": ["number", "null"] },
+            "tit_indicated": { "type": ["number", "null"] },
+            "nozzle_pos": { "type": ["number", "null"] },
+            "afterburner_zone": { "type": ["integer", "null"] }
+          }
+        },
+        "right": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "rpm_pct": { "type": ["number", "null"] },
+            "tit_c": { "type": ["number", "null"] },
+            "ff_kgs": { "type": ["number", "null"] },
+            "rpm_indicated": { "type": ["number", "null"] },
+            "tit_indicated": { "type": ["number", "null"] },
+            "nozzle_pos": { "type": ["number", "null"] },
+            "afterburner_zone": { "type": ["integer", "null"] }
+          }
+        }
+      }
+    },
+    "fuel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total_lbs": { "type": ["number", "null"] },
+        "internal_kg": { "type": ["number", "null"] },
+        "external_kg": { "type": ["number", "null"] },
+        "bingo_lbs": { "type": ["number", "null"] },
+        "warn_bingo": { "type": ["boolean", "null"] },
+        "warn_fuel_low_l": { "type": ["boolean", "null"] },
+        "warn_fuel_low_r": { "type": ["boolean", "null"] }
+      }
+    },
+    "controls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gear": { "type": ["object", "null"] },
+        "flaps_normalized": { "type": ["number", "null"] },
+        "hook_down": { "type": ["boolean", "null"] },
+        "speedbrake_normalized": { "type": ["number", "null"] },
+        "spoiler_il": { "type": ["number", "null"] },
+        "spoiler_ir": { "type": ["number", "null"] },
+        "wing_sweep_emergency": { "type": ["integer", "null"] }
+      }
+    },
+    "systems": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hyd_press_comb": { "type": ["number", "null"] },
+        "hyd_press_fly": { "type": ["number", "null"] },
+        "gen_l_sw": { "type": ["boolean", "null"] },
+        "gen_r_sw": { "type": ["boolean", "null"] },
+        "emerg_gen_sw": { "type": ["boolean", "null"] },
+        "afcs_pitch": { "type": ["boolean", "null"] },
+        "afcs_roll": { "type": ["boolean", "null"] },
+        "master_caution": { "type": ["boolean", "null"] },
+        "master_arm": { "type": ["boolean", "null"] },
+        "gun_rate_high": { "type": ["boolean", "null"] },
+        "gun_rate_low": { "type": ["boolean", "null"] }
+      }
+    },
+    "warnings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "warnings": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
+        }
+      }
+    },
+    "armament": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "master_arm": { "type": ["boolean", "null"] },
+        "cannon_shells": { "type": ["integer", "null"] }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "aircraft_type": { "type": ["string", "null"] },
+        "pilot_name": { "type": ["string", "null"] },
+        "mission_start_s": { "type": ["number", "null"] }
+      }
+    },
+    "power_state": {
+      "type": ["string", "null"],
+      "enum": ["unknown", "unpowered", "running", null]
     }
   },
   "required": ["version", "revision", "status", "snapshot"],
