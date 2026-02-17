@@ -323,9 +323,18 @@ impl F14Telemetry {
     }
 
     fn extract_altitude(memory: &[u8]) -> Option<f32> {
-        let ten_k = catalog_address("PLT_ALT_METER_10000").extract_normalized(memory)? * 10.0;
-        let one_k = catalog_address("PLT_ALT_METER_1000").extract_normalized(memory)? * 10.0;
-        let hund = catalog_address("PLT_ALT_METER_100").extract_normalized(memory)? * 10.0;
+        let ten_k = catalog_address("PLT_ALT_METER_10000")
+            .extract_normalized(memory)
+            .unwrap_or(0.0)
+            * 10.0;
+        let one_k = catalog_address("PLT_ALT_METER_1000")
+            .extract_normalized(memory)
+            .unwrap_or(0.0)
+            * 10.0;
+        let hund = catalog_address("PLT_ALT_METER_100")
+            .extract_normalized(memory)
+            .unwrap_or(0.0)
+            * 10.0;
 
         let altitude = (ten_k.round() % 10.0) * 10000.0
             + (one_k.round() % 10.0) * 1000.0
@@ -364,9 +373,18 @@ impl F14Telemetry {
     }
 
     fn extract_weight_on_wheels(memory: &[u8]) -> Option<bool> {
-        let nose = catalog_address("EXT_WOW_NOSE").extract(memory)? == 1;
-        let left = catalog_address("EXT_WOW_LEFT").extract(memory)? == 1;
-        let right = catalog_address("EXT_WOW_RIGHT").extract(memory)? == 1;
+        let nose = catalog_address("EXT_WOW_NOSE")
+            .extract(memory)
+            .map(|v| v == 1)
+            .unwrap_or(false);
+        let left = catalog_address("EXT_WOW_LEFT")
+            .extract(memory)
+            .map(|v| v == 1)
+            .unwrap_or(false);
+        let right = catalog_address("EXT_WOW_RIGHT")
+            .extract(memory)
+            .map(|v| v == 1)
+            .unwrap_or(false);
         Some(nose || left || right)
     }
 
@@ -484,6 +502,12 @@ mod tests {
         set_control_normalized(&mut memory, "PLT_ALT_METER_1000", 0.04);
         set_control_normalized(&mut memory, "PLT_ALT_METER_100", 0.04);
         assert_eq!(F14Telemetry::extract_altitude(&memory), Some(20000.0));
+    }
+
+    #[test]
+    fn test_extract_altitude_empty() {
+        let memory = create_test_memory();
+        assert_eq!(F14Telemetry::extract_altitude(&memory), Some(0.0));
     }
 
     #[test]
