@@ -1,0 +1,365 @@
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::core::intents::catalog::IntentCatalog;
+use crate::core::speech::resampler::resample_24k_to_16k;
+use crate::core::speech::{
+    AudioChunk, RecipientClass, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecognitionResult {
+    Dispatched(String),
+    Fallback,
+    Error(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct FallbackContext {
+    pub session_id: String,
+    pub recipient_class: RecipientClass,
+}
+
+#[derive(Debug, Clone)]
+pub struct FallbackRequest {
+    pub audio_24k: Vec<i16>,
+    pub context: FallbackContext,
+}
+
+struct ActiveSession {
+    handle: SessionHandle,
+    context: FallbackContext,
+    audio_24k: Vec<i16>,
+}
+
+pub struct RecognitionOrchestrator {
+    catalog: Arc<IntentCatalog>,
+    backend: Box<dyn RecognizerBackend>,
+    fallback_tx: mpsc::Sender<FallbackRequest>,
+    active_session: Option<ActiveSession>,
+}
+
+impl RecognitionOrchestrator {
+    pub fn new(
+        catalog: Arc<IntentCatalog>,
+        backend: Box<dyn RecognizerBackend>,
+        fallback_tx: mpsc::Sender<FallbackRequest>,
+    ) -> Self {
+        Self {
+            catalog,
+            backend,
+            fallback_tx,
+            active_session: None,
+        }
+    }
+
+    pub fn on_ptt_start(
+        &mut self,
+        recipient_class: RecipientClass,
+        grammar_json: String,
+    ) -> Result<(), String> {
+        self.drop_active_session();
+
+        let session_id = Uuid::new_v4().to_string();
+        let handle = self.backend.start_session(SessionConfig {
+            grammar_id: recipient_class,
+            session_id: session_id.clone(),
+            grammar_json,
+        })?;
+
+        self.active_session = Some(ActiveSession {
+            handle,
+            context: FallbackContext {
+                session_id,
+                recipient_class,
+            },
+            audio_24k: Vec::new(),
+        });
+
+        Ok(())
+    }
+
+    pub fn on_audio_chunk_24k(&mut self, samples: &[i16]) {
+        let Some(session) = self.active_session.as_mut() else {
+            return;
+        };
+
+        if samples.is_empty() {
+            return;
+        }
+
+        session.audio_24k.extend_from_slice(samples);
+        let samples_16k = resample_24k_to_16k(samples);
+        if samples_16k.is_empty() {
+            return;
+        }
+
+        let chunk = AudioChunk {
+            samples: samples_16k,
+            timestamp_ms: now_ms(),
+        };
+
+        if let Err(err) = self.backend.push_audio(&session.handle, &chunk) {
+            eprintln!("[speech::orchestrator] push_audio failed: {err}");
+        }
+    }
+
+    pub fn on_ptt_release(&mut self) -> RecognitionResult {
+        let Some(session) = self.active_session.take() else {
+            return RecognitionResult::Error("no active recognition session".to_string());
+        };
+
+        let ActiveSession {
+            handle,
+            context,
+            audio_24k,
+        } = session;
+
+        let outcome = match self.backend.end_session(handle) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                eprintln!("[speech::orchestrator] end_session failed: {err}");
+                self.send_fallback(audio_24k, context);
+                return RecognitionResult::Error(err);
+            }
+        };
+
+        match outcome {
+            RecognitionOutcome::Intent { id, raw_text, .. } => {
+                if let Some(intent_id) = self
+                    .catalog
+                    .resolve_phrase(context.recipient_class, raw_text.trim())
+                {
+                    RecognitionResult::Dispatched(intent_id.to_string())
+                } else if let Some(intent_id) =
+                    self.catalog.resolve_phrase(context.recipient_class, &id)
+                {
+                    RecognitionResult::Dispatched(intent_id.to_string())
+                } else {
+                    self.send_fallback(audio_24k, context);
+                    RecognitionResult::Fallback
+                }
+            }
+            RecognitionOutcome::Unknown { .. }
+            | RecognitionOutcome::Timeout
+            | RecognitionOutcome::Overloaded => {
+                self.send_fallback(audio_24k, context);
+                RecognitionResult::Fallback
+            }
+            RecognitionOutcome::Error(msg) => {
+                eprintln!("[speech::orchestrator] recognizer error: {msg}");
+                self.send_fallback(audio_24k, context);
+                RecognitionResult::Error(msg)
+            }
+        }
+    }
+
+    fn drop_active_session(&mut self) {
+        let Some(session) = self.active_session.take() else {
+            return;
+        };
+
+        if let Err(err) = self.backend.end_session(session.handle) {
+            eprintln!("[speech::orchestrator] failed to drop stale session: {err}");
+        }
+    }
+
+    fn send_fallback(&self, audio_24k: Vec<i16>, context: FallbackContext) {
+        let request = FallbackRequest { audio_24k, context };
+        if let Err(err) = self.fallback_tx.try_send(request) {
+            eprintln!("[speech::orchestrator] fallback enqueue failed: {err}");
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    struct MockState {
+        next_handle: AtomicU64,
+        end_calls: Mutex<Vec<SessionHandle>>,
+        outcomes: Mutex<VecDeque<Result<RecognitionOutcome, String>>>,
+    }
+
+    impl MockState {
+        fn new(outcomes: Vec<Result<RecognitionOutcome, String>>) -> Self {
+            Self {
+                next_handle: AtomicU64::new(1),
+                end_calls: Mutex::new(Vec::new()),
+                outcomes: Mutex::new(outcomes.into()),
+            }
+        }
+    }
+
+    struct MockBackend {
+        state: Arc<MockState>,
+    }
+
+    impl RecognizerBackend for MockBackend {
+        fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+            Ok(SessionHandle::new(
+                self.state.next_handle.fetch_add(1, Ordering::SeqCst),
+            ))
+        }
+
+        fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String> {
+            self.state.end_calls.lock().unwrap().push(session);
+            self.state
+                .outcomes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Ok(RecognitionOutcome::Unknown {
+                        raw_text: "default".to_string(),
+                    })
+                })
+        }
+    }
+
+    fn load_test_catalog() -> Arc<IntentCatalog> {
+        let dir = unique_test_dir();
+        fs::create_dir_all(&dir).expect("create temp intent dir");
+        let file = dir.join("atc.json");
+        fs::write(
+            &file,
+            r#"{
+  "recipient_class": "ATC",
+  "intents": [
+    {
+      "id": "COMMS.ATC_REQUEST_TAKEOFF",
+      "description": "request takeoff",
+      "phrases": ["request takeoff"],
+      "vaicom_slug": "wMsgLeaderRequestTakeOff"
+    }
+  ]
+}"#,
+        )
+        .expect("write temp intent definition");
+
+        let catalog = IntentCatalog::load(&dir).expect("load temp catalog");
+        let _ = fs::remove_dir_all(&dir);
+        Arc::new(catalog)
+    }
+
+    fn unique_test_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("jarvis-orchestrator-test-{}", Uuid::new_v4()))
+    }
+
+    #[test]
+    fn intent_outcome_dispatches_resolved_id() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "ignored-by-orchestrator".to_string(),
+            confidence: 0.9,
+            raw_text: "request takeoff".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(
+                RecipientClass::ATC,
+                "[\"request takeoff\",\"[unk]\"]".to_string(),
+            )
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 24]);
+
+        let result = orchestrator.on_ptt_release();
+
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.ATC_REQUEST_TAKEOFF".to_string())
+        );
+    }
+
+    #[test]
+    fn unknown_outcome_triggers_fallback_enqueue() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
+            raw_text: "garbled text".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(
+                RecipientClass::ATC,
+                "[\"request takeoff\",\"[unk]\"]".to_string(),
+            )
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[1, 2, 3, 4, 5, 6]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback);
+
+        let fallback = fallback_rx
+            .try_recv()
+            .expect("fallback request should be enqueued");
+        assert_eq!(fallback.context.recipient_class, RecipientClass::ATC);
+        assert_eq!(fallback.audio_24k, vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn second_ptt_start_drops_previous_session() {
+        let state = Arc::new(MockState::new(vec![
+            Ok(RecognitionOutcome::Unknown {
+                raw_text: "stale session dropped".to_string(),
+            }),
+            Ok(RecognitionOutcome::Unknown {
+                raw_text: "released current session".to_string(),
+            }),
+        ]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[]".to_string())
+            .expect("first session start");
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[]".to_string())
+            .expect("second session start");
+
+        let _ = orchestrator.on_ptt_release();
+
+        let end_calls = state.end_calls.lock().unwrap().clone();
+        assert_eq!(
+            end_calls.len(),
+            2,
+            "expected stale + active end_session calls"
+        );
+        assert_eq!(end_calls[0], SessionHandle::new(1));
+        assert_eq!(end_calls[1], SessionHandle::new(2));
+    }
+}
