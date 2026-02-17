@@ -190,7 +190,10 @@ pub trait RecognizerBackend: Send + 'static {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
+
     use super::*;
+    use vosk::{Model, Recognizer};
 
     #[test]
     fn test_recipient_class_display() {
@@ -260,5 +263,38 @@ mod tests {
         };
         assert_eq!(config.grammar_id, RecipientClass::ATC);
         assert_eq!(config.session_id, "test-session-123");
+    }
+
+    #[test]
+    #[ignore = "Requires vosk-model-small-en-us-0.15 downloaded to VOSK_MODEL_PATH env var"]
+    fn vosk_smoke() {
+        let model_path = match env::var("VOSK_MODEL_PATH") {
+            Ok(path) => path,
+            Err(_) => {
+                eprintln!(
+                    "Skipping vosk_smoke: set VOSK_MODEL_PATH to vosk-model-small-en-us-0.15"
+                );
+                return;
+            }
+        };
+
+        let model = Model::new(&model_path).expect("failed to load Vosk model");
+        let grammar = ["request landing", "request takeoff", "[unk]"];
+        let mut recognizer = Recognizer::new_with_grammar(&model, 16_000.0, &grammar)
+            .expect("failed to create recognizer");
+
+        let silence = vec![0i16; 16_000];
+        let _ = recognizer.accept_waveform(&silence);
+        let result = recognizer.final_result();
+        let text = result
+            .single()
+            .expect("missing single recognition result")
+            .text
+            .to_string();
+
+        assert!(
+            !text.trim().is_empty(),
+            "expected non-empty final result text"
+        );
     }
 }
