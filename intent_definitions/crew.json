@@ -1,0 +1,240 @@
+{
+  "recipient_class": "Crew",
+  "intents": [
+    {
+      "id": "COMMS.CREW_APPLY_AIR",
+      "description": "Apply Air",
+      "phrases": [
+        "apply air",
+        "external air on",
+        "start valve open"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundApplyAir"
+    },
+    {
+      "id": "COMMS.CREW_CANOPY_CLOSE",
+      "description": "Canopy Close",
+      "phrases": [
+        "close the canopy"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleCanopy"
+    },
+    {
+      "id": "COMMS.CREW_CANOPY_OPEN",
+      "description": "Canopy Open",
+      "phrases": [
+        "open the canopy"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleCanopy"
+    },
+    {
+      "id": "COMMS.CREW_CONNECT_AIR_SUPPLY",
+      "description": "Connect Air Supply",
+      "phrases": [
+        "connect air supply",
+        "connect ground air"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleAir"
+    },
+    {
+      "id": "COMMS.CREW_DISCONNECT_AIR_SUPPLY",
+      "description": "Disconnect Air Supply",
+      "phrases": [
+        "disconnect air supply",
+        "pull the ground air"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleAir"
+    },
+    {
+      "id": "COMMS.CREW_GROUND_POWER_OFF",
+      "description": "Ground Power Off",
+      "phrases": [
+        "external power off",
+        "ground power off"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleElecPower"
+    },
+    {
+      "id": "COMMS.CREW_GROUND_POWER_ON",
+      "description": "Ground Power On",
+      "phrases": [
+        "external power on",
+        "ground power on"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleElecPower"
+    },
+    {
+      "id": "COMMS.CREW_REQUEST_CANNON_RELOAD",
+      "description": "Request Cannon Reload",
+      "phrases": [
+        "load cannon"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestCannonReloading"
+    },
+    {
+      "id": "COMMS.CREW_REQUEST_CATAPULT_LAUNCH",
+      "description": "Request Catapult Launch",
+      "phrases": [
+        "crew request launch"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundRequestLaunch"
+    },
+    {
+      "id": "COMMS.CREW_REQUEST_REARMING",
+      "description": "Request Rearming",
+      "phrases": [
+        "crew request rearming"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestRearming"
+    },
+    {
+      "id": "COMMS.CREW_REQUEST_REFUELING",
+      "description": "Request Refueling",
+      "phrases": [
+        "request refueling",
+        "crew refuel"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestRefueling"
+    },
+    {
+      "id": "COMMS.CREW_REQUEST_REPAIR",
+      "description": "Request Repair",
+      "phrases": [
+        "crew request repair"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundRepair"
+    },
+    {
+      "id": "COMMS.CREW_SALUTE",
+      "description": "Salute",
+      "phrases": [
+        "crew salute"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundGestureSalut"
+    },
+    {
+      "id": "COMMS.CREW_WHEELCHOCKS_PLACE",
+      "description": "Wheelchocks Place",
+      "phrases": [
+        "place the wheelchocks",
+        "chocks in"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks"
+    },
+    {
+      "id": "COMMS.CREW_WHEELCHOCKS_REMOVE",
+      "description": "Wheelchocks Remove",
+      "phrases": [
+        "remove the wheelchocks",
+        "chocks out",
+        "pull the chocks"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks"
+    },
+    {
+      "id": "COMMS.GROUND_AIR_CONNECT",
+      "description": "Request ground crew connect air supply",
+      "phrases": [
+        "ground air on"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleAir"
+    },
+    {
+      "id": "COMMS.GROUND_AIR_DISCONNECT",
+      "description": "Request ground crew disconnect air supply",
+      "phrases": [
+        "ground air off"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleAir"
+    },
+    {
+      "id": "COMMS.GROUND_CANOPY_CLOSE",
+      "description": "Request ground crew close canopy",
+      "phrases": [
+        "close canopy",
+        "canopy close"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleCanopy"
+    },
+    {
+      "id": "COMMS.GROUND_CANOPY_OPEN",
+      "description": "Request ground crew open canopy",
+      "phrases": [
+        "open canopy",
+        "canopy open"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleCanopy"
+    },
+    {
+      "id": "COMMS.GROUND_CAT_LAUNCH",
+      "description": "Request catapult launch",
+      "phrases": [
+        "request launch",
+        "cat launch"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundRequestLaunch"
+    },
+    {
+      "id": "COMMS.GROUND_CHOCKS_PLACE",
+      "description": "Request ground crew place wheel chocks",
+      "phrases": [
+        "place chocks",
+        "wheel chocks on"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks"
+    },
+    {
+      "id": "COMMS.GROUND_CHOCKS_REMOVE",
+      "description": "Request ground crew remove wheel chocks",
+      "phrases": [
+        "remove chocks",
+        "pull chocks"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks"
+    },
+    {
+      "id": "COMMS.GROUND_POWER_OFF",
+      "description": "Request ground crew disconnect external power",
+      "phrases": [
+        "disconnect power",
+        "power off"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleElecPower"
+    },
+    {
+      "id": "COMMS.GROUND_POWER_ON",
+      "description": "Request ground crew connect external power",
+      "phrases": [
+        "connect power",
+        "power on"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundToggleElecPower"
+    },
+    {
+      "id": "COMMS.GROUND_REARM",
+      "description": "Request ground crew rearm aircraft",
+      "phrases": [
+        "request rearming",
+        "reload weapons"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestRearming"
+    },
+    {
+      "id": "COMMS.GROUND_REPAIR",
+      "description": "Request ground crew repair aircraft",
+      "phrases": [
+        "request repair",
+        "repair aircraft"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundRepair"
+    },
+    {
+      "id": "COMMS.GROUND_SALUTE",
+      "description": "Request ground crew salute",
+      "phrases": [
+        "salute"
+      ],
+      "vaicom_slug": "wMsgLeaderGroundGestureSalut"
+    }
+  ]
+}

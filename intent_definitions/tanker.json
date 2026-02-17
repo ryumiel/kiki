@@ -1,0 +1,41 @@
+{
+  "recipient_class": "Tanker",
+  "intents": [
+    {
+      "id": "COMMS.TANKER_ABORT_REFUEL",
+      "description": "Abort Refuel",
+      "phrases": ["abort refuel", "breakaway", "returning observation"],
+      "vaicom_slug": "wMsgLeaderAbortRefueling"
+    },
+    {
+      "id": "COMMS.TANKER_INTENT_TO_REFUEL",
+      "description": "Intent to Refuel",
+      "phrases": ["approaching for refuel", "approaching nose cold", "approaching switches safe"],
+      "vaicom_slug": "wMsgLeaderIntentToRefuel"
+    },
+    {
+      "id": "COMMS.TANKER_READY_PRECONTACT",
+      "description": "Ready for precontact position",
+      "phrases": ["astern centre", "astern left", "astern right", "ready precontact"],
+      "vaicom_slug": "wMsgLeaderRefuelingReadyPre"
+    },
+    {
+      "id": "COMMS.TANKER_REFUELING_COMPLETE",
+      "description": "Refueling complete, departing tanker",
+      "phrases": ["fuel is good", "stop fuel", "stop refueling"],
+      "vaicom_slug": "wMsgLeaderRefuelingDone"
+    },
+    {
+      "id": "COMMS.TANKER_REQUEST_REFUEL",
+      "description": "Request refueling from tanker",
+      "phrases": ["request refuel from tanker", "request tanker refuel"],
+      "vaicom_slug": "wMsgLeaderRefueling"
+    },
+    {
+      "id": "COMMS.TANKER_STOP_REFUELING",
+      "description": "Stop Refueling",
+      "phrases": ["done refueling", "refueling complete"],
+      "vaicom_slug": "wMsgLeaderStopRefueling"
+    }
+  ]
+}
