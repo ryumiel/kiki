@@ -24,16 +24,11 @@
        "additionalProperties": false,
        "properties": {
          "kinematics": { "$ref": "#/$defs/snapshotKinematics" },
-         "config": { "type": "object", "additionalProperties": true },
-         "radio": { "type": "object", "additionalProperties": true },
          "phase": { "type": "string" },
-         "phase_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-         "controls": { "$ref": "#/$defs/snapshotFlightControls" },
-         "armament": { "$ref": "#/$defs/snapshotArmament" },
-         "warnings": { "$ref": "#/$defs/snapshotWarnings" }
+         "phase_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
        },
-       "required": ["kinematics", "config", "radio", "phase", "phase_confidence"]
-     },
+       "required": ["kinematics", "phase", "phase_confidence"]
+      },
     "comms": {
       "type": ["object", "null"],
       "additionalProperties": false,
