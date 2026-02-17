@@ -106,7 +106,7 @@ function ValueRenderer({ value, depth }: ValueRendererProps) {
   }
 
   if (typeof value === 'string') {
-    return <span className="state-value string">"{value}"</span>;
+    return <span className="state-value string">{value}</span>;
   }
 
   if (Array.isArray(value)) {
