@@ -66,6 +66,7 @@ pub struct SnapshotFlightControls {
     pub spoiler_il: Option<f32>,
     pub spoiler_ir: Option<f32>,
     pub wing_sweep_emergency: Option<u16>,
+    pub weight_on_wheels: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

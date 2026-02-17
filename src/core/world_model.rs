@@ -250,6 +250,12 @@ impl WorldModel {
             right_down: telemetry.gear.right_down,
         }));
 
+        if let Some(v) = telemetry.weight_on_wheels {
+            self.snapshot_v2.controls.weight_on_wheels = Some(v);
+        } else if let Some(v) = self.snapshot.config.weight_on_wheels {
+            self.snapshot_v2.controls.weight_on_wheels = Some(v);
+        }
+
         if let Some(v) = telemetry.warn_bingo {
             self.snapshot_v2
                 .warnings
@@ -584,7 +590,7 @@ impl WorldModel {
             radio_freqs_khz,
             recipients_on_active_freq: self.resolve_recipients_on_active_freq_for(active_tx),
             all_recipients,
-            weight_on_wheels: self.snapshot.config.weight_on_wheels,
+            weight_on_wheels: self.snapshot_v2.controls.weight_on_wheels,
         }
     }
 
@@ -1637,5 +1643,34 @@ mod tests {
         model.update_from_lua_telemetry(&payload);
 
         assert_eq!(model.snapshot_v2.armament.cannon_shells, Some(480));
+    }
+
+    #[test]
+    fn test_validation_context_uses_v2() {
+        let mut model = WorldModel::default();
+
+        let mut telemetry = F14Telemetry::default();
+        telemetry.weight_on_wheels = Some(true);
+
+        model.update_from_telemetry(ContextSnapshot::default(), &telemetry);
+
+        let ctx = model.validation_context();
+        assert_eq!(
+            ctx.weight_on_wheels,
+            Some(true),
+            "validation_context should read weight_on_wheels from v2 snapshot"
+        );
+
+        let mut telemetry_gear_up = F14Telemetry::default();
+        telemetry_gear_up.weight_on_wheels = Some(false);
+
+        model.update_from_telemetry(ContextSnapshot::default(), &telemetry_gear_up);
+
+        let ctx = model.validation_context();
+        assert_eq!(
+            ctx.weight_on_wheels,
+            Some(false),
+            "validation_context should reflect updated v2 value"
+        );
     }
 }
