@@ -1,0 +1,264 @@
+//! Speech recognition backend trait and types.
+//!
+//! This module defines the core abstraction for speech recognition engines (e.g., Vosk).
+//! It provides a trait-based interface that allows pluggable recognition backends,
+//! along with all necessary types for audio input, session management, and recognition outcomes.
+
+pub mod resampler;
+
+use std::fmt;
+use uuid::Uuid;
+
+/// Recipient classification for grammar selection and intent routing.
+///
+/// These 7 categories map to distinct communication contexts in DCS World.
+/// Used to select the appropriate grammar/intent set during speech recognition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecipientClass {
+    /// Air Traffic Control (ATC) — ground-based air traffic services
+    ATC,
+    /// Carrier — ship-based air operations (LSO, Paddles)
+    Carrier,
+    /// AWACS — airborne warning and control system
+    AWACS,
+    /// Tanker — aerial refueling aircraft
+    Tanker,
+    /// Flight — wingman/flight lead communication
+    Flight,
+    /// Crew — internal cockpit crew (RIO, WSO)
+    Crew,
+    /// JTAC — Joint Terminal Attack Controller
+    JTAC,
+}
+
+impl fmt::Display for RecipientClass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RecipientClass::ATC => write!(f, "ATC"),
+            RecipientClass::Carrier => write!(f, "Carrier"),
+            RecipientClass::AWACS => write!(f, "AWACS"),
+            RecipientClass::Tanker => write!(f, "Tanker"),
+            RecipientClass::Flight => write!(f, "Flight"),
+            RecipientClass::Crew => write!(f, "Crew"),
+            RecipientClass::JTAC => write!(f, "JTAC"),
+        }
+    }
+}
+
+/// Raw audio chunk in mono PCM16 format at 16 kHz sample rate.
+///
+/// This is the standard input format for speech recognition engines.
+/// Timestamps allow the recognizer to track audio timing for timeout detection.
+#[derive(Debug, Clone)]
+pub struct AudioChunk {
+    /// PCM16 samples (mono, 16-bit signed integers)
+    pub samples: Vec<i16>,
+    /// Timestamp in milliseconds (typically from system clock or DCS telemetry)
+    pub timestamp_ms: u64,
+}
+
+/// Configuration for starting a new recognition session.
+///
+/// Each session is tied to a specific grammar/intent set (via `grammar_id`)
+/// and has a unique identifier for tracking and cleanup.
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    /// Recipient class determining which grammar/intents to use
+    pub grammar_id: RecipientClass,
+    /// Unique session identifier (typically UUID or request ID)
+    pub session_id: String,
+}
+
+/// Opaque handle to an active recognition session.
+///
+/// Used to identify which session audio chunks belong to and which session to end.
+/// Internally may represent a Vosk session ID, thread handle, or other backend-specific state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SessionHandle(pub u64);
+
+impl SessionHandle {
+    /// Create a new session handle from a u64 ID.
+    pub fn new(id: u64) -> Self {
+        SessionHandle(id)
+    }
+
+    /// Create a session handle from a UUID.
+    pub fn from_uuid(uuid: Uuid) -> Self {
+        // Use the first 8 bytes of the UUID as a u64
+        let bytes = uuid.as_bytes();
+        let id = u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]);
+        SessionHandle(id)
+    }
+}
+
+/// Outcome of a speech recognition session.
+///
+/// Represents the final result after audio has been processed.
+/// Can be a recognized intent, unknown speech, timeout, resource exhaustion, or error.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecognitionOutcome {
+    /// Successfully recognized an intent.
+    Intent {
+        /// Intent identifier (e.g., "COMMS.TANKER_REQUEST_REFUEL")
+        id: String,
+        /// Confidence score (0.0 to 1.0)
+        confidence: f32,
+        /// Raw transcribed text from the recognizer
+        raw_text: String,
+    },
+    /// Audio was processed but no intent matched.
+    Unknown {
+        /// Raw transcribed text (if available)
+        raw_text: String,
+    },
+    /// Session exceeded time limit without producing output.
+    Timeout,
+    /// Recognizer is overloaded and cannot process more sessions.
+    Overloaded,
+    /// Unrecoverable error during recognition.
+    Error(String),
+}
+
+impl fmt::Display for RecognitionOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RecognitionOutcome::Intent {
+                id,
+                confidence,
+                raw_text,
+            } => write!(
+                f,
+                "Intent({}, confidence={:.2}, text=\"{}\")",
+                id, confidence, raw_text
+            ),
+            RecognitionOutcome::Unknown { raw_text } => {
+                write!(f, "Unknown(\"{}\")", raw_text)
+            }
+            RecognitionOutcome::Timeout => write!(f, "Timeout"),
+            RecognitionOutcome::Overloaded => write!(f, "Overloaded"),
+            RecognitionOutcome::Error(msg) => write!(f, "Error({})", msg),
+        }
+    }
+}
+
+/// Trait for pluggable speech recognition backends.
+///
+/// Implementations (e.g., VoskInProcess, VoskRemote) handle the actual recognition logic.
+/// The trait uses simple `Result<T, String>` for error handling to keep the interface lightweight.
+///
+/// # Lifecycle
+/// 1. Call `start_session()` to initialize a session with a specific grammar
+/// 2. Call `push_audio()` one or more times to feed audio chunks
+/// 3. Call `end_session()` to finalize and get the recognition result
+///
+/// # Thread Safety
+/// Implementations must be `Send + 'static` to work across async boundaries.
+pub trait RecognizerBackend: Send + 'static {
+    /// Start a new recognition session.
+    ///
+    /// # Arguments
+    /// * `config` - Session configuration (grammar, session ID)
+    ///
+    /// # Returns
+    /// * `Ok(SessionHandle)` - Opaque handle for subsequent audio pushes
+    /// * `Err(String)` - Error message if session cannot be created
+    fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String>;
+
+    /// Push an audio chunk to an active session.
+    ///
+    /// # Arguments
+    /// * `session` - Handle from `start_session()`
+    /// * `chunk` - Audio data (mono PCM16 @ 16 kHz)
+    ///
+    /// # Returns
+    /// * `Ok(())` - Audio accepted
+    /// * `Err(String)` - Error (e.g., session not found, buffer full)
+    fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), String>;
+
+    /// End a session and retrieve the recognition result.
+    ///
+    /// # Arguments
+    /// * `session` - Handle from `start_session()`
+    ///
+    /// # Returns
+    /// * `Ok(RecognitionOutcome)` - Final recognition result
+    /// * `Err(String)` - Error (e.g., session not found)
+    fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_recipient_class_display() {
+        assert_eq!(RecipientClass::ATC.to_string(), "ATC");
+        assert_eq!(RecipientClass::Carrier.to_string(), "Carrier");
+        assert_eq!(RecipientClass::AWACS.to_string(), "AWACS");
+        assert_eq!(RecipientClass::Tanker.to_string(), "Tanker");
+        assert_eq!(RecipientClass::Flight.to_string(), "Flight");
+        assert_eq!(RecipientClass::Crew.to_string(), "Crew");
+        assert_eq!(RecipientClass::JTAC.to_string(), "JTAC");
+    }
+
+    #[test]
+    fn test_session_handle_new() {
+        let handle = SessionHandle::new(42);
+        assert_eq!(handle.0, 42);
+    }
+
+    #[test]
+    fn test_session_handle_from_uuid() {
+        let uuid = Uuid::new_v4();
+        let handle = SessionHandle::from_uuid(uuid);
+        // Just verify it doesn't panic and produces a valid handle
+        assert_eq!(handle, SessionHandle(handle.0));
+    }
+
+    #[test]
+    fn test_recognition_outcome_display() {
+        let intent = RecognitionOutcome::Intent {
+            id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
+            confidence: 0.95,
+            raw_text: "request refuel".to_string(),
+        };
+        assert!(intent.to_string().contains("COMMS.TANKER_REQUEST_REFUEL"));
+        assert!(intent.to_string().contains("0.95"));
+
+        let unknown = RecognitionOutcome::Unknown {
+            raw_text: "unclear".to_string(),
+        };
+        assert!(unknown.to_string().contains("Unknown"));
+
+        let timeout = RecognitionOutcome::Timeout;
+        assert_eq!(timeout.to_string(), "Timeout");
+
+        let overloaded = RecognitionOutcome::Overloaded;
+        assert_eq!(overloaded.to_string(), "Overloaded");
+
+        let error = RecognitionOutcome::Error("test error".to_string());
+        assert!(error.to_string().contains("Error"));
+    }
+
+    #[test]
+    fn test_audio_chunk_creation() {
+        let chunk = AudioChunk {
+            samples: vec![0, 100, -100, 32767],
+            timestamp_ms: 1000,
+        };
+        assert_eq!(chunk.samples.len(), 4);
+        assert_eq!(chunk.timestamp_ms, 1000);
+    }
+
+    #[test]
+    fn test_session_config_creation() {
+        let config = SessionConfig {
+            grammar_id: RecipientClass::ATC,
+            session_id: "test-session-123".to_string(),
+        };
+        assert_eq!(config.grammar_id, RecipientClass::ATC);
+        assert_eq!(config.session_id, "test-session-123");
+    }
+}
