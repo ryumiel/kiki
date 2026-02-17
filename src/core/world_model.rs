@@ -3,7 +3,9 @@ use std::time::Instant;
 use tokio::sync::watch;
 
 use crate::context::ContextSnapshot;
-use crate::core::context_v2::{ContextSnapshotV2, GearState as SnapshotGearState, PowerState};
+use crate::core::context_v2::{
+    update_phase_v2, ContextSnapshotV2, GearState as SnapshotGearState, PowerState,
+};
 use crate::core::frequency::normalize_freq_to_mhz;
 use crate::core::transcript::TranscriptBuffer;
 use crate::dcs_bios::F14Telemetry;
@@ -328,6 +330,10 @@ impl WorldModel {
         self.snapshot_v2.engine_meta.updated_at = Some(now);
         self.snapshot_v2.kinematics_meta.source = Some(SOURCE_DCS_BIOS.to_string());
         self.snapshot_v2.kinematics_meta.updated_at = Some(now);
+
+        let (phase, confidence) = update_phase_v2(&self.snapshot_v2);
+        self.snapshot_v2.phase = phase;
+        self.snapshot_v2.phase_confidence = confidence;
     }
 
     fn update_lua_sections(&mut self, payload: &TelemetryPayload) {
@@ -398,6 +404,10 @@ impl WorldModel {
         self.snapshot_v2.kinematics_meta.updated_at = Some(now);
         self.snapshot_v2.identity_meta.source = Some(SOURCE_DCS_LUA.to_string());
         self.snapshot_v2.identity_meta.updated_at = Some(now);
+
+        let (phase, confidence) = update_phase_v2(&self.snapshot_v2);
+        self.snapshot_v2.phase = phase;
+        self.snapshot_v2.phase_confidence = confidence;
     }
 
     pub fn update_from_vaicom_state(&mut self, state: &VaicomState) {
@@ -1360,6 +1370,73 @@ mod tests {
         model.update_bios_sections(&telemetry);
 
         assert_eq!(model.snapshot_v2.power_state, PowerState::Unknown);
+    }
+
+    #[test]
+    fn test_v2_phase_computed_after_bios_update() {
+        let mut model = WorldModel::default();
+        let telemetry = F14Telemetry {
+            gun_rate_high: Some(false),
+            gun_rate_low: Some(false),
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(telemetry_snapshot(), &telemetry);
+
+        assert_eq!(model.snapshot_v2.phase, FlightPhase::Startup);
+        assert!(
+            model.snapshot_v2.phase_confidence >= 0.8,
+            "phase confidence should be computed after BIOS update"
+        );
+    }
+
+    #[test]
+    fn test_v2_cold_dark_phase_is_startup() {
+        let mut model = WorldModel::default();
+        let telemetry = F14Telemetry {
+            gun_rate_high: Some(false),
+            gun_rate_low: Some(false),
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(telemetry_snapshot(), &telemetry);
+
+        assert_eq!(model.snapshot_v2.power_state, PowerState::Unpowered);
+        assert_eq!(model.snapshot_v2.phase, FlightPhase::Startup);
+        assert!(
+            model.snapshot_v2.phase_confidence >= 0.8,
+            "cold-dark startup phase should have high confidence"
+        );
+    }
+
+    #[test]
+    fn test_v2_approach_phase_detected() {
+        let mut model = WorldModel::default();
+        let mut snapshot = telemetry_snapshot();
+        snapshot.config.gear_down = Some(false);
+
+        let bios_telemetry = F14Telemetry {
+            gun_rate_high: Some(true),
+            gun_rate_low: Some(false),
+            airspeed_normalized: Some(180.0 / 850.0),
+            altitude_ft: Some(12_000.0),
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(snapshot, &bios_telemetry);
+        model.snapshot_v2.phase = FlightPhase::Startup;
+        model.snapshot_v2.phase_confidence = 0.0;
+
+        model.update_from_lua_telemetry(&TelemetryPayload {
+            mach_number: Some(0.65),
+            ..Default::default()
+        });
+
+        assert_eq!(model.snapshot_v2.phase, FlightPhase::Enroute);
+        assert!(
+            model.snapshot_v2.phase_confidence > 0.0,
+            "phase should be recomputed after Lua update"
+        );
     }
 
     /// Task 14: Verify dual-emit bridge — v1 snapshot stays intact when Lua
