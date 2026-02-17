@@ -164,14 +164,14 @@ impl DcsLuaClient {
                             match IncomingMessage::parse(trimmed) {
                                 Ok(IncomingMessage::Event(event)) => {
                                     // Resolve pending commands for Response events
-                                    if let DcsEvent::Response(ref response) = event {
+                                    if let DcsEvent::Response(ref response) = *event {
                                         let id = response.id.clone();
                                         let pending = self.pending_commands.read().await;
                                         if let Some(tx) = pending.get(&id) {
                                             let _ = tx.send(response.clone()).await;
                                         }
                                     }
-                                    let _ = self.event_tx.send(event).await;
+                                    let _ = self.event_tx.send(*event).await;
                                 }
                                 Ok(IncomingMessage::Response(response)) => {
                                     let id = response.id.clone();

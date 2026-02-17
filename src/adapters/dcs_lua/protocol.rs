@@ -71,7 +71,7 @@ pub enum DcsEvent {
     MissionChange { payload: MissionChangePayload },
     SimulationStop { payload: serde_json::Value },
     Message { payload: MessagePayload },
-    Telemetry { payload: TelemetryPayload },
+    Telemetry { payload: Box<TelemetryPayload> },
     Response(DcsResponse),
 }
 
@@ -154,14 +154,14 @@ pub struct TelemetryPayload {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum IncomingMessage {
-    Event(DcsEvent),
+    Event(Box<DcsEvent>),
     Response(DcsResponse),
 }
 
 impl IncomingMessage {
     pub fn parse(json: &str) -> Result<Self, serde_json::Error> {
         if let Ok(event) = serde_json::from_str::<DcsEvent>(json) {
-            return Ok(IncomingMessage::Event(event));
+            return Ok(IncomingMessage::Event(Box::new(event)));
         }
         let response = serde_json::from_str::<DcsResponse>(json)?;
         Ok(IncomingMessage::Response(response))

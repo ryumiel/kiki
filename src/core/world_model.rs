@@ -241,14 +241,12 @@ impl WorldModel {
             left_down: down,
             right_down: down,
         });
-        self.snapshot_v2.controls.gear = gear_state.or_else(|| {
-            Some(SnapshotGearState {
-                lever_down: telemetry.gear.lever_down,
-                nose_down: telemetry.gear.nose_down,
-                left_down: telemetry.gear.left_down,
-                right_down: telemetry.gear.right_down,
-            })
-        });
+        self.snapshot_v2.controls.gear = gear_state.or(Some(SnapshotGearState {
+            lever_down: telemetry.gear.lever_down,
+            nose_down: telemetry.gear.nose_down,
+            left_down: telemetry.gear.left_down,
+            right_down: telemetry.gear.right_down,
+        }));
 
         if let Some(v) = telemetry.warn_bingo {
             self.snapshot_v2

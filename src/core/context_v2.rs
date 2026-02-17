@@ -111,20 +111,11 @@ pub enum PowerState {
     Running,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct SectionMeta {
     pub source: Option<String>,
     #[serde(skip)]
     pub updated_at: Option<Instant>,
-}
-
-impl Default for SectionMeta {
-    fn default() -> Self {
-        Self {
-            source: None,
-            updated_at: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

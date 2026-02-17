@@ -1114,7 +1114,7 @@ async fn run_dcs_lua_client(
                     .await;
             }
             DcsEvent::Telemetry { payload } => {
-                if let Err(e) = telemetry_tx.send(payload).await {
+                if let Err(e) = telemetry_tx.send(*payload).await {
                     eprintln!("[DCS-Lua] Failed to send telemetry: {}", e);
                 }
             }
