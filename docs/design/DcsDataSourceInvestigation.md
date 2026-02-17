@@ -405,7 +405,7 @@ No input-only command controls are included.
 |---|---|---|
 | Always APIs | n/a (always exported) | `LoGetModelTime`, `LoGetAltitude`, `LoGetPilotName`, `LoGetMissionStartTime`, `LoGetNameByType` |
 | Ownship export | `server.advanced.allow_ownship_export` | `LoGetIndicatedAirSpeed`, `LoGetMachNumber`, `LoGetEngineInfo`, `LoGetPayloadInfo`, `LoGetAccelerationUnits`, `LoGetSelfData` |
-| Object export | `server.advanced.allow_object_export` | `LoGetWorldObjects`, `LoGetObjectById` (excluded from this document) |
+| Object export | `server.advanced.allow_object_export` | Object enumeration APIs — excluded from this document (see Out of Scope) |
 | Sensor export | `server.advanced.allow_sensor_export` | radar/sensor APIs (not required for this matrix) |
 
 ### Per-API Classification
