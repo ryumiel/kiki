@@ -252,31 +252,31 @@ impl WorldModel {
             self.snapshot_v2
                 .warnings
                 .warnings
-                .insert("warn_bingo".to_string(), v);
+                .insert("bingo".to_string(), v);
         }
         if let Some(v) = telemetry.warn_lgen {
             self.snapshot_v2
                 .warnings
                 .warnings
-                .insert("warn_lgen".to_string(), v);
+                .insert("lgen".to_string(), v);
         }
         if let Some(v) = telemetry.warn_rgen {
             self.snapshot_v2
                 .warnings
                 .warnings
-                .insert("warn_rgen".to_string(), v);
+                .insert("rgen".to_string(), v);
         }
         if let Some(v) = telemetry.warn_fuel_low_l {
             self.snapshot_v2
                 .warnings
                 .warnings
-                .insert("warn_fuel_low_l".to_string(), v);
+                .insert("fuel_low_l".to_string(), v);
         }
         if let Some(v) = telemetry.warn_fuel_low_r {
             self.snapshot_v2
                 .warnings
                 .warnings
-                .insert("warn_fuel_low_r".to_string(), v);
+                .insert("fuel_low_r".to_string(), v);
         }
 
         if let Some(v) = telemetry.engine_rpm_l {
@@ -1474,5 +1474,36 @@ mod tests {
             std::ptr::eq(model.get_snapshot_v2(), &model.snapshot_v2),
             "get_snapshot_v2() must return a reference to the internal snapshot_v2 field"
         );
+    }
+
+    #[test]
+    fn test_warnings_use_canonical_keys() {
+        let mut model = WorldModel::default();
+        let telemetry = F14Telemetry {
+            warn_bingo: Some(true),
+            warn_lgen: Some(false),
+            warn_rgen: Some(true),
+            warn_fuel_low_l: Some(false),
+            warn_fuel_low_r: Some(true),
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(ContextSnapshot::default(), &telemetry);
+
+        let warnings = &model.snapshot_v2.warnings.warnings;
+        
+        // Verify canonical bare names are used (not "warn_" prefixed)
+        assert_eq!(warnings.get("bingo"), Some(&true), "bingo key should be present with value true");
+        assert_eq!(warnings.get("lgen"), Some(&false), "lgen key should be present with value false");
+        assert_eq!(warnings.get("rgen"), Some(&true), "rgen key should be present with value true");
+        assert_eq!(warnings.get("fuel_low_l"), Some(&false), "fuel_low_l key should be present with value false");
+        assert_eq!(warnings.get("fuel_low_r"), Some(&true), "fuel_low_r key should be present with value true");
+        
+        // Verify old prefixed keys are NOT present
+        assert!(warnings.get("warn_bingo").is_none(), "warn_bingo (prefixed) should not exist");
+        assert!(warnings.get("warn_lgen").is_none(), "warn_lgen (prefixed) should not exist");
+        assert!(warnings.get("warn_rgen").is_none(), "warn_rgen (prefixed) should not exist");
+        assert!(warnings.get("warn_fuel_low_l").is_none(), "warn_fuel_low_l (prefixed) should not exist");
+        assert!(warnings.get("warn_fuel_low_r").is_none(), "warn_fuel_low_r (prefixed) should not exist");
     }
 }
