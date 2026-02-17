@@ -44,6 +44,29 @@ pub fn run_status(client: &CoreClient, raw_json: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn has_any_value(obj: &serde_json::Value, keys: &[&str]) -> bool {
+    keys.iter().any(|k| !obj[*k].is_null())
+}
+
+fn print_engine_side(label: &str, data: &serde_json::Value, ab_key: &str) {
+    let mut parts = Vec::new();
+    if let Some(rpm) = data["rpm_pct"].as_f64() {
+        parts.push(format!("RPM {:.1}%", rpm));
+    }
+    if let Some(tit) = data["tit_c"].as_f64() {
+        parts.push(format!("TIT {:.0}\u{00B0}C", tit));
+    }
+    if let Some(noz) = data["nozzle_pos"].as_f64() {
+        parts.push(format!("Nozzle {:.2}", noz));
+    }
+    if data[ab_key].as_bool() == Some(true) {
+        parts.push("A/B".to_string());
+    }
+    if !parts.is_empty() {
+        println!("  {:<6} {}", label, parts.join(" | "));
+    }
+}
+
 fn print_unified_state(state: &serde_json::Value) {
     let version = state["version"].as_str().unwrap_or("?");
     let revision = state["revision"].as_u64().unwrap_or(0);
@@ -74,6 +97,19 @@ fn print_unified_state(state: &serde_json::Value) {
         println!("  {:<14} {}", label, status);
     }
 
+    // Identity
+    let identity = &state["identity"];
+    if has_any_value(identity, &["aircraft_type", "pilot_name"]) {
+        println!("\nIdentity:");
+        if let Some(ac) = identity["aircraft_type"].as_str() {
+            println!("  Aircraft: {}", ac);
+        }
+        if let Some(name) = identity["pilot_name"].as_str() {
+            println!("  Pilot: {}", name);
+        }
+    }
+
+    // Flight phase + kinematics
     let snap = &state["snapshot"];
     let phase = snap["phase"].as_str().unwrap_or("unknown");
     let confidence = snap["phase_confidence"].as_f64().unwrap_or(0.0);
@@ -81,26 +117,137 @@ fn print_unified_state(state: &serde_json::Value) {
     println!("  Phase: {} ({:.0}%)", phase, confidence * 100.0);
 
     let kin = &snap["kinematics"];
-    if let Some(ias) = kin["indicated_airspeed_kt"].as_f64() {
-        println!("  Airspeed: {:.0} kt", ias);
+    if let Some(ias) = kin["ias_kts"].as_f64() {
+        println!("  IAS: {:.0} kt", ias);
     }
     if let Some(alt) = kin["altitude_ft"].as_f64() {
         println!("  Altitude: {:.0} ft", alt);
     }
-
-    if let Some(radio) = snap["radio"].as_object() {
-        let sel = radio
-            .get("selected")
-            .and_then(|v| v.as_str())
-            .unwrap_or("?");
-        let freq = radio
-            .get("frequency_mhz")
-            .and_then(|v| v.as_f64())
-            .map(|f| format!("{:.3} MHz", f))
-            .unwrap_or_else(|| "?".into());
-        println!("  Radio: {} @ {}", sel, freq);
+    if let Some(mach) = kin["mach_number"].as_f64() {
+        println!("  Mach: {:.2}", mach);
+    }
+    if let Some(aoa) = kin["aoa_deg"].as_f64() {
+        println!("  AoA: {:.1}\u{00B0}", aoa);
+    }
+    if let Some(g) = kin["g_force"].as_f64() {
+        println!("  G-Force: {:.1}", g);
+    }
+    if let Some(hdg) = kin["heading_rad"].as_f64() {
+        let mut deg = hdg.to_degrees();
+        if deg < 0.0 {
+            deg += 360.0;
+        }
+        println!("  Heading: {:.0}\u{00B0}", deg);
+    }
+    if let Some(ralt) = kin["radar_alt_ft"].as_f64() {
+        println!("  Radar Alt: {:.0} ft", ralt);
     }
 
+    // Engine
+    let engine = &state["engine"];
+    let has_engine = has_any_value(&engine["left"], &["rpm_pct", "tit_c"])
+        || has_any_value(&engine["right"], &["rpm_pct", "tit_c"]);
+    if has_engine {
+        println!("\nEngine:");
+        print_engine_side("Left:", &engine["left"], "afterburner_l");
+        print_engine_side("Right:", &engine["right"], "afterburner_r");
+    }
+
+    // Fuel
+    let fuel = &state["fuel"];
+    if has_any_value(fuel, &["internal_kg", "total_lbs"]) {
+        println!("\nFuel:");
+        let mut line1 = Vec::new();
+        if let Some(v) = fuel["internal_kg"].as_f64() {
+            line1.push(format!("Internal: {:.0} kg", v));
+        }
+        if let Some(v) = fuel["external_kg"].as_f64() {
+            line1.push(format!("External: {:.0} kg", v));
+        }
+        if !line1.is_empty() {
+            println!("  {}", line1.join(" | "));
+        }
+        let mut line2 = Vec::new();
+        if let Some(v) = fuel["total_lbs"].as_f64() {
+            line2.push(format!("Total: {:.0} lbs", v));
+        }
+        if let Some(v) = fuel["bingo_lbs"].as_f64() {
+            line2.push(format!("Bingo: {:.0} lbs", v));
+        }
+        if !line2.is_empty() {
+            println!("  {}", line2.join(" | "));
+        }
+        let mut warns = Vec::new();
+        if fuel["warn_bingo"].as_bool() == Some(true) {
+            warns.push("BINGO");
+        }
+        if fuel["warn_fuel_low_l"].as_bool() == Some(true) {
+            warns.push("FUEL LOW L");
+        }
+        if fuel["warn_fuel_low_r"].as_bool() == Some(true) {
+            warns.push("FUEL LOW R");
+        }
+        if !warns.is_empty() {
+            println!("  Warnings: {}", warns.join(", "));
+        }
+    }
+
+    // Systems
+    let sys = &state["systems"];
+    if has_any_value(
+        sys,
+        &["hyd_press_comb", "gen_l_sw", "afcs_pitch", "master_caution"],
+    ) {
+        println!("\nSystems:");
+        if let Some(v) = sys["hyd_press_comb"].as_f64() {
+            println!("  Hyd Combined: {:.0} psi", v);
+        }
+        let gen_l = sys["gen_l_sw"].as_bool();
+        let gen_r = sys["gen_r_sw"].as_bool();
+        if gen_l.is_some() || gen_r.is_some() {
+            let l = if gen_l == Some(true) { "ON" } else { "OFF" };
+            let r = if gen_r == Some(true) { "ON" } else { "OFF" };
+            println!("  Generators: L {} | R {}", l, r);
+        }
+        let afcs_p = sys["afcs_pitch"].as_bool();
+        let afcs_r = sys["afcs_roll"].as_bool();
+        if afcs_p.is_some() || afcs_r.is_some() {
+            let p = if afcs_p == Some(true) { "ON" } else { "OFF" };
+            let r = if afcs_r == Some(true) { "ON" } else { "OFF" };
+            println!("  AFCS: Pitch {} | Roll {}", p, r);
+        }
+        if sys["master_caution"].as_bool() == Some(true) {
+            println!("  MASTER CAUTION");
+        }
+        if sys["master_arm"].as_bool() == Some(true) {
+            println!("  Master Arm: ON");
+        }
+    }
+
+    // Controls
+    let ctrl = &state["controls"];
+    if has_any_value(ctrl, &["weight_on_wheels", "flaps_normalized", "hook_down"])
+        || !ctrl["gear"].is_null()
+    {
+        println!("\nControls:");
+        if let Some(wow) = ctrl["weight_on_wheels"].as_bool() {
+            println!("  Weight on Wheels: {}", if wow { "YES" } else { "NO" });
+        }
+        if let Some(gear) = ctrl["gear"].as_object() {
+            let lever = gear.get("lever_down").and_then(|v| v.as_bool());
+            if let Some(down) = lever {
+                println!("  Gear: {}", if down { "DOWN" } else { "UP" });
+            }
+        }
+        if let Some(flaps) = ctrl["flaps_normalized"].as_f64() {
+            println!("  Flaps: {:.0}%", flaps * 100.0);
+        }
+        if let Some(hook) = ctrl["hook_down"].as_bool() {
+            println!("  Hook: {}", if hook { "DOWN" } else { "UP" });
+        }
+    }
+
+    // Comms
     if let Some(comms) = state["comms"].as_object() {
         println!("\nComms:");
         if let Some(mission) = comms.get("mission").and_then(|v| v.as_object()) {

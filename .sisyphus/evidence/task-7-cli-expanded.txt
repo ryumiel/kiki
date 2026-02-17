@@ -1,0 +1,7 @@
+Build verification: cargo build --bin naval-aviation-core
+Result: SUCCESS
+
+warning: field `last_seen_at` is never read (pre-existing, in server.rs)
+Finished `dev` profile [unoptimized + debuginfo] target(s)
+
+No errors. Only pre-existing warning in server.rs (not in core_client.rs).

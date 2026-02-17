@@ -1,0 +1,9 @@
+Grep: snapshot.*config|snapshot["config"] in src/cli/core_client.rs
+Result: 0 matches
+
+No references to snapshot.config or snapshot["config"] in CLI output parsing.
+All data now read from top-level v2 sections (state["engine"], state["fuel"], etc.)
+and snapshot.kinematics (state["snapshot"]["kinematics"]).
+
+Removed: snapshot["radio"] reading (lines 91-102 of old code).
+Fixed: kin["indicated_airspeed_kt"] -> kin["ias_kts"] (matching SnapshotKinematics field name).
