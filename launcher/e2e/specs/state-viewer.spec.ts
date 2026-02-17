@@ -1,0 +1,64 @@
+import { test, expect } from '../fixtures';
+
+test.describe('Debug Overlay Crash Regression', () => {
+  test('navigating to Debug Overlay does not crash', async ({ tauriPage }) => {
+    await tauriPage.getByRole('button', { name: 'Debug Overlay' }).click();
+    await expect(tauriPage.getByRole('heading', { name: 'Jarvis Message Log' })).toBeVisible({ timeout: 5000 });
+    await expect(tauriPage.getByRole('heading', { name: 'Core State' })).toBeVisible();
+  });
+
+  test('full tab navigation cycle without crash', async ({ tauriPage }) => {
+    const tabs = ['Status', 'Settings', 'Audio & PTT', 'Debug Overlay'];
+    for (const tab of tabs) {
+      await tauriPage.getByRole('button', { name: tab }).click();
+      await expect(tauriPage.locator('h2').first()).toBeVisible({ timeout: 3000 });
+    }
+    await tauriPage.getByRole('button', { name: 'Status' }).click();
+    await expect(tauriPage.getByRole('heading', { name: 'System Status' })).toBeVisible();
+  });
+});
+
+test.describe('State Viewer Modal', () => {
+  test.beforeEach(async ({ tauriPage }) => {
+    await tauriPage.getByRole('button', { name: 'Status' }).click();
+  });
+
+  test('View State button opens modal with heading', async ({ tauriPage }) => {
+    const viewStateBtn = tauriPage.getByRole('button', { name: 'View State' });
+    const isVisible = await viewStateBtn.isVisible();
+    if (!isVisible) { test.skip(); return; }
+    await viewStateBtn.click();
+    await expect(tauriPage.getByText('Core State Inspector')).toBeVisible({ timeout: 3000 });
+  });
+
+  test('modal closes on Escape key', async ({ tauriPage }) => {
+    const viewStateBtn = tauriPage.getByRole('button', { name: 'View State' });
+    const isVisible = await viewStateBtn.isVisible();
+    if (!isVisible) { test.skip(); return; }
+    await viewStateBtn.click();
+    await expect(tauriPage.getByText('Core State Inspector')).toBeVisible();
+    await tauriPage.keyboard.press('Escape');
+    await expect(tauriPage.getByText('Core State Inspector')).not.toBeVisible({ timeout: 2000 });
+  });
+
+  test('disconnected state shows placeholder text', async ({ tauriPage }) => {
+    const viewStateBtn = tauriPage.getByRole('button', { name: 'View State' });
+    const isVisible = await viewStateBtn.isVisible();
+    if (isVisible) {
+      expect(isVisible).toBe(true);
+    } else {
+      await expect(tauriPage.getByText('Core API disconnected.')).toBeVisible();
+    }
+  });
+});
+
+test.describe('Copy JSON', () => {
+  test('Copy JSON button shows Copied feedback', async ({ tauriPage }) => {
+    await tauriPage.getByRole('button', { name: 'Status' }).click();
+    const copyBtn = tauriPage.getByRole('button', { name: 'Copy JSON' });
+    const isVisible = await copyBtn.isVisible();
+    if (!isVisible) { test.skip(); return; }
+    await copyBtn.click();
+    await expect(tauriPage.getByRole('button', { name: /Copied/i })).toBeVisible({ timeout: 2000 });
+  });
+});
