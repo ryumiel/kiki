@@ -395,6 +395,20 @@ impl WorldModel {
             self.snapshot_v2.identity.mission_start_s = Some(v);
         }
 
+        if let Some(stations) = &payload.weapon_stations {
+            self.snapshot_v2.armament.weapon_stations = stations
+                .iter()
+                .map(|s| crate::core::context_v2::WeaponStation {
+                    index: s.index,
+                    count: s.count,
+                    weapon_name: s.name.clone(),
+                })
+                .collect();
+        }
+        if let Some(shells) = payload.cannon_shells {
+            self.snapshot_v2.armament.cannon_shells = Some(shells as u16);
+        }
+
         let now = std::time::Instant::now();
         self.snapshot_v2.engine_meta.source = Some(SOURCE_DCS_LUA.to_string());
         self.snapshot_v2.engine_meta.updated_at = Some(now);
@@ -404,6 +418,8 @@ impl WorldModel {
         self.snapshot_v2.kinematics_meta.updated_at = Some(now);
         self.snapshot_v2.identity_meta.source = Some(SOURCE_DCS_LUA.to_string());
         self.snapshot_v2.identity_meta.updated_at = Some(now);
+        self.snapshot_v2.armament_meta.source = Some(SOURCE_DCS_LUA.to_string());
+        self.snapshot_v2.armament_meta.updated_at = Some(now);
 
         let (phase, confidence) = update_phase_v2(&self.snapshot_v2);
         self.snapshot_v2.phase = phase;
@@ -653,6 +669,7 @@ fn recipients_by_category(state: &VaicomState) -> HashMap<String, HashMap<u64, R
 mod tests {
     use super::*;
     use crate::context::{AircraftConfig, FlightPhase, Kinematics};
+    use crate::dcs_lua::protocol::WeaponStationPayload;
     use crate::vaicom::chunks::{
         Chunk1Payload, Chunk2Payload, Chunk3Payload, Chunk4Payload, RadioInfo,
     };
@@ -1582,5 +1599,43 @@ mod tests {
         assert!(warnings.get("warn_rgen").is_none(), "warn_rgen (prefixed) should not exist");
         assert!(warnings.get("warn_fuel_low_l").is_none(), "warn_fuel_low_l (prefixed) should not exist");
         assert!(warnings.get("warn_fuel_low_r").is_none(), "warn_fuel_low_r (prefixed) should not exist");
+    }
+
+    #[test]
+    fn test_lua_armament_populates_v2() {
+        let mut model = WorldModel::default();
+        let payload = TelemetryPayload {
+            weapon_stations: Some(vec![
+                WeaponStationPayload {
+                    index: 1,
+                    count: 2,
+                    name: Some("AIM-54C".to_string()),
+                },
+            ]),
+            ..Default::default()
+        };
+
+        model.update_from_lua_telemetry(&payload);
+
+        assert_eq!(model.snapshot_v2.armament.weapon_stations.len(), 1);
+        assert_eq!(model.snapshot_v2.armament.weapon_stations[0].index, 1);
+        assert_eq!(model.snapshot_v2.armament.weapon_stations[0].count, 2);
+        assert_eq!(
+            model.snapshot_v2.armament.weapon_stations[0].weapon_name,
+            Some("AIM-54C".to_string())
+        );
+    }
+
+    #[test]
+    fn test_lua_cannon_shells_in_v2() {
+        let mut model = WorldModel::default();
+        let payload = TelemetryPayload {
+            cannon_shells: Some(480.0),
+            ..Default::default()
+        };
+
+        model.update_from_lua_telemetry(&payload);
+
+        assert_eq!(model.snapshot_v2.armament.cannon_shells, Some(480));
     }
 }
