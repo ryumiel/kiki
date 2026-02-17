@@ -565,7 +565,7 @@ fs::rename(&tmp_path, &result_path)?;
 | `simulate_ptt` | `channel: PttChannel, pressed: bool` | `Result<()>` | Simulate PTT press/release (respects first-press-wins) |
 | `start_agent` / `stop_agent` | - | `Result<()>` | Manage agent-service |
 | `get_process_status` | - | `Vec<ProcessStatus>` | Get service status |
-| `get_core_state` | - | `UnifiedStateResponse` | Returns the full `UnifiedStateResponse` shape (see `src/api/server.rs:84-99`), including `status`, `snapshot`, `comms` (optional), `engine`, `fuel`, `controls`, `systems`, `warnings`, `armament`, `identity`, and `power_state`. Matches the HTTP `/v1/state` endpoint format. |
+| `get_core_state` | - | `UnifiedStateResponse` | Returns the full unified state. Shape defined in `src/api/server.rs:84-99` (`UnifiedStateResponse`). Matches the HTTP `/v1/state` endpoint format. |
 | `show_window` / `hide_window` | - | `()` | Control main window visibility |
 
 ---
