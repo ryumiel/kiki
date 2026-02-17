@@ -255,6 +255,44 @@ function jarvis.sendTelemetry()
             payload.fuel_internal_kg = engine.fuel_internal
             payload.fuel_external_kg = engine.fuel_external
         end
+
+        -- Kinematics group (ownship-gated)
+        local ok, val
+        ok, val = pcall(LoGetAccelerationUnits)
+        if ok and val then
+            payload.g_force = val.y
+        end
+        ok, val = pcall(LoGetSelfData)
+        if ok and val then
+            payload.heading_rad = val.Heading
+            payload.aircraft_type = val.Name
+        end
+        ok, val = pcall(LoGetTrueAirSpeed)
+        if ok then
+            payload.true_airspeed_ms = val
+        end
+        ok, val = pcall(LoGetSlipBallPosition)
+        if ok then
+            payload.slip_ball = val
+        end
+        do -- LoGetADIPitchBankYaw returns (pitch, bank, yaw) as separate values
+            local aok, pitch, bank = pcall(LoGetADIPitchBankYaw)
+            if aok then
+                payload.pitch_rad = pitch
+                payload.bank_rad = bank
+            end
+        end
+    end
+
+    -- Identity group (always-available, outside ownship gate)
+    local ok, val
+    ok, val = pcall(LoGetPilotName)
+    if ok and val then
+        payload.pilot_name = val
+    end
+    ok, val = pcall(LoGetMissionStartTime)
+    if ok and val then
+        payload.mission_start_s = val
     end
 
     return jarvis.send({ type = "telemetry", payload = payload })

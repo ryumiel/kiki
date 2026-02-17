@@ -158,3 +158,17 @@ These names from the investigation doc are WRONG. Always use the runtime-verifie
   - `test_section_meta_tracks_source`
 - Verified no v1 regression: full `world_model` suite and `cargo test --workspace` pass.
 - Evidence: `.sisyphus/evidence/task-7-bios-preserves-lua.txt` and `.sisyphus/evidence/task-7-v1-regression.txt`.
+
+## Task 9: JarvisExport.lua kinematics and identity telemetry groups
+- Added kinematics group (5 APIs) inside `if mp_caps.ownship then` block (lines 259-284):
+  - `LoGetAccelerationUnits()` → `payload.g_force = val.y`
+  - `LoGetSelfData()` → `payload.heading_rad = val.Heading`, `payload.aircraft_type = val.Name`
+  - `LoGetTrueAirSpeed()` → `payload.true_airspeed_ms`
+  - `LoGetSlipBallPosition()` → `payload.slip_ball`
+  - `LoGetADIPitchBankYaw()` → `payload.pitch_rad` (first return), `payload.bank_rad` (second return)
+- Added identity group (2 APIs) OUTSIDE ownship gate (lines 287-296):
+  - `LoGetPilotName()` → `payload.pilot_name`
+  - `LoGetMissionStartTime()` → `payload.mission_start_s`
+- All APIs wrapped in pcall() for safety. Identity fields are always-available per DCS API classification.
+- Manual block-balance syntax verification passed (luac unavailable on Windows). All 11 blocks balanced correctly.
+- Evidence: `.sisyphus/evidence/task-9-syntax.txt` and `.sisyphus/evidence/task-9-identity-always.txt`.
