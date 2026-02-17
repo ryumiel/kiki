@@ -144,11 +144,11 @@ describe("XaiRealtimeClient response lifecycle", () => {
 
   it("close reset: resets response state on websocket close", async () => {
     const eventHandlers: Record<string, (...args: unknown[]) => void> = {};
-    (WebSocket as any).mockImplementationOnce(function () {
-      (this as any).readyState = WebSocket.OPEN;
-      (this as any).send = vi.fn();
-      (this as any).close = vi.fn();
-      (this as any).on = vi.fn(
+    (WebSocket as any).mockImplementationOnce(function (this: any) {
+      this.readyState = WebSocket.OPEN;
+      this.send = vi.fn();
+      this.close = vi.fn();
+      this.on = vi.fn(
         (event: string, cb: (...args: unknown[]) => void) => {
           eventHandlers[event] = cb;
         }
