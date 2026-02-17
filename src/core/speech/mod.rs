@@ -5,6 +5,7 @@
 //! along with all necessary types for audio input, session management, and recognition outcomes.
 
 pub mod audio_buffer;
+pub mod fallback;
 pub mod grammar;
 pub mod orchestrator;
 pub mod resampler;
