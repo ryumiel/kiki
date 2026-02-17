@@ -19,9 +19,103 @@ interface CoreState {
     enabled: boolean;
     connected: boolean;
   };
-  agent: {
+  agent?: {
     connected: boolean;
   };
+  snapshot?: {
+    kinematics?: {
+      ias_kts?: number | null;
+      altitude_ft?: number | null;
+      vs_fpm?: number | null;
+      aoa_deg?: number | null;
+      mach_number?: number | null;
+      tas_ms?: number | null;
+      g_force?: number | null;
+      heading_rad?: number | null;
+      pitch_rad?: number | null;
+      bank_rad?: number | null;
+      slip_ball?: number | null;
+      radar_alt_ft?: number | null;
+    };
+    phase?: string | null;
+    phase_confidence?: number | null;
+  };
+  engine?: {
+    left?: {
+      rpm_pct?: number | null;
+      tit_c?: number | null;
+      ff_kgs?: number | null;
+      rpm_indicated?: number | null;
+      tit_indicated?: number | null;
+      nozzle_pos?: number | null;
+      afterburner_zone?: number | null;
+      afterburner_l?: boolean | null;
+    };
+    right?: {
+      rpm_pct?: number | null;
+      tit_c?: number | null;
+      ff_kgs?: number | null;
+      rpm_indicated?: number | null;
+      tit_indicated?: number | null;
+      nozzle_pos?: number | null;
+      afterburner_zone?: number | null;
+      afterburner_r?: boolean | null;
+    };
+  };
+  fuel?: {
+    total_lbs?: number | null;
+    internal_kg?: number | null;
+    external_kg?: number | null;
+    bingo_lbs?: number | null;
+    warn_bingo?: boolean | null;
+    warn_fuel_low_l?: boolean | null;
+    warn_fuel_low_r?: boolean | null;
+  };
+  controls?: {
+    gear?: {
+      lever_down?: boolean | null;
+      nose_down?: boolean | null;
+      left_down?: boolean | null;
+      right_down?: boolean | null;
+    } | null;
+    flaps_normalized?: number | null;
+    hook_down?: boolean | null;
+    speedbrake_normalized?: number | null;
+    spoiler_il?: number | null;
+    spoiler_ir?: number | null;
+    wing_sweep_emergency?: number | null;
+    weight_on_wheels?: boolean | null;
+  };
+  systems?: {
+    hyd_press_comb?: number | null;
+    hyd_press_fly?: number | null;
+    gen_l_sw?: boolean | null;
+    gen_r_sw?: boolean | null;
+    emerg_gen_sw?: boolean | null;
+    afcs_pitch?: boolean | null;
+    afcs_roll?: boolean | null;
+    master_caution?: boolean | null;
+    master_arm?: boolean | null;
+    gun_rate_high?: boolean | null;
+    gun_rate_low?: boolean | null;
+  };
+  warnings?: {
+    warnings?: Record<string, boolean>;
+  };
+  armament?: {
+    weapon_stations?: Array<{
+      index: number;
+      count: number;
+      weapon_name?: string | null;
+    }>;
+    cannon_shells?: number | null;
+  };
+  identity?: {
+    aircraft_type?: string | null;
+    pilot_name?: string | null;
+    mission_start_s?: number | null;
+  };
+  power_state?: string | null;
 }
 
 export interface AudioDevice {
@@ -502,6 +596,43 @@ function App() {
                 {vaicomStatusLabel}
               </span>
             </div>
+            {coreState?.snapshot?.phase && (
+              <div className="status-item">
+                <span className="label">Flight Phase</span>
+                <span className="value">
+                  {coreState.snapshot.phase}
+                  {coreState.snapshot.phase_confidence !== undefined && coreState.snapshot.phase_confidence !== null
+                    ? ` (${(coreState.snapshot.phase_confidence * 100).toFixed(0)}%)`
+                    : ""}
+                </span>
+              </div>
+            )}
+            {coreState?.snapshot?.kinematics?.ias_kts !== undefined && coreState.snapshot.kinematics.ias_kts !== null && (
+              <div className="status-item">
+                <span className="label">Airspeed</span>
+                <span className="value">{coreState.snapshot.kinematics.ias_kts.toFixed(1)} kts</span>
+              </div>
+            )}
+            {coreState?.snapshot?.kinematics?.altitude_ft !== undefined && coreState.snapshot.kinematics.altitude_ft !== null && (
+              <div className="status-item">
+                <span className="label">Altitude</span>
+                <span className="value">{coreState.snapshot.kinematics.altitude_ft.toFixed(0)} ft</span>
+              </div>
+            )}
+            {coreState?.power_state && (
+              <div className="status-item">
+                <span className="label">Power State</span>
+                <span className="value">{coreState.power_state}</span>
+              </div>
+            )}
+            {coreState?.controls?.weight_on_wheels !== undefined && coreState.controls.weight_on_wheels !== null && (
+              <div className="status-item">
+                <span className="label">Weight on Wheels</span>
+                <span className={`value ${coreState.controls.weight_on_wheels ? "ok" : "warning"}`}>
+                  {coreState.controls.weight_on_wheels ? "On Ground" : "Airborne"}
+                </span>
+              </div>
+            )}
           </div>
         </div>
         
@@ -714,8 +845,8 @@ function App() {
                 </div>
                 <div className="state-row">
                   <span className="key">Agent:</span>
-                  <span className={`val ${coreState.agent.connected ? 'ok' : 'error'}`}>
-                    {coreState.agent.connected ? 'Connected' : 'Disconnected'}
+                  <span className={`val ${coreState.agent?.connected ? 'ok' : 'error'}`}>
+                    {coreState.agent?.connected ? 'Connected' : 'Disconnected'}
                   </span>
                 </div>
               </div>
