@@ -158,9 +158,9 @@ impl WorldModel {
         (model, tx)
     }
 
-    pub fn update_from_telemetry(&mut self, snapshot: ContextSnapshot) {
+    pub fn update_from_telemetry(&mut self, snapshot: ContextSnapshot, telemetry: &F14Telemetry) {
         self.snapshot = snapshot;
-        self.update_bios_sections(&F14Telemetry::default());
+        self.update_bios_sections(telemetry);
         self.touch_source(SOURCE_DCS_BIOS);
         self.bump_revision();
     }
@@ -279,11 +279,43 @@ impl WorldModel {
                 .insert("warn_fuel_low_r".to_string(), v);
         }
 
-        self.snapshot_v2.kinematics.ias_kts = self.snapshot.kinematics.indicated_airspeed_kt;
-        self.snapshot_v2.kinematics.altitude_ft = self.snapshot.kinematics.altitude_ft;
-        self.snapshot_v2.kinematics.vs_fpm = self.snapshot.kinematics.vertical_speed_fpm;
-        self.snapshot_v2.kinematics.aoa_deg = self.snapshot.kinematics.aoa_units;
-        self.snapshot_v2.kinematics.radar_alt_ft = self.snapshot.kinematics.radar_alt_ft;
+        if let Some(v) = telemetry.engine_rpm_l {
+            self.snapshot_v2.engine.left.rpm_indicated = Some(v);
+        }
+        if let Some(v) = telemetry.engine_rpm_r {
+            self.snapshot_v2.engine.right.rpm_indicated = Some(v);
+        }
+        if let Some(v) = telemetry.engine_tit_l {
+            self.snapshot_v2.engine.left.tit_indicated = Some(v);
+        }
+        if let Some(v) = telemetry.engine_tit_r {
+            self.snapshot_v2.engine.right.tit_indicated = Some(v);
+        }
+        if let Some(v) = telemetry.engine_nozzle_l {
+            self.snapshot_v2.engine.left.nozzle_pos = Some(v);
+        }
+        if let Some(v) = telemetry.engine_nozzle_r {
+            self.snapshot_v2.engine.right.nozzle_pos = Some(v);
+        }
+        if let Some(v) = telemetry.afterburner_zone_l {
+            self.snapshot_v2.engine.left.afterburner_zone = Some(v);
+        }
+        if let Some(v) = telemetry.afterburner_zone_r {
+            self.snapshot_v2.engine.right.afterburner_zone = Some(v);
+        }
+
+        if let Some(v) = telemetry.airspeed_normalized {
+            self.snapshot_v2.kinematics.ias_kts = Some(v * 850.0);
+        }
+        if let Some(v) = telemetry.altitude_ft {
+            self.snapshot_v2.kinematics.altitude_ft = Some(v);
+        }
+        if let Some(v) = telemetry.aoa_units {
+            self.snapshot_v2.kinematics.aoa_deg = Some(v * 30.0);
+        }
+        if let Some(v) = telemetry.radar_alt_normalized {
+            self.snapshot_v2.kinematics.radar_alt_ft = Some(v * 5000.0);
+        }
 
         let now = std::time::Instant::now();
         self.snapshot_v2.systems_meta.source = Some(SOURCE_DCS_BIOS.to_string());
@@ -292,6 +324,8 @@ impl WorldModel {
         self.snapshot_v2.controls_meta.updated_at = Some(now);
         self.snapshot_v2.warnings_meta.source = Some(SOURCE_DCS_BIOS.to_string());
         self.snapshot_v2.warnings_meta.updated_at = Some(now);
+        self.snapshot_v2.engine_meta.source = Some(SOURCE_DCS_BIOS.to_string());
+        self.snapshot_v2.engine_meta.updated_at = Some(now);
         self.snapshot_v2.kinematics_meta.source = Some(SOURCE_DCS_BIOS.to_string());
         self.snapshot_v2.kinematics_meta.updated_at = Some(now);
     }
@@ -638,6 +672,14 @@ mod tests {
         }
     }
 
+    fn bios_telemetry_for_snapshot() -> F14Telemetry {
+        F14Telemetry {
+            airspeed_normalized: Some(320.0 / 850.0),
+            altitude_ft: Some(15_000.0),
+            ..Default::default()
+        }
+    }
+
     fn sample_vaicom_state() -> VaicomState {
         let mut recipients = HashMap::new();
         recipients.insert(
@@ -816,7 +858,7 @@ mod tests {
         let mut model = WorldModel::default();
         let snapshot = telemetry_snapshot();
 
-        model.update_from_telemetry(snapshot.clone());
+        model.update_from_telemetry(snapshot.clone(), &F14Telemetry::default());
 
         assert_eq!(model.snapshot.phase, FlightPhase::Enroute);
         assert_eq!(model.snapshot.kinematics.altitude_ft, Some(15_000.0));
@@ -845,7 +887,7 @@ mod tests {
     fn snapshot_accessor_is_backward_compatible() {
         let mut model = WorldModel::default();
         let snapshot = telemetry_snapshot();
-        model.update_from_telemetry(snapshot.clone());
+        model.update_from_telemetry(snapshot.clone(), &F14Telemetry::default());
 
         model.update_from_vaicom_state(&sample_vaicom_state());
 
@@ -859,7 +901,7 @@ mod tests {
     fn per_source_freshness_updates_on_telemetry_state_and_events() {
         let mut model = WorldModel::default();
 
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &F14Telemetry::default());
         model.update_from_vaicom_state(&sample_vaicom_state());
         model.update_from_vaicom_event(&sample_event());
 
@@ -923,7 +965,7 @@ mod tests {
         let mut model = WorldModel::default();
         assert_eq!(model.revision, 0);
 
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &F14Telemetry::default());
         assert_eq!(model.revision, 1);
 
         model.update_from_vaicom_state(&sample_vaicom_state());
@@ -967,7 +1009,7 @@ mod tests {
     #[test]
     fn validation_context_builds_complete_snapshot() {
         let (mut model, tx) = WorldModel::new_with_active_tx_sender();
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &F14Telemetry::default());
         model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
         tx.send(ActiveTx::Radio(0)).unwrap();
 
@@ -1054,7 +1096,7 @@ mod tests {
     #[tokio::test]
     async fn test_validation_context_reads_from_watch() {
         let (mut model, tx) = WorldModel::new_with_active_tx_sender();
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &F14Telemetry::default());
         model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
 
         model.active_tx = ActiveTx::Ics;
@@ -1105,7 +1147,7 @@ mod tests {
         };
 
         model.update_from_lua_telemetry(&payload);
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &F14Telemetry::default());
 
         assert_eq!(model.get_snapshot_v2().kinematics.mach_number, Some(0.85f32));
     }
@@ -1116,7 +1158,7 @@ mod tests {
         let mut snapshot = telemetry_snapshot();
         snapshot.config.gear_down = Some(true);
 
-        model.update_from_telemetry(snapshot);
+        model.update_from_telemetry(snapshot, &bios_telemetry_for_snapshot());
         model.update_from_lua_telemetry(&TelemetryPayload {
             indicated_airspeed_kt: None,
             vertical_speed_fpm: None,
@@ -1135,7 +1177,7 @@ mod tests {
     fn test_section_meta_tracks_source() {
         let mut model = WorldModel::default();
 
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &F14Telemetry::default());
         assert_eq!(
             model.get_snapshot_v2().systems_meta.source,
             Some("dcs_bios".to_string())
@@ -1209,6 +1251,58 @@ mod tests {
     }
 
     #[test]
+    fn test_bios_v2_systems_populated_at_runtime() {
+        let mut model = WorldModel::default();
+        let telemetry = F14Telemetry {
+            gen_l_sw: Some(true),
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(ContextSnapshot::default(), &telemetry);
+
+        assert_eq!(model.snapshot_v2.systems.gen_l_sw, Some(true));
+    }
+
+    #[test]
+    fn test_bios_v2_power_state_works() {
+        let mut model = WorldModel::default();
+        let telemetry = F14Telemetry {
+            gun_rate_high: Some(true),
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(ContextSnapshot::default(), &telemetry);
+
+        assert_eq!(model.snapshot_v2.power_state, PowerState::Running);
+    }
+
+    #[test]
+    fn test_bios_v2_engine_indicated_populated() {
+        let mut model = WorldModel::default();
+        let telemetry = F14Telemetry {
+            engine_rpm_l: Some(0.81),
+            ..Default::default()
+        };
+
+        model.update_from_telemetry(ContextSnapshot::default(), &telemetry);
+
+        assert!(model.snapshot_v2.engine.left.rpm_indicated.is_some());
+    }
+
+    #[test]
+    fn test_lua_mach_value_not_overwritten_by_bios_update() {
+        let mut model = WorldModel::default();
+        model.update_from_lua_telemetry(&TelemetryPayload {
+            mach_number: Some(0.85),
+            ..Default::default()
+        });
+
+        model.update_from_telemetry(ContextSnapshot::default(), &F14Telemetry::default());
+
+        assert_eq!(model.get_snapshot_v2().kinematics.mach_number, Some(0.85f32));
+    }
+
+    #[test]
     fn test_cold_dark_both_leds_off() {
         let mut model = WorldModel::default();
         let telemetry = F14Telemetry {
@@ -1217,7 +1311,7 @@ mod tests {
             ..Default::default()
         };
 
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &telemetry);
         model.update_bios_sections(&telemetry);
 
         assert_eq!(model.snapshot_v2.power_state, PowerState::Unpowered);
@@ -1232,7 +1326,7 @@ mod tests {
             ..Default::default()
         };
 
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &telemetry);
         model.update_bios_sections(&telemetry);
 
         assert_eq!(model.snapshot_v2.power_state, PowerState::Running);
@@ -1247,7 +1341,7 @@ mod tests {
             ..Default::default()
         };
 
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &telemetry);
         model.update_bios_sections(&telemetry);
 
         assert_eq!(model.snapshot_v2.power_state, PowerState::Running);
@@ -1262,7 +1356,7 @@ mod tests {
             ..Default::default()
         };
 
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &telemetry);
         model.update_bios_sections(&telemetry);
 
         assert_eq!(model.snapshot_v2.power_state, PowerState::Unknown);
@@ -1276,7 +1370,7 @@ mod tests {
 
         // Step 1: Ingest BIOS telemetry (v1 path)
         let bios_snapshot = telemetry_snapshot(); // IAS=320, alt=15000, gear=false
-        model.update_from_telemetry(bios_snapshot);
+        model.update_from_telemetry(bios_snapshot, &bios_telemetry_for_snapshot());
 
         // Verify v1 has BIOS values
         assert_eq!(
@@ -1362,7 +1456,7 @@ mod tests {
         );
 
         // After BIOS update, accessor reflects changes
-        model.update_from_telemetry(telemetry_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &bios_telemetry_for_snapshot());
         let v2_ref = model.get_snapshot_v2();
         assert_eq!(
             v2_ref.kinematics.ias_kts,

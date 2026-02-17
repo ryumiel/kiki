@@ -1,5 +1,6 @@
 use naval_aviation_core::api::{ReplayPlan, StreamBroadcaster, StreamFrame};
 use naval_aviation_core::context::{ContextSnapshot, FlightPhase};
+use naval_aviation_core::dcs_bios::F14Telemetry;
 use naval_aviation_core::world_model::WorldModel;
 use naval_aviation_core::vaicom::chunks::{Chunk1Payload, Chunk2Payload, RadioInfo};
 use naval_aviation_core::vaicom::VaicomState;
@@ -14,11 +15,11 @@ async fn test_world_model_revision_increments_on_telemetry() {
         ..ContextSnapshot::default()
     };
 
-    model.update_from_telemetry(snapshot);
+    model.update_from_telemetry(snapshot, &F14Telemetry::default());
     assert_eq!(model.revision, 1);
     assert_eq!(model.snapshot.phase, FlightPhase::Enroute);
 
-    model.update_from_telemetry(ContextSnapshot::default());
+    model.update_from_telemetry(ContextSnapshot::default(), &F14Telemetry::default());
     assert_eq!(model.revision, 2);
 }
 
