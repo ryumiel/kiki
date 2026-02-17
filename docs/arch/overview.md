@@ -98,22 +98,24 @@ DCS World                                     Jarvis App (Core Library)
                                                 └────────┬────────┘
                                                          │
                                                          ▼
-                                                ┌─────────────────┐
-                                                │   WorldModel    │◄──VAICOM State/Events
-                                                │ (unified state) │
-                                                └────────┬────────┘
-                                                         │
-                                                         ▼
-                                                ┌─────────────────┐
-                                                │  ContextSnapshot │
-                                                │  (phase detect) │
-                                                └─────────────────┘
+                                                 ┌─────────────────┐
+                                                 │   WorldModel    │◄──VAICOM State/Events
+                                                 │ (unified state) │
+                                                 └────────┬────────┘
+                                                          │
+                                                          ▼
+                                                 ┌─────────────────┐
+                                                 │  ContextSnapshot │
+                                                 │ (v1 and v2 dual) │
+                                                 └─────────────────┘
 
 ```
 
 **Additional Data Paths:**
 - **DCS Lua TCP (port 44100)**: Bidirectional channel for mission events, comm commands, and Jester AIRIO control. See `src/adapters/dcs_lua/`.
 - **VAICOM Integration**: State and event listeners on ports 33491-33492, 44111. Enables comm menu automation, message interception with enriched events, and terrain-specific radio presets (Sinai, Kola). See [VAICOM docs](../vaicom/README.md).
+- **V2 Data Flow**: During migration, the Core performs a dual-emit of both `ContextSnapshot` (v1) and `ContextSnapshotV2`. `ContextSnapshotV2` provides a logically sectioned world model (Kinematics, Engine, Fuel, Controls, etc.) with improved multi-source reconciliation.
+
 
 ---
 

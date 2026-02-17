@@ -84,7 +84,9 @@
 - Where are the voice sample files? → [launcher/src/assets/voices/](launcher/src/assets/voices/) (5 Opus files, `.opus` extension per RFC 7845)
 - How is the AudioPttTab component structured? → [launcher/src/components/audio/AudioPttTab.tsx](launcher/src/components/audio/AudioPttTab.tsx)
 - Where is the WorldModel struct? → [src/core/world_model.rs](src/core/world_model.rs)
+- Where is the ContextSnapshotV2 struct? → [src/core/context_v2.rs](src/core/context_v2.rs)
 - Where is the DCS-BIOS subscription engine? → [src/core/subscriptions.rs](src/core/subscriptions.rs)
+
 - Where is the SSE stream implementation? → [src/api/stream.rs](src/api/stream.rs)
 - Where is the Agent's SSE state client? → [agent-service/src/core/state-client.ts](agent-service/src/core/state-client.ts)
 - How does voice sample playback work? → AudioMixer System lane in [src/ui-desktop/audio/mixer.rs](src/ui-desktop/audio/mixer.rs)

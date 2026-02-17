@@ -1,8 +1,8 @@
 # Design: DCS Data Source Implementation
 
-> **Status:** Implementation (In Progress)
+> **Status:** Implementation (Complete)
 > **Priority:** HIGH
-> **Component:** src/core/world_model.rs, src/core/context_v2.rs, src/adapters/dcs_bios/, scripts/dcs/JarvisExport.lua
+> **Component:** `src/core/world_model.rs`, `src/core/context_v2.rs`, `src/adapters/dcs_bios/`, `scripts/dcs/JarvisExport.lua`
 
 ## Overview
 
@@ -102,8 +102,27 @@ To ensure system stability, a dual-emit strategy is employed:
 
 ## Implementation References
 
+- `src/core/context_v2.rs` — ContextSnapshotV2 and all sub-structs
+- `src/core/world_model.rs` — per-section merge, update_bios_sections(), update_lua_sections()
+- `src/core/ingest.rs` — ingest_snapshot_v2()
+- `src/adapters/dcs_bios/telemetry.rs` — F14Telemetry with engine/systems/warnings
+- `src/adapters/dcs_lua/protocol.rs` — extended TelemetryPayload
+- `src/api/stream.rs` — serde-derived v2 SSE emission
+- `scripts/dcs/JarvisExport.lua` — wall-clock throttle + engine/kinematics/identity groups
+- `agent-service/src/core/state-client.ts` — v2 typed interfaces
+- `contracts/unified-state.schema.json` — v2 schema
+
+## Test Commands
+
+```bash
+cargo test --workspace          # All Rust tests
+cargo test dcs_bios             # Catalog validates all new control IDs
+cargo test stream               # SSE stream integration tests
+cargo test world_model          # Multi-source merge tests
+cd agent-service && npm test    # Agent Service tests
+cd agent-service && npm run validate:contracts  # Schema validation
+```
+
 - [UnifiedDcsDataPlane.md](UnifiedDcsDataPlane.md)
 - [DcsBiosCatalogAndSubscriptions.md](DcsBiosCatalogAndSubscriptions.md)
 - [DcsDataSourceInvestigation.md](DcsDataSourceInvestigation.md)
-- `src/core/world_model.rs`
-- `src/core/context_v2.rs`

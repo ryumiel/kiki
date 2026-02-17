@@ -1,6 +1,6 @@
 # DCS Data Source Investigation
 
-> **Status:** Investigation (Completed) — Implementation: see [DcsDataSourceImplementation.md](DcsDataSourceImplementation.md)
+> **Status:** Implemented — see [DcsDataSourceImplementation.md](DcsDataSourceImplementation.md)
 > **Phase:** 1 (Documentation)
 > **Component:** docs/design/
 
