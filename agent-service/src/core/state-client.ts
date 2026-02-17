@@ -82,6 +82,8 @@ export interface EngineData {
   tit_indicated?: number | null;
   nozzle_pos?: number | null;
   afterburner_zone?: number | null;
+  afterburner_l?: boolean | null;
+  afterburner_r?: boolean | null;
 }
 
 export interface EngineState {
