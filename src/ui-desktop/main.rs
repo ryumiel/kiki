@@ -17,8 +17,9 @@ use audio::{
 };
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{
+    api::build_unified_state,
     runtime::AudioPlaybackSink,
-    world_model::ActiveTx,
+    world_model::{ActiveTx, WorldModel},
     CoreRuntime,
     CoreRuntimeConfig,
 };
@@ -77,6 +78,7 @@ struct AppState {
     ptt_handler: Arc<PttHandler>,
     bridge_client: Arc<TokioMutex<BridgeClient>>,
     core_runtime: Arc<RwLock<CoreRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
     agent_connected: Arc<AtomicBool>,
 }
 
@@ -548,61 +550,9 @@ async fn get_app_mode() -> Result<String, String> {
 
 #[tauri::command]
 async fn get_core_state(state: State<'_, AppState>) -> Result<Value, String> {
-    let rt = state.core_runtime.read().await;
-    let snapshot = rt.get_snapshot().clone();
-    let revision = rt.revision();
-    let gear_down = snapshot
-        .controls
-        .gear
-        .map(|gear| gear.nose_down && gear.left_down && gear.right_down);
-
-    Ok(json!({
-        "revision": revision,
-        "dcs": {
-            "connected": rt.dcs_connected(),
-        },
-        "vaicom": {
-            "enabled": rt.vaicom_enabled(),
-            "connected": rt.vaicom_connected(),
-        },
-        "agent": {
-            "connected": state.agent_connected.load(Ordering::SeqCst),
-        },
-        "snapshot": {
-            "timestamp": Value::Null,
-            "phase": phase_label(snapshot.phase),
-            "phase_confidence": snapshot.phase_confidence,
-            "kinematics": {
-                "indicated_airspeed_kt": snapshot.kinematics.ias_kts,
-                "altitude_ft": snapshot.kinematics.altitude_ft,
-                "vertical_speed_fpm": snapshot.kinematics.vs_fpm,
-                "angle_of_attack": snapshot.kinematics.aoa_deg,
-            },
-            "config": {
-                "weight_on_wheels": snapshot.controls.weight_on_wheels,
-                "gear_down": gear_down,
-                "flaps_position": snapshot.controls.flaps_normalized,
-                "hook_down": snapshot.controls.hook_down,
-                "dlc_armed": Value::Null,
-            },
-            "radio": Value::Null,
-        }
-    }))
-}
-
-fn phase_label(phase: naval_aviation_core::context::FlightPhase) -> &'static str {
-    use naval_aviation_core::context::FlightPhase;
-    match phase {
-        FlightPhase::Startup => "startup",
-        FlightPhase::Taxi => "taxi",
-        FlightPhase::Takeoff => "takeoff",
-        FlightPhase::Enroute => "enroute",
-        FlightPhase::Bfm => "bfm",
-        FlightPhase::Refuel => "refuel",
-        FlightPhase::Approach => "approach",
-        FlightPhase::Landing => "landing",
-        FlightPhase::Shutdown => "shutdown",
-    }
+    let world_model = state.world_model.read().await;
+    let agent_connected = state.agent_connected.load(Ordering::SeqCst);
+    Ok(build_unified_state(&world_model, agent_connected))
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -1230,6 +1180,7 @@ fn main() {
                 ptt_handler,
                 bridge_client,
                 core_runtime,
+                world_model,
                 agent_connected,
             });
 
