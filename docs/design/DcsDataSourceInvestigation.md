@@ -424,6 +424,9 @@ No input-only command controls are included.
 | LoGetPayloadInfo | OWNSHIP | station inventory/cannon shells | primary armament inventory |
 | LoGetAccelerationUnits | OWNSHIP | g-force | planned kinematics extension |
 | LoGetSelfData | OWNSHIP | heading/aircraft type/position | planned identity+attitude extension |
+| LoGetTrueAirSpeed | OWNSHIP | true airspeed | planned kinematics extension |
+| LoGetADIPitchBankYaw | OWNSHIP | pitch/bank/yaw attitude | planned kinematics extension |
+| LoGetSlipBallPosition | OWNSHIP | slip ball position | planned kinematics extension |
 
 ### DCS-BIOS MP Immunity
 
@@ -472,8 +475,9 @@ function jarvis.sendTelemetry()
 
     -- Group 2: ALWAYS-available fields
     payload.model_time_s = LoGetModelTime()
-    -- LoGetAltitude() is ALWAYS-available
-    -- LoGetPilotName(), LoGetMissionStartTime() -- session metadata
+    payload.pilot_name = LoGetPilotName()
+    payload.mission_start_s = LoGetMissionStartTime()
+    -- LoGetAltitude() is ALWAYS-available (degradation fallback, not sent by default)
 
     -- Group 3: Engine data (OWNSHIP gated)
     if mp_caps.ownship then
@@ -526,6 +530,14 @@ function jarvis.sendTelemetry()
             payload.lat = val.LatLongAlt and val.LatLongAlt.Lat
             payload.lon = val.LatLongAlt and val.LatLongAlt.Long
             payload.heading_rad = val.Heading
+        end
+        ok, val = pcall(LoGetTrueAirSpeed)
+        if ok then payload.true_airspeed_ms = val end
+        ok, val = pcall(LoGetSlipBallPosition)
+        if ok then payload.slip_ball = val end
+        do -- LoGetADIPitchBankYaw returns (pitch, bank, yaw) as separate values
+            local aok, pitch, bank = pcall(LoGetADIPitchBankYaw)
+            if aok then payload.pitch_rad = pitch; payload.bank_rad = bank end
         end
     end
 
