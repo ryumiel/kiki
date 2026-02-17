@@ -242,3 +242,14 @@ These names from the investigation doc are WRONG. Always use the runtime-verifie
 - RED confirmed by missing-symbol failures for new tests until function was implemented; GREEN confirmed with both new tests passing.
 - Regression safety: existing `context::tests` and full `cargo test --workspace` pass with no v1 behavior changes.
 - Evidence: `.sisyphus/evidence/task-18-phase-v2.txt`.
+
+## Task 15: Switch SSE telemetry emission to serde-derived v2 snapshot
+- Replaced manual `telemetry_payload()` JSON construction (`json!({...})`) with `serde_json::to_value(&snapshot_v2).unwrap_or_default()`.
+- Phase data (name, confidence) injected as post-serialization merge since `ContextSnapshotV2` doesn't yet include phase fields.
+- Changed `emit_telemetry()` signature from `(&self, snapshot: &ContextSnapshot, snapshot_seq: u64, sources: &SourceStatusMap)` to `(&self, world_model: &WorldModel)` — consistent with `emit_status()`.
+- Updated both call sites in `src/runtime.rs` (DCS-BIOS consumer at line 694 and DCS-Lua consumer at line 739).
+- Removed `ContextSnapshot` import from stream.rs; added `ContextSnapshotV2` import.
+- SSE frame wrapper (StreamFrame) structure unchanged — only payload content changed.
+- v2 kinematics uses different field names than v1 (`ias_kts` vs `indicated_airspeed_kt`, `vs_fpm` vs `vertical_speed_fpm`, `aoa_deg` vs `angle_of_attack`). This is expected for v2 upgrade.
+- Validation: all 439 unit tests pass, 6 stream-specific tests pass, full integration suite passes.
+- Evidence: `.sisyphus/evidence/task-15-sse-v2.txt`.

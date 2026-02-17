@@ -691,7 +691,7 @@ async fn run_udp_listener(
                         let mut model = world_model.write().await;
                         model.update_from_telemetry(snapshot);
                         stream_broadcaster.ingest_dcs_bios_packet(&buf[..len], &model);
-                        stream_broadcaster.emit_telemetry(&model.snapshot, model.revision, &model.sources);
+                stream_broadcaster.emit_telemetry(&model);
                         stream_broadcaster.emit_status(&model);
                         packet_count += 1;
 
@@ -736,7 +736,7 @@ async fn run_lua_telemetry_consumer(
             Some(payload) = telemetry_rx.recv() => {
                 let mut model = world_model.write().await;
                 model.update_from_lua_telemetry(&payload);
-                stream_broadcaster.emit_telemetry(&model.snapshot, model.revision, &model.sources);
+                stream_broadcaster.emit_telemetry(&model);
                 stream_broadcaster.emit_status(&model);
             }
             _ = shutdown.recv() => {

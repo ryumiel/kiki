@@ -12,7 +12,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::context::{ContextSnapshot, FlightPhase};
+use crate::context::FlightPhase;
+use crate::core::context_v2::ContextSnapshotV2;
 use crate::core::subscriptions::{
     DcsBiosDeltaPayload, DeltaEngine, DeltaMeta, SubscriptionError, SubscriptionManager,
     SubscriptionUpdateResult, DELTA_COALESCE_MS,
@@ -306,17 +307,16 @@ impl StreamBroadcaster {
         self.flush_state_if_due();
     }
 
-    pub fn emit_telemetry(
-        &self,
-        snapshot: &ContextSnapshot,
-        snapshot_seq: u64,
-        sources: &SourceStatusMap,
-    ) {
+    pub fn emit_telemetry(&self, world_model: &WorldModel) {
         let pending = PendingTelemetry {
-            snapshot_seq: Some(snapshot_seq),
-            observed_at: snapshot.timestamp.clone(),
-            source_epoch: source_epoch_from_sources(sources),
-            payload: telemetry_payload(snapshot),
+            snapshot_seq: Some(world_model.revision),
+            observed_at: world_model.snapshot.timestamp.clone(),
+            source_epoch: source_epoch_from_sources(&world_model.sources),
+            payload: telemetry_payload(
+                &world_model.snapshot_v2,
+                world_model.snapshot.phase,
+                world_model.snapshot.phase_confidence,
+            ),
         };
         if let Ok(mut slot) = self.pending_telemetry.lock() {
             *slot = Some(pending);
@@ -746,19 +746,23 @@ fn frame_to_event(frame: StreamFrame) -> Event {
         .data(data)
 }
 
-fn telemetry_payload(snapshot: &ContextSnapshot) -> Value {
-    json!({
-        "kinematics": {
-            "indicated_airspeed_kt": snapshot.kinematics.indicated_airspeed_kt,
-            "altitude_ft": snapshot.kinematics.altitude_ft,
-            "vertical_speed_fpm": snapshot.kinematics.vertical_speed_fpm,
-            "angle_of_attack": snapshot.kinematics.aoa_units,
-        },
-        "phase": {
-            "name": phase_label(snapshot.phase),
-            "confidence": snapshot.phase_confidence,
-        }
-    })
+fn telemetry_payload(
+    snapshot_v2: &ContextSnapshotV2,
+    phase: FlightPhase,
+    phase_confidence: f32,
+) -> Value {
+    let mut payload = serde_json::to_value(snapshot_v2).unwrap_or_default();
+    // Inject v1 phase data for backward compatibility (not yet in v2 snapshot)
+    if let Value::Object(ref mut map) = payload {
+        map.insert(
+            "phase".to_string(),
+            json!({
+                "name": phase_label(phase),
+                "confidence": phase_confidence,
+            }),
+        );
+    }
+    payload
 }
 
 fn status_payload(kind: &str, source: &str, message: Option<String>) -> Value {
