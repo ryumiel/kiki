@@ -19,7 +19,7 @@ use crate::contracts::{
     OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION,
 };
 use crate::core::world_model::{ToolValidationContext, WorldModel};
-use crate::dcs_lua::{DcsCommand, DcsEvent, DcsLuaServer, TelemetryPayload};
+use crate::dcs_lua::{DcsCommand, DcsEvent, DcsLuaClient, TelemetryPayload};
 use crate::ingest::IngestCoordinator;
 use crate::logging::EventLogger;
 use crate::overlay::{Overlay, OverlayCard};
@@ -376,7 +376,7 @@ impl CoreRuntime {
         let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
         let dcs_lua_shutdown = shutdown_rx.resubscribe();
         let dcs_lua_radio_tx = radio_message_tx.clone();
-        handles.push(tokio::spawn(run_dcs_lua_server(
+        handles.push(tokio::spawn(run_dcs_lua_client(
             dcs_lua_shutdown,
             dcs_lua_radio_tx,
             dcs_lua_command_rx,
@@ -1063,7 +1063,7 @@ async fn handle_agent_connection(
     let _ = write_task.await;
 }
 
-async fn run_dcs_lua_server(
+async fn run_dcs_lua_client(
     shutdown: broadcast::Receiver<()>,
     radio_tx: mpsc::Sender<RadioMessage>,
     command_rx: mpsc::Receiver<DcsCommand>,
@@ -1071,11 +1071,11 @@ async fn run_dcs_lua_server(
 ) {
     let (event_tx, mut event_rx) = mpsc::channel::<DcsEvent>(32);
 
-    let mut server = DcsLuaServer::new(event_tx);
+    let mut client = DcsLuaClient::new(event_tx);
 
-    let server_task = tokio::spawn(async move {
-        if let Err(e) = server.run(shutdown, command_rx).await {
-            println!("[DCS-Lua] Server error: {}", e);
+    let client_task = tokio::spawn(async move {
+        if let Err(e) = client.run(shutdown, command_rx).await {
+            println!("[DCS-Lua] Client error: {}", e);
         }
     });
 
@@ -1137,7 +1137,7 @@ async fn run_dcs_lua_server(
         }
     }
 
-    let _ = server_task.await;
+    let _ = client_task.await;
 }
 
 #[cfg(test)]

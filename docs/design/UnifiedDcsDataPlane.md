@@ -34,7 +34,7 @@ We need a unified, meaningful data plane primarily to:
   - Commands: UDP `33491`.
   - State chunks: UDP `33492`.
   - Radio message events: UDP `44111`.
-- DCS Lua TCP: `44100`.
+- DCS Lua TCP: `44100` (Core connects as client to DCS Lua export server).
 - Core-Agent IPC WebSocket: `7200`.
 - Core HTTP API: `7201`.
 
@@ -237,7 +237,7 @@ Phase 3: DCS-BIOS catalog + subscriptions
 
 Phase 4: Lua export mission data (Deferred — not in current scope)
 
-- Extend DCS Lua TCP to emit mission lifecycle and other structured events, unify into the same stream.
+- Extend DCS Lua TCP (Core connects as client) to emit mission lifecycle and other structured events, unify into the same stream.
 
 ## Testing Plan
 

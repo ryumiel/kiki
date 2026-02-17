@@ -1,4 +1,4 @@
---[[
+--[=[
     Jarvis Export - Minimal DCS Telemetry Export Script
     
     PURPOSE:
@@ -14,23 +14,119 @@
        dofile(lfs.writedir() .. [[Scripts\JarvisExport.lua]])
     
     PROTOCOL:
-    - Connects to 127.0.0.1:44100 (Jarvis Core DCS Lua adapter)
-    - Sends hello handshake on connect: {"type":"hello","version":"1.0.0","source":"dcs_export"}
+    - Listens on :44100 (Jarvis Core DCS Lua adapter connects to this server)
+    - Accepts connection from 127.0.0.1:44100 (Jarvis Core DCS Lua adapter)
+    - Sends hello handshake on accept: {"type":"hello","version":"1.0.0","source":"dcs_export"}
     - Sends telemetry every ~100ms (10Hz): {"type":"telemetry","payload":{...}}
-    - Reconnects automatically every 5 seconds if connection fails
     
     TELEMETRY FIELDS:
     - indicated_airspeed_kt: IAS in knots (LoGetIndicatedAirSpeed() * 1.94384)
     - vertical_speed_fpm: Vertical speed in feet/min (LoGetVerticalVelocity() * 196.85)
     - mach_number: Mach number (LoGetMachNumber())
     - model_time_s: Mission time in seconds (LoGetModelTime())
-]]
+]=]
 
 local socket = require("socket")
+
+-- Inlined JSON library (rxi/json.lua style - encode only)
+local JSON = (function()
+    local json = { _version = "0.1.2" }
+
+    local encode
+
+    local escape_char_map = {
+        ["\\"] = "\\\\",
+        ["\""] = "\\\"",
+        ["\b"] = "\\b",
+        ["\f"] = "\\f",
+        ["\n"] = "\\n",
+        ["\r"] = "\\r",
+        ["\t"] = "\\t"
+    }
+
+    local escape_char_map_inv = { ["/"] = "/" }
+    for k, v in pairs(escape_char_map) do
+        escape_char_map_inv[v] = k
+    end
+
+    local function escape_char(c)
+        return escape_char_map[c] or string.format("\\u%04x", c:byte())
+    end
+
+    local function encode_nil()
+        return "null"
+    end
+
+    local function encode_table(val, stack)
+        local res = {}
+        stack = stack or {}
+
+        if stack[val] then
+            error("circular reference")
+        end
+
+        stack[val] = true
+
+        if rawget(val, 1) ~= nil or next(val) == nil then
+            local n = 0
+            for _, v in ipairs(val) do
+                n = n + 1
+                res[n] = encode(v, stack)
+            end
+            stack[val] = nil
+            return "[" .. table.concat(res, ",") .. "]"
+        end
+
+        for k, v in pairs(val) do
+            if type(k) ~= "string" then
+                error("invalid table: mixed or invalid key types")
+            end
+            res[#res + 1] = encode(k, stack) .. ":" .. encode(v, stack)
+        end
+
+        stack[val] = nil
+        return "{" .. table.concat(res, ",") .. "}"
+    end
+
+    local function encode_string(val)
+        return "\"" .. val:gsub("[%z\1-\31\\\"]", escape_char) .. "\""
+    end
+
+    local function encode_number(val)
+        if val ~= val or val <= -math.huge or val >= math.huge then
+            error("unexpected number value")
+        end
+        return string.format("%.14g", val)
+    end
+
+    local type_func_map = {
+        ["nil"] = encode_nil,
+        ["table"] = encode_table,
+        ["string"] = encode_string,
+        ["number"] = encode_number,
+        ["boolean"] = tostring
+    }
+
+    encode = function(val, stack)
+        local t = type(val)
+        local f = type_func_map[t]
+        if f then
+            return f(val, stack)
+        end
+        error("unexpected type: " .. t)
+    end
+
+    function json.encode(val)
+        return encode(val)
+    end
+
+    return json
+end)()
 
 local jarvis = {
     host = "127.0.0.1",
     port = 44100,
+    server = nil,
     client = nil,
     connected = false,
     reconnect_interval = 5,
@@ -76,34 +172,14 @@ function jarvis.send(msg)
     return true
 end
 
-function jarvis.connect()
-    jarvis.client = socket.tcp()
-    jarvis.client:settimeout(1)
-
-    local result, err = jarvis.client:connect(jarvis.host, jarvis.port)
-
-    if result == 1 then
-        jarvis.client:settimeout(0)
-        jarvis.connected = true
-        jarvisLog(log.INFO, "Connected to Jarvis Core at " .. jarvis.host .. ":" .. jarvis.port)
-
-        -- Send hello handshake
-        jarvis.send({
-            type = "hello",
-            version = "1.0.0",
-            source = "dcs_export"
-        })
-
-        return true
-    end
-
-    jarvisLog(log.WARNING, "Failed to connect: " .. tostring(err))
-    jarvis.connected = false
-    if jarvis.client then
-        jarvis.client:close()
-        jarvis.client = nil
-    end
-    return false
+function jarvis.startServer()
+    jarvis.server = socket.tcp()
+    jarvis.server:bind("*", jarvis.port)
+    jarvis.server:listen(1)
+    jarvis.server:settimeout(0)
+    
+    jarvisLog(log.INFO, "JarvisExport TCP server listening on port " .. jarvis.port)
+    return true
 end
 
 function jarvis.disconnect()
@@ -133,16 +209,31 @@ function jarvis.sendTelemetry()
         }
     }
 
-    jarvis.send(telemetry)
+    return jarvis.send(telemetry)
 end
 
 function LuaExportAfterNextFrame()
-    -- Reconnect logic
+    -- Non-blocking server accept loop
     if not jarvis.connected then
-        local now = socket.gettime()
-        if now - jarvis.last_reconnect >= jarvis.reconnect_interval then
-            jarvis.last_reconnect = now
-            jarvis.connect()
+        if jarvis.server then
+            local newclient, err = jarvis.server:accept()
+            if newclient then
+                -- Close any old client
+                if jarvis.client then
+                    jarvis.client:close()
+                end
+                jarvis.client = newclient
+                jarvis.client:settimeout(0)
+                jarvis.connected = true
+                jarvisLog(log.INFO, "Client connected to JarvisExport server")
+                
+                -- Send hello handshake
+                jarvis.send({
+                    type = "hello",
+                    version = "1.0.0",
+                    source = "dcs_export"
+                })
+            end
         end
         return
     end
@@ -151,13 +242,25 @@ function LuaExportAfterNextFrame()
     jarvis.frame_counter = jarvis.frame_counter + 1
     if jarvis.frame_counter >= jarvis.telemetry_interval then
         jarvis.frame_counter = 0
-        jarvis.sendTelemetry()
+        local ok, err = jarvis.sendTelemetry()
+        if not ok then
+            jarvisLog(log.WARNING, "Telemetry send failed: " .. tostring(err))
+        end
     end
 end
 
 function LuaExportStop()
-    jarvis.disconnect()
+    if jarvis.client then
+        jarvis.client:close()
+        jarvis.client = nil
+    end
+    if jarvis.server then
+        jarvis.server:close()
+        jarvis.server = nil
+    end
+    jarvis.connected = false
+    jarvisLog(log.INFO, "JarvisExport stopped")
 end
 
--- Initial connection attempt
-jarvis.connect()
+-- Start server on load
+jarvis.startServer()
