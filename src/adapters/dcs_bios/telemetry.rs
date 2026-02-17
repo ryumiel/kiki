@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 const F14_CATALOG_JSON: &str = include_str!("../../../contracts/f14-catalog.json");
 
-const REQUIRED_CONTROL_IDS: [&str; 26] = [
+const REQUIRED_CONTROL_IDS: [&str; 53] = [
     "PLT_AIRSPEED_NEEDLE",
     "PLT_AIRSPEED_INNER",
     "PLT_ALTIMETER_NEEDLE",
@@ -32,6 +32,33 @@ const REQUIRED_CONTROL_IDS: [&str; 26] = [
     "EXT_WOW_RIGHT",
     "PLT_FUEL_TOTAL_DISP",
     "PLT_RADARALTI_NEEDLE",
+    "PLT_ENGINE_RPM_L",
+    "PLT_ENGINE_RPM_R",
+    "PLT_ENGINE_TIT_L",
+    "PLT_ENGINE_TIT_R",
+    "PLT_ENGINE_NOZZLE_L",
+    "PLT_ENGINE_NOZZLE_R",
+    "AFTERBURNER_ZONE_LEFT",
+    "AFTERBURNER_ZONE_RIGHT",
+    "PLT_HYD_PRESS_COMB",
+    "PLT_HYD_PRESS_FLY",
+    "PLT_L_GEN_SW",
+    "PLT_R_GEN_SW",
+    "PLT_EMERG_GEN_SW",
+    "PLT_AFCS_PITCH",
+    "PLT_AFCS_ROLL",
+    "PLT_MASTER_CAUTION",
+    "PLT_MASTER_ARM_SW",
+    "PLT_SPDBRK_IND",
+    "PLT_SPOILER_IND_IL",
+    "PLT_SPOILER_IND_IR",
+    "PLT_WARN_BINGO",
+    "PLT_WARN_LGEN",
+    "PLT_WARN_RGEN",
+    "PLT_WARN_LFUELLOW",
+    "PLT_WARN_RFUELLOW",
+    "PLT_GUN_RATE_HIGH",
+    "PLT_GUN_RATE_LOW",
 ];
 
 static F14_CATALOG: LazyLock<HashMap<String, AddressDef>> = LazyLock::new(load_f14_catalog);
@@ -162,6 +189,33 @@ pub struct F14Telemetry {
     pub weight_on_wheels: Option<bool>,
     pub fuel_lbs: Option<u16>,
     pub radar_alt_normalized: Option<f32>,
+    pub engine_rpm_l: Option<f32>,
+    pub engine_rpm_r: Option<f32>,
+    pub engine_tit_l: Option<f32>,
+    pub engine_tit_r: Option<f32>,
+    pub engine_nozzle_l: Option<f32>,
+    pub engine_nozzle_r: Option<f32>,
+    pub afterburner_zone_l: Option<u16>,
+    pub afterburner_zone_r: Option<u16>,
+    pub hyd_press_comb: Option<f32>,
+    pub hyd_press_fly: Option<f32>,
+    pub gen_l_sw: Option<bool>,
+    pub gen_r_sw: Option<bool>,
+    pub emerg_gen_sw: Option<bool>,
+    pub afcs_pitch: Option<bool>,
+    pub afcs_roll: Option<bool>,
+    pub master_caution: Option<bool>,
+    pub master_arm: Option<bool>,
+    pub speedbrake_ind: Option<f32>,
+    pub spoiler_ind_il: Option<f32>,
+    pub spoiler_ind_ir: Option<f32>,
+    pub warn_bingo: Option<bool>,
+    pub warn_lgen: Option<bool>,
+    pub warn_rgen: Option<bool>,
+    pub warn_fuel_low_l: Option<bool>,
+    pub warn_fuel_low_r: Option<bool>,
+    pub gun_rate_high: Option<bool>,
+    pub gun_rate_low: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -210,6 +264,61 @@ impl F14Telemetry {
             fuel_lbs: catalog_address("PLT_FUEL_TOTAL_DISP").extract(memory),
             radar_alt_normalized: catalog_address("PLT_RADARALTI_NEEDLE")
                 .extract_normalized(memory),
+            engine_rpm_l: catalog_address("PLT_ENGINE_RPM_L").extract_normalized(memory),
+            engine_rpm_r: catalog_address("PLT_ENGINE_RPM_R").extract_normalized(memory),
+            engine_tit_l: catalog_address("PLT_ENGINE_TIT_L").extract_normalized(memory),
+            engine_tit_r: catalog_address("PLT_ENGINE_TIT_R").extract_normalized(memory),
+            engine_nozzle_l: catalog_address("PLT_ENGINE_NOZZLE_L").extract_normalized(memory),
+            engine_nozzle_r: catalog_address("PLT_ENGINE_NOZZLE_R").extract_normalized(memory),
+            afterburner_zone_l: catalog_address("AFTERBURNER_ZONE_LEFT").extract(memory),
+            afterburner_zone_r: catalog_address("AFTERBURNER_ZONE_RIGHT").extract(memory),
+            hyd_press_comb: catalog_address("PLT_HYD_PRESS_COMB").extract_normalized(memory),
+            hyd_press_fly: catalog_address("PLT_HYD_PRESS_FLY").extract_normalized(memory),
+            gen_l_sw: catalog_address("PLT_L_GEN_SW")
+                .extract(memory)
+                .map(|v| v == 1),
+            gen_r_sw: catalog_address("PLT_R_GEN_SW")
+                .extract(memory)
+                .map(|v| v == 1),
+            emerg_gen_sw: catalog_address("PLT_EMERG_GEN_SW")
+                .extract(memory)
+                .map(|v| v == 1),
+            afcs_pitch: catalog_address("PLT_AFCS_PITCH")
+                .extract(memory)
+                .map(|v| v == 1),
+            afcs_roll: catalog_address("PLT_AFCS_ROLL")
+                .extract(memory)
+                .map(|v| v == 1),
+            master_caution: catalog_address("PLT_MASTER_CAUTION")
+                .extract(memory)
+                .map(|v| v == 1),
+            master_arm: catalog_address("PLT_MASTER_ARM_SW")
+                .extract(memory)
+                .map(|v| v == 1),
+            speedbrake_ind: catalog_address("PLT_SPDBRK_IND").extract_normalized(memory),
+            spoiler_ind_il: catalog_address("PLT_SPOILER_IND_IL").extract_normalized(memory),
+            spoiler_ind_ir: catalog_address("PLT_SPOILER_IND_IR").extract_normalized(memory),
+            warn_bingo: catalog_address("PLT_WARN_BINGO")
+                .extract(memory)
+                .map(|v| v == 1),
+            warn_lgen: catalog_address("PLT_WARN_LGEN")
+                .extract(memory)
+                .map(|v| v == 1),
+            warn_rgen: catalog_address("PLT_WARN_RGEN")
+                .extract(memory)
+                .map(|v| v == 1),
+            warn_fuel_low_l: catalog_address("PLT_WARN_LFUELLOW")
+                .extract(memory)
+                .map(|v| v == 1),
+            warn_fuel_low_r: catalog_address("PLT_WARN_RFUELLOW")
+                .extract(memory)
+                .map(|v| v == 1),
+            gun_rate_high: catalog_address("PLT_GUN_RATE_HIGH")
+                .extract(memory)
+                .map(|v| v == 1),
+            gun_rate_low: catalog_address("PLT_GUN_RATE_LOW")
+                .extract(memory)
+                .map(|v| v == 1),
         }
     }
 
@@ -384,5 +493,74 @@ mod tests {
         set_control_normalized(&mut memory, "PLT_ALT_METER_1000", 0.96);
         set_control_normalized(&mut memory, "PLT_ALT_METER_100", 0.96);
         assert_eq!(F14Telemetry::extract_altitude(&memory), Some(0.0));
+    }
+
+    #[test]
+    fn test_extract_engine_rpm() {
+        let mut memory = create_test_memory();
+        set_control_normalized(&mut memory, "PLT_ENGINE_RPM_L", 0.85);
+        set_control_normalized(&mut memory, "PLT_ENGINE_RPM_R", 0.70);
+
+        let telemetry = F14Telemetry::extract_from_memory(&memory);
+        assert!((telemetry.engine_rpm_l.unwrap_or_default() - 0.85).abs() < 0.01);
+        assert!((telemetry.engine_rpm_r.unwrap_or_default() - 0.70).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_extract_engine_tit() {
+        let mut memory = create_test_memory();
+        set_control_normalized(&mut memory, "PLT_ENGINE_TIT_L", 0.6);
+
+        let telemetry = F14Telemetry::extract_from_memory(&memory);
+        assert!((telemetry.engine_tit_l.unwrap_or_default() - 0.6).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_extract_afterburner_zone() {
+        let mut memory = create_test_memory();
+        set_control_raw(&mut memory, "AFTERBURNER_ZONE_LEFT", 2);
+
+        let telemetry = F14Telemetry::extract_from_memory(&memory);
+        assert_eq!(telemetry.afterburner_zone_l, Some(2));
+    }
+
+    #[test]
+    fn test_extract_generator_switches() {
+        let mut memory = create_test_memory();
+        set_control_raw(&mut memory, "PLT_L_GEN_SW", 1);
+        set_control_raw(&mut memory, "PLT_R_GEN_SW", 0);
+
+        let telemetry = F14Telemetry::extract_from_memory(&memory);
+        assert_eq!(telemetry.gen_l_sw, Some(true));
+        assert_eq!(telemetry.gen_r_sw, Some(false));
+    }
+
+    #[test]
+    fn test_extract_hydraulic_pressure() {
+        let mut memory = create_test_memory();
+        set_control_normalized(&mut memory, "PLT_HYD_PRESS_COMB", 0.7);
+
+        let telemetry = F14Telemetry::extract_from_memory(&memory);
+        assert!((telemetry.hyd_press_comb.unwrap_or_default() - 0.7).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_extract_warning_lights() {
+        let mut memory = create_test_memory();
+        set_control_raw(&mut memory, "PLT_WARN_BINGO", 1);
+        set_control_raw(&mut memory, "PLT_WARN_LFUELLOW", 1);
+
+        let telemetry = F14Telemetry::extract_from_memory(&memory);
+        assert_eq!(telemetry.warn_bingo, Some(true));
+        assert_eq!(telemetry.warn_fuel_low_l, Some(true));
+    }
+
+    #[test]
+    fn test_extract_gun_rate_leds() {
+        let mut memory = create_test_memory();
+        set_control_raw(&mut memory, "PLT_GUN_RATE_HIGH", 1);
+
+        let telemetry = F14Telemetry::extract_from_memory(&memory);
+        assert_eq!(telemetry.gun_rate_high, Some(true));
     }
 }
