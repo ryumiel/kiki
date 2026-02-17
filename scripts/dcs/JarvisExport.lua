@@ -1,10 +1,10 @@
 --[=[
-    Jarvis Export - Minimal DCS Telemetry Export Script
+    Jarvis Export - DCS Telemetry Export Script
     
     PURPOSE:
-    Sends real-time flight telemetry (IAS, vertical speed, Mach, model time) from DCS World
-    to the Jarvis Core via TCP. Replaces unreliable DCS-BIOS needle-position calibration
-    with direct DCS Lua API calls.
+    Sends real-time flight telemetry from DCS World to the Jarvis Core via TCP.
+    Uses wall-clock throttling (socket.gettime) for stable 10Hz regardless of FPS.
+    Supports MP-aware capability gating for ownship-restricted APIs.
     
     INSTALLATION:
     1. Copy this file to: <DCS Saved Games>\Scripts\JarvisExport.lua
@@ -19,11 +19,18 @@
     - Sends hello handshake on accept: {"type":"hello","version":"1.0.0","source":"dcs_export"}
     - Sends telemetry every ~100ms (10Hz): {"type":"telemetry","payload":{...}}
     
-    TELEMETRY FIELDS:
+    TELEMETRY FIELDS (always sent):
     - indicated_airspeed_kt: IAS in knots (LoGetIndicatedAirSpeed() * 1.94384)
     - vertical_speed_fpm: Vertical speed in feet/min (LoGetVerticalVelocity() * 196.85)
     - mach_number: Mach number (LoGetMachNumber())
     - model_time_s: Mission time in seconds (LoGetModelTime())
+    
+    ENGINE FIELDS (ownship-gated, nil in restricted MP):
+    - engine_rpm_pct_l/r: Engine RPM percentage (LoGetEngineInfo().RPM)
+    - engine_tit_c_l/r: Turbine inlet temperature Celsius (LoGetEngineInfo().Temperature)
+    - engine_ff_kgs_l/r: Fuel flow kg/s (LoGetEngineInfo().FuelConsumption)
+    - fuel_internal_kg: Internal fuel kg (LoGetEngineInfo().fuel_internal)
+    - fuel_external_kg: External fuel kg (LoGetEngineInfo().fuel_external)
 ]=]
 
 local socket = require("socket")
@@ -130,10 +137,26 @@ local jarvis = {
     client = nil,
     connected = false,
     reconnect_interval = 5,
-    last_reconnect = 0,
-    frame_counter = 0,
-    telemetry_interval = 6  -- Send every 6 frames (~100ms at 60fps = 10Hz)
+    last_reconnect = 0
 }
+
+local SEND_INTERVAL_S = 0.1
+local last_send_time = 0
+
+local mp_caps = { ownship = nil }
+
+local function checkCapabilities()
+    if type(Export) == "table" and type(Export.LoIsOwnshipExportAllowed) == "function" then
+        local ok, result = pcall(Export.LoIsOwnshipExportAllowed)
+        if ok then
+            mp_caps.ownship = result ~= false
+        else
+            mp_caps.ownship = true
+        end
+    else
+        mp_caps.ownship = true
+    end
+end
 
 local function jarvisLog(level, message)
     if log and log.write then
@@ -208,24 +231,33 @@ function jarvis.disconnect()
 end
 
 function jarvis.sendTelemetry()
-    -- Get raw DCS API values
     local ias_ms = LoGetIndicatedAirSpeed()
     local vs_ms = LoGetVerticalVelocity()
     local mach = LoGetMachNumber()
     local model_time = LoGetModelTime()
 
-    -- Convert units: m/s to kt (x1.94384), m/s to fpm (x196.85)
-    local telemetry = {
-        type = "telemetry",
-        payload = {
-            indicated_airspeed_kt = ias_ms and (ias_ms * 1.94384) or nil,
-            vertical_speed_fpm = vs_ms and (vs_ms * 196.85) or nil,
-            mach_number = mach,
-            model_time_s = model_time
-        }
+    local payload = {
+        indicated_airspeed_kt = ias_ms and (ias_ms * 1.94384) or nil,
+        vertical_speed_fpm = vs_ms and (vs_ms * 196.85) or nil,
+        mach_number = mach,
+        model_time_s = model_time
     }
 
-    return jarvis.send(telemetry)
+    if mp_caps.ownship then
+        local ok, engine = pcall(LoGetEngineInfo)
+        if ok and engine then
+            payload.engine_rpm_pct_l = engine.RPM and engine.RPM.left
+            payload.engine_rpm_pct_r = engine.RPM and engine.RPM.right
+            payload.engine_tit_c_l = engine.Temperature and engine.Temperature.left
+            payload.engine_tit_c_r = engine.Temperature and engine.Temperature.right
+            payload.engine_ff_kgs_l = engine.FuelConsumption and engine.FuelConsumption.left
+            payload.engine_ff_kgs_r = engine.FuelConsumption and engine.FuelConsumption.right
+            payload.fuel_internal_kg = engine.fuel_internal
+            payload.fuel_external_kg = engine.fuel_external
+        end
+    end
+
+    return jarvis.send({ type = "telemetry", payload = payload })
 end
 
 function LuaExportAfterNextFrame()
@@ -253,14 +285,15 @@ function LuaExportAfterNextFrame()
 
     if not jarvis.connected then return end
 
-    -- Throttle telemetry to 10Hz (every 6 frames at 60fps)
-    jarvis.frame_counter = jarvis.frame_counter + 1
-    if jarvis.frame_counter >= jarvis.telemetry_interval then
-        jarvis.frame_counter = 0
-        local ok, err = jarvis.sendTelemetry()
-        if not ok then
-            jarvisLog(log.WARNING, "Telemetry send failed: " .. tostring(err))
-        end
+    local now = socket.gettime()
+    if now - last_send_time < SEND_INTERVAL_S then return end
+    last_send_time = now
+
+    if mp_caps.ownship == nil then checkCapabilities() end
+
+    local ok, err = jarvis.sendTelemetry()
+    if not ok then
+        jarvisLog(log.WARNING, "Telemetry send failed: " .. tostring(err))
     end
 end
 
