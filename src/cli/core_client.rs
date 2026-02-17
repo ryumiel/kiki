@@ -276,6 +276,7 @@ fn category_label(cat: &CommIntentCategory) -> &'static str {
         CommIntentCategory::Carrier => "Carrier",
         CommIntentCategory::Wingman => "Wingman",
         CommIntentCategory::Ground => "Ground",
+        CommIntentCategory::Jtac => "JTAC",
     }
 }
 
@@ -287,6 +288,7 @@ fn category_from_str(s: &str) -> Option<CommIntentCategory> {
         "carrier" => Some(CommIntentCategory::Carrier),
         "wingman" => Some(CommIntentCategory::Wingman),
         "ground" => Some(CommIntentCategory::Ground),
+        "jtac" => Some(CommIntentCategory::Jtac),
         _ => None,
     }
 }
