@@ -146,6 +146,10 @@ impl WorldModel {
         &self.snapshot
     }
 
+    pub fn get_snapshot_v2(&self) -> &ContextSnapshotV2 {
+        &self.snapshot_v2
+    }
+
     #[cfg(test)]
     pub fn new_with_active_tx_sender() -> (Self, watch::Sender<ActiveTx>) {
         let (tx, rx) = watch::channel(ActiveTx::None);
@@ -156,6 +160,7 @@ impl WorldModel {
 
     pub fn update_from_telemetry(&mut self, snapshot: ContextSnapshot) {
         self.snapshot = snapshot;
+        self.update_bios_sections(&F14Telemetry::default());
         self.touch_source(SOURCE_DCS_BIOS);
         self.bump_revision();
     }
@@ -177,8 +182,145 @@ impl WorldModel {
             self.snapshot.timestamp = Some(format!("{:.1}", t));
         }
         self.snapshot.update_phase();
+        self.update_lua_sections(payload);
         self.touch_source(SOURCE_DCS_LUA);
         self.bump_revision();
+    }
+
+    fn update_bios_sections(&mut self, telemetry: &F14Telemetry) {
+        if let Some(v) = telemetry.hyd_press_comb {
+            self.snapshot_v2.systems.hyd_press_comb = Some(v);
+        }
+        if let Some(v) = telemetry.hyd_press_fly {
+            self.snapshot_v2.systems.hyd_press_fly = Some(v);
+        }
+        if let Some(v) = telemetry.gen_l_sw {
+            self.snapshot_v2.systems.gen_l_sw = Some(v);
+        }
+        if let Some(v) = telemetry.gen_r_sw {
+            self.snapshot_v2.systems.gen_r_sw = Some(v);
+        }
+        if let Some(v) = telemetry.emerg_gen_sw {
+            self.snapshot_v2.systems.emerg_gen_sw = Some(v);
+        }
+        if let Some(v) = telemetry.afcs_pitch {
+            self.snapshot_v2.systems.afcs_pitch = Some(v);
+        }
+        if let Some(v) = telemetry.afcs_roll {
+            self.snapshot_v2.systems.afcs_roll = Some(v);
+        }
+        if let Some(v) = telemetry.master_caution {
+            self.snapshot_v2.systems.master_caution = Some(v);
+        }
+        if let Some(v) = telemetry.master_arm {
+            self.snapshot_v2.systems.master_arm = Some(v);
+        }
+        if let Some(v) = telemetry.gun_rate_high {
+            self.snapshot_v2.systems.gun_rate_high = Some(v);
+        }
+        if let Some(v) = telemetry.gun_rate_low {
+            self.snapshot_v2.systems.gun_rate_low = Some(v);
+        }
+
+        if let Some(v) = telemetry.speedbrake_ind {
+            self.snapshot_v2.controls.speedbrake_normalized = Some(v);
+        }
+        if let Some(v) = telemetry.spoiler_ind_il {
+            self.snapshot_v2.controls.spoiler_il = Some(v);
+        }
+        if let Some(v) = telemetry.spoiler_ind_ir {
+            self.snapshot_v2.controls.spoiler_ir = Some(v);
+        }
+
+        let gear_state = self.snapshot.config.gear_down.map(|down| SnapshotGearState {
+            lever_down: down,
+            nose_down: down,
+            left_down: down,
+            right_down: down,
+        });
+        self.snapshot_v2.controls.gear = gear_state.or_else(|| {
+            Some(SnapshotGearState {
+                lever_down: telemetry.gear.lever_down,
+                nose_down: telemetry.gear.nose_down,
+                left_down: telemetry.gear.left_down,
+                right_down: telemetry.gear.right_down,
+            })
+        });
+
+        if let Some(v) = telemetry.warn_bingo {
+            self.snapshot_v2
+                .warnings
+                .warnings
+                .insert("warn_bingo".to_string(), v);
+        }
+        if let Some(v) = telemetry.warn_lgen {
+            self.snapshot_v2
+                .warnings
+                .warnings
+                .insert("warn_lgen".to_string(), v);
+        }
+        if let Some(v) = telemetry.warn_rgen {
+            self.snapshot_v2
+                .warnings
+                .warnings
+                .insert("warn_rgen".to_string(), v);
+        }
+        if let Some(v) = telemetry.warn_fuel_low_l {
+            self.snapshot_v2
+                .warnings
+                .warnings
+                .insert("warn_fuel_low_l".to_string(), v);
+        }
+        if let Some(v) = telemetry.warn_fuel_low_r {
+            self.snapshot_v2
+                .warnings
+                .warnings
+                .insert("warn_fuel_low_r".to_string(), v);
+        }
+
+        self.snapshot_v2.kinematics.ias_kts = self.snapshot.kinematics.indicated_airspeed_kt;
+        self.snapshot_v2.kinematics.altitude_ft = self.snapshot.kinematics.altitude_ft;
+        self.snapshot_v2.kinematics.vs_fpm = self.snapshot.kinematics.vertical_speed_fpm;
+        self.snapshot_v2.kinematics.aoa_deg = self.snapshot.kinematics.aoa_units;
+        self.snapshot_v2.kinematics.radar_alt_ft = self.snapshot.kinematics.radar_alt_ft;
+
+        let now = std::time::Instant::now();
+        self.snapshot_v2.systems_meta.source = Some(SOURCE_DCS_BIOS.to_string());
+        self.snapshot_v2.systems_meta.updated_at = Some(now);
+        self.snapshot_v2.controls_meta.source = Some(SOURCE_DCS_BIOS.to_string());
+        self.snapshot_v2.controls_meta.updated_at = Some(now);
+        self.snapshot_v2.warnings_meta.source = Some(SOURCE_DCS_BIOS.to_string());
+        self.snapshot_v2.warnings_meta.updated_at = Some(now);
+        self.snapshot_v2.kinematics_meta.source = Some(SOURCE_DCS_BIOS.to_string());
+        self.snapshot_v2.kinematics_meta.updated_at = Some(now);
+    }
+
+    fn update_lua_sections(&mut self, payload: &TelemetryPayload) {
+        if let Some(mach) = payload.mach_number {
+            self.snapshot_v2.kinematics.mach_number = Some(mach as f32);
+        }
+        if let Some(v) = payload.g_force {
+            self.snapshot_v2.kinematics.g_force = Some(v as f32);
+        }
+        if let Some(v) = payload.heading_rad {
+            self.snapshot_v2.kinematics.heading_rad = Some(v as f32);
+        }
+        if let Some(v) = payload.pitch_rad {
+            self.snapshot_v2.kinematics.pitch_rad = Some(v as f32);
+        }
+        if let Some(v) = payload.bank_rad {
+            self.snapshot_v2.kinematics.bank_rad = Some(v as f32);
+        }
+        if let Some(v) = payload.true_airspeed_ms {
+            self.snapshot_v2.kinematics.tas_ms = Some(v as f32);
+        }
+        if let Some(v) = payload.slip_ball {
+            self.snapshot_v2.kinematics.slip_ball = Some(v as f32);
+        }
+
+        let now = std::time::Instant::now();
+        self.snapshot_v2.kinematics_meta.source = Some(SOURCE_DCS_LUA.to_string());
+        self.snapshot_v2.kinematics_meta.updated_at = Some(now);
     }
 
     pub fn update_from_vaicom_state(&mut self, state: &VaicomState) {
@@ -885,6 +1027,67 @@ mod tests {
             model.snapshot.kinematics.mach_number,
             Some(0.85f32),
             "mach_number should be propagated from TelemetryPayload to Kinematics"
+        );
+    }
+
+    #[test]
+    fn test_bios_update_preserves_lua_fields_in_v2() {
+        let mut model = WorldModel::default();
+        let payload = TelemetryPayload {
+            mach_number: Some(0.85),
+            indicated_airspeed_kt: None,
+            vertical_speed_fpm: None,
+            model_time_s: None,
+            ..Default::default()
+        };
+
+        model.update_from_lua_telemetry(&payload);
+        model.update_from_telemetry(telemetry_snapshot());
+
+        assert_eq!(model.get_snapshot_v2().kinematics.mach_number, Some(0.85f32));
+    }
+
+    #[test]
+    fn test_lua_update_preserves_bios_fields_in_v2() {
+        let mut model = WorldModel::default();
+        let mut snapshot = telemetry_snapshot();
+        snapshot.config.gear_down = Some(true);
+
+        model.update_from_telemetry(snapshot);
+        model.update_from_lua_telemetry(&TelemetryPayload {
+            indicated_airspeed_kt: None,
+            vertical_speed_fpm: None,
+            mach_number: Some(0.78),
+            model_time_s: None,
+            ..Default::default()
+        });
+
+        let snapshot_v2 = model.get_snapshot_v2();
+        assert_eq!(snapshot_v2.kinematics.ias_kts, Some(320.0));
+        assert_eq!(snapshot_v2.kinematics.altitude_ft, Some(15_000.0));
+        assert_eq!(snapshot_v2.controls.gear.map(|g| g.lever_down), Some(true));
+    }
+
+    #[test]
+    fn test_section_meta_tracks_source() {
+        let mut model = WorldModel::default();
+
+        model.update_from_telemetry(telemetry_snapshot());
+        assert_eq!(
+            model.get_snapshot_v2().systems_meta.source,
+            Some("dcs_bios".to_string())
+        );
+
+        model.update_from_lua_telemetry(&TelemetryPayload {
+            indicated_airspeed_kt: None,
+            vertical_speed_fpm: None,
+            mach_number: Some(0.79),
+            model_time_s: None,
+            ..Default::default()
+        });
+        assert_eq!(
+            model.get_snapshot_v2().kinematics_meta.source,
+            Some("dcs_lua".to_string())
         );
     }
 }
