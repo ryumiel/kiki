@@ -583,3 +583,59 @@ fn phase_label(phase: FlightPhase) -> &'static str {
         FlightPhase::Shutdown => "shutdown",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::context_v2::ContextSnapshotV2;
+    use crate::core::world_model::WorldModel;
+
+    #[test]
+    fn test_build_unified_state_has_all_keys() {
+        let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
+        let value = build_unified_state(&world_model, false);
+
+        assert!(value["version"].is_string());
+        assert!(value["revision"].is_number());
+        assert!(value["status"].is_object());
+        assert!(value["snapshot"].is_object());
+        assert!(value["engine"].is_object());
+        assert!(value["fuel"].is_object());
+        assert!(value["controls"].is_object());
+        assert!(value["systems"].is_object());
+        assert!(value["warnings"].is_object());
+        assert!(value["armament"].is_object());
+        assert!(value["identity"].is_object());
+        assert!(!value["power_state"].is_null());
+    }
+
+    #[test]
+    fn test_dcs_lua_status_reads_from_world_model() {
+        let (mut world_model, _tx) = WorldModel::new_with_active_tx_sender();
+        world_model.sources.insert(
+            "dcs_lua".to_string(),
+            SourceStatus {
+                connected: true,
+                stale: false,
+                epoch: 1,
+                last_seen_at: None,
+            },
+        );
+        let value = build_unified_state(&world_model, false);
+        assert_eq!(value["status"]["dcsLua"]["connected"], true);
+    }
+
+    #[test]
+    fn test_snapshot_v2_no_meta_keys() {
+        let snapshot = ContextSnapshotV2::default();
+        let value = serde_json::to_value(&snapshot).unwrap();
+        let obj = value.as_object().unwrap();
+        for key in obj.keys() {
+            assert!(
+                !key.ends_with("_meta"),
+                "Found _meta key in serialized ContextSnapshotV2: {}",
+                key
+            );
+        }
+    }
+}

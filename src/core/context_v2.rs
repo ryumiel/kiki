@@ -362,6 +362,12 @@ mod tests {
         assert!(json.get("armament").is_some());
         assert!(json.get("identity").is_some());
 
+        // Verify _meta fields are not serialized (skip_serializing)
+        let obj = json.as_object().unwrap();
+        for key in obj.keys() {
+            assert!(!key.ends_with("_meta"), "Found _meta key in JSON: {}", key);
+        }
+
         let roundtrip: ContextSnapshotV2 = serde_json::from_value(json).unwrap();
         assert_eq!(roundtrip, snapshot);
     }
