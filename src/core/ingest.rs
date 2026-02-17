@@ -1,11 +1,8 @@
-#![allow(deprecated)]
-
 use super::context_v2::{
     ContextSnapshotV2, EngineData, GearState as GearStateV2, SectionMeta, SnapshotArmament,
     SnapshotEngine, SnapshotFlightControls, SnapshotFuel, SnapshotKinematics, SnapshotSystems,
     SnapshotWarnings,
 };
-use crate::context::{AircraftConfig, ContextSnapshot, Kinematics};
 use crate::dcs_bios::{DcsBiosParser, F14Telemetry};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -25,13 +22,6 @@ impl IngestCoordinator {
         self.parser.parse_packet(data);
     }
 
-    pub fn ingest_snapshot(&self) -> ContextSnapshot {
-        let telemetry = F14Telemetry::extract_from_memory(self.parser.memory());
-        let mut snapshot = Self::telemetry_to_snapshot(&telemetry);
-        snapshot.update_phase();
-        snapshot
-    }
-
     pub fn ingest_snapshot_v2(&self, telemetry: &F14Telemetry) -> ContextSnapshotV2 {
         let now = Instant::now();
         let section_meta = || SectionMeta {
@@ -41,19 +31,19 @@ impl IngestCoordinator {
 
         let mut warnings: HashMap<String, bool> = HashMap::new();
         if let Some(value) = telemetry.warn_bingo {
-            warnings.insert("bingo".to_string(), value);
+            warnings.insert("warn_bingo".to_string(), value);
         }
         if let Some(value) = telemetry.warn_lgen {
-            warnings.insert("lgen".to_string(), value);
+            warnings.insert("warn_lgen".to_string(), value);
         }
         if let Some(value) = telemetry.warn_rgen {
-            warnings.insert("rgen".to_string(), value);
+            warnings.insert("warn_rgen".to_string(), value);
         }
         if let Some(value) = telemetry.warn_fuel_low_l {
-            warnings.insert("fuel_low_l".to_string(), value);
+            warnings.insert("warn_fuel_low_l".to_string(), value);
         }
         if let Some(value) = telemetry.warn_fuel_low_r {
-            warnings.insert("fuel_low_r".to_string(), value);
+            warnings.insert("warn_fuel_low_r".to_string(), value);
         }
 
         ContextSnapshotV2 {
@@ -135,49 +125,8 @@ impl IngestCoordinator {
         }
     }
 
-    fn telemetry_to_snapshot(telemetry: &F14Telemetry) -> ContextSnapshot {
-        let flaps_position = telemetry.flaps_position.map(|f| {
-            if f < 0.1 {
-                "UP".to_string()
-            } else if f < 0.5 {
-                "HALF".to_string()
-            } else {
-                "FULL".to_string()
-            }
-        });
-
-        ContextSnapshot {
-            timestamp: None,
-            kinematics: Kinematics {
-                indicated_airspeed_kt: None,
-                altitude_ft: telemetry.altitude_ft,
-                vertical_speed_fpm: None,
-                aoa_units: telemetry.aoa_units.map(|a| a * 30.0),
-                mach_number: None,
-                // estimated: 0-5000ft gauge range
-                radar_alt_ft: telemetry.radar_alt_normalized.map(|v| v * 5000.0),
-            },
-            config: AircraftConfig {
-                weight_on_wheels: telemetry.weight_on_wheels,
-                gear_down: Some(telemetry.gear.all_down()),
-                flaps_position,
-                hook_down: telemetry.hook_down,
-                dlc_armed: None,
-            },
-            radio: None,
-            phase: crate::context::FlightPhase::Startup,
-            phase_confidence: 0.3,
-        }
-    }
-
     pub fn current_telemetry(&self) -> F14Telemetry {
         F14Telemetry::extract_from_memory(self.parser.memory())
-    }
-
-    pub fn update_from_telemetry(&self, telemetry: &F14Telemetry) -> ContextSnapshot {
-        let mut snapshot = Self::telemetry_to_snapshot(telemetry);
-        snapshot.update_phase();
-        snapshot
     }
 }
 
@@ -190,14 +139,6 @@ impl Default for IngestCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_ingest_empty_produces_enroute_snapshot() {
-        // Test that empty memory (no WOW data) produces Startup phase
-        let mut snapshot = ContextSnapshot::default();
-        snapshot.update_phase();
-        assert_eq!(snapshot.phase, crate::context::FlightPhase::Startup);
-    }
 
     #[test]
     fn test_process_packet_updates_state() {
@@ -214,22 +155,6 @@ mod tests {
         ingest.process_dcs_bios_packet(&packet);
         let telemetry = ingest.current_telemetry();
         assert!(telemetry.gear.lever_down);
-    }
-
-    #[test]
-    fn test_radar_alt_propagated() {
-        let mut telemetry = F14Telemetry::default();
-        telemetry.altitude_ft = Some(15_000.0);
-        telemetry.weight_on_wheels = Some(false);
-        telemetry.radar_alt_normalized = Some(0.5);
-
-        let snapshot = IngestCoordinator::telemetry_to_snapshot(&telemetry);
-
-        assert_eq!(
-            snapshot.kinematics.radar_alt_ft,
-            Some(2500.0),
-            "radar_alt_ft should be 0.5 * 5000.0 = 2500.0 ft"
-        );
     }
 
     #[test]
@@ -264,7 +189,7 @@ mod tests {
 
         assert_eq!(v2.systems.gen_l_sw, Some(true));
         assert_eq!(v2.systems.hyd_press_comb, Some(0.7));
-        assert_eq!(v2.warnings.warnings.get("bingo"), Some(&true));
+        assert_eq!(v2.warnings.warnings.get("warn_bingo"), Some(&true));
     }
 
     #[test]

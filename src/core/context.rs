@@ -1,5 +1,3 @@
-#![allow(deprecated)]
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -59,6 +57,7 @@ pub struct ContextSnapshot {
     pub phase_confidence: f32,
 }
 
+#[allow(deprecated)]
 impl Default for ContextSnapshot {
     fn default() -> Self {
         Self {
@@ -79,6 +78,7 @@ pub struct SnapshotSummary {
     pub phase_confidence: f32,
 }
 
+#[allow(deprecated)]
 impl ContextSnapshot {
     pub fn update_phase(&mut self) {
         // Handle missing WOW data: None means no telemetry yet, default to Startup
@@ -146,6 +146,7 @@ impl ContextSnapshot {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 

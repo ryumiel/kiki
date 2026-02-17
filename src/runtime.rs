@@ -698,7 +698,7 @@ async fn run_udp_listener(
                         let telemetry = rt.ingest.current_telemetry();
                         drop(rt);
                         let mut model = world_model.write().await;
-                        model.update_from_telemetry((), &telemetry);
+                         model.update_from_telemetry(&telemetry);
                         stream_broadcaster.ingest_dcs_bios_packet(&buf[..len], &model);
                         stream_broadcaster.emit_telemetry(&model);
                         stream_broadcaster.emit_status(&model);

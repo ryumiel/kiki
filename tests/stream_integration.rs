@@ -16,11 +16,11 @@ async fn test_world_model_revision_increments_on_telemetry() {
         ..Default::default()
     };
 
-    model.update_from_telemetry((), &telemetry);
+    model.update_from_telemetry(&telemetry);
     assert_eq!(model.revision, 1);
     assert_eq!(model.snapshot_v2.phase, FlightPhase::Enroute);
 
-    model.update_from_telemetry((), &F14Telemetry::default());
+    model.update_from_telemetry(&F14Telemetry::default());
     assert_eq!(model.revision, 2);
 }
 

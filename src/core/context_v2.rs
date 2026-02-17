@@ -1,10 +1,9 @@
-#![allow(deprecated)]
-
 use std::collections::HashMap;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+#[allow(deprecated)]
 use crate::context::{AircraftConfig, ContextSnapshot, FlightPhase, Kinematics};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
