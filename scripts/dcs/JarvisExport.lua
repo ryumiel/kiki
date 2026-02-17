@@ -165,6 +165,8 @@ function jarvis.send(msg)
     local ok, sendErr = jarvis.client:send(json .. "\n")
     if not ok then
         jarvisLog(log.WARNING, "Send failed: " .. tostring(sendErr))
+        jarvis.client:close()
+        jarvis.client = nil
         jarvis.connected = false
         return false, sendErr
     end
@@ -174,10 +176,24 @@ end
 
 function jarvis.startServer()
     jarvis.server = socket.tcp()
-    jarvis.server:bind("*", jarvis.port)
-    jarvis.server:listen(1)
+
+    local ok, err = jarvis.server:bind("*", jarvis.port)
+    if not ok then
+        jarvisLog(log.ERROR, "Failed to bind port " .. jarvis.port .. ": " .. tostring(err))
+        jarvis.server:close()
+        jarvis.server = nil
+        return false
+    end
+
+    ok, err = jarvis.server:listen(1)
+    if not ok then
+        jarvisLog(log.ERROR, "Failed to listen on port " .. jarvis.port .. ": " .. tostring(err))
+        jarvis.server:close()
+        jarvis.server = nil
+        return false
+    end
+
     jarvis.server:settimeout(0)
-    
     jarvisLog(log.INFO, "JarvisExport TCP server listening on port " .. jarvis.port)
     return true
 end
@@ -213,30 +229,29 @@ function jarvis.sendTelemetry()
 end
 
 function LuaExportAfterNextFrame()
-    -- Non-blocking server accept loop
-    if not jarvis.connected then
-        if jarvis.server then
-            local newclient, err = jarvis.server:accept()
-            if newclient then
-                -- Close any old client
-                if jarvis.client then
-                    jarvis.client:close()
-                end
-                jarvis.client = newclient
-                jarvis.client:settimeout(0)
-                jarvis.connected = true
-                jarvisLog(log.INFO, "Client connected to JarvisExport server")
-                
-                -- Send hello handshake
-                jarvis.send({
-                    type = "hello",
-                    version = "1.0.0",
-                    source = "dcs_export"
-                })
+    -- Always try accept — handles initial connect AND reconnect after Core restart
+    if jarvis.server then
+        local newclient = jarvis.server:accept()
+        if newclient then
+            -- Close any old client
+            if jarvis.client then
+                jarvis.client:close()
             end
+            jarvis.client = newclient
+            jarvis.client:settimeout(0)
+            jarvis.connected = true
+            jarvisLog(log.INFO, "Client connected to JarvisExport server")
+
+            -- Send hello handshake
+            jarvis.send({
+                type = "hello",
+                version = "1.0.0",
+                source = "dcs_export"
+            })
         end
-        return
     end
+
+    if not jarvis.connected then return end
 
     -- Throttle telemetry to 10Hz (every 6 frames at 60fps)
     jarvis.frame_counter = jarvis.frame_counter + 1

@@ -1114,22 +1114,6 @@ async fn run_dcs_lua_client(
                     .await;
             }
             DcsEvent::Telemetry { payload } => {
-                let ias = payload
-                    .indicated_airspeed_kt
-                    .map(|v| format!("{:.0}", v))
-                    .unwrap_or_else(|| "N/A".to_string());
-                let vs = payload
-                    .vertical_speed_fpm
-                    .map(|v| format!("{:.0}", v))
-                    .unwrap_or_else(|| "N/A".to_string());
-                let mach = payload
-                    .mach_number
-                    .map(|v| format!("{:.2}", v))
-                    .unwrap_or_else(|| "N/A".to_string());
-                println!(
-                    "[DCS-Lua] Telemetry: IAS={}kt VS={}fpm Mach={}",
-                    ias, vs, mach
-                );
                 if let Err(e) = telemetry_tx.send(payload).await {
                     eprintln!("[DCS-Lua] Failed to send telemetry: {}", e);
                 }
