@@ -121,7 +121,7 @@ impl IngestCoordinator {
             warnings: SnapshotWarnings { warnings },
             warnings_meta: section_meta(),
             armament: SnapshotArmament {
-                master_arm: telemetry.master_arm,
+                weapon_stations: vec![],
                 ..Default::default()
             },
             armament_meta: section_meta(),

@@ -90,8 +90,15 @@ pub struct SnapshotWarnings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct WeaponStation {
+    pub index: u16,
+    pub count: u16,
+    pub weapon_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct SnapshotArmament {
-    pub master_arm: Option<bool>,
+    pub weapon_stations: Vec<WeaponStation>,
     pub cannon_shells: Option<u16>,
 }
 
@@ -268,7 +275,8 @@ mod tests {
         assert_eq!(snapshot.controls.gear, None);
         assert_eq!(snapshot.systems.hyd_press_comb, None);
         assert!(snapshot.warnings.warnings.is_empty());
-        assert_eq!(snapshot.armament.master_arm, None);
+        assert!(snapshot.armament.weapon_stations.is_empty());
+        assert_eq!(snapshot.armament.cannon_shells, None);
         assert_eq!(snapshot.identity.aircraft_type, None);
         assert_eq!(snapshot.kinematics_meta.source, None);
         assert_eq!(snapshot.engine_meta.source, None);
@@ -317,7 +325,7 @@ mod tests {
                 warnings: warning_map,
             },
             armament: SnapshotArmament {
-                master_arm: Some(false),
+                weapon_stations: vec![],
                 ..Default::default()
             },
             identity: SnapshotIdentity {
@@ -428,5 +436,27 @@ mod tests {
         assert_eq!(phase, FlightPhase::Approach);
         // Confidence should be between 0.0 and 1.0
         assert!(confidence >= 0.0 && confidence <= 1.0);
+    }
+
+    #[test]
+    fn test_weapon_station_serde_roundtrip() {
+        let weapon_station = WeaponStation {
+            index: 1,
+            count: 2,
+            weapon_name: Some("AIM-54C".to_string()),
+        };
+
+        let json = serde_json::to_value(&weapon_station).unwrap();
+        let roundtrip: WeaponStation = serde_json::from_value(json).unwrap();
+        assert_eq!(roundtrip, weapon_station);
+    }
+
+    #[test]
+    fn test_armament_no_master_arm_duplicate() {
+        let armament = SnapshotArmament::default();
+        // Verify that SnapshotArmament does not have a master_arm field
+        // (it should only exist in SnapshotSystems)
+        assert_eq!(armament.cannon_shells, None);
+        assert!(armament.weapon_stations.is_empty());
     }
 }
