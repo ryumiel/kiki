@@ -86,7 +86,10 @@ impl ContextSnapshot {
             Some(wow) => wow,
         };
 
-        let ias = self.kinematics.indicated_airspeed_kt.unwrap_or(0.0);
+        // Handle IAS=None gracefully: when DCS Lua is not connected, don't treat "no data" as "0 kt"
+        let ias_available = self.kinematics.indicated_airspeed_kt;
+        let ias = ias_available.unwrap_or(0.0);
+
         let gear_down = self.config.gear_down.unwrap_or(false);
         let flaps_extended = self
             .config
@@ -103,16 +106,19 @@ impl ContextSnapshot {
             (FlightPhase::Takeoff, 0.7)
         } else if !weight_on_wheels && (gear_down || flaps_extended) {
             let alt = self.kinematics.altitude_ft;
-            let spd = self.kinematics.indicated_airspeed_kt;
             let alt_ok = alt.map(|a| a < 10_000.0).unwrap_or(true);
-            let spd_ok = spd.map(|s| s < 250.0).unwrap_or(true);
+            // When IAS is None (DCS Lua not connected), don't allow Approach classification
+            // Approach requires both altitude AND speed confirmation
+            let spd_ok = ias_available.map(|s| s < 250.0).unwrap_or(false);
             if alt_ok && spd_ok {
                 (FlightPhase::Approach, 0.6)
             } else {
                 (FlightPhase::Enroute, 0.5)
             }
         } else if !weight_on_wheels {
-            (FlightPhase::Enroute, 0.5)
+            // When in flight but IAS is None, use Enroute with low confidence as safe default
+            let confidence = if ias_available.is_none() { 0.3 } else { 0.5 };
+            (FlightPhase::Enroute, confidence)
         } else {
             (FlightPhase::Startup, 0.3)
         };
@@ -415,6 +421,76 @@ mod tests {
             s.phase,
             FlightPhase::Enroute,
             "Gear at exactly 250 kt (boundary) should be Enroute"
+        );
+    }
+
+    fn snapshot_with_none_ias(wow: bool, gear: bool, flaps: Option<&str>) -> ContextSnapshot {
+        ContextSnapshot {
+            timestamp: None,
+            kinematics: Kinematics {
+                indicated_airspeed_kt: None,
+                altitude_ft: None,
+                vertical_speed_fpm: None,
+                aoa_units: None,
+            },
+            config: AircraftConfig {
+                weight_on_wheels: Some(wow),
+                gear_down: Some(gear),
+                flaps_position: flaps.map(String::from),
+                hook_down: None,
+                dlc_armed: None,
+            },
+            radio: None,
+            phase: FlightPhase::Startup,
+            phase_confidence: 0.0,
+        }
+    }
+
+    #[test]
+    fn test_ias_none_on_ground_is_startup() {
+        let mut s = snapshot_with_none_ias(true, true, Some("UP"));
+        s.update_phase();
+        assert_eq!(
+            s.phase,
+            FlightPhase::Startup,
+            "IAS=None on ground should be Startup (0 kt on ground is reasonable)"
+        );
+    }
+
+    #[test]
+    fn test_ias_none_in_flight_is_enroute_low_confidence() {
+        let mut s = snapshot_with_none_ias(false, false, Some("UP"));
+        s.update_phase();
+        assert_eq!(
+            s.phase,
+            FlightPhase::Enroute,
+            "IAS=None in flight should be Enroute (safe default)"
+        );
+        assert_eq!(
+            s.phase_confidence, 0.3,
+            "IAS=None should have low confidence (0.3)"
+        );
+    }
+
+    #[test]
+    fn test_ias_none_gear_down_not_approach() {
+        let mut s = snapshot_with_none_ias(false, true, Some("UP"));
+        s.update_phase();
+        assert_eq!(
+            s.phase,
+            FlightPhase::Enroute,
+            "IAS=None + gear_down should NOT be Approach (was false positive before fix)"
+        );
+    }
+
+    #[test]
+    fn test_ias_none_flaps_extended_not_approach() {
+        let mut s = snapshot_with_none_ias(false, false, Some("FULL"));
+        s.update_phase();
+        assert_eq!(
+            s.phase,
+            FlightPhase::Enroute,
+            "IAS=None + flaps_extended should NOT be Approach (was false positive before fix)"
         );
     }
 }

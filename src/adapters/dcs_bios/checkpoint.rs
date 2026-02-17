@@ -86,15 +86,20 @@ fn phase_matches(checkpoint: &FlightCheckpoint, snapshot: &ContextSnapshot) -> b
         return true;
     }
 
+    let ias_available = snapshot.kinematics.indicated_airspeed_kt;
+
     match checkpoint.name {
-        "Takeoff" => {
-            snapshot.phase == FlightPhase::Enroute
-                && snapshot.config.weight_on_wheels == Some(false)
-                && snapshot
-                    .kinematics
-                    .indicated_airspeed_kt
+        "Taxi" => {
+            snapshot.config.weight_on_wheels == Some(true)
+                && (ias_available
                     .map(|ias| ias >= checkpoint.min_ias_kts && ias <= checkpoint.max_ias_kts)
-                    .unwrap_or(false)
+                    .unwrap_or(true))
+        }
+        "Takeoff" => {
+            snapshot.config.weight_on_wheels == Some(false)
+                && (ias_available
+                    .map(|ias| ias >= checkpoint.min_ias_kts && ias <= checkpoint.max_ias_kts)
+                    .unwrap_or(true))
         }
         "Approach" => {
             snapshot.phase == FlightPhase::Enroute
