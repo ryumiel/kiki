@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
@@ -41,8 +41,6 @@ struct SourceStatusResponse {
     connected: bool,
     stale: bool,
     epoch: u64,
-    #[serde(skip_serializing)]
-    last_seen_at: Option<Instant>,
 }
 
 #[derive(Debug, Serialize)]
@@ -198,7 +196,6 @@ pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool) -> V
             connected: agent_connected,
             stale: false,
             epoch: 0,
-            last_seen_at: None,
         },
     };
 
@@ -316,13 +313,11 @@ fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusRespo
             connected: s.connected,
             stale: s.stale,
             epoch: s.epoch,
-            last_seen_at: s.last_seen_at,
         },
         None => SourceStatusResponse {
             connected: false,
             stale: true,
             epoch: 0,
-            last_seen_at: None,
         },
     }
 }
