@@ -65,8 +65,6 @@ struct CommsResponseData {
 #[derive(Debug, Serialize)]
 struct SnapshotResponse {
     kinematics: serde_json::Value,
-    config: serde_json::Value,
-    radio: Option<serde_json::Value>,
     phase: String,
     phase_confidence: f64,
 }
@@ -92,6 +90,14 @@ struct UnifiedStateResponse {
     snapshot: SnapshotResponse,
     #[serde(skip_serializing_if = "Option::is_none")]
     comms: Option<CommsResponseData>,
+    engine: serde_json::Value,
+    fuel: serde_json::Value,
+    controls: serde_json::Value,
+    systems: serde_json::Value,
+    warnings: serde_json::Value,
+    armament: serde_json::Value,
+    identity: serde_json::Value,
+    power_state: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -170,17 +176,18 @@ async fn health_handler() -> Json<Value> {
     }))
 }
 
-async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStateResponse> {
+async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {
     let world_model = state.world_model.read().await;
-    let snapshot = world_model.get_snapshot_v2();
-    let revision = world_model.revision;
+    let agent_connected = state.agent_connected.load(Ordering::SeqCst);
+    Json(build_unified_state(&world_model, agent_connected))
+}
 
-    let radio = world_model.comms.as_ref().and_then(|comms| comms.radios.first()).map(|radio| {
-        json!({
-            "selected": radio.name.clone(),
-            "frequency_mhz": radio.frequency_mhz,
-        })
-    });
+/// Build the full unified state response as a JSON value.
+///
+/// Shared by both the HTTP `/v1/state` handler and the Tauri IPC command.
+pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool) -> Value {
+    let snapshot = &world_model.snapshot_v2;
+    let revision = world_model.revision;
 
     let status = StatusResponse {
         dcs_bios: source_status_to_response(world_model.sources.get("dcs_bios")),
@@ -188,7 +195,7 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStat
         vaicom_events: source_status_to_response(world_model.sources.get("vaicom_events")),
         dcs_lua: source_status_to_response(world_model.sources.get("dcs_lua")),
         agent: SourceStatusResponse {
-            connected: state.agent_connected.load(Ordering::SeqCst),
+            connected: agent_connected,
             stale: false,
             epoch: 0,
             last_seen_at: None,
@@ -196,20 +203,7 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStat
     };
 
     let snapshot_response = SnapshotResponse {
-        kinematics: json!({
-            "indicated_airspeed_kt": snapshot.kinematics.ias_kts,
-            "altitude_ft": snapshot.kinematics.altitude_ft,
-            "vertical_speed_fpm": snapshot.kinematics.vs_fpm,
-            "angle_of_attack": snapshot.kinematics.aoa_deg,
-        }),
-        config: json!({
-            "weight_on_wheels": snapshot.controls.weight_on_wheels,
-            "gear_down": snapshot.controls.gear.map(|gear| gear.lever_down),
-            "flaps_position": snapshot.controls.flaps_normalized,
-            "hook_down": snapshot.controls.hook_down,
-            "dlc_armed": Value::Null,
-        }),
-        radio,
+        kinematics: serde_json::to_value(&snapshot.kinematics).unwrap_or_default(),
         phase: phase_label(snapshot.phase).to_string(),
         phase_confidence: snapshot.phase_confidence as f64,
     };
@@ -231,13 +225,23 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStat
         recipients: serde_json::to_value(&c.recipients).unwrap_or(json!({})),
     });
 
-    Json(UnifiedStateResponse {
+    let response = UnifiedStateResponse {
         version: CONTRACT_VERSION.to_string(),
         revision,
         status,
         snapshot: snapshot_response,
         comms,
-    })
+        engine: serde_json::to_value(&snapshot.engine).unwrap_or_default(),
+        fuel: serde_json::to_value(&snapshot.fuel).unwrap_or_default(),
+        controls: serde_json::to_value(&snapshot.controls).unwrap_or_default(),
+        systems: serde_json::to_value(&snapshot.systems).unwrap_or_default(),
+        warnings: serde_json::to_value(&snapshot.warnings).unwrap_or_default(),
+        armament: serde_json::to_value(&snapshot.armament).unwrap_or_default(),
+        identity: serde_json::to_value(&snapshot.identity).unwrap_or_default(),
+        power_state: serde_json::to_value(&snapshot.power_state).unwrap_or_default(),
+    };
+
+    serde_json::to_value(&response).unwrap_or_default()
 }
 
 async fn stream_handler(
