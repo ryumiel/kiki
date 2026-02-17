@@ -176,7 +176,7 @@
         "epoch": { "type": "integer", "minimum": 0 },
         "lastSeenAt": { "type": ["string", "null"], "format": "date-time" }
       },
-      "required": ["connected", "stale", "epoch", "lastSeenAt"]
+      "required": ["connected", "stale", "epoch"]
     },
     "snapshotKinematics": {
       "type": "object",
