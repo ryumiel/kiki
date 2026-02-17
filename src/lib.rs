@@ -17,6 +17,7 @@ pub use self::core::mission;
 pub use self::core::overlay;
 pub use self::core::paths;
 pub use self::core::rules;
+pub use self::core::speech;
 pub use self::core::tool_bridge;
 pub use self::core::transcript;
 pub use self::core::subscriptions;

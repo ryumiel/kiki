@@ -14,6 +14,7 @@ pub mod mission;
 pub mod overlay;
 pub mod paths;
 pub mod rules;
+pub mod speech;
 pub mod subscriptions;
 pub mod tool_bridge;
 pub mod transcript;
