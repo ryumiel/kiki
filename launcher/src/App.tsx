@@ -5,6 +5,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Overlay } from "./components/overlay";
 import { SettingsTab } from "./components/settings/SettingsTab";
 import { AudioPttTab } from "./components/audio/AudioPttTab";
+import { StateViewerModal } from "./components/StateViewerModal";
 import * as coreApi from "./core/coreApi";
 import { getNextMsgId, updateTranscriptMessages } from "./lib/transcript-dedup";
 import type { LogMessage, TranscriptPayload } from "./lib/transcript-dedup";
@@ -218,6 +219,9 @@ function App() {
   const [coreConnected, setCoreConnected] = useState(false);
   const [appVersion, setAppVersion] = useState("");
   const [appMode, setAppMode] = useState("");
+  const [stateViewerOpen, setStateViewerOpen] = useState(false);
+  const [stateViewerData, setStateViewerData] = useState<Record<string, unknown> | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState("Copy JSON");
 
   // Dev controls: simulate holding PTT buttons via UI toggles
   const [devPttOverrides, setDevPttOverrides] = useState<Record<PttChannel, boolean>>({
@@ -351,6 +355,22 @@ function App() {
     const s = seconds % 60;
     if (h > 0) return `${h}h ${m}m ${s}s`;
     return `${m}m ${s}s`;
+  };
+
+  const openStateViewer = () => {
+    setStateViewerData(coreState as Record<string, unknown> | null);
+    setStateViewerOpen(true);
+  };
+
+  const copyStateToClipboard = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(coreState, null, 2));
+      setCopyFeedback("Copied!");
+      setTimeout(() => setCopyFeedback("Copy JSON"), 2000);
+    } catch {
+      setCopyFeedback("Failed to copy");
+      setTimeout(() => setCopyFeedback("Copy JSON"), 2000);
+    }
   };
 
    const renderStatusTab = () => {
@@ -584,9 +604,14 @@ function App() {
         <div className="panel">
           <h2>Core State</h2>
           {coreConnected && coreState ? (
-            <pre className="code-block">
-              {JSON.stringify(coreState, null, 2)}
-            </pre>
+            <div className="core-state-actions">
+              <button className="control-btn" onClick={openStateViewer}>
+                View State
+              </button>
+              <button className="control-btn" onClick={copyStateToClipboard}>
+                {copyFeedback}
+              </button>
+            </div>
           ) : (
             <p className="placeholder">Core API disconnected.</p>
           )}
@@ -840,6 +865,11 @@ function App() {
           timestamp={overlayState.timestamp} 
         />
       )}
+      <StateViewerModal
+        isOpen={stateViewerOpen}
+        onClose={() => setStateViewerOpen(false)}
+        data={stateViewerData}
+      />
     </main>
   );
 }
