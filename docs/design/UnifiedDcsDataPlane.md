@@ -163,6 +163,9 @@ Frequency units:
 
 - `GET /v1/state`
   - remains low-rate/poll-friendly
+  - returns full `ContextSnapshotV2` sections at the top level
+  - top-level sections: `engine`, `fuel`, `controls`, `systems`, `warnings`, `armament`, `identity`, `power_state`
+  - `snapshot` object is minimal: `kinematics`, `phase`, `phase_confidence`
   - adds per-source freshness and comms summary
   - optionally includes full comms state and/or subscription state when explicitly requested
 

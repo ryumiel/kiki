@@ -98,7 +98,8 @@ The v2 migration is complete. `ContextSnapshotV2` is now the authoritative data 
 
 ### Summary of Changes
 
-- **Authoritative Data Model**: `ContextSnapshotV2` is used for all rule evaluations, checklists, and telemetry emission.
+- **Authoritative Data Model**: `ContextSnapshotV2` is used for all rule evaluations, checklists, and telemetry emission. The v2 schema is defined in `contracts/unified-state.schema.json`.
+- **Serialization**: The state API (`/v1/state`) and Tauri IPC return v2 sections at the top level via direct `serde` serialization of the `WorldModel`.
 - **Fixed Data Flow**: F14Telemetry→WorldModel data flow is fixed, ensuring v2 BIOS sections are populated at runtime.
 - **First-Class Phase**: `phase` and `phase_confidence` are now first-class fields on `ContextSnapshotV2`.
 - **Weapon Station Data Flow**: Lua `LoGetPayloadInfo` → `TelemetryPayload` → `SnapshotArmament` → `ContextSnapshotV2`.

@@ -281,8 +281,8 @@ impl WorldModel {
             active_tx: self.active_tx,
             radio_freqs_khz,
             recipients_on_active_freq: self.resolve_recipients_on_active_freq(),
-            weight_on_wheels: self.snapshot.config.weight_on_wheels,
-            phase: self.snapshot.phase,
+            gear_down: self.snapshot_v2.controls.gear.as_ref().map(|g| g.nose_down && g.left_down && g.right_down),
+            phase: self.snapshot_v2.phase,
             phase_confidence: self.snapshot.phase_confidence,
         }
     }

@@ -71,7 +71,7 @@ Current implementation behavior with major downstream impact:
 
 VAICOM Pro provides comms domain data through UDP `33491` (commands), `33492` (state chunks), and `44111` (events).
 It provides mission, player identity, radios, recipients, and event frames; frequencies arrive in Hz and Core normalizes to MHz.
-VAICOM data is merged into `WorldModel.comms` and a reduced `snapshot.radio` projection.
+VAICOM data is merged into `WorldModel.comms`. (Legacy `snapshot.radio` projection has been removed in v2).
 
 Important scope boundary:
 - VAICOM is authoritative for comms world model.
