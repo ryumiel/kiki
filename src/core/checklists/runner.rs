@@ -1,5 +1,5 @@
 use crate::checklists::{ChecklistRuntime, ChecklistStatus};
-use crate::context::ContextSnapshot;
+use crate::core::context_v2::ContextSnapshotV2;
 
 pub struct ChecklistEngine {
     runtime: ChecklistRuntime,
@@ -18,7 +18,7 @@ impl ChecklistEngine {
         }
     }
 
-    pub fn maybe_start(&mut self, snapshot: &ContextSnapshot, checklist_id: &str) {
+    pub fn maybe_start(&mut self, snapshot: &ContextSnapshotV2, checklist_id: &str) {
         if self.runtime.active.is_some() {
             return;
         }
@@ -31,7 +31,7 @@ impl ChecklistEngine {
         }
     }
 
-    pub fn advance_if_confident(&mut self, snapshot: &ContextSnapshot) {
+    pub fn advance_if_confident(&mut self, snapshot: &ContextSnapshotV2) {
         if snapshot.phase_confidence < 0.6 {
             return;
         }

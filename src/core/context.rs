@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -47,6 +49,7 @@ impl RadioState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[deprecated(since = "0.2.0", note = "Use ContextSnapshotV2 from context_v2.rs")]
 pub struct ContextSnapshot {
     pub timestamp: Option<String>,
     pub kinematics: Kinematics,

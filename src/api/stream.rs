@@ -296,7 +296,7 @@ impl StreamBroadcaster {
 
         let pending = PendingStateDelta {
             snapshot_seq: Some(world_model.revision),
-            observed_at: world_model.snapshot.timestamp.clone(),
+            observed_at: None,
             source_epoch: source_epoch_from_sources(&world_model.sources),
         };
 
@@ -310,7 +310,7 @@ impl StreamBroadcaster {
     pub fn emit_telemetry(&self, world_model: &WorldModel) {
         let pending = PendingTelemetry {
             snapshot_seq: Some(world_model.revision),
-            observed_at: world_model.snapshot.timestamp.clone(),
+            observed_at: None,
             source_epoch: source_epoch_from_sources(&world_model.sources),
             payload: telemetry_payload(
                 &world_model.snapshot_v2,
@@ -326,7 +326,7 @@ impl StreamBroadcaster {
 
     pub fn emit_status(&self, world_model: &WorldModel) {
         let source_epoch = source_epoch_from_sources(&world_model.sources);
-        let observed_at = world_model.snapshot.timestamp.clone();
+        let observed_at = None;
         let snapshot_seq = Some(world_model.revision);
         let current = source_signals(world_model);
         let mut events = Vec::new();
@@ -384,7 +384,7 @@ impl StreamBroadcaster {
             let frame = self.new_frame(
                 "state",
                 Some(world_model.revision),
-                world_model.snapshot.timestamp.clone(),
+                None,
                 source_epoch,
                 payload,
             );
@@ -403,7 +403,7 @@ impl StreamBroadcaster {
         let frame = self.new_frame(
             "event",
             Some(world_model.revision),
-            world_model.snapshot.timestamp.clone(),
+            None,
             source_epoch,
             payload,
         );

@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use super::context_v2::{
     ContextSnapshotV2, EngineData, GearState as GearStateV2, SectionMeta, SnapshotArmament,
     SnapshotEngine, SnapshotFlightControls, SnapshotFuel, SnapshotKinematics, SnapshotSystems,

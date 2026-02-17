@@ -1,5 +1,5 @@
 use naval_aviation_core::api::{ReplayPlan, StreamBroadcaster, StreamFrame};
-use naval_aviation_core::context::{ContextSnapshot, FlightPhase};
+use naval_aviation_core::context::FlightPhase;
 use naval_aviation_core::dcs_bios::F14Telemetry;
 use naval_aviation_core::world_model::WorldModel;
 use naval_aviation_core::vaicom::chunks::{Chunk1Payload, Chunk2Payload, RadioInfo};
@@ -10,16 +10,17 @@ async fn test_world_model_revision_increments_on_telemetry() {
     let mut model = WorldModel::default();
     assert_eq!(model.revision, 0);
 
-    let snapshot = ContextSnapshot {
-        phase: FlightPhase::Enroute,
-        ..ContextSnapshot::default()
+    let telemetry = F14Telemetry {
+        airspeed_normalized: Some(300.0 / 850.0),
+        altitude_ft: Some(12_000.0),
+        ..Default::default()
     };
 
-    model.update_from_telemetry(snapshot, &F14Telemetry::default());
+    model.update_from_telemetry((), &telemetry);
     assert_eq!(model.revision, 1);
-    assert_eq!(model.snapshot.phase, FlightPhase::Enroute);
+    assert_eq!(model.snapshot_v2.phase, FlightPhase::Enroute);
 
-    model.update_from_telemetry(ContextSnapshot::default(), &F14Telemetry::default());
+    model.update_from_telemetry((), &F14Telemetry::default());
     assert_eq!(model.revision, 2);
 }
 

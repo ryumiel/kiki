@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::time::Instant;
 use tokio::sync::watch;
 
-use crate::context::ContextSnapshot;
 use crate::core::context_v2::{
     update_phase_v2, ContextSnapshotV2, GearState as SnapshotGearState, PowerState,
 };
@@ -47,7 +46,6 @@ impl ToolValidationContext {
 
 #[derive(Debug, Clone)]
 pub struct WorldModel {
-    pub snapshot: ContextSnapshot,
     pub snapshot_v2: ContextSnapshotV2,
     pub comms: Option<CommsState>,
     active_tx_rx: watch::Receiver<ActiveTx>,
@@ -126,7 +124,6 @@ impl Default for WorldModel {
         sources.insert(SOURCE_VAICOM_EVENTS.to_string(), SourceStatus::default());
 
         Self {
-            snapshot: ContextSnapshot::default(),
             snapshot_v2: ContextSnapshotV2::default(),
             comms: None,
             active_tx_rx,
@@ -144,10 +141,6 @@ impl WorldModel {
         self.active_tx = *self.active_tx_rx.borrow();
     }
 
-    pub fn get_snapshot(&self) -> &ContextSnapshot {
-        &self.snapshot
-    }
-
     pub fn get_snapshot_v2(&self) -> &ContextSnapshotV2 {
         &self.snapshot_v2
     }
@@ -160,30 +153,23 @@ impl WorldModel {
         (model, tx)
     }
 
-    pub fn update_from_telemetry(&mut self, snapshot: ContextSnapshot, telemetry: &F14Telemetry) {
-        self.snapshot = snapshot;
+    pub fn update_from_telemetry<T>(&mut self, _legacy_snapshot: T, telemetry: &F14Telemetry) {
         self.update_bios_sections(telemetry);
         self.touch_source(SOURCE_DCS_BIOS);
         self.bump_revision();
     }
 
     /// Merge DCS Lua telemetry into the current snapshot.
-    /// Lua IAS overrides DCS-BIOS IAS when present; VS and timestamp are
-    /// populated only from Lua (DCS-BIOS provides neither).
     pub fn update_from_lua_telemetry(&mut self, payload: &TelemetryPayload) {
         if let Some(ias) = payload.indicated_airspeed_kt {
-            self.snapshot.kinematics.indicated_airspeed_kt = Some(ias as f32);
+            self.snapshot_v2.kinematics.ias_kts = Some(ias as f32);
         }
         if let Some(vs) = payload.vertical_speed_fpm {
-            self.snapshot.kinematics.vertical_speed_fpm = Some(vs as f32);
+            self.snapshot_v2.kinematics.vs_fpm = Some(vs as f32);
         }
         if let Some(mach) = payload.mach_number {
-            self.snapshot.kinematics.mach_number = Some(mach as f32);
+            self.snapshot_v2.kinematics.mach_number = Some(mach as f32);
         }
-        if let Some(t) = payload.model_time_s {
-            self.snapshot.timestamp = Some(format!("{:.1}", t));
-        }
-        self.snapshot.update_phase();
         self.update_lua_sections(payload);
         self.touch_source(SOURCE_DCS_LUA);
         self.bump_revision();
@@ -237,22 +223,14 @@ impl WorldModel {
             self.snapshot_v2.controls.spoiler_ir = Some(v);
         }
 
-        let gear_state = self.snapshot.config.gear_down.map(|down| SnapshotGearState {
-            lever_down: down,
-            nose_down: down,
-            left_down: down,
-            right_down: down,
-        });
-        self.snapshot_v2.controls.gear = gear_state.or(Some(SnapshotGearState {
+        self.snapshot_v2.controls.gear = Some(SnapshotGearState {
             lever_down: telemetry.gear.lever_down,
             nose_down: telemetry.gear.nose_down,
             left_down: telemetry.gear.left_down,
             right_down: telemetry.gear.right_down,
-        }));
+        });
 
         if let Some(v) = telemetry.weight_on_wheels {
-            self.snapshot_v2.controls.weight_on_wheels = Some(v);
-        } else if let Some(v) = self.snapshot.config.weight_on_wheels {
             self.snapshot_v2.controls.weight_on_wheels = Some(v);
         }
 
@@ -485,17 +463,6 @@ impl WorldModel {
                 .unwrap_or_default(),
         };
 
-        // Populate snapshot.radio from VAICOM state
-        self.snapshot.radio = state
-            .chunk2
-            .as_ref()
-            .and_then(|chunk| chunk.radios.as_ref())
-            .and_then(|radios| radios.first())
-            .map(|radio| crate::context::RadioState {
-                selected: Some(radio.name.clone()),
-                frequency_mhz: Some(normalize_freq_to_mhz(radio.freq) as f32),
-            });
-
         self.comms = Some(comms);
         self.touch_source(SOURCE_VAICOM_STATE);
         self.bump_revision();
@@ -674,7 +641,7 @@ fn recipients_by_category(state: &VaicomState) -> HashMap<String, HashMap<u64, R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::{AircraftConfig, FlightPhase, Kinematics};
+    use crate::context::{AircraftConfig, ContextSnapshot, FlightPhase, Kinematics};
     use crate::dcs_lua::protocol::WeaponStationPayload;
     use crate::vaicom::chunks::{
         Chunk1Payload, Chunk2Payload, Chunk3Payload, Chunk4Payload, RadioInfo,
@@ -865,7 +832,7 @@ mod tests {
         assert!(model.comms.is_none());
         assert_eq!(model.active_tx, ActiveTx::None);
         assert_eq!(model.revision, 0);
-        assert_eq!(model.snapshot.phase, FlightPhase::Startup);
+        assert_eq!(model.snapshot_v2.phase, FlightPhase::Startup);
 
         let dcs = model.sources.get(SOURCE_DCS_BIOS).unwrap();
         let vaicom_state = model.sources.get(SOURCE_VAICOM_STATE).unwrap();
@@ -889,14 +856,11 @@ mod tests {
     #[test]
     fn update_from_telemetry_populates_snapshot_fields() {
         let mut model = WorldModel::default();
-        let snapshot = telemetry_snapshot();
+        let telemetry = bios_telemetry_for_snapshot();
+        model.update_from_telemetry(telemetry_snapshot(), &telemetry);
 
-        model.update_from_telemetry(snapshot.clone(), &F14Telemetry::default());
-
-        assert_eq!(model.snapshot.phase, FlightPhase::Enroute);
-        assert_eq!(model.snapshot.kinematics.altitude_ft, Some(15_000.0));
-        assert_eq!(model.snapshot.config.gear_down, Some(false));
-        assert_eq!(model.snapshot.phase_confidence, 0.85);
+        assert_eq!(model.snapshot_v2.kinematics.ias_kts, Some(320.0));
+        assert_eq!(model.snapshot_v2.kinematics.altitude_ft, Some(15_000.0));
     }
 
     #[test]
@@ -917,17 +881,13 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_accessor_is_backward_compatible() {
+    fn snapshot_v2_accessor_reflects_runtime_updates() {
         let mut model = WorldModel::default();
-        let snapshot = telemetry_snapshot();
-        model.update_from_telemetry(snapshot.clone(), &F14Telemetry::default());
+        model.update_from_telemetry(telemetry_snapshot(), &bios_telemetry_for_snapshot());
 
-        model.update_from_vaicom_state(&sample_vaicom_state());
-
-        let wrapped = model.get_snapshot();
-        assert_eq!(wrapped.timestamp.as_deref(), Some("2026-01-01T00:00:00Z"));
-        assert_eq!(wrapped.phase, FlightPhase::Enroute);
-        assert_eq!(wrapped.kinematics.indicated_airspeed_kt, Some(320.0));
+        let snapshot_v2 = model.get_snapshot_v2();
+        assert_eq!(snapshot_v2.kinematics.ias_kts, Some(320.0));
+        assert_eq!(snapshot_v2.kinematics.altitude_ft, Some(15_000.0));
     }
 
     #[test]
@@ -1162,7 +1122,7 @@ mod tests {
         model.update_from_lua_telemetry(&payload);
 
         assert_eq!(
-            model.snapshot.kinematics.mach_number,
+            model.snapshot_v2.kinematics.mach_number,
             Some(0.85f32),
             "mach_number should be propagated from TelemetryPayload to Kinematics"
         );
@@ -1462,30 +1422,12 @@ mod tests {
         );
     }
 
-    /// Task 14: Verify dual-emit bridge — v1 snapshot stays intact when Lua
-    /// updates arrive after BIOS, and v2 accumulates values from both paths.
     #[test]
-    fn test_v1_snapshot_unchanged_during_dual_emit() {
+    fn test_v2_snapshot_accumulates_bios_and_lua_data() {
         let mut model = WorldModel::default();
 
-        // Step 1: Ingest BIOS telemetry (v1 path)
-        let bios_snapshot = telemetry_snapshot(); // IAS=320, alt=15000, gear=false
-        model.update_from_telemetry(bios_snapshot, &bios_telemetry_for_snapshot());
+        model.update_from_telemetry(telemetry_snapshot(), &bios_telemetry_for_snapshot());
 
-        // Verify v1 has BIOS values
-        assert_eq!(
-            model.snapshot.kinematics.indicated_airspeed_kt,
-            Some(320.0),
-            "v1 IAS should be 320 after BIOS update"
-        );
-        assert_eq!(
-            model.snapshot.kinematics.altitude_ft,
-            Some(15_000.0),
-            "v1 altitude should be 15000 after BIOS update"
-        );
-        assert_eq!(model.snapshot.phase, FlightPhase::Enroute);
-
-        // Step 2: Ingest Lua telemetry (v2 Lua-owned sections)
         let lua_payload = TelemetryPayload {
             mach_number: Some(0.92),
             g_force: Some(1.2),
@@ -1494,7 +1436,6 @@ mod tests {
             bank_rad: Some(-0.1),
             true_airspeed_ms: Some(280.0),
             slip_ball: Some(0.01),
-            // Lua IAS intentionally None — should NOT wipe v1 IAS
             indicated_airspeed_kt: None,
             vertical_speed_fpm: None,
             model_time_s: None,
@@ -1502,24 +1443,6 @@ mod tests {
         };
         model.update_from_lua_telemetry(&lua_payload);
 
-        // v1 snapshot must still have original BIOS values
-        assert_eq!(
-            model.snapshot.kinematics.indicated_airspeed_kt,
-            Some(320.0),
-            "v1 IAS must be preserved after Lua update (Lua IAS was None)"
-        );
-        assert_eq!(
-            model.snapshot.kinematics.altitude_ft,
-            Some(15_000.0),
-            "v1 altitude must be preserved after Lua update"
-        );
-        assert_eq!(
-            model.snapshot.config.gear_down,
-            Some(false),
-            "v1 gear_down must be preserved after Lua update"
-        );
-
-        // v2 snapshot must have Lua-specific fields
         let v2 = model.get_snapshot_v2();
         assert_eq!(v2.kinematics.mach_number, Some(0.92f32));
         assert_eq!(v2.kinematics.g_force, Some(1.2f32));
@@ -1529,7 +1452,6 @@ mod tests {
         assert_eq!(v2.kinematics.tas_ms, Some(280.0f32));
         assert_eq!(v2.kinematics.slip_ball, Some(0.01f32));
 
-        // v2 should also retain BIOS-sourced kinematics from update_bios_sections
         assert_eq!(
             v2.kinematics.ias_kts,
             Some(320.0),

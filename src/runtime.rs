@@ -14,7 +14,6 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::adapters::vaicom::state::{detect_new_mission, MissionIdentity};
 use crate::api::{run_http_server, StreamBroadcaster};
 use crate::checklists::runner::ChecklistEngine;
-use crate::context::ContextSnapshot;
 use crate::core::context_v2::{update_phase_v2, ContextSnapshotV2};
 use crate::contracts::{
     OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION,
@@ -139,20 +138,14 @@ impl CoreRuntime {
 
     fn evaluate_rules(&mut self) {
         let outcomes = self.rules.evaluate(&self.snapshot);
-        let checklist_snapshot = ContextSnapshot {
-            phase: self.snapshot.phase,
-            phase_confidence: self.snapshot.phase_confidence,
-            ..Default::default()
-        };
 
         for outcome in outcomes {
             if let crate::rules::RuleOutcome::ChecklistSuggested(id) = outcome {
-                self.checklist_engine.maybe_start(&checklist_snapshot, &id);
+                self.checklist_engine.maybe_start(&self.snapshot, &id);
             }
         }
 
-        self.checklist_engine
-            .advance_if_confident(&checklist_snapshot);
+        self.checklist_engine.advance_if_confident(&self.snapshot);
     }
 
     pub fn process_tool_request(
@@ -703,10 +696,9 @@ async fn run_udp_listener(
                         rt.process_telemetry(&buf[..len]);
                         let runtime_snapshot = rt.get_snapshot().clone();
                         let telemetry = rt.ingest.current_telemetry();
-                        let snapshot = rt.ingest.ingest_snapshot();
                         drop(rt);
                         let mut model = world_model.write().await;
-                        model.update_from_telemetry(snapshot, &telemetry);
+                        model.update_from_telemetry((), &telemetry);
                         stream_broadcaster.ingest_dcs_bios_packet(&buf[..len], &model);
                         stream_broadcaster.emit_telemetry(&model);
                         stream_broadcaster.emit_status(&model);

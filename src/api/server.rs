@@ -185,12 +185,12 @@ async fn health_handler() -> Json<Value> {
 
 async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStateResponse> {
     let world_model = state.world_model.read().await;
-    let snapshot = world_model.get_snapshot();
+    let snapshot = world_model.get_snapshot_v2();
     let revision = world_model.revision;
 
-    let radio = snapshot.radio.as_ref().map(|radio| {
+    let radio = world_model.comms.as_ref().and_then(|comms| comms.radios.first()).map(|radio| {
         json!({
-            "selected": radio.selected.clone(),
+            "selected": radio.name.clone(),
             "frequency_mhz": radio.frequency_mhz,
         })
     });
@@ -215,17 +215,17 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStat
 
     let snapshot_response = SnapshotResponse {
         kinematics: json!({
-            "indicated_airspeed_kt": snapshot.kinematics.indicated_airspeed_kt,
+            "indicated_airspeed_kt": snapshot.kinematics.ias_kts,
             "altitude_ft": snapshot.kinematics.altitude_ft,
-            "vertical_speed_fpm": snapshot.kinematics.vertical_speed_fpm,
-            "angle_of_attack": snapshot.kinematics.aoa_units,
+            "vertical_speed_fpm": snapshot.kinematics.vs_fpm,
+            "angle_of_attack": snapshot.kinematics.aoa_deg,
         }),
         config: json!({
-            "weight_on_wheels": snapshot.config.weight_on_wheels,
-            "gear_down": snapshot.config.gear_down,
-            "flaps_position": snapshot.config.flaps_position,
-            "hook_down": snapshot.config.hook_down,
-            "dlc_armed": snapshot.config.dlc_armed,
+            "weight_on_wheels": snapshot.controls.weight_on_wheels,
+            "gear_down": snapshot.controls.gear.map(|gear| gear.lever_down),
+            "flaps_position": snapshot.controls.flaps_normalized,
+            "hook_down": snapshot.controls.hook_down,
+            "dlc_armed": Value::Null,
         }),
         radio,
         phase: phase_label(snapshot.phase).to_string(),
