@@ -314,8 +314,8 @@ impl StreamBroadcaster {
             source_epoch: source_epoch_from_sources(&world_model.sources),
             payload: telemetry_payload(
                 &world_model.snapshot_v2,
-                world_model.snapshot.phase,
-                world_model.snapshot.phase_confidence,
+                world_model.snapshot_v2.phase,
+                world_model.snapshot_v2.phase_confidence,
             ),
         };
         if let Ok(mut slot) = self.pending_telemetry.lock() {
