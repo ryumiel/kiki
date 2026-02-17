@@ -74,6 +74,53 @@ export interface CommsState {
   recipients: Record<string, Recipient[]>;
 }
 
+export interface EngineData {
+  rpm_pct?: number | null;
+  tit_c?: number | null;
+  ff_kgs?: number | null;
+  rpm_indicated?: number | null;
+  tit_indicated?: number | null;
+  nozzle_pos?: number | null;
+  afterburner_zone?: number | null;
+}
+
+export interface EngineState {
+  left?: EngineData;
+  right?: EngineData;
+}
+
+export interface FuelState {
+  total_lbs?: number | null;
+  internal_kg?: number | null;
+  external_kg?: number | null;
+  bingo_lbs?: number | null;
+  warn_bingo?: boolean | null;
+  warn_fuel_low_l?: boolean | null;
+  warn_fuel_low_r?: boolean | null;
+}
+
+export interface SystemsState {
+  hyd_press_comb?: number | null;
+  hyd_press_fly?: number | null;
+  gen_l_sw?: boolean | null;
+  gen_r_sw?: boolean | null;
+  emerg_gen_sw?: boolean | null;
+  afcs_pitch?: boolean | null;
+  afcs_roll?: boolean | null;
+  master_caution?: boolean | null;
+  master_arm?: boolean | null;
+  gun_rate_high?: boolean | null;
+  gun_rate_low?: boolean | null;
+}
+
+export interface IdentityState {
+  aircraft_type?: string | null;
+  pilot_name?: string | null;
+  mission_start_s?: number | null;
+}
+
+export type PowerState = "unknown" | "unpowered" | "running" | null;
+
 export interface SnapshotState {
   kinematics: Record<string, unknown>;
   config: Record<string, unknown>;
@@ -94,6 +141,11 @@ export interface UnifiedState {
   };
   snapshot: SnapshotState;
   comms: CommsState | null;
+  engine?: EngineState;
+  fuel?: FuelState;
+  systems?: SystemsState;
+  identity?: IdentityState;
+  power_state?: PowerState;
 }
 
 export interface BufferedEvent {
@@ -177,6 +229,50 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
     );
     if (rcptCount > 0) {
       parts.push(`Available recipients: ${rcptCount}`);
+    }
+  }
+
+  if (state.identity?.aircraft_type) {
+    parts.push(`Aircraft type: ${state.identity.aircraft_type}`);
+  }
+
+  if (state.power_state && state.power_state !== "unknown") {
+    parts.push(
+      state.power_state === "unpowered"
+        ? "Power state: COLD & DARK (aircraft unpowered)"
+        : "Power state: running"
+    );
+  }
+
+  if (state.engine) {
+    const engParts: string[] = [];
+    if (state.engine.left?.rpm_pct != null) {
+      engParts.push(`L-RPM ${state.engine.left.rpm_pct.toFixed(0)}%`);
+    }
+    if (state.engine.right?.rpm_pct != null) {
+      engParts.push(`R-RPM ${state.engine.right.rpm_pct.toFixed(0)}%`);
+    }
+    if (state.engine.left?.tit_c != null) {
+      engParts.push(`L-TIT ${state.engine.left.tit_c.toFixed(0)}°C`);
+    }
+    if (state.engine.right?.tit_c != null) {
+      engParts.push(`R-TIT ${state.engine.right.tit_c.toFixed(0)}°C`);
+    }
+    if (engParts.length > 0) {
+      parts.push(`Engines: ${engParts.join(", ")}`);
+    }
+  }
+
+  if (state.fuel) {
+    const fuelParts: string[] = [];
+    if (state.fuel.total_lbs != null) {
+      fuelParts.push(`${state.fuel.total_lbs.toFixed(0)} lbs`);
+    }
+    if (state.fuel.warn_bingo) {
+      fuelParts.push("BINGO");
+    }
+    if (fuelParts.length > 0) {
+      parts.push(`Fuel: ${fuelParts.join(", ")}`);
     }
   }
 
@@ -414,6 +510,22 @@ export class CoreStateClient {
     }
     if (typeof p.phase_confidence === "number") {
       this.state.snapshot.phase_confidence = p.phase_confidence;
+    }
+
+    if (p.engine && typeof p.engine === "object") {
+      this.state.engine = p.engine as EngineState;
+    }
+    if (p.fuel && typeof p.fuel === "object") {
+      this.state.fuel = p.fuel as FuelState;
+    }
+    if (p.systems && typeof p.systems === "object") {
+      this.state.systems = p.systems as SystemsState;
+    }
+    if (p.identity && typeof p.identity === "object") {
+      this.state.identity = p.identity as IdentityState;
+    }
+    if (typeof p.power_state === "string" || p.power_state === null) {
+      this.state.power_state = p.power_state as PowerState;
     }
 
     this.state.revision++;

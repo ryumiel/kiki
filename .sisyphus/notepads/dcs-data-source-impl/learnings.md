@@ -224,3 +224,13 @@ These names from the investigation doc are WRONG. Always use the runtime-verifie
 - stream.rs confirmed as v1-only consumer: uses `world_model.snapshot` and `world_model.sources` — no changes needed.
 - Key observation: `update_from_telemetry()` calls `update_bios_sections(&F14Telemetry::default())` which populates v2 kinematics from v1 snapshot fields. This means BIOS-sourced kinematics flow through v1 into v2.
 - Evidence: `.sisyphus/evidence/task-14-dual-emit.txt`.
+
+## Task 17: Update state-client.ts for v2 snapshot sections
+- Added 5 exported TypeScript interfaces matching v2 schema: `EngineData`, `EngineState`, `FuelState`, `SystemsState`, `IdentityState`, `PowerState`.
+- Updated `UnifiedState` interface with optional v2 fields at top level (matching schema structure, not nested under snapshot).
+- Updated `handleTelemetry()` to merge v2 sections: object type-check for engine/fuel/systems/identity, string-or-null check for power_state.
+- Updated `buildStateContextPrompt()` to surface v2 data in context: aircraft type, power state (with "COLD & DARK" label for unpowered), engine RPM%/TIT, fuel total_lbs + BINGO warning.
+- v2 sections are placed BEFORE data sources in prompt output for logical grouping (identity → power → engines → fuel → sources).
+- All v2 fields are optional — existing tests pass unchanged (267 passed, 11 skipped, same as baseline).
+- No `@ts-ignore` or `as any` added; all type assertions use proper interface types.
+- Evidence: `.sisyphus/evidence/task-17-state-client.txt`.
