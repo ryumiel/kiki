@@ -1,5 +1,7 @@
 use super::replay::ReplayHarness;
-use crate::context::{ContextSnapshot, FlightPhase};
+use crate::context::FlightPhase;
+use crate::core::context_v2::{update_phase_v2, ContextSnapshotV2};
+use crate::dcs_bios::F14Telemetry;
 use crate::ingest::IngestCoordinator;
 use std::path::Path;
 
@@ -74,37 +76,42 @@ pub struct CheckpointResult {
     pub checkpoint: &'static str,
     pub frame_index: usize,
     pub timing: f64,
-    pub snapshot: ContextSnapshot,
+    pub snapshot: ContextSnapshotV2,
     pub passed: bool,
     pub failures: Vec<String>,
 }
 
 const CHECKPOINT_SEARCH_WINDOW_SECONDS: f64 = 400.0;
 
-fn phase_matches(checkpoint: &FlightCheckpoint, snapshot: &ContextSnapshot) -> bool {
+fn phase_matches(checkpoint: &FlightCheckpoint, snapshot: &ContextSnapshotV2) -> bool {
     if snapshot.phase == checkpoint.expected_phase {
         return true;
     }
 
-    let ias_available = snapshot.kinematics.indicated_airspeed_kt;
+    let ias_available = snapshot.kinematics.ias_kts;
 
     match checkpoint.name {
         "Taxi" => {
-            snapshot.config.weight_on_wheels == Some(true)
+            snapshot.controls.weight_on_wheels == Some(true)
                 && (ias_available
                     .map(|ias| ias >= checkpoint.min_ias_kts && ias <= checkpoint.max_ias_kts)
                     .unwrap_or(true))
         }
         "Takeoff" => {
-            snapshot.config.weight_on_wheels == Some(false)
+            snapshot.controls.weight_on_wheels == Some(false)
                 && (ias_available
                     .map(|ias| ias >= checkpoint.min_ias_kts && ias <= checkpoint.max_ias_kts)
                     .unwrap_or(true))
         }
         "Approach" => {
+            let gear_down = snapshot
+                .controls
+                .gear
+                .map(|gear| gear.nose_down && gear.left_down && gear.right_down)
+                .unwrap_or(false);
             snapshot.phase == FlightPhase::Enroute
-                && snapshot.config.weight_on_wheels == Some(false)
-                && snapshot.config.gear_down == Some(true)
+                && snapshot.controls.weight_on_wheels == Some(false)
+                && gear_down
         }
         _ => false,
     }
@@ -114,7 +121,7 @@ fn evaluate_checkpoint(
     checkpoint: &FlightCheckpoint,
     frame_index: usize,
     timing: f64,
-    snapshot: ContextSnapshot,
+    snapshot: ContextSnapshotV2,
 ) -> CheckpointResult {
     let mut failures = Vec::new();
 
@@ -126,15 +133,16 @@ fn evaluate_checkpoint(
     }
 
     if let Some(expected_wow) = checkpoint.expected_wow {
-        if snapshot.config.weight_on_wheels != Some(expected_wow) {
+        if snapshot.controls.weight_on_wheels != Some(expected_wow) {
             failures.push(format!(
                 "WoW: expected {:?}, got {:?}",
-                expected_wow, snapshot.config.weight_on_wheels
+                expected_wow, snapshot.controls.weight_on_wheels
             ));
         }
     }
 
-    if let Some(gear_down) = snapshot.config.gear_down {
+    if let Some(gear) = snapshot.controls.gear {
+        let gear_down = gear.nose_down && gear.left_down && gear.right_down;
         if gear_down != checkpoint.expected_gear_down {
             failures.push(format!(
                 "Gear: expected {}, got {}",
@@ -148,7 +156,7 @@ fn evaluate_checkpoint(
         }
     }
 
-    if let Some(ias) = snapshot.kinematics.indicated_airspeed_kt {
+    if let Some(ias) = snapshot.kinematics.ias_kts {
         if ias < checkpoint.min_ias_kts || ias > checkpoint.max_ias_kts {
             failures.push(format!(
                 "IAS: expected {:.0}-{:.0}kt, got {:.0}kt",
@@ -185,6 +193,20 @@ fn checkpoint_offset(name: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+fn checkpoint_snapshot_v2(
+    ingest: &IngestCoordinator,
+    telemetry: &F14Telemetry,
+) -> ContextSnapshotV2 {
+    let mut snapshot = ingest.ingest_snapshot_v2(telemetry);
+    snapshot.controls.weight_on_wheels = telemetry.weight_on_wheels;
+    snapshot.kinematics.ias_kts = telemetry.airspeed_normalized.map(|ias| ias * 850.0);
+
+    let (phase, confidence) = update_phase_v2(&snapshot);
+    snapshot.phase = phase;
+    snapshot.phase_confidence = confidence;
+    snapshot
+}
+
 pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResult>, String> {
     let mut harness = ReplayHarness::from_json_file(&path)?;
     let ingest = IngestCoordinator::new();
@@ -203,7 +225,7 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
 
         if cumulative_time >= checkpoint.offset_seconds {
             let window_end = checkpoint.offset_seconds + CHECKPOINT_SEARCH_WINDOW_SECONDS;
-            let snapshot = ingest.update_from_telemetry(&frame.telemetry);
+            let snapshot = checkpoint_snapshot_v2(&ingest, &frame.telemetry);
             let mut best =
                 evaluate_checkpoint(checkpoint, frame.frame_index, cumulative_time, snapshot);
 
@@ -219,7 +241,7 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
                 };
 
                 cumulative_time += next_frame.timing;
-                let next_snapshot = ingest.update_from_telemetry(&next_frame.telemetry);
+                let next_snapshot = checkpoint_snapshot_v2(&ingest, &next_frame.telemetry);
                 let candidate = evaluate_checkpoint(
                     checkpoint,
                     next_frame.frame_index,
@@ -248,7 +270,10 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::context_v2::ContextSnapshotV2;
     use std::path::PathBuf;
+
+    fn assert_snapshot_v2(_snapshot: &ContextSnapshotV2) {}
 
     fn full_flight_capture_path() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -262,6 +287,20 @@ mod tests {
         } else {
             false
         }
+    }
+
+    #[test]
+    fn test_checkpoint_result_snapshot_is_v2() {
+        let path = full_flight_capture_path();
+        if skip_if_missing(&path) {
+            return;
+        }
+
+        let results = run_checkpoint_test(&path).unwrap();
+        let first = results
+            .first()
+            .expect("expected at least one checkpoint result");
+        assert_snapshot_v2(&first.snapshot);
     }
 
     #[test]
