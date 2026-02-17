@@ -132,20 +132,28 @@ pub struct SectionMeta {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct ContextSnapshotV2 {
     pub kinematics: SnapshotKinematics,
+    #[serde(skip_serializing, default)]
     pub kinematics_meta: SectionMeta,
     pub engine: SnapshotEngine,
+    #[serde(skip_serializing, default)]
     pub engine_meta: SectionMeta,
     pub fuel: SnapshotFuel,
+    #[serde(skip_serializing, default)]
     pub fuel_meta: SectionMeta,
     pub controls: SnapshotFlightControls,
+    #[serde(skip_serializing, default)]
     pub controls_meta: SectionMeta,
     pub systems: SnapshotSystems,
+    #[serde(skip_serializing, default)]
     pub systems_meta: SectionMeta,
     pub warnings: SnapshotWarnings,
+    #[serde(skip_serializing, default)]
     pub warnings_meta: SectionMeta,
     pub armament: SnapshotArmament,
+    #[serde(skip_serializing, default)]
     pub armament_meta: SectionMeta,
     pub identity: SnapshotIdentity,
+    #[serde(skip_serializing, default)]
     pub identity_meta: SectionMeta,
     pub power_state: PowerState,
     #[serde(default)]
