@@ -18,8 +18,8 @@ use crate::core::subscriptions::{
     SubscriptionUpdateResult, DELTA_COALESCE_MS,
 };
 use crate::core::world_model::{
-    SourceStatus, SourceStatusMap, WorldModel, SOURCE_DCS_BIOS, SOURCE_VAICOM_EVENTS,
-    SOURCE_VAICOM_STATE,
+    SourceStatus, SourceStatusMap, WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA,
+    SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
 };
 
 pub const TELEMETRY_COALESCE_MS: u64 = 250;
@@ -782,10 +782,11 @@ fn source_epoch_from_sources(sources: &SourceStatusMap) -> StreamSourceEpoch {
         .get(SOURCE_VAICOM_EVENTS)
         .map(|s| s.epoch)
         .unwrap_or(0);
+    let dcs_lua = sources.get(SOURCE_DCS_LUA).map(|s| s.epoch).unwrap_or(0);
     StreamSourceEpoch {
         dcs_bios,
         vaicom: vaicom_state.max(vaicom_events),
-        dcs_lua: 0,
+        dcs_lua,
     }
 }
 
@@ -804,12 +805,8 @@ fn source_signals(world_model: &WorldModel) -> [(&'static str, SourceSignal); 4]
             map_source_signal(world_model.sources.get(SOURCE_VAICOM_EVENTS)),
         ),
         (
-            "dcs_lua",
-            SourceSignal {
-                connected: false,
-                stale: true,
-                epoch: 0,
-            },
+            SOURCE_DCS_LUA,
+            map_source_signal(world_model.sources.get(SOURCE_DCS_LUA)),
         ),
     ]
 }
@@ -924,5 +921,44 @@ mod tests {
         drop(registrations.pop());
 
         assert!(broadcaster.try_register_client(None, Vec::new()).is_ok());
+    }
+
+    #[test]
+    fn test_dcs_lua_epoch_tracked() {
+        let mut world_model = WorldModel::default();
+
+        let dcs_lua_status = SourceStatus {
+            connected: true,
+            stale: false,
+            epoch: 42,
+            last_seen_at: Some(Instant::now()),
+        };
+        world_model.sources.insert(SOURCE_DCS_LUA.to_string(), dcs_lua_status);
+
+        let epoch = source_epoch_from_sources(&world_model.sources);
+        assert_eq!(
+            epoch.dcs_lua, 42,
+            "dcs_lua epoch should be 42, not hardcoded 0"
+        );
+
+        let signals = source_signals(&world_model);
+        let dcs_lua_signal = signals
+            .iter()
+            .find(|(name, _)| *name == SOURCE_DCS_LUA)
+            .map(|(_, signal)| signal)
+            .expect("dcs_lua signal should exist");
+
+        assert!(
+            dcs_lua_signal.connected,
+            "dcs_lua should be connected, not hardcoded false"
+        );
+        assert!(
+            !dcs_lua_signal.stale,
+            "dcs_lua should not be stale, not hardcoded true"
+        );
+        assert_eq!(
+            dcs_lua_signal.epoch, 42,
+            "dcs_lua signal epoch should be 42, not hardcoded 0"
+        );
     }
 }
