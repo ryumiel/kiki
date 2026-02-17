@@ -4,6 +4,9 @@
 //! It provides a trait-based interface that allows pluggable recognition backends,
 //! along with all necessary types for audio input, session management, and recognition outcomes.
 
+pub mod audio_buffer;
+pub mod grammar;
+pub mod orchestrator;
 pub mod resampler;
 pub mod worker;
 
