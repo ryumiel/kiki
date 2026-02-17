@@ -638,15 +638,21 @@ launcher/
 # Rust unit tests
 cd launcher && cargo test
 
-# E2E tests (requires app running)
-# Terminal 1: Start the app
-cd launcher && npm run tauri dev
+# Vitest unit tests (frontend)
+cd launcher && npm test
 
-# Terminal 2: Run Playwright tests
-cd launcher && npm run test:e2e
+# E2E tests (automated — starts app, runs tests, cleans up)
+powershell scripts/run-e2e-launcher.ps1
 
-# Or with browser visible
-npm run test:e2e:headed
+# E2E: run a single spec file
+powershell scripts/run-e2e-launcher.ps1 -Spec "state-viewer.spec.ts"
+
+# E2E: with browser visible
+powershell scripts/run-e2e-launcher.ps1 -Headed
+
+# E2E: manual (two terminals)
+cd launcher && npm run tauri dev          # Terminal 1
+cd launcher && npm run test:e2e           # Terminal 2
 
 # Type checking
 cd launcher && npm run tauri build -- --debug
@@ -668,11 +674,17 @@ launcher/
 ├── e2e/
 │   ├── playwright.config.ts   # Playwright configuration
 │   ├── global-setup.ts        # CDP endpoint setup
-│   ├── fixtures.ts            # Custom tauriPage fixture
+│   ├── fixtures.ts            # Custom tauriPage fixture (singleton page via CDP)
 │   └── specs/
-│       ├── navigation.spec.ts # Tab navigation tests (6 tests)
-│       ├── services.spec.ts   # Service control tests (5 tests)
-│       └── audio-ptt.spec.ts  # Audio & PTT tests (5 tests)
+│       ├── navigation.spec.ts         # Tab navigation (7 tests)
+│       ├── services.spec.ts           # Service controls (3 tests)
+│       ├── audio-ptt.spec.ts          # Audio & PTT (13 tests)
+│       ├── debug-dashboard.spec.ts    # Debug overlay panels (3 tests)
+│       ├── settings-config.spec.ts    # Settings config (11 tests)
+│       ├── vr-overlay-settings.spec.ts # VR overlay settings (7 tests)
+│       └── state-viewer.spec.ts       # State viewer modal & crash regression (7 tests)
+scripts/
+└── run-e2e-launcher.ps1       # Automated E2E runner (start app → test → cleanup)
 ```
 
 **CDP setup in Rust** (`src/ui-desktop/main.rs`):
@@ -687,7 +699,7 @@ fn main() {
 }
 ```
 
-**Test coverage:** 16 tests covering navigation, service controls, audio device selection, and PTT binding.
+**Test coverage:** 51 tests across 7 spec files covering navigation, service controls, audio/PTT, debug dashboard, settings config, VR overlay settings, and state viewer.
 
 ### Common Issues
 
@@ -743,9 +755,10 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 **Cause**: CDP endpoint not available or app not running.
 
 **Solution**: 
-1. Ensure app is started with `npm run tauri dev` before running tests
-2. Verify CDP is enabled by checking `http://localhost:9222/json/version` returns JSON
-3. Ensure no other process is using port 9222
+1. Use `scripts/run-e2e-launcher.ps1` which handles app lifecycle automatically
+2. For manual runs, ensure app is started with `npm run tauri dev` before running tests
+3. Verify CDP is enabled by checking `http://localhost:9222/json/version` returns JSON
+4. Ensure no other process is using port 9222
 
 ---
 
@@ -767,4 +780,5 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 | 0.1.2 | 2025-02-03 | E2E testing with Playwright + CDP (16 tests), replaced WebDriverIO |
 | 0.2.0 | 2026-02 | PTT Joystick Overhaul: multi-channel joystick PTT (gilrs), channel-aware AI, no-listener detection, settings v2 migration |
 | 0.2.1 | 2026-02 | Audio tab enhancements: volume sliders, level meter, voice sample playback (Opus), voice dropdown, DCS auto-detect, PTT persistence |
+| 0.2.2 | 2026-02 | State viewer modal, unified state types, E2E test runner script, expanded E2E coverage (51 tests) |
 
