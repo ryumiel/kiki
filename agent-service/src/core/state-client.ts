@@ -561,12 +561,6 @@ export class CoreStateClient {
     if (p.warnings && typeof p.warnings === "object") {
       this.state.snapshot.warnings = p.warnings as WarningsState;
     }
-    if (p.config && typeof p.config === "object") {
-      this.state.snapshot.config = p.config as Record<string, unknown>;
-    }
-    if (p.radio && typeof p.radio === "object") {
-      this.state.snapshot.radio = p.radio as Record<string, unknown>;
-    }
     if (typeof p.phase === "string") {
       this.state.snapshot.phase = p.phase;
     }
