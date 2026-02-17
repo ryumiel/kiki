@@ -43,6 +43,7 @@
 - Design: VAICOM Comms Model → [docs/design/VaicomCommsModel.md](docs/design/VaicomCommsModel.md)
 - Design: Intent Routing & Radio Gating → [docs/design/IntentRoutingAndRadioGating.md](docs/design/IntentRoutingAndRadioGating.md)
 - Design: DCS Data Source Investigation → [docs/design/DcsDataSourceInvestigation.md](docs/design/DcsDataSourceInvestigation.md)
+- Design: DCS Data Source Implementation → [docs/design/DcsDataSourceImplementation.md](docs/design/DcsDataSourceImplementation.md)
 - Where are the DCS API references? → [docs/dcs-references/](docs/dcs-references/)
 - What are the DCS data source field assignments? → [docs/design/DcsDataSourceInvestigation.md](docs/design/DcsDataSourceInvestigation.md)
 - Where is the integration knowledge base? → [docs/knowledge/](docs/knowledge/)
