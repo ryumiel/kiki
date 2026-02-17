@@ -121,8 +121,59 @@ export interface IdentityState {
 
 export type PowerState = "unknown" | "unpowered" | "running" | null;
 
+export interface GearState {
+  lever_down: boolean;
+  nose_down: boolean;
+  left_down: boolean;
+  right_down: boolean;
+}
+
+export interface KinematicsState {
+  ias_kts?: number | null;
+  altitude_ft?: number | null;
+  vs_fpm?: number | null;
+  aoa_deg?: number | null;
+  mach_number?: number | null;
+  tas_ms?: number | null;
+  g_force?: number | null;
+  heading_rad?: number | null;
+  pitch_rad?: number | null;
+  bank_rad?: number | null;
+  slip_ball?: number | null;
+  radar_alt_ft?: number | null;
+}
+
+export interface FlightControlsState {
+  gear?: GearState | null;
+  flaps_normalized?: number | null;
+  hook_down?: boolean | null;
+  speedbrake_normalized?: number | null;
+  spoiler_il?: number | null;
+  spoiler_ir?: number | null;
+  wing_sweep_emergency?: number | null;
+  weight_on_wheels?: boolean | null;
+}
+
+export interface WeaponStation {
+  index: number;
+  count: number;
+  weapon_name?: string | null;
+}
+
+export interface ArmamentState {
+  weapon_stations: WeaponStation[];
+  cannon_shells?: number | null;
+}
+
+export interface WarningsState {
+  warnings: Record<string, boolean>;
+}
+
 export interface SnapshotState {
-  kinematics: Record<string, unknown>;
+  kinematics: KinematicsState;
+  controls?: FlightControlsState;
+  armament?: ArmamentState;
+  warnings?: WarningsState;
   config: Record<string, unknown>;
   radio: Record<string, unknown>;
   phase: string;
@@ -201,9 +252,9 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
     );
   }
 
-  const alt = kinematics.altitude ?? kinematics.altitudeFt;
-  const speed = kinematics.airspeed ?? kinematics.airspeedKts;
-  const heading = kinematics.heading ?? kinematics.headingDeg;
+  const alt = kinematics.altitude_ft;
+  const speed = kinematics.ias_kts;
+  const heading = kinematics.heading_rad;
   if (alt !== undefined || speed !== undefined || heading !== undefined) {
     const kinParts: string[] = [];
     if (alt !== undefined) kinParts.push(`alt ${alt}ft`);
@@ -497,7 +548,16 @@ export class CoreStateClient {
     const p = frame.payload;
 
     if (p.kinematics && typeof p.kinematics === "object") {
-      this.state.snapshot.kinematics = p.kinematics as Record<string, unknown>;
+      this.state.snapshot.kinematics = p.kinematics as KinematicsState;
+    }
+    if (p.controls && typeof p.controls === "object") {
+      this.state.snapshot.controls = p.controls as FlightControlsState;
+    }
+    if (p.armament && typeof p.armament === "object") {
+      this.state.snapshot.armament = p.armament as ArmamentState;
+    }
+    if (p.warnings && typeof p.warnings === "object") {
+      this.state.snapshot.warnings = p.warnings as WarningsState;
     }
     if (p.config && typeof p.config === "object") {
       this.state.snapshot.config = p.config as Record<string, unknown>;

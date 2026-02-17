@@ -394,7 +394,7 @@ describe("buildStateContextPrompt", () => {
 
   it("includes kinematics when present", () => {
     const state = CoreStateClient.defaultState();
-    state.snapshot.kinematics = { altitude: 15000, airspeed: 350, heading: 270 };
+    state.snapshot.kinematics = { altitude_ft: 15000, ias_kts: 350, heading_rad: 270 };
 
     const prompt = buildStateContextPrompt(state);
     expect(prompt).toContain("15000");
