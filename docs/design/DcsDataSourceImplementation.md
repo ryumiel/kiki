@@ -92,13 +92,26 @@ Ownership of fields is assigned per-section to prevent conflicting updates in th
 
 The `WorldModel` performs partial updates to the `ContextSnapshotV2` based on the source of the incoming telemetry frame.
 
-## Migration Plan
+## V2 Migration (Complete)
 
-To ensure system stability, a dual-emit strategy is employed:
-1. `ContextSnapshot` (v1) remains the authoritative source for existing features.
-2. `ContextSnapshotV2` is developed in parallel in `src/core/context_v2.rs`.
-3. Consumers are migrated incrementally to the v2 structure.
-4. v1 is deprecated only after all dependent features (checklists, overlays) are validated against v2.
+The v2 migration is complete. `ContextSnapshotV2` is now the authoritative data model used across the entire system.
+
+### Summary of Changes
+
+- **Authoritative Data Model**: `ContextSnapshotV2` is used for all rule evaluations, checklists, and telemetry emission.
+- **Fixed Data Flow**: F14Telemetry→WorldModel data flow is fixed, ensuring v2 BIOS sections are populated at runtime.
+- **First-Class Phase**: `phase` and `phase_confidence` are now first-class fields on `ContextSnapshotV2`.
+- **Weapon Station Data Flow**: Lua `LoGetPayloadInfo` → `TelemetryPayload` → `SnapshotArmament` → `ContextSnapshotV2`.
+- **Warning Standardization**: `SnapshotWarnings` keys use bare names (e.g., `bingo`, `lgen`, `rgen`, `fuel_low_l`, `fuel_low_r`).
+- **Deprecated V1**: The original `ContextSnapshot` (v1) is deprecated (`#[deprecated(since = "0.2.0")]`) and should not be used for new features.
+
+### New Lua APIs
+
+The `JarvisExport.lua` script has been extended with the following APIs:
+- `LoGetPayloadInfo`: Provides weapon station inventory (OWNSHIP-gated).
+- `LoGetRadarAltimeter`: Provides direct radar altitude in feet (OWNSHIP-gated).
+- `LoGetAltitude`: Provides barometric altitude (ALWAYS-available). Converted from meters to feet (× 3.28084).
+- `afterburner`: State captured for both engines.
 
 ## Implementation References
 
