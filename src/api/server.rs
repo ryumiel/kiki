@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
@@ -41,21 +41,8 @@ struct SourceStatusResponse {
     connected: bool,
     stale: bool,
     epoch: u64,
-    #[serde(serialize_with = "serialize_instant_as_rfc3339")]
+    #[serde(skip_serializing)]
     last_seen_at: Option<Instant>,
-}
-
-fn serialize_instant_as_rfc3339<S>(
-    instant: &Option<Instant>,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    match instant {
-        Some(_) => serializer.serialize_none(),
-        None => serializer.serialize_none(),
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -199,12 +186,7 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<UnifiedStat
         dcs_bios: source_status_to_response(world_model.sources.get("dcs_bios")),
         vaicom_state: source_status_to_response(world_model.sources.get("vaicom_state")),
         vaicom_events: source_status_to_response(world_model.sources.get("vaicom_events")),
-        dcs_lua: SourceStatusResponse {
-            connected: false,
-            stale: true,
-            epoch: 0,
-            last_seen_at: None,
-        },
+        dcs_lua: source_status_to_response(world_model.sources.get("dcs_lua")),
         agent: SourceStatusResponse {
             connected: state.agent_connected.load(Ordering::SeqCst),
             stale: false,
