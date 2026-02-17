@@ -8,115 +8,8 @@ import { AudioPttTab } from "./components/audio/AudioPttTab";
 import * as coreApi from "./core/coreApi";
 import { getNextMsgId, updateTranscriptMessages } from "./lib/transcript-dedup";
 import type { LogMessage, TranscriptPayload } from "./lib/transcript-dedup";
+import type { UnifiedState } from "./core/coreApi";
 import "./App.css";
-
-// Interfaces matching Rust structs
-interface CoreState {
-  dcs: {
-    connected: boolean;
-  };
-  vaicom: {
-    enabled: boolean;
-    connected: boolean;
-  };
-  agent?: {
-    connected: boolean;
-  };
-  snapshot?: {
-    kinematics?: {
-      ias_kts?: number | null;
-      altitude_ft?: number | null;
-      vs_fpm?: number | null;
-      aoa_deg?: number | null;
-      mach_number?: number | null;
-      tas_ms?: number | null;
-      g_force?: number | null;
-      heading_rad?: number | null;
-      pitch_rad?: number | null;
-      bank_rad?: number | null;
-      slip_ball?: number | null;
-      radar_alt_ft?: number | null;
-    };
-    phase?: string | null;
-    phase_confidence?: number | null;
-  };
-  engine?: {
-    left?: {
-      rpm_pct?: number | null;
-      tit_c?: number | null;
-      ff_kgs?: number | null;
-      rpm_indicated?: number | null;
-      tit_indicated?: number | null;
-      nozzle_pos?: number | null;
-      afterburner_zone?: number | null;
-      afterburner_l?: boolean | null;
-    };
-    right?: {
-      rpm_pct?: number | null;
-      tit_c?: number | null;
-      ff_kgs?: number | null;
-      rpm_indicated?: number | null;
-      tit_indicated?: number | null;
-      nozzle_pos?: number | null;
-      afterburner_zone?: number | null;
-      afterburner_r?: boolean | null;
-    };
-  };
-  fuel?: {
-    total_lbs?: number | null;
-    internal_kg?: number | null;
-    external_kg?: number | null;
-    bingo_lbs?: number | null;
-    warn_bingo?: boolean | null;
-    warn_fuel_low_l?: boolean | null;
-    warn_fuel_low_r?: boolean | null;
-  };
-  controls?: {
-    gear?: {
-      lever_down?: boolean | null;
-      nose_down?: boolean | null;
-      left_down?: boolean | null;
-      right_down?: boolean | null;
-    } | null;
-    flaps_normalized?: number | null;
-    hook_down?: boolean | null;
-    speedbrake_normalized?: number | null;
-    spoiler_il?: number | null;
-    spoiler_ir?: number | null;
-    wing_sweep_emergency?: number | null;
-    weight_on_wheels?: boolean | null;
-  };
-  systems?: {
-    hyd_press_comb?: number | null;
-    hyd_press_fly?: number | null;
-    gen_l_sw?: boolean | null;
-    gen_r_sw?: boolean | null;
-    emerg_gen_sw?: boolean | null;
-    afcs_pitch?: boolean | null;
-    afcs_roll?: boolean | null;
-    master_caution?: boolean | null;
-    master_arm?: boolean | null;
-    gun_rate_high?: boolean | null;
-    gun_rate_low?: boolean | null;
-  };
-  warnings?: {
-    warnings?: Record<string, boolean>;
-  };
-  armament?: {
-    weapon_stations?: Array<{
-      index: number;
-      count: number;
-      weapon_name?: string | null;
-    }>;
-    cannon_shells?: number | null;
-  };
-  identity?: {
-    aircraft_type?: string | null;
-    pilot_name?: string | null;
-    mission_start_s?: number | null;
-  };
-  power_state?: string | null;
-}
 
 export interface AudioDevice {
   id: string;
@@ -321,7 +214,7 @@ function App() {
   const [selectedOutputDevice, setSelectedOutputDevice] = useState<string | null>(null);
   const [audioCaptureStatus, setAudioCaptureStatus] = useState<AudioCaptureStatus | null>(null);
   const [pttState, setPttState] = useState<PttState | null>(null);
-  const [coreState, setCoreState] = useState<CoreState | null>(null);
+  const [coreState, setCoreState] = useState<UnifiedState | null>(null);
   const [coreConnected, setCoreConnected] = useState(false);
   const [appVersion, setAppVersion] = useState("");
   const [appMode, setAppMode] = useState("");
@@ -358,7 +251,7 @@ function App() {
         ]);
         if (cancelled) return;
         void health;
-        setCoreState(state as CoreState);
+         setCoreState(state);
         setCoreConnected(true);
       } catch {
         if (cancelled) return;
@@ -460,21 +353,20 @@ function App() {
     return `${m}m ${s}s`;
   };
 
-  const renderStatusTab = () => {
-    const dcsConnected = coreState?.dcs?.connected ?? false;
-    const vaicomEnabled = coreState?.vaicom?.enabled ?? false;
-    const vaicomConnected = coreState?.vaicom?.connected ?? false;
-    const dcsStatusLabel = coreConnected ? (dcsConnected ? "Connected" : "Disconnected") : "Unknown";
-    const dcsStatusClass = coreConnected ? (dcsConnected ? "ok" : "error") : "warning";
-    const vaicomStatusLabel = coreConnected
-      ? (vaicomConnected ? "Connected" : vaicomEnabled ? "Enabled" : "Disabled")
-      : "Unknown";
-    const vaicomStatusClass = coreConnected
-      ? (vaicomConnected ? "ok" : vaicomEnabled ? "warning" : "error")
-      : "warning";
-    const agentConnected = coreState?.agent?.connected ?? false;
-    const agentStatusLabel = coreConnected ? (agentConnected ? "Connected" : "Disconnected") : "Unknown";
-    const agentStatusClass = coreConnected ? (agentConnected ? "ok" : "error") : "warning";
+   const renderStatusTab = () => {
+     const dcsConnected = coreState?.status?.dcsBios?.connected ?? false;
+     const vaicomConnected = coreState?.status?.vaicomState?.connected ?? false;
+     const dcsStatusLabel = coreConnected ? (dcsConnected ? "Connected" : "Disconnected") : "Unknown";
+     const dcsStatusClass = coreConnected ? (dcsConnected ? "ok" : "error") : "warning";
+     const vaicomStatusLabel = coreConnected
+       ? (vaicomConnected ? "Connected" : "Disconnected")
+       : "Unknown";
+     const vaicomStatusClass = coreConnected
+       ? (vaicomConnected ? "ok" : "error")
+       : "warning";
+     const agentConnected = coreState?.status?.agent?.connected ?? false;
+     const agentStatusLabel = coreConnected ? (agentConnected ? "Connected" : "Disconnected") : "Unknown";
+     const agentStatusClass = coreConnected ? (agentConnected ? "ok" : "error") : "warning";
     const renderProcessRow = (label: string, name: string, startCmd: string, stopCmd: string) => {
       const proc = processStatus.find(p => p.name === name);
       let statusText = "Unknown";
@@ -607,29 +499,29 @@ function App() {
                 </span>
               </div>
             )}
-            {coreState?.snapshot?.kinematics?.ias_kts !== undefined && coreState.snapshot.kinematics.ias_kts !== null && (
+            {coreState?.snapshot?.kinematics && (coreState.snapshot.kinematics as any).ias_kts !== undefined && (coreState.snapshot.kinematics as any).ias_kts !== null && (
               <div className="status-item">
                 <span className="label">Airspeed</span>
-                <span className="value">{coreState.snapshot.kinematics.ias_kts.toFixed(1)} kts</span>
+                <span className="value">{((coreState.snapshot.kinematics as any).ias_kts as number).toFixed(1)} kts</span>
               </div>
             )}
-            {coreState?.snapshot?.kinematics?.altitude_ft !== undefined && coreState.snapshot.kinematics.altitude_ft !== null && (
+            {coreState?.snapshot?.kinematics && (coreState.snapshot.kinematics as any).altitude_ft !== undefined && (coreState.snapshot.kinematics as any).altitude_ft !== null && (
               <div className="status-item">
                 <span className="label">Altitude</span>
-                <span className="value">{coreState.snapshot.kinematics.altitude_ft.toFixed(0)} ft</span>
+                <span className="value">{((coreState.snapshot.kinematics as any).altitude_ft as number).toFixed(0)} ft</span>
               </div>
             )}
-            {coreState?.power_state && (
+            {coreState && (coreState.power_state as any) && (
               <div className="status-item">
                 <span className="label">Power State</span>
-                <span className="value">{coreState.power_state}</span>
+                <span className="value">{coreState.power_state as any}</span>
               </div>
             )}
-            {coreState?.controls?.weight_on_wheels !== undefined && coreState.controls.weight_on_wheels !== null && (
+            {coreState && (coreState.controls as any)?.weight_on_wheels !== undefined && (coreState.controls as any).weight_on_wheels !== null && (
               <div className="status-item">
                 <span className="label">Weight on Wheels</span>
-                <span className={`value ${coreState.controls.weight_on_wheels ? "ok" : "warning"}`}>
-                  {coreState.controls.weight_on_wheels ? "On Ground" : "Airborne"}
+                <span className={`value ${(coreState.controls as any).weight_on_wheels ? "ok" : "warning"}`}>
+                  {(coreState.controls as any).weight_on_wheels ? "On Ground" : "Airborne"}
                 </span>
               </div>
             )}
@@ -719,7 +611,7 @@ function App() {
     const pttChannels: PttChannel[] = ["Radio1", "Radio2", "Ics", "JarvisDirect", "ReservedMp"];
     // Use Core's agent connection status instead of process manager
     // (agent service is typically started externally, not by launcher)
-    const agentConnected = coreState?.agent?.connected ?? false;
+     const agentConnected = coreState?.status?.agent?.connected ?? false;
     const agentStatusLabel = coreConnected ? (agentConnected ? "Connected" : "Disconnected") : "Unknown";
     const agentStatusClass = coreConnected ? (agentConnected ? "ok" : "error") : "warning";
     
@@ -833,20 +725,20 @@ function App() {
               <div className="core-state-grid">
                 <div className="state-row">
                   <span className="key">DCS:</span>
-                  <span className={`val ${coreState.dcs.connected ? 'ok' : 'error'}`}>
-                    {coreState.dcs.connected ? 'Connected' : 'Disconnected'}
+                  <span className={`val ${coreState.status.dcsBios.connected ? 'ok' : 'error'}`}>
+                    {coreState.status.dcsBios.connected ? 'Connected' : 'Disconnected'}
                   </span>
                 </div>
                 <div className="state-row">
                   <span className="key">VAICOM:</span>
-                  <span className={`val ${coreState.vaicom.connected ? 'ok' : 'warning'}`}>
-                    {coreState.vaicom.connected ? 'Connected' : (coreState.vaicom.enabled ? 'Enabled' : 'Disabled')}
+                  <span className={`val ${coreState.status.vaicomState.connected ? 'ok' : 'warning'}`}>
+                    {coreState.status.vaicomState.connected ? 'Connected' : 'Disconnected'}
                   </span>
                 </div>
                 <div className="state-row">
                   <span className="key">Agent:</span>
-                  <span className={`val ${coreState.agent?.connected ? 'ok' : 'error'}`}>
-                    {coreState.agent?.connected ? 'Connected' : 'Disconnected'}
+                  <span className={`val ${coreState.status.agent.connected ? 'ok' : 'error'}`}>
+                    {coreState.status.agent.connected ? 'Connected' : 'Disconnected'}
                   </span>
                 </div>
               </div>
