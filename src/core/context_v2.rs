@@ -40,6 +40,8 @@ pub struct EngineData {
     pub tit_indicated: Option<f32>,
     pub nozzle_pos: Option<f32>,
     pub afterburner_zone: Option<u16>,
+    pub afterburner_l: Option<bool>,
+    pub afterburner_r: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -177,7 +179,7 @@ pub fn update_phase_v2(snapshot: &ContextSnapshotV2) -> (FlightPhase, f32) {
     }
 
     if snapshot.power_state == PowerState::Unknown {
-        let phase = update_phase_v1_fallback(snapshot);
+        let phase = calculate_phase_heuristic(snapshot);
         return (phase, 0.3);
     }
 
@@ -203,13 +205,13 @@ pub fn update_phase_v2(snapshot: &ContextSnapshotV2) -> (FlightPhase, f32) {
         return (FlightPhase::Approach, confidence);
     }
 
-    let phase = update_phase_v1_fallback(snapshot);
+    let phase = calculate_phase_heuristic(snapshot);
     let confidence = calculate_confidence_v2(snapshot);
     (phase, confidence)
 }
 
-#[allow(dead_code)]
-fn update_phase_v1_fallback(snapshot: &ContextSnapshotV2) -> FlightPhase {
+#[allow(deprecated)]
+fn calculate_phase_heuristic(snapshot: &ContextSnapshotV2) -> FlightPhase {
     let flaps_position = snapshot.controls.flaps_normalized.map(|flaps| {
         if flaps < 0.1 {
             "UP".to_string()
@@ -274,6 +276,8 @@ mod tests {
         assert_eq!(snapshot.power_state, PowerState::Unknown);
         assert_eq!(snapshot.kinematics.ias_kts, None);
         assert_eq!(snapshot.engine.left.rpm_pct, None);
+        assert_eq!(snapshot.engine.left.afterburner_l, None);
+        assert_eq!(snapshot.engine.right.afterburner_r, None);
         assert_eq!(snapshot.fuel.total_lbs, None);
         assert_eq!(snapshot.controls.gear, None);
         assert_eq!(snapshot.systems.hyd_press_comb, None);
@@ -305,10 +309,12 @@ mod tests {
             engine: SnapshotEngine {
                 left: EngineData {
                     rpm_pct: Some(92.0),
+                    afterburner_l: Some(true),
                     ..Default::default()
                 },
                 right: EngineData {
                     rpm_pct: Some(91.0),
+                    afterburner_r: Some(false),
                     ..Default::default()
                 },
             },
