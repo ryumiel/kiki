@@ -105,6 +105,16 @@ pub struct MessagePayload {
     pub frequency_hz: Option<u64>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WeaponStationPayload {
+    #[serde(default)]
+    pub index: u16,
+    #[serde(default)]
+    pub count: u16,
+    #[serde(default, rename = "weapon_name")]
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TelemetryPayload {
     #[serde(default)]
@@ -149,6 +159,18 @@ pub struct TelemetryPayload {
     pub pilot_name: Option<String>,
     #[serde(default)]
     pub mission_start_s: Option<f64>,
+    #[serde(default)]
+    pub weapon_stations: Option<Vec<WeaponStationPayload>>,
+    #[serde(default)]
+    pub cannon_shells: Option<f64>,
+    #[serde(default)]
+    pub radar_alt_ft: Option<f64>,
+    #[serde(default)]
+    pub altitude_ft_fallback: Option<f64>,
+    #[serde(default)]
+    pub afterburner_l: Option<bool>,
+    #[serde(default)]
+    pub afterburner_r: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -354,6 +376,45 @@ mod tests {
         assert_eq!(payload.aircraft_type, None);
         assert_eq!(payload.pilot_name, None);
         assert_eq!(payload.indicated_airspeed_kt, Some(100.0));
+    }
+
+    #[test]
+    fn test_deserialize_weapon_stations() {
+        let json = r#"{"weapon_stations":[{"index":1,"count":2,"weapon_name":"AIM-54C"},{"index":3,"count":1,"weapon_name":null}],"cannon_shells":480,"radar_alt_ft":850.5,"altitude_ft_fallback":15234.7,"afterburner_l":false,"afterburner_r":true}"#;
+        let payload: TelemetryPayload = serde_json::from_str(json).unwrap();
+
+        let stations = payload
+            .weapon_stations
+            .expect("weapon_stations should be Some");
+        assert_eq!(stations.len(), 2);
+        assert_eq!(stations[0].index, 1);
+        assert_eq!(stations[0].count, 2);
+        assert_eq!(stations[0].name.as_deref(), Some("AIM-54C"));
+        assert_eq!(stations[1].index, 3);
+        assert_eq!(stations[1].count, 1);
+        assert!(stations[1].name.is_none());
+
+        assert_eq!(payload.cannon_shells, Some(480.0));
+        assert_eq!(payload.radar_alt_ft, Some(850.5));
+        assert_eq!(payload.altitude_ft_fallback, Some(15234.7));
+        assert_eq!(payload.afterburner_l, Some(false));
+        assert_eq!(payload.afterburner_r, Some(true));
+    }
+
+    #[test]
+    fn test_deserialize_armament_backward_compat() {
+        let json = r#"{"indicated_airspeed_kt":200.0,"vertical_speed_fpm":0.0,"mach_number":0.85,"model_time_s":1.0}"#;
+        let payload: TelemetryPayload = serde_json::from_str(json).unwrap();
+
+        assert_eq!(payload.indicated_airspeed_kt, Some(200.0));
+        assert_eq!(payload.mach_number, Some(0.85));
+
+        assert!(payload.weapon_stations.is_none());
+        assert!(payload.cannon_shells.is_none());
+        assert!(payload.radar_alt_ft.is_none());
+        assert!(payload.altitude_ft_fallback.is_none());
+        assert!(payload.afterburner_l.is_none());
+        assert!(payload.afterburner_r.is_none());
     }
 
     #[test]

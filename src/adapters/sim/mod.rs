@@ -9,7 +9,7 @@ pub fn run_snapshot_harness() -> Vec<String> {
     };
 
     engine
-        .evaluate(&snapshot)
+        .evaluate_v1(&snapshot)
         .into_iter()
         .map(format_outcome)
         .collect()

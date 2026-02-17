@@ -129,7 +129,7 @@ impl CoreRuntime {
     }
 
     fn evaluate_rules(&mut self) {
-        let outcomes = self.rules.evaluate(&self.snapshot);
+        let outcomes = self.rules.evaluate_v1(&self.snapshot);
 
         for outcome in outcomes {
             if let crate::rules::RuleOutcome::ChecklistSuggested(id) = outcome {

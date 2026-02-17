@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::context::{ContextSnapshot, FlightPhase};
+use super::context::{ContextSnapshot, FlightPhase};
+use super::context_v2::ContextSnapshotV2;
 
 pub struct RuleEngine {
     cooldowns: HashMap<String, Instant>,
@@ -12,6 +13,17 @@ pub enum RuleOutcome {
     Callout(String),
 }
 
+/// Temporary conversion helper: converts v1 ContextSnapshot to v2 ContextSnapshotV2
+/// This is used during the migration period (T10-T12) until all callers are updated to v2.
+/// TODO(T12): Remove this after CoreRuntime is migrated to ContextSnapshotV2
+fn snapshot_v1_to_v2(v1: &ContextSnapshot) -> ContextSnapshotV2 {
+    ContextSnapshotV2 {
+        phase: v1.phase,
+        phase_confidence: v1.phase_confidence,
+        ..Default::default()
+    }
+}
+
 impl RuleEngine {
     pub fn new() -> Self {
         Self {
@@ -19,7 +31,7 @@ impl RuleEngine {
         }
     }
 
-    pub fn evaluate(&mut self, snapshot: &ContextSnapshot) -> Vec<RuleOutcome> {
+    pub fn evaluate(&mut self, snapshot: &ContextSnapshotV2) -> Vec<RuleOutcome> {
         let mut outcomes = Vec::new();
 
         if snapshot.phase == FlightPhase::Approach
@@ -37,6 +49,13 @@ impl RuleEngine {
         }
 
         outcomes
+    }
+
+    /// Temporary wrapper for v1 ContextSnapshot (migration bridge for T10-T12)
+    /// TODO(T12): Remove this after CoreRuntime is migrated to ContextSnapshotV2
+    pub fn evaluate_v1(&mut self, snapshot: &ContextSnapshot) -> Vec<RuleOutcome> {
+        let v2 = snapshot_v1_to_v2(snapshot);
+        self.evaluate(&v2)
     }
 
     fn should_trigger(&mut self, key: &str, cooldown: Duration) -> bool {
@@ -69,17 +88,14 @@ impl Default for RuleEngine {
 
 #[cfg(test)]
 mod tests {
+    use super::super::context_v2::ContextSnapshotV2;
     use super::*;
-    use crate::context::{AircraftConfig, ContextSnapshot, FlightPhase, Kinematics};
 
-    fn make_snapshot(phase: FlightPhase) -> ContextSnapshot {
-        ContextSnapshot {
-            timestamp: None,
-            kinematics: Kinematics::default(),
-            config: AircraftConfig::default(),
-            radio: None,
+    fn make_snapshot(phase: FlightPhase) -> ContextSnapshotV2 {
+        ContextSnapshotV2 {
             phase,
             phase_confidence: 0.8,
+            ..Default::default()
         }
     }
 
