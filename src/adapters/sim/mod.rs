@@ -1,15 +1,16 @@
-use crate::context::{ContextSnapshot, FlightPhase};
+use crate::context::FlightPhase;
+use crate::core::context_v2::ContextSnapshotV2;
 use crate::rules::{RuleEngine, RuleOutcome};
 
 pub fn run_snapshot_harness() -> Vec<String> {
     let mut engine = RuleEngine::new();
-    let snapshot = ContextSnapshot {
+    let snapshot = ContextSnapshotV2 {
         phase: FlightPhase::Approach,
         ..Default::default()
     };
 
     engine
-        .evaluate_v1(&snapshot)
+        .evaluate(&snapshot)
         .into_iter()
         .map(format_outcome)
         .collect()

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::context::{ContextSnapshot, FlightPhase};
+use super::context::FlightPhase;
 use super::context_v2::ContextSnapshotV2;
 
 pub struct RuleEngine {
@@ -11,17 +11,6 @@ pub struct RuleEngine {
 pub enum RuleOutcome {
     ChecklistSuggested(String),
     Callout(String),
-}
-
-/// Temporary conversion helper: converts v1 ContextSnapshot to v2 ContextSnapshotV2
-/// This is used during the migration period (T10-T12) until all callers are updated to v2.
-/// TODO(T12): Remove this after CoreRuntime is migrated to ContextSnapshotV2
-fn snapshot_v1_to_v2(v1: &ContextSnapshot) -> ContextSnapshotV2 {
-    ContextSnapshotV2 {
-        phase: v1.phase,
-        phase_confidence: v1.phase_confidence,
-        ..Default::default()
-    }
 }
 
 impl RuleEngine {
@@ -49,13 +38,6 @@ impl RuleEngine {
         }
 
         outcomes
-    }
-
-    /// Temporary wrapper for v1 ContextSnapshot (migration bridge for T10-T12)
-    /// TODO(T12): Remove this after CoreRuntime is migrated to ContextSnapshotV2
-    pub fn evaluate_v1(&mut self, snapshot: &ContextSnapshot) -> Vec<RuleOutcome> {
-        let v2 = snapshot_v1_to_v2(snapshot);
-        self.evaluate(&v2)
     }
 
     fn should_trigger(&mut self, key: &str, cooldown: Duration) -> bool {

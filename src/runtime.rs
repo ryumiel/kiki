@@ -15,6 +15,7 @@ use crate::adapters::vaicom::state::{detect_new_mission, MissionIdentity};
 use crate::api::{run_http_server, StreamBroadcaster};
 use crate::checklists::runner::ChecklistEngine;
 use crate::context::ContextSnapshot;
+use crate::core::context_v2::{update_phase_v2, ContextSnapshotV2};
 use crate::contracts::{
     OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION,
 };
@@ -64,7 +65,7 @@ pub struct CoreRuntime {
     overlay: Overlay,
     audio_playback: Option<Arc<dyn AudioPlaybackSink>>,
     logger: EventLogger,
-    snapshot: ContextSnapshot,
+    snapshot: ContextSnapshotV2,
     last_rule_eval: Instant,
     command_tx: mpsc::Sender<DcsCommand>,
     vaicom_mode: bool,
@@ -84,7 +85,11 @@ impl CoreRuntime {
     overlay_tx: broadcast::Sender<OverlayPayload>,
     ) -> Self {
         let ingest = IngestCoordinator::new();
-        let snapshot = ingest.ingest_snapshot();
+        let telemetry = ingest.current_telemetry();
+        let mut snapshot = ingest.ingest_snapshot_v2(&telemetry);
+        let (phase, confidence) = update_phase_v2(&snapshot);
+        snapshot.phase = phase;
+        snapshot.phase_confidence = confidence;
 
         Self {
             ingest,
@@ -118,7 +123,11 @@ impl CoreRuntime {
 
     pub fn process_telemetry(&mut self, data: &[u8]) {
         self.ingest.process_dcs_bios_packet(data);
-        self.snapshot = self.ingest.ingest_snapshot();
+        let telemetry = self.ingest.current_telemetry();
+        self.snapshot = self.ingest.ingest_snapshot_v2(&telemetry);
+        let (phase, confidence) = update_phase_v2(&self.snapshot);
+        self.snapshot.phase = phase;
+        self.snapshot.phase_confidence = confidence;
         self.last_telemetry_at = Some(Instant::now());
         self.revision = self.revision.saturating_add(1);
 
@@ -129,15 +138,21 @@ impl CoreRuntime {
     }
 
     fn evaluate_rules(&mut self) {
-        let outcomes = self.rules.evaluate_v1(&self.snapshot);
+        let outcomes = self.rules.evaluate(&self.snapshot);
+        let checklist_snapshot = ContextSnapshot {
+            phase: self.snapshot.phase,
+            phase_confidence: self.snapshot.phase_confidence,
+            ..Default::default()
+        };
 
         for outcome in outcomes {
             if let crate::rules::RuleOutcome::ChecklistSuggested(id) = outcome {
-                self.checklist_engine.maybe_start(&self.snapshot, &id);
+                self.checklist_engine.maybe_start(&checklist_snapshot, &id);
             }
         }
 
-        self.checklist_engine.advance_if_confident(&self.snapshot);
+        self.checklist_engine
+            .advance_if_confident(&checklist_snapshot);
     }
 
     pub fn process_tool_request(
@@ -192,7 +207,7 @@ impl CoreRuntime {
         response
     }
 
-    pub fn get_snapshot(&self) -> &ContextSnapshot {
+    pub fn get_snapshot(&self) -> &ContextSnapshotV2 {
         &self.snapshot
     }
 
@@ -686,13 +701,14 @@ async fn run_udp_listener(
                     Ok((len, _)) => {
                         let mut rt = runtime.write().await;
                         rt.process_telemetry(&buf[..len]);
-                        let snapshot = rt.get_snapshot().clone();
+                        let runtime_snapshot = rt.get_snapshot().clone();
                         let telemetry = rt.ingest.current_telemetry();
+                        let snapshot = rt.ingest.ingest_snapshot();
                         drop(rt);
                         let mut model = world_model.write().await;
                         model.update_from_telemetry(snapshot, &telemetry);
                         stream_broadcaster.ingest_dcs_bios_packet(&buf[..len], &model);
-                stream_broadcaster.emit_telemetry(&model);
+                        stream_broadcaster.emit_telemetry(&model);
                         stream_broadcaster.emit_status(&model);
                         packet_count += 1;
 
@@ -701,13 +717,13 @@ async fn run_udp_listener(
                             let snapshot = rt.get_snapshot();
                             let ias_str = snapshot
                                 .kinematics
-                                .indicated_airspeed_kt
+                                .ias_kts
                                 .map(|ias| format!("{:.0}", ias))
                                 .unwrap_or_else(|| "N/A".to_string());
                             println!(
                                 "[UDP] {} packets | Phase: {:?} | IAS: {} kts",
                                 packet_count,
-                                snapshot.phase,
+                                runtime_snapshot.phase,
                                 ias_str
                             );
                         }
@@ -1128,6 +1144,9 @@ async fn run_dcs_lua_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::context::FlightPhase;
+    use crate::core::context_v2::ContextSnapshotV2;
+    use tokio::sync::{broadcast, mpsc};
 
     #[test]
     fn test_transcript_event_serialization() {
@@ -1159,5 +1178,15 @@ mod tests {
         assert!(json.contains("\"speaker\":null"));
         assert!(json.contains("\"is_final\":null"));
         assert!(json.contains("\"timestamp\":9876543210"));
+    }
+
+    #[test]
+    fn runtime_snapshot_accessor_is_v2() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(1);
+        let runtime = CoreRuntime::new(command_tx, false, overlay_tx);
+
+        let snapshot: &ContextSnapshotV2 = runtime.get_snapshot();
+        assert_eq!(snapshot.phase, FlightPhase::Startup);
     }
 }

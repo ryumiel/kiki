@@ -551,13 +551,10 @@ async fn get_core_state(state: State<'_, AppState>) -> Result<Value, String> {
     let rt = state.core_runtime.read().await;
     let snapshot = rt.get_snapshot().clone();
     let revision = rt.revision();
-
-    let radio = snapshot.radio.as_ref().map(|radio| {
-        json!({
-            "selected": radio.selected.clone(),
-            "frequency_mhz": radio.frequency_mhz,
-        })
-    });
+    let gear_down = snapshot
+        .controls
+        .gear
+        .map(|gear| gear.nose_down && gear.left_down && gear.right_down);
 
     Ok(json!({
         "revision": revision,
@@ -572,23 +569,23 @@ async fn get_core_state(state: State<'_, AppState>) -> Result<Value, String> {
             "connected": state.agent_connected.load(Ordering::SeqCst),
         },
         "snapshot": {
-            "timestamp": snapshot.timestamp,
+            "timestamp": Value::Null,
             "phase": phase_label(snapshot.phase),
             "phase_confidence": snapshot.phase_confidence,
             "kinematics": {
-                "indicated_airspeed_kt": snapshot.kinematics.indicated_airspeed_kt,
+                "indicated_airspeed_kt": snapshot.kinematics.ias_kts,
                 "altitude_ft": snapshot.kinematics.altitude_ft,
-                "vertical_speed_fpm": snapshot.kinematics.vertical_speed_fpm,
-                "angle_of_attack": snapshot.kinematics.aoa_units,
+                "vertical_speed_fpm": snapshot.kinematics.vs_fpm,
+                "angle_of_attack": snapshot.kinematics.aoa_deg,
             },
             "config": {
-                "weight_on_wheels": snapshot.config.weight_on_wheels,
-                "gear_down": snapshot.config.gear_down,
-                "flaps_position": snapshot.config.flaps_position,
-                "hook_down": snapshot.config.hook_down,
-                "dlc_armed": snapshot.config.dlc_armed,
+                "weight_on_wheels": snapshot.controls.weight_on_wheels,
+                "gear_down": gear_down,
+                "flaps_position": snapshot.controls.flaps_normalized,
+                "hook_down": snapshot.controls.hook_down,
+                "dlc_armed": Value::Null,
             },
-            "radio": radio,
+            "radio": Value::Null,
         }
     }))
 }
