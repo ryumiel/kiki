@@ -36,7 +36,7 @@ clap = { version = "4.5", features = ["derive"] }
 strsim = "0.11"
 tracing = "0.1.44"
 ringbuf = "0.4"
-vosk = "0.3"
+vosk = { version = "0.3", optional = true }
 base64 = "0.22"
 parking_lot = "0.12"
 ureq = { version = "3", features = ["json"] }
@@ -54,6 +54,7 @@ serial_test = "3.1"
 [features]
 default = []
 scenario-yaml = ["serde_yaml"]
+vosk-recognition = ["dep:vosk"]
 
 [dependencies.serde_yaml]
 version = "0.9"

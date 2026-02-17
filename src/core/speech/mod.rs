@@ -190,10 +190,7 @@ pub trait RecognizerBackend: Send + 'static {
 
 #[cfg(test)]
 mod tests {
-    use std::env;
-
     use super::*;
-    use vosk::{Model, Recognizer};
 
     #[test]
     fn test_recipient_class_display() {
@@ -267,7 +264,11 @@ mod tests {
 
     #[test]
     #[ignore = "Requires vosk-model-small-en-us-0.15 downloaded to VOSK_MODEL_PATH env var"]
+    #[cfg(feature = "vosk-recognition")]
     fn vosk_smoke() {
+        use std::env;
+        use vosk::{Model, Recognizer};
+
         let model_path = match env::var("VOSK_MODEL_PATH") {
             Ok(path) => path,
             Err(_) => {
