@@ -5,6 +5,7 @@
 //! along with all necessary types for audio input, session management, and recognition outcomes.
 
 pub mod resampler;
+pub mod worker;
 
 use std::fmt;
 use uuid::Uuid;
@@ -67,6 +68,7 @@ pub struct SessionConfig {
     pub grammar_id: RecipientClass,
     /// Unique session identifier (typically UUID or request ID)
     pub session_id: String,
+    pub grammar_json: String,
 }
 
 /// Opaque handle to an active recognition session.
@@ -257,9 +259,11 @@ mod tests {
         let config = SessionConfig {
             grammar_id: RecipientClass::ATC,
             session_id: "test-session-123".to_string(),
+            grammar_json: "[\"request takeoff\",\"[unk]\"]".to_string(),
         };
         assert_eq!(config.grammar_id, RecipientClass::ATC);
         assert_eq!(config.session_id, "test-session-123");
+        assert!(config.grammar_json.contains("request takeoff"));
     }
 
     #[test]
