@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   formatSectionTitle,
   buildSections,
+  formatValue,
 } from "../lib/state-viewer-utils";
 
 describe("formatSectionTitle", () => {
@@ -46,5 +47,20 @@ describe("buildSections", () => {
     expect(result).toHaveLength(2);
     expect(result[0].key).toBe("newField");
     expect(result[0].title).toBe("New Field");
+  });
+});
+
+describe("formatValue", () => {
+  it("formats null as dash", () => {
+    expect(formatValue(null)).toBe("—");
+  });
+  it("formats true as 'true'", () => {
+    expect(formatValue(true)).toBe("true");
+  });
+  it("formats numbers as locale string", () => {
+    expect(formatValue(42)).toBe((42).toLocaleString());
+  });
+  it("formats strings as-is", () => {
+    expect(formatValue("hello")).toBe("hello");
   });
 });

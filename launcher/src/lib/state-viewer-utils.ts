@@ -19,3 +19,12 @@ export function buildSections(data: Record<string, unknown> | null): Array<{ key
     value
   }));
 }
+
+export function formatValue(value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return value.toLocaleString();
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return `[${value.length} items]`;
+  return JSON.stringify(value);
+}

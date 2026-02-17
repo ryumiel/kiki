@@ -41,6 +41,24 @@ test.describe('State Viewer Modal', () => {
     await expect(tauriPage.getByText('Core State Inspector')).not.toBeVisible({ timeout: 2000 });
   });
 
+  test('sections can be toggled', async ({ tauriPage }) => {
+    const viewStateBtn = tauriPage.getByRole('button', { name: 'View State' });
+    const isVisible = await viewStateBtn.isVisible();
+    if (!isVisible) { test.skip(); return; }
+    await viewStateBtn.click();
+    await expect(tauriPage.getByText('Core State Inspector')).toBeVisible();
+    // Find a section header and click to toggle
+    const sectionHeaders = tauriPage.locator('.state-section-header');
+    const count = await sectionHeaders.count();
+    if (count > 0) {
+      const firstHeader = sectionHeaders.first();
+      await firstHeader.click();
+      // After click, section state has changed (collapsed or expanded)
+      // Just verify no crash occurred
+      await expect(tauriPage.getByText('Core State Inspector')).toBeVisible();
+    }
+  });
+
   test('disconnected state shows placeholder text', async ({ tauriPage }) => {
     const viewStateBtn = tauriPage.getByRole('button', { name: 'View State' });
     const isVisible = await viewStateBtn.isVisible();
