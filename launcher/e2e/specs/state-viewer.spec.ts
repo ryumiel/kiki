@@ -1,6 +1,20 @@
 import { test, expect } from '../fixtures';
 
+/**
+ * Dismiss any open modal and navigate to a clean tab state.
+ * The tauriPage fixture reuses a singleton page across all tests,
+ * so residual modals from previous runs block all interactions.
+ */
+async function resetPageState(tauriPage: import('@playwright/test').Page) {
+  await tauriPage.keyboard.press('Escape');
+  await tauriPage.waitForTimeout(100);
+}
+
 test.describe('Debug Overlay Crash Regression', () => {
+  test.beforeEach(async ({ tauriPage }) => {
+    await resetPageState(tauriPage);
+  });
+
   test('navigating to Debug Overlay does not crash', async ({ tauriPage }) => {
     await tauriPage.getByRole('button', { name: 'Debug Overlay' }).click();
     await expect(tauriPage.getByRole('heading', { name: 'Jarvis Message Log' })).toBeVisible({ timeout: 5000 });
@@ -20,6 +34,7 @@ test.describe('Debug Overlay Crash Regression', () => {
 
 test.describe('State Viewer Modal', () => {
   test.beforeEach(async ({ tauriPage }) => {
+    await resetPageState(tauriPage);
     await tauriPage.getByRole('button', { name: 'Status' }).click();
   });
 
@@ -72,6 +87,7 @@ test.describe('State Viewer Modal', () => {
 
 test.describe('Copy JSON', () => {
   test('Copy JSON button shows Copied feedback', async ({ tauriPage }) => {
+    await resetPageState(tauriPage);
     await tauriPage.getByRole('button', { name: 'Status' }).click();
     const copyBtn = tauriPage.getByRole('button', { name: 'Copy JSON' });
     const isVisible = await copyBtn.isVisible();
