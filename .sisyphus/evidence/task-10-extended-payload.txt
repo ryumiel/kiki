@@ -1,0 +1,17 @@
+Task 10: test_deserialize_extended_telemetry — PASS
+==================================================
+Date: 2026-02-17
+Command: cargo test -p naval-aviation-core test_deserialize_extended_telemetry -- --nocapture
+
+running 1 test
+test adapters::dcs_lua::protocol::tests::test_deserialize_extended_telemetry ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 424 filtered out
+
+Test verifies:
+- JSON with engine fields (engine_rpm_pct_l, engine_tit_c_l), fuel (fuel_internal_kg),
+  and kinematics (heading_rad) deserializes correctly into TelemetryPayload
+- All new Option<f64> fields populated from JSON as Some(value)
+- Existing fields (indicated_airspeed_kt, vertical_speed_fpm, mach_number, model_time_s) unaffected
+
+Full workspace: cargo test --workspace -> 422 passed, 0 failed

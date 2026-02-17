@@ -105,7 +105,7 @@ pub struct MessagePayload {
     pub frequency_hz: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct TelemetryPayload {
     #[serde(default)]
     pub indicated_airspeed_kt: Option<f64>,
@@ -115,6 +115,40 @@ pub struct TelemetryPayload {
     pub mach_number: Option<f64>,
     #[serde(default)]
     pub model_time_s: Option<f64>,
+    #[serde(default)]
+    pub engine_rpm_pct_l: Option<f64>,
+    #[serde(default)]
+    pub engine_rpm_pct_r: Option<f64>,
+    #[serde(default)]
+    pub engine_tit_c_l: Option<f64>,
+    #[serde(default)]
+    pub engine_tit_c_r: Option<f64>,
+    #[serde(default)]
+    pub engine_ff_kgs_l: Option<f64>,
+    #[serde(default)]
+    pub engine_ff_kgs_r: Option<f64>,
+    #[serde(default)]
+    pub fuel_internal_kg: Option<f64>,
+    #[serde(default)]
+    pub fuel_external_kg: Option<f64>,
+    #[serde(default)]
+    pub g_force: Option<f64>,
+    #[serde(default)]
+    pub heading_rad: Option<f64>,
+    #[serde(default)]
+    pub aircraft_type: Option<String>,
+    #[serde(default)]
+    pub true_airspeed_ms: Option<f64>,
+    #[serde(default)]
+    pub slip_ball: Option<f64>,
+    #[serde(default)]
+    pub pitch_rad: Option<f64>,
+    #[serde(default)]
+    pub bank_rad: Option<f64>,
+    #[serde(default)]
+    pub pilot_name: Option<String>,
+    #[serde(default)]
+    pub mission_start_s: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -297,6 +331,29 @@ mod tests {
             }
             _ => panic!("Expected Telemetry event"),
         }
+    }
+
+    #[test]
+    fn test_deserialize_extended_telemetry() {
+        let json = r#"{"indicated_airspeed_kt":100.0,"vertical_speed_fpm":0.0,"mach_number":0.85,"model_time_s":1.0,"engine_rpm_pct_l":85.0,"engine_tit_c_l":650.0,"fuel_internal_kg":3000.0,"heading_rad":1.57}"#;
+        let payload: TelemetryPayload = serde_json::from_str(json).unwrap();
+        assert_eq!(payload.engine_rpm_pct_l, Some(85.0));
+        assert_eq!(payload.engine_tit_c_l, Some(650.0));
+        assert_eq!(payload.fuel_internal_kg, Some(3000.0));
+        assert_eq!(payload.heading_rad, Some(1.57));
+    }
+
+    #[test]
+    fn test_deserialize_telemetry_backward_compat() {
+        let json = r#"{"indicated_airspeed_kt":100.0,"vertical_speed_fpm":0.0,"mach_number":0.85,"model_time_s":1.0}"#;
+        let payload: TelemetryPayload = serde_json::from_str(json).unwrap();
+        assert_eq!(payload.engine_rpm_pct_l, None);
+        assert_eq!(payload.engine_tit_c_l, None);
+        assert_eq!(payload.fuel_internal_kg, None);
+        assert_eq!(payload.heading_rad, None);
+        assert_eq!(payload.aircraft_type, None);
+        assert_eq!(payload.pilot_name, None);
+        assert_eq!(payload.indicated_airspeed_kt, Some(100.0));
     }
 
     #[test]

@@ -3,8 +3,10 @@ use std::time::Instant;
 use tokio::sync::watch;
 
 use crate::context::ContextSnapshot;
+use crate::core::context_v2::{ContextSnapshotV2, GearState as SnapshotGearState};
 use crate::core::frequency::normalize_freq_to_mhz;
 use crate::core::transcript::TranscriptBuffer;
+use crate::dcs_bios::F14Telemetry;
 use crate::dcs_lua::TelemetryPayload;
 use crate::vaicom::chunks::Recipient;
 use crate::vaicom::presets::{load_presets_for_theatre, ChannelPreset};
@@ -44,6 +46,7 @@ impl ToolValidationContext {
 #[derive(Debug, Clone)]
 pub struct WorldModel {
     pub snapshot: ContextSnapshot,
+    pub snapshot_v2: ContextSnapshotV2,
     pub comms: Option<CommsState>,
     active_tx_rx: watch::Receiver<ActiveTx>,
     pub active_tx: ActiveTx,
@@ -122,6 +125,7 @@ impl Default for WorldModel {
 
         Self {
             snapshot: ContextSnapshot::default(),
+            snapshot_v2: ContextSnapshotV2::default(),
             comms: None,
             active_tx_rx,
             active_tx: ActiveTx::None,
@@ -872,6 +876,7 @@ mod tests {
             vertical_speed_fpm: Some(500.0),
             mach_number: Some(0.85),
             model_time_s: Some(1234.5),
+            ..Default::default()
         };
 
         model.update_from_lua_telemetry(&payload);

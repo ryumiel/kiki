@@ -1,0 +1,19 @@
+Task 10: test_deserialize_telemetry_backward_compat — PASS
+==========================================================
+Date: 2026-02-17
+Command: cargo test -p naval-aviation-core test_deserialize_telemetry_backward_compat -- --nocapture
+
+running 1 test
+test adapters::dcs_lua::protocol::tests::test_deserialize_telemetry_backward_compat ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 424 filtered out
+
+Test verifies:
+- Old 4-field JSON (indicated_airspeed_kt, vertical_speed_fpm, mach_number, model_time_s)
+  still deserializes correctly — no breaking change
+- All 17 new fields default to None when absent from JSON (#[serde(default)])
+- Verified: engine_rpm_pct_l, engine_tit_c_l, fuel_internal_kg, heading_rad,
+  aircraft_type, pilot_name all None
+- Existing field indicated_airspeed_kt == Some(100.0) — confirmed working
+
+Full workspace: cargo test --workspace -> 422 passed, 0 failed
