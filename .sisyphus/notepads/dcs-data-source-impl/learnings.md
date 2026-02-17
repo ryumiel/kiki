@@ -215,3 +215,12 @@ These names from the investigation doc are WRONG. Always use the runtime-verifie
 - Guardrail re-validated: BIOS-owned kinematics (`ias_kts`, `altitude_ft`, `vs_fpm`, `aoa_deg`) are still only set by BIOS merge path.
 - Validation: all three targeted tests pass and `cargo test --workspace` passes.
 - Evidence: `.sisyphus/evidence/task-12-lua-merge.txt`.
+
+## Task 14: Dual-emit V1/V2 bridge verification
+- Both tests passed on first run (GREEN without needing implementation) — Task 7 already completed the dual-emit bridge.
+- Added two explicit verification tests in `src/core/world_model.rs`:
+  - `test_v1_snapshot_unchanged_during_dual_emit`: BIOS sets v1 IAS/alt/gear, Lua update does NOT wipe v1 values, and v2 accumulates both sources.
+  - `test_v2_accessor_available`: `get_snapshot_v2()` returns `&ContextSnapshotV2`, verified by `std::ptr::eq` pointing to internal field.
+- stream.rs confirmed as v1-only consumer: uses `world_model.snapshot` and `world_model.sources` — no changes needed.
+- Key observation: `update_from_telemetry()` calls `update_bios_sections(&F14Telemetry::default())` which populates v2 kinematics from v1 snapshot fields. This means BIOS-sourced kinematics flow through v1 into v2.
+- Evidence: `.sisyphus/evidence/task-14-dual-emit.txt`.
