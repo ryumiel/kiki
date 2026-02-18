@@ -543,14 +543,7 @@ fn launch_preview(_app: AppHandle) -> Result<(), String> {
     #[cfg(debug_assertions)]
     {
         std::thread::spawn(|| {
-            // We assume 'cargo' is in PATH.
-            // We run from current dir which should be workspace root or launcher/src-tauri
-            // If we are in launcher/src-tauri, we need to go up?
-            // Actually, tauri dev runs from launcher/src-tauri usually.
-            // But let's try running relative to workspace root if possible.
-            // A simple `cargo run -p vr-compositor --bin preview` might work if we are in the workspace.
-
-            // To be safe, we can try to find the workspace root.
+            // Preview reads SHM — no args needed.
             let _ = Command::new("cargo")
                 .args(["run", "-p", "vr-compositor", "--bin", "preview"])
                 .spawn();
