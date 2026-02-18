@@ -18,7 +18,7 @@
 // C++ static_asserts matching protocol.h size checks
 static_assert(sizeof(ShmHeader) == 32, "ShmHeader size mismatch");
 static_assert(sizeof(WidgetEntry) == 40, "WidgetEntry size mismatch");
-static_assert(sizeof(LayoutDescriptor) == 1284, "LayoutDescriptor size mismatch");
+static_assert(sizeof(LayoutDescriptor) == 1288, "LayoutDescriptor size mismatch");
 static_assert(sizeof(AtlasHeader) == 16, "AtlasHeader size mismatch");
 static_assert(sizeof(AtlasSlot) == 16777232, "AtlasSlot size mismatch");
 static_assert(std::atomic_ref<uint8_t>::is_always_lock_free,

@@ -170,6 +170,7 @@ void OverlayRenderer::rebuild_quad_layers(
   }
 
   const uint32_t widgetCount = std::min<uint32_t>(layout->widget_count, MAX_WIDGETS);
+  const float cylinderRadius = (layout->cylinder_radius_m > 0.001f) ? layout->cylinder_radius_m : 1.5f;
   uint32_t quadWriteIndex = 0;
 
   for (uint32_t widgetIndex = 0; widgetIndex < widgetCount; ++widgetIndex) {
@@ -179,10 +180,10 @@ void OverlayRenderer::rebuild_quad_layers(
     }
 
     const uint32_t sliceCount = std::max<uint32_t>(widget.slice_count, 1u);
-    const float baseYaw = widget.cylinder_placement[0];
-    const float distance = widget.cylinder_placement[1];
-    const float height = widget.cylinder_placement[2];
-    const float widthMeters = widget.cylinder_placement[3];
+    const float yaw_rad = widget.cylinder_placement[0];
+    const float height_m = widget.cylinder_placement[1];
+    const float width_m = widget.cylinder_placement[2];
+    const float depth_m = widget.cylinder_placement[3];
 
     const float u0 = clamp01(widget.uv_rect[0]);
     const float v0 = clamp01(widget.uv_rect[1]);
@@ -191,7 +192,7 @@ void OverlayRenderer::rebuild_quad_layers(
     const float uSpan = std::max(0.0f, u1 - u0);
     const float vSpan = std::max(0.0f, v1 - v0);
 
-    const float arcRadians = (distance > 0.001f) ? (widthMeters / distance) : 0.0f;
+    const float arcRadians = (cylinderRadius > 0.001f) ? (width_m / cylinderRadius) : 0.0f;
     const float sliceArcRadians = (sliceCount > 0) ? (arcRadians / static_cast<float>(sliceCount)) : 0.0f;
     const float startOffset = -0.5f * arcRadians;
 
@@ -207,7 +208,7 @@ void OverlayRenderer::rebuild_quad_layers(
       const float sliceU1 = u0 + uSpan * sliceEnd;
 
       const float centerOffset = startOffset + (static_cast<float>(slice) + 0.5f) * sliceArcRadians;
-      const float yaw = baseYaw + centerOffset;
+      const float yaw = yaw_rad + centerOffset;
       const float halfYaw = yaw * 0.5f;
 
       const int32_t atlasW = static_cast<int32_t>(atlasWidth);
@@ -238,11 +239,11 @@ void OverlayRenderer::rebuild_quad_layers(
       quad.pose.orientation.z = 0.0f;
       quad.pose.orientation.w = std::cos(halfYaw);
 
-      quad.pose.position.x = std::sin(yaw) * distance;
-      quad.pose.position.y = height;
-      quad.pose.position.z = -std::cos(yaw) * distance;
+      quad.pose.position.x = std::sin(yaw) * cylinderRadius;
+      quad.pose.position.y = height_m;
+      quad.pose.position.z = -std::cos(yaw) * cylinderRadius;
 
-      const float sliceWidthMeters = widthMeters / static_cast<float>(sliceCount);
+      const float sliceWidthMeters = width_m / static_cast<float>(sliceCount);
       quad.size.width = sliceWidthMeters;
 
       const float sliceUSpan = std::max(0.00001f, sliceU1 - sliceU0);
