@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use naval_aviation_core::comms::intents::{CommIntentCategory, COMM_INTENTS};
+use naval_aviation_core::intents::catalog::{IntentCatalog, IntentEntry};
 use serde_json::json;
 
 use crate::http_client::CoreClient;
@@ -268,28 +268,18 @@ fn print_unified_state(state: &serde_json::Value) {
     }
 }
 
-fn category_label(cat: &CommIntentCategory) -> &'static str {
+fn category_display_label(cat: &str) -> String {
     match cat {
-        CommIntentCategory::Tanker => "Tanker",
-        CommIntentCategory::Awacs => "AWACS",
-        CommIntentCategory::Atc => "ATC",
-        CommIntentCategory::Carrier => "Carrier",
-        CommIntentCategory::Wingman => "Wingman",
-        CommIntentCategory::Ground => "Ground",
-        CommIntentCategory::Jtac => "JTAC",
-    }
-}
-
-fn category_from_str(s: &str) -> Option<CommIntentCategory> {
-    match s.to_lowercase().as_str() {
-        "tanker" => Some(CommIntentCategory::Tanker),
-        "awacs" => Some(CommIntentCategory::Awacs),
-        "atc" => Some(CommIntentCategory::Atc),
-        "carrier" => Some(CommIntentCategory::Carrier),
-        "wingman" => Some(CommIntentCategory::Wingman),
-        "ground" => Some(CommIntentCategory::Ground),
-        "jtac" => Some(CommIntentCategory::Jtac),
-        _ => None,
+        "awacs" => "AWACS".to_string(),
+        "atc" => "ATC".to_string(),
+        "jtac" => "JTAC".to_string(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Other".to_string(),
+            }
+        }
     }
 }
 
@@ -377,7 +367,9 @@ pub fn run_intents(
     recipient: Option<&str>,
     raw_json: bool,
 ) -> Result<(), String> {
-    let filter_category: Option<CommIntentCategory> = match recipient {
+    let catalog = IntentCatalog::load_default()?;
+
+    let filter_category: Option<String> = match recipient {
         Some(name) => {
             let state = fetch_state(client)?;
             find_recipient_category(&state, name)
@@ -385,19 +377,18 @@ pub fn run_intents(
         None => None,
     };
 
-    let grouped = group_intents_by_category(filter_category.as_ref());
+    let intents: Vec<&IntentEntry> = match &filter_category {
+        Some(cat) => catalog.get_by_category(&cat.to_lowercase()),
+        None => catalog.get_all(),
+    };
 
     if raw_json {
-        let json_val: Vec<serde_json::Value> = COMM_INTENTS
+        let json_val: Vec<serde_json::Value> = intents
             .iter()
-            .filter(|i| match &filter_category {
-                Some(cat) => i.category == *cat,
-                None => true,
-            })
             .map(|i| {
                 json!({
                     "id": i.id,
-                    "category": category_label(&i.category),
+                    "category": category_display_label(i.category.as_deref().unwrap_or("")),
                     "description": i.description,
                     "recipient_type": i.recipient_type,
                     "cooldown_seconds": i.cooldown_seconds,
@@ -416,15 +407,17 @@ pub fn run_intents(
             println!(
                 "Intents for '{}' (category: {})\n",
                 name,
-                category_label(cat)
+                category_display_label(cat)
             );
         }
     }
 
+    let grouped = group_intents_by_category(&intents);
+
     let mut total = 0u32;
-    for (cat_label, intents) in &grouped {
+    for (cat_label, cat_intents) in &grouped {
         println!("{}:", cat_label);
-        for i in intents {
+        for i in cat_intents {
             println!("  {:<42} {}", i.id, i.description);
             total += 1;
         }
@@ -435,10 +428,7 @@ pub fn run_intents(
     Ok(())
 }
 
-fn find_recipient_category(
-    state: &serde_json::Value,
-    recipient_name: &str,
-) -> Option<CommIntentCategory> {
+fn find_recipient_category(state: &serde_json::Value, recipient_name: &str) -> Option<String> {
     let recipients = state["comms"]["recipients"].as_object()?;
     let needle = recipient_name.to_lowercase();
 
@@ -451,7 +441,7 @@ fn find_recipient_category(
                     .unwrap_or(false)
             });
             if found {
-                return category_from_str(cat_key);
+                return Some(cat_key.to_lowercase());
             }
         }
     }
@@ -459,21 +449,14 @@ fn find_recipient_category(
     None
 }
 
-fn group_intents_by_category(
-    filter: Option<&CommIntentCategory>,
-) -> BTreeMap<&'static str, Vec<&'static naval_aviation_core::comms::intents::CommIntent>> {
-    let mut map: BTreeMap<&str, Vec<&naval_aviation_core::comms::intents::CommIntent>> =
-        BTreeMap::new();
+fn group_intents_by_category<'a>(
+    intents: &[&'a IntentEntry],
+) -> BTreeMap<String, Vec<&'a IntentEntry>> {
+    let mut map: BTreeMap<String, Vec<&IntentEntry>> = BTreeMap::new();
 
-    for intent in COMM_INTENTS {
-        if let Some(cat) = filter {
-            if intent.category != *cat {
-                continue;
-            }
-        }
-        map.entry(category_label(&intent.category))
-            .or_default()
-            .push(intent);
+    for intent in intents {
+        let label = category_display_label(intent.category.as_deref().unwrap_or("other"));
+        map.entry(label).or_default().push(intent);
     }
 
     map
@@ -551,7 +534,8 @@ pub fn run_send(
     intent_id: &str,
     recipient: Option<&str>,
 ) -> Result<(), String> {
-    if !COMM_INTENTS.iter().any(|i| i.id == intent_id) {
+    let catalog = IntentCatalog::load_default()?;
+    if catalog.find_by_id(intent_id).is_none() {
         return Err(format!(
             "Unknown intent '{}'. Run 'intents' to see available IDs.",
             intent_id
