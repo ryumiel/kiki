@@ -50,6 +50,7 @@ fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
         "Flight" => Ok(RecipientClass::Flight),
         "Crew" => Ok(RecipientClass::Crew),
         "JTAC" => Ok(RecipientClass::JTAC),
+        "Ground" => Ok(RecipientClass::Ground),
         _ => Err(format!("Unknown recipient class: {}", s)),
     }
 }

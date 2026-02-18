@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 /// Recipient classification for grammar selection and intent routing.
 ///
-/// These 7 categories map to distinct communication contexts in DCS World.
+/// These 8 categories map to distinct communication contexts in DCS World.
 /// Used to select the appropriate grammar/intent set during speech recognition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RecipientClass {
@@ -37,6 +37,8 @@ pub enum RecipientClass {
     Crew,
     /// JTAC — Joint Terminal Attack Controller
     JTAC,
+    /// Ground — ground crew and support personnel (future use)
+    Ground,
 }
 
 impl fmt::Display for RecipientClass {
@@ -49,6 +51,7 @@ impl fmt::Display for RecipientClass {
             RecipientClass::Flight => write!(f, "Flight"),
             RecipientClass::Crew => write!(f, "Crew"),
             RecipientClass::JTAC => write!(f, "JTAC"),
+            RecipientClass::Ground => write!(f, "Ground"),
         }
     }
 }
