@@ -40,5 +40,11 @@ agent-service/dist/
 # vr-compositor output artifacts
 vr-compositor/test-output/
 
+# OpenXR layer build artifacts
+openxr-layer/build-ninja/
+openxr-layer/src/.cache/
+openxr-layer/src/compile_commands.json
+openxr-layer/src/compile_flags.txt
+
 # Lock files (optional - team decision)
 # package-lock.json
