@@ -18,6 +18,21 @@ pub enum VrCommand {
     UpdateSettings(VrSettings),
 }
 
+fn handle_command(vr_overlay: &mut VrOverlay, command: VrCommand, rx: &mpsc::Receiver<VrCommand>) {
+    match command {
+        VrCommand::Payload(payload) => vr_overlay.update(payload),
+        VrCommand::UpdateSettings(mut latest_settings) => {
+            while let Ok(cmd) = rx.try_recv() {
+                match cmd {
+                    VrCommand::UpdateSettings(newer) => latest_settings = newer,
+                    VrCommand::Payload(payload) => vr_overlay.update(payload),
+                }
+            }
+            vr_overlay.update_settings(latest_settings);
+        }
+    }
+}
+
 /// Send+Sync wrapper for VrOverlay.
 ///
 /// Spawns a dedicated thread to manage VrOverlay (which is !Send+!Sync).
@@ -85,22 +100,10 @@ impl VrOverlayHandle {
                 // Block on recv_timeout(50ms) to avoid busy-waiting
                 match rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(command) => {
-                        match command {
-                            VrCommand::Payload(payload) => vr_overlay.update(payload),
-                            VrCommand::UpdateSettings(_) => {
-                                log::debug!("[VrOverlay] UpdateSettings received (no-op in T1)");
-                            }
-                        }
+                        handle_command(&mut vr_overlay, command, &rx);
                         // Drain remaining messages to preserve throughput
                         while let Ok(command) = rx.try_recv() {
-                            match command {
-                                VrCommand::Payload(payload) => vr_overlay.update(payload),
-                                VrCommand::UpdateSettings(_) => {
-                                    log::debug!(
-                                        "[VrOverlay] UpdateSettings received (no-op in T1)"
-                                    );
-                                }
-                            }
+                            handle_command(&mut vr_overlay, command, &rx);
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -109,14 +112,7 @@ impl VrOverlayHandle {
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         // Channel disconnected; drain remaining and exit
                         while let Ok(command) = rx.try_recv() {
-                            match command {
-                                VrCommand::Payload(payload) => vr_overlay.update(payload),
-                                VrCommand::UpdateSettings(_) => {
-                                    log::debug!(
-                                        "[VrOverlay] UpdateSettings received (no-op in T1)"
-                                    );
-                                }
-                            }
+                            handle_command(&mut vr_overlay, command, &rx);
                         }
                         break;
                     }

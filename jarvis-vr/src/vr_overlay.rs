@@ -62,6 +62,12 @@ impl VrOverlay {
         }
     }
 
+    pub fn update_settings(&mut self, settings: VrSettings) {
+        if let Some(bridge) = &mut self.bridge {
+            bridge.update_settings(&settings);
+        }
+    }
+
     /// Tick auto-dismiss timers. Returns `true` if any widget expired.
     pub fn tick(&mut self) -> bool {
         self.bridge.as_mut().is_some_and(|b| b.tick())

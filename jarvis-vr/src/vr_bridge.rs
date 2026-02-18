@@ -108,6 +108,7 @@ pub struct VrBridge {
     cylinder_config: CylinderConfig,
     style: StyleConfig,
     safe_zone_deg: f32,
+    dirty: bool,
 
     subtitle_zone: ZoneState,
     comms_zone: ZoneState,
@@ -143,10 +144,39 @@ impl VrBridge {
             cylinder_config,
             style,
             safe_zone_deg: settings.safe_zone_deg,
+            dirty: false,
             subtitle_zone: ZoneState::new(settings.subtitle.clone()),
             comms_zone: ZoneState::new(settings.comms_card.clone()),
             checklist_zone: ZoneState::new(settings.checklist.clone()),
         })
+    }
+
+    pub fn update_settings(&mut self, settings: &VrSettings) {
+        let start = std::time::Instant::now();
+
+        self.cylinder_config = CylinderConfig {
+            radius_m: settings.cylinder_radius_m,
+            center_yaw: 0.0,
+            vertical_offset_m: settings.cylinder_vertical_offset_m,
+        };
+        let preset = ThemePreset::from_settings_str(&settings.theme_preset);
+        self.style = preset.base_config();
+        self.safe_zone_deg = settings.safe_zone_deg;
+
+        self.subtitle_zone = ZoneState::new(settings.subtitle.clone());
+        self.comms_zone = ZoneState::new(settings.comms_card.clone());
+        self.checklist_zone = ZoneState::new(settings.checklist.clone());
+
+        self.dirty = true;
+        if self.dirty {
+            self.full_render();
+            self.dirty = false;
+        }
+
+        log::debug!(
+            "[VrBridge] settings update: atlas rebuilt in {}ms",
+            start.elapsed().as_millis()
+        );
     }
 
     /// Update the VR overlay with a new payload.
