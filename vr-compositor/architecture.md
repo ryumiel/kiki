@@ -19,10 +19,15 @@ Windows named shared memory (Local\JarvisVROverlay)
   │  - triple-buffered atlas slot
   │  - triple-buffered layout slot
   ▼
-VR renderer (planned: OpenXR API layer)
-  - reads latest published atlas + layout
-  - submits quads to the VR runtime
+Consumers
+  ├─ Preview binary (default SHM mode)
+  │    - reads pre-computed layout + atlas from ShmConsumer
+  └─ VR renderer (planned: OpenXR API layer)
+       - reads latest published atlas + layout
+       - submits quads to the VR runtime
 ```
+
+Note: The Preview binary supports a `--standalone` flag which bypasses shared memory and uses a local atlas build for development.
 
 ## Shared Memory Protocol
 
@@ -49,12 +54,19 @@ Key elements:
 - Consumer always gets the most recently published slot.
 - The protocol assumes **single producer** and **single consumer**.
 
-### 3) Cylindrical layout representation
+### 3) Cylindrical layout representation (Protocol v2)
 
-- Layout output is expressed as a virtual cylinder placement (yaw + dimensions).
+- Layout output is expressed as a virtual cylinder placement: `[yaw_rad, height_m, width_m, depth_m]`.
+- Layout descriptor includes `cylinder_radius_m` (meters) with a `0.0` sentinel for a 1.5m fallback.
 - The VR renderer can approximate curvature by slicing the quad (`slice_count`) and bending across yaw.
 
-### 4) Zone-based layout
+### 4) Atomic Upgrade Policy
+
+- The SHM protocol (now Version 2) requires all components to be synchronized.
+- No backward compatibility is provided between major protocol versions.
+- If a consumer detects a version mismatch in `ShmHeader`, it must fail closed and treat the data as invalid.
+
+### 5) Zone-based layout
 
 - Widgets are grouped into one of 9 "anchor zones" (3x3 grid).
 - Each zone has its own stacking rules (Top zones stack down; Bottom zones stack up).

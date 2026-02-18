@@ -34,11 +34,13 @@ This crate is intentionally **standalone** and does not depend on `naval-aviatio
 # Build and run tests
 cargo test -p vr-compositor
 
-# Launch preview window
+# Launch preview in SHM consumer mode (default)
+# Requires VrBridge (via launcher) to be publishing.
+# Shows "Waiting for VR overlay producer..." if no producer is active.
 cargo run -p vr-compositor --bin preview
 
-# Launch preview with custom config (if available)
-cargo run -p vr-compositor --bin preview -- --config path/to/settings.json
+# Launch preview in standalone mode (local atlas build)
+cargo run -p vr-compositor --bin preview -- --standalone
 ```
 
 ## Integration (Launcher via jarvis-vr)
