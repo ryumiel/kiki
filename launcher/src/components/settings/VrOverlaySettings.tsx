@@ -1,5 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useDebouncedCallback } from "../../hooks/useDebounce";
 
 interface ZoneConfig {
   enabled: boolean;
@@ -56,9 +57,16 @@ export function VrOverlaySettings() {
   const [fullSettings, setFullSettings] = useState<FullSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [isLivePreview, setIsLivePreview] = useState(false);
+  const savedSettingsRef = useRef<VrSettings | null>(null);
 
   useEffect(() => {
     loadSettings();
+  }, []);
+
+  useEffect(() => {
+    // @ts-ignore
+    (window as any).toggleLivePreview = () => setIsLivePreview((prev) => !prev);
   }, []);
 
   const loadSettings = async () => {
@@ -67,9 +75,10 @@ export function VrOverlaySettings() {
       setFullSettings(s);
       if (s.vr) {
         setSettings(s.vr);
+        savedSettingsRef.current = s.vr;
       } else {
         // Fallback default if missing
-        setSettings({
+        const defaultVr: VrSettings = {
             safe_zone_deg: 5.0,
             cylinder_radius_m: 1.5,
             cylinder_vertical_offset_m: 0.0,
@@ -81,7 +90,9 @@ export function VrOverlaySettings() {
             subtitle: { enabled: true, anchor: "bottom-center", max_stack: 1, dismiss_ms: 5000, width_m: 1.05, depth_m: 0.20, slice_count: 8 },
             comms_card: { enabled: true, anchor: "bottom-left", max_stack: 2, dismiss_ms: 8000, width_m: 0.95, depth_m: 0.34, slice_count: 8 },
             checklist: { enabled: true, anchor: "middle-right", max_stack: 1, dismiss_ms: 0, width_m: 0.95, depth_m: 0.36, slice_count: 8 }
-        });
+        };
+        setSettings(defaultVr);
+        savedSettingsRef.current = defaultVr;
       }
       setLoading(false);
     } catch (e) {
@@ -97,6 +108,7 @@ export function VrOverlaySettings() {
       const updated = { ...fullSettings, vr: settings };
       await invoke("save_settings", { settings: updated });
       setFullSettings(updated);
+      savedSettingsRef.current = settings;
     } catch (e) {
       console.error("Failed to save settings", e);
     } finally {
@@ -119,6 +131,21 @@ export function VrOverlaySettings() {
       console.error("Failed to launch config preview", e);
     }
   };
+
+  const debouncedPreviewUpdate = useDebouncedCallback(
+    (currentSettings: VrSettings) => {
+      invoke("update_vr_preview", { settings: currentSettings }).catch(
+        (e) => console.error("[LivePreview] update_vr_preview failed:", e)
+      );
+    },
+    300
+  );
+
+  useEffect(() => {
+    if (isLivePreview && settings) {
+      debouncedPreviewUpdate(settings);
+    }
+  }, [settings, isLivePreview]);
 
 
 
