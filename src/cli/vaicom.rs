@@ -147,12 +147,12 @@ async fn run_vaicom_send_intent(
         category_to_reccat, command_insert_and_parameters, find_intent_by_id, find_vaicom_mapping,
     };
 
-    let intent = find_intent_by_id(&intent_id)
+    let category = find_intent_by_id(&intent_id)
         .map_err(|e| format!("Failed to find intent {}: {}", intent_id, e))?;
     let (_, dcsid, wmsg_id) = find_vaicom_mapping(&intent_id)
         .map_err(|e| format!("Failed to find VAICOM mapping for {}: {}", intent_id, e))?;
-    let reccat = category_to_reccat(intent.category);
-    let (insert, parameters) = command_insert_and_parameters(&intent_id, intent.category);
+    let reccat = category_to_reccat(category);
+    let (insert, parameters) = command_insert_and_parameters(&intent_id, category);
 
     client
         .send_aicomms(

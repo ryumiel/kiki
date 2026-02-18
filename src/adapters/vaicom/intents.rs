@@ -1,4 +1,4 @@
-use crate::core::comms::{CommIntentCategory, COMM_INTENTS};
+use crate::core::comms::CommIntentCategory;
 use crate::core::intents::IntentCatalog;
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::radio::VaicomRadioState;
@@ -487,18 +487,49 @@ pub fn category_to_reccat(category: CommIntentCategory) -> &'static str {
     }
 }
 
+/// Maps category string to VAICOM reccat string
+fn category_str_to_reccat(category: &str) -> &'static str {
+    match category {
+        "tanker" => "Tanker",
+        "awacs" => "AWACS",
+        "atc" => "ATC",
+        "carrier" => "ATC",
+        "wingman" => "Flight",
+        "ground" => "Crew",
+        "jtac" => "JTAC",
+        _ => "ATC",
+    }
+}
+
 const FUZZY_THRESHOLD: f64 = 0.8;
 const MAX_SUGGESTIONS: usize = 3;
 
 pub fn find_intent_by_id(
     intent_id: &str,
-) -> Result<&'static crate::comms::intents::CommIntent, CommError> {
-    COMM_INTENTS
-        .iter()
+) -> Result<CommIntentCategory, CommError> {
+    let catalog = IntentCatalog::load_default()
+        .map_err(|e| CommError::VaicomError(e))?;
+    
+    let entry = catalog.get_all()
+        .into_iter()
         .find(|i| i.id == intent_id)
         .ok_or_else(|| CommError::UnknownIntent {
             intent_id: intent_id.to_string(),
-        })
+        })?;
+    
+    // Parse category string to CommIntentCategory
+    let category = match entry.category.as_deref().unwrap_or("atc") {
+        "tanker" => CommIntentCategory::Tanker,
+        "awacs" => CommIntentCategory::Awacs,
+        "atc" => CommIntentCategory::Atc,
+        "carrier" => CommIntentCategory::Carrier,
+        "wingman" => CommIntentCategory::Wingman,
+        "ground" => CommIntentCategory::Ground,
+        "jtac" => CommIntentCategory::Jtac,
+        _ => CommIntentCategory::Atc,
+    };
+    
+    Ok(category)
 }
 
 pub fn find_vaicom_mapping(
@@ -542,13 +573,13 @@ pub async fn execute_comm_intent(
     radio_state: &VaicomRadioState,
     registry: &RecipientRegistry,
 ) -> Result<CommResult, CommError> {
-    let intent = find_intent_by_id(intent_id)?;
+    let category = find_intent_by_id(intent_id)?;
     let mapping = find_vaicom_mapping(intent_id)?;
 
     let (_, dcsid, wmsg_id) = mapping;
-    let reccat = category_to_reccat(intent.category);
+    let reccat = category_to_reccat(category);
 
-    if intent.category != CommIntentCategory::Ground {
+    if category != CommIntentCategory::Ground {
         if let Some(ref name) = recipient_name {
             let recipient = registry
                 .find_exact(name)
@@ -575,7 +606,7 @@ pub async fn execute_comm_intent(
             }
         }
     }
-    let (insert, parameters) = command_insert_and_parameters(intent_id, intent.category);
+    let (insert, parameters) = command_insert_and_parameters(intent_id, category);
 
     client
         .send_aicomms(
@@ -599,10 +630,10 @@ pub async fn send_intent_direct(
     client: &VaicomClient,
     intent_id: &str,
 ) -> Result<CommResult, CommError> {
-    let intent = find_intent_by_id(intent_id)?;
+    let category = find_intent_by_id(intent_id)?;
     let (_, dcsid, wmsg_id) = find_vaicom_mapping(intent_id)?;
-    let reccat = category_to_reccat(intent.category);
-    let (insert, parameters) = command_insert_and_parameters(intent_id, intent.category);
+    let reccat = category_to_reccat(category);
+    let (insert, parameters) = command_insert_and_parameters(intent_id, category);
 
     client
         .send_aicomms(
