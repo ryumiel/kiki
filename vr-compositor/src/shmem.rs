@@ -16,7 +16,6 @@ use windows::Win32::System::Memory::{
 use crate::protocol::{AtlasHeader, AtlasSlot, LayoutDescriptor, ShmBlock, SHM_MAGIC, SHM_VERSION};
 
 pub const DEFAULT_SHM_NAME: &str = "Local\\JarvisVROverlay";
-pub const CONFIG_PREVIEW_SHM_NAME: &str = "Local\\JarvisVROverlayConfigPreview";
 
 pub struct ShmProducer {
     handle: HANDLE,
