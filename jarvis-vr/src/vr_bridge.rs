@@ -108,7 +108,6 @@ pub struct VrBridge {
     cylinder_config: CylinderConfig,
     style: StyleConfig,
     safe_zone_deg: f32,
-    dirty: bool,
     last_payload_time: Option<Instant>,
 
     subtitle_zone: ZoneState,
@@ -145,7 +144,6 @@ impl VrBridge {
             cylinder_config,
             style,
             safe_zone_deg: settings.safe_zone_deg,
-            dirty: false,
             last_payload_time: None,
             subtitle_zone: ZoneState::new(settings.subtitle.clone()),
             comms_zone: ZoneState::new(settings.comms_card.clone()),
@@ -192,11 +190,7 @@ impl VrBridge {
             }
         }
 
-        self.dirty = true;
-        if self.dirty {
-            self.full_render();
-            self.dirty = false;
-        }
+        self.full_render();
 
         log::debug!(
             "[VrBridge] settings update: atlas rebuilt in {}ms",
@@ -366,8 +360,10 @@ impl VrBridge {
         let atlas_width = atlas_header.width as f32;
         let atlas_height = atlas_header.height as f32;
 
-        let mut layout = LayoutDescriptor::default();
-        layout.cylinder_radius_m = self.cylinder_config.radius_m;
+        let mut layout = LayoutDescriptor {
+            cylinder_radius_m: self.cylinder_config.radius_m,
+            ..Default::default()
+        };
         let count = rendered.len().min(MAX_WIDGETS);
         layout.widget_count = count as u32;
 

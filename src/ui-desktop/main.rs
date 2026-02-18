@@ -541,37 +541,79 @@ fn simulate_ptt(state: State<AppState>, channel: PttChannel, pressed: bool) -> R
 }
 
 #[tauri::command]
-fn launch_preview(_app: AppHandle) -> Result<(), String> {
+fn launch_preview(_app: AppHandle, state: State<'_, PreviewProcess>) -> Result<(), String> {
     use std::process::Command;
 
-    // In dev, we run via cargo. In prod, we expect 'preview.exe' next to the main binary.
-    #[cfg(debug_assertions)]
+    // Check if already running
     {
-        std::thread::spawn(|| {
-            // Preview reads SHM — no args needed.
-            let _ = Command::new("cargo")
-                .args(["run", "-p", "vr-compositor", "--bin", "preview"])
-                .spawn();
-        });
-        Ok(())
+        let mut guard = state.0.lock();
+        if guard.is_some() {
+             match guard.as_mut().unwrap().try_wait() {
+                Ok(Some(_)) => {
+                     // Process finished, so we can restart
+                     *guard = None;
+                },
+                Ok(None) => {
+                     // Still running
+                     return Ok(());
+                }
+                Err(_) => {
+                     // Error checking, assume dead
+                     *guard = None;
+                }
+             }
+        }
     }
 
-    #[cfg(not(debug_assertions))]
-    {
-        if let Ok(current_exe) = std::env::current_exe() {
-            if let Some(parent) = current_exe.parent() {
-                let preview_exe = parent.join("preview.exe");
-                if preview_exe.exists() {
-                    std::thread::spawn(move || {
-                        let _ = Command::new(preview_exe).spawn();
-                    });
-                    return Ok(());
+    let child_handle = {
+        // In dev, we run via cargo. In prod, we expect 'preview.exe' next to the main binary.
+        #[cfg(debug_assertions)]
+        {
+             // Preview reads SHM — no args needed.
+             Command::new("cargo")
+                .args(["run", "-p", "vr-compositor", "--bin", "preview"])
+                .spawn()
+                .map_err(|e| format!("Failed to spawn cargo run preview: {}", e))?
+        }
+
+        #[cfg(not(debug_assertions))]
+        {
+            if let Ok(current_exe) = std::env::current_exe() {
+                if let Some(parent) = current_exe.parent() {
+                    let preview_exe = parent.join("preview.exe");
+                    if preview_exe.exists() {
+                         Command::new(preview_exe)
+                            .spawn()
+                            .map_err(|e| format!("Failed to spawn preview.exe: {}", e))?
+                    } else {
+                        return Err("Preview binary not found (preview.exe)".to_string());
+                    }
+                } else {
+                    return Err("Could not resolve parent directory of executable".to_string());
                 }
+            } else {
+                return Err("Could not resolve current executable path".to_string());
             }
         }
-        Err("Preview binary not found (preview.exe)".to_string())
-    }
+    };
+
+    // Store the child process
+    let mut guard = state.0.lock();
+    *guard = Some(child_handle);
+
+    Ok(())
 }
+
+#[tauri::command]
+fn stop_preview(state: State<'_, PreviewProcess>) -> Result<(), String> {
+    let mut guard = state.0.lock();
+    if let Some(mut child) = guard.take() {
+        child.kill().map_err(|e| format!("Failed to kill preview: {}", e))?;
+        let _ = child.wait(); // reap zombie
+    }
+    Ok(())
+}
+
 
 #[tauri::command]
 fn launch_preview_config(_app: AppHandle) -> Result<(), String> {
@@ -1499,6 +1541,7 @@ fn main() {
             settings::save_settings,
             launch_preview,
             launch_preview_config,
+            stop_preview,
             update_vr_preview,
             audio::devices::get_input_devices,
             audio::devices::get_output_devices,

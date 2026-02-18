@@ -3043,6 +3043,7 @@ dependencies = [
 name = "jarvis-vr"
 version = "0.1.0"
 dependencies = [
+ "log",
  "naval-aviation-core",
  "serde",
  "serde_json",

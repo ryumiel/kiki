@@ -65,11 +65,6 @@ export function VrOverlaySettings() {
     loadSettings();
   }, []);
 
-  useEffect(() => {
-    // @ts-ignore
-    (window as any).toggleLivePreview = () => setIsLivePreview((prev) => !prev);
-  }, []);
-
   // Keep isLivePreviewRef in sync with state
   useEffect(() => {
     isLivePreviewRef.current = isLivePreview;
@@ -130,6 +125,36 @@ export function VrOverlaySettings() {
       console.error("Failed to save settings", e);
     } finally {
         setSaving(false);
+    }
+  };
+
+
+  const handleToggleLivePreview = async () => {
+    if (!isLivePreview) {
+      // Turning ON
+      setIsLivePreview(true);
+      // Send current settings immediately
+      if (settings) {
+        invoke("update_vr_preview", { settings }).catch(
+          (e) => console.error("[LivePreview] initial update failed:", e)
+        );
+      }
+      // Launch preview window if not already running
+      if (!isLivePreviewRef.current) {
+        // Note: isLivePreviewRef is synced via effect, but we set it here optimisticly to avoid race
+        isLivePreviewRef.current = true;
+        invoke("launch_preview").catch((e) => {
+          console.error("[LivePreview] launch_preview failed:", e);
+          isLivePreviewRef.current = false;
+        });
+      }
+    } else {
+      // Turning OFF
+      setIsLivePreview(false);
+      // isLivePreviewRef will be updated by effect, but we can stop immediately
+      invoke("stop_preview").catch(
+        (e) => console.error("[LivePreview] stop_preview failed:", e)
+      );
     }
   };
 
@@ -504,6 +529,20 @@ export function VrOverlaySettings() {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
             <h2 style={{ margin: 0 }}>VR Overlay Config</h2>
             <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
+                <button
+                    onClick={handleToggleLivePreview}
+                    style={{
+                        backgroundColor: isLivePreview ? '#22c55e' : '#6b7280',
+                        color: 'white',
+                        padding: '8px 16px',
+                        borderRadius: '6px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        fontWeight: 'bold',
+                    }}
+                >
+                    Live Preview: {isLivePreview ? 'ON' : 'OFF'}
+                </button>
                 <button 
                     onClick={launchPreview}
                     style={{ 

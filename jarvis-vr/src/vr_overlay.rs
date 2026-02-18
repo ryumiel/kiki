@@ -16,11 +16,11 @@ impl VrOverlay {
         let bridge = if enabled {
             match VrBridge::new() {
                 Ok(bridge) => {
-                    println!("[VrOverlay] VR bridge initialized successfully");
+                    log::info!("[VrOverlay] VR bridge initialized successfully");
                     Some(bridge)
                 }
                 Err(e) => {
-                    eprintln!("[VrOverlay] Failed to initialize VR bridge: {}", e);
+                    log::error!("[VrOverlay] Failed to initialize VR bridge: {}", e);
                     None
                 }
             }
@@ -44,11 +44,11 @@ impl VrOverlay {
 
         let bridge = match VrBridge::with_settings(settings) {
             Ok(bridge) => {
-                println!("[VrOverlay] VR bridge initialized from settings");
+                log::info!("[VrOverlay] VR bridge initialized from settings");
                 Some(bridge)
             }
             Err(e) => {
-                eprintln!("[VrOverlay] Failed to initialize VR bridge: {}", e);
+                log::error!("[VrOverlay] Failed to initialize VR bridge: {}", e);
                 None
             }
         };
