@@ -1,5 +1,5 @@
 use clap::Subcommand;
-use naval_aviation_core::comms::intents::COMM_INTENTS;
+use naval_aviation_core::intents::catalog::IntentCatalog;
 use naval_aviation_core::frequency::normalize_freq_to_mhz;
 use naval_aviation_core::vaicom::intents::INTENT_TO_VAICOM;
 use naval_aviation_core::vaicom::protocol::StateChunk;
@@ -178,14 +178,15 @@ fn run_vaicom_list_intents() -> Result<(), String> {
     );
     println!("{}", "-".repeat(120));
 
+    let catalog = IntentCatalog::load_default().map_err(|e| e)?;
     for (intent_id, dcsid, wmsg_id) in INTENT_TO_VAICOM {
-        if let Some(intent) = COMM_INTENTS.iter().find(|intent| intent.id == *intent_id) {
+        if let Some(intent) = catalog.find_by_id(intent_id) {
             println!(
                 "{:<36} {:<36} {:<8} {:<10} {}",
                 intent_id,
                 dcsid,
                 wmsg_id,
-                format!("{:?}", intent.category),
+                intent.category.as_deref().unwrap_or(""),
                 intent.description
             );
         }

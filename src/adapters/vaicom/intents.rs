@@ -487,20 +487,6 @@ pub fn category_to_reccat(category: CommIntentCategory) -> &'static str {
     }
 }
 
-/// Maps category string to VAICOM reccat string
-fn category_str_to_reccat(category: &str) -> &'static str {
-    match category {
-        "tanker" => "Tanker",
-        "awacs" => "AWACS",
-        "atc" => "ATC",
-        "carrier" => "ATC",
-        "wingman" => "Flight",
-        "ground" => "Crew",
-        "jtac" => "JTAC",
-        _ => "ATC",
-    }
-}
-
 const FUZZY_THRESHOLD: f64 = 0.8;
 const MAX_SUGGESTIONS: usize = 3;
 
