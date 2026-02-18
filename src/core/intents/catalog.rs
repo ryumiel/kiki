@@ -6,6 +6,7 @@
 //! safe to share via `Arc`.
 
 use std::collections::HashMap;
+use std::env;
 use std::fs;
 use std::path::Path;
 
@@ -19,6 +20,10 @@ pub struct IntentEntry {
     pub description: String,
     pub phrases: Vec<String>,
     pub vaicom_slug: Option<String>,
+    pub category: Option<String>,
+    pub triggers: Option<Vec<String>>,
+    pub cooldown_seconds: Option<u64>,
+    pub recipient_type: Option<String>,
 }
 
 pub struct IntentCatalog {
@@ -38,7 +43,16 @@ struct RawIntentEntry {
     id: String,
     description: String,
     phrases: Vec<String>,
+    #[serde(default)]
     vaicom_slug: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    triggers: Option<Vec<String>>,
+    #[serde(default)]
+    cooldown_seconds: Option<u64>,
+    #[serde(default)]
+    recipient_type: Option<String>,
 }
 
 fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
@@ -56,6 +70,43 @@ fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
 }
 
 impl IntentCatalog {
+    pub fn load_default() -> Result<IntentCatalog, String> {
+        let dir = env::var("INTENT_DEFINITIONS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("intent_definitions"));
+
+        if !dir.exists() {
+            return Err(format!(
+                "Intent definitions directory not found: {}",
+                dir.display()
+            ));
+        }
+
+        let json_file_count = fs::read_dir(&dir)
+            .map_err(|e| format!("Failed to read directory {}: {}", dir.display(), e))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension().and_then(|e| e.to_str()) == Some("json")
+                    && !path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .starts_with('_')
+            })
+            .count();
+
+        if json_file_count < 7 {
+            return Err(format!(
+                "Intent definitions directory {} has {} JSON files; expected at least 7",
+                dir.display(),
+                json_file_count
+            ));
+        }
+
+        Self::load(&dir)
+    }
+
     /// Load all intent definition JSON files from the given directory.
     ///
     /// Skips files whose name starts with `_` (e.g., `_example.json`).
@@ -113,6 +164,10 @@ impl IntentCatalog {
                     description: raw.description,
                     phrases: raw.phrases,
                     vaicom_slug: raw.vaicom_slug,
+                    category: raw.category,
+                    triggers: raw.triggers,
+                    cooldown_seconds: raw.cooldown_seconds,
+                    recipient_type: raw.recipient_type,
                 });
             }
         }
@@ -144,6 +199,59 @@ impl IntentCatalog {
             .map(|v| v.as_slice())
             .unwrap_or(&[])
     }
+
+    pub fn find_by_id(&self, id: &str) -> Option<&IntentEntry> {
+        self.entries
+            .values()
+            .flat_map(|entries| entries.iter())
+            .find(|entry| entry.id == id)
+    }
+
+    pub fn find_by_text(&self, text: &str) -> Option<&IntentEntry> {
+        let normalized = text.to_lowercase();
+
+        self.entries
+            .values()
+            .flat_map(|entries| entries.iter())
+            .find(|entry| {
+                if let Some(triggers) = entry
+                    .triggers
+                    .as_ref()
+                    .filter(|triggers| !triggers.is_empty())
+                {
+                    triggers
+                        .iter()
+                        .any(|trigger| normalized.contains(&trigger.to_lowercase()))
+                } else {
+                    entry
+                        .phrases
+                        .iter()
+                        .any(|phrase| normalized.contains(&phrase.to_lowercase()))
+                }
+            })
+    }
+
+    pub fn get_all(&self) -> Vec<&IntentEntry> {
+        self.entries
+            .values()
+            .flat_map(|entries| entries.iter())
+            .collect()
+    }
+
+    pub fn get_by_category(&self, category: &str) -> Vec<&IntentEntry> {
+        let category = category.to_lowercase();
+        self.entries
+            .values()
+            .flat_map(|entries| entries.iter())
+            .filter(|entry| {
+                entry
+                    .category
+                    .as_ref()
+                    .map(|entry_category| entry_category.to_lowercase() == category)
+                    .unwrap_or(false)
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -161,10 +269,57 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_loads_without_error() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load_default().unwrap();
         println!("Loaded {} recipient classes", catalog.entries.len());
         for (class, intents) in &catalog.entries {
             println!("  {:?}: {} intents", class, intents.len());
+        }
+    }
+
+    #[test]
+    fn test_load_default_errors_when_missing_or_too_few_files() {
+        let original = std::env::var("INTENT_DEFINITIONS_DIR").ok();
+
+        std::env::set_var("INTENT_DEFINITIONS_DIR", "nonexistent_dir_98765");
+        let missing_err = match IntentCatalog::load_default() {
+            Ok(_) => panic!("expected load_default to fail when directory is missing"),
+            Err(err) => err,
+        };
+        assert!(
+            missing_err.contains("directory not found"),
+            "missing-dir error should mention missing directory, got: {missing_err}"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-catalog-too-few-files-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("atc.json"),
+            r#"{"recipient_class":"ATC","intents":[{"id":"COMMS.ATC_TEST","description":"test","phrases":["test"]}]}"#,
+        )
+        .unwrap();
+
+        std::env::set_var("INTENT_DEFINITIONS_DIR", &dir);
+        let too_few_err = match IntentCatalog::load_default() {
+            Ok(_) => panic!("expected load_default to fail when fewer than 7 files are present"),
+            Err(err) => err,
+        };
+        assert!(
+            too_few_err.contains("expected at least 7"),
+            "too-few-files error should mention minimum file count, got: {too_few_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        if let Some(value) = original {
+            std::env::set_var("INTENT_DEFINITIONS_DIR", value);
+        } else {
+            std::env::remove_var("INTENT_DEFINITIONS_DIR");
         }
     }
 
@@ -367,6 +522,114 @@ mod tests {
                 first_phrase
             );
         }
+    }
+
+    #[test]
+    fn test_find_by_id() {
+        let catalog = IntentCatalog::load_default().unwrap();
+
+        let atc_inbound = catalog.find_by_id("COMMS.ATC_INBOUND");
+        assert!(atc_inbound.is_some(), "COMMS.ATC_INBOUND should exist");
+        assert_eq!(
+            atc_inbound.unwrap().description,
+            "Inbound to airfield",
+            "description should match atc.json"
+        );
+
+        assert!(catalog.find_by_id("NONEXISTENT").is_none());
+    }
+
+    #[test]
+    fn test_find_by_text_matches_triggers() {
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-catalog-triggers-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("atc.json"),
+            r#"{"recipient_class":"ATC","intents":[{"id":"COMMS.ATC_TRIGGER_TEST","description":"trigger test","phrases":["legacy fallback phrase"],"triggers":["custom trigger phrase"]}]}"#,
+        )
+        .unwrap();
+
+        let catalog = IntentCatalog::load(&dir).unwrap();
+        let matched = catalog.find_by_text("Pilot says CUSTOM trigger phrase now");
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(matched.is_some());
+        assert_eq!(matched.unwrap().id, "COMMS.ATC_TRIGGER_TEST");
+    }
+
+    #[test]
+    fn test_find_by_text_falls_back_to_phrases() {
+        let catalog = IntentCatalog::load_default().unwrap();
+        let matched = catalog.find_by_text("request vector");
+
+        assert!(
+            matched.is_some(),
+            "phrase-only matching should resolve known ATC phrase"
+        );
+        assert_eq!(matched.unwrap().id, "COMMS.ATC_REQUEST_AZIMUTH");
+    }
+
+    #[test]
+    fn test_get_by_category_ground() {
+        let catalog = IntentCatalog::load_default().unwrap();
+        let ground = catalog.get_by_category("ground");
+        assert_eq!(
+            ground.len(),
+            27,
+            "crew.json should provide 27 ground intents"
+        );
+    }
+
+    #[test]
+    fn test_get_all_count() {
+        let catalog = IntentCatalog::load_default().unwrap();
+        let all = catalog.get_all();
+        assert!(
+            all.len() >= 237,
+            "expected at least 237 intents, got {}",
+            all.len()
+        );
+    }
+
+    #[test]
+    fn test_category_field_populated() {
+        let catalog = IntentCatalog::load_default().unwrap();
+        let atc = catalog.find_by_id("COMMS.ATC_INBOUND").unwrap();
+        assert_eq!(atc.category.as_deref(), Some("atc"));
+    }
+
+    #[test]
+    fn test_backward_compat_optional_fields_default_to_none() {
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-catalog-backward-compat-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("atc.json"),
+            r#"{"recipient_class":"ATC","intents":[{"id":"COMMS.ATC_BACKWARD_COMPAT","description":"legacy entry","phrases":["legacy phrase"]}]}"#,
+        )
+        .unwrap();
+
+        let catalog = IntentCatalog::load(&dir).unwrap();
+        let entry = catalog.find_by_id("COMMS.ATC_BACKWARD_COMPAT").unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(entry.category.is_none());
+        assert!(entry.triggers.is_none());
+        assert!(entry.cooldown_seconds.is_none());
+        assert!(entry.recipient_type.is_none());
     }
 
     #[test]
