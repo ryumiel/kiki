@@ -21,7 +21,7 @@ pub enum RecognitionResult {
 
 #[derive(Debug, Clone)]
 pub struct FallbackRequest {
-    pub audio_24k: Vec<i16>,
+    pub audio_samples: Vec<i16>,
     pub context: FallbackContext,
 }
 
@@ -165,8 +165,11 @@ impl RecognitionOrchestrator {
         }
     }
 
-    fn send_fallback(&self, audio_24k: Vec<i16>, context: FallbackContext) {
-        let request = FallbackRequest { audio_24k, context };
+    fn send_fallback(&self, audio_samples: Vec<i16>, context: FallbackContext) {
+        let request = FallbackRequest {
+            audio_samples,
+            context,
+        };
         if let Err(err) = self.fallback_tx.try_send(request) {
             warn!("[speech::orchestrator] fallback enqueue failed: {err}");
         }
@@ -277,14 +280,14 @@ mod tests {
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
 
         let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
-        let audio_24k = vec![11, 22, -33, 44, -55, 66, 77, -88];
+        let audio_samples = vec![11, 22, -33, 44, -55, 66, 77, -88];
         orchestrator
             .on_ptt_start(
                 RecipientClass::ATC,
                 "[\"request takeoff\",\"[unk]\"]".to_string(),
             )
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&audio_24k);
+        orchestrator.on_audio_chunk_24k(&audio_samples);
 
         let result = orchestrator.on_ptt_release();
         assert_eq!(result, RecognitionResult::Fallback);
@@ -292,7 +295,7 @@ mod tests {
         let fallback = fallback_rx
             .try_recv()
             .expect("fallback request should be enqueued");
-        assert_eq!(fallback.audio_24k, audio_24k);
+        assert_eq!(fallback.audio_samples, audio_samples);
         assert_eq!(fallback.context.recipient_class, RecipientClass::ATC);
         assert!(
             !fallback.context.session_id.is_empty(),
@@ -442,7 +445,7 @@ mod tests {
             .try_recv()
             .expect("fallback request should be enqueued");
         assert_eq!(fallback.context.recipient_class, RecipientClass::ATC);
-        assert_eq!(fallback.audio_24k, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(fallback.audio_samples, vec![1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
