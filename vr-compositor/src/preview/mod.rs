@@ -1,7 +1,8 @@
 use eframe::egui;
 
 use crate::layout::{compute_layout, CylinderConfig, LayoutWidget, WidgetPlacement};
-use crate::protocol::WidgetEntry;
+use crate::protocol::{AtlasHeader, LayoutDescriptor, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH};
+use crate::shmem::ShmConsumer;
 
 pub mod editor_2d;
 pub mod sim_3d;
@@ -51,10 +52,12 @@ pub struct PreviewApp {
     placements: Vec<WidgetPlacement>,
     slice_count: u8,
     fov_horizontal_rad: f32,
+    shm_consumer: Option<ShmConsumer>,
+    last_heartbeat: u64,
 }
 
 impl PreviewApp {
-    pub fn new(data: PreviewData) -> Self {
+    pub fn new_standalone(data: PreviewData) -> Self {
         let mut app = Self {
             mode: PreviewMode::Atlas2d,
             data,
@@ -63,9 +66,34 @@ impl PreviewApp {
             placements: Vec::new(),
             slice_count: 12,
             fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
+            shm_consumer: None,
+            last_heartbeat: 0,
         };
         app.recompute_layout();
         app
+    }
+
+    pub fn new_shm(consumer: ShmConsumer) -> Self {
+        Self {
+            mode: PreviewMode::Atlas2d,
+            data: PreviewData {
+                atlas_width: ATLAS_WIDTH,
+                atlas_height: ATLAS_HEIGHT,
+                atlas_rgba: vec![0; ATLAS_WIDTH * ATLAS_HEIGHT * 4],
+                widgets: Vec::new(),
+            },
+            atlas_texture: None,
+            cylinder_config: CylinderConfig::default(),
+            placements: Vec::new(),
+            slice_count: 12,
+            fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
+            shm_consumer: Some(consumer),
+            last_heartbeat: 0,
+        }
+    }
+
+    pub fn new(data: PreviewData) -> Self {
+        Self::new_standalone(data)
     }
 
     fn ensure_texture(&mut self, ctx: &egui::Context) {
@@ -94,6 +122,10 @@ impl PreviewApp {
     }
 
     fn draw_controls(&mut self, ui: &mut egui::Ui) {
+        if self.shm_consumer.is_some() {
+            return;
+        }
+
         let mut changed = false;
 
         changed |= ui
@@ -113,10 +145,89 @@ impl PreviewApp {
             self.recompute_layout();
         }
     }
+
+    fn snapshot_from_shm(
+        layout: &LayoutDescriptor,
+        atlas_header: AtlasHeader,
+        pixels: &[u8],
+    ) -> (PreviewData, Vec<WidgetPlacement>) {
+        let radius = if layout.cylinder_radius_m > 0.0 {
+            layout.cylinder_radius_m
+        } else {
+            1.5
+        };
+
+        let count = (layout.widget_count as usize).min(layout.widgets.len());
+        let mut widgets = Vec::with_capacity(count);
+        let mut placements = Vec::with_capacity(count);
+        for i in 0..count {
+            let entry = layout.widgets[i];
+            widgets.push(PreviewWidget {
+                label: format!("Widget {i}"),
+                entry,
+            });
+            placements.push(WidgetPlacement {
+                yaw_rad: entry.cylinder_placement[0],
+                height_m: entry.cylinder_placement[1],
+                width_m: entry.cylinder_placement[2],
+                depth_m: entry.cylinder_placement[3],
+                radius_m: radius,
+            });
+        }
+
+        let atlas_width = (atlas_header.width as usize).clamp(1, ATLAS_WIDTH);
+        let atlas_height = (atlas_header.height as usize).clamp(1, ATLAS_HEIGHT);
+        let atlas_rgba_capacity = atlas_width
+            .saturating_mul(atlas_height)
+            .saturating_mul(4)
+            .min(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
+        let copy_len = atlas_rgba_capacity.min(pixels.len());
+        let mut atlas_rgba = vec![0; atlas_rgba_capacity];
+        atlas_rgba[..copy_len].copy_from_slice(&pixels[..copy_len]);
+
+        (
+            PreviewData {
+                atlas_width,
+                atlas_height,
+                atlas_rgba,
+                widgets,
+            },
+            placements,
+        )
+    }
 }
 
 impl eframe::App for PreviewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mut shm_snapshot: Option<(PreviewData, Vec<WidgetPlacement>)> = None;
+        if let Some(consumer) = self.shm_consumer.as_ref() {
+            let heartbeat = consumer.heartbeat();
+            if heartbeat != self.last_heartbeat {
+                self.last_heartbeat = heartbeat;
+                let layout = *consumer.read_layout();
+                let (atlas_header, pixels) = consumer.read_atlas();
+                shm_snapshot = Some(Self::snapshot_from_shm(&layout, *atlas_header, pixels));
+            }
+            ctx.request_repaint();
+        }
+
+        if let Some((data, placements)) = shm_snapshot {
+            self.data = data;
+            self.placements = placements;
+            self.atlas_texture = None;
+        }
+
+        if let Some(consumer) = self.shm_consumer.as_ref() {
+            if !consumer.is_alive() {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("Waiting for VR overlay producer...");
+                    });
+                });
+                return;
+            }
+        }
+
         self.ensure_texture(ctx);
 
         egui::TopBottomPanel::top("preview-toolbar").show(ctx, |ui| {

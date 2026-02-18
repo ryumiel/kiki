@@ -33,6 +33,8 @@ const EXCLUDE_DIRS = new Set([
   "target",
   ".git",
   ".sisyphus",
+  "build",
+  "build-ninja",
 ]);
 
 /** Recursively collect .md files, skipping excluded dirs. */

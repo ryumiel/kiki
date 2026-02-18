@@ -33,23 +33,53 @@ fn main() -> eframe::Result<()> {
         })));
     }
 
-    let preview_data = match args.config_path {
-        Some(path) => build_preview_data_from_config(&path)
-            .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?,
-        None => build_preview_data().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?,
-    };
-
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]),
         ..Default::default()
     };
 
-    eframe::run_native(
-        "VR Compositor Preview",
-        options,
-        Box::new(move |_cc| Ok(Box::new(PreviewApp::new(preview_data.clone())))),
-    )
+    if args.standalone {
+        eprintln!("[preview] mode: standalone");
+        let preview_data = match args.config_path {
+            Some(path) => build_preview_data_from_config(&path)
+                .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?,
+            None => {
+                build_preview_data().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?
+            }
+        };
+        eframe::run_native(
+            "VR Compositor Preview",
+            options,
+            Box::new(move |_cc| Ok(Box::new(PreviewApp::new_standalone(preview_data.clone())))),
+        )
+    } else {
+        eprintln!("[preview] mode: shm-consumer");
+        use vr_compositor::shmem::{ShmConsumer, DEFAULT_SHM_NAME};
+        match ShmConsumer::open(DEFAULT_SHM_NAME) {
+            Ok(consumer) => eframe::run_native(
+                "VR Compositor Preview",
+                options,
+                Box::new(move |_cc| Ok(Box::new(PreviewApp::new_shm(consumer)))),
+            ),
+            Err(_) => {
+                // No producer running — show informative message and fall back to standalone
+                eprintln!(
+                    "[preview] No SHM producer found. Run with --standalone for local preview."
+                );
+                eprintln!("[preview] Waiting mode requires VrBridge to be publishing.");
+                let preview_data = build_preview_data()
+                    .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+                eframe::run_native(
+                    "VR Compositor Preview (no SHM producer)",
+                    options,
+                    Box::new(move |_cc| {
+                        Ok(Box::new(PreviewApp::new_standalone(preview_data.clone())))
+                    }),
+                )
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -57,6 +87,7 @@ struct PreviewArgs {
     config_path: Option<String>,
     headless: bool,
     output_path: Option<String>,
+    standalone: bool,
 }
 
 fn parse_args() -> PreviewArgs {
@@ -77,6 +108,11 @@ fn parse_args() -> PreviewArgs {
             }
             "--headless" => {
                 parsed.headless = true;
+                i += 1;
+                continue;
+            }
+            "--standalone" => {
+                parsed.standalone = true;
                 i += 1;
                 continue;
             }
@@ -106,7 +142,7 @@ fn parse_args() -> PreviewArgs {
 
 fn print_help() {
     println!(
-        "VR Compositor Preview\n\nUSAGE:\n  preview [--config <path>]\n  preview --headless --output <path> [--config <path>]\n\nOPTIONS:\n  --config <path>   Load settings JSON and use vr section\n  --headless        Render atlas without opening a window\n  --output <path>   PNG output path for headless render\n  -h, --help        Show this help"
+        "VR Compositor Preview\n\nUSAGE:\n  preview [--config <path>]\n  preview --standalone [--config <path>]\n  preview --headless --output <path> [--config <path>]\n\nOPTIONS:\n  --config <path>   Load settings JSON and use vr section\n  --standalone      Use standalone mode (local atlas, no SHM). Default: shm-consumer mode.\n  --headless        Render atlas without opening a window\n  --output <path>   PNG output path for headless render\n  -h, --help        Show this help"
     );
 }
 

@@ -192,8 +192,7 @@ impl ShmConsumer {
         }
     }
 
-    #[cfg(test)]
-    fn heartbeat(&self) -> u64 {
+    pub fn heartbeat(&self) -> u64 {
         unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*self.ptr).header.heartbeat)) }
     }
 }
