@@ -209,6 +209,93 @@ mod tests {
     use crate::core::speech::RecipientClass;
 
     #[test]
+    fn stub_backend_start_and_end_session() {
+        let backend = VoskInProcess::new("nonexistent-model-path");
+        let result = backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::ATC,
+            session_id: "stub-test".to_string(),
+            grammar_json: "[\"[unk]\"]".to_string(),
+        });
+        assert!(result.is_ok(), "stub backend should accept start_session");
+
+        let handle = result.unwrap();
+        let outcome = backend
+            .end_session(handle)
+            .expect("end_session should succeed");
+        match outcome {
+            RecognitionOutcome::Unknown { raw_text } => {
+                assert_eq!(raw_text, "vosk-not-enabled");
+            }
+            #[cfg(feature = "vosk-recognition")]
+            _ => {}
+            #[cfg(not(feature = "vosk-recognition"))]
+            other => panic!("expected Unknown outcome from stub, got: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn stub_backend_push_audio_accepts_data() {
+        let backend = VoskInProcess::new("nonexistent-model-path");
+        let handle = backend
+            .start_session(SessionConfig {
+                grammar_id: RecipientClass::Carrier,
+                session_id: "push-test".to_string(),
+                grammar_json: "[\"[unk]\"]".to_string(),
+            })
+            .expect("start should succeed");
+
+        let result = backend.push_audio(
+            &handle,
+            &AudioChunk {
+                samples: vec![0; 1600],
+                timestamp_ms: 100,
+            },
+        );
+        assert!(result.is_ok(), "push_audio should accept data");
+
+        let _ = backend.end_session(handle);
+    }
+
+    #[test]
+    fn stub_backend_end_unknown_session_returns_error() {
+        let backend = VoskInProcess::new("nonexistent-model-path");
+        let bogus_handle = SessionHandle::new(999);
+        let outcome = backend.end_session(bogus_handle).expect("should not fail");
+        match outcome {
+            RecognitionOutcome::Error(msg) => {
+                assert!(msg.contains("session not found"));
+            }
+            other => panic!("expected Error for unknown session, got: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn stub_backend_multiple_sessions() {
+        let backend = VoskInProcess::new("nonexistent-model-path");
+
+        let h1 = backend
+            .start_session(SessionConfig {
+                grammar_id: RecipientClass::ATC,
+                session_id: "s1".to_string(),
+                grammar_json: "[]".to_string(),
+            })
+            .unwrap();
+
+        let h2 = backend
+            .start_session(SessionConfig {
+                grammar_id: RecipientClass::JTAC,
+                session_id: "s2".to_string(),
+                grammar_json: "[]".to_string(),
+            })
+            .unwrap();
+
+        assert_ne!(h1, h2, "different sessions should have different handles");
+
+        let _ = backend.end_session(h1);
+        let _ = backend.end_session(h2);
+    }
+
+    #[test]
     #[ignore = "Requires VOSK_MODEL_PATH and vosk-recognition feature"]
     #[cfg(feature = "vosk-recognition")]
     fn start_push_end_session_roundtrip() {

@@ -271,6 +271,155 @@ mod tests {
     }
 
     #[test]
+    fn test_recipient_class_all_seven_variants() {
+        let all = [
+            RecipientClass::ATC,
+            RecipientClass::Carrier,
+            RecipientClass::AWACS,
+            RecipientClass::Tanker,
+            RecipientClass::Flight,
+            RecipientClass::Crew,
+            RecipientClass::JTAC,
+        ];
+        assert_eq!(all.len(), 7, "exactly 7 recipient classes must exist");
+        let unique: std::collections::HashSet<RecipientClass> = all.iter().copied().collect();
+        assert_eq!(unique.len(), 7);
+    }
+
+    #[test]
+    fn test_recipient_class_no_jester_or_airio() {
+        // RecipientClass must NOT include Jester/AIRIO — those are handled
+        // by the VAICOM adapter, not the speech recognition grammar system.
+        let display_values: Vec<String> = [
+            RecipientClass::ATC,
+            RecipientClass::Carrier,
+            RecipientClass::AWACS,
+            RecipientClass::Tanker,
+            RecipientClass::Flight,
+            RecipientClass::Crew,
+            RecipientClass::JTAC,
+        ]
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+
+        assert!(
+            !display_values.iter().any(|s| s.contains("Jester")),
+            "Jester should not be a RecipientClass"
+        );
+        assert!(
+            !display_values.iter().any(|s| s.contains("AIRIO")),
+            "AIRIO should not be a RecipientClass"
+        );
+    }
+
+    #[test]
+    fn test_recipient_class_hash_usable_in_hashmap() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(RecipientClass::ATC, "atc_grammar");
+        map.insert(RecipientClass::Carrier, "carrier_grammar");
+        assert_eq!(map.get(&RecipientClass::ATC), Some(&"atc_grammar"));
+        assert_eq!(map.get(&RecipientClass::Carrier), Some(&"carrier_grammar"));
+        assert_eq!(map.get(&RecipientClass::JTAC), None);
+    }
+
+    #[test]
+    fn test_recognition_outcome_all_five_variants_constructable() {
+        let intent = RecognitionOutcome::Intent {
+            id: "TEST.INTENT".to_string(),
+            confidence: 0.85,
+            raw_text: "test phrase".to_string(),
+        };
+        let unknown = RecognitionOutcome::Unknown {
+            raw_text: "garbled".to_string(),
+        };
+        let timeout = RecognitionOutcome::Timeout;
+        let overloaded = RecognitionOutcome::Overloaded;
+        let error = RecognitionOutcome::Error("something broke".to_string());
+
+        assert_ne!(intent, unknown);
+        assert_ne!(timeout, overloaded);
+        assert_ne!(
+            RecognitionOutcome::Error("a".to_string()),
+            RecognitionOutcome::Error("b".to_string())
+        );
+        assert!(!format!("{:?}", error).is_empty());
+    }
+
+    #[test]
+    fn test_recognition_outcome_intent_display_includes_all_fields() {
+        let intent = RecognitionOutcome::Intent {
+            id: "COMMS.ATC_INBOUND".to_string(),
+            confidence: 0.77,
+            raw_text: "inbound for landing".to_string(),
+        };
+        let display = intent.to_string();
+        assert!(display.contains("COMMS.ATC_INBOUND"));
+        assert!(display.contains("0.77"));
+        assert!(display.contains("inbound for landing"));
+    }
+
+    #[test]
+    fn test_session_handle_partial_eq() {
+        let a = SessionHandle::new(42);
+        let b = SessionHandle::new(42);
+        let c = SessionHandle::new(99);
+        assert_eq!(a, b, "same id should be equal");
+        assert_ne!(a, c, "different id should not be equal");
+    }
+
+    #[test]
+    fn test_session_handle_from_uuid_deterministic() {
+        let uuid = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
+        let h1 = SessionHandle::from_uuid(uuid);
+        let h2 = SessionHandle::from_uuid(uuid);
+        assert_eq!(h1, h2, "same UUID should produce same handle");
+    }
+
+    #[test]
+    fn test_session_handle_copy_semantics() {
+        let original = SessionHandle::new(7);
+        let copied = original;
+        assert_eq!(original, copied);
+        assert_eq!(original.0, 7);
+    }
+
+    #[test]
+    fn test_audio_chunk_empty_samples() {
+        let chunk = AudioChunk {
+            samples: vec![],
+            timestamp_ms: 0,
+        };
+        assert!(chunk.samples.is_empty());
+        assert_eq!(chunk.timestamp_ms, 0);
+    }
+
+    #[test]
+    fn test_audio_chunk_max_amplitude_samples() {
+        let chunk = AudioChunk {
+            samples: vec![i16::MIN, i16::MAX],
+            timestamp_ms: u64::MAX,
+        };
+        assert_eq!(chunk.samples[0], i16::MIN);
+        assert_eq!(chunk.samples[1], i16::MAX);
+        assert_eq!(chunk.timestamp_ms, u64::MAX);
+    }
+
+    #[test]
+    fn test_session_config_all_fields() {
+        let config = SessionConfig {
+            grammar_id: RecipientClass::Carrier,
+            session_id: "uuid-session-456".to_string(),
+            grammar_json: "[\"request landing\",\"[unk]\"]".to_string(),
+        };
+        assert_eq!(config.grammar_id, RecipientClass::Carrier);
+        assert_eq!(config.session_id, "uuid-session-456");
+        assert!(config.grammar_json.contains("[unk]"));
+        let cloned = config.clone();
+        assert_eq!(cloned.grammar_id, config.grammar_id);
+    }
+
+    #[test]
     #[ignore = "Requires vosk-model-small-en-us-0.15 downloaded to VOSK_MODEL_PATH env var"]
     #[cfg(feature = "vosk-recognition")]
     fn vosk_smoke() {

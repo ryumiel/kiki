@@ -137,6 +137,47 @@ mod tests {
     }
 
     #[test]
+    fn test_very_large_input_correct_ratio() {
+        let input = vec![42i16; 100_000];
+        let output = resample_24k_to_16k(&input);
+        // Expected: ceil(100_000 * 2 / 3) = 66667
+        let expected_len = (100_000 * 2 + 2) / 3;
+        assert_eq!(
+            output.len(),
+            expected_len,
+            "100k samples should produce {} samples, got {}",
+            expected_len,
+            output.len()
+        );
+        assert!(
+            output.iter().all(|&s| (s - 42).abs() <= 1),
+            "constant signal should remain constant after resampling"
+        );
+    }
+
+    #[test]
+    fn test_alternating_signal_preserves_range() {
+        // Alternating +/- signal
+        let input: Vec<i16> = (0..2400)
+            .map(|i| if i % 2 == 0 { 1000 } else { -1000 })
+            .collect();
+        let output = resample_24k_to_16k(&input);
+        assert_eq!(output.len(), 1600);
+        assert!(
+            output.iter().all(|&s| s >= -1000 && s <= 1000),
+            "interpolated samples should stay within input amplitude range"
+        );
+    }
+
+    #[test]
+    fn test_six_samples_produces_four() {
+        // 6 input → ceil(6*2/3) = 4 output
+        let input = vec![0i16, 10, 20, 30, 40, 50];
+        let output = resample_24k_to_16k(&input);
+        assert_eq!(output.len(), 4, "6 samples should produce 4 samples");
+    }
+
+    #[test]
     fn test_linear_ramp() {
         // Create a linear ramp: 0, 1, 2, 3, ..., 99
         let input: Vec<i16> = (0..100).map(|i| i as i16).collect();

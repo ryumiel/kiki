@@ -301,6 +301,89 @@ mod tests {
     }
 
     #[test]
+    fn test_intent_catalog_malformed_json_returns_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-catalog-malformed-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bad.json"), "{ not valid json }").unwrap();
+
+        let result = IntentCatalog::load(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        match result {
+            Err(err) => assert!(
+                err.contains("bad.json"),
+                "error should contain filename, got: {err}"
+            ),
+            Ok(_) => panic!("malformed JSON should return Err"),
+        }
+    }
+
+    #[test]
+    fn test_intent_catalog_empty_phrases_handled() {
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-catalog-empty-phrases-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("crew.json"),
+            r#"{"recipient_class":"Crew","intents":[{"id":"COMMS.CREW_EMPTY","description":"empty phrases","phrases":[],"vaicom_slug":null}]}"#,
+        )
+        .unwrap();
+
+        let catalog = IntentCatalog::load(&dir).expect("empty phrases should not cause error");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let intents = catalog.intents_for_class(RecipientClass::Crew);
+        assert_eq!(intents.len(), 1);
+        assert!(intents[0].phrases.is_empty());
+        assert!(catalog.get_grammar_phrases(RecipientClass::Crew).is_empty());
+    }
+
+    #[test]
+    fn test_intent_catalog_resolve_phrase_known() {
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        if catalog.entries.is_empty() {
+            eprintln!("SKIP: No intent definition files found");
+            return;
+        }
+
+        let atc_phrases = catalog.get_grammar_phrases(RecipientClass::ATC);
+        if let Some(first_phrase) = atc_phrases.first() {
+            let resolved = catalog.resolve_phrase(RecipientClass::ATC, first_phrase);
+            assert!(
+                resolved.is_some(),
+                "known ATC phrase '{}' should resolve to an intent ID",
+                first_phrase
+            );
+        }
+    }
+
+    #[test]
+    fn test_intent_catalog_intents_for_class_counts() {
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        if catalog.entries.is_empty() {
+            eprintln!("SKIP: No intent definition files found");
+            return;
+        }
+
+        let atc_count = catalog.intents_for_class(RecipientClass::ATC).len();
+        assert!(
+            atc_count >= 5,
+            "ATC should have at least 5 intents, got {atc_count}"
+        );
+    }
+
+    #[test]
     fn test_intent_catalog_all_phrases_lowercase() {
         let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
 

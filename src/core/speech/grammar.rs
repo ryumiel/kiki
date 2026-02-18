@@ -121,6 +121,39 @@ mod tests {
     }
 
     #[test]
+    fn flight_grammar_has_at_least_100_phrases() {
+        let manager = create_manager();
+        let phrases = parse_grammar(&manager, RecipientClass::Flight);
+        assert!(
+            phrases.len() >= 100,
+            "Expected Flight grammar to contain >= 100 phrases (largest category), got {}",
+            phrases.len()
+        );
+    }
+
+    #[test]
+    fn jtac_grammar_has_at_least_50_phrases() {
+        let manager = create_manager();
+        let phrases = parse_grammar(&manager, RecipientClass::JTAC);
+        assert!(
+            phrases.len() >= 50,
+            "Expected JTAC grammar to contain >= 50 phrases, got {}",
+            phrases.len()
+        );
+    }
+
+    #[test]
+    fn carrier_grammar_includes_unk_and_phrases() {
+        let manager = create_manager();
+        let phrases = parse_grammar(&manager, RecipientClass::Carrier);
+        assert!(
+            phrases.len() >= 2,
+            "Carrier grammar must have [unk] + at least 1 phrase"
+        );
+        assert!(phrases.contains(&"[unk]".to_string()));
+    }
+
+    #[test]
     fn grammar_json_parses_as_vec_string_for_all_classes() {
         let manager = create_manager();
 

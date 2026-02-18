@@ -362,4 +362,179 @@ mod tests {
         assert_eq!(end_calls[0], SessionHandle::new(1));
         assert_eq!(end_calls[1], SessionHandle::new(2));
     }
+
+    #[test]
+    fn timeout_outcome_triggers_fallback() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Timeout)]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(
+                RecipientClass::ATC,
+                "[\"request takeoff\",\"[unk]\"]".to_string(),
+            )
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[10, 20, 30]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback);
+
+        let fallback = fallback_rx.try_recv().expect("fallback should be enqueued");
+        assert_eq!(fallback.context.recipient_class, RecipientClass::ATC);
+    }
+
+    #[test]
+    fn overloaded_outcome_triggers_fallback() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Overloaded)]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::Tanker, "[]".to_string())
+            .expect("session should start");
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback);
+        assert!(fallback_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn error_outcome_returns_error_result() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Error(
+            "model crashed".to_string(),
+        ))]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::AWACS, "[]".to_string())
+            .expect("session should start");
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(
+            result,
+            RecognitionResult::Error("model crashed".to_string())
+        );
+        assert!(
+            fallback_rx.try_recv().is_ok(),
+            "error outcome should still enqueue fallback"
+        );
+    }
+
+    #[test]
+    fn ptt_release_without_active_session_returns_error() {
+        let state = Arc::new(MockState::new(vec![]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(
+            result,
+            RecognitionResult::Error("no active recognition session".to_string())
+        );
+    }
+
+    #[test]
+    fn audio_chunk_with_no_active_session_does_not_panic() {
+        let state = Arc::new(MockState::new(vec![]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator.on_audio_chunk_24k(&[1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn empty_audio_chunk_is_noop() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
+            raw_text: "empty".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::Crew, "[]".to_string())
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback);
+    }
+
+    #[test]
+    fn rapid_session_cycling_does_not_panic() {
+        let outcomes: Vec<Result<RecognitionOutcome, String>> = (0..10)
+            .map(|_| {
+                Ok(RecognitionOutcome::Unknown {
+                    raw_text: "cycling".to_string(),
+                })
+            })
+            .collect();
+        let state = Arc::new(MockState::new(outcomes));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(32);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+
+        for _ in 0..5 {
+            orchestrator
+                .on_ptt_start(RecipientClass::Flight, "[]".to_string())
+                .expect("session should start");
+            orchestrator.on_audio_chunk_24k(&[0; 48]);
+            let _ = orchestrator.on_ptt_release();
+        }
+    }
+
+    #[test]
+    fn backend_end_session_error_sends_fallback_and_returns_error() {
+        let state = Arc::new(MockState::new(vec![Err("backend exploded".to_string())]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::JTAC, "[]".to_string())
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[5, 10, 15]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(
+            result,
+            RecognitionResult::Error("backend exploded".to_string())
+        );
+        assert!(
+            fallback_rx.try_recv().is_ok(),
+            "backend error should still enqueue fallback"
+        );
+    }
 }
