@@ -99,7 +99,7 @@
 - Where is the dual audio buffer? → [src/core/speech/audio_buffer.rs](src/core/speech/audio_buffer.rs)
 - Where is the Agent Service audio fallback? → [src/core/speech/fallback.rs](src/core/speech/fallback.rs)
 - Where is the runtime intent catalog? → [src/core/intents/catalog.rs](src/core/intents/catalog.rs)
-- Where are the intent definition files? → [intent_definitions/](intent_definitions/)
+- Where are the intent definition files? → [intent_definitions/](intent_definitions/) (7 files: atc, carrier, awacs, tanker, flight, crew, jtac)
 - Where is the intent definition schema? → [contracts/intent-definition.schema.json](contracts/intent-definition.schema.json)
 - Where is the Vosk intent recognizer design doc? → [docs/design/VoskIntentRecognizer.md](docs/design/VoskIntentRecognizer.md)
 

@@ -25,6 +25,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
        ```
      - **OpenXR Layer**: `cmake --preset default && cmake --build --preset release` (from `openxr-layer/`).
 - **Vosk Model Setup**: Download `vosk-model-small-en-us-0.15` to `third_party/vosk-model-small-en-us-0.15/`. Set `VOSK_MODEL_PATH` env var for tests.
+- **Custom Vosk library path**: Set `VOSK_LIB_DIR` env var to override the default `third_party/vosk-win64-0.3.45` path (useful for custom installations or Linux builds).
 - **Configuration**: Use the CLI to manage settings and API keys:
      - **List all config keys**: `cargo run --bin naval-aviation-core -- config list`
      - **Set xAI API key**: `cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key`
@@ -51,6 +52,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 
 ## How to test
 - **Core Tests**: `cargo test --workspace` (works on both Linux and Windows).
+- **Vosk recognition tests**: `#[ignore]` by default (local-only). Run manually with vosk DLL in PATH: `set PATH=%PATH%;third_party\vosk-win64-0.3.45 && cargo test -p naval-aviation-core --features vosk-recognition -- --include-ignored`
 - **Agent Tests**: `npm test` in `agent-service/`.
 - **IPC Smoke Test**: `powershell scripts/run-ipc-smoke.ps1` (Windows only).
 - **Contract Validation**: `npm run validate:contracts` in `agent-service/` to ensure JSON schemas match implementation.
