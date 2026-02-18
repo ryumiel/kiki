@@ -297,6 +297,12 @@ mod tests {
 
     #[test]
     fn test_intent_to_reccat() {
+        // Set the intent definitions directory for the test
+        // The working directory during tests is the crate directory, so we need to go up to the workspace root
+        let cwd = std::env::current_dir().unwrap();
+        let intent_dir = cwd.parent().unwrap().join("intent_definitions");
+        std::env::set_var("INTENT_DEFINITIONS_DIR", &intent_dir);
+        
         assert_eq!(
             CommandCheck::intent_to_reccat("COMMS.TANKER_REQUEST_REFUEL"),
             "Tanker"
