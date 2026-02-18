@@ -29,6 +29,12 @@ pub struct AudioDualBuffer {
     max_samples_24k: usize,
 }
 
+impl Default for AudioDualBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AudioDualBuffer {
     /// Creates an empty dual buffer with a 10-second cap at 24 kHz.
     pub fn new() -> Self {

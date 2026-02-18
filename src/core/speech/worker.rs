@@ -180,12 +180,14 @@ fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, _model_path: String)
 
     while let Some(command) = receiver.blocking_recv() {
         match command {
-            WorkerCommand::StartSession { reply, .. } => {
+            WorkerCommand::StartSession { config, reply } => {
+                let _ = (config.grammar_id, config.session_id, config.grammar_json);
                 let handle = SessionHandle(next_session.fetch_add(1, Ordering::Relaxed));
                 sessions.insert(handle);
                 let _ = reply.send(Ok(handle));
             }
-            WorkerCommand::PushAudio { session, .. } => {
+            WorkerCommand::PushAudio { session, chunk } => {
+                let _ = (chunk.samples.len(), chunk.timestamp_ms);
                 let _ = sessions.get(&session);
             }
             WorkerCommand::EndSession { session, reply } => {

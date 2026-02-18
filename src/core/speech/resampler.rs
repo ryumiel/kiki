@@ -9,7 +9,6 @@
 /// let output_16k = resample_24k_to_16k(&input_24k);
 /// assert_eq!(output_16k.len(), 1600); // 0.1s @ 16kHz
 /// ```
-#[allow(dead_code)]
 pub fn resample_24k_to_16k(input: &[i16]) -> Vec<i16> {
     let in_len = input.len();
     if in_len == 0 {
@@ -17,7 +16,7 @@ pub fn resample_24k_to_16k(input: &[i16]) -> Vec<i16> {
     }
 
     // Calculate output length: ceil(in_len * 2 / 3)
-    let out_len = (in_len * 2 + 2) / 3;
+    let out_len = (in_len * 2).div_ceil(3);
     let mut output = Vec::with_capacity(out_len);
 
     for i in 0..out_len {
@@ -141,7 +140,7 @@ mod tests {
         let input = vec![42i16; 100_000];
         let output = resample_24k_to_16k(&input);
         // Expected: ceil(100_000 * 2 / 3) = 66667
-        let expected_len = (100_000 * 2 + 2) / 3;
+        let expected_len = (100_000usize * 2).div_ceil(3);
         assert_eq!(
             output.len(),
             expected_len,
@@ -184,7 +183,7 @@ mod tests {
         let output = resample_24k_to_16k(&input);
 
         // Output length should be ceil(100 * 2 / 3) = 67
-        let expected_len = (100 * 2 + 2) / 3;
+        let expected_len = (100usize * 2).div_ceil(3);
         assert_eq!(output.len(), expected_len);
 
         // For a linear ramp, the output should also be approximately linear
