@@ -208,6 +208,7 @@ mod tests {
     use super::*;
     use crate::core::speech::RecipientClass;
 
+    #[cfg(not(feature = "vosk-recognition"))]
     #[test]
     fn stub_backend_start_and_end_session() {
         let backend = VoskInProcess::new("nonexistent-model-path");
@@ -233,6 +234,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "vosk-recognition"))]
     #[test]
     fn stub_backend_push_audio_accepts_data() {
         let backend = VoskInProcess::new("nonexistent-model-path");
@@ -256,6 +258,7 @@ mod tests {
         let _ = backend.end_session(handle);
     }
 
+    #[cfg(not(feature = "vosk-recognition"))]
     #[test]
     fn stub_backend_end_unknown_session_returns_error() {
         let backend = VoskInProcess::new("nonexistent-model-path");
@@ -269,6 +272,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "vosk-recognition"))]
     #[test]
     fn stub_backend_multiple_sessions() {
         let backend = VoskInProcess::new("nonexistent-model-path");
