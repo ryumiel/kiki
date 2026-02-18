@@ -197,6 +197,98 @@ impl PreviewApp {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{AtlasHeader, WidgetEntry};
+
+    #[test]
+    fn widget_entry_to_placement_conversion_uses_cylinder_radius() {
+        let mut layout = crate::protocol::LayoutDescriptor::default();
+        layout.widget_count = 2;
+        layout.cylinder_radius_m = 2.5;
+        layout.widgets[0] = WidgetEntry {
+            source: 1,
+            uv_rect: [0.0, 0.0, 0.5, 1.0],
+            cylinder_placement: [0.5, -0.3, 1.0, 0.4],
+            slice_count: 8,
+            widget_kind: 1,
+            visibility: 1,
+            reserved: 0,
+        };
+        layout.widgets[1] = WidgetEntry {
+            source: 2,
+            uv_rect: [0.5, 0.0, 1.0, 1.0],
+            cylinder_placement: [-0.2, 0.1, 0.8, 0.3],
+            slice_count: 4,
+            widget_kind: 0,
+            visibility: 1,
+            reserved: 0,
+        };
+
+        let atlas_header = AtlasHeader {
+            width: 64,
+            height: 64,
+            stride: 64 * 4,
+            format: 1,
+        };
+        let pixels = vec![128u8; 64 * 64 * 4];
+
+        let (data, placements) = PreviewApp::snapshot_from_shm(&layout, atlas_header, &pixels);
+
+        assert_eq!(data.widgets.len(), 2);
+        assert_eq!(placements.len(), 2);
+
+        assert!(
+            (placements[0].radius_m - 2.5).abs() < 1e-6,
+            "radius_m should be 2.5, got {}",
+            placements[0].radius_m
+        );
+        assert!(
+            (placements[1].radius_m - 2.5).abs() < 1e-6,
+            "radius_m should be 2.5 for all widgets"
+        );
+
+        assert!((placements[0].yaw_rad - 0.5).abs() < 1e-6);
+        assert!((placements[0].height_m - (-0.3)).abs() < 1e-6);
+        assert!((placements[0].width_m - 1.0).abs() < 1e-6);
+        assert!((placements[0].depth_m - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn widget_entry_to_placement_uses_fallback_radius_when_zero() {
+        let mut layout = crate::protocol::LayoutDescriptor::default();
+        layout.widget_count = 1;
+        layout.cylinder_radius_m = 0.0;
+        layout.widgets[0] = WidgetEntry {
+            source: 1,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            cylinder_placement: [0.0, 0.0, 1.0, 0.5],
+            slice_count: 4,
+            widget_kind: 0,
+            visibility: 1,
+            reserved: 0,
+        };
+
+        let atlas_header = AtlasHeader {
+            width: 1,
+            height: 1,
+            stride: 4,
+            format: 1,
+        };
+        let pixels = vec![0u8; 4];
+
+        let (_data, placements) = PreviewApp::snapshot_from_shm(&layout, atlas_header, &pixels);
+
+        assert_eq!(placements.len(), 1);
+        assert!(
+            (placements[0].radius_m - 1.5).abs() < 1e-6,
+            "should fall back to 1.5 when cylinder_radius_m is 0.0, got {}",
+            placements[0].radius_m
+        );
+    }
+}
+
 impl eframe::App for PreviewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut shm_snapshot: Option<(PreviewData, Vec<WidgetPlacement>)> = None;

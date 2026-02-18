@@ -351,4 +351,74 @@ mod tests {
         let result = ShmConsumer::open(&name);
         assert!(result.is_err(), "should fail after all handles dropped");
     }
+
+    #[test]
+    fn shmem_layout_roundtrip_v2() {
+        let name = unique_name();
+        let producer = ShmProducer::new(&name).expect("producer create");
+        let consumer = ShmConsumer::open(&name).expect("consumer open");
+
+        let mut layout = LayoutDescriptor::default();
+        layout.widget_count = 1;
+        layout.cylinder_radius_m = 2.5;
+        layout.widgets[0] = WidgetEntry {
+            source: 7,
+            uv_rect: [0.1, 0.2, 0.8, 0.9],
+            cylinder_placement: [0.3, -0.5, 1.2, 0.8],
+            slice_count: 6,
+            widget_kind: 1,
+            visibility: 1,
+            reserved: 0,
+        };
+
+        producer.write_layout(&layout);
+
+        let read_layout = consumer.read_layout();
+        assert_eq!(read_layout.widget_count, 1);
+        assert!(
+            (read_layout.cylinder_radius_m - 2.5).abs() < 1e-6,
+            "cylinder_radius_m should be 2.5, got {}",
+            read_layout.cylinder_radius_m
+        );
+        assert_eq!(read_layout.widgets[0].source, 7);
+        assert_eq!(
+            read_layout.widgets[0].cylinder_placement,
+            [0.3, -0.5, 1.2, 0.8]
+        );
+    }
+
+    #[test]
+    fn shmem_v2_heartbeat_change_detection() {
+        let name = unique_name();
+        let producer = ShmProducer::new(&name).expect("producer create");
+        let consumer = ShmConsumer::open(&name).expect("consumer open");
+
+        let initial_hb = consumer.heartbeat();
+        assert_eq!(initial_hb, 0, "heartbeat should start at 0");
+
+        // First write + heartbeat
+        let mut layout = LayoutDescriptor::default();
+        layout.cylinder_radius_m = 1.5;
+        producer.write_layout(&layout);
+        producer.update_heartbeat();
+
+        let hb1 = consumer.heartbeat();
+        assert_ne!(hb1, initial_hb, "heartbeat should change after update");
+
+        // Second write + heartbeat
+        layout.cylinder_radius_m = 2.0;
+        producer.write_layout(&layout);
+        producer.update_heartbeat();
+
+        let hb2 = consumer.heartbeat();
+        assert_ne!(hb2, hb1, "heartbeat should increment again");
+        assert_eq!(hb2, hb1 + 1, "heartbeat increments by 1 each time");
+
+        // Consumer reads latest layout
+        let read = consumer.read_layout();
+        assert!(
+            (read.cylinder_radius_m - 2.0).abs() < 1e-6,
+            "should read latest cylinder_radius_m"
+        );
+    }
 }
