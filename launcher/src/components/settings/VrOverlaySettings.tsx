@@ -112,6 +112,16 @@ export function VrOverlaySettings() {
     }
   };
 
+  const launchPreviewConfig = async () => {
+    try {
+      await invoke("launch_preview_config");
+    } catch (e) {
+      console.error("Failed to launch config preview", e);
+    }
+  };
+
+
+
   const updateWidget = (widget: "subtitle" | "comms_card" | "checklist", updates: Partial<ZoneConfig>) => {
     if (!settings) return;
     setSettings({
@@ -458,6 +468,19 @@ export function VrOverlaySettings() {
                     }}
                 >
                     Launch Preview
+                </button>
+                <button 
+                    onClick={launchPreviewConfig}
+                    style={{ 
+                        padding: "8px 16px", 
+                        borderRadius: "4px", 
+                        backgroundColor: "var(--bg-secondary)", 
+                        color: "var(--text-primary)", 
+                        border: "1px solid var(--border-color, #555)",
+                        cursor: "pointer" 
+                    }}
+                >
+                    Preview Config
                 </button>
                 <button 
                     onClick={handleSave}

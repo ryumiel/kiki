@@ -117,7 +117,7 @@ impl Default for ServiceSettings {
     }
 }
 
-fn get_settings_path() -> PathBuf {
+pub(crate) fn get_settings_path() -> PathBuf {
     match AppPaths::resolve() {
         Ok(paths) => paths.settings_file(),
         Err(_) => {

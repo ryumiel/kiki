@@ -53,9 +53,26 @@ In the launcher, this is implemented by `jarvis-vr/src/vr_bridge.rs` using `vr_c
 3. Consumer acquires the latest published `AtlasSlot` and `LayoutDescriptor`.
 4. Consumer submits the atlas texture + quads using the layout placements.
 
+## SHM Segment Names
+
+| Segment | Name | Producer | Purpose |
+|---------|------|----------|---------|
+| Live | `Local\JarvisVROverlay` | VrBridge | Real-time overlay during DCS session |
+| Config preview | `Local\JarvisVROverlayConfigPreview` | Preview binary (`--config-preview`) | Previews saved settings with mock content |
+
+The config-preview segment uses the same protocol (v2) and layout format. It is isolated from the live segment so both can coexist without interference.
+
+### Config preview sequence
+
+1. Preview binary loads `settings.json` and builds a realistic mock atlas using the real widget rendering pipeline.
+2. Preview creates `ShmProducer` on the config-preview segment, writes layout + atlas, bumps heartbeat.
+3. Preview opens `ShmConsumer` on the same segment and enters the normal render loop.
+4. Producer stays alive (in-process) for the window lifetime; SHM is released on exit.
+
 ## Invariants & edge cases
 
-- **SPSC only**: exactly one producer and one consumer are assumed.
+- **SPSC only**: exactly one producer and one consumer are assumed per segment.
 - **Fail closed on mismatch**: if magic/version do not match, treat the mapping as invalid.
 - **Producer restart**: mapping contents may be reset on producer start; consumers must tolerate sudden resets.
 - **Heartbeat semantics**: heartbeat is a liveness signal only; it is not a timestamp.
+- **Config preview isolation**: the config-preview segment is independent of the live segment; running both simultaneously is safe.

@@ -3,7 +3,9 @@ use eframe::egui;
 use vr_compositor::atlas::{Atlas, AtlasError, AtlasRect};
 use vr_compositor::config::{SettingsFile, VrPreviewConfig};
 use vr_compositor::preview::{PreviewApp, PreviewData, PreviewWidget};
-use vr_compositor::protocol::{WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH};
+use vr_compositor::protocol::{
+    AtlasHeader, LayoutDescriptor, WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH,
+};
 use vr_compositor::widgets::{
     ChecklistStatus, CommsStatus, Severity, WIDGET_KIND_CHECKLIST, WIDGET_KIND_COMMS_CARD,
     WIDGET_KIND_SUBTITLE,
@@ -39,7 +41,48 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    if args.standalone {
+    if args.config_preview {
+        eprintln!("[preview] mode: config-preview");
+        let config_path = args.config_path.as_deref().ok_or_else(|| {
+            eframe::Error::AppCreation(Box::new(PreviewBuildError {
+                message: "--config-preview requires --config <path>".to_string(),
+            }))
+        })?;
+        let preview_data = build_preview_data_from_config(config_path)
+            .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+        let config =
+            load_config(config_path).map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+
+        // Write to a separate SHM segment so we never conflict with live VrBridge
+        use vr_compositor::shmem::{ShmConsumer, ShmProducer, CONFIG_PREVIEW_SHM_NAME};
+        let producer = ShmProducer::new(CONFIG_PREVIEW_SHM_NAME).map_err(|err| {
+            eframe::Error::AppCreation(Box::new(PreviewBuildError {
+                message: format!("failed to create config-preview SHM producer: {err}"),
+            }))
+        })?;
+        write_preview_to_shm(&producer, &preview_data, config.cylinder_radius_m);
+        let consumer = ShmConsumer::open(CONFIG_PREVIEW_SHM_NAME).map_err(|err| {
+            eframe::Error::AppCreation(Box::new(PreviewBuildError {
+                message: format!("failed to open config-preview SHM consumer: {err}"),
+            }))
+        })?;
+
+        eprintln!(
+            "[preview] config-preview: wrote {} widgets to SHM '{}'",
+            preview_data.widgets.len(),
+            CONFIG_PREVIEW_SHM_NAME
+        );
+
+        // Keep producer alive for the window lifetime by moving it into the closure
+        eframe::run_native(
+            "VR Compositor Preview (Config)",
+            options,
+            Box::new(move |_cc| {
+                let _keep_alive = producer;
+                Ok(Box::new(PreviewApp::new_shm(consumer)))
+            }),
+        )
+    } else if args.standalone {
         eprintln!("[preview] mode: standalone");
         let preview_data = match args.config_path {
             Some(path) => build_preview_data_from_config(&path)
@@ -85,6 +128,7 @@ fn main() -> eframe::Result<()> {
 #[derive(Debug, Default)]
 struct PreviewArgs {
     config_path: Option<String>,
+    config_preview: bool,
     headless: bool,
     output_path: Option<String>,
     standalone: bool,
@@ -105,6 +149,11 @@ fn parse_args() -> PreviewArgs {
                 }
                 eprintln!("error: --config requires a path argument");
                 std::process::exit(1);
+            }
+            "--config-preview" => {
+                parsed.config_preview = true;
+                i += 1;
+                continue;
             }
             "--headless" => {
                 parsed.headless = true;
@@ -142,7 +191,7 @@ fn parse_args() -> PreviewArgs {
 
 fn print_help() {
     println!(
-        "VR Compositor Preview\n\nUSAGE:\n  preview [--config <path>]\n  preview --standalone [--config <path>]\n  preview --headless --output <path> [--config <path>]\n\nOPTIONS:\n  --config <path>   Load settings JSON and use vr section\n  --standalone      Use standalone mode (local atlas, no SHM). Default: shm-consumer mode.\n  --headless        Render atlas without opening a window\n  --output <path>   PNG output path for headless render\n  -h, --help        Show this help"
+        "VR Compositor Preview\n\nUSAGE:\n  preview [--config <path>]\n  preview --standalone [--config <path>]\n  preview --config-preview --config <path>\n  preview --headless --output <path> [--config <path>]\n\nOPTIONS:\n  --config <path>     Load settings JSON and use vr section\n  --config-preview    Preview saved config via mock SHM (requires --config)\n  --standalone        Use standalone mode (local atlas, no SHM). Default: shm-consumer mode.\n  --headless          Render atlas without opening a window\n  --output <path>     PNG output path for headless render\n  -h, --help          Show this help"
     );
 }
 
@@ -353,6 +402,32 @@ fn build_preview_data_from_config(path: &str) -> Result<PreviewData, PreviewBuil
         atlas_rgba: atlas.pixels().to_vec(),
         widgets,
     })
+}
+
+#[cfg(windows)]
+fn write_preview_to_shm(
+    producer: &vr_compositor::shmem::ShmProducer,
+    data: &PreviewData,
+    cylinder_radius_m: f32,
+) {
+    let mut layout = LayoutDescriptor::default();
+    layout.cylinder_radius_m = cylinder_radius_m;
+    let count = data.widgets.len().min(vr_compositor::protocol::MAX_WIDGETS);
+    layout.widget_count = count as u32;
+    for (i, w) in data.widgets.iter().take(count).enumerate() {
+        layout.widgets[i] = w.entry;
+    }
+
+    let atlas_header = AtlasHeader {
+        width: data.atlas_width as u32,
+        height: data.atlas_height as u32,
+        stride: (data.atlas_width * 4) as u32,
+        format: 1,
+    };
+
+    producer.write_atlas(&data.atlas_rgba, &atlas_header);
+    producer.write_layout(&layout);
+    producer.update_heartbeat();
 }
 
 #[derive(Debug)]

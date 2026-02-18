@@ -41,6 +41,10 @@ cargo run -p vr-compositor --bin preview
 
 # Launch preview in standalone mode (local atlas build)
 cargo run -p vr-compositor --bin preview -- --standalone
+
+# Preview saved VR overlay config with realistic mock content
+# Writes to a separate SHM segment (Local\JarvisVROverlayConfigPreview)
+cargo run -p vr-compositor --bin preview -- --config-preview --config path/to/settings.json
 ```
 
 ## Integration (Launcher via jarvis-vr)

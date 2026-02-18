@@ -569,6 +569,52 @@ fn launch_preview(_app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn launch_preview_config(_app: AppHandle) -> Result<(), String> {
+    use std::process::Command;
+
+    let config_path = settings::get_settings_path();
+    let config_str = config_path.to_string_lossy().to_string();
+
+    #[cfg(debug_assertions)]
+    {
+        std::thread::spawn(move || {
+            let _ = Command::new("cargo")
+                .args([
+                    "run",
+                    "-p",
+                    "vr-compositor",
+                    "--bin",
+                    "preview",
+                    "--",
+                    "--config-preview",
+                    "--config",
+                    &config_str,
+                ])
+                .spawn();
+        });
+        Ok(())
+    }
+
+    #[cfg(not(debug_assertions))]
+    {
+        if let Ok(current_exe) = std::env::current_exe() {
+            if let Some(parent) = current_exe.parent() {
+                let preview_exe = parent.join("preview.exe");
+                if preview_exe.exists() {
+                    std::thread::spawn(move || {
+                        let _ = Command::new(preview_exe)
+                            .args(["--config-preview", "--config", &config_str])
+                            .spawn();
+                    });
+                    return Ok(());
+                }
+            }
+        }
+        Err("Preview binary not found (preview.exe)".to_string())
+    }
+}
+
+#[tauri::command]
 fn get_core_health(_state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!({
         "status": "ok",
@@ -1465,6 +1511,7 @@ fn main() {
             settings::get_settings,
             settings::save_settings,
             launch_preview,
+            launch_preview_config,
             audio::devices::get_input_devices,
             audio::devices::get_output_devices,
             show_window,

@@ -195,7 +195,8 @@ The "VR Overlay" settings tab will feature:
     - **Width / Height**: Sliders (meters)
 
 4. **Actions**:
-    - **Launch Preview**: Opens the `vr-compositor` preview window.
+    - **Launch Preview**: Opens the `vr-compositor` preview window (SHM consumer mode, requires live VrBridge).
+    - **Preview Config**: Previews saved settings with realistic mock content via a separate SHM segment (`--config-preview`).
     - **Save Changes**: Persists to `settings.json`.
 
 ## Verification Plan
