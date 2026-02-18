@@ -67,6 +67,7 @@ pub struct BridgeClient {
     producer_handle: Option<JoinHandle<()>>,
     pub audio_capture: Arc<AudioCapture>,
     pub streaming: Arc<AtomicBool>,
+    chunk_observer: Option<Arc<dyn Fn(&[i16]) + Send + Sync>>,
     session_counter: u64,
     channel_context: Option<PttChannelContext>,
 }
@@ -311,9 +312,17 @@ impl BridgeClient {
             producer_handle: None,
             audio_capture,
             streaming: Arc::new(AtomicBool::new(false)),
+            chunk_observer: None,
             session_counter: 0,
             channel_context: None,
         }
+    }
+
+    pub(crate) fn set_chunk_observer(
+        &mut self,
+        observer: Option<Arc<dyn Fn(&[i16]) + Send + Sync>>,
+    ) {
+        self.chunk_observer = observer;
     }
 
     pub(crate) async fn connect_ws(
@@ -376,6 +385,7 @@ impl BridgeClient {
         audio_capture: Arc<AudioCapture>,
         audio_tx: mpsc::Sender<AudioChunk>,
         session_id: u64,
+        chunk_observer: Option<Arc<dyn Fn(&[i16]) + Send + Sync>>,
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
             log::info!("[Bridge:sid={session_id}] Audio producer started");
@@ -385,6 +395,10 @@ impl BridgeClient {
                 let Some(audio_chunk) = chunk else {
                     break;
                 };
+
+                if let Some(observer) = chunk_observer.as_ref() {
+                    observer(&audio_chunk);
+                }
 
                 let data = pcm16_to_bytes(&audio_chunk);
                 match audio_tx.try_send(AudioChunk { session_id, data }) {
@@ -430,6 +444,7 @@ impl BridgeClient {
             self.audio_capture.clone(),
             audio_tx,
             session_id,
+            self.chunk_observer.clone(),
         ));
 
         let start_command = WriterControl::Start {
@@ -653,6 +668,7 @@ mod tests {
             radio_name: Some("UHF".to_string()),
             frequency_mhz: Some(265.0),
             recipient: Some("Texaco".to_string()),
+            recipient_category: Some("Tanker".to_string()),
             recipient_type: crate::ptt::channel::RecipientType::Radio,
         };
 

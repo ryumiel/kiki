@@ -29,6 +29,7 @@ pub struct PttChannelContext {
     pub radio_name: Option<String>,
     pub frequency_mhz: Option<f64>,
     pub recipient: Option<String>,
+    pub recipient_category: Option<String>,
     pub recipient_type: RecipientType,
 }
 
@@ -64,6 +65,7 @@ pub fn resolve_channel_context(
             radio_name: None,
             frequency_mhz: None,
             recipient: None,
+            recipient_category: None,
             recipient_type: RecipientType::Ics,
         },
         PttChannel::JarvisDirect => PttChannelContext {
@@ -71,6 +73,7 @@ pub fn resolve_channel_context(
             radio_name: None,
             frequency_mhz: None,
             recipient: None,
+            recipient_category: None,
             recipient_type: RecipientType::JarvisDirect,
         },
         PttChannel::ReservedMp => PttChannelContext {
@@ -78,6 +81,7 @@ pub fn resolve_channel_context(
             radio_name: None,
             frequency_mhz: None,
             recipient: None,
+            recipient_category: None,
             recipient_type: RecipientType::ReservedMp,
         },
     }
@@ -115,24 +119,31 @@ fn resolve_radio(
         None => (None, None),
     };
 
-    let recipient = freq_mhz.and_then(|freq| find_recipient_by_freq(registry, freq));
+    let (recipient, recipient_category) = freq_mhz
+        .and_then(|freq| find_recipient_by_freq(registry, freq))
+        .map(|(callsign, category)| (Some(callsign), Some(category)))
+        .unwrap_or((None, None));
 
     PttChannelContext {
         channel,
         radio_name,
         frequency_mhz: freq_mhz,
         recipient,
+        recipient_category,
         recipient_type: RecipientType::Radio,
     }
 }
 
 /// Scan all recipients for one whose frequency matches within tolerance.
-fn find_recipient_by_freq(registry: &RecipientRegistry, target_mhz: f64) -> Option<String> {
-    registry.all_recipients().find_map(|r| {
+fn find_recipient_by_freq(
+    registry: &RecipientRegistry,
+    target_mhz: f64,
+) -> Option<(String, String)> {
+    registry.iter_by_category().find_map(|(category, r)| {
         r.freq.and_then(|f| {
             let f_mhz = normalize_freq_to_mhz(f);
             if (f_mhz - target_mhz).abs() < FREQ_TOLERANCE_MHZ {
-                Some(r.callsign.clone())
+                Some((r.callsign.clone(), category.to_string()))
             } else {
                 None
             }
@@ -342,6 +353,7 @@ mod tests {
             radio_name: Some("UHF".into()),
             frequency_mhz: Some(265.0),
             recipient: Some("Texaco".into()),
+            recipient_category: Some("Tanker".into()),
             recipient_type: RecipientType::Radio,
         };
         assert!(has_listener(&with_recipient));
@@ -352,6 +364,7 @@ mod tests {
             radio_name: Some("UHF".into()),
             frequency_mhz: Some(300.0),
             recipient: None,
+            recipient_category: None,
             recipient_type: RecipientType::Radio,
         };
         assert!(!has_listener(&no_recipient));
@@ -362,6 +375,7 @@ mod tests {
             radio_name: None,
             frequency_mhz: None,
             recipient: None,
+            recipient_category: None,
             recipient_type: RecipientType::Ics,
         };
         assert!(has_listener(&ics));
@@ -372,6 +386,7 @@ mod tests {
             radio_name: None,
             frequency_mhz: None,
             recipient: None,
+            recipient_category: None,
             recipient_type: RecipientType::JarvisDirect,
         };
         assert!(has_listener(&jarvis));
@@ -382,6 +397,7 @@ mod tests {
             radio_name: None,
             frequency_mhz: None,
             recipient: None,
+            recipient_category: None,
             recipient_type: RecipientType::ReservedMp,
         };
         assert!(!has_listener(&mp));
