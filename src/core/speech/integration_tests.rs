@@ -1,32 +1,24 @@
 #[cfg(feature = "vosk-recognition")]
 mod vosk_integration {
-    use std::env;
     use std::path::Path;
     use std::sync::Arc;
 
-    use log::info;
     use tokio::sync::mpsc;
 
+    use crate::core::config_registry::resolve_vosk_model_path;
     use crate::core::intents::catalog::IntentCatalog;
     use crate::core::speech::grammar::GrammarManager;
     use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResult};
     use crate::core::speech::worker::VoskInProcess;
     use crate::core::speech::RecipientClass;
 
-    // WAV fixture generation (recommended for better recognition fidelity than synthetic tones):
-    //   espeak -v en-us -s 140 "request takeoff" --stdout | sox -t wav - -r 24000 -c 1 -b 16 fixtures/request_takeoff_24k.wav
-    //   sox -n -r 24000 -c 1 -b 16 fixtures/silence_2s_24k.wav trim 0.0 2.0
-    // Keep fixture WAV files out of git; generate locally as needed.
-
-    fn maybe_model_path() -> Option<String> {
-        match env::var("VOSK_MODEL_PATH") {
-            Ok(path) if !path.trim().is_empty() => Some(path),
-            _ => {
-                info!(
-                    "Skipping vosk integration test: set VOSK_MODEL_PATH and run with --features vosk-recognition"
-                );
-                None
-            }
+    fn model_path_if_available() -> Option<String> {
+        let path = resolve_vosk_model_path();
+        if Path::new(&path).exists() {
+            Some(path)
+        } else {
+            eprintln!("Skipping vosk test: model not found at {path}");
+            None
         }
     }
 
@@ -43,13 +35,29 @@ mod vosk_integration {
             .collect()
     }
 
-    #[test]
-    #[ignore = "Requires VOSK_MODEL_PATH and vosk-recognition feature for real Vosk pipeline"]
-    fn vosk_integration_atc_phrase() {
-        let Some(model_path) = maybe_model_path() else {
-            return;
-        };
+    /// Load a 24 kHz mono 16-bit PCM WAV fixture, returning raw i16 samples.
+    /// Panics if the file doesn't exist or has an unexpected format.
+    fn load_wav_fixture(name: &str) -> Vec<i16> {
+        let path = Path::new("test-data/speech-fixtures").join(format!("{name}.wav"));
+        assert!(
+            path.exists(),
+            "WAV fixture not found: {}. Run test-data/speech-fixtures/generate_phrases.ps1 to create.",
+            path.display()
+        );
+        let data = std::fs::read(&path).expect("failed to read WAV fixture");
+        // Standard WAV header is 44 bytes; data chunk follows.
+        // Validate minimal WAV structure.
+        assert!(data.len() > 44, "WAV file too small: {}", path.display());
+        assert_eq!(&data[0..4], b"RIFF", "not a RIFF file: {}", path.display());
+        assert_eq!(&data[8..12], b"WAVE", "not a WAVE file: {}", path.display());
+        data[44..]
+            .chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+            .collect()
+    }
 
+    /// Build an orchestrator wired to a real Vosk backend and the production intent catalog.
+    fn build_orchestrator(model_path: &str) -> (RecognitionOrchestrator, GrammarManager) {
         let catalog = Arc::new(
             IntentCatalog::load(Path::new("intent_definitions"))
                 .expect("intent catalog should load"),
@@ -57,64 +65,284 @@ mod vosk_integration {
         let grammar_manager = GrammarManager::from_catalog(catalog.as_ref());
         let backend = Box::new(VoskInProcess::new(model_path));
         let (fallback_tx, _fallback_rx) = mpsc::channel(8);
+        let orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        (orchestrator, grammar_manager)
+    }
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+    /// Run a full recognition pipeline: PTT start → feed WAV audio → PTT release.
+    fn recognize_wav(
+        orchestrator: &mut RecognitionOrchestrator,
+        grammar_manager: &GrammarManager,
+        recipient: RecipientClass,
+        wav_name: &str,
+    ) -> RecognitionResult {
         orchestrator
             .on_ptt_start(
-                RecipientClass::ATC,
-                grammar_manager
-                    .get_grammar_json(RecipientClass::ATC)
-                    .to_string(),
+                recipient,
+                grammar_manager.get_grammar_json(recipient).to_string(),
             )
             .expect("PTT start should succeed");
 
-        let pseudo_speech = make_sine_wave_24k(1.4, 440.0, 2_000);
-        orchestrator.on_audio_chunk_24k(&pseudo_speech);
+        let samples = load_wav_fixture(wav_name);
+        orchestrator.on_audio_chunk_24k(&samples);
+        orchestrator.on_ptt_release()
+    }
 
-        let result = orchestrator.on_ptt_release();
+    #[test]
+    fn vosk_integration_atc_phrase() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+
+        orch.on_ptt_start(
+            RecipientClass::ATC,
+            gm.get_grammar_json(RecipientClass::ATC).to_string(),
+        )
+        .expect("PTT start should succeed");
+
+        let pseudo_speech = make_sine_wave_24k(1.4, 440.0, 2_000);
+        orch.on_audio_chunk_24k(&pseudo_speech);
+
+        let result = orch.on_ptt_release();
         assert!(
             matches!(
                 result,
                 RecognitionResult::Dispatched(_) | RecognitionResult::Fallback
             ),
-            "expected dispatch or fallback from full pipeline, got: {:?}",
-            result
+            "expected dispatch or fallback from full pipeline, got: {result:?}"
         );
     }
 
     #[test]
-    #[ignore = "Requires VOSK_MODEL_PATH and vosk-recognition feature for real Vosk pipeline"]
     fn vosk_integration_silence() {
-        let Some(model_path) = maybe_model_path() else {
+        let Some(model_path) = model_path_if_available() else {
             return;
         };
+        let (mut orch, gm) = build_orchestrator(&model_path);
 
-        let catalog = Arc::new(
-            IntentCatalog::load(Path::new("intent_definitions"))
-                .expect("intent catalog should load"),
-        );
-        let grammar_manager = GrammarManager::from_catalog(catalog.as_ref());
-        let backend = Box::new(VoskInProcess::new(model_path));
-        let (fallback_tx, _fallback_rx) = mpsc::channel(8);
-
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
-        orchestrator
-            .on_ptt_start(
-                RecipientClass::ATC,
-                grammar_manager
-                    .get_grammar_json(RecipientClass::ATC)
-                    .to_string(),
-            )
-            .expect("PTT start should succeed");
+        orch.on_ptt_start(
+            RecipientClass::ATC,
+            gm.get_grammar_json(RecipientClass::ATC).to_string(),
+        )
+        .expect("PTT start should succeed");
 
         let silence = vec![0_i16; 48_000];
-        orchestrator.on_audio_chunk_24k(&silence);
+        orch.on_audio_chunk_24k(&silence);
 
-        let result = orchestrator.on_ptt_release();
+        let result = orch.on_ptt_release();
         assert_eq!(
             result,
             RecognitionResult::Fallback,
             "silence should map to Unknown/[unk] and trigger fallback"
+        );
+    }
+
+    // WAV fixture tests: TTS audio (Windows SAPI) → Vosk → intent dispatch.
+    // Fixtures live in test-data/speech-fixtures/ (checked into git).
+    // To regenerate: powershell test-data\speech-fixtures\generate_phrases.ps1
+
+    #[test]
+    fn vosk_wav_atc_request_takeoff() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::ATC,
+            "atc_request_takeoff_24k",
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.ATC_REQUEST_TAKEOFF".to_string()),
+            "expected 'request takeoff' → COMMS.ATC_REQUEST_TAKEOFF, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_atc_inbound_for_landing() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::ATC,
+            "atc_inbound_for_landing_24k",
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.ATC_INBOUND".to_string()),
+            "expected 'inbound for landing' → COMMS.ATC_INBOUND, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_carrier_request_inbound() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::Carrier,
+            "carrier_request_inbound_24k",
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.CARRIER_REQUEST_INBOUND".to_string()),
+            "expected 'request inbound' → COMMS.CARRIER_REQUEST_INBOUND, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_carrier_tomcat_ball() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::Carrier,
+            "carrier_tomcat_ball_24k",
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.BALL_CALL".to_string()),
+            "expected 'tomcat ball' → COMMS.BALL_CALL, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_tanker_abort_refuel() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::Tanker,
+            "tanker_abort_refuel_24k",
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.TANKER_ABORT_REFUEL".to_string()),
+            "expected 'abort refuel' → COMMS.TANKER_ABORT_REFUEL, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_awacs_bogey_dope() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::AWACS,
+            "awacs_bogey_dope_24k",
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.AWACS_VECTOR_TO_BANDIT".to_string()),
+            "expected 'bogey dope' → COMMS.AWACS_VECTOR_TO_BANDIT, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_crew_ground_power_on() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::Crew,
+            "crew_ground_power_on_24k",
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.CREW_GROUND_POWER_ON".to_string()),
+            "expected 'ground power on' → COMMS.CREW_GROUND_POWER_ON, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_flight_break_right() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::Flight,
+            "flight_break_right_24k",
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.FLIGHT_BREAK_RIGHT".to_string()),
+            "expected 'break right' → COMMS.FLIGHT_BREAK_RIGHT, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_flight_return_to_base() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::Flight,
+            "flight_return_to_base_24k",
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.FLIGHT_RETURN_TO_BASE".to_string()),
+            "expected 'return to base' → COMMS.FLIGHT_RETURN_TO_BASE, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_jtac_ready_to_copy() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::JTAC,
+            "jtac_ready_to_copy_24k",
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.JTAC_READY_TO_COPY".to_string()),
+            "expected 'ready to copy' → COMMS.JTAC_READY_TO_COPY, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_jtac_bombs_away() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(&mut orch, &gm, RecipientClass::JTAC, "jtac_bombs_away_24k");
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.JTAC_BOMBS_AWAY".to_string()),
+            "expected 'bombs away' → COMMS.JTAC_BOMBS_AWAY, got: {result:?}"
         );
     }
 }
