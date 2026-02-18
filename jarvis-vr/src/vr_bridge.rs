@@ -109,6 +109,7 @@ pub struct VrBridge {
     style: StyleConfig,
     safe_zone_deg: f32,
     dirty: bool,
+    last_payload_time: Option<Instant>,
 
     subtitle_zone: ZoneState,
     comms_zone: ZoneState,
@@ -145,6 +146,7 @@ impl VrBridge {
             style,
             safe_zone_deg: settings.safe_zone_deg,
             dirty: false,
+            last_payload_time: None,
             subtitle_zone: ZoneState::new(settings.subtitle.clone()),
             comms_zone: ZoneState::new(settings.comms_card.clone()),
             checklist_zone: ZoneState::new(settings.checklist.clone()),
@@ -167,6 +169,29 @@ impl VrBridge {
         self.comms_zone = ZoneState::new(settings.comms_card.clone());
         self.checklist_zone = ZoneState::new(settings.checklist.clone());
 
+        // When DCS is offline, populate zones with mock data for preview
+        if self.is_dcs_offline() {
+            let now = Instant::now();
+            for payload in crate::mock_data::mock_widgets() {
+                let widget = payload_to_widget(payload);
+                match &widget {
+                    VrWidget::Subtitle { .. } if self.subtitle_zone.is_enabled() => {
+                        self.enforce_global_cap();
+                        self.subtitle_zone.push(widget, now);
+                    }
+                    VrWidget::CommsCard { .. } if self.comms_zone.is_enabled() => {
+                        self.enforce_global_cap();
+                        self.comms_zone.push(widget, now);
+                    }
+                    VrWidget::Checklist { .. } if self.checklist_zone.is_enabled() => {
+                        self.enforce_global_cap();
+                        self.checklist_zone.push(widget, now);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         self.dirty = true;
         if self.dirty {
             self.full_render();
@@ -184,6 +209,7 @@ impl VrBridge {
     /// Translates the payload to a VrWidget, pushes it into the appropriate
     /// zone (with FIFO eviction), then performs a full re-render.
     pub fn update(&mut self, payload: OverlayPayload) {
+        self.last_payload_time = Some(Instant::now());
         let widget = payload_to_widget(payload);
         let now = Instant::now();
 
@@ -238,6 +264,17 @@ impl VrBridge {
     }
 
     // ── internals ───────────────────────────────────────────────────
+
+    /// Returns `true` when no real DCS payloads have arrived recently.
+    ///
+    /// "Offline" means either no payload was ever received, or the last
+    /// one arrived more than 5 seconds ago.
+    fn is_dcs_offline(&self) -> bool {
+        match self.last_payload_time {
+            None => true,
+            Some(t) => t.elapsed() > Duration::from_secs(5),
+        }
+    }
 
     /// Enforce the global `MAX_WIDGETS` cap by evicting oldest widgets from
     /// the largest zone until we're under the limit.
@@ -887,5 +924,51 @@ mod tests {
 
         // Verify default radius is 1.5 (from CylinderConfig::default())
         assert_eq!(bridge.cylinder_config.radius_m, 1.5);
+    }
+
+    // ── Mock data mode tests ────────────────────────────────────────
+
+    #[test]
+    fn update_settings_injects_mock_when_dcs_offline() {
+        let settings = VrSettings::default();
+        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+
+        // No update() called → last_payload_time is None → DCS offline
+        assert!(bridge.is_dcs_offline());
+        assert_eq!(bridge.total_widgets(), 0);
+
+        bridge.update_settings(&settings);
+
+        // mock_widgets() returns 3: Subtitle + CommsCard + Checklist
+        assert_eq!(bridge.total_widgets(), 3);
+        assert_eq!(bridge.subtitle_zone.len(), 1);
+        assert_eq!(bridge.comms_zone.len(), 1);
+        assert_eq!(bridge.checklist_zone.len(), 1);
+    }
+
+    #[test]
+    fn update_settings_preserves_real_data_when_dcs_online() {
+        let settings = VrSettings::default();
+        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+
+        // Send a real payload → marks DCS as online
+        let real_payload = OverlayPayload::Subtitle {
+            version: "1.0".to_string(),
+            text: "Real ATC message".to_string(),
+            severity: Some(OverlaySeverity::Warning),
+            trace_id: None,
+        };
+        bridge.update(real_payload);
+        assert!(!bridge.is_dcs_offline());
+        assert_eq!(bridge.total_widgets(), 1);
+
+        // update_settings rebuilds zones → real data is cleared, no mock injected
+        bridge.update_settings(&settings);
+        assert_eq!(bridge.total_widgets(), 0);
+
+        // Verify no mock data was injected (zones are empty, not filled with mock)
+        assert_eq!(bridge.subtitle_zone.len(), 0);
+        assert_eq!(bridge.comms_zone.len(), 0);
+        assert_eq!(bridge.checklist_zone.len(), 0);
     }
 }
