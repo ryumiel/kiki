@@ -493,8 +493,7 @@ const MAX_SUGGESTIONS: usize = 3;
 pub fn find_intent_by_id(
     intent_id: &str,
 ) -> Result<CommIntentCategory, CommError> {
-    let catalog = IntentCatalog::load_default()
-        .map_err(|e| CommError::VaicomError(e))?;
+    let catalog = IntentCatalog::load_default().map_err(CommError::VaicomError)?;
     
     let entry = catalog.get_all()
         .into_iter()
