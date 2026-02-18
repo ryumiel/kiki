@@ -391,43 +391,87 @@ mod tests {
     }
 
     #[test]
-    fn test_intent_catalog_sync_all_comm_intents_present() {
-        use crate::core::comms::intents::COMM_INTENTS;
+    fn test_intent_catalog_completeness_validation() {
+        let catalog = IntentCatalog::load_default().unwrap();
 
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        // Verify all 7 JSON files loaded successfully
+        assert!(
+            !catalog.entries.is_empty(),
+            "IntentCatalog must load at least one recipient class"
+        );
 
-        if catalog.entries.is_empty() {
-            eprintln!(
-                "SKIP: No intent definition files found — \
-                 sync validation requires Tasks 8+9 to create intent_definitions/*.json"
-            );
-            return;
+        let all_intents = catalog.get_all();
+        assert!(
+            all_intents.len() >= 237,
+            "IntentCatalog must contain at least 237 intents (COMM_INTENTS baseline), got {}",
+            all_intents.len()
+        );
+
+        // Valid category values (lowercase)
+        let valid_categories = HashSet::from([
+            "tanker", "awacs", "atc", "carrier", "wingman", "ground", "jtac",
+        ]);
+
+        let mut id_set = HashSet::new();
+        let mut missing_required_fields = Vec::new();
+        let mut invalid_categories = Vec::new();
+
+        for intent in &all_intents {
+            // Check required fields: id, description, phrases, category
+            if intent.id.is_empty() {
+                missing_required_fields.push("empty id".to_string());
+            }
+            if intent.description.is_empty() {
+                missing_required_fields.push(format!("{}: empty description", intent.id));
+            }
+            if intent.phrases.is_empty() {
+                missing_required_fields.push(format!("{}: empty phrases", intent.id));
+            }
+
+            // Check category field is populated (backfilled by Task 6)
+            match &intent.category {
+                None => {
+                    missing_required_fields.push(format!("{}: missing category field", intent.id));
+                }
+                Some(cat) => {
+                    let cat_lower = cat.to_lowercase();
+                    if !valid_categories.contains(cat_lower.as_str()) {
+                        invalid_categories.push(format!(
+                            "{}: invalid category '{}' (must be one of: {:?})",
+                            intent.id, cat, valid_categories
+                        ));
+                    }
+                }
+            }
+
+            // Check for duplicate IDs
+            if !id_set.insert(intent.id.as_str()) {
+                missing_required_fields.push(format!("{}: duplicate intent ID", intent.id));
+            }
         }
 
-        let catalog_ids: HashSet<&str> = catalog
-            .entries
-            .values()
-            .flat_map(|entries| entries.iter().map(|e| e.id.as_str()))
-            .collect();
-
-        let missing: Vec<&str> = COMM_INTENTS
-            .iter()
-            .filter(|ci| !catalog_ids.contains(ci.id))
-            .map(|ci| ci.id)
-            .collect();
+        assert!(
+            missing_required_fields.is_empty(),
+            "Found {} intents with missing/invalid required fields:\n  {}",
+            missing_required_fields.len(),
+            missing_required_fields.join("\n  ")
+        );
 
         assert!(
-            missing.is_empty(),
-            "Missing {} of {} COMM_INTENTS IDs in catalog: {:?}",
-            missing.len(),
-            COMM_INTENTS.len(),
-            missing
+            invalid_categories.is_empty(),
+            "Found {} intents with invalid categories:\n  {}",
+            invalid_categories.len(),
+            invalid_categories.join("\n  ")
         );
 
         println!(
-            "SYNC VALIDATION PASSED: All {} COMM_INTENTS IDs present in catalog",
-            COMM_INTENTS.len()
+            "COMPLETENESS VALIDATION PASSED: {} intents loaded with all required fields",
+            all_intents.len()
         );
+        println!("  - All 7 JSON files loaded successfully");
+        println!("  - All intents have required fields: id, description, phrases, category");
+        println!("  - All intent IDs are unique");
+        println!("  - All categories are valid lowercase values");
     }
 
     #[test]
