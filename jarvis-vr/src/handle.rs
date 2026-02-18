@@ -12,6 +12,12 @@ use crate::vr_overlay::VrOverlay;
 use crate::vr_settings::VrSettings;
 use naval_aviation_core::contracts::OverlayPayload;
 
+#[derive(Debug)]
+pub enum VrCommand {
+    Payload(OverlayPayload),
+    UpdateSettings(VrSettings),
+}
+
 /// Send+Sync wrapper for VrOverlay.
 ///
 /// Spawns a dedicated thread to manage VrOverlay (which is !Send+!Sync).
@@ -20,8 +26,8 @@ use naval_aviation_core::contracts::OverlayPayload;
 /// IMPORTANT: tx must be declared before thread — Drop order ensures channel
 /// disconnects before join, allowing the thread to exit gracefully.
 pub struct VrOverlayHandle {
-    /// Sender for overlay payloads. Send+Sync. Bounded to 64 messages.
-    tx: mpsc::SyncSender<OverlayPayload>,
+    /// Sender for VR commands. Send+Sync. Bounded to 64 messages.
+    tx: mpsc::SyncSender<VrCommand>,
     /// Thread handle. Dropped after tx to signal shutdown.
     thread: Option<JoinHandle<()>>,
 }
@@ -69,7 +75,7 @@ impl VrOverlayHandle {
 
         // Bounded channel: 64 matches broadcast channel capacity;
         // ~16s of stall at 250ms ticks before drops
-        let (tx, rx) = mpsc::sync_channel::<OverlayPayload>(64);
+        let (tx, rx) = mpsc::sync_channel::<VrCommand>(64);
 
         let thread = std::thread::spawn(move || {
             let mut vr_overlay = VrOverlay::with_settings(&settings);
@@ -78,11 +84,23 @@ impl VrOverlayHandle {
             loop {
                 // Block on recv_timeout(50ms) to avoid busy-waiting
                 match rx.recv_timeout(Duration::from_millis(50)) {
-                    Ok(payload) => {
-                        vr_overlay.update(payload);
+                    Ok(command) => {
+                        match command {
+                            VrCommand::Payload(payload) => vr_overlay.update(payload),
+                            VrCommand::UpdateSettings(_) => {
+                                log::debug!("[VrOverlay] UpdateSettings received (no-op in T1)");
+                            }
+                        }
                         // Drain remaining messages to preserve throughput
-                        while let Ok(p) = rx.try_recv() {
-                            vr_overlay.update(p);
+                        while let Ok(command) = rx.try_recv() {
+                            match command {
+                                VrCommand::Payload(payload) => vr_overlay.update(payload),
+                                VrCommand::UpdateSettings(_) => {
+                                    log::debug!(
+                                        "[VrOverlay] UpdateSettings received (no-op in T1)"
+                                    );
+                                }
+                            }
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -90,8 +108,15 @@ impl VrOverlayHandle {
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         // Channel disconnected; drain remaining and exit
-                        while let Ok(p) = rx.try_recv() {
-                            vr_overlay.update(p);
+                        while let Ok(command) = rx.try_recv() {
+                            match command {
+                                VrCommand::Payload(payload) => vr_overlay.update(payload),
+                                VrCommand::UpdateSettings(_) => {
+                                    log::debug!(
+                                        "[VrOverlay] UpdateSettings received (no-op in T1)"
+                                    );
+                                }
+                            }
                         }
                         break;
                     }
@@ -111,12 +136,12 @@ impl VrOverlayHandle {
         }
     }
 
-    /// Send an overlay payload to the VrOverlay thread.
+    /// Send a VR command to the VrOverlay thread.
     ///
     /// Returns an error if the channel is full or the thread has exited.
     #[allow(clippy::result_large_err)]
-    pub fn send(&self, payload: OverlayPayload) -> Result<(), mpsc::TrySendError<OverlayPayload>> {
-        self.tx.try_send(payload)
+    pub fn send(&self, command: VrCommand) -> Result<(), mpsc::TrySendError<VrCommand>> {
+        self.tx.try_send(command)
     }
 }
 

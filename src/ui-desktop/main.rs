@@ -980,7 +980,7 @@ fn main() {
                     loop {
                         match overlay_rx.recv().await {
                             Ok(payload) => {
-                                let _ = vr_handle.send(payload);
+                                let _ = vr_handle.send(jarvis_vr::handle::VrCommand::Payload(payload));
                             }
                             Err(broadcast::error::RecvError::Lagged(n)) => {
                                 eprintln!(
