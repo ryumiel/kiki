@@ -1,6 +1,6 @@
 # Design: Vosk Intent Recognizer
 
-> **Status:** Draft
+> **Status:** Implemented
 > **Priority:** HIGH
 > **Component:** src/core/speech, src/core/comms, agent-service/
 
@@ -20,83 +20,83 @@ The system is built around a "separability boundary" using the `RecognizerBacken
 ### Components
 
 - **RecognizerBackend (Trait):** Defines the interface for speech-to-intent engines.
-- **VoskInProcess:** A local implementation of `RecognizerBackend` using the Vosk library. It runs in a dedicated long-lived `std::thread` to avoid blocking the async executor.
-- **RecognitionOrchestrator:** Coordinates the PTT press, audio capture, grammar selection, and result dispatch.
-- **AudioDualBuffer:** Captures 24kHz audio from the device. It provides a 16kHz stream for Vosk and retains the 24kHz buffer for Agent Service fallback.
-- **AgentFallbackSender:** Handles the handoff to the Agent Service when local recognition fails or is bypassed.
+- **VoskInProcess (`src/core/speech/worker.rs`):** A local implementation of `RecognizerBackend` using the Vosk library. It runs in a dedicated long-lived `std::thread` to avoid blocking the async executor, communicating via bounded MPSC channels and oneshot replies.
+- **RecognitionOrchestrator (`src/core/speech/orchestrator.rs`):** Coordinates the PTT lifecycle, audio capture, grammar selection via `IntentCatalog`, and result dispatch.
+- **GrammarManager (`src/core/speech/grammar.rs`):** Generates Vosk-compatible JSON grammars from the `IntentCatalog` for each `RecipientClass`.
+- **AudioDualBuffer (`src/core/speech/audio_buffer.rs`):** Captures 24kHz audio from the device. It provides a 16kHz stream for Vosk (via `resampler.rs`) and retains a 24kHz ring buffer (up to 10s) for Agent Service fallback.
+- **AgentFallbackSender (`src/core/speech/fallback.rs`):** Handles the handoff to the Agent Service when local recognition fails, is uncertain, or errors out.
+- **IntentCatalog (`src/core/intents/catalog.rs`):** Authoritative source of intent definitions and phrases, used to map transcribed text back to canonical `IntentId`s.
+
+### Implementation Details
+
+```rust
+pub enum RecipientClass {
+    ATC,
+    Carrier,
+    AWACS,
+    Tanker,
+    Flight,
+    Crew,
+    JTAC,
+}
+
+pub enum RecognitionOutcome {
+    Intent { id: String, confidence: f32, raw_text: String },
+    Unknown { raw_text: String },
+    Timeout,
+    Overloaded,
+    Error(String),
+}
+
+pub trait RecognizerBackend: Send + 'static {
+    fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String>;
+    fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), String>;
+    fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
+}
+```
 
 ## Data Flow
 
 ```
-PTT Press → resolve RecipientClass
+PTT Press → resolve_channel_context() → RecipientClass
     ↓
-AudioDualBuffer ──16k──→ VoskWorker → RecognitionOutcome
-    └──24k buffer────────────────────→ (on fallback) AgentFallbackSender
+AudioDualBuffer.push_chunk_24k() 
+    ├─ resample_24k_to_16k() ──→ Vosk Worker → RecognitionOutcome
+    └─ 24k Ring Buffer ──────────────────────→ (on fallback) AgentFallbackSender
 ```
 
-1. **PTT Press:** The pilot activates a radio or ICS. The Core identifies the `RecipientClass` (ATC, Carrier, AWACS, etc.) based on frequency or PTT context.
-2. **Grammar Loading:** `GrammarManager` selects the corresponding grammar pack.
-3. **Audio Capture:** `AudioDualBuffer` begins recording. 16kHz audio is streamed to the `VoskWorker`.
+1. **PTT Press:** The pilot activates a radio or ICS. The `main.rs` PTT loop identifies the `RecipientClass` based on the PTT channel.
+2. **Grammar Loading:** `GrammarManager` provides the pre-generated JSON grammar for that class.
+3. **Audio Capture:** `AudioDualBuffer` receives 24kHz samples.
+   - It stores up to 10 seconds of raw 24kHz audio in a `VecDeque` ring buffer.
+   - It resamples the chunk to 16kHz and streams it to the `VoskInProcess` worker.
 4. **Recognition:** The worker processes audio against the constrained grammar.
 5. **Outcome:**
-   - **Match:** The recognized intent is dispatched to `ToolBridge` for execution.
-   - **Unknown/Timeout/Overloaded:** The 24kHz audio buffer is drained and sent to the Agent Service via `AgentFallbackSender`.
+   - **Intent:** `RecognitionOrchestrator` uses `IntentCatalog.resolve_phrase()` to find the canonical `IntentId`. If found, it returns `RecognitionResult::Dispatched(id)`.
+   - **Unknown/Timeout/Overloaded/Error:** The 24kHz audio buffer is drained and sent to the Agent Service via `AgentFallbackSender.send_audio_for_recognition()`.
 
 ## Key Decisions
 
 1. **Dedicated Worker Thread:** Vosk is CPU-intensive and synchronous. We use a long-lived `std::thread` with bounded channels instead of `tokio::spawn_blocking` to ensure predictable performance and avoid executor starvation.
-2. **Bounded Channels:** Interaction with the worker thread uses bounded channels. If the worker is overloaded, the system immediately falls back to the Agent Service to ensure the pilot's command is not lost.
-3. **Session Isolation:** The grammar is locked at the moment of PTT start. Rapid re-presses or state changes during a transmission do not affect the current recognition session.
-4. **Lazy Creation:** Recognizers are created lazily per `GrammarId` and reused with `reset()` to minimize initialization overhead.
-5. **Core-Owned Fallback:** The Core owns the fallback logic, ensuring that even if the Launcher or UI is unresponsive, the voice pipeline remains functional.
-
-## Modules
-
-The implementation lives in `src/core/speech/`:
-
-- `mod.rs`: Speech subsystem entry point.
-- `backend.rs`: `RecognizerBackend` trait definition.
-- `vosk_backend.rs`: Vosk implementation and worker thread logic.
-- `orchestrator.rs`: Recognition lifecycle management.
-- `grammar.rs`: Grammar loading and phrase generation.
-- `audio_buffer.rs`: `AudioDualBuffer` implementation.
-- `fallback.rs`: `AgentFallbackSender` logic.
-
-## Grammar Pack Format
-
-Grammar packs are generated from `intent_definitions/*.json`.
-
-1. **Extraction:** Phrases are extracted from intent definitions.
-2. **Normalization:** All phrases are converted to lowercase and stripped of special characters.
-3. **JSON Generation:** Phrases are formatted into a Vosk-compatible JSON grammar list.
-4. **Mapping:** The recognized text is mapped back to the `IntentId` using a reverse lookup table.
-
-## Fallback Chain
-
-Local recognition is the primary path, but the system gracefully degrades:
-
-1. **Vosk Success:** Intent executed immediately.
-2. **Vosk Unknown (`[unk]`):** Speech was heard but didn't match grammar. 24kHz audio sent to Agent Service.
-3. **Vosk Timeout:** No result within the expected window. Handoff to Agent Service.
-4. **System Overloaded:** Bounded channels full. Direct handoff to Agent Service.
-
-## Testing Strategy
-
-- **Unit Tests:** Mock backends to test `RecognitionOrchestrator` state transitions.
-- **Integration Tests:** Use WAV fixtures (16kHz/24kHz) to verify end-to-end recognition accuracy against the Vosk backend.
-- **Performance Benchmarks:** Measure recognition latency and CPU impact.
-- **Note:** Tests requiring the heavy Vosk model are marked `#[ignore]` by default and run in specialized CI/CD jobs.
-
-## Implementation Phases
-
-1. **Phase 1:** Audio Dual Buffer & Trait Definition.
-2. **Phase 2:** Vosk Worker & Grammar Manager.
-3. **Phase 3:** Orchestrator & Fallback Sender.
-4. **Phase 4:** Core Integration & PTT Wiring.
-5. **Phase 5:** E2E Verification & Tuning.
+2. **Bounded Channels:** Interaction with the worker thread uses bounded channels (size 32). If the worker is overloaded, the system immediately falls back to the Agent Service.
+3. **Linear Resampling:** Simple 3:2 linear interpolation is used for 24kHz to 16kHz conversion, providing a good balance between performance and quality for speech recognition.
+4. **Stateless Resampling:** The resampler is stateless, processing chunks independently.
+5. **Session-Locked Grammar:** The grammar is fixed at the start of the PTT start. Rapid re-presses or state changes during a transmission do not affect the current recognition session.
+6. **Feature Flagging:** Vosk dependency is optional via the `vosk-recognition` Cargo feature, allowing the core to build on platforms where libvosk is unavailable.
 
 ## Known Limitations
 
-- **Model Size:** Initial implementation uses the "small" Vosk model to conserve memory and disk space.
+- **Model Size:** Initial implementation uses the "small" Vosk model (`vosk-model-small-en-us-0.15`) to conserve memory and disk space; accuracy is lower than large models but sufficient for constrained grammars.
 - **Hot-Reload:** Grammar changes require a core restart or a specific "reload" command; they are not live-patched during a transmission.
 - **Session Isolation:** Only one recognition session can be active at a time per Core instance.
+- **No AIRIO/Jester Support:** Jester commands use a different menu-based approach and are not yet integrated into the constrained grammar system.
+- **Windows Path:** `libvosk.dll` must be present in the system PATH or application directory on Windows.
+- **Grammar Constraints:** Phrases not explicitly in the `intent_definitions` JSON files will be treated as `[unk]` and fall back to the Agent Service.
+
+## Future Work
+
+- **Two-stage Grammar Swap:** Support for parameterized commands (e.g., AIRIO "tune radio to [frequency]") by swapping grammars mid-session.
+- **Map-Aware Filtering:** Restrict ATC grammar to the currently active/nearest airfield based on DCS telemetry.
+- **Model Selection UI:** Allow users to choose between "small" and "large" models in the launcher settings.
+- **Partial Result Streaming:** Stream partial transcription results to the overlay for real-time feedback.
+- **Dynamic Phrases:** Inject dynamic callsigns or frequencies from the `WorldModel` into the grammar at runtime.
