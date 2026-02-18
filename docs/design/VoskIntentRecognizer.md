@@ -23,8 +23,8 @@ The system is built around a "separability boundary" using the `RecognizerBacken
 - **VoskInProcess (`src/core/speech/worker.rs`):** A local implementation of `RecognizerBackend` using the Vosk library. It runs in a dedicated long-lived `std::thread` to avoid blocking the async executor, communicating via bounded MPSC channels and oneshot replies.
 - **RecognitionOrchestrator (`src/core/speech/orchestrator.rs`):** Coordinates the PTT lifecycle, audio capture, grammar selection via `IntentCatalog`, and result dispatch.
 - **GrammarManager (`src/core/speech/grammar.rs`):** Generates Vosk-compatible JSON grammars from the `IntentCatalog` for each `RecipientClass`.
-- **AudioDualBuffer (`src/core/speech/audio_buffer.rs`):** Captures 24kHz audio from the device. It provides a 16kHz stream for Vosk (via `resampler.rs`) and retains a 24kHz ring buffer (up to 10s) for Agent Service fallback.
-- **AgentFallbackSender (`src/core/speech/fallback.rs`):** Handles the handoff to the Agent Service when local recognition fails, is uncertain, or errors out.
+- **AudioDualBuffer (`src/core/speech/audio_buffer.rs`):** Captures 24kHz audio from the device and is wired into `SpeechOrchestrator`. It provides a 16kHz stream for Vosk (via `resampler.rs`) and retains a 24kHz ring buffer (up to 10s) for Agent Service fallback.
+- **AgentFallbackSender (`src/core/speech/fallback.rs`):** Handles the handoff to the Agent Service when local recognition fails, is uncertain, or errors out. Uses `FallbackContext` (defined in `src/core/speech/mod.rs`) to track session and recipient information.
 - **IntentCatalog (`src/core/intents/catalog.rs`):** Authoritative source of intent definitions and phrases, used to map transcribed text back to canonical `IntentId`s.
 
 ### Implementation Details
