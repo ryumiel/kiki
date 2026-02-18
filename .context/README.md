@@ -15,3 +15,6 @@ Jarvis manages interactive checklists through a unified state machine integrated
 
 ### [unified-dcs-data-plane-postmortem.md](unified-dcs-data-plane-postmortem.md)
 Post-mortem analysis of the 12-task Unified DCS Data Plane implementation. Covers execution timeline, drift analysis (file locations, hardcoded constants, commit boundary violations), lessons learned for plan authors and executors, and final metrics (+6,521 lines across 55 files in 1h40m).
+
+### [vosk-tts-fixture-testing.md](vosk-tts-fixture-testing.md)
+Lessons learned building end-to-end speech recognition tests: WAV audio (TTS) → Vosk recognizer → grammar-constrained phrase match → intent dispatch. Covers TTS engine selection (espeak-ng vs Windows SAPI), Vosk vocabulary limitations, grammar-per-recipient strategy, and WAV fixture generation.
