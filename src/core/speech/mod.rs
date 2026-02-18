@@ -11,6 +11,9 @@ pub mod orchestrator;
 pub mod resampler;
 pub mod worker;
 
+#[cfg(test)]
+pub mod integration_tests;
+
 use std::fmt;
 use uuid::Uuid;
 
