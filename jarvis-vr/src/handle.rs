@@ -72,6 +72,36 @@ mod send_sync_check {
     fn vr_overlay_handle_is_sync() {
         assert_sync::<VrOverlayHandle>();
     }
+
+    #[test]
+    fn vr_command_is_send() {
+        assert_send::<VrCommand>();
+    }
+}
+
+#[cfg(test)]
+mod vr_command_tests {
+    use super::*;
+    use naval_aviation_core::contracts::{OverlayPayload, OverlaySeverity};
+
+    #[test]
+    fn vr_command_payload_variant() {
+        let payload = OverlayPayload::Subtitle {
+            version: "1".to_string(),
+            text: "test".to_string(),
+            severity: Some(OverlaySeverity::Info),
+            trace_id: None,
+        };
+        let cmd = VrCommand::Payload(payload);
+        assert!(matches!(cmd, VrCommand::Payload(_)));
+    }
+
+    #[test]
+    fn vr_command_update_settings_variant() {
+        let settings = VrSettings::default();
+        let cmd = VrCommand::UpdateSettings(settings);
+        assert!(matches!(cmd, VrCommand::UpdateSettings(_)));
+    }
 }
 
 impl VrOverlayHandle {

@@ -51,6 +51,23 @@ mod tests {
     }
 
     #[test]
+    fn test_mock_widgets_variant_types() {
+        let widgets = mock_widgets();
+        assert!(
+            matches!(widgets[0], OverlayPayload::Subtitle { .. }),
+            "widgets[0] must be Subtitle"
+        );
+        assert!(
+            matches!(widgets[1], OverlayPayload::CommsCard { .. }),
+            "widgets[1] must be CommsCard"
+        );
+        assert!(
+            matches!(widgets[2], OverlayPayload::Checklist { .. }),
+            "widgets[2] must be Checklist"
+        );
+    }
+
+    #[test]
     fn test_mock_widgets_determinism() {
         let widgets1 = mock_widgets();
         let widgets2 = mock_widgets();

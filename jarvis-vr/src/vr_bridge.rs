@@ -651,6 +651,15 @@ mod tests {
         }
     }
 
+    fn make_subtitle_payload(text: &str) -> OverlayPayload {
+        OverlayPayload::Subtitle {
+            version: "1".to_string(),
+            text: text.to_string(),
+            severity: Some(OverlaySeverity::Info),
+            trace_id: None,
+        }
+    }
+
     fn make_comms(recipient: &str) -> VrWidget {
         VrWidget::CommsCard {
             recipient: recipient.to_string(),
@@ -944,6 +953,61 @@ mod tests {
         assert_eq!(bridge.subtitle_zone.len(), 1);
         assert_eq!(bridge.comms_zone.len(), 1);
         assert_eq!(bridge.checklist_zone.len(), 1);
+    }
+
+    #[test]
+    fn update_settings_preserves_shm_producer() {
+        let settings = VrSettings::default();
+        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+
+        bridge.update(make_subtitle_payload("mark-online"));
+        assert!(!bridge.is_dcs_offline());
+
+        bridge.update_settings(&settings);
+        assert_eq!(bridge.total_widgets(), 0);
+
+        // Panics if ShmProducer was dropped by update_settings()
+        bridge.update(make_subtitle_payload("post-update"));
+        assert_eq!(bridge.total_widgets(), 1);
+    }
+
+    #[test]
+    fn update_settings_changes_cylinder_radius() {
+        let mut settings = VrSettings::default();
+        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+        assert_eq!(bridge.cylinder_config.radius_m, 1.5);
+
+        bridge.update(make_subtitle_payload("mark-online"));
+
+        settings.cylinder_radius_m = 2.5;
+        bridge.update_settings(&settings);
+        assert_eq!(bridge.cylinder_config.radius_m, 2.5);
+
+        bridge.update(make_subtitle_payload("post-radius"));
+        assert_eq!(bridge.total_widgets(), 1);
+    }
+
+    #[test]
+    fn is_dcs_offline_true_when_no_payloads() {
+        let settings = VrSettings::default();
+        let bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+        assert!(bridge.is_dcs_offline());
+    }
+
+    #[test]
+    fn is_dcs_offline_false_after_payload() {
+        let settings = VrSettings::default();
+        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+        assert!(bridge.is_dcs_offline());
+
+        let payload = OverlayPayload::Subtitle {
+            version: "1".to_string(),
+            text: "Online check".to_string(),
+            severity: Some(OverlaySeverity::Info),
+            trace_id: None,
+        };
+        bridge.update(payload);
+        assert!(!bridge.is_dcs_offline());
     }
 
     #[test]
