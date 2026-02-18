@@ -59,6 +59,7 @@ export function VrOverlaySettings() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [isLivePreview, setIsLivePreview] = useState(false);
   const savedSettingsRef = useRef<VrSettings | null>(null);
+  const isLivePreviewRef = useRef(false);
 
   useEffect(() => {
     loadSettings();
@@ -67,6 +68,22 @@ export function VrOverlaySettings() {
   useEffect(() => {
     // @ts-ignore
     (window as any).toggleLivePreview = () => setIsLivePreview((prev) => !prev);
+  }, []);
+
+  // Keep isLivePreviewRef in sync with state
+  useEffect(() => {
+    isLivePreviewRef.current = isLivePreview;
+  }, [isLivePreview]);
+
+  // Cleanup: revert to saved settings on unmount if live preview is active
+  useEffect(() => {
+    return () => {
+      if (isLivePreviewRef.current && savedSettingsRef.current) {
+        invoke("update_vr_preview", { settings: savedSettingsRef.current }).catch(
+          (e) => console.error("[LivePreview] revert on unmount failed:", e)
+        );
+      }
+    };
   }, []);
 
   const loadSettings = async () => {
@@ -169,6 +186,10 @@ export function VrOverlaySettings() {
       style_overrides: { ...settings.style_overrides, ...updates }
     });
   };
+
+  // Compute unsaved changes by comparing current settings with last-saved
+  const hasUnsavedChanges = settings !== null && savedSettingsRef.current !== null &&
+    JSON.stringify(settings) !== JSON.stringify(savedSettingsRef.current);
 
   if (loading || !settings) {
     return (
@@ -482,7 +503,7 @@ export function VrOverlaySettings() {
     <div style={{ paddingBottom: "40px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
             <h2 style={{ margin: 0 }}>VR Overlay Config</h2>
-            <div style={{ display: "flex", gap: "12px" }}>
+            <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
                 <button 
                     onClick={launchPreview}
                     style={{ 
@@ -524,6 +545,11 @@ export function VrOverlaySettings() {
                 >
                     {saving ? "Saving..." : "Save Settings"}
                 </button>
+                {hasUnsavedChanges ? (
+                    <span style={{ color: '#f59e0b', fontSize: '12px', fontWeight: 'bold', whiteSpace: 'nowrap' }}>● Draft</span>
+                ) : (
+                    <span style={{ color: '#22c55e', fontSize: '12px', whiteSpace: 'nowrap' }}>✓ Saved</span>
+                )}
             </div>
         </div>
 
