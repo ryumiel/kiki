@@ -20,7 +20,6 @@ const DEFAULT_MAX_SAMPLES_24K: usize = 240_000;
 /// - **16 kHz chunk list**: Accumulated resampled chunks ready for Vosk consumption.
 ///
 /// All audio is mono PCM16. No compression or encoding is applied.
-#[allow(dead_code)]
 pub struct AudioDualBuffer {
     /// Ring buffer holding raw 24 kHz samples (oldest dropped when over cap).
     buffer_24k: VecDeque<i16>,
@@ -30,7 +29,6 @@ pub struct AudioDualBuffer {
     max_samples_24k: usize,
 }
 
-#[allow(dead_code)]
 impl AudioDualBuffer {
     /// Creates an empty dual buffer with a 10-second cap at 24 kHz.
     pub fn new() -> Self {

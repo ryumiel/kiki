@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::resampler::resample_24k_to_16k;
+use crate::core::speech::audio_buffer::AudioDualBuffer;
 use crate::core::speech::{
     AudioChunk, FallbackContext, RecipientClass, RecognitionOutcome, RecognizerBackend,
     SessionConfig, SessionHandle,
@@ -28,7 +28,7 @@ pub struct FallbackRequest {
 struct ActiveSession {
     handle: SessionHandle,
     context: FallbackContext,
-    audio_24k: Vec<i16>,
+    audio_buffer: AudioDualBuffer,
 }
 
 pub struct RecognitionOrchestrator {
@@ -72,7 +72,7 @@ impl RecognitionOrchestrator {
                 session_id,
                 recipient_class,
             },
-            audio_24k: Vec::new(),
+            audio_buffer: AudioDualBuffer::new(),
         });
 
         Ok(())
@@ -87,19 +87,21 @@ impl RecognitionOrchestrator {
             return;
         }
 
-        session.audio_24k.extend_from_slice(samples);
-        let samples_16k = resample_24k_to_16k(samples);
-        if samples_16k.is_empty() {
-            return;
-        }
+        session.audio_buffer.push_chunk_24k(samples);
 
-        let chunk = AudioChunk {
-            samples: samples_16k,
-            timestamp_ms: now_ms(),
-        };
+        for samples_16k in session.audio_buffer.take_16k_chunks() {
+            if samples_16k.is_empty() {
+                continue;
+            }
 
-        if let Err(err) = self.backend.push_audio(&session.handle, &chunk) {
-            error!("[speech::orchestrator] push_audio failed: {err}");
+            let chunk = AudioChunk {
+                samples: samples_16k,
+                timestamp_ms: now_ms(),
+            };
+
+            if let Err(err) = self.backend.push_audio(&session.handle, &chunk) {
+                error!("[speech::orchestrator] push_audio failed: {err}");
+            }
         }
     }
 
@@ -111,14 +113,14 @@ impl RecognitionOrchestrator {
         let ActiveSession {
             handle,
             context,
-            audio_24k,
+            mut audio_buffer,
         } = session;
 
         let outcome = match self.backend.end_session(handle) {
             Ok(outcome) => outcome,
             Err(err) => {
                 error!("[speech::orchestrator] end_session failed: {err}");
-                self.send_fallback(audio_24k, context);
+                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
                 return RecognitionResult::Error(err);
             }
         };
@@ -135,19 +137,19 @@ impl RecognitionOrchestrator {
                 {
                     RecognitionResult::Dispatched(intent_id.to_string())
                 } else {
-                    self.send_fallback(audio_24k, context);
+                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
                     RecognitionResult::Fallback
                 }
             }
             RecognitionOutcome::Unknown { .. }
             | RecognitionOutcome::Timeout
             | RecognitionOutcome::Overloaded => {
-                self.send_fallback(audio_24k, context);
+                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
                 RecognitionResult::Fallback
             }
             RecognitionOutcome::Error(msg) => {
                 error!("[speech::orchestrator] recognizer error: {msg}");
-                self.send_fallback(audio_24k, context);
+                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
                 RecognitionResult::Error(msg)
             }
         }
