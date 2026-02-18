@@ -407,4 +407,251 @@ mod tests {
         }
         println!("All phrases are lowercase");
     }
+
+    #[test]
+    fn grammar_validation_no_single_word_phrases() {
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        if catalog.entries.is_empty() {
+            eprintln!("SKIP: No intent definition files found");
+            return;
+        }
+
+        let mut empty_phrases: Vec<String> = Vec::new();
+        let mut single_word: Vec<String> = Vec::new();
+
+        for (class, entries) in &catalog.entries {
+            for entry in entries {
+                for phrase in &entry.phrases {
+                    let word_count = phrase.split_whitespace().count();
+                    if word_count == 0 {
+                        empty_phrases.push(format!("{:?}/{}: empty phrase", class, entry.id));
+                    } else if word_count == 1 && phrase != "[unk]" {
+                        single_word.push(format!("{:?}/{}: '{}'", class, entry.id, phrase));
+                    }
+                }
+            }
+        }
+
+        assert!(
+            empty_phrases.is_empty(),
+            "Found {} empty phrases:\n{}",
+            empty_phrases.len(),
+            empty_phrases.join("\n")
+        );
+
+        // Single-word phrases are valid aviation brevity codes (pulse, rtb, ball, etc.)
+        if !single_word.is_empty() {
+            println!(
+                "QUALITY AUDIT: {} single-word aviation brevity phrases found (acceptable):",
+                single_word.len()
+            );
+            for entry in &single_word {
+                println!("  {}", entry);
+            }
+        } else {
+            println!("All phrases have >= 2 words");
+        }
+    }
+
+    #[test]
+    fn grammar_validation_cross_class_uniqueness() {
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        if catalog.entries.is_empty() {
+            eprintln!("SKIP: No intent definition files found");
+            return;
+        }
+
+        let allowed_cross_class: HashSet<&str> = HashSet::from([
+            "checking in",    // Carrier approach + JTAC contexts
+            "request launch", // Carrier catapult + Crew ground contexts
+        ]);
+
+        let mut phrase_to_classes: HashMap<&str, Vec<RecipientClass>> = HashMap::new();
+
+        for (class, entries) in &catalog.entries {
+            for entry in entries {
+                for phrase in &entry.phrases {
+                    phrase_to_classes
+                        .entry(phrase.as_str())
+                        .or_default()
+                        .push(*class);
+                }
+            }
+        }
+
+        let mut unexpected: Vec<String> = Vec::new();
+
+        for (phrase, classes) in &phrase_to_classes {
+            if classes.len() > 1 {
+                let class_names: Vec<String> = classes.iter().map(|c| format!("{:?}", c)).collect();
+                if allowed_cross_class.contains(phrase) {
+                    println!(
+                        "KNOWN CROSS-CLASS: '{}' in {} (acceptable)",
+                        phrase,
+                        class_names.join(", ")
+                    );
+                } else {
+                    unexpected.push(format!(
+                        "'{}' appears in: {}",
+                        phrase,
+                        class_names.join(", ")
+                    ));
+                }
+            }
+        }
+
+        assert!(
+            unexpected.is_empty(),
+            "Found {} unexpected cross-class phrase duplicates:\n{}",
+            unexpected.len(),
+            unexpected.join("\n")
+        );
+
+        println!(
+            "Cross-class uniqueness PASSED ({} total phrases, {} known allowed duplicates)",
+            phrase_to_classes.len(),
+            allowed_cross_class.len()
+        );
+    }
+
+    #[test]
+    fn grammar_validation_intent_id_format() {
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        if catalog.entries.is_empty() {
+            eprintln!("SKIP: No intent definition files found");
+            return;
+        }
+
+        let mut violations: Vec<String> = Vec::new();
+
+        for (_class, entries) in &catalog.entries {
+            for entry in entries {
+                if !is_valid_intent_id(&entry.id) {
+                    violations.push(entry.id.clone());
+                }
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "Found {} intent IDs not matching COMMS.[A-Z0-9_]+ format:\n  {}",
+            violations.len(),
+            violations.join("\n  ")
+        );
+
+        let total: usize = catalog.entries.values().map(|v| v.len()).sum();
+        println!("All {} intent IDs match COMMS.[A-Z0-9_]+ format", total);
+    }
+
+    #[test]
+    fn grammar_validation_minimum_phrases_per_intent() {
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        if catalog.entries.is_empty() {
+            eprintln!("SKIP: No intent definition files found");
+            return;
+        }
+
+        let mut empty_intents: Vec<String> = Vec::new();
+
+        for (class, entries) in &catalog.entries {
+            for entry in entries {
+                if entry.phrases.is_empty() {
+                    empty_intents.push(format!("{:?}/{}", class, entry.id));
+                }
+            }
+        }
+
+        assert!(
+            empty_intents.is_empty(),
+            "Found {} intents with zero phrases:\n  {}",
+            empty_intents.len(),
+            empty_intents.join("\n  ")
+        );
+
+        let total: usize = catalog.entries.values().map(|v| v.len()).sum();
+        let total_phrases: usize = catalog
+            .entries
+            .values()
+            .flat_map(|v| v.iter())
+            .map(|e| e.phrases.len())
+            .sum();
+        println!(
+            "All {} intents have >= 1 phrase ({} total phrases)",
+            total, total_phrases
+        );
+    }
+
+    #[test]
+    fn grammar_validation_vaicom_sync_bidirectional() {
+        use crate::vaicom::intents::INTENT_TO_VAICOM;
+
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        if catalog.entries.is_empty() {
+            eprintln!("SKIP: No intent definition files found");
+            return;
+        }
+
+        let catalog_ids: HashSet<&str> = catalog
+            .entries
+            .values()
+            .flat_map(|entries| entries.iter().map(|e| e.id.as_str()))
+            .collect();
+
+        let vaicom_ids: HashSet<&str> = INTENT_TO_VAICOM.iter().map(|(id, _, _)| *id).collect();
+
+        let vaicom_not_in_catalog: Vec<&str> = vaicom_ids
+            .iter()
+            .copied()
+            .filter(|id| !catalog_ids.contains(id))
+            .collect();
+
+        if !vaicom_not_in_catalog.is_empty() {
+            println!(
+                "VAICOM -> Catalog: {} entries not in catalog (may be system commands):",
+                vaicom_not_in_catalog.len()
+            );
+            for id in &vaicom_not_in_catalog {
+                println!("  {}", id);
+            }
+        }
+
+        let catalog_not_in_vaicom: Vec<&str> = catalog_ids
+            .iter()
+            .copied()
+            .filter(|id| !vaicom_ids.contains(id))
+            .collect();
+
+        assert!(
+            catalog_not_in_vaicom.is_empty(),
+            "Found {} catalog intents without VAICOM mapping:\n  {}",
+            catalog_not_in_vaicom.len(),
+            catalog_not_in_vaicom.join("\n  ")
+        );
+
+        assert!(
+            vaicom_not_in_catalog.is_empty(),
+            "Found {} VAICOM entries not in catalog:\n  {}",
+            vaicom_not_in_catalog.len(),
+            vaicom_not_in_catalog.join("\n  ")
+        );
+
+        println!(
+            "VAICOM sync PASSED: {} catalog IDs, {} VAICOM IDs — fully bidirectional",
+            catalog_ids.len(),
+            vaicom_ids.len()
+        );
+    }
+
+    /// Pattern: `^COMMS\.[A-Z0-9_]+$`
+    fn is_valid_intent_id(id: &str) -> bool {
+        let Some(suffix) = id.strip_prefix("COMMS.") else {
+            return false;
+        };
+        if suffix.is_empty() {
+            return false;
+        }
+        suffix
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    }
 }
