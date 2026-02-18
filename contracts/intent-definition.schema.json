@@ -40,12 +40,32 @@
               "description": "Lowercase phrase (Vosk output is always lowercase)"
             }
           },
-          "vaicom_slug": {
-            "type": "string",
-            "description": "Optional VAICOM message key for traceability (e.g., wMsgLeaderRequestTakeOff)"
-          }
-        },
-        "required": ["id", "description", "phrases"]
+           "vaicom_slug": {
+             "type": "string",
+             "description": "Optional VAICOM message key for traceability (e.g., wMsgLeaderRequestTakeOff)"
+           },
+           "category": {
+             "type": "string",
+             "enum": ["tanker", "awacs", "atc", "carrier", "wingman", "ground", "jtac"],
+             "description": "Intent category for dispatch and filtering"
+           },
+           "triggers": {
+             "type": "array",
+             "items": {
+               "type": "string"
+             },
+             "description": "Array of trigger phrases for intent matching"
+           },
+           "cooldown_seconds": {
+             "type": "integer",
+             "description": "Cooldown period in seconds before intent can be triggered again"
+           },
+           "recipient_type": {
+             "type": "string",
+             "description": "Recipient type for intent routing (e.g., 'tanker', 'awacs', 'atc')"
+           }
+         },
+         "required": ["id", "description", "phrases"]
       }
     }
   },
