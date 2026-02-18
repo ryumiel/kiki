@@ -33,7 +33,7 @@
 
 #define SHM_MAGIC 1330796106
 
-#define SHM_VERSION 1
+#define SHM_VERSION 2
 
 #define MAX_WIDGETS 32
 
@@ -105,6 +105,7 @@ typedef struct WidgetEntry {
 
 typedef struct LayoutDescriptor {
   uint32_t widget_count;
+  float cylinder_radius_m;
   struct WidgetEntry widgets[MAX_WIDGETS];
 } LayoutDescriptor;
 
@@ -149,7 +150,7 @@ typedef struct ShmBlock {
 typedef char ShmHeader_size_check[(sizeof(struct ShmHeader) == 32) ? 1 : -1];
 typedef char TripleBufferMetadata_size_check[(sizeof(struct TripleBufferMetadata) == 4) ? 1 : -1];
 typedef char WidgetEntry_size_check[(sizeof(struct WidgetEntry) == 40) ? 1 : -1];
-typedef char LayoutDescriptor_size_check[(sizeof(struct LayoutDescriptor) == 1284) ? 1 : -1];
+typedef char LayoutDescriptor_size_check[(sizeof(struct LayoutDescriptor) == 1288) ? 1 : -1];
 typedef char AtlasHeader_size_check[(sizeof(struct AtlasHeader) == 16) ? 1 : -1];
 typedef char AtlasSlot_size_check[(sizeof(struct AtlasSlot) == 16777232) ? 1 : -1];
 
@@ -161,7 +162,7 @@ typedef char AtlasSlot_size_check[(sizeof(struct AtlasSlot) == 16777232) ? 1 : -
  * 1. Struct Sizes:
  *    - ShmHeader: 32 bytes
  *    - WidgetEntry: 40 bytes
- *    - LayoutDescriptor: 4 + (40 * 32) = 1284 bytes
+ *    - LayoutDescriptor: 4 + 4 + (40 * 32) = 1288 bytes
  *    - AtlasHeader: 16 bytes
  *    - AtlasSlot: 16 + (2048 * 2048 * 4) = 16777232 bytes
  *    - ShmBlock: header + 3*layout + 3*atlas (total ~50MB)

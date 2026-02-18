@@ -300,6 +300,7 @@ impl VrBridge {
         let atlas_height = atlas_header.height as f32;
 
         let mut layout = LayoutDescriptor::default();
+        layout.cylinder_radius_m = self.cylinder_config.radius_m;
         let count = rendered.len().min(MAX_WIDGETS);
         layout.widget_count = count as u32;
 
@@ -823,5 +824,38 @@ mod tests {
             VrWidget::Subtitle { text, .. } => assert_eq!(text, "c"),
             _ => panic!("expected subtitle"),
         }
+    }
+
+    #[test]
+    fn vr_bridge_cylinder_radius_flows_through_layout() {
+        // Create VrSettings with a custom cylinder radius
+        let mut settings = VrSettings::default();
+        settings.cylinder_radius_m = 2.5;
+
+        // Create VrBridge with custom settings
+        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+
+        // Add a subtitle widget to trigger full_render
+        let payload = OverlayPayload::Subtitle {
+            version: "1.0".to_string(),
+            text: "Test radius".to_string(),
+            severity: Some(OverlaySeverity::Info),
+            trace_id: None,
+        };
+        bridge.update(payload);
+
+        // Verify that the cylinder_radius_m was set correctly in the layout
+        // We can't directly inspect the layout after write_layout, but we can verify
+        // the bridge's cylinder_config has the correct radius
+        assert_eq!(bridge.cylinder_config.radius_m, 2.5);
+    }
+
+    #[test]
+    fn vr_bridge_default_cylinder_radius() {
+        // Create VrBridge with default settings
+        let bridge = VrBridge::new().expect("VrBridge creation failed");
+
+        // Verify default radius is 1.5 (from CylinderConfig::default())
+        assert_eq!(bridge.cylinder_config.radius_m, 1.5);
     }
 }

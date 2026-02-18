@@ -37,7 +37,7 @@ trailer = """
  * 1. Struct Sizes:
  *    - ShmHeader: 32 bytes
  *    - WidgetEntry: 40 bytes
- *    - LayoutDescriptor: 4 + (40 * 32) = 1284 bytes
+ *    - LayoutDescriptor: 4 + 4 + (40 * 32) = 1288 bytes
  *    - AtlasHeader: 16 bytes
  *    - AtlasSlot: 16 + (2048 * 2048 * 4) = 16777232 bytes
  *    - ShmBlock: header + 3*layout + 3*atlas (total ~50MB)

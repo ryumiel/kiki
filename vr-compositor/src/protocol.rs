@@ -1,7 +1,7 @@
 use crate::triple_buffer::TripleBuffer;
 
 pub const SHM_MAGIC: u32 = 0x4F52_564A;
-pub const SHM_VERSION: u32 = 1;
+pub const SHM_VERSION: u32 = 2;
 
 pub const MAX_WIDGETS: usize = 32;
 pub const ATLAS_WIDTH: usize = 2048;
@@ -45,6 +45,7 @@ pub struct WidgetEntry {
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutDescriptor {
     pub widget_count: u32,
+    pub cylinder_radius_m: f32,
     pub widgets: [WidgetEntry; MAX_WIDGETS],
 }
 
@@ -52,6 +53,7 @@ impl Default for LayoutDescriptor {
     fn default() -> Self {
         Self {
             widget_count: 0,
+            cylinder_radius_m: 0.0,
             widgets: [WidgetEntry::default(); MAX_WIDGETS],
         }
     }
@@ -138,8 +140,15 @@ mod tests {
 
     #[test]
     fn protocol_layout_descriptor_size_matches_expected() {
-        let expected = 4 + (size_of::<WidgetEntry>() * MAX_WIDGETS);
+        let expected = 8 + (size_of::<WidgetEntry>() * MAX_WIDGETS);
         assert_eq!(size_of::<LayoutDescriptor>(), expected);
+    }
+
+    #[test]
+    fn protocol_layout_descriptor_field_offsets_match_expected() {
+        assert_eq!(std::mem::offset_of!(LayoutDescriptor, widget_count), 0);
+        assert_eq!(std::mem::offset_of!(LayoutDescriptor, cylinder_radius_m), 4);
+        assert_eq!(std::mem::offset_of!(LayoutDescriptor, widgets), 8);
     }
 
     #[test]

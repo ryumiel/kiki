@@ -19,7 +19,7 @@
         },
         "shmVersion": {
           "type": "integer",
-          "const": 1,
+          "const": 2,
           "description": "Shared memory protocol version written into ShmHeader.version."
         },
         "defaultShmName": {
@@ -64,6 +64,37 @@
               "type": "string",
               "const": "cylindrical",
               "description": "Layout engine places widgets on a virtual cylinder (see docs for semantics)."
+            },
+            "layoutDescriptor": {
+              "type": "object",
+              "description": "LayoutDescriptor structure published in shared memory (triple-buffered).",
+              "properties": {
+                "widget_count": {
+                  "type": "integer",
+                  "description": "Number of active widgets in the widgets array (0 to 32)."
+                },
+                "cylinder_radius_m": {
+                  "type": "number",
+                  "description": "Cylinder radius in meters. 0.0 is a sentinel value; consumers fall back to 1.5m if zero. Set by VrBridge, consumed by Preview and OpenXR layer."
+                },
+                "widgets": {
+                  "type": "array",
+                  "description": "Array of 32 WidgetEntry structures (only first widget_count are valid)."
+                }
+              }
+            },
+            "widgetEntry": {
+              "type": "object",
+              "description": "WidgetEntry structure for individual widget placement and rendering.",
+              "properties": {
+                "cylinder_placement": {
+                  "type": "array",
+                  "items": { "type": "number" },
+                  "minItems": 4,
+                  "maxItems": 4,
+                  "description": "Placement array [yaw_rad, height_m, width_m, depth_m]. yaw_rad: rotation around cylinder axis (radians). height_m: vertical position on cylinder (meters). width_m: widget width (meters). depth_m: widget depth (meters)."
+                }
+              }
             }
           },
           "required": ["projection"]
