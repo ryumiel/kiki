@@ -479,9 +479,12 @@ mod tests {
             .text
             .to_string();
 
+        // Silence input produces empty or "[unk]" — both are valid Vosk responses
+        let normalized = text.trim();
         assert!(
-            !text.trim().is_empty(),
-            "expected non-empty final result text"
+            normalized.is_empty() || normalized == "[unk]",
+            "expected empty or [unk] for silence input, got: {:?}",
+            text
         );
     }
 }

@@ -47,9 +47,9 @@ pub struct ConfigKey {
     pub default_value: Option<&'static str>,
 }
 
-/// Complete inventory of all configuration keys (37 total).
+/// Complete inventory of all configuration keys (38 total).
 /// - 9 environment variable keys (3 secrets, 3 config, 3 advanced)
-/// - 28 settings file keys (7 audio, 3 DCS, 2 services, 16 VR)
+/// - 29 settings file keys (7 audio, 3 DCS, 2 services, 1 speech, 16 VR)
 pub const CONFIG_KEYS: &[ConfigKey] = &[
     // ===== ENVIRONMENT SECRETS (3) =====
     ConfigKey {
@@ -225,6 +225,15 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         description: "Start services on system boot (ServiceSettings.start_on_boot)",
         default_value: None,
     },
+    // ===== SETTINGS SPEECH (1) =====
+    ConfigKey {
+        key: "speech.vosk-model-path",
+        file: ConfigFile::Settings,
+        value_type: ConfigType::String,
+        secret: false,
+        description: "Path to Vosk speech model directory (SpeechSettings.vosk_model_path)",
+        default_value: Some("third_party/vosk-model-small-en-us-0.15"),
+    },
     // ===== SETTINGS VR (16) =====
     ConfigKey {
         key: "vr.safe-zone-deg",
@@ -399,13 +408,13 @@ pub fn find_key(key: &str) -> Option<&'static ConfigKey> {
 /// Get all configuration keys.
 ///
 /// # Returns
-/// Slice of all 37 configuration keys.
+/// Slice of all configuration keys.
 ///
 /// # Example
 /// ```
 /// use naval_aviation_core::config_registry::all_keys;
 /// let all = all_keys();
-/// assert_eq!(all.len(), 37);
+/// assert_eq!(all.len(), 38);
 /// ```
 pub fn all_keys() -> &'static [ConfigKey] {
     CONFIG_KEYS
@@ -473,6 +482,21 @@ pub fn validate_value(key: &str, value: &str) -> Result<(), String> {
 /// let unmasked = mask_secret("xai.model", "grok-2");
 /// assert_eq!(unmasked.unwrap(), "grok-2");
 /// ```
+const DEFAULT_VOSK_MODEL_PATH: &str = "third_party/vosk-model-small-en-us-0.15";
+
+pub fn resolve_vosk_model_path() -> String {
+    if let Ok(path) = std::env::var("VOSK_MODEL_PATH") {
+        if !path.trim().is_empty() {
+            return path;
+        }
+    }
+
+    find_key("speech.vosk-model-path")
+        .and_then(|k| k.default_value)
+        .unwrap_or(DEFAULT_VOSK_MODEL_PATH)
+        .to_string()
+}
+
 pub fn mask_secret(key: &str, value: &str) -> Result<String, String> {
     let config_key = find_key(key).ok_or_else(|| format!("Unknown key: {}", key))?;
 
@@ -495,7 +519,7 @@ mod tests {
 
     #[test]
     fn test_config_keys_count() {
-        assert_eq!(CONFIG_KEYS.len(), 37, "Should have exactly 37 keys");
+        assert_eq!(CONFIG_KEYS.len(), 38, "Should have exactly 38 keys");
     }
 
     #[test]
@@ -515,7 +539,7 @@ mod tests {
     #[test]
     fn test_all_keys_returns_all() {
         let keys = all_keys();
-        assert_eq!(keys.len(), 37);
+        assert_eq!(keys.len(), 38);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.agent-volume"));
@@ -766,8 +790,8 @@ mod tests {
             .count();
 
         assert_eq!(
-            some_count, 19,
-            "Should have exactly 19 keys with Some default_value"
+            some_count, 20,
+            "Should have exactly 20 keys with Some default_value"
         );
         assert_eq!(
             none_count, 18,

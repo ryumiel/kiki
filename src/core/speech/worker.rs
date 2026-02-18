@@ -100,10 +100,7 @@ impl RecognizerBackend for VoskInProcess {
 
 #[cfg(feature = "vosk-recognition")]
 fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: String) {
-    let model = match vosk::Model::new(&model_path) {
-        Some(model) => Some(model),
-        None => None,
-    };
+    let model = vosk::Model::new(&model_path);
     let next_session = AtomicU64::new(1);
     let mut sessions = HashMap::new();
 

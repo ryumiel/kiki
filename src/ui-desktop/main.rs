@@ -124,8 +124,7 @@ impl RecognizerBackend for NoopBackend {
 
 #[cfg(feature = "vosk-recognition")]
 fn create_recognizer_backend() -> Box<dyn RecognizerBackend> {
-    let model_path = std::env::var("VOSK_MODEL_PATH")
-        .unwrap_or_else(|_| "third_party/vosk-model-small-en-us-0.15".to_string());
+    let model_path = naval_aviation_core::config_registry::resolve_vosk_model_path();
     Box::new(VoskInProcess::new(model_path))
 }
 

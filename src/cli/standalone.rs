@@ -233,6 +233,7 @@ fn dot_key_to_json_path(dot_key: &str) -> Result<(&str, &str), String> {
         "services.auto-start" => Ok(("services", "auto_start")),
         "services.start-on-boot" => Ok(("services", "start_on_boot")),
         "xai.voice" => Ok(("xai", "voice")),
+        "speech.vosk-model-path" => Ok(("speech", "vosk_model_path")),
         _ => Err(format!("No settings.json mapping for key: {}", dot_key)),
     }
 }

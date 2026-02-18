@@ -5,3 +5,7 @@
 !.dcs-backups/
 !.dcs-backups/**
 !.jarvis-dev
+
+# Vosk speech recognition should be readable from Agent  (downloaded separately)
+!third_party/vosk-win64-*/
+!third_party/vosk-model-*/

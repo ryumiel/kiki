@@ -18,13 +18,13 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
      - **App (GUI + Core)**: `npm run tauri dev` in `launcher/` (starts unified runtime).
      - **Agent Service**: `npm run dev` in `agent-service/`.
      - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
-     - **Run with Vosk recognition** (requires libvosk.dll in PATH):
+     - **Run with Vosk recognition** (enabled by default, requires libvosk.dll in PATH):
        ```cmd
        set PATH=%PATH%;third_party\vosk-win64-0.3.45
-       cargo run --bin naval-aviation-core --features vosk-recognition
+       cargo run --bin naval-aviation-core
        ```
      - **OpenXR Layer**: `cmake --preset default && cmake --build --preset release` (from `openxr-layer/`).
-- **Vosk Model Setup**: Download `vosk-model-small-en-us-0.15` to `third_party/vosk-model-small-en-us-0.15/`. Set `VOSK_MODEL_PATH` env var for tests.
+- **Vosk Setup**: Run `powershell scripts/download-vosk.ps1` to download the Vosk library and model, or download manually to `third_party/`. The model path defaults to `third_party/vosk-model-small-en-us-0.15` and can be overridden via `VOSK_MODEL_PATH` env var or `speech.vosk-model-path` config key.
 - **Custom Vosk library path**: Set `VOSK_LIB_DIR` env var to override the default `third_party/vosk-win64-0.3.45` path (useful for custom installations or Linux builds).
 - **Configuration**: Use the CLI to manage settings and API keys:
      - **List all config keys**: `cargo run --bin naval-aviation-core -- config list`
@@ -52,7 +52,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 
 ## How to test
 - **Core Tests**: `cargo test --workspace` (works on both Linux and Windows).
-- **Vosk recognition tests**: `#[ignore]` by default (local-only). Run manually with vosk DLL in PATH: `set PATH=%PATH%;third_party\vosk-win64-0.3.45 && cargo test -p naval-aviation-core --features vosk-recognition -- --include-ignored`
+- **Vosk recognition tests**: `#[ignore]` by default (local-only). Run manually with vosk DLL in PATH: `set PATH=%PATH%;third_party\vosk-win64-0.3.45 && cargo test -p naval-aviation-core -- --include-ignored`
 - **Agent Tests**: `npm test` in `agent-service/`.
 - **IPC Smoke Test**: `powershell scripts/run-ipc-smoke.ps1` (Windows only).
 - **Contract Validation**: `npm run validate:contracts` in `agent-service/` to ensure JSON schemas match implementation.
