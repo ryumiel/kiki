@@ -53,6 +53,28 @@ impl fmt::Display for RecipientClass {
     }
 }
 
+/// Context metadata sent alongside fallback audio to the Agent Service.
+///
+/// Used when local Vosk recognition fails or is unavailable.
+/// Provides session tracking and recipient classification for intent routing.
+#[derive(Debug, Clone)]
+pub struct FallbackContext {
+    /// Unique session identifier for correlating the response.
+    pub session_id: String,
+    /// Recipient class for intent routing on the Agent side.
+    pub recipient_class: RecipientClass,
+}
+
+impl fmt::Display for FallbackContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "FallbackContext(session={}, recipient={})",
+            self.session_id, self.recipient_class
+        )
+    }
+}
+
 /// Raw audio chunk in mono PCM16 format at 16 kHz sample rate.
 ///
 /// This is the standard input format for speech recognition engines.
@@ -427,12 +449,13 @@ mod tests {
     #[cfg(feature = "vosk-recognition")]
     fn vosk_smoke() {
         use std::env;
+        use log::info;
         use vosk::{Model, Recognizer};
 
         let model_path = match env::var("VOSK_MODEL_PATH") {
             Ok(path) => path,
             Err(_) => {
-                eprintln!(
+                info!(
                     "Skipping vosk_smoke: set VOSK_MODEL_PATH to vosk-model-small-en-us-0.15"
                 );
                 return;

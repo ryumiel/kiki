@@ -4,6 +4,7 @@ mod vosk_integration {
     use std::path::Path;
     use std::sync::Arc;
 
+    use log::info;
     use tokio::sync::mpsc;
 
     use crate::core::intents::catalog::IntentCatalog;
@@ -21,7 +22,7 @@ mod vosk_integration {
         match env::var("VOSK_MODEL_PATH") {
             Ok(path) if !path.trim().is_empty() => Some(path),
             _ => {
-                eprintln!(
+                info!(
                     "Skipping vosk integration test: set VOSK_MODEL_PATH and run with --features vosk-recognition"
                 );
                 None

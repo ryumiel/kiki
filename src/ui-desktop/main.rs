@@ -893,13 +893,8 @@ fn main() {
 
             tauri::async_runtime::spawn(async move {
                 while let Some(request) = fallback_rx.recv().await {
-                    let fallback_context =
-                        naval_aviation_core::speech::fallback::FallbackContext {
-                            session_id: request.context.session_id,
-                            recipient_class: request.context.recipient_class,
-                        };
                     if let Err(error) =
-                        fallback_sender.send_audio_for_recognition(request.audio_24k, fallback_context)
+                        fallback_sender.send_audio_for_recognition(request.audio_24k, request.context)
                     {
                         log::warn!("[speech] fallback send failed: {error}");
                     }

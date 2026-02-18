@@ -11,33 +11,13 @@
 use crate::adapters::transport::binary_audio::{
     encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE,
 };
-use crate::core::speech::RecipientClass;
+use crate::core::speech::FallbackContext;
 use futures_util::{SinkExt, StreamExt};
-use std::fmt;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
 /// Default Agent Service WebSocket URL for audio fallback.
 pub const DEFAULT_AGENT_URL: &str = "ws://127.0.0.1:8080";
-
-/// Context metadata sent alongside fallback audio.
-#[derive(Debug, Clone)]
-pub struct FallbackContext {
-    /// Unique session identifier for correlating the response.
-    pub session_id: String,
-    /// Recipient class for intent routing on the Agent side.
-    pub recipient_class: RecipientClass,
-}
-
-impl fmt::Display for FallbackContext {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "FallbackContext(session={}, recipient={})",
-            self.session_id, self.recipient_class
-        )
-    }
-}
 
 /// Fire-and-forget sender that forwards audio to the Agent Service
 /// when local Vosk recognition fails or is unavailable.
@@ -155,6 +135,7 @@ async fn send_audio_task(
 mod tests {
     use super::*;
     use crate::adapters::transport::binary_audio::decode;
+    use crate::speech::RecipientClass;
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;
 

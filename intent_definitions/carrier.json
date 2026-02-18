@@ -4,192 +4,224 @@
     {
       "id": "COMMS.BALL_CALL",
       "description": "Call the ball on final approach",
+      "category": "carrier",
       "phrases": ["ball", "goshawk ball", "greyhound ball", "hawkeye ball", "hornet ball", "intruder ball", "lightning ball", "phantom ball", "prowler ball", "skyhawk ball", "tomcat ball", "viking ball"],
       "vaicom_slug": "wMsgATCLSOBallCall"
     },
     {
       "id": "COMMS.CARRIER_ABORT_TAKEOFF",
       "description": "Abort carrier takeoff",
+      "category": "carrier",
       "phrases": ["abort carrier takeoff"],
       "vaicom_slug": "wMsgLeaderAbortTakeoffCarrier"
     },
     {
       "id": "COMMS.CARRIER_AIRBORNE",
       "description": "Airborne",
+      "category": "carrier",
       "phrases": ["airborne"],
       "vaicom_slug": "wMsgLeaderAirborn"
     },
     {
       "id": "COMMS.CARRIER_APPROACH_CHECK_IN",
       "description": "Approach check in",
+      "category": "carrier",
       "phrases": ["approach check in", "checking in"],
       "vaicom_slug": "wMsgLeaderCheckingIn"
     },
     {
       "id": "COMMS.CARRIER_BOLTER",
       "description": "Report bolter",
+      "category": "carrier",
       "phrases": ["overhead", "tower overhead"],
       "vaicom_slug": "wMsgLeaderBolterCarrier"
     },
     {
       "id": "COMMS.CARRIER_CALL_BALL",
       "description": "Call ball",
+      "category": "carrier",
       "phrases": ["call the ball", "calling ball"],
       "vaicom_slug": "wMsgLeaderHornetBall"
     },
     {
       "id": "COMMS.CARRIER_CLARA",
       "description": "Clara",
+      "category": "carrier",
       "phrases": ["clara"],
       "vaicom_slug": "wMsgLeaderCLARA"
     },
     {
       "id": "COMMS.CARRIER_CLARA_BALL",
       "description": "Clara ball call (no visual)",
+      "category": "carrier",
       "phrases": ["clara ball", "no ball"],
       "vaicom_slug": "wMsgLeaderClaraBall"
     },
     {
       "id": "COMMS.CARRIER_COMMENCING",
       "description": "Commencing carrier approach",
+      "category": "carrier",
       "phrases": ["needles", "up and left", "up and on", "up and right"],
       "vaicom_slug": "wMsgLeaderCommencingCarrier"
     },
     {
       "id": "COMMS.CARRIER_CONFIRM",
       "description": "Confirm",
+      "category": "carrier",
       "phrases": ["confirm"],
       "vaicom_slug": "wMsgLeaderConfirm"
     },
     {
       "id": "COMMS.CARRIER_CONFIRM_LANDING",
       "description": "Confirm landing on carrier",
+      "category": "carrier",
       "phrases": ["confirm landing", "confirmed to land"],
       "vaicom_slug": "wMsgLeaderConfirmLandingOnCarrier"
     },
     {
       "id": "COMMS.CARRIER_CONFIRM_REMAINING_FUEL",
       "description": "Confirm remaining fuel",
+      "category": "carrier",
       "phrases": ["confirm remaining fuel", "low state"],
       "vaicom_slug": "wMsgLeaderConfirmRemainingFuel"
     },
     {
       "id": "COMMS.CARRIER_DECLARE_EMERGENCY",
       "description": "Declare emergency to carrier",
+      "category": "carrier",
       "phrases": ["declare emergency", "emergency"],
       "vaicom_slug": "wMsgLeaderDeclareEmergencyCarrier"
     },
     {
       "id": "COMMS.CARRIER_ESTABLISHED",
       "description": "Established",
+      "category": "carrier",
       "phrases": ["established"],
       "vaicom_slug": "wMsgLeaderEstablished"
     },
     {
       "id": "COMMS.CARRIER_FLIGHT_KISS_OFF",
       "description": "Flight kiss off",
+      "category": "carrier",
       "phrases": ["flight kiss off", "kiss off"],
       "vaicom_slug": "wMsgLeaderFlightKissOff"
     },
     {
       "id": "COMMS.CARRIER_FUEL_STATE",
       "description": "Report fuel state to carrier",
+      "category": "carrier",
       "phrases": ["commencing"],
       "vaicom_slug": "wMsgLeaderFuelStateCarrier"
     },
     {
       "id": "COMMS.CARRIER_INBOUND_FOR_CARRIER",
       "description": "Inbound for carrier",
+      "category": "carrier",
       "phrases": ["inbound for carrier", "marking moms"],
       "vaicom_slug": "wMsgLeaderInboundCarrier"
     },
     {
       "id": "COMMS.CARRIER_INBOUND_MARSHALL_RESPONSE",
       "description": "Inbound marshall response",
+      "category": "carrier",
       "phrases": ["expect on time", "inbound marshall respond"],
       "vaicom_slug": "wMsgLeaderInboundMarshallRespond"
     },
     {
       "id": "COMMS.CARRIER_MARSHALL_AT_ANGELS",
       "description": "Report marshall at angels",
+      "category": "carrier",
       "phrases": ["platform"],
       "vaicom_slug": "wMsgLeaderMarshallAtAngelsCarrier"
     },
     {
       "id": "COMMS.CARRIER_OVERHEAD",
       "description": "Overhead",
+      "category": "carrier",
       "phrases": ["reporting overhead", "going overhead"],
       "vaicom_slug": "wMsgLeaderTowerOverhead"
     },
     {
       "id": "COMMS.CARRIER_PASSING_2_5_KILO",
       "description": "Passing 2 5 kilo",
+      "category": "carrier",
       "phrases": ["passing 2 5 kilo", "two five kilo"],
       "vaicom_slug": "wMsgLeaderPassing2_5Kilo"
     },
     {
       "id": "COMMS.CARRIER_PLATFORM",
       "description": "Report platform",
+      "category": "carrier",
       "phrases": ["see you at ten"],
       "vaicom_slug": "wMsgLeaderPlatformCarrier"
     },
     {
       "id": "COMMS.CARRIER_REFERENCE_BALL",
       "description": "Reference ball",
+      "category": "carrier",
       "phrases": ["meatball"],
       "vaicom_slug": "wMsgLeaderBall"
     },
     {
       "id": "COMMS.CARRIER_REQUEST_INBOUND",
       "description": "Request inbound to carrier",
+      "category": "carrier",
       "phrases": ["request inbound", "inbound to carrier"],
       "vaicom_slug": "wMsgLeaderRequestInboundCarrier"
     },
     {
       "id": "COMMS.CARRIER_REQUEST_LAUNCH",
       "description": "Request carrier launch",
+      "category": "carrier",
       "phrases": ["request launch", "request carrier launch"],
       "vaicom_slug": "wMsgLeaderRequestLaunchCarrier"
     },
     {
       "id": "COMMS.CARRIER_REQUEST_MARSHALL",
       "description": "Request marshall instructions",
+      "category": "carrier",
       "phrases": ["request marshall", "request marshall instructions"],
       "vaicom_slug": "wMsgLeaderRequestMarshallCarrier"
     },
     {
       "id": "COMMS.CARRIER_REQUEST_TAKEOFF",
       "description": "Request carrier takeoff",
+      "category": "carrier",
       "phrases": ["request carrier takeoff", "ready for carrier takeoff"],
       "vaicom_slug": "wMsgLeaderRequestTakeoffCarrier"
     },
     {
       "id": "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
       "description": "Request taxi to catapult",
+      "category": "carrier",
       "phrases": ["request taxi to catapult", "taxi to cat"],
       "vaicom_slug": "wMsgLeaderRequestTaxiToCatCarrier"
     },
     {
       "id": "COMMS.CARRIER_SAY_NEEDLES",
       "description": "Say needles",
+      "category": "carrier",
       "phrases": ["say needles", "report needles"],
       "vaicom_slug": "wMsgLeaderSayNeedle"
     },
     {
       "id": "COMMS.CARRIER_SEE_YOU_AT_TEN",
       "description": "See you at ten",
+      "category": "carrier",
       "phrases": ["see you at ten miles", "at ten miles"],
       "vaicom_slug": "wMsgLeaderSeeYouAtTen"
     },
     {
       "id": "COMMS.CARRIER_WAVEOFF",
       "description": "Acknowledge waveoff",
+      "category": "carrier",
       "phrases": ["wave off", "waving off"],
       "vaicom_slug": "wMsgLeaderWaveoffCarrier"
     },
     {
       "id": "COMMS.MARSHAL_CHECKIN",
       "description": "Check in with carrier marshal",
+      "category": "carrier",
       "phrases": ["marshal check in", "checking in with marshal"],
       "vaicom_slug": "wMsgATCMarshallCheckIn"
     }

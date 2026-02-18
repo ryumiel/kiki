@@ -1,13 +1,15 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use log::{error, warn};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::resampler::resample_24k_to_16k;
 use crate::core::speech::{
-    AudioChunk, RecipientClass, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle,
+    AudioChunk, FallbackContext, RecipientClass, RecognitionOutcome, RecognizerBackend,
+    SessionConfig, SessionHandle,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,12 +17,6 @@ pub enum RecognitionResult {
     Dispatched(String),
     Fallback,
     Error(String),
-}
-
-#[derive(Debug, Clone)]
-pub struct FallbackContext {
-    pub session_id: String,
-    pub recipient_class: RecipientClass,
 }
 
 #[derive(Debug, Clone)]
@@ -103,7 +99,7 @@ impl RecognitionOrchestrator {
         };
 
         if let Err(err) = self.backend.push_audio(&session.handle, &chunk) {
-            eprintln!("[speech::orchestrator] push_audio failed: {err}");
+            error!("[speech::orchestrator] push_audio failed: {err}");
         }
     }
 
@@ -121,7 +117,7 @@ impl RecognitionOrchestrator {
         let outcome = match self.backend.end_session(handle) {
             Ok(outcome) => outcome,
             Err(err) => {
-                eprintln!("[speech::orchestrator] end_session failed: {err}");
+                error!("[speech::orchestrator] end_session failed: {err}");
                 self.send_fallback(audio_24k, context);
                 return RecognitionResult::Error(err);
             }
@@ -150,7 +146,7 @@ impl RecognitionOrchestrator {
                 RecognitionResult::Fallback
             }
             RecognitionOutcome::Error(msg) => {
-                eprintln!("[speech::orchestrator] recognizer error: {msg}");
+                error!("[speech::orchestrator] recognizer error: {msg}");
                 self.send_fallback(audio_24k, context);
                 RecognitionResult::Error(msg)
             }
@@ -163,14 +159,14 @@ impl RecognitionOrchestrator {
         };
 
         if let Err(err) = self.backend.end_session(session.handle) {
-            eprintln!("[speech::orchestrator] failed to drop stale session: {err}");
+            warn!("[speech::orchestrator] failed to drop stale session: {err}");
         }
     }
 
     fn send_fallback(&self, audio_24k: Vec<i16>, context: FallbackContext) {
         let request = FallbackRequest { audio_24k, context };
         if let Err(err) = self.fallback_tx.try_send(request) {
-            eprintln!("[speech::orchestrator] fallback enqueue failed: {err}");
+            warn!("[speech::orchestrator] fallback enqueue failed: {err}");
         }
     }
 }

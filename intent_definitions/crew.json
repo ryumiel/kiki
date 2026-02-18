@@ -9,7 +9,8 @@
         "external air on",
         "start valve open"
       ],
-      "vaicom_slug": "wMsgLeaderGroundApplyAir"
+      "vaicom_slug": "wMsgLeaderGroundApplyAir",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_CANOPY_CLOSE",
@@ -17,7 +18,8 @@
       "phrases": [
         "close the canopy"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleCanopy"
+      "vaicom_slug": "wMsgLeaderGroundToggleCanopy",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_CANOPY_OPEN",
@@ -25,7 +27,8 @@
       "phrases": [
         "open the canopy"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleCanopy"
+      "vaicom_slug": "wMsgLeaderGroundToggleCanopy",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_CONNECT_AIR_SUPPLY",
@@ -34,7 +37,8 @@
         "connect air supply",
         "connect ground air"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleAir"
+      "vaicom_slug": "wMsgLeaderGroundToggleAir",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_DISCONNECT_AIR_SUPPLY",
@@ -43,7 +47,8 @@
         "disconnect air supply",
         "pull the ground air"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleAir"
+      "vaicom_slug": "wMsgLeaderGroundToggleAir",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_GROUND_POWER_OFF",
@@ -52,7 +57,8 @@
         "external power off",
         "ground power off"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleElecPower"
+      "vaicom_slug": "wMsgLeaderGroundToggleElecPower",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_GROUND_POWER_ON",
@@ -61,7 +67,8 @@
         "external power on",
         "ground power on"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleElecPower"
+      "vaicom_slug": "wMsgLeaderGroundToggleElecPower",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_REQUEST_CANNON_RELOAD",
@@ -69,7 +76,8 @@
       "phrases": [
         "load cannon"
       ],
-      "vaicom_slug": "wMsgLeaderRequestCannonReloading"
+      "vaicom_slug": "wMsgLeaderRequestCannonReloading",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_REQUEST_CATAPULT_LAUNCH",
@@ -77,7 +85,8 @@
       "phrases": [
         "crew request launch"
       ],
-      "vaicom_slug": "wMsgLeaderGroundRequestLaunch"
+      "vaicom_slug": "wMsgLeaderGroundRequestLaunch",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_REQUEST_REARMING",
@@ -85,7 +94,8 @@
       "phrases": [
         "crew request rearming"
       ],
-      "vaicom_slug": "wMsgLeaderRequestRearming"
+      "vaicom_slug": "wMsgLeaderRequestRearming",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_REQUEST_REFUELING",
@@ -94,7 +104,8 @@
         "request refueling",
         "crew refuel"
       ],
-      "vaicom_slug": "wMsgLeaderRequestRefueling"
+      "vaicom_slug": "wMsgLeaderRequestRefueling",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_REQUEST_REPAIR",
@@ -102,7 +113,8 @@
       "phrases": [
         "crew request repair"
       ],
-      "vaicom_slug": "wMsgLeaderGroundRepair"
+      "vaicom_slug": "wMsgLeaderGroundRepair",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_SALUTE",
@@ -110,7 +122,8 @@
       "phrases": [
         "crew salute"
       ],
-      "vaicom_slug": "wMsgLeaderGroundGestureSalut"
+      "vaicom_slug": "wMsgLeaderGroundGestureSalut",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_WHEELCHOCKS_PLACE",
@@ -119,7 +132,8 @@
         "place the wheelchocks",
         "chocks in"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks"
+      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks",
+      "category": "ground"
     },
     {
       "id": "COMMS.CREW_WHEELCHOCKS_REMOVE",
@@ -129,7 +143,8 @@
         "chocks out",
         "pull the chocks"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks"
+      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_AIR_CONNECT",
@@ -137,7 +152,8 @@
       "phrases": [
         "ground air on"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleAir"
+      "vaicom_slug": "wMsgLeaderGroundToggleAir",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_AIR_DISCONNECT",
@@ -145,7 +161,8 @@
       "phrases": [
         "ground air off"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleAir"
+      "vaicom_slug": "wMsgLeaderGroundToggleAir",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_CANOPY_CLOSE",
@@ -154,7 +171,8 @@
         "close canopy",
         "canopy close"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleCanopy"
+      "vaicom_slug": "wMsgLeaderGroundToggleCanopy",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_CANOPY_OPEN",
@@ -163,7 +181,8 @@
         "open canopy",
         "canopy open"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleCanopy"
+      "vaicom_slug": "wMsgLeaderGroundToggleCanopy",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_CAT_LAUNCH",
@@ -172,7 +191,8 @@
         "request launch",
         "cat launch"
       ],
-      "vaicom_slug": "wMsgLeaderGroundRequestLaunch"
+      "vaicom_slug": "wMsgLeaderGroundRequestLaunch",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_CHOCKS_PLACE",
@@ -181,7 +201,8 @@
         "place chocks",
         "wheel chocks on"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks"
+      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_CHOCKS_REMOVE",
@@ -190,7 +211,8 @@
         "remove chocks",
         "pull chocks"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks"
+      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_POWER_OFF",
@@ -199,7 +221,8 @@
         "disconnect power",
         "power off"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleElecPower"
+      "vaicom_slug": "wMsgLeaderGroundToggleElecPower",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_POWER_ON",
@@ -208,7 +231,8 @@
         "connect power",
         "power on"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleElecPower"
+      "vaicom_slug": "wMsgLeaderGroundToggleElecPower",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_REARM",
@@ -217,7 +241,8 @@
         "request rearming",
         "reload weapons"
       ],
-      "vaicom_slug": "wMsgLeaderRequestRearming"
+      "vaicom_slug": "wMsgLeaderRequestRearming",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_REPAIR",
@@ -226,7 +251,8 @@
         "request repair",
         "repair aircraft"
       ],
-      "vaicom_slug": "wMsgLeaderGroundRepair"
+      "vaicom_slug": "wMsgLeaderGroundRepair",
+      "category": "ground"
     },
     {
       "id": "COMMS.GROUND_SALUTE",
@@ -234,7 +260,8 @@
       "phrases": [
         "salute"
       ],
-      "vaicom_slug": "wMsgLeaderGroundGestureSalut"
+      "vaicom_slug": "wMsgLeaderGroundGestureSalut",
+      "category": "ground"
     }
   ]
 }
