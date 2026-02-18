@@ -268,6 +268,126 @@ mod tests {
     }
 
     #[test]
+    fn fallback_integration_on_unknown_outcome_enqueues_request_with_24k_audio() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
+            raw_text: "garbled".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let audio_24k = vec![11, 22, -33, 44, -55, 66, 77, -88];
+        orchestrator
+            .on_ptt_start(
+                RecipientClass::ATC,
+                "[\"request takeoff\",\"[unk]\"]".to_string(),
+            )
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&audio_24k);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback);
+
+        let fallback = fallback_rx
+            .try_recv()
+            .expect("fallback request should be enqueued");
+        assert_eq!(fallback.audio_24k, audio_24k);
+        assert_eq!(fallback.context.recipient_class, RecipientClass::ATC);
+        assert!(
+            !fallback.context.session_id.is_empty(),
+            "session id should be set"
+        );
+        assert!(
+            fallback_rx.try_recv().is_err(),
+            "exactly one fallback request should be enqueued"
+        );
+    }
+
+    #[test]
+    fn fallback_integration_on_overloaded_outcome_triggers_fallback() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Overloaded)]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::Tanker, "[]".to_string())
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[1, 2, 3, 4]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback);
+
+        let fallback = fallback_rx
+            .try_recv()
+            .expect("fallback request should be enqueued");
+        assert_eq!(fallback.context.recipient_class, RecipientClass::Tanker);
+    }
+
+    #[test]
+    fn fallback_integration_on_timeout_outcome_triggers_fallback() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Timeout)]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::AWACS, "[]".to_string())
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[10, 20, 30, 40]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback);
+
+        let fallback = fallback_rx
+            .try_recv()
+            .expect("fallback request should be enqueued");
+        assert_eq!(fallback.context.recipient_class, RecipientClass::AWACS);
+    }
+
+    #[test]
+    fn fallback_integration_no_fallback_on_intent_outcome() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.ATC_REQUEST_TAKEOFF".to_string(),
+            confidence: 0.95,
+            raw_text: "request takeoff".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(
+                RecipientClass::ATC,
+                "[\"request takeoff\",\"[unk]\"]".to_string(),
+            )
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[3, 6, 9, 12]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.ATC_REQUEST_TAKEOFF".to_string())
+        );
+        assert!(
+            fallback_rx.try_recv().is_err(),
+            "fallback channel should stay empty for resolved intent"
+        );
+    }
+
+    #[test]
     fn intent_outcome_dispatches_resolved_id() {
         let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
             id: "ignored-by-orchestrator".to_string(),
