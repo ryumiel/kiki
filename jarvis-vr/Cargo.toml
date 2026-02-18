@@ -8,6 +8,7 @@ naval_aviation_core = { package = "naval-aviation-core", path = ".." }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["sync"] }
+log = "0.4"
 
 [target.'cfg(windows)'.dependencies.vr-compositor]
 path = "../vr-compositor"
