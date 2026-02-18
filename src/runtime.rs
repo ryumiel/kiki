@@ -15,6 +15,7 @@ use crate::adapters::vaicom::state::{detect_new_mission, MissionIdentity};
 use crate::api::{run_http_server, StreamBroadcaster};
 use crate::checklists::runner::ChecklistEngine;
 use crate::core::context_v2::{update_phase_v2, ContextSnapshotV2};
+use crate::core::intents::catalog::IntentCatalog;
 use crate::contracts::{
     OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse, CONTRACT_VERSION,
 };
@@ -90,10 +91,14 @@ impl CoreRuntime {
         snapshot.phase = phase;
         snapshot.phase_confidence = confidence;
 
+        let catalog = Arc::new(IntentCatalog::load_default().unwrap_or_else(|_| {
+            IntentCatalog::load(std::path::Path::new("nonexistent")).unwrap()
+        }));
+
         Self {
             ingest,
             rules: RuleEngine::new(),
-            tool_bridge: ToolBridge::new(),
+            tool_bridge: ToolBridge::new(catalog),
             checklist_engine: ChecklistEngine::new(),
             overlay: Overlay::with_sender(overlay_tx),
             audio_playback: None,

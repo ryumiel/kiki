@@ -1,10 +1,10 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::contracts;
-use crate::core::comms::intents::{find_comm_intent_by_id, CommIntent, CommIntentCategory};
+use crate::core::intents::catalog::{IntentCatalog, IntentEntry};
 use crate::core::world_model::{ActiveTx, ToolValidationContext};
-use crate::vaicom::intents::category_to_reccat;
 
 pub struct SystemConfig {
     pub kill_switch_enabled: bool,
@@ -33,13 +33,15 @@ impl Default for SystemConfig {
 pub struct ToolBridge {
     config: SystemConfig,
     last_execution: HashMap<String, Instant>,
+    catalog: Arc<IntentCatalog>,
 }
 
 impl ToolBridge {
-    pub fn new() -> Self {
+    pub fn new(catalog: Arc<IntentCatalog>) -> Self {
         Self {
             config: SystemConfig::default(),
             last_execution: HashMap::new(),
+            catalog,
         }
     }
 
@@ -92,7 +94,7 @@ impl ToolBridge {
         ctx: &ToolValidationContext,
         request: &contracts::ToolRequest,
     ) -> Option<String> {
-        let intent = match find_comm_intent_by_id(&request.intent) {
+        let intent = match self.catalog.find_by_id(&request.intent) {
             Some(intent) => intent,
             None => return Some("INTENT_UNKNOWN".to_string()),
         };
@@ -103,7 +105,7 @@ impl ToolBridge {
 
         let input = resolve_input_source(request, ctx);
 
-        if intent.category == CommIntentCategory::Ground {
+        if intent.category.as_deref() == Some("ground") {
             if input != InputSource::Ics {
                 return Some("WRONG_INPUT".to_string());
             }
@@ -129,7 +131,7 @@ impl ToolBridge {
     fn validate_with_recipient(
         &self,
         ctx: &ToolValidationContext,
-        intent: &CommIntent,
+        intent: &IntentEntry,
         recipient_name: &str,
     ) -> Option<String> {
         let recipient = ctx
@@ -142,7 +144,7 @@ impl ToolBridge {
             None => return Some("RECIPIENT_NOT_AVAILABLE".to_string()),
         };
 
-        if !is_category_compatible(intent.category, recipient_category) {
+        if !is_category_compatible(intent.category.as_deref(), recipient_category) {
             return Some("RECIPIENT_MISMATCH".to_string());
         }
 
@@ -158,7 +160,7 @@ impl ToolBridge {
     fn validate_from_active_radio(
         &self,
         ctx: &ToolValidationContext,
-        intent: &CommIntent,
+        intent: &IntentEntry,
     ) -> Option<String> {
         if ctx.recipients_on_active_freq.is_empty() {
             return Some("FREQ_NO_RECIPIENT".to_string());
@@ -167,7 +169,7 @@ impl ToolBridge {
         let compatible = ctx
             .recipients_on_active_freq
             .iter()
-            .any(|(_, category)| is_category_compatible(intent.category, category));
+            .any(|(_, category)| is_category_compatible(intent.category.as_deref(), category));
 
         if !compatible {
             return Some("RECIPIENT_MISMATCH".to_string());
@@ -252,7 +254,15 @@ impl ToolBridge {
 
 impl Default for ToolBridge {
     fn default() -> Self {
-        Self::new()
+        let catalog = Arc::new(
+            IntentCatalog::load(std::path::Path::new("intent_definitions"))
+                .or_else(|_| IntentCatalog::load(std::path::Path::new("../intent_definitions")))
+                .or_else(|_| IntentCatalog::load(std::path::Path::new("../../intent_definitions")))
+                .unwrap_or_else(|_| {
+                    IntentCatalog::load(std::path::Path::new("nonexistent")).unwrap()
+                }),
+        );
+        Self::new(catalog)
     }
 }
 
@@ -296,14 +306,35 @@ fn recipient_from_payload(request: &contracts::ToolRequest) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
-fn is_category_compatible(intent_category: CommIntentCategory, vaicom_reccat: &str) -> bool {
-    category_to_reccat(intent_category).eq_ignore_ascii_case(vaicom_reccat)
+fn is_category_compatible(intent_category: Option<&str>, vaicom_reccat: &str) -> bool {
+    match intent_category {
+        Some("tanker") => "Tanker".eq_ignore_ascii_case(vaicom_reccat),
+        Some("awacs") => "AWACS".eq_ignore_ascii_case(vaicom_reccat),
+        Some("atc") => "ATC".eq_ignore_ascii_case(vaicom_reccat),
+        Some("carrier") => "ATC".eq_ignore_ascii_case(vaicom_reccat),
+        Some("wingman") => "Flight".eq_ignore_ascii_case(vaicom_reccat),
+        Some("ground") => "Crew".eq_ignore_ascii_case(vaicom_reccat),
+        Some("jtac") => "JTAC".eq_ignore_ascii_case(vaicom_reccat),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::world_model::ActiveTx;
+
+    fn make_bridge() -> ToolBridge {
+        let catalog = Arc::new(
+            IntentCatalog::load(std::path::Path::new("intent_definitions"))
+                .or_else(|_| IntentCatalog::load(std::path::Path::new("../intent_definitions")))
+                .or_else(|_| IntentCatalog::load(std::path::Path::new("../../intent_definitions")))
+                .unwrap_or_else(|_| {
+                    IntentCatalog::load(std::path::Path::new("nonexistent")).unwrap()
+                }),
+        );
+        ToolBridge::new(catalog)
+    }
 
     fn make_request(intent: &str) -> contracts::ToolRequest {
         contracts::ToolRequest {
@@ -349,7 +380,7 @@ mod tests {
 
     #[test]
     fn unknown_intent_is_blocked_as_intent_unknown() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::Radio(0), &[], &[], &[], Some(false));
         let request = make_request("UNKNOWN.INTENT");
 
@@ -361,7 +392,7 @@ mod tests {
 
     #[test]
     fn agent_valid_recipient_with_matching_category_executes() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(
             ActiveTx::None,
             &[265_000],
@@ -380,7 +411,7 @@ mod tests {
 
     #[test]
     fn agent_unknown_recipient_is_blocked() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(
             ActiveTx::None,
             &[265_000],
@@ -402,7 +433,7 @@ mod tests {
 
     #[test]
     fn agent_recipient_with_wrong_category_is_blocked() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(
             ActiveTx::None,
             &[251_000],
@@ -425,7 +456,7 @@ mod tests {
 
     #[test]
     fn agent_recipient_with_no_radio_tuned_is_blocked() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(
             ActiveTx::None,
             &[251_000],
@@ -444,7 +475,7 @@ mod tests {
 
     #[test]
     fn desktop_ptt_active_freq_match_and_category_match_executes() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(
             ActiveTx::Radio(1),
             &[265_000],
@@ -462,7 +493,7 @@ mod tests {
 
     #[test]
     fn desktop_ptt_active_with_no_recipient_is_blocked() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::Radio(0), &[251_000], &[], &[], Some(false));
         let request = make_request("COMMS.ATC_INBOUND");
 
@@ -477,7 +508,7 @@ mod tests {
 
     #[test]
     fn desktop_ptt_active_with_category_mismatch_is_blocked() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(
             ActiveTx::Radio(0),
             &[251_000],
@@ -498,7 +529,7 @@ mod tests {
 
     #[test]
     fn desktop_without_ptt_is_blocked() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::None, &[251_000], &[], &[], Some(false));
         let request = make_request("COMMS.ATC_INBOUND");
 
@@ -513,7 +544,7 @@ mod tests {
 
     #[test]
     fn jester_on_ics_executes() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::Ics, &[], &[], &[], Some(false));
         let request = make_request("JESTER.RADAR_TWS");
 
@@ -525,7 +556,7 @@ mod tests {
 
     #[test]
     fn jester_on_radio_is_blocked_wrong_input() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::Radio(0), &[251_000], &[], &[], Some(false));
         let request = make_request("JESTER.RADAR_TWS");
 
@@ -537,7 +568,7 @@ mod tests {
 
     #[test]
     fn ground_on_ics_with_weight_on_wheels_executes() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::Ics, &[], &[], &[], Some(true));
         let request = make_request("COMMS.GROUND_POWER_ON");
 
@@ -549,7 +580,7 @@ mod tests {
 
     #[test]
     fn ground_on_ics_when_airborne_is_blocked() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::Ics, &[], &[], &[], Some(false));
         let request = make_request("COMMS.GROUND_POWER_ON");
 
@@ -561,7 +592,7 @@ mod tests {
 
     #[test]
     fn ground_on_radio_is_blocked_wrong_input() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::Radio(0), &[251_000], &[], &[], Some(true));
         let request = make_request("COMMS.GROUND_POWER_ON");
 
@@ -573,7 +604,7 @@ mod tests {
 
     #[test]
     fn cli_context_bypasses_validation() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::None, &[], &[], &[], Some(false));
         let request = make_request_with_context("COMMS.ATC_INBOUND", "cli");
 
@@ -585,7 +616,7 @@ mod tests {
 
     #[test]
     fn checklist_intents_remain_allowed() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::None, &[], &[], &[], Some(false));
         let request = make_request("CHK.LANDING");
 
@@ -596,7 +627,7 @@ mod tests {
 
     #[test]
     fn system_kill_switch_behavior_is_unchanged() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         bridge.set_kill_switch(true);
         let ctx = test_ctx(ActiveTx::Radio(0), &[], &[], &[], Some(false));
         let request = make_request("SYS.RESET_SEAT_POSITION");
@@ -612,7 +643,7 @@ mod tests {
 
     #[test]
     fn system_cooldown_behavior_is_unchanged() {
-        let mut bridge = ToolBridge::new();
+        let mut bridge = make_bridge();
         let ctx = test_ctx(ActiveTx::Radio(0), &[], &[], &[], Some(false));
 
         let response1 = bridge.execute(&ctx, make_request("SYS.TOGGLE_PERF_OVERLAY"));
