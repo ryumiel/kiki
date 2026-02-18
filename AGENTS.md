@@ -18,7 +18,13 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
      - **App (GUI + Core)**: `npm run tauri dev` in `launcher/` (starts unified runtime).
      - **Agent Service**: `npm run dev` in `agent-service/`.
      - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
+     - **Run with Vosk recognition** (requires libvosk.dll in PATH):
+       ```cmd
+       set PATH=%PATH%;third_party\vosk-win64-0.3.45
+       cargo run --bin naval-aviation-core --features vosk-recognition
+       ```
      - **OpenXR Layer**: `cmake --preset default && cmake --build --preset release` (from `openxr-layer/`).
+- **Vosk Model Setup**: Download `vosk-model-small-en-us-0.15` to `third_party/vosk-model-small-en-us-0.15/`. Set `VOSK_MODEL_PATH` env var for tests.
 - **Configuration**: Use the CLI to manage settings and API keys:
      - **List all config keys**: `cargo run --bin naval-aviation-core -- config list`
      - **Set xAI API key**: `cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key`
@@ -51,6 +57,8 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 
 ## Where to find things (repo map)
 - `src/core/`: Domain logic, context management, and rule evaluation.
+    - `speech/`: Local Vosk-based speech recognition and fallback orchestration.
+    - `intents/`: Dynamic intent catalog and definition management.
 - `src/api/`: HTTP and WebSocket servers for IPC.
 - `src/adapters/`: External integrations (DCS-BIOS, VAICOM, DCS-Lua).
 - `src/cli/`: Headless CLI entry point.
