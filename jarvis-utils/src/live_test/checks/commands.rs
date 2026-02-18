@@ -258,13 +258,30 @@ impl CommandCheck {
     }
 
     pub fn intent_to_reccat(intent: &str) -> &'static str {
-        use naval_aviation_core::comms::intents::COMM_INTENTS;
+        use naval_aviation_core::intents::IntentCatalog;
 
-        COMM_INTENTS
-            .iter()
-            .find(|i| i.id == intent)
-            .map(|i| category_to_reccat(i.category))
-            .unwrap_or("Other")
+        match IntentCatalog::load_default() {
+            Ok(catalog) => {
+                catalog
+                    .find_by_id(intent)
+                    .and_then(|entry| entry.category.as_deref())
+                    .and_then(|cat| {
+                        // Map category string to reccat
+                        match cat {
+                            "tanker" => Some("Tanker"),
+                            "awacs" => Some("AWACS"),
+                            "atc" => Some("ATC"),
+                            "carrier" => Some("ATC"),
+                            "wingman" => Some("Flight"),
+                            "ground" => Some("Crew"),
+                            "jtac" => Some("JTAC"),
+                            _ => None,
+                        }
+                    })
+                    .unwrap_or("Other")
+            }
+            Err(_) => "Other",
+        }
     }
 }
 
