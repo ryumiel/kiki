@@ -122,6 +122,11 @@ impl RecognizerBackend for NoopBackend {
     }
 }
 
+#[cfg(windows)]
+struct VrHandleState(Arc<jarvis_vr::VrOverlayHandle>);
+
+struct PreviewProcess(Mutex<Option<std::process::Child>>);
+
 #[cfg(feature = "vosk-recognition")]
 fn create_recognizer_backend() -> Box<dyn RecognizerBackend> {
     let model_path = naval_aviation_core::config_registry::resolve_vosk_model_path();
@@ -614,6 +619,25 @@ fn launch_preview_config(_app: AppHandle) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
+#[tauri::command]
+fn update_vr_preview(
+    state: State<'_, VrHandleState>,
+    settings: jarvis_vr::VrSettings,
+) -> Result<(), String> {
+    state
+        .0
+        .send(jarvis_vr::handle::VrCommand::UpdateSettings(settings))
+        .map_err(|e| format!("Failed to send VR settings: {}", e))
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn update_vr_preview(settings: jarvis_vr::VrSettings) -> Result<(), String> {
+    let _ = settings;
+    Err("VR overlay is only supported on Windows".to_string())
+}
+
 #[tauri::command]
 fn get_core_health(_state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!({
@@ -973,7 +997,8 @@ fn main() {
                     .map(|s| s.vr.clone())
                     .unwrap_or_default();
 
-                let vr_handle = jarvis_vr::VrOverlayHandle::new(&vr_settings);
+                let vr_handle = Arc::new(jarvis_vr::VrOverlayHandle::new(&vr_settings));
+                app.manage(VrHandleState(vr_handle.clone()));
 
                 let mut overlay_rx = overlay_tx.subscribe();
                 tauri::async_runtime::spawn(async move {
@@ -1463,6 +1488,7 @@ fn main() {
                 agent_connected,
                 vosk_pipeline,
             });
+            app.manage(PreviewProcess(Mutex::new(None)));
 
             let state = app.state::<AppState>();
             let _ = state.bridge_client.clone();
@@ -1512,6 +1538,7 @@ fn main() {
             settings::save_settings,
             launch_preview,
             launch_preview_config,
+            update_vr_preview,
             audio::devices::get_input_devices,
             audio::devices::get_output_devices,
             show_window,
