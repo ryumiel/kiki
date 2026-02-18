@@ -9,7 +9,6 @@
 use crate::live_test::expectations::CommandTest;
 use crate::live_test::results::CheckResult;
 use crate::vaicom::client::VaicomClient;
-use crate::vaicom::intents::category_to_reccat;
 use crate::vaicom::intents::INTENT_TO_VAICOM;
 use crate::vaicom::protocol::RadioEvent;
 use crate::vaicom::VAICOM_EVENTS_PORT;

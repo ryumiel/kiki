@@ -14,18 +14,20 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
-//! use naval_aviation_core::vaicom::jester::{JesterController, match_intent};
+//! ```no_run
+//! use naval_aviation_core::vaicom::{VaicomClient, jester::JesterController};
 //! use std::sync::Arc;
 //!
-//! let client = Arc::new(VaicomClient::new().await?);
+//! # tokio::runtime::Runtime::new().unwrap().block_on(async {
+//! let client = Arc::new(VaicomClient::new().await.unwrap());
 //! let controller = JesterController::new(client);
 //!
 //! // From voice: "set radar to track while scan"
-//! controller.execute_from_voice("track while scan").await?;
+//! controller.execute_from_voice("track while scan").await.unwrap();
 //!
 //! // Direct command
-//! controller.set_silenced(true).await?;
+//! controller.set_silenced(true).await.unwrap();
+//! # });
 //! ```
 //!
 //! # Sprint Status
