@@ -1,4 +1,5 @@
-use crate::comms::intents::{CommIntentCategory, COMM_INTENTS};
+use crate::core::comms::{CommIntentCategory, COMM_INTENTS};
+use crate::core::intents::IntentCatalog;
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::radio::VaicomRadioState;
 use crate::vaicom::recipients::RecipientRegistry;
@@ -685,7 +686,8 @@ mod tests {
 
     #[test]
     fn test_intent_mapping_completeness() {
-        for intent in COMM_INTENTS {
+        let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
+        for intent in catalog.get_all() {
             let mapping = INTENT_TO_VAICOM.iter().find(|(id, _, _)| *id == intent.id);
             assert!(
                 mapping.is_some(),
@@ -697,11 +699,12 @@ mod tests {
 
     #[test]
     fn test_vaicom_mappings_have_comm_intents() {
+        let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
         for (id, _, _) in INTENT_TO_VAICOM {
-            let exists = COMM_INTENTS.iter().any(|i| i.id == *id);
+            let exists = catalog.get_all().iter().any(|i| i.id == *id);
             assert!(
                 exists,
-                "VAICOM mapping ID {} does not exist in COMM_INTENTS",
+                "VAICOM mapping ID {} does not exist in intent catalog",
                 id
             );
         }
@@ -892,12 +895,14 @@ mod tests {
 
     #[test]
     fn test_atc_intents_have_atc_category() {
-        for intent in COMM_INTENTS {
+        let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
+        for intent in catalog.get_all() {
             if intent.id.starts_with("COMMS.ATC_") {
+                // IntentEntry.category is Option<String>, so we check the string value
                 assert_eq!(
-                    intent.category,
-                    CommIntentCategory::Atc,
-                    "ATC intent {} should have Atc category",
+                    intent.category.as_deref(),
+                    Some("atc"),
+                    "ATC intent {} should have 'atc' category",
                     intent.id
                 );
             }
@@ -910,3 +915,6 @@ mod tests {
         assert_eq!(reccat, "ATC");
     }
 }
+
+
+
