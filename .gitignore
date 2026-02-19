@@ -48,3 +48,9 @@ openxr-layer/src/compile_flags.txt
 
 # Lock files (optional - team decision)
 # package-lock.json
+
+# Oh-My-ClaudeCode
+.omc
+
+# Claude Code
+.claude

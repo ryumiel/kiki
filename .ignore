@@ -9,3 +9,9 @@
 # Vosk speech recognition should be readable from Agent  (downloaded separately)
 !third_party/vosk-win64-*/
 !third_party/vosk-model-*/
+
+# Oh-My-ClaudeCode
+!.omc
+
+# Claude Code
+!.claude
