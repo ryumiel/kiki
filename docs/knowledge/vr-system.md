@@ -1,0 +1,177 @@
+# VR System Knowledge
+
+## Overview
+
+The VR overlay system renders HUD widgets (subtitle, comms card, checklist) onto a virtual
+cylinder inside DCS World using an OpenXR implicit API layer. The Rust compositor
+(`vr-compositor/`) owns atlas generation and shared-memory publishing; the C++ OpenXR layer
+(`openxr-layer/`) reads that shared memory and injects textured quads into every `xrEndFrame`
+call. The Tauri desktop runtime (`jarvis-vr/`) sits between Core events and the compositor,
+translating `OverlayPayload` messages into zone-aware widget state.
+
+## Key Learnings
+
+### 1. Triple-Buffer Shared-Memory Protocol
+
+The SHM segment `Local\JarvisVROverlay` uses a lock-free SPSC triple-buffer. The producer
+(VrBridge) atomically swaps the ready index with `AcqRel`; the consumer (OpenXR layer preview)
+swaps `read_index` back on acquire.
+
+- **Critical**: the consumer must map with `FILE_MAP_ALL_ACCESS`, not `FILE_MAP_READ`. The
+  triple-buffer swap writes `read_index` back into shared memory; a read-only mapping causes
+  an access violation on the atomic store.
+- Use `std::ptr::read_volatile` / `write_volatile` for the heartbeat counter so the compiler
+  cannot optimize away cross-process reads.
+- Protocol structs must be `#[repr(C)]`; use `offset_of!` tests to catch ABI drift immediately.
+  `WidgetEntry` is always 40 bytes; `LayoutDescriptor` is 1288 bytes (v2: added
+  `cylinder_radius_m: f32` at offset 4). A compile-time size assertion lives in `protocol.rs`.
+- Schema contract: `contracts/vr-overlay-shmem.schema.json`; IPC docs: `docs/ipc/vr-overlay-shmem.md`.
+- Code: `vr-compositor/src/shmem.rs`, `vr-compositor/src/protocol.rs`
+
+### 2. Atlas Generation and Shelf Packing
+
+The atlas is always fully cleared and re-rendered on every state change (no incremental
+reclamation). A shelf-packer (`cursor_x`, `cursor_y`, `shelf_height`, fixed gap) lays out
+cards/checklists; `AtlasRect::default()` is a non-panicking out-of-space sentinel.
+
+- Each widget is rendered into a temporary `IWICBitmap` (PBGRA/BGRA), then channel-swapped
+  into the RGBA atlas. This keeps the DirectWrite/Direct2D/WIC pipeline linear.
+- `IWICBitmapSource::CopyPixels` takes `&mut [u8]`; `IWICBitmapFrameEncode::WritePixels`
+  takes `&[u8]` — no explicit buffer-size argument in windows 0.58 bindings.
+- `windows = 0.58` coexists with `egui/eframe 0.33` without compile conflicts.
+- `vr-compositor/Cargo.toml` does NOT use workspace deps; specify versions inline.
+- Code: `vr-compositor/src/atlas.rs`, `vr-compositor/src/theme.rs`
+
+### 3. Zone Layout and Cylinder Math
+
+Widgets are placed on a 3×3 anchor grid mapped to cylindrical coordinates. `compute_layout()`
+in `vr-compositor/src/zone_layout.rs` is a pure function taking config and returning placement
+structs.
+
+- Clamp widget widths to `PI * radius` (half-cylinder arc) to prevent extreme tangent-slice
+  yaw spans.
+- `Quat::from_rotation_arc(Vec3::Z, -position.normalize())` orients tangent slices so normals
+  point back to the cylinder center.
+- MiddleLeft/MiddleRight use ×1.4 horizontal scale to match ±35° vs ±25° spread (design doc
+  specifies this ratio).
+- Stacking uses `HashMap<AnchorZone, ZoneState>` with per-zone vertical/horizontal cursors.
+- Height scaling uses `radius_m / 1.5` so a 0.3m default height scales proportionally.
+- Design doc: `docs/design/VrWidgetZoneLayout.md`
+
+### 4. VrBridge Zone State and Full Re-Render
+
+`VrBridge` (`jarvis-vr/src/vr_bridge.rs`) holds per-widget-kind `ZoneState` with FIFO
+eviction and auto-dismiss. On every update it calls `full_render()`: clear atlas → render
+widgets → compute zone placements → publish to SHM + bump heartbeat.
+
+- The borrow checker prevents simultaneous `&self` (zone iteration) + `&mut self` (atlas
+  render). Fix: extract `render_widget_to_atlas(atlas, widget, style)` as a free function.
+- `update_settings()` must mutate fields in-place; never reconstruct `ShmProducer` inside it
+  (that would break the existing SHM segment handle).
+- Latest-wins coalescing for `VrCommand::UpdateSettings`: drain the command queue, apply
+  intermediate `Payload` messages immediately, call `update_settings()` once with the latest.
+- When DCS has been offline >5s (no `update()` call), `update_settings()` injects mock widgets
+  from `jarvis-vr/src/mock_data.rs` to keep the preview meaningful.
+- `VrOverlay` contains COM interfaces (`IWICImagingFactory`) which are `!Send`. Create it
+  inside the spawned thread; only move `VrSettings` (Clone + Send) across the boundary.
+- Code: `jarvis-vr/src/vr_bridge.rs`, `jarvis-vr/src/vr_overlay.rs`, `jarvis-vr/src/handle.rs`
+
+### 5. VrCommand Channel and Tauri State
+
+`VrOverlayHandle` uses `mpsc::SyncSender<VrCommand>` where `VrCommand` is either
+`Payload(OverlayPayload)` or `UpdateSettings(VrSettings)`.
+
+- Wrap `VrOverlayHandle` in `Arc<VrOverlayHandle>` so both the Tauri managed state
+  (`VrHandleState`) and the broadcast forwarding task share the same handle.
+- `update_vr_preview` Tauri command is `#[cfg(windows)]`-gated; non-Windows returns an error
+  string. Two `#[cfg]` variants avoids needing `VrHandleState` type on non-Windows.
+- `PreviewProcess(Mutex<Option<std::process::Child>>)` tracks the preview binary PID
+  cross-platform.
+- Code: `src/ui-desktop/main.rs` (VrHandleState, PreviewProcess, update_vr_preview)
+
+### 6. OpenXR Layer (C++/CMake)
+
+The layer DLL implements `xrNegotiateLoaderApiLayerInterface` and intercepts `xrEndFrame` to
+inject overlay quad layers in VIEW space.
+
+- `static_assert(std::atomic_ref<uint8_t>::is_always_lock_free)` compiles and passes on MSVC
+  x64; confirms single-byte atomics are lock-free for the triple-buffer consumer.
+- Protocol struct sizes verified via `static_assert` in C++: ShmHeader=32, WidgetEntry=40,
+  LayoutDescriptor=1288, AtlasHeader=16.
+- MSVC `cl.exe` does not support `_Static_assert` in C mode without `/C11`. Use the
+  `typedef char` trick: `typedef char size_check[(sizeof(S) == N) ? 1 : -1];`
+- `cbindgen` cannot generate `AtomicU8` bindings; replace with `uint8_t` in the header
+  manually with a comment explaining volatile read/write semantics.
+- Atlas upload in `xrEndFrame` follows: Acquire → Wait → `UpdateSubresource` → Release using
+  session-resolved function pointers (not direct OpenXR imports, to avoid unresolved symbols).
+- The combined-layer array is pre-allocated at session init (`maxLayerCount` bounded) so
+  `xrEndFrame` never allocates at frame time.
+- DCS detection: permissive check on `applicationName` AND executable filename via
+  `GetModuleFileNameW`; gated by `std::atomic_bool g_active`.
+- Installation: HKLM `SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit` DWORD 0=enabled, 1=disabled.
+- Build: `cmake --preset default && cmake --build --preset release` from `openxr-layer/`
+- Code: `openxr-layer/src/layer.cpp`, `openxr-layer/src/overlay_renderer.cpp`,
+  `openxr-layer/src/shmem_reader.h`
+
+### 7. Overlay Channel Ownership
+
+The internal `overlay_tx` broadcast channel carries `OverlayPayload` (not JSON strings). The
+WS protocol layer handles JSON serialization/deserialization at the network boundary.
+
+- VAICOM and DCS-Lua adapters are pure information sources; the Core is the sole overlay
+  producer via `Overlay::render_subtitle()`.
+- The radio message task only needs `overlay_tx.clone()` — no `CoreRuntime` write lock
+  required. `broadcast::Sender` is Clone and its `send()` is O(1) non-blocking.
+- Code: `src/core/runtime.rs` (overlay_tx, radio_message_tx)
+
+### 8. Live Preview and Config
+
+The preview binary (`vr-compositor/src/bin/preview.rs`) has three modes: default SHM consumer,
+`--standalone` (local atlas, no SHM), and `--headless --output <path>` (PNG export). The
+`--config-preview` mode was removed; unified to the single `JarvisVROverlay` SHM segment.
+
+- Config-driven path: JSON → `SettingsFile` → `VrPreviewConfig` → `StyleConfig` via
+  `ThemePreset + StyleOverrides` → `render_*_styled()` → `compute_zone_placements()`.
+- `useDebounce` / `useDebouncedCallback` hooks in the React settings panel debounce slider
+  changes before invoking `update_vr_preview` (300ms).
+- Draft/Saved indicator uses `JSON.stringify` deep comparison of `settings` vs
+  `savedSettingsRef.current`. On unmount while Live Preview is active, revert to saved
+  settings via `invoke("update_vr_preview", { settings: savedSettingsRef.current })`.
+- Code: `vr-compositor/src/bin/preview.rs`, `vr-compositor/src/config.rs`,
+  `launcher/src/components/settings/VrOverlaySettings.tsx`,
+  `launcher/src/hooks/useDebounce.ts`
+
+## Common Pitfalls
+
+1. **Read-only SHM mapping** — always use `FILE_MAP_ALL_ACCESS` for the triple-buffer consumer
+   because it writes `read_index` back to shared memory. Read-only mapping causes a segfault
+   on the atomic store, not a clean error.
+
+2. **COM objects are `!Send`** — never move `VrOverlay` or any `IWICImagingFactory` handle
+   across threads. Create inside the worker thread; pass only `VrSettings` (Clone + Send).
+
+3. **Borrow checker in full_render** — simultaneous iteration over zone state (`&self`) and
+   calling atlas render (`&mut self`) is rejected. Extract the render call to a free function
+   that takes explicit `&mut Atlas` and `&Widget` parameters.
+
+4. **Protocol version bump discipline** — adding a field to `LayoutDescriptor` shifts the
+   `widgets` array offset. Always bump `SHM_VERSION`, update `cbindgen.toml` size comment,
+   update the JSON schema, and recompile both producer and consumer.
+
+5. **cbindgen warnings** — non-pub constants and string literals produce warnings; they are
+   harmless. `AtomicU8` fields must be manually replaced with `uint8_t` in the generated
+   header.
+
+6. **vr-compositor has no naval-aviation-core dependency** — keep it strictly standalone.
+   Duplicate `VrPreviewConfig` / `anchor_from_str` / `theme_preset_from_str` rather than
+   introducing a cross-crate dependency.
+
+7. **Zone reset clears widgets** — `update_settings()` resets all zone states. When DCS is
+   online this is intentional (real payloads repopulate). When offline, inject mock data
+   immediately after the reset to keep the preview visible.
+
+## Related Docs
+
+- [VR Overlay Shared Memory IPC](../ipc/vr-overlay-shmem.md)
+- [VR Widget Zone Layout Design](../design/VrWidgetZoneLayout.md)
+- [Architecture Overview](../arch/overview.md)

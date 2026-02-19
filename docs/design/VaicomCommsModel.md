@@ -1,6 +1,7 @@
 # Design: VAICOM Comms Model (Radios, Recipients, Events)
 
-> **Status:** Accepted
+> **Status:** Implemented
+> **Implementation:** `src/adapters/vaicom/` (protocol, state, recipients, events)
 > **Priority:** HIGH
 > **Component:** src/adapters/vaicom, src/runtime.rs, contracts/
 

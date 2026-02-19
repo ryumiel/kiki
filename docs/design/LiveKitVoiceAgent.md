@@ -1,6 +1,7 @@
 # Design: LiveKit Voice Agent with xAI Grok
 
-> **Status:** Approved
+> **Status:** Implemented
+> **Implementation:** `agent-service/src/livekit/` (xAI Grok Realtime integration)
 > **Priority:** HIGH
 > **Component:** agent-service/src/livekit/
 

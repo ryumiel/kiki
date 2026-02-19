@@ -1,6 +1,7 @@
 # Design: System Actions
 
-> **Status:** Approved
+> **Status:** Implemented
+> **Implementation:** `src/core/tool_bridge.rs`, `agent-service/`
 > **Priority:** MEDIUM
 > **Component:** src/core/tool_bridge.rs, agent-service/
 

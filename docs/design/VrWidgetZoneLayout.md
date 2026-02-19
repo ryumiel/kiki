@@ -1,6 +1,7 @@
 # Design: VR Widget Zone Layout
 
-> **Status:** Draft
+> **Status:** Implemented
+> **Implementation:** `vr-compositor/src/zone_layout.rs`, `vr-compositor/src/theme.rs`
 > **Priority:** HIGH
 > **Component:** `vr-compositor/src/layout.rs`, `jarvis-vr/src/vr_bridge.rs`, `launcher/`
 

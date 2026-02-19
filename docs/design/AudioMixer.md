@@ -1,6 +1,7 @@
 # Design: Audio Mixer
 
 > **Status:** Implemented
+> **Implementation:** `src/ui-desktop/audio/mixer.rs`, `src/ui-desktop/audio/sfx.rs`
 > **Priority:** HIGH
 > **Component:** src/ui-desktop/audio/mixer.rs, src/ui-desktop/audio/sfx.rs
 
@@ -88,5 +89,4 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 
 ## References
 
-- Plan: `.sisyphus/plans/audio-mixer.md`
 - Momus review: 5 rounds, final verdict OKAY

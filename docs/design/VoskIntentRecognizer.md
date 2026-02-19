@@ -1,6 +1,7 @@
 # Design: Vosk Intent Recognizer
 
 > **Status:** Implemented
+> **Implementation:** `src/core/speech/`, `src/core/comms/`, `agent-service/`
 > **Priority:** HIGH
 > **Component:** src/core/speech, src/core/comms, agent-service/
 

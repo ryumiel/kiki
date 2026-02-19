@@ -19,3 +19,9 @@ Historical documentation preserved for reference.
 
 **Note**: These documents describe the superseded TCP-based Lua integration (port 44100).
 VAICOM PRO UDP integration (ports 33491/33492/44111) replaced this approach in January 2026.
+
+## Superseded Design Documents
+
+| Document | Description |
+|----------|-------------|
+| [VR Overlay](VROverlay.md) | SteamVR/OpenVR overlay research — superseded by OpenXR API layer (`openxr-layer/`) |

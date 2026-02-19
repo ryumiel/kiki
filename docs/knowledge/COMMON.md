@@ -1,47 +1,105 @@
-# Common Knowledge
+# Knowledge Hub
 
-Development lessons learned during Jarvis development.
+Development knowledge accumulated during Jarvis development. Each topic doc captures key
+learnings, common pitfalls, and stable patterns confirmed across multiple sessions.
 
-## VAICOM PRO Integration
+## Topic Docs
 
-> **Full Documentation**: See [VAICOM Integration Docs](../vaicom/README.md) for comprehensive VAICOM PRO documentation including protocol architecture, patching, testing, and troubleshooting.
+| Doc | What it covers |
+|-----|---------------|
+| [VR System](vr-system.md) | VR compositor, SHM protocol, OpenXR layer, VrBridge pipeline, widget layout |
+| [Audio & PTT](audio-and-ptt.md) | CPAL capture, PTT bridge, audio streaming protocol, xAI Realtime API |
+| [VAICOM & DCS Integration](vaicom-and-dcs.md) | VAICOM PRO protocol, state assembly, radio gating, DCS-BIOS telemetry |
+| [Jester RIO](jester-rio.md) | Jester command sequences, intent matching, state awareness, AIRIO integration |
+| [Launcher, Settings & Toolchain](launcher-and-toolchain.md) | Tauri 2 patterns, config registry, app data dirs, CI caching, rust-lld, doc validation |
 
-Quick reference:
-- **Ports**: 33491 (commands), 33492 (state), 44111 (events)
-- **Location**: `src/adapters/vaicom/`
-- **Tools**: `vaicom-patcher` binary, `vaicom-live-test` binary (in `jarvis-utils`)
+## Quick Reference
 
-## Windows Development
+### Ports
 
-### Rust Toolchain
+| Port | Service | Direction |
+|------|---------|-----------|
+| 7200 | Core WebSocket (IPC) | Agent ↔ Core |
+| 7201 | Core HTTP REST API | Client → Core |
+| 7210 | Agent Service WebSocket | Core → Agent |
+| 8080 | Agent Service Audio WebSocket | Launcher → Agent |
+| 44100 | DCS Lua TCP | Core ↔ DCS |
+| 5010 | DCS-BIOS UDP multicast (239.255.50.10) | DCS → Core |
+| 33491 | VAICOM commands | Core → VAICOM |
+| 33492 | VAICOM state | VAICOM → Core |
+| 44111 | VAICOM events | VAICOM → Core |
 
-The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so **no VS Developer Shell is required**. Build from any terminal:
+### Key Source Paths
+
+| What | Where |
+|------|-------|
+| Tauri backend (Rust) | `src/ui-desktop/` |
+| Core domain logic | `src/core/` |
+| Config registry | `src/core/config_registry.rs` |
+| App data path resolution | `src/core/paths.rs` |
+| VAICOM adapter | `src/adapters/vaicom/` |
+| VR bridge | `jarvis-vr/src/vr_bridge.rs` |
+| VR compositor / SHM protocol | `vr-compositor/src/` |
+| OpenXR layer (C++) | `openxr-layer/src/` |
+| Launcher frontend (React) | `launcher/src/` |
+| Agent Service (Node/TS) | `agent-service/src/` |
+| Build/validation scripts | `scripts/` |
+| JSON contract schemas | `contracts/` |
+
+### Windows Toolchain
+
+`rust-lld` is configured in `.cargo/config.toml` — **no VS Developer Shell required**:
 
 ```powershell
-cargo build --workspace
+cargo build --workspace   # works from any terminal
 ```
 
-**Fallback**: If rust-lld fails (rare), use VS Developer PowerShell:
-```powershell
-$vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
-& "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-```
+Fallback (rare): see `AGENTS.md` for `vswhere.exe` + `Launch-VsDevShell.ps1` instructions.
 
 ### DCS Hook Environment
-- GameGUI environment has NO timer API
-- Use socket.gettime() for timestamps
-- Limited Lua standard library
 
-## Testing Approaches
+- GameGUI Lua has **no timer API** — use `socket.gettime()` for timestamps
+- Limited Lua standard library in the DCS hook environment
+- VAICOM Pro Application must **not** be running during live tests (Core replaces it)
 
-### Mock Server
-Location: src/adapters/vaicom/mock/
-- StateEmitter: Simulates VAICOM state on port 33492
-- CommandReceiver: Captures commands on port 33491
+### Testing Commands
 
-### Live Testing
-Location: jarvis-utils/src/live_test/
-- Requires DCS with VAICOM Lua scripts installed
-- VAICOM Pro Application must NOT be running (naval-aviation-core replaces it)
-- Checks connection, command execution, event reception
-- See [VAICOM Live Test Guide](../vaicom/testing/live-test-guide.md) for step-by-step instructions
+```bash
+cargo test --workspace          # all Rust tests
+npm test                        # agent-service (in agent-service/)
+npm run tauri dev               # launcher dev mode (in launcher/)
+powershell scripts/run-ipc-smoke.ps1   # IPC smoke test
+node scripts/validate-doc-paths.mjs   # check markdown link targets
+node scripts/validate-doc-ports.mjs   # check port references vs source
+```
+
+## Operational Notes
+
+### Port 7200 Conflict Behavior
+
+Port `7200` is the canonical Core WebSocket entry point. The service **exits immediately** if
+this port is occupied — it does not fall back to another port. This prevents unpredictable
+behavior in the two-service (Core + Agent) ecosystem.
+
+### Contract Violation Logging
+
+Core logs detailed schema validation errors for malformed IPC messages. If an `AgentEnvelope`
+fails validation against `contracts/` schemas, the error is logged with the full payload diff.
+Check Core logs first when debugging "tool not found" or silent IPC failures.
+
+### Port Conflict Detection on Startup
+
+Core checks all required UDP/TCP ports (7200, 7201, 5010, 33491, 33492, 44100, 44111) at
+startup. If any port is unavailable, the service fails immediately with a diagnostic message
+identifying which port is blocked. Use `netstat -ano | findstr :<port>` on Windows to identify
+the conflicting process.
+
+## Related Docs
+
+- [Architecture Overview](../arch/overview.md)
+- [Getting Started](../getting-started.md)
+- [VAICOM Integration](../vaicom/README.md)
+- [Core-Agent IPC](../ipc/core-agent.md)
+- [VR Overlay SHM](../ipc/vr-overlay-shmem.md)
+- [Roadmap](../roadmap/README.md)
+- [Documentation Standard](../../DOCUMENTATION.md)

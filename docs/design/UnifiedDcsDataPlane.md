@@ -1,6 +1,7 @@
 # Design: Unified DCS Data Plane (Agent-First)
 
-> **Status:** Accepted
+> **Status:** Implemented
+> **Implementation:** `src/core/context_v2.rs` (ContextSnapshotV2), `src/core/world_model.rs`
 > **Priority:** HIGH
 > **Component:** src/runtime.rs, src/api/server.rs, src/adapters/{dcs_bios,vaicom,dcs_lua}, contracts/
 

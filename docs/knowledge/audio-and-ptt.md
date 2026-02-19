@@ -1,0 +1,212 @@
+# Audio and PTT Knowledge
+
+## Overview
+
+The audio subsystem captures pilot voice via a CPAL input stream, resamples to 24 kHz mono
+PCM16, and streams to the Agent Service over a WebSocket audio bridge. The Agent Service
+forwards audio to the xAI Grok Realtime API and streams the spoken response back as binary
+PCM16 frames. A lane-based `AudioMixer` (`src/ui-desktop/audio/mixer.rs`) routes three
+concurrent audio sources — agent voice, SFX, and system samples — through a single CPAL output
+stream. PTT (push-to-talk) is handled by a multi-channel `PttHandler` polled by a gilrs
+joystick listener.
+
+## Key Learnings
+
+### 1. Lane-Based AudioMixer Architecture
+
+The mixer has exactly three fixed lanes: Agent (24 kHz PCM16 with runtime resampler), SFX
+(pre-resampled Ogg Opus loaded at startup), and System (pre-resampled voice samples decoded
+on demand). All lanes mix through a single CPAL output stream.
+
+- **Agent lane**: `SincFixedIn<f64>` resampler configured only when `device_rate != 24_000`;
+  bypass path avoids resampling overhead on native-24 kHz devices. Params: sinc_len 256,
+  f_cutoff 0.95, Linear, oversampling 256, BlackmanHarris2.
+- **SFX / System lanes**: pre-resampled at load time; the CPAL callback hot-path is a pure
+  sum+volume+clamp with no resampling.
+- Volume stored per lane in `AtomicU32` using `f32::to_bits()` for lock-free reads in the
+  callback.
+- `finish(Agent)` drains the leftover chunk with zero-pad and resets the resampler;
+  `finish(Sfx/System)` is a no-op.
+- Mixer lives inside `Arc<Mutex<AudioMixer>>`; `set_output_device` rebuilds the entire mixer
+  and reloads `SfxBank` using the new device sample rate, keeping the stable `MixerHandle`
+  sink for `CoreRuntime` across hot device changes.
+- Code: `src/ui-desktop/audio/mixer.rs`, `src/ui-desktop/audio/sfx.rs`
+
+### 2. Audio Capture and Resampling
+
+Audio capture uses a three-tier config negotiation: exact 24 kHz mono f32 → any channels at
+24 kHz → highest max rate. A `SincFixedIn` resampler converts the device's native format to
+24 kHz mono i16 inside the CPAL callback before pushing to the ring buffer.
+
+- Constants: `TARGET_SAMPLE_RATE = 24_000`, `CHUNK_SAMPLES = 480` (20 ms at 24 kHz),
+  `PREROLL_SAMPLES = 12_000` (500 ms).
+- Resampling happens **in the callback** before the ring buffer push; PTT press/release
+  methods return `Vec<i16>` directly with no additional processing.
+- `SincFixedIn` output length for a chunk does not always equal the simple ratio; pad/truncate
+  to the expected target length for deterministic tests.
+- For `f32 → i16` conversion, handle ±1.0 explicitly to guarantee saturation at -32768/32767.
+- Generic sample conversion requires `where f32: cpal::FromSample<T>` bound.
+- `cpal::SupportedStreamConfig::sample_rate()` returns `u32` directly (not a tuple `.0`).
+- Code: `src/ui-desktop/audio/capture.rs`
+
+### 3. Binary Audio Frame Protocol
+
+Audio is transmitted as binary WebSocket frames with a 6-byte fixed header:
+`msg_type u8 | sample_rate u32 LE | flags u8` followed by raw PCM16 LE payload.
+
+- Non-audio messages (tool_request, transcript, health, overlay, agent_status) remain JSON
+  text frames — the binary protocol is audio-only.
+- **Path A (uplink)**: first frame is JSON `{"type":"ptt_start","ptt_channel":...}`, subsequent
+  frames are binary (`MSG_TYPE_AUDIO_CAPTURE = 0x02`). `ptt_channel` is sent once, not
+  repeated.
+- **Path B (downlink)**: all agent audio frames are binary (`MSG_TYPE_AUDIO_DATA = 0x01`).
+- xAI delivers audio as base64; conversion to raw bytes happens once at the agent-service
+  coordinator boundary (`Buffer.from(audio, 'base64')`). Core receives raw binary.
+- The `ws` Node library auto-detects `Buffer` type and sends as a binary frame; no explicit
+  `{binary: true}` flag needed.
+- `Message::Binary` handler in Rust must appear **before** the `_ => {}` catch-all in the
+  match arms, or binary frames are silently dropped.
+- `isJsonBuffer()` heuristic: first byte `0x7b` (`{`) or `0x5b` (`[`) → JSON; otherwise
+  binary audio.
+- Code: `src/adapters/transport/binary_audio.rs`, `agent-service/src/transport/binary-audio.ts`,
+  `agent-service/src/transport/audio-ws.ts`, `src/ui-desktop/bridge/stream.rs`
+- IPC doc: `../ipc/launcher-agent-audio.md`
+
+### 4. xAI Audio Pipeline and PTT Lifecycle
+
+The PTT press-hold-release cycle drives the xAI buffer lifecycle:
+
+1. **First chunk** (`!pttActive && !isLast`): call `updateChannelContext(channel)` exactly once
+   per press (deduplication via `pttActive` flag).
+2. **Every chunk**: call `sendAudio()` to append to xAI input buffer.
+3. **Final chunk** (`isLast === true`): call `commitAndRespond()` which sends
+   `input_audio_buffer.commit` then `response.create` in order.
+4. Reset `pttActive = false` on release to enable the next press.
+
+- `input_audio_buffer.clear` is **not supported** by the xAI Realtime API — sending it causes
+  WebSocket disconnection. Do not call it.
+- xAI does not support `response.cancel` either. When a new PTT press arrives during an active
+  response, queue the commit and flush it on `response.done`.
+- `response.output_audio_transcript.done` fires even for text-only mode; `event.text` can be
+  `undefined` in that case.
+- Delta events (`response.output_audio_transcript.delta`) are incremental fragments, not
+  cumulative — accumulate until `.done`.
+- xAI-native session config: `audio.input.format: {type: "audio/pcm", rate: 24000}`,
+  `turn_detection: {type: null}` (disables VAD for PTT mode). Voice: `"Sal"`.
+- Code: `agent-service/src/livekit/xai-realtime.ts`, `agent-service/src/index.ts`
+
+### 5. Writer-Actor Pattern for BridgeClient
+
+The original `BridgeClient` held `Arc<TokioMutex<WebSocketStream>>`, causing the PTT event
+loop to hold the Mutex across async WS operations — a deadlock risk. The fix uses a persistent
+writer actor:
+
+- `BridgeClient` fields become channel-driven: `control_tx`, `audio_tx`, `writer_handle`,
+  `session_counter`.
+- The writer loop uses `tokio::select! { biased; }` — control channel (`FinalFrame`) has
+  priority over the audio channel.
+- Session-based stale-frame filtering: chunks with a `session_id` that does not match the
+  active session are discarded.
+- WS operations are wrapped with timeouts: 10s for connect, 5s per `send()`. Timeout/send
+  failures close the WS and terminate the writer task (lazy reconnect on next press).
+- `stop_audio_streaming()` is now synchronous and lock-safe: `control_tx.try_send(FinalFrame)`,
+  no `.await`, no direct WS I/O.
+- PTT press flow: call `audio_capture.on_ptt_press()` before any world-model lock; update
+  `active_tx` via watch channel (no world-model write lock in the handler).
+- Stale-event coalescing: drain the PTT event queue with `try_recv()` (last-wins) before
+  processing one final event.
+- Code: `src/ui-desktop/bridge/stream.rs`, `src/ui-desktop/bridge/README.md`
+
+### 6. PttHandler: Multi-Channel and Race Conditions
+
+`PttHandler` manages five PTT slots: `Radio1`, `Radio2`, `Ics`, `JarvisDirect`, `ReservedMp`.
+Bindings are stored as `HashMap<PttChannel, PttBinding>` with a first-press-wins policy.
+
+- **Consolidated state**: all mutable fields live in a single `PttInnerState` behind one
+  `Arc<Mutex<PttInnerState>>`, eliminating torn reads from multiple independent locks.
+- **Drop-before-send**: always drop the state lock guard before calling `try_send()` on
+  channels to prevent holding the lock during potentially blocking operations.
+- **Drain-before-listen**: `start_listening()` drains `captured_binding_rx` with `try_recv()`
+  before setting the listening channel, preventing stale bindings from previous sessions.
+- **Self-describing CapturedBinding**: the captured result carries its own `channel` field.
+  Never rely on polling shared state to reconstruct context that was already cleared by the
+  backend — the frontend guard `if (captured && ptt.listening_channel)` is a race; use
+  `captured.channel` instead.
+- **Polling fix**: always call `poll_captured_binding()` on every tick; apply the result only
+  when `captured.channel` is present (not gated on `is_listening`).
+- gilrs (`joystick.rs`): `Gilrs::new()` succeeds on Windows without connected gamepads; uses
+  a 4 ms sleep in the poll loop. Disconnect events trigger `release_all()`.
+- UUID from `gamepad.uuid()` is a `[u8; 16]` formatted manually as hyphenated hex.
+- Code: `src/ui-desktop/ptt/handler.rs`, `src/ui-desktop/ptt/joystick.rs`,
+  `src/ui-desktop/ptt/channel.rs`, `src/ui-desktop/ptt/README.md`
+
+### 7. Transcript Handling
+
+Transcripts flow: Agent Service → Core WS (`TranscriptEvent` broadcast channel) → Tauri
+`app_handle.emit("transcript-event", payload)` → React state.
+
+- **Dedup algorithm** (update-in-place): for each incoming event, search backwards for the
+  last non-final entry with the same speaker. If found, replace (concatenate delta) or mark
+  final. If not found, append.
+- Delta events are incremental fragments — accumulate until `is_final = true`.
+- `Date.now()` for React keys causes collisions when events arrive within the same millisecond;
+  use a monotonic counter instead.
+- `LogMessage` should be extracted to `lib/transcript-dedup.ts` for pure-function testing
+  without React/DOM.
+- IPC field names must be snake_case (`is_final`, `sample_rate`, `trace_id`) to match Rust
+  `#[serde(rename_all = "snake_case")]`. TypeScript internal variable names stay camelCase.
+- Silent message drops occur when using `if let Ok(envelope)` instead of `match` — always log
+  deserialization errors with a truncated raw payload (200 chars) for debuggability.
+- Code: `launcher/src/lib/transcript-dedup.ts`, `launcher/src/App.tsx`,
+  `src/core/runtime.rs` (TranscriptEvent, transcript_tx)
+
+### 8. Audio Buffer and Playback Resampling
+
+The playback path resamples 24 kHz audio to the device's native rate using `SincFixedIn` in
+480-sample chunks with a leftover buffer for partial chunks.
+
+- `flush()` and `stop()` must clear `leftover_buffer` alongside other cleanup.
+- Base64 PCM16 decoding: decode to bytes, parse `i16` via `from_le_bytes` per 2-byte chunk,
+  convert to f32 as `sample as f32 / 32768.0`.
+- The cpal output stream ring buffer uses `HeapRb` split into producer/consumer; the CPAL
+  callback pops samples and fills silence (0.0) on underrun.
+- Code: `src/ui-desktop/audio/` (deprecated `playback.rs` replaced by `mixer.rs`)
+
+## Common Pitfalls
+
+1. **`input_audio_buffer.clear` crashes xAI** — this event is not in the xAI Realtime API.
+   Sending it disconnects the WebSocket. A comment in `agent-service/src/index.ts` explicitly
+   documents why it must not be used.
+
+2. **Binary frame handler order** — `Message::Binary` must appear before `_ => {}` in the
+   Rust WS match arms. The catch-all silently discards binary frames otherwise.
+
+3. **camelCase vs snake_case IPC fields** — Rust serde uses `rename_all = "snake_case"`.
+   TypeScript JSON payloads must use `is_final`, `sample_rate`, `trace_id`. TypeScript
+   internal variable names can stay camelCase. Mismatch causes silent deserialization failure.
+
+4. **Mutex held across async WS send** — the pre-refactor pattern of locking `BridgeClient`
+   and then awaiting a WS send inside the lock deadlocks under concurrent PTT presses. Use the
+   writer-actor pattern instead.
+
+5. **PTT binding capture race** — gating `poll_captured_binding()` behind `is_listening` loses
+   bindings captured in the microseconds between button press and state clear. Always poll
+   unconditionally; use the self-describing `CapturedBinding.channel` as the application guard.
+
+6. **Double `response.create`** — xAI only supports one response at a time on the default
+   conversation. Queue `commitAndRespond()` when `isResponding` is true; flush on
+   `response.done`. Do not gate on `response.cancel` (not supported).
+
+7. **Trait propagation for AudioPlaybackSink** — changing the trait signature in `runtime.rs`
+   requires atomic updates to all three files: `runtime.rs` (trait def), `main.rs`
+   (PlaybackHandle wrapper), and the implementation file. Partial updates break compilation.
+
+8. **vr-compositor inline deps** — `vr-compositor/Cargo.toml` does not use workspace deps;
+   specify `serde = "1.0"`, `serde_json = "1.0"` etc. inline. Workspace dep macros will fail
+   to resolve.
+
+## Related Docs
+
+- [Audio Mixer Design](../design/AudioMixer.md)
+- [Launcher-Agent Audio IPC](../ipc/launcher-agent-audio.md)
+- [Architecture Overview](../arch/overview.md)

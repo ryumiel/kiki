@@ -1,6 +1,7 @@
 # Design: DCS Data Source Implementation
 
-> **Status:** Implementation (Complete)
+> **Status:** Implemented
+> **Implementation:** `src/core/world_model.rs`, `src/core/context_v2.rs`, `src/adapters/dcs_bios/`
 > **Priority:** HIGH
 > **Component:** `src/core/world_model.rs`, `src/core/context_v2.rs`, `src/adapters/dcs_bios/`, `scripts/dcs/JarvisExport.lua`
 

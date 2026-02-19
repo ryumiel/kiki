@@ -1,6 +1,7 @@
 # Design: DCS-BIOS Catalog + Subscriptions + Change Sets
 
-> **Status:** Accepted
+> **Status:** Implemented
+> **Implementation:** `src/core/subscriptions.rs`, `src/adapters/dcs_bios/`
 > **Priority:** HIGH
 > **Component:** src/adapters/dcs_bios, src/api/server.rs, contracts/
 

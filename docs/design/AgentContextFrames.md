@@ -1,6 +1,7 @@
 # Design: Core-Produced Agent Context Frames
 
-> **Status:** Accepted
+> **Status:** Implemented
+> **Implementation:** `src/api/server.rs` (SSE frames), `agent-service/src/core/state-client.ts`
 > **Priority:** HIGH
 > **Component:** src/api/server.rs, agent-service/, contracts/
 

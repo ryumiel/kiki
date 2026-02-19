@@ -1,6 +1,7 @@
 # Design: E2E Comm Flow (Tanker Refuel Request)
 
-> **Status:** Approved
+> **Status:** Implemented
+> **Implementation:** Full pipeline working end-to-end (Core + Agent Service)
 > **Priority:** HIGH
 > **Component:** Full stack (core + agent)
 

@@ -1,13 +1,13 @@
 > **ARCHIVED**: This document describes the original TCP-based Lua integration approach (port 44100).
 > This was superseded by VAICOM PRO UDP integration in January 2026.
-> See `core/src/vaicom/` for current implementation.
+> See `src/adapters/vaicom/` for current implementation.
 > Preserved for historical context and design rationale.
 
 ---
 
 # Phase 23: Jester Integration
 
-> **Status Update (January 2026)**: Implemented via VAICOM AIRIO device control. See `core/src/vaicom/jester.rs`. The design below is preserved for historical context.
+> **Status Update (January 2026)**: Implemented via VAICOM AIRIO device control. See `src/adapters/vaicom/jester/`. The design below is preserved for historical context.
 
 > **Status:** Implemented  
 > **Priority:** High  

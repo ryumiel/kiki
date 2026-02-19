@@ -1,6 +1,7 @@
 # Design: Persistent Core Loop
 
-> **Status:** Approved
+> **Status:** Implemented
+> **Implementation:** `src/runtime.rs` (tokio async runtime)
 > **Priority:** HIGH
 > **Component:** src/cli/main.rs, src/runtime.rs
 

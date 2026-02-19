@@ -1,6 +1,7 @@
 # Design: Intent Routing and Radio Gating
 
-> **Status:** Draft — Pending Review
+> **Status:** Implemented
+> **Implementation:** `src/core/tool_bridge.rs`, `src/core/world_model.rs`, `src/core/comms/`
 > **Priority:** HIGH
 > **Component:** Core (tool_bridge, world_model, contracts), Agent Service
 

@@ -87,7 +87,7 @@ Ensure these ports are available and not blocked by firewall.
 3. Launch Jarvis Core and Agent Service
 4. Jarvis will automatically connect to VAICOM
 
-For detailed integration information, see [Common Knowledge](knowledge/COMMON.md).
+For detailed integration information, see [VAICOM Integration Docs](vaicom/README.md).
 
 ---
 

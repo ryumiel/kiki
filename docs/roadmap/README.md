@@ -1,64 +1,31 @@
-# Post-MVP Roadmap (Completed - Archived)
+# Roadmap
 
-> **Status:** Completed - Archived. Phases 21-25 implemented via VAICOM PRO integration.
+## Completed
 
-## Vision
+Phases 21–25 were implemented via VAICOM PRO integration (3.0.8.1+). See the archive for the
+original phase planning and design rationale.
 
-Transform Jarvis from a telemetry-driven companion to a fully integrated DCS voice assistant:
+<details>
+<summary>Original phase summary and architecture decisions</summary>
 
-- **Bidirectional DCS control** via Lua scripting
-- **Voice-driven comm menu automation** for radio calls
-- **Jester AI RIO control** for F-14 back-seater operations
-- **Dynamic mission awareness** with recipient/frequency discovery
-- **Game message interception** to hear AI responses
+| Phase | Name | Doc |
+|-------|------|-----|
+| 21 | DCS Lua Integration | [archive](../archive/phase-21-dcs-lua-integration.md) |
+| 22 | Comm Menu Automation | [archive](../archive/phase-22-comm-automation.md) |
+| 23 | Jester Integration | [archive](../archive/phase-23-jester-integration.md) |
+| 24 | Mission Context | [archive](../archive/phase-24-mission-context.md) |
+| 25 | Message Interception | [archive](../archive/phase-25-message-interception.md) |
 
-## Phase Overview
+**Key technical decisions from this era:**
 
-| Phase | Name | Description | Priority | Status |
-|-------|------|-------------|----------|--------|
-| 21 | [DCS Lua Integration](../archive/phase-21-dcs-lua-integration.md) | Bidirectional IPC with DCS (via VAICOM PRO) | Critical | **Archived** |
-| 22 | [Comm Menu Automation](../archive/phase-22-comm-automation.md) | Send commands to DCS comm system | High | **Archived** |
-| 23 | [Jester Integration](../archive/phase-23-jester-integration.md) | Full AI RIO voice control | High | **Archived** |
-| 24 | [Mission Context](../archive/phase-24-mission-context.md) | Briefing, recipients, frequencies | Medium | **Archived** |
-| 25 | [Message Interception](../archive/phase-25-message-interception.md) | Capture AI/game responses | Medium | **Archived** |
+| Decision | Choice | Rationale |
+|----------|--------|-----------|
+| IPC Transport | VAICOM PRO (3.0.8.1+) | Replaces custom TCP hooks for better compatibility and stability |
+| Message Format | JSON | Consistent with existing core ↔ agent protocol |
+| Lua Location | N/A | No longer requires custom Lua hooks (legacy hooks removed; VAICOM PRO is primary) |
+| Jester Control | VAICOM AIRIO | Industry standard for Jester integration |
 
-## Recommended Implementation Order
-
-```
-Phase 21: DCS Lua Integration (Foundation)
-    │
-    ├──► Phase 23: Jester Integration (High user value)
-    │
-    ├──► Phase 22: Comm Menu Automation
-    │         │
-    │         └──► Phase 25: Message Interception
-    │
-    └──► Phase 24: Mission Context
-```
-
-**Rationale:**
-1. **Phase 21 first** — Required foundation for all DCS Lua interactions
-2. **Phase 23 next** — Highest user-visible value for F-14 pilots, simpler than comm automation
-3. **Phase 22 then** — Builds on patterns established in Phase 23
-4. **Phase 24** — Enhances Phase 22/23 with dynamic mission data
-5. **Phase 25 last** — Polishes the experience with response feedback
-
-## Architecture Evolution
-
-Current MVP architecture:
-
-```
-┌─────────────┐       DCS-BIOS        ┌─────────────────┐
-│  DCS World  │──────(UDP read-only)──►│   Rust Core     │
-└─────────────┘                        └────────┬────────┘
-                                                │
-                                                ▼
-                                       ┌─────────────────┐
-                                       │  Agent Service  │
-                                       └─────────────────┘
-```
-
-Post-MVP architecture with VAICOM PRO (3.0.8.1+) integration:
+**Post-MVP architecture (current):**
 
 ```
 ┌─────────────┐       DCS-BIOS        ┌─────────────────┐
@@ -76,35 +43,124 @@ Post-MVP architecture with VAICOM PRO (3.0.8.1+) integration:
 └─────────────┘
 ```
 
-## Key Technical Decisions
-
-| Decision | Choice | Rationale |
-|----------|--------|-----------|
-| IPC Transport | VAICOM PRO (3.0.8.1+) | Replaces custom TCP hooks for better compatibility and stability |
-| Message Format | JSON | Consistent with existing core ↔ agent protocol |
-| Lua Location | N/A | No longer requires custom Lua hooks (Legacy hooks removed; VAICOM PRO is primary) |
-| Jester Control | VAICOM AIRIO | Industry standard for Jester integration |
-
-> **Note:** The originally planned custom TCP Lua implementation was replaced by VAICOM PRO integration to leverage existing community standards and improve system stability.
-
-
-## Reference
-
-Patterns derived from VAICOM Community source code (available at `third_party/VAICOM-Community/`):
-
+Patterns derived from VAICOM Community source code (`third_party/VAICOM-Community/`):
 - **LuaSocket** for network communication
 - **GetDevice():performClickableAction()** for cockpit control
-- **Recipient Discovery**: System knows available tankers (including Navy One, Bloodhound, Mauler) and AWACS from mission.
-- **Naval Support**: Arleigh Burke-class destroyers supported via dynamic recipients.
+- **Recipient Discovery**: tankers (Navy One, Bloodhound, Mauler), AWACS, and Arleigh Burke-class destroyers via dynamic recipients
 - **Message hooks** for AI response interception
 
-## Success Criteria
+</details>
 
-| Milestone | Description |
-|-----------|-------------|
-| **Lua Bridge Working** | Core can send command → DCS executes → Core receives confirmation |
-| **Jester Voice Control** | "Jester, lock target" → Radar STT lock executed |
-| **Comm Automation** | "Texaco, Sniper 3, refuel" → DCS comm menu activated |
-| **Dynamic Recipients** | System knows available tankers/AWACS from mission |
-| **AI Response Display** | ATC/AWACS responses appear as subtitles |
+---
 
+<details>
+<summary>Recently completed features</summary>
+
+### VR Preview: SHM Consumer + Protocol v2 + OpenXR Field Fix
+
+Converted VR Compositor Preview from standalone compositor to shared-memory consumer (mirroring
+the OpenXR layer). Added `cylinder_radius_m` to `LayoutDescriptor` (protocol v2), fixed the OpenXR
+layer's field-mapping bug, and made the Preview show the same data as the in-headset view.
+
+Key commits: `243dcb6` (protocol v2), `3768ac4` (OpenXR fix), `bdf5994` (SHM consumer), `aed6120` (docs)
+
+### Live VR Overlay Preview on Settings Change
+
+Real-time VR overlay preview when editing settings in the launcher. VrBridge is the sole SHM
+producer; `VrCommand` enum transports both `OverlayPayload` and `VrSettings` over the same channel.
+Mock widget fixtures render a preview when DCS is offline.
+
+Key commits: `713a665` (VrCommand), `88dd277` (update_settings), `92e5972` (mock data), `c5c8078` (Live Preview toggle)
+
+### PTT Audio Bridge Deadlock Fix
+
+Three bugs discovered during live DCS testing, all fixed:
+
+1. **WS mutex deadlock** — replaced shared-mutex WS writes with persistent writer actor fed by
+   `mpsc` channels. Commit: `080f798`
+2. **Latency clips first syllables** — reordered Pressed handler to start audio capture before
+   acquiring locks. Commit: `592f49b`
+3. **Stale queued events** — added stale event coalescing via `try_recv()` drain loop with
+   last-wins strategy. Commit: `592f49b`
+
+</details>
+
+---
+
+## Planned
+
+### Vosk Two-Stage Grammar Swap
+
+Designed in [`docs/design/VoskIntentRecognizer.md`](../design/VoskIntentRecognizer.md):
+
+Support parameterized commands (e.g., AIRIO "tune radio to [frequency]") by swapping Vosk grammars
+mid-session. Requires the `VoskIntentRecognizer` to accept dynamic grammar updates without
+restarting the recognizer.
+
+### Flight Phase Filtering
+
+Designed in [`docs/design/IntentRoutingAndRadioGating.md`](../design/IntentRoutingAndRadioGating.md):
+
+Phase-based intent gating (e.g., cannot request takeoff while airborne). The foundation is already
+in place: `world_model.snapshot.phase` and `weight_on_wheels` are available. The `PHASE_MISMATCH`
+error code is reserved in the ToolBridge validation chain. Requires adding phase rules per intent
+category.
+
+### Custom DCS Lua Telemetry Gaps (Remaining)
+
+Noted in [`docs/design/VaicomCommsModel.md`](../design/VaicomCommsModel.md):
+
+`JarvisExport.lua` now covers engine actuals, fuel, extended kinematics, identity, and armament
+(Group A complete). Remaining gaps: TACAN channel, some gauge readings not available via DCS-BIOS
+or LoGetSelfData. The `DcsDataSourceInvestigation.md` catalogs all fields and their recommended
+primary/fallback sources. Next: Group B (slow systems: electrical, hydraulics, caution lights).
+
+### Recipient Unit-Type Discrimination
+
+Noted in [`docs/design/IntentRoutingAndRadioGating.md`](../design/IntentRoutingAndRadioGating.md):
+
+The `is_category_compatible()` function currently accepts both `Atc` and `Carrier` intents against
+`"ATC"` reccat. A `recipient.unit_type` check would prevent carrier intents against shore ATC more
+precisely. Currently safe but imprecise; a hook point is already marked in
+`src/core/tool_bridge.rs`.
+
+---
+
+## Known Issues
+
+### StyleOverrides Not Applied in VrBridge
+
+`VrBridge` currently reads `theme_preset` but ignores `style_overrides` entirely
+(`StyleOverridesConfig` fields are unused). The schema mismatch between `StyleOverridesConfig`
+(jarvis-vr, generic: `padding_px`, `bg_color`, `opacity`) and `StyleOverridesJson`
+(vr-compositor, per-widget: `subtitle_font_size`, `card_padding`) needs resolution before
+style overrides can be wired through.
+
+### SPSC Triple Buffer: Preview and OpenXR Layer Cannot Run Simultaneously
+
+The SHM triple-buffer is single-producer/single-consumer. When both the VR Preview window and the
+OpenXR layer DLL are running at the same time, only one consumer reliably gets updates. Redesigning
+for multi-consumer is a known gap; accepted for now.
+
+---
+
+## Future Ideas
+
+These have been mentioned in design docs or planning sessions but are not yet designed or scheduled:
+
+- **Multi-aircraft support** — Generic field namespace in Core (`kinematics.mach`,
+  `engine.left.rpm_actual`) with per-airframe mapping tables in adapters. Concept documented in
+  [`docs/design/DcsDataSourceInvestigation.md`](../design/DcsDataSourceInvestigation.md#multi-aircraft-architecture-concept).
+  Currently F-14 Tomcat only.
+- **Multiplayer safety** — DCS Lua export has MP permission gates; some fields are OWNSHIP-only.
+  The investigation doc classifies all fields by MP safety; a full multiplayer mode would need
+  awareness of which data is available per context.
+- **AI personality / TTS** — xAI Realtime API supports TTS audio generation. Voice sample
+  generation script (`scripts/generate-voice-samples.mjs`) exists but TTS in the main pipeline
+  is not yet wired. LiveKit voice agent design (`docs/design/LiveKitVoiceAgent.md`) has a TTS
+  checkbox marked as future.
+- **Map-aware ATC filtering** — Restrict ATC grammar to the currently active/nearest airfield
+  based on DCS telemetry. Mentioned in
+  [`docs/design/VoskIntentRecognizer.md`](../design/VoskIntentRecognizer.md#future-work).
+- **Configurable theme presets** — VR overlay `theme_preset` field exists in `VrSettings` but
+  only a default preset is supported end-to-end. Style overrides are the prerequisite.

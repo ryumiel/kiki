@@ -411,7 +411,7 @@ pub struct BridgeClient {
 }
 ```
 
-For detailed concurrency analysis, see [PTT Audio Concurrency Deep Dive](.context/ptt-audio-concurrency.md).
+For detailed concurrency analysis, see [PTT Audio Concurrency Deep Dive](../.context/ptt-audio-concurrency.md).
 
 **Audio Streaming Protocol**:
 The bridge uses a **persistent writer actor** that owns the WebSocket connection exclusively. PTT events trigger `Start`/`FinalFrame` control commands and audio chunk streams via separate mpsc channels, with session IDs ensuring rapid toggle safety.
@@ -436,7 +436,7 @@ The bridge uses a **persistent writer actor** that owns the WebSocket connection
    - `flags` bit 0: `is_final` (set on PTT release)
    - `payload`: Raw PCM16 little-endian mono samples
 
-See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for full protocol specification.
+See [Launcher-Agent Audio](ipc/launcher-agent-audio.md) for full protocol specification.
 
 **Latency Budget**:
 | Stage | Time |
