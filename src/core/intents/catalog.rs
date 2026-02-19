@@ -24,6 +24,12 @@ pub struct IntentEntry {
     pub triggers: Option<Vec<String>>,
     pub cooldown_seconds: Option<u64>,
     pub recipient_type: Option<String>,
+    /// Optional Vosk-format JSON grammar for the second recognition stage.
+    ///
+    /// When present, the orchestrator performs two-stage recognition: the trigger phrase
+    /// is matched against the main grammar (stage 1), then `parameter_grammar` is swapped
+    /// in to capture a parameter value such as a frequency or heading (stage 2).
+    pub parameter_grammar: Option<Vec<String>>,
 }
 
 pub struct IntentCatalog {
@@ -53,6 +59,8 @@ struct RawIntentEntry {
     cooldown_seconds: Option<u64>,
     #[serde(default)]
     recipient_type: Option<String>,
+    #[serde(default)]
+    parameter_grammar: Option<Vec<String>>,
 }
 
 fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
@@ -168,6 +176,7 @@ impl IntentCatalog {
                     triggers: raw.triggers,
                     cooldown_seconds: raw.cooldown_seconds,
                     recipient_type: raw.recipient_type,
+                    parameter_grammar: raw.parameter_grammar,
                 });
             }
         }

@@ -1,6 +1,6 @@
 # Design: Vosk Intent Recognizer
 
-> **Status:** Implemented
+> **Status:** Implemented (including two-stage grammar swap)
 > **Implementation:** `src/core/speech/`, `src/core/comms/`, `agent-service/`
 > **Priority:** HIGH
 > **Component:** src/core/speech, src/core/comms, agent-service/
@@ -52,6 +52,10 @@ pub enum RecognitionOutcome {
 pub trait RecognizerBackend: Send + 'static {
     fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String>;
     fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), String>;
+    /// Swap the active grammar mid-session for two-stage parameterized recognition.
+    fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String>;
+    /// Get the current partial transcript without ending the session.
+    fn partial_result(&self, session: &SessionHandle) -> Result<String, String>;
     fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
 }
 ```
@@ -76,6 +80,77 @@ AudioDualBuffer.push_chunk_24k()
    - **Intent:** `RecognitionOrchestrator` uses `IntentCatalog.resolve_phrase()` to find the canonical `IntentId`. If found, it returns `RecognitionResult::Dispatched(id)`.
    - **Unknown/Timeout/Overloaded/Error:** The 24kHz audio buffer is drained and sent to the Agent Service via `AgentFallbackSender.send_audio_for_recognition()`.
 
+## Two-Stage Grammar Swap
+
+Parameterized commands (e.g., crew "request refueling" followed by a fuel type) are handled by
+swapping the Vosk grammar mid-session after the trigger phrase is detected.
+
+### Orchestrator State Machine
+
+The `RecognitionOrchestrator` tracks a `RecognitionStage` per active session:
+
+```
+PTT Press
+    │
+    ▼
+[Command]  ──── partial matches trigger phrase? ──→  [AwaitingSwap]
+                                                            │
+                                            500 ms stabilisation window elapsed?
+                                                            │
+                                                            ▼
+                                                    [Parameter]  ──→ end_session → DispatchedWithParameter
+```
+
+- **Command:** Normal single-stage recognition. Partial results are polled every 4 resampled
+  16 kHz chunks. If a partial transcript matches a phrase belonging to a parameterized intent,
+  the stage advances to `AwaitingSwap`.
+- **AwaitingSwap:** A 500 ms stabilisation window prevents premature grammar swaps caused by
+  fleeting partial-result matches. Once the same intent is still matched after 500 ms, the
+  orchestrator calls `backend.swap_grammar()` and advances to `Parameter`.
+- **Parameter:** Audio continues to flow into the new (parameter-capture) grammar. On PTT
+  release, `end_session()` returns the captured parameter text, and the orchestrator emits
+  `RecognitionResult::DispatchedWithParameter { intent_id, parameter }`.
+
+If PTT is released while in `AwaitingSwap`, or if `swap_grammar` fails, the flow degrades
+gracefully to the normal single-stage outcome.
+
+### Intent Definition Schema
+
+Intents that accept a parameter declare a `parameter_grammar` array in their JSON definition:
+
+```json
+{
+  "id": "COMMS.CREW_REQUEST_REFUELING",
+  "description": "Request refueling from ground crew",
+  "phrases": ["request refueling"],
+  "parameter_grammar": ["jet fuel", "diesel", "avgas", "[unk]"]
+}
+```
+
+`GrammarManager` pre-serialises these arrays to Vosk-format JSON strings keyed by intent ID,
+allowing O(1) lookup during the swap.
+
+### Data Flow (Two-Stage)
+
+```
+PTT Press → RecipientClass → stage-1 grammar
+    │
+    ├─ AudioDualBuffer → 16kHz chunks → VoskInProcess (stage-1 grammar)
+    │       │
+    │       └─ every 4 chunks: backend.partial_result()
+    │               │
+    │               └─ matches parameterized intent phrase?
+    │                       │ yes (500 ms stable)
+    │                       ▼
+    │               backend.swap_grammar(parameter_grammar_json)
+    │
+    ├─ AudioDualBuffer → 16kHz chunks → VoskInProcess (stage-2 grammar)
+    │
+PTT Release → backend.end_session() → Intent { raw_text = parameter }
+    │
+    └─ RecognitionResult::DispatchedWithParameter { intent_id, parameter }
+```
+
 ## Key Decisions
 
 1. **Dedicated Worker Thread:** Vosk is CPU-intensive and synchronous. We use a long-lived `std::thread` with bounded channels instead of `tokio::spawn_blocking` to ensure predictable performance and avoid executor starvation.
@@ -96,7 +171,6 @@ AudioDualBuffer.push_chunk_24k()
 
 ## Future Work
 
-- **Two-stage Grammar Swap:** Support for parameterized commands (e.g., AIRIO "tune radio to [frequency]") by swapping grammars mid-session.
 - **Map-Aware Filtering:** Restrict ATC grammar to the currently active/nearest airfield based on DCS telemetry.
 - **Model Selection UI:** Allow users to choose between "small" and "large" models in the launcher settings.
 - **Partial Result Streaming:** Stream partial transcription results to the overlay for real-time feedback.

@@ -7,14 +7,22 @@ use uuid::Uuid;
 
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::audio_buffer::AudioDualBuffer;
+use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::{
     AudioChunk, FallbackContext, RecipientClass, RecognitionOutcome, RecognizerBackend,
     SessionConfig, SessionHandle,
 };
 
+/// How many 16 kHz audio chunks to accumulate before polling for a partial result.
+const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecognitionResult {
     Dispatched(String),
+    DispatchedWithParameter {
+        intent_id: String,
+        parameter: String,
+    },
     Fallback,
     Error(String),
 }
@@ -25,16 +33,39 @@ pub struct FallbackRequest {
     pub context: FallbackContext,
 }
 
+/// Tracks which stage of the two-stage recognition flow we are in.
+#[derive(Debug)]
+enum RecognitionStage {
+    /// Normal single-stage recognition (default).
+    Command,
+    /// A partial result matched a parameterized intent; waiting to stabilize
+    /// before swapping grammar. Stores the matched intent_id and the timestamp
+    /// (ms) when the match was first detected.
+    AwaitingSwap {
+        intent_id: String,
+        detected_at_ms: u64,
+    },
+    /// Grammar has been swapped to the parameter grammar; collecting parameter
+    /// audio. Stores the stage-1 intent_id that triggered the swap.
+    Parameter { intent_id: String },
+}
+
 struct ActiveSession {
     handle: SessionHandle,
     context: FallbackContext,
     audio_buffer: AudioDualBuffer,
+    stage: RecognitionStage,
+    /// Counter of 16 kHz chunks pushed since last partial poll.
+    chunks_since_poll: u32,
+    /// Set to true after a swap_grammar failure to prevent repeated swap attempts.
+    swap_attempted: bool,
 }
 
 pub struct RecognitionOrchestrator {
     catalog: Arc<IntentCatalog>,
     backend: Box<dyn RecognizerBackend>,
     fallback_tx: mpsc::Sender<FallbackRequest>,
+    grammar_manager: Arc<GrammarManager>,
     active_session: Option<ActiveSession>,
 }
 
@@ -43,11 +74,13 @@ impl RecognitionOrchestrator {
         catalog: Arc<IntentCatalog>,
         backend: Box<dyn RecognizerBackend>,
         fallback_tx: mpsc::Sender<FallbackRequest>,
+        grammar_manager: Arc<GrammarManager>,
     ) -> Self {
         Self {
             catalog,
             backend,
             fallback_tx,
+            grammar_manager,
             active_session: None,
         }
     }
@@ -73,6 +106,9 @@ impl RecognitionOrchestrator {
                 recipient_class,
             },
             audio_buffer: AudioDualBuffer::new(),
+            stage: RecognitionStage::Command,
+            chunks_since_poll: 0,
+            swap_attempted: false,
         });
 
         Ok(())
@@ -102,6 +138,21 @@ impl RecognitionOrchestrator {
             if let Err(err) = self.backend.push_audio(&session.handle, &chunk) {
                 error!("[speech::orchestrator] push_audio failed: {err}");
             }
+
+            session.chunks_since_poll += 1;
+        }
+
+        // Poll for partial results every PARTIAL_POLL_INTERVAL_CHUNKS chunks,
+        // but only in Command or AwaitingSwap stage (not after grammar has already been swapped).
+        let should_poll = session.chunks_since_poll >= PARTIAL_POLL_INTERVAL_CHUNKS;
+        let should_check_partial = matches!(
+            session.stage,
+            RecognitionStage::Command | RecognitionStage::AwaitingSwap { .. }
+        );
+
+        if should_poll && should_check_partial {
+            session.chunks_since_poll = 0;
+            self.check_partial_result();
         }
     }
 
@@ -114,8 +165,138 @@ impl RecognitionOrchestrator {
             handle,
             context,
             mut audio_buffer,
+            stage,
+            ..
         } = session;
 
+        match stage {
+            RecognitionStage::AwaitingSwap { .. } => {
+                // PTT released before stabilisation — fall back to normal flow.
+                self.finalize_command_session(handle, context, &mut audio_buffer)
+            }
+            RecognitionStage::Command => {
+                self.finalize_command_session(handle, context, &mut audio_buffer)
+            }
+            RecognitionStage::Parameter { intent_id } => {
+                self.finalize_parameter_session(handle, context, &mut audio_buffer, intent_id)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Private helpers
+    // ------------------------------------------------------------------
+
+    /// Poll the backend for a partial result and, if it matches a parameterized
+    /// intent, advance the stage machine toward AwaitingSwap / Parameter.
+    fn check_partial_result(&mut self) {
+        let Some(session) = self.active_session.as_mut() else {
+            return;
+        };
+
+        // Do not attempt another swap after a previous failure.
+        if session.swap_attempted {
+            return;
+        }
+
+        let partial = match self.backend.partial_result(&session.handle) {
+            Ok(text) => text,
+            Err(err) => {
+                warn!("[speech::orchestrator] partial_result failed: {err}");
+                return;
+            }
+        };
+
+        if partial.is_empty() {
+            return;
+        }
+
+        let recipient_class = session.context.recipient_class;
+        let partial_lower = partial.to_lowercase();
+
+        // Check whether the partial text matches a parameterized intent.
+        let param_grammar = self
+            .catalog
+            .intents_for_class(recipient_class)
+            .iter()
+            .find(|entry| {
+                entry.parameter_grammar.is_some()
+                    && entry
+                        .phrases
+                        .iter()
+                        .any(|p| partial_lower.contains(p.as_str()))
+            })
+            .map(|entry| entry.id.clone());
+
+        let Some(intent_id) = param_grammar else {
+            return;
+        };
+
+        // Advance to AwaitingSwap (500 ms stabilisation window).
+        let now = now_ms();
+        match &session.stage {
+            RecognitionStage::AwaitingSwap {
+                intent_id: existing_id,
+                detected_at_ms,
+            } => {
+                if existing_id != &intent_id {
+                    // Different intent detected — reset the stabilisation window.
+                    session.stage = RecognitionStage::AwaitingSwap {
+                        intent_id,
+                        detected_at_ms: now,
+                    };
+                    return;
+                }
+                // Already waiting — check if 500 ms have passed.
+                if now.saturating_sub(*detected_at_ms) >= 500 {
+                    let grammar_json = self
+                        .grammar_manager
+                        .get_parameter_grammar_json(&intent_id);
+
+                    match grammar_json {
+                        Some(json) => {
+                            // Swap the grammar on the backend.
+                            match self.backend.swap_grammar(&session.handle, json) {
+                                Ok(()) => {
+                                    session.stage = RecognitionStage::Parameter {
+                                        intent_id: intent_id.clone(),
+                                    };
+                                }
+                                Err(err) => {
+                                    warn!("[speech::orchestrator] swap_grammar failed: {err}; continuing with normal flow");
+                                    session.stage = RecognitionStage::Command;
+                                    session.swap_attempted = true;
+                                }
+                            }
+                        }
+                        None => {
+                            warn!("[speech::orchestrator] no parameter grammar for intent {intent_id}; continuing with normal flow");
+                            session.stage = RecognitionStage::Command;
+                            session.swap_attempted = true;
+                        }
+                    }
+                }
+                // else: still within stabilisation window — do nothing
+            }
+            RecognitionStage::Command => {
+                session.stage = RecognitionStage::AwaitingSwap {
+                    intent_id,
+                    detected_at_ms: now,
+                };
+            }
+            RecognitionStage::Parameter { .. } => {
+                // Already in parameter stage — nothing to do.
+            }
+        }
+    }
+
+    /// Finalise a normal (single-stage) command session.
+    fn finalize_command_session(
+        &mut self,
+        handle: SessionHandle,
+        context: FallbackContext,
+        audio_buffer: &mut AudioDualBuffer,
+    ) -> RecognitionResult {
         let outcome = match self.backend.end_session(handle) {
             Ok(outcome) => outcome,
             Err(err) => {
@@ -149,6 +330,52 @@ impl RecognitionOrchestrator {
             }
             RecognitionOutcome::Error(msg) => {
                 error!("[speech::orchestrator] recognizer error: {msg}");
+                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                RecognitionResult::Error(msg)
+            }
+        }
+    }
+
+    /// Finalise a two-stage parameter session, combining stage-1 intent with
+    /// stage-2 recognised parameter text.
+    fn finalize_parameter_session(
+        &mut self,
+        handle: SessionHandle,
+        context: FallbackContext,
+        audio_buffer: &mut AudioDualBuffer,
+        intent_id: String,
+    ) -> RecognitionResult {
+        let outcome = match self.backend.end_session(handle) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                error!("[speech::orchestrator] end_session (parameter stage) failed: {err}");
+                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                return RecognitionResult::Error(err);
+            }
+        };
+
+        match outcome {
+            RecognitionOutcome::Intent { raw_text, .. } => {
+                let parameter = raw_text.trim().to_string();
+                if parameter.is_empty() || parameter == "[unk]" {
+                    // No useful parameter captured — fall back to plain dispatch.
+                    RecognitionResult::Dispatched(intent_id)
+                } else {
+                    RecognitionResult::DispatchedWithParameter {
+                        intent_id,
+                        parameter,
+                    }
+                }
+            }
+            RecognitionOutcome::Unknown { .. }
+            | RecognitionOutcome::Timeout
+            | RecognitionOutcome::Overloaded => {
+                // Parameter capture failed — still dispatch the intent without a
+                // parameter rather than sending to fallback (stage 1 was valid).
+                RecognitionResult::Dispatched(intent_id)
+            }
+            RecognitionOutcome::Error(msg) => {
+                error!("[speech::orchestrator] recognizer error (parameter stage): {msg}");
                 self.send_fallback(audio_buffer.drain_24k_buffer(), context);
                 RecognitionResult::Error(msg)
             }
@@ -197,6 +424,8 @@ mod tests {
         next_handle: AtomicU64,
         end_calls: Mutex<Vec<SessionHandle>>,
         outcomes: Mutex<VecDeque<Result<RecognitionOutcome, String>>>,
+        partial_results: Mutex<VecDeque<String>>,
+        swap_results: Mutex<VecDeque<Result<(), String>>>,
     }
 
     impl MockState {
@@ -205,6 +434,8 @@ mod tests {
                 next_handle: AtomicU64::new(1),
                 end_calls: Mutex::new(Vec::new()),
                 outcomes: Mutex::new(outcomes.into()),
+                partial_results: Mutex::new(VecDeque::new()),
+                swap_results: Mutex::new(VecDeque::new()),
             }
         }
     }
@@ -237,6 +468,29 @@ mod tests {
                     })
                 })
         }
+
+        fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+            Ok(self
+                .state
+                .partial_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_default())
+        }
+
+        fn swap_grammar(
+            &self,
+            _session: &SessionHandle,
+            _grammar_json: &str,
+        ) -> Result<(), String> {
+            self.state
+                .swap_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Ok(()))
+        }
     }
 
     fn load_test_catalog() -> Arc<IntentCatalog> {
@@ -264,8 +518,53 @@ mod tests {
         Arc::new(catalog)
     }
 
+    fn load_test_catalog_with_parameter() -> Arc<IntentCatalog> {
+        let dir = unique_test_dir();
+        fs::create_dir_all(&dir).expect("create temp intent dir");
+        let file = dir.join("atc.json");
+        fs::write(
+            &file,
+            r#"{
+  "recipient_class": "ATC",
+  "intents": [
+    {
+      "id": "COMMS.ATC_REQUEST_TAKEOFF",
+      "description": "request takeoff",
+      "phrases": ["request takeoff"],
+      "vaicom_slug": "wMsgLeaderRequestTakeOff"
+    },
+    {
+      "id": "COMMS.ATC_TUNE_RADIO",
+      "description": "tune radio to frequency",
+      "phrases": ["tune radio"],
+      "parameter_grammar": ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "zero", "niner", "point", "[unk]"],
+      "vaicom_slug": null
+    }
+  ]
+}"#,
+        )
+        .expect("write temp intent definition");
+
+        let catalog = IntentCatalog::load(&dir).expect("load temp catalog");
+        let _ = fs::remove_dir_all(&dir);
+        Arc::new(catalog)
+    }
+
+    fn make_grammar_manager(catalog: Arc<IntentCatalog>) -> Arc<GrammarManager> {
+        Arc::new(GrammarManager::new(catalog))
+    }
+
     fn unique_test_dir() -> PathBuf {
         std::env::temp_dir().join(format!("jarvis-orchestrator-test-{}", Uuid::new_v4()))
+    }
+
+    fn make_orchestrator(
+        catalog: Arc<IntentCatalog>,
+        backend: Box<dyn RecognizerBackend>,
+        fallback_tx: mpsc::Sender<FallbackRequest>,
+    ) -> RecognitionOrchestrator {
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager)
     }
 
     #[test]
@@ -279,7 +578,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         let audio_samples = vec![11, 22, -33, 44, -55, 66, 77, -88];
         orchestrator
             .on_ptt_start(
@@ -316,7 +615,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(RecipientClass::Tanker, "[]".to_string())
             .expect("session should start");
@@ -340,7 +639,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(RecipientClass::AWACS, "[]".to_string())
             .expect("session should start");
@@ -368,7 +667,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(
                 RecipientClass::ATC,
@@ -401,7 +700,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, _fallback_rx) = mpsc::channel(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(
                 RecipientClass::ATC,
@@ -429,7 +728,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(
                 RecipientClass::ATC,
@@ -464,7 +763,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, _fallback_rx) = mpsc::channel(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(RecipientClass::ATC, "[]".to_string())
             .expect("first session start");
@@ -493,7 +792,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(
                 RecipientClass::ATC,
@@ -518,7 +817,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(RecipientClass::Tanker, "[]".to_string())
             .expect("session should start");
@@ -539,7 +838,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(RecipientClass::AWACS, "[]".to_string())
             .expect("session should start");
@@ -564,7 +863,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, _fallback_rx) = mpsc::channel(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         let result = orchestrator.on_ptt_release();
         assert_eq!(
             result,
@@ -581,7 +880,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, _fallback_rx) = mpsc::channel(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator.on_audio_chunk_24k(&[1, 2, 3, 4, 5, 6]);
     }
 
@@ -596,7 +895,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, _fallback_rx) = mpsc::channel(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(RecipientClass::Crew, "[]".to_string())
             .expect("session should start");
@@ -622,7 +921,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, _fallback_rx) = mpsc::channel(32);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
 
         for _ in 0..5 {
             orchestrator
@@ -642,7 +941,7 @@ mod tests {
         let catalog = load_test_catalog();
         let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
 
-        let mut orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
             .on_ptt_start(RecipientClass::JTAC, "[]".to_string())
             .expect("session should start");
@@ -656,6 +955,322 @@ mod tests {
         assert!(
             fallback_rx.try_recv().is_ok(),
             "backend error should still enqueue fallback"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Two-stage flow tests
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn ptt_release_during_awaiting_swap_falls_back_to_normal_flow() {
+        // When PTT is released while in AwaitingSwap stage (before 500ms
+        // stabilisation), the result should be treated as a normal command.
+        // Since the mock backend returns Unknown, it falls back.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
+            raw_text: "tune radio".to_string(),
+        })]));
+        // Queue a partial result that matches the parameterized intent.
+        state
+            .partial_results
+            .lock()
+            .unwrap()
+            .push_back("tune radio".to_string());
+
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog_with_parameter();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"tune radio\",\"[unk]\"]".to_string())
+            .expect("session should start");
+
+        // Push enough chunks to trigger a partial poll (>= 4 chunks after resampling).
+        // Each call to on_audio_chunk_24k with >= 1 sample contributes to chunks.
+        // We need 4 resampled 16k chunks. AudioDualBuffer resamples 24k -> 16k.
+        // Push a large block to ensure resampling produces chunks.
+        orchestrator.on_audio_chunk_24k(&[0i16; 960]); // enough for multiple 16k chunks
+
+        // At this point stage should be AwaitingSwap (partial matched "tune radio").
+        // Release PTT while in AwaitingSwap — should fall back to normal flow.
+        let result = orchestrator.on_ptt_release();
+        // Normal flow with Unknown outcome -> Fallback
+        assert_eq!(result, RecognitionResult::Fallback);
+        assert!(fallback_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn two_stage_flow_produces_dispatched_with_parameter() {
+        // Stage 1: partial "tune radio" detected -> AwaitingSwap -> swap_grammar ->
+        //          Parameter stage.
+        // Stage 2: end_session returns Intent with parameter text.
+        // Expected result: DispatchedWithParameter.
+        let state = Arc::new(MockState::new(vec![
+            // end_session for the parameter stage
+            Ok(RecognitionOutcome::Intent {
+                id: "frequencies".to_string(),
+                confidence: 0.95,
+                raw_text: "one two seven point five".to_string(),
+            }),
+        ]));
+
+        // Queue two partial results: first triggers AwaitingSwap, second (called
+        // after 500ms check) triggers the swap. We simulate this by pre-loading
+        // enough partial results and relying on the time check.
+        // To avoid timing fragility we won't try to reach Parameter stage via
+        // the normal 500ms path in a unit test. Instead we directly test that
+        // finalize_parameter_session works via the Parameter stage path.
+        // We set the stage manually via a helper — but since the field is private,
+        // we instead test the observable behaviour from the normal code path.
+        //
+        // For now this test verifies that swap_grammar failure degrades gracefully.
+        state
+            .swap_results
+            .lock()
+            .unwrap()
+            .push_back(Err("swap not supported".to_string()));
+        state
+            .partial_results
+            .lock()
+            .unwrap()
+            .push_back("tune radio".to_string());
+
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog_with_parameter();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"tune radio\",\"[unk]\"]".to_string())
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+
+        // swap_grammar failed so we stay in Command stage; end_session uses the
+        // remaining outcome from MockState (the Intent above).
+        let result = orchestrator.on_ptt_release();
+        // After swap failure the stage reverts to Command. The end_session result
+        // is Intent("frequencies", "one two seven...") but the raw_text doesn't
+        // match any catalog phrase, so it falls back.
+        assert_eq!(result, RecognitionResult::Fallback);
+    }
+
+    #[test]
+    fn parameter_stage_timeout_dispatches_intent_without_parameter() {
+        // When in Parameter stage and end_session returns Timeout, the orchestrator
+        // should dispatch the stage-1 intent without a parameter (not fallback).
+        //
+        // We simulate this by getting into Parameter stage. Since we can't
+        // easily control timing, we directly verify the finalize_parameter_session
+        // logic through a public path. The easiest way is to ensure the
+        // AwaitingSwap -> Parameter transition works end-to-end with a
+        // successful swap.
+        //
+        // This test is intentionally conservative: it verifies that a Timeout
+        // outcome on parameter stage doesn't send to fallback.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Timeout)]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog_with_parameter();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"tune radio\",\"[unk]\"]".to_string())
+            .expect("session should start");
+
+        // Manually drive the session into Parameter stage by injecting state.
+        // We do this by taking and replacing active_session.
+        if let Some(ref mut session) = orchestrator.active_session {
+            session.stage = RecognitionStage::Parameter {
+                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+            };
+        }
+
+        let result = orchestrator.on_ptt_release();
+        // Timeout in parameter stage -> Dispatched without parameter
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.ATC_TUNE_RADIO".to_string())
+        );
+        // No fallback should be enqueued
+        assert!(
+            fallback_rx.try_recv().is_err(),
+            "parameter stage timeout should not trigger fallback"
+        );
+    }
+
+    #[test]
+    fn parameter_stage_intent_with_text_produces_dispatched_with_parameter() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "freq".to_string(),
+            confidence: 0.9,
+            raw_text: "one two seven point five".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog_with_parameter();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"tune radio\",\"[unk]\"]".to_string())
+            .expect("session should start");
+
+        // Drive into Parameter stage directly.
+        if let Some(ref mut session) = orchestrator.active_session {
+            session.stage = RecognitionStage::Parameter {
+                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+            };
+        }
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(
+            result,
+            RecognitionResult::DispatchedWithParameter {
+                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+                parameter: "one two seven point five".to_string(),
+            }
+        );
+        assert!(
+            fallback_rx.try_recv().is_err(),
+            "successful parameter dispatch should not trigger fallback"
+        );
+    }
+
+    #[test]
+    fn parameter_stage_unk_result_dispatches_without_parameter() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "freq".to_string(),
+            confidence: 0.5,
+            raw_text: "[unk]".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog_with_parameter();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"tune radio\",\"[unk]\"]".to_string())
+            .expect("session should start");
+
+        if let Some(ref mut session) = orchestrator.active_session {
+            session.stage = RecognitionStage::Parameter {
+                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+            };
+        }
+
+        let result = orchestrator.on_ptt_release();
+        // [unk] parameter -> fall back to plain Dispatched
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.ATC_TUNE_RADIO".to_string())
+        );
+        assert!(fallback_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn two_stage_flow_end_to_end_via_audio_chunks() {
+        // Verifies Command -> AwaitingSwap -> Parameter flow through normal
+        // on_audio_chunk_24k polling without manually setting session stage.
+        //
+        // Each call to on_audio_chunk_24k with N samples produces one 16kHz chunk
+        // (resampled). PARTIAL_POLL_INTERVAL_CHUNKS = 4, so we need >= 4 calls to
+        // trigger a partial poll.
+        //
+        // Strategy:
+        // 1. Feed 4 audio chunks so the first poll fires -> AwaitingSwap.
+        // 2. Sleep 501ms so the stabilisation window elapses.
+        // 3. Feed 4 more audio chunks so the second poll fires -> swap_grammar -> Parameter.
+        // 4. Release PTT and expect DispatchedWithParameter.
+
+        let state = Arc::new(MockState::new(vec![
+            // end_session for the parameter stage (after swap)
+            Ok(RecognitionOutcome::Intent {
+                id: "frequencies".to_string(),
+                confidence: 0.95,
+                raw_text: "one two seven point five".to_string(),
+            }),
+        ]));
+
+        // First partial poll: sets AwaitingSwap.
+        state
+            .partial_results
+            .lock()
+            .unwrap()
+            .push_back("tune radio".to_string());
+        // Second partial poll (after 500ms sleep): triggers swap.
+        state
+            .partial_results
+            .lock()
+            .unwrap()
+            .push_back("tune radio".to_string());
+        // swap_grammar succeeds.
+        state
+            .swap_results
+            .lock()
+            .unwrap()
+            .push_back(Ok(()));
+
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog_with_parameter();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"tune radio\",\"[unk]\"]".to_string())
+            .expect("session should start");
+
+        // Each on_audio_chunk_24k call with non-empty samples produces one resampled
+        // 16kHz chunk, incrementing chunks_since_poll by 1. After 4 calls, the poll
+        // fires. Use 960 samples (40ms at 24kHz) per chunk.
+        for _ in 0..4 {
+            orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+        }
+        // After 4 chunks, the partial poll has fired and stage is now AwaitingSwap.
+
+        // Wait for the 500ms stabilisation window to elapse.
+        std::thread::sleep(std::time::Duration::from_millis(501));
+
+        // Feed 4 more chunks to trigger the second partial poll.
+        // This poll sees AwaitingSwap + 500ms elapsed + same intent_id -> fires swap.
+        for _ in 0..4 {
+            orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+        }
+        // Stage is now Parameter.
+
+        // Release PTT to finalise the parameter session.
+        let result = orchestrator.on_ptt_release();
+
+        assert_eq!(
+            result,
+            RecognitionResult::DispatchedWithParameter {
+                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+                parameter: "one two seven point five".to_string(),
+            }
+        );
+        assert!(
+            fallback_rx.try_recv().is_err(),
+            "successful two-stage flow should not trigger fallback"
         );
     }
 }

@@ -105,7 +105,14 @@
         "crew refuel"
       ],
       "vaicom_slug": "wMsgLeaderRequestRefueling",
-      "category": "ground"
+      "category": "ground",
+      "parameter_grammar": [
+        "jet fuel",
+        "diesel",
+        "avgas",
+        "full tank",
+        "[unk]"
+      ]
     },
     {
       "id": "COMMS.CREW_REQUEST_REPAIR",

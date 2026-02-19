@@ -19,6 +19,15 @@ enum WorkerCommand {
         session: SessionHandle,
         chunk: AudioChunk,
     },
+    SwapGrammar {
+        session: SessionHandle,
+        grammar_json: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    PartialResult {
+        session: SessionHandle,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
     EndSession {
         session: SessionHandle,
         reply: oneshot::Sender<RecognitionOutcome>,
@@ -83,6 +92,35 @@ impl RecognizerBackend for VoskInProcess {
         }
     }
 
+    fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.sender
+            .blocking_send(WorkerCommand::SwapGrammar {
+                session: *session,
+                grammar_json: grammar_json.to_string(),
+                reply: reply_tx,
+            })
+            .map_err(|_| "worker offline".to_string())?;
+
+        reply_rx
+            .blocking_recv()
+            .map_err(|_| "worker reply channel closed".to_string())?
+    }
+
+    fn partial_result(&self, session: &SessionHandle) -> Result<String, String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.sender
+            .blocking_send(WorkerCommand::PartialResult {
+                session: *session,
+                reply: reply_tx,
+            })
+            .map_err(|_| "worker offline".to_string())?;
+
+        reply_rx
+            .blocking_recv()
+            .map_err(|_| "worker reply channel closed".to_string())?
+    }
+
     fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.sender
@@ -139,6 +177,50 @@ fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: String) 
                     let _ = recognizer.accept_waveform(&chunk.samples);
                 }
             }
+            WorkerCommand::SwapGrammar {
+                session,
+                grammar_json,
+                reply,
+            } => {
+                let Some(model_ref) = model.as_ref() else {
+                    let _ = reply.send(Err("failed to load Vosk model".to_string()));
+                    continue;
+                };
+
+                if !sessions.contains_key(&session) {
+                    let _ = reply.send(Err(format!("session not found: {}", session.0)));
+                    continue;
+                }
+
+                let grammar: Vec<String> = match serde_json::from_str(&grammar_json) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        let _ = reply.send(Err(format!("invalid grammar_json: {err}")));
+                        continue;
+                    }
+                };
+                let grammar_refs: Vec<&str> = grammar.iter().map(String::as_str).collect();
+
+                match vosk::Recognizer::new_with_grammar(model_ref, 16_000.0, &grammar_refs) {
+                    Some(new_recognizer) => {
+                        sessions.insert(session, new_recognizer);
+                        let _ = reply.send(Ok(()));
+                    }
+                    None => {
+                        let _ = reply.send(Err("failed to create parameter recognizer".to_string()));
+                    }
+                }
+            }
+            WorkerCommand::PartialResult { session, reply } => {
+                let result = match sessions.get_mut(&session) {
+                    Some(recognizer) => {
+                        let partial = recognizer.partial_result();
+                        Ok(partial.partial.to_string())
+                    }
+                    None => Err(format!("session not found: {}", session.0)),
+                };
+                let _ = reply.send(result);
+            }
             WorkerCommand::EndSession { session, reply } => {
                 let outcome = match sessions.remove(&session) {
                     Some(mut recognizer) => map_final_result(recognizer.final_result()),
@@ -186,6 +268,25 @@ fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, _model_path: String)
             WorkerCommand::PushAudio { session, chunk } => {
                 let _ = (chunk.samples.len(), chunk.timestamp_ms);
                 let _ = sessions.get(&session);
+            }
+            WorkerCommand::SwapGrammar {
+                session,
+                grammar_json,
+                reply,
+            } => {
+                let _ = grammar_json;
+                if sessions.contains(&session) {
+                    let _ = reply.send(Ok(()));
+                } else {
+                    let _ = reply.send(Err(format!("session not found: {}", session.0)));
+                }
+            }
+            WorkerCommand::PartialResult { session, reply } => {
+                if sessions.contains(&session) {
+                    let _ = reply.send(Ok(String::new()));
+                } else {
+                    let _ = reply.send(Err(format!("session not found: {}", session.0)));
+                }
             }
             WorkerCommand::EndSession { session, reply } => {
                 let outcome = if sessions.remove(&session) {
@@ -296,6 +397,63 @@ mod tests {
 
         let _ = backend.end_session(h1);
         let _ = backend.end_session(h2);
+    }
+
+    #[cfg(not(feature = "vosk-recognition"))]
+    #[test]
+    fn stub_backend_swap_grammar_succeeds_for_known_session() {
+        let backend = VoskInProcess::new("nonexistent-model-path");
+        let handle = backend
+            .start_session(SessionConfig {
+                grammar_id: RecipientClass::Crew,
+                session_id: "swap-test".to_string(),
+                grammar_json: "[\"request refueling\",\"[unk]\"]".to_string(),
+            })
+            .expect("start should succeed");
+
+        let result = backend.swap_grammar(&handle, "[\"jet fuel\",\"diesel\",\"[unk]\"]");
+        assert!(result.is_ok(), "swap_grammar should succeed for a known session");
+
+        let _ = backend.end_session(handle);
+    }
+
+    #[cfg(not(feature = "vosk-recognition"))]
+    #[test]
+    fn stub_backend_swap_grammar_fails_for_unknown_session() {
+        let backend = VoskInProcess::new("nonexistent-model-path");
+        let bogus = SessionHandle::new(999);
+        let result = backend.swap_grammar(&bogus, "[\"[unk]\"]");
+        assert!(result.is_err(), "swap_grammar should fail for unknown session");
+        assert!(result.unwrap_err().contains("session not found"));
+    }
+
+    #[cfg(not(feature = "vosk-recognition"))]
+    #[test]
+    fn stub_backend_partial_result_returns_empty_string() {
+        let backend = VoskInProcess::new("nonexistent-model-path");
+        let handle = backend
+            .start_session(SessionConfig {
+                grammar_id: RecipientClass::Crew,
+                session_id: "partial-test".to_string(),
+                grammar_json: "[\"[unk]\"]".to_string(),
+            })
+            .expect("start should succeed");
+
+        let result = backend.partial_result(&handle);
+        assert!(result.is_ok(), "partial_result should succeed for a known session");
+        assert_eq!(result.unwrap(), "", "stub partial_result should return empty string");
+
+        let _ = backend.end_session(handle);
+    }
+
+    #[cfg(not(feature = "vosk-recognition"))]
+    #[test]
+    fn stub_backend_partial_result_fails_for_unknown_session() {
+        let backend = VoskInProcess::new("nonexistent-model-path");
+        let bogus = SessionHandle::new(999);
+        let result = backend.partial_result(&bogus);
+        assert!(result.is_err(), "partial_result should fail for unknown session");
+        assert!(result.unwrap_err().contains("session not found"));
     }
 
     #[test]

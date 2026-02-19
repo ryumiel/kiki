@@ -16,6 +16,7 @@ const RECIPIENT_CLASSES: [RecipientClass; 7] = [
 
 pub struct GrammarManager {
     grammar_by_class: HashMap<RecipientClass, String>,
+    parameter_grammars: HashMap<String, String>,
 }
 
 impl GrammarManager {
@@ -39,7 +40,21 @@ impl GrammarManager {
             grammar_by_class.insert(class, grammar_json);
         }
 
-        Self { grammar_by_class }
+        let mut parameter_grammars = HashMap::new();
+        for class in RECIPIENT_CLASSES {
+            for entry in catalog.intents_for_class(class) {
+                if let Some(ref phrases) = entry.parameter_grammar {
+                    let grammar_json = serde_json::to_string(phrases)
+                        .expect("failed to serialize parameter grammar JSON");
+                    parameter_grammars.insert(entry.id.clone(), grammar_json);
+                }
+            }
+        }
+
+        Self {
+            grammar_by_class,
+            parameter_grammars,
+        }
     }
 
     pub fn get_grammar_json(&self, class: RecipientClass) -> &str {
@@ -47,6 +62,17 @@ impl GrammarManager {
             .get(&class)
             .map(String::as_str)
             .expect("missing grammar JSON for recipient class")
+    }
+
+    /// Returns the parameter-capture grammar JSON for the given intent ID, if one exists.
+    ///
+    /// Used by the orchestrator during two-stage recognition: after the trigger phrase
+    /// is matched (stage 1), this grammar is swapped in to capture the parameter value
+    /// (stage 2, e.g. a fuel type or heading).
+    pub fn get_parameter_grammar_json(&self, intent_id: &str) -> Option<&str> {
+        self.parameter_grammars
+            .get(intent_id)
+            .map(String::as_str)
     }
 }
 
@@ -165,6 +191,52 @@ mod tests {
                 "{:?} grammar should not be empty",
                 class
             );
+        }
+    }
+
+    #[test]
+    fn parameter_grammar_for_crew_request_refueling_is_present() {
+        let manager = create_manager();
+        let json = manager.get_parameter_grammar_json("COMMS.CREW_REQUEST_REFUELING");
+        assert!(
+            json.is_some(),
+            "COMMS.CREW_REQUEST_REFUELING should have a parameter grammar"
+        );
+        let parsed: Vec<String> =
+            serde_json::from_str(json.unwrap()).expect("parameter grammar should be valid JSON");
+        assert!(
+            !parsed.is_empty(),
+            "parameter grammar should have at least one phrase"
+        );
+        assert!(
+            parsed.iter().any(|p| p == "[unk]"),
+            "parameter grammar should contain [unk]"
+        );
+    }
+
+    #[test]
+    fn parameter_grammar_returns_none_for_intent_without_parameter_grammar() {
+        let manager = create_manager();
+        let json = manager.get_parameter_grammar_json("COMMS.CREW_SALUTE");
+        assert!(
+            json.is_none(),
+            "COMMS.CREW_SALUTE should not have a parameter grammar"
+        );
+    }
+
+    #[test]
+    fn parameter_grammar_returns_none_for_unknown_intent() {
+        let manager = create_manager();
+        assert!(manager.get_parameter_grammar_json("COMMS.DOES_NOT_EXIST").is_none());
+    }
+
+    #[test]
+    fn parameter_grammar_json_is_valid_json_array() {
+        let manager = create_manager();
+        if let Some(json) = manager.get_parameter_grammar_json("COMMS.CREW_REQUEST_REFUELING") {
+            let parsed: Vec<String> =
+                serde_json::from_str(json).expect("parameter grammar should parse as Vec<String>");
+            assert!(!parsed.is_empty());
         }
     }
 }

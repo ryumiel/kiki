@@ -185,7 +185,8 @@ impl fmt::Display for RecognitionOutcome {
 /// # Lifecycle
 /// 1. Call `start_session()` to initialize a session with a specific grammar
 /// 2. Call `push_audio()` one or more times to feed audio chunks
-/// 3. Call `end_session()` to finalize and get the recognition result
+/// 3. Optionally call `swap_grammar()` once to transition to a parameter-capture grammar
+/// 4. Call `end_session()` to finalize and get the recognition result
 ///
 /// # Thread Safety
 /// Implementations must be `Send + 'static` to work across async boundaries.
@@ -210,6 +211,35 @@ pub trait RecognizerBackend: Send + 'static {
     /// * `Ok(())` - Audio accepted
     /// * `Err(String)` - Error (e.g., session not found, buffer full)
     fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), String>;
+
+    /// Swap the active grammar mid-session for two-stage parameterized recognition.
+    ///
+    /// Called after the intent trigger phrase is recognized (stage 1) to switch to a
+    /// parameter-capture grammar (stage 2, e.g., a frequency or heading value).
+    /// Audio pushed after this call is matched against the new grammar.
+    ///
+    /// # Arguments
+    /// * `session` - Handle from `start_session()`
+    /// * `grammar_json` - Vosk-format JSON grammar string for the parameter stage
+    ///
+    /// # Returns
+    /// * `Ok(())` - Grammar swapped successfully
+    /// * `Err(String)` - Error (e.g., session not found, backend does not support swap)
+    fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String>;
+
+    /// Get the current partial (in-progress) recognition result for a session.
+    ///
+    /// Returns the best hypothesis so far without ending the session.
+    /// Used by the orchestrator to detect trigger phrases mid-utterance for
+    /// two-stage parameterized recognition.
+    ///
+    /// # Arguments
+    /// * `session` - Handle from `start_session()`
+    ///
+    /// # Returns
+    /// * `Ok(String)` - Current partial transcript (empty if nothing recognised yet)
+    /// * `Err(String)` - Error (e.g., session not found)
+    fn partial_result(&self, session: &SessionHandle) -> Result<String, String>;
 
     /// End a session and retrieve the recognition result.
     ///

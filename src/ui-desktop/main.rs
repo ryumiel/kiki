@@ -115,6 +115,14 @@ impl RecognizerBackend for NoopBackend {
         Ok(())
     }
 
+    fn swap_grammar(&self, _session: &SessionHandle, _grammar_json: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+        Ok(String::new())
+    }
+
     fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: "noop-backend".to_string(),
@@ -970,6 +978,7 @@ fn main() {
                 Arc::new(catalog),
                 create_recognizer_backend(),
                 fallback_tx,
+                grammar_manager.clone(),
             );
             let vosk_pipeline = Arc::new(VoskPipeline {
                 orchestrator: Arc::new(Mutex::new(orchestrator)),
@@ -1380,6 +1389,58 @@ fn main() {
                                         } else {
                                             log::warn!(
                                                 "[{}] Vosk intent blocked by tool_bridge: {} ({:?})",
+                                                utc_timestamp_ms(),
+                                                intent_id,
+                                                response.blocked_reason
+                                            );
+                                        }
+                                    }
+                                    RecognitionResult::DispatchedWithParameter {
+                                        intent_id,
+                                        parameter,
+                                    } => {
+                                        let mut payload = serde_json::Map::new();
+                                        if let Some(recipient) = release_context.recipient.as_ref()
+                                        {
+                                            payload.insert(
+                                                "recipient".to_string(),
+                                                json!(recipient),
+                                            );
+                                        }
+                                        payload.insert(
+                                            "parameter".to_string(),
+                                            json!(parameter),
+                                        );
+
+                                        let request = ToolRequest {
+                                            version: CONTRACT_VERSION.to_string(),
+                                            intent: intent_id.clone(),
+                                            payload: Some(serde_json::Value::Object(payload)),
+                                            context_id: "cli".to_string(),
+                                            trace_id: None,
+                                            timestamp: None,
+                                        };
+
+                                        let validation_ctx = {
+                                            let model = world_model_for_ptt.read().await;
+                                            model.validation_context()
+                                        };
+
+                                        let response = {
+                                            let mut runtime = core_runtime_for_ptt.write().await;
+                                            runtime.process_tool_request(&validation_ctx, request)
+                                        };
+
+                                        if response.executed {
+                                            log::info!(
+                                                "[{}] Vosk intent dispatched with parameter via tool_bridge: {} (param: {})",
+                                                utc_timestamp_ms(),
+                                                intent_id,
+                                                parameter
+                                            );
+                                        } else {
+                                            log::warn!(
+                                                "[{}] Vosk intent with parameter blocked by tool_bridge: {} ({:?})",
                                                 utc_timestamp_ms(),
                                                 intent_id,
                                                 response.blocked_reason

@@ -38,6 +38,7 @@ $fixtures = [ordered]@{
 
     # Crew
     "ground power on"       = "crew_ground_power_on_24k"
+    "request refueling jet fuel" = "crew_request_refueling_jet_fuel_24k"
 
     # Flight
     "break right"           = "flight_break_right_24k"

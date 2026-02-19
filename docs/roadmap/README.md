@@ -56,6 +56,18 @@ Patterns derived from VAICOM Community source code (`third_party/VAICOM-Communit
 <details>
 <summary>Recently completed features</summary>
 
+### Vosk Two-Stage Grammar Swap
+
+Support for parameterized commands (e.g., crew "request refueling" followed by a fuel type) via
+mid-session Vosk grammar swapping. The `RecognizerBackend` trait was extended with `swap_grammar`
+and `partial_result`. The orchestrator gained a three-stage state machine
+(`Command → AwaitingSwap → Parameter`) with a 500 ms partial-result stabilisation window before
+committing the grammar swap. Parameterized intents declare a `parameter_grammar` phrase list in
+their `intent_definitions/*.json` file; `GrammarManager` pre-serialises these for O(1) lookup.
+
+See [`docs/design/VoskIntentRecognizer.md`](../design/VoskIntentRecognizer.md#two-stage-grammar-swap)
+for the full design.
+
 ### VR Preview: SHM Consumer + Protocol v2 + OpenXR Field Fix
 
 Converted VR Compositor Preview from standalone compositor to shared-memory consumer (mirroring
@@ -88,14 +100,6 @@ Three bugs discovered during live DCS testing, all fixed:
 ---
 
 ## Planned
-
-### Vosk Two-Stage Grammar Swap
-
-Designed in [`docs/design/VoskIntentRecognizer.md`](../design/VoskIntentRecognizer.md):
-
-Support parameterized commands (e.g., AIRIO "tune radio to [frequency]") by swapping Vosk grammars
-mid-session. Requires the `VoskIntentRecognizer` to accept dynamic grammar updates without
-restarting the recognizer.
 
 ### Flight Phase Filtering
 
