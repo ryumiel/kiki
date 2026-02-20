@@ -163,12 +163,32 @@ impl IntentRecognitionPipeline {
             RecognitionResult::DispatchedStructured {
                 intent_id,
                 resolved_class,
-                ..
+                command,
             } => {
+                let mut payload = serde_json::Map::new();
+                payload.insert("recipient".to_string(), json!(resolved_class.to_string()));
+                if let Some(token) = &command.recipient_token {
+                    payload.insert("recipient_token".to_string(), json!(token));
+                }
+                if let Some(sender) = &command.sender_token {
+                    payload.insert("sender".to_string(), json!(sender));
+                }
+                if let Some(cue) = &command.cue {
+                    payload.insert("cue".to_string(), json!(cue));
+                }
+                payload.insert("command_phrase".to_string(), json!(command.command_phrase));
+                if !command.appendices.is_empty() {
+                    let appendices: Vec<_> = command.appendices.iter().map(|a| {
+                        json!({ "introducer": a.introducer, "value": a.value })
+                    }).collect();
+                    payload.insert("appendices".to_string(), json!(appendices));
+                }
+                payload.insert("raw_text".to_string(), json!(command.raw_text));
+
                 let request = ToolRequest {
                     version: CONTRACT_VERSION.to_string(),
                     intent: intent_id.clone(),
-                    payload: Some(json!({ "recipient": resolved_class.to_string() })),
+                    payload: Some(serde_json::Value::Object(payload)),
                     context_id: "cli".to_string(),
                     trace_id: None,
                     timestamp: None,
