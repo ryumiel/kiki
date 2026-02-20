@@ -47,6 +47,18 @@ $fixtures = [ordered]@{
     # JTAC (includes short "bombs away")
     "ready to copy"         = "jtac_ready_to_copy_24k"
     "bombs away"            = "jtac_bombs_away_24k"
+
+    # Structured commands — recipient prefix + intent body
+    "awacs request picture"        = "structured_awacs_request_picture_24k"
+    "magic bogey dope"             = "structured_magic_bogey_dope_24k"
+    "flight close formation"       = "structured_flight_close_formation_24k"
+    "tower request takeoff"        = "structured_tower_request_takeoff_24k"
+    "tanker request refuel"        = "structured_tanker_request_refuel_24k"
+    "carrier request inbound"      = "structured_carrier_request_inbound_24k"
+
+    # Cue word fixtures — recipient + cue word + target/action
+    "flight engage bandits"        = "structured_flight_engage_bandits_24k"
+    "flight attack air defenses"   = "structured_flight_attack_air_defenses_24k"
 }
 
 $fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(

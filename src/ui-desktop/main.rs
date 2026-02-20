@@ -978,7 +978,7 @@ fn main() {
                 Arc::new(catalog),
                 create_recognizer_backend(),
                 fallback_tx,
-                grammar_manager.clone(),
+                Arc::clone(&grammar_manager),
             );
             let vosk_pipeline = Arc::new(VoskPipeline {
                 orchestrator: Arc::new(Mutex::new(orchestrator)),
@@ -1452,6 +1452,48 @@ fn main() {
                                             "[{}] Vosk recognition fallback triggered",
                                             utc_timestamp_ms()
                                         );
+                                    }
+                                    RecognitionResult::DispatchedStructured {
+                                        intent_id,
+                                        resolved_class,
+                                        ..
+                                    } => {
+                                        let request = ToolRequest {
+                                            version: CONTRACT_VERSION.to_string(),
+                                            intent: intent_id.clone(),
+                                            payload: Some(
+                                                json!({ "recipient": resolved_class.to_string() }),
+                                            ),
+                                            context_id: "cli".to_string(),
+                                            trace_id: None,
+                                            timestamp: None,
+                                        };
+
+                                        let validation_ctx = {
+                                            let model = world_model_for_ptt.read().await;
+                                            model.validation_context()
+                                        };
+
+                                        let response = {
+                                            let mut runtime = core_runtime_for_ptt.write().await;
+                                            runtime.process_tool_request(&validation_ctx, request)
+                                        };
+
+                                        if response.executed {
+                                            log::info!(
+                                                "[{}] Vosk structured intent dispatched: {} (recipient: {})",
+                                                utc_timestamp_ms(),
+                                                intent_id,
+                                                resolved_class
+                                            );
+                                        } else {
+                                            log::warn!(
+                                                "[{}] Vosk structured intent blocked: {} ({:?})",
+                                                utc_timestamp_ms(),
+                                                intent_id,
+                                                response.blocked_reason
+                                            );
+                                        }
                                     }
                                     RecognitionResult::Error(msg) => {
                                         log::warn!(

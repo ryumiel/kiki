@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::audio_buffer::AudioDualBuffer;
+use crate::core::speech::command_parser::{parse_command, CommandParserConfig, StructuredCommand};
 use crate::core::speech::grammar::GrammarManager;
+use crate::core::speech::recipient_resolver::RecipientResolver;
 use crate::core::speech::{
     AudioChunk, FallbackContext, RecipientClass, RecognitionOutcome, RecognizerBackend,
     SessionConfig, SessionHandle,
@@ -22,6 +24,16 @@ pub enum RecognitionResult {
     DispatchedWithParameter {
         intent_id: String,
         parameter: String,
+    },
+    /// Result from universal-grammar recognition: recipient class was parsed
+    /// from the transcript and the intent was resolved via the command parser.
+    DispatchedStructured {
+        intent_id: String,
+        /// The resolved recipient class (from class keyword or callsign lookup).
+        resolved_class: RecipientClass,
+        /// The fully parsed structured command (recipient token, sender, cue,
+        /// command phrase, and any slot appendices).
+        command: StructuredCommand,
     },
     Fallback,
     Error(String),
@@ -59,6 +71,9 @@ struct ActiveSession {
     chunks_since_poll: u32,
     /// Set to true after a swap_grammar failure to prevent repeated swap attempts.
     swap_attempted: bool,
+    /// When true, recognition was started with the universal grammar and the
+    /// raw transcript will be parsed via CommandParser + RecipientResolver.
+    universal_mode: bool,
 }
 
 pub struct RecognitionOrchestrator {
@@ -67,6 +82,8 @@ pub struct RecognitionOrchestrator {
     fallback_tx: mpsc::Sender<FallbackRequest>,
     grammar_manager: Arc<GrammarManager>,
     active_session: Option<ActiveSession>,
+    /// Semantic resolver used in universal-grammar mode.
+    recipient_resolver: RecipientResolver,
 }
 
 impl RecognitionOrchestrator {
@@ -82,13 +99,40 @@ impl RecognitionOrchestrator {
             fallback_tx,
             grammar_manager,
             active_session: None,
+            recipient_resolver: RecipientResolver::new(),
         }
     }
 
+    /// Start a recognition session using the per-class grammar for
+    /// `recipient_class`.  This is the standard (non-universal) path.
     pub fn on_ptt_start(
         &mut self,
         recipient_class: RecipientClass,
         grammar_json: String,
+    ) -> Result<(), String> {
+        self.start_session_internal(recipient_class, grammar_json, false)
+    }
+
+    /// Start a recognition session using the universal grammar.
+    ///
+    /// In universal mode the raw transcript is parsed by [`parse_command`] and
+    /// the recipient is resolved by the [`RecipientResolver`], so any class
+    /// keyword or known callsign can be addressed regardless of the
+    /// `recipient_class` supplied here (which acts as a fallback when
+    /// resolution fails).
+    pub fn on_ptt_start_universal(
+        &mut self,
+        fallback_class: RecipientClass,
+    ) -> Result<(), String> {
+        let grammar_json = self.grammar_manager.get_universal_grammar_json().to_string();
+        self.start_session_internal(fallback_class, grammar_json, true)
+    }
+
+    fn start_session_internal(
+        &mut self,
+        recipient_class: RecipientClass,
+        grammar_json: String,
+        universal_mode: bool,
     ) -> Result<(), String> {
         self.drop_active_session();
 
@@ -109,6 +153,7 @@ impl RecognitionOrchestrator {
             stage: RecognitionStage::Command,
             chunks_since_poll: 0,
             swap_attempted: false,
+            universal_mode,
         });
 
         Ok(())
@@ -166,16 +211,17 @@ impl RecognitionOrchestrator {
             context,
             mut audio_buffer,
             stage,
+            universal_mode,
             ..
         } = session;
 
         match stage {
             RecognitionStage::AwaitingSwap { .. } => {
                 // PTT released before stabilisation — fall back to normal flow.
-                self.finalize_command_session(handle, context, &mut audio_buffer)
+                self.finalize_command_session(handle, context, &mut audio_buffer, universal_mode)
             }
             RecognitionStage::Command => {
-                self.finalize_command_session(handle, context, &mut audio_buffer)
+                self.finalize_command_session(handle, context, &mut audio_buffer, universal_mode)
             }
             RecognitionStage::Parameter { intent_id } => {
                 self.finalize_parameter_session(handle, context, &mut audio_buffer, intent_id)
@@ -291,11 +337,17 @@ impl RecognitionOrchestrator {
     }
 
     /// Finalise a normal (single-stage) command session.
+    ///
+    /// When `universal_mode` is `true` the raw transcript is parsed by
+    /// [`parse_command`] and the recipient token is resolved via
+    /// [`RecipientResolver`] before catalog lookup, enabling class-agnostic
+    /// structured commands ("awacs bogey dope", "texaco request fuel", etc.).
     fn finalize_command_session(
         &mut self,
         handle: SessionHandle,
         context: FallbackContext,
         audio_buffer: &mut AudioDualBuffer,
+        universal_mode: bool,
     ) -> RecognitionResult {
         let outcome = match self.backend.end_session(handle) {
             Ok(outcome) => outcome,
@@ -308,18 +360,30 @@ impl RecognitionOrchestrator {
 
         match outcome {
             RecognitionOutcome::Intent { id, raw_text, .. } => {
-                if let Some(intent_id) = self
-                    .catalog
-                    .resolve_phrase(context.recipient_class, raw_text.trim())
-                {
-                    RecognitionResult::Dispatched(intent_id.to_string())
-                } else if let Some(intent_id) =
-                    self.catalog.resolve_phrase(context.recipient_class, &id)
-                {
-                    RecognitionResult::Dispatched(intent_id.to_string())
+                if universal_mode {
+                    // Universal mode: parse recipient from transcript, then
+                    // attempt a greedy-stem catalog match on the intent body.
+                    self.finalize_universal(
+                        raw_text.trim(),
+                        context.recipient_class,
+                        audio_buffer,
+                        context,
+                    )
                 } else {
-                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
-                    RecognitionResult::Fallback
+                    // Standard per-class mode: direct phrase / id lookup.
+                    if let Some(intent_id) = self
+                        .catalog
+                        .resolve_phrase(context.recipient_class, raw_text.trim())
+                    {
+                        RecognitionResult::Dispatched(intent_id.to_string())
+                    } else if let Some(intent_id) =
+                        self.catalog.resolve_phrase(context.recipient_class, &id)
+                    {
+                        RecognitionResult::Dispatched(intent_id.to_string())
+                    } else {
+                        self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                        RecognitionResult::Fallback
+                    }
                 }
             }
             RecognitionOutcome::Unknown { .. }
@@ -334,6 +398,83 @@ impl RecognitionOrchestrator {
                 RecognitionResult::Error(msg)
             }
         }
+    }
+
+    /// Universal-mode finalisation: parse the recipient from `raw_text`,
+    /// resolve to a [`RecipientClass`], then use greedy-stem matching to find
+    /// the best catalog intent for the intent body.
+    ///
+    /// Falls back to `fallback_class` when the recipient token cannot be
+    /// resolved, and sends audio to the fallback channel when no intent matches.
+    fn finalize_universal(
+        &self,
+        raw_text: &str,
+        fallback_class: RecipientClass,
+        audio_buffer: &mut AudioDualBuffer,
+        context: FallbackContext,
+    ) -> RecognitionResult {
+        // Build a parser config using all known tokens from the resolver.
+        let known_recipients: Vec<String> = self
+            .recipient_resolver
+            .all_tokens()
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect();
+        let cfg = CommandParserConfig {
+            known_recipients,
+            known_senders: Vec::new(),
+            vspx_mode: true,
+        };
+
+        let cmd = parse_command(raw_text, &cfg);
+
+        // Determine recipient class: try the parsed token, fall back to session class.
+        let resolved_class = cmd
+            .recipient_token
+            .as_deref()
+            .and_then(|tok| self.recipient_resolver.resolve(tok))
+            .unwrap_or(fallback_class);
+
+        // Greedy-stem matching on the command_phrase: try full phrase then
+        // progressively shorter prefixes until a catalog match is found.
+        if let Some(intent_id) = self.greedy_stem_match(resolved_class, &cmd.command_phrase) {
+            return RecognitionResult::DispatchedStructured {
+                intent_id,
+                resolved_class,
+                command: cmd,
+            };
+        }
+
+        // Also try the raw_text directly against the resolved class catalog
+        // (handles cases where there is no explicit recipient prefix).
+        if let Some(intent_id) = self.catalog.resolve_phrase(resolved_class, raw_text) {
+            return RecognitionResult::DispatchedStructured {
+                intent_id: intent_id.to_string(),
+                resolved_class,
+                command: cmd,
+            };
+        }
+
+        // No match — send to fallback.
+        self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+        RecognitionResult::Fallback
+    }
+
+    /// Greedy-stem intent matching.
+    ///
+    /// Tries the full `phrase` against the catalog, then removes the last word
+    /// one at a time until either a match is found or the phrase is empty.
+    /// Returns the first matching intent ID.
+    fn greedy_stem_match(&self, class: RecipientClass, phrase: &str) -> Option<String> {
+        let words: Vec<&str> = phrase.split_whitespace().collect();
+        let n = words.len();
+        for end in (1..=n).rev() {
+            let candidate = words[..end].join(" ");
+            if let Some(id) = self.catalog.resolve_phrase(class, &candidate) {
+                return Some(id.to_string());
+            }
+        }
+        None
     }
 
     /// Finalise a two-stage parameter session, combining stage-1 intent with
@@ -1272,5 +1413,253 @@ mod tests {
             fallback_rx.try_recv().is_err(),
             "successful two-stage flow should not trigger fallback"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Universal grammar mode tests
+    // ------------------------------------------------------------------
+
+    /// Helper: load a multi-class catalog with ATC and AWACS intents.
+    fn load_universal_test_catalog() -> Arc<IntentCatalog> {
+        let dir = unique_test_dir();
+        fs::create_dir_all(&dir).expect("create temp intent dir");
+
+        fs::write(
+            dir.join("atc.json"),
+            r#"{
+  "recipient_class": "ATC",
+  "intents": [
+    {
+      "id": "COMMS.ATC_REQUEST_TAKEOFF",
+      "description": "request takeoff",
+      "phrases": ["request takeoff"],
+      "vaicom_slug": "wMsgLeaderRequestTakeOff"
+    }
+  ]
+}"#,
+        )
+        .expect("write atc.json");
+
+        fs::write(
+            dir.join("awacs.json"),
+            r#"{
+  "recipient_class": "AWACS",
+  "intents": [
+    {
+      "id": "COMMS.AWACS_PICTURE",
+      "description": "request picture",
+      "phrases": ["request picture"],
+      "vaicom_slug": null
+    },
+    {
+      "id": "COMMS.AWACS_BOGEY_DOPE",
+      "description": "bogey dope",
+      "phrases": ["bogey dope"],
+      "vaicom_slug": null
+    }
+  ]
+}"#,
+        )
+        .expect("write awacs.json");
+
+        let catalog = IntentCatalog::load(&dir).expect("load universal test catalog");
+        let _ = fs::remove_dir_all(&dir);
+        Arc::new(catalog)
+    }
+
+    #[test]
+    fn universal_mode_class_keyword_resolves_intent() {
+        // "awacs request picture" → class=AWACS keyword, phrase "request picture"
+        // → COMMS.AWACS_PICTURE via DispatchedStructured.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.AWACS_PICTURE".to_string(),
+            confidence: 0.95,
+            raw_text: "awacs request picture".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_universal_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start_universal(RecipientClass::ATC)
+            .expect("universal session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+
+        let result = orchestrator.on_ptt_release();
+        assert!(matches!(
+            result,
+            RecognitionResult::DispatchedStructured {
+                ref intent_id, resolved_class, ..
+            } if *intent_id == "COMMS.AWACS_PICTURE".to_string() && resolved_class == RecipientClass::AWACS
+        ));
+        assert!(
+            fallback_rx.try_recv().is_err(),
+            "successful universal dispatch should not trigger fallback"
+        );
+    }
+
+    #[test]
+    fn universal_mode_callsign_overlord_resolves_awacs_intent() {
+        // "overlord bogey dope" → callsign "overlord" → AWACS,
+        // intent body "bogey dope" → COMMS.AWACS_BOGEY_DOPE.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.AWACS_BOGEY_DOPE".to_string(),
+            confidence: 0.92,
+            raw_text: "overlord bogey dope".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_universal_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start_universal(RecipientClass::ATC)
+            .expect("universal session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+
+        let result = orchestrator.on_ptt_release();
+        assert!(matches!(
+            result,
+            RecognitionResult::DispatchedStructured {
+                ref intent_id, resolved_class, ..
+            } if *intent_id == "COMMS.AWACS_BOGEY_DOPE".to_string() && resolved_class == RecipientClass::AWACS
+        ));
+        assert!(fallback_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn universal_mode_no_match_sends_fallback() {
+        // Transcript that does not match any catalog phrase → fallback.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "".to_string(),
+            confidence: 0.5,
+            raw_text: "awacs completely unknown phrase xyz".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_universal_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start_universal(RecipientClass::AWACS)
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[1i16; 48]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback);
+        assert!(fallback_rx.try_recv().is_ok(), "fallback should be enqueued");
+    }
+
+    #[test]
+    fn universal_mode_falls_back_to_session_class_when_no_recipient_token() {
+        // Transcript starts without a known recipient — falls back to session class (ATC).
+        // "request takeoff" matches ATC catalog directly.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.ATC_REQUEST_TAKEOFF".to_string(),
+            confidence: 0.90,
+            raw_text: "request takeoff".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_universal_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start_universal(RecipientClass::ATC)
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+
+        let result = orchestrator.on_ptt_release();
+        // "request takeoff" with no recipient prefix — resolves as ATC via fallback class.
+        assert!(matches!(
+            result,
+            RecognitionResult::DispatchedStructured {
+                ref intent_id, resolved_class, ..
+            } if *intent_id == "COMMS.ATC_REQUEST_TAKEOFF".to_string() && resolved_class == RecipientClass::ATC
+        ));
+        assert!(fallback_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn non_universal_mode_unchanged_after_integration() {
+        // Regression: standard on_ptt_start still works as before.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.ATC_REQUEST_TAKEOFF".to_string(),
+            confidence: 0.95,
+            raw_text: "request takeoff".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_universal_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start(
+                RecipientClass::ATC,
+                "[\"request takeoff\",\"[unk]\"]".to_string(),
+            )
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(
+            result,
+            RecognitionResult::Dispatched("COMMS.ATC_REQUEST_TAKEOFF".to_string())
+        );
+        assert!(fallback_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn universal_mode_greedy_stem_strips_appendix_words() {
+        // "awacs request picture with extra words" — greedy stem should find
+        // "request picture" by progressively dropping trailing words.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.AWACS_PICTURE".to_string(),
+            confidence: 0.88,
+            raw_text: "awacs request picture with extra words".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_universal_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start_universal(RecipientClass::ATC)
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+
+        let result = orchestrator.on_ptt_release();
+        assert!(matches!(
+            result,
+            RecognitionResult::DispatchedStructured {
+                ref intent_id, resolved_class, ..
+            } if *intent_id == "COMMS.AWACS_PICTURE".to_string() && resolved_class == RecipientClass::AWACS
+        ));
+        assert!(fallback_rx.try_recv().is_err());
     }
 }

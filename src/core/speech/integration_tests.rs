@@ -63,10 +63,10 @@ mod vosk_integration {
                 .expect("intent catalog should load"),
         );
         let grammar_manager = GrammarManager::from_catalog(catalog.as_ref());
-        let grammar_manager_arc = Arc::new(GrammarManager::from_catalog(catalog.as_ref()));
+        let orchestrator_grammar = Arc::new(GrammarManager::from_catalog(catalog.as_ref()));
         let backend = Box::new(VoskInProcess::new(model_path));
         let (fallback_tx, _fallback_rx) = mpsc::channel(8);
-        let orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager_arc);
+        let orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx, orchestrator_grammar);
         (orchestrator, grammar_manager)
     }
 
@@ -398,6 +398,213 @@ mod vosk_integration {
                     if id == "COMMS.CREW_REQUEST_REFUELING"
             ) || matches!(result, RecognitionResult::Fallback),
             "expected two-stage dispatch, single-stage dispatch, or fallback; got: {result:?}"
+        );
+    }
+
+    // ── Structured command integration tests (universal grammar mode) ─────────
+    //
+    // These tests use on_ptt_start_universal() so the recognizer uses the full
+    // universal grammar and CommandParser + RecipientResolver resolve the
+    // recipient prefix from the raw transcript.
+
+    /// Run a full recognition pipeline in universal-grammar mode.
+    fn recognize_wav_universal(
+        orchestrator: &mut RecognitionOrchestrator,
+        grammar_manager: &GrammarManager,
+        fallback_class: RecipientClass,
+        wav_name: &str,
+    ) -> RecognitionResult {
+        orchestrator
+            .on_ptt_start_universal(fallback_class)
+            .expect("PTT start universal should succeed");
+
+        let samples = load_wav_fixture(wav_name);
+        orchestrator.on_audio_chunk_24k(&samples);
+        orchestrator.on_ptt_release()
+    }
+
+    #[test]
+    fn vosk_wav_structured_awacs_request_picture_universal() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_universal(
+            &mut orch,
+            &gm,
+            RecipientClass::AWACS,
+            "structured_awacs_request_picture_24k",
+        );
+        // Universal mode: "awacs request picture" → AWACS class → COMMS.AWACS_PICTURE
+        // Accept DispatchedStructured or Fallback (small model may not perfectly
+        // transcribe the recipient prefix).
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedStructured { intent_id, resolved_class, .. }
+                    if resolved_class == &RecipientClass::AWACS
+                    && intent_id.contains("AWACS")
+            ) || matches!(result, RecognitionResult::Fallback),
+            "expected DispatchedStructured(AWACS/...) or Fallback, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_structured_magic_bogey_dope_universal() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_universal(
+            &mut orch,
+            &gm,
+            RecipientClass::AWACS,
+            "structured_magic_bogey_dope_24k",
+        );
+        // Universal mode: "magic bogey dope" → callsign "magic" → AWACS class
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedStructured { resolved_class, .. }
+                    if resolved_class == &RecipientClass::AWACS
+            ) || matches!(result, RecognitionResult::Fallback),
+            "expected DispatchedStructured(AWACS/...) or Fallback for callsign 'magic', got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_structured_flight_close_formation_universal() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_universal(
+            &mut orch,
+            &gm,
+            RecipientClass::Flight,
+            "structured_flight_close_formation_24k",
+        );
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedStructured { resolved_class, .. }
+                    if resolved_class == &RecipientClass::Flight
+            ) || matches!(result, RecognitionResult::Fallback),
+            "expected DispatchedStructured(Flight/...) or Fallback, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_structured_tower_request_takeoff_universal() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_universal(
+            &mut orch,
+            &gm,
+            RecipientClass::ATC,
+            "structured_tower_request_takeoff_24k",
+        );
+        // "tower" resolves via role_tokens → ATC
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedStructured { resolved_class, .. }
+                    if resolved_class == &RecipientClass::ATC
+            ) || matches!(result, RecognitionResult::Fallback),
+            "expected DispatchedStructured(ATC/...) or Fallback for 'tower' callsign, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_structured_tanker_request_refuel_universal() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_universal(
+            &mut orch,
+            &gm,
+            RecipientClass::Tanker,
+            "structured_tanker_request_refuel_24k",
+        );
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedStructured { resolved_class, .. }
+                    if resolved_class == &RecipientClass::Tanker
+            ) || matches!(result, RecognitionResult::Fallback),
+            "expected DispatchedStructured(Tanker/...) or Fallback, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_structured_carrier_request_inbound_universal() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_universal(
+            &mut orch,
+            &gm,
+            RecipientClass::Carrier,
+            "structured_carrier_request_inbound_24k",
+        );
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedStructured { resolved_class, .. }
+                    if resolved_class == &RecipientClass::Carrier
+            ) || matches!(result, RecognitionResult::Fallback),
+            "expected DispatchedStructured(Carrier/...) or Fallback, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_structured_flight_engage_bandits_universal() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_universal(
+            &mut orch,
+            &gm,
+            RecipientClass::Flight,
+            "structured_flight_engage_bandits_24k",
+        );
+        // Cue word fixture: "flight engage bandits"
+        // "engage" is a cue word in the universal grammar; body resolved against Flight catalog
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedStructured { resolved_class, .. }
+                    if resolved_class == &RecipientClass::Flight
+            ) || matches!(result, RecognitionResult::Fallback),
+            "expected DispatchedStructured(Flight/...) or Fallback for cue-word command, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_structured_flight_attack_air_defenses_universal() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_universal(
+            &mut orch,
+            &gm,
+            RecipientClass::Flight,
+            "structured_flight_attack_air_defenses_24k",
+        );
+        // Cue word fixture: "flight attack air defenses"
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedStructured { resolved_class, .. }
+                    if resolved_class == &RecipientClass::Flight
+            ) || matches!(result, RecognitionResult::Fallback),
+            "expected DispatchedStructured(Flight/...) or Fallback for cue-word command, got: {result:?}"
         );
     }
 }

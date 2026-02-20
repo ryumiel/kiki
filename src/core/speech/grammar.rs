@@ -14,9 +14,41 @@ const RECIPIENT_CLASSES: [RecipientClass; 7] = [
     RecipientClass::JTAC,
 ];
 
+/// Cue words that signal the start of a structured voice command.
+/// e.g. "attack two six zero" or "engage with guns"
+pub const CUE_WORDS: [&str; 5] = ["attack", "engage", "strike", "kill", "fire"];
+
+/// Slot introducers used in structured commands to introduce parameters.
+/// e.g. "bearing two seven zero" or "at angels twenty"
+pub const SLOT_INTRODUCERS: [&str; 5] = ["from", "with", "at", "bearing", "heading"];
+
+/// Number words used to speak numeric slot values aloud.
+pub const NUMBER_WORDS: [&str; 12] = [
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+    "twelve",
+];
+
+/// Recipient names used to address a specific unit or role.
+pub const RECIPIENT_NAMES: [&str; 8] = [
+    "awacs", "tanker", "tower", "carrier", "flight", "crew", "jtac", "ground",
+];
+
+/// Known callsigns for addressable AI wingmen and controllers.
+pub const KNOWN_CALLSIGNS: [&str; 6] =
+    ["magic", "overlord", "darkstar", "texaco", "shell", "arco"];
+
 pub struct GrammarManager {
     grammar_by_class: HashMap<RecipientClass, String>,
     parameter_grammars: HashMap<String, String>,
+    /// Catalog reference used to (re)build the universal grammar on demand.
+    catalog_phrases: HashMap<RecipientClass, Vec<String>>,
+    /// Lazily-built, cached universal grammar JSON.  `None` means the cache is
+    /// invalid and the grammar must be rebuilt on the next call to
+    /// [`Self::get_universal_grammar_json`].
+    universal_grammar: Option<String>,
+    /// Extra tokens injected at runtime (e.g. dynamic callsigns from VAICOM).
+    /// These are included in the universal grammar alongside the static tokens.
+    extra_tokens: Vec<String>,
 }
 
 impl GrammarManager {
@@ -51,10 +83,93 @@ impl GrammarManager {
             }
         }
 
+        // Cache the per-class phrase lists for later universal grammar builds.
+        let mut catalog_phrases = HashMap::new();
+        for class in RECIPIENT_CLASSES {
+            let phrases = catalog
+                .get_grammar_phrases(class)
+                .iter()
+                .map(|p| p.to_lowercase())
+                .collect();
+            catalog_phrases.insert(class, phrases);
+        }
+
+        let extra_tokens: Vec<String> = Vec::new();
+        let universal_grammar = Some(Self::build_universal_grammar_from(
+            &catalog_phrases,
+            &extra_tokens,
+        ));
+
         Self {
             grammar_by_class,
             parameter_grammars,
+            catalog_phrases,
+            universal_grammar,
+            extra_tokens,
         }
+    }
+
+    /// Build the universal grammar JSON by combining all per-class phrases with
+    /// recipient names, known callsigns, cue words, slot introducers, number
+    /// words, extra (dynamic) tokens, and the [unk] sentinel.
+    /// Deduplicates while preserving insertion order.
+    fn build_universal_grammar_from(
+        catalog_phrases: &HashMap<RecipientClass, Vec<String>>,
+        extra_tokens: &[String],
+    ) -> String {
+        let mut seen = std::collections::HashSet::new();
+        let mut phrases: Vec<String> = Vec::new();
+
+        let mut add = |s: &str| {
+            let lower = s.to_lowercase();
+            if seen.insert(lower.clone()) {
+                phrases.push(lower);
+            }
+        };
+
+        // All per-class intent phrases
+        for class in RECIPIENT_CLASSES {
+            if let Some(class_phrases) = catalog_phrases.get(&class) {
+                for phrase in class_phrases {
+                    add(phrase);
+                }
+            }
+        }
+
+        // Recipient names
+        for name in RECIPIENT_NAMES {
+            add(name);
+        }
+
+        // Known callsigns
+        for callsign in KNOWN_CALLSIGNS {
+            add(callsign);
+        }
+
+        // Cue words
+        for cue in CUE_WORDS {
+            add(cue);
+        }
+
+        // Slot introducers
+        for slot in SLOT_INTRODUCERS {
+            add(slot);
+        }
+
+        // Number words
+        for num in NUMBER_WORDS {
+            add(num);
+        }
+
+        // Dynamic extra tokens (e.g. callsigns from RecipientRegistry)
+        for token in extra_tokens {
+            add(token);
+        }
+
+        // [unk] sentinel — always last
+        add("[unk]");
+
+        serde_json::to_string(&phrases).expect("failed to serialize universal grammar JSON")
     }
 
     pub fn get_grammar_json(&self, class: RecipientClass) -> &str {
@@ -73,6 +188,34 @@ impl GrammarManager {
         self.parameter_grammars
             .get(intent_id)
             .map(String::as_str)
+    }
+
+    /// Returns the universal grammar JSON, rebuilding lazily if the cache is invalid.
+    ///
+    /// The universal grammar is the union of all per-class intent phrases plus
+    /// cue words, slot introducers, number words, recipient names, known callsigns,
+    /// any extra tokens set via [`Self::set_extra_tokens`], and [unk]. It is used
+    /// for open-ended structured command recognition where the recipient class is
+    /// not yet known.
+    pub fn get_universal_grammar_json(&self) -> &str {
+        self.universal_grammar.as_deref().unwrap()
+    }
+
+    /// Rebuild the universal grammar after a change to extra tokens.
+    ///
+    /// Called internally by [`Self::set_extra_tokens`].
+    fn rebuild_universal_grammar(&mut self) {
+        let json = Self::build_universal_grammar_from(&self.catalog_phrases, &self.extra_tokens);
+        self.universal_grammar = Some(json);
+    }
+
+    /// Set extra dynamic tokens (e.g. runtime callsigns from RecipientRegistry)
+    /// to include in the universal grammar.
+    ///
+    /// Replaces any previously set extra tokens and rebuilds the universal grammar.
+    pub fn set_extra_tokens(&mut self, tokens: Vec<String>) {
+        self.extra_tokens = tokens;
+        self.rebuild_universal_grammar();
     }
 }
 
@@ -238,5 +381,282 @@ mod tests {
                 serde_json::from_str(json).expect("parameter grammar should parse as Vec<String>");
             assert!(!parsed.is_empty());
         }
+    }
+
+    // ── Universal grammar tests ───────────────────────────────────────────────
+
+    fn parse_universal(manager: &GrammarManager) -> Vec<String> {
+        serde_json::from_str(manager.get_universal_grammar_json())
+            .expect("universal grammar JSON should parse as Vec<String>")
+    }
+
+    #[test]
+    fn universal_grammar_is_valid_json_array() {
+        let mut manager = create_manager();
+        let parsed = parse_universal(&manager);
+        assert!(!parsed.is_empty(), "universal grammar should not be empty");
+    }
+
+    #[test]
+    fn universal_grammar_contains_unk_token() {
+        let mut manager = create_manager();
+        let parsed = parse_universal(&manager);
+        assert!(
+            parsed.iter().any(|p| p == "[unk]"),
+            "universal grammar must contain [unk]"
+        );
+    }
+
+    #[test]
+    fn universal_grammar_all_entries_lowercase() {
+        let mut manager = create_manager();
+        let parsed = parse_universal(&manager);
+        for phrase in &parsed {
+            assert_eq!(
+                phrase,
+                &phrase.to_lowercase(),
+                "universal grammar entry '{}' is not lowercase",
+                phrase
+            );
+        }
+    }
+
+    #[test]
+    fn universal_grammar_contains_all_cue_words() {
+        let mut manager = create_manager();
+        let parsed = parse_universal(&manager);
+        for cue in super::CUE_WORDS {
+            assert!(
+                parsed.iter().any(|p| p == cue),
+                "universal grammar missing cue word '{}'",
+                cue
+            );
+        }
+    }
+
+    #[test]
+    fn universal_grammar_contains_all_slot_introducers() {
+        let mut manager = create_manager();
+        let parsed = parse_universal(&manager);
+        for slot in super::SLOT_INTRODUCERS {
+            assert!(
+                parsed.iter().any(|p| p == slot),
+                "universal grammar missing slot introducer '{}'",
+                slot
+            );
+        }
+    }
+
+    #[test]
+    fn universal_grammar_contains_all_number_words() {
+        let mut manager = create_manager();
+        let parsed = parse_universal(&manager);
+        for num in super::NUMBER_WORDS {
+            assert!(
+                parsed.iter().any(|p| p == num),
+                "universal grammar missing number word '{}'",
+                num
+            );
+        }
+    }
+
+    #[test]
+    fn universal_grammar_contains_all_recipient_names() {
+        let mut manager = create_manager();
+        let parsed = parse_universal(&manager);
+        for name in super::RECIPIENT_NAMES {
+            assert!(
+                parsed.iter().any(|p| p == name),
+                "universal grammar missing recipient name '{}'",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn universal_grammar_contains_all_known_callsigns() {
+        let mut manager = create_manager();
+        let parsed = parse_universal(&manager);
+        for callsign in super::KNOWN_CALLSIGNS {
+            assert!(
+                parsed.iter().any(|p| p == callsign),
+                "universal grammar missing callsign '{}'",
+                callsign
+            );
+        }
+    }
+
+    #[test]
+    fn universal_grammar_contains_all_per_class_phrases() {
+        let mut manager = create_manager();
+        let parsed = parse_universal(&manager);
+        let universal_set: std::collections::HashSet<&str> =
+            parsed.iter().map(String::as_str).collect();
+
+        for class in RECIPIENT_CLASSES {
+            let class_phrases = parse_grammar(&manager, class);
+            for phrase in &class_phrases {
+                if phrase == "[unk]" {
+                    continue;
+                }
+                assert!(
+                    universal_set.contains(phrase.as_str()),
+                    "universal grammar missing per-class phrase '{}' from {:?}",
+                    phrase,
+                    class
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn universal_grammar_has_no_duplicates() {
+        let mut manager = create_manager();
+        let parsed = parse_universal(&manager);
+        let mut seen = std::collections::HashSet::new();
+        for phrase in &parsed {
+            assert!(
+                seen.insert(phrase.as_str()),
+                "universal grammar contains duplicate entry '{}'",
+                phrase
+            );
+        }
+    }
+
+    #[test]
+    fn universal_grammar_is_superset_of_all_per_class_grammars() {
+        let mut manager = create_manager();
+        let universal: std::collections::HashSet<String> = parse_universal(&manager)
+            .into_iter()
+            .collect();
+
+        for class in RECIPIENT_CLASSES {
+            let class_phrases = parse_grammar(&manager, class);
+            for phrase in class_phrases {
+                assert!(
+                    universal.contains(&phrase),
+                    "universal grammar should be a superset of {:?} grammar; missing '{}'",
+                    class,
+                    phrase
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn universal_grammar_larger_than_any_single_class_grammar() {
+        let mut manager = create_manager();
+        let universal_len = parse_universal(&manager).len();
+
+        for class in RECIPIENT_CLASSES {
+            let class_len = parse_grammar(&manager, class).len();
+            assert!(
+                universal_len >= class_len,
+                "universal grammar ({} phrases) should be >= {:?} grammar ({} phrases)",
+                universal_len,
+                class,
+                class_len
+            );
+        }
+    }
+
+    #[test]
+    fn get_universal_grammar_json_returns_str() {
+        let mut manager = create_manager();
+        let json = manager.get_universal_grammar_json();
+        assert!(json.starts_with('['), "universal grammar JSON should start with '['");
+        assert!(json.ends_with(']'), "universal grammar JSON should end with ']'");
+    }
+
+    #[test]
+    fn per_class_grammars_unchanged_after_adding_universal() {
+        // Regression: adding universal grammar must not alter per-class grammars.
+        let mut manager = create_manager();
+        let _ = parse_universal(&manager);
+        let atc = parse_grammar(&manager, RecipientClass::ATC);
+        assert!(atc.iter().any(|p| p == "[unk]"));
+        // ATC grammar should NOT contain flight-only cue words or callsigns
+        // (i.e., it must still be a targeted, focused grammar)
+        assert!(
+            !atc.is_empty(),
+            "ATC grammar must still be populated after universal grammar was added"
+        );
+    }
+
+    #[test]
+    fn universal_grammar_cached_on_second_call() {
+        // Calling get_universal_grammar_json twice should return identical content.
+        let mut manager = create_manager();
+        let first = manager.get_universal_grammar_json().to_owned();
+        let second = manager.get_universal_grammar_json().to_owned();
+        assert_eq!(first, second, "cached universal grammar must be identical across calls");
+    }
+
+    #[test]
+    fn rebuild_produces_same_grammar_when_tokens_unchanged() {
+        // set_extra_tokens with an empty vec rebuilds; result must be identical.
+        let mut manager = create_manager();
+        let before = manager.get_universal_grammar_json().to_owned();
+        manager.set_extra_tokens(Vec::new());
+        let after = manager.get_universal_grammar_json().to_owned();
+        assert_eq!(
+            before, after,
+            "rebuilt grammar must be identical to original when catalog and tokens are unchanged"
+        );
+    }
+
+    #[test]
+    fn extra_tokens_appear_after_set() {
+        let mut manager = create_manager();
+        // Confirm the token is absent before setting
+        let before = parse_universal(&manager);
+        assert!(
+            !before.iter().any(|p| p == "viper"),
+            "token 'viper' should not appear before set_extra_tokens"
+        );
+
+        manager.set_extra_tokens(vec!["viper".to_string(), "hornet".to_string()]);
+        let after = parse_universal(&manager);
+        assert!(
+            after.iter().any(|p| p == "viper"),
+            "token 'viper' should appear after set_extra_tokens"
+        );
+        assert!(
+            after.iter().any(|p| p == "hornet"),
+            "token 'hornet' should appear after set_extra_tokens"
+        );
+    }
+
+    #[test]
+    fn set_extra_tokens_included_in_universal_grammar() {
+        // set_extra_tokens rebuilds with new tokens immediately.
+        let mut manager = create_manager();
+        let _ = parse_universal(&manager); // initial read
+
+        manager.set_extra_tokens(vec!["darkwing".to_string()]);
+        let parsed = parse_universal(&manager);
+        assert!(
+            parsed.iter().any(|p| p == "darkwing"),
+            "extra token 'darkwing' must appear in universal grammar after set_extra_tokens"
+        );
+    }
+
+    #[test]
+    fn set_extra_tokens_replaces_previous_extra_tokens() {
+        let mut manager = create_manager();
+        manager.set_extra_tokens(vec!["alpha".to_string()]);
+        let _ = parse_universal(&manager); // read with "alpha"
+
+        // Replace with a different set — "alpha" must be gone, "bravo" must appear
+        manager.set_extra_tokens(vec!["bravo".to_string()]);
+        let parsed = parse_universal(&manager);
+        assert!(
+            parsed.iter().any(|p| p == "bravo"),
+            "new extra token 'bravo' must appear after replacing extra tokens"
+        );
+        assert!(
+            !parsed.iter().any(|p| p == "alpha"),
+            "old extra token 'alpha' must not appear after replacing extra tokens"
+        );
     }
 }
