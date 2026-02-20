@@ -5,18 +5,28 @@
 The speech pipeline coordinates the journey from physical PTT press to canonical intent execution.
 
 ```text
-PTT Press → resolve_channel_context() → RecipientClass
+PTT Press → IntentRecognitionPipeline.on_press(radio_ctx)
      ↓
-on_ptt_start() → Create Session (UUID) → Load Grammar JSON
+WorldModel.resolve_radio_context() → RadioContext
      ↓
-Audio chunk (24k) → AudioDualBuffer (wired into SpeechOrchestrator)
+RadioContext.recipient_class() → RecipientClass
+     ↓
+RecognitionOrchestrator.on_ptt_start() → Create Session (UUID) → Load Grammar JSON
+     ↓
+Audio chunk (24k) → IntentRecognitionPipeline.on_audio_chunk_24k(samples)
      ├→ Store in Ring Buffer (24k, ~10s retention)
      └→ Resample to 16k → push_audio() → Vosk worker
                                 ↓
-PTT Release → on_ptt_release() → end_session()
+PTT Release → IntentRecognitionPipeline.on_release(radio_ctx, runtime, validation_ctx)
+     ↓
+RecognitionOrchestrator.on_ptt_release() → end_session() → RecognitionResult
      ↓
 Outcome?
-     ├→ Intent → resolve_phrase() → Success (Intent ID) → Execute VAICOM Intent
+     ├→ Intent/Parameter/Structured → CommandParser → StructuredCommand
+     │    ↓
+     │    RecipientResolver.resolve(token) → RecipientClass
+     │    ↓
+     │    Dispatch via tool_bridge → VAICOM Intent Execution
      └→ Unknown/Timeout/Error → send_fallback(audio_24k, FallbackContext) → Agent Service
 ```
 
@@ -27,6 +37,16 @@ The speech module uses a hybrid concurrency model to balance async responsivenes
 - **Main Tokio Runtime**: Hosts the `RecognitionOrchestrator`. Handles IPC, PTT events, and coordination.
 - **Dedicated Worker Thread**: `VoskInProcess` spawns a dedicated native OS thread for the Vosk model. This prevents heavy speech recognition from blocking the async executor.
 - **Communication**: Bounded `mpsc` channels route commands and audio chunks to the worker. `oneshot` channels return session handles and final outcomes.
+
+## Pipeline Layer
+
+The `IntentRecognitionPipeline` sits above `RecognitionOrchestrator` as a PTT-event coordinator:
+
+- **on_press(radio_ctx)**: Extracts `RecipientClass` from radio context, initializes a new orchestrator session, returns `PttPressOutcome::SessionStarted` or error.
+- **on_audio_chunk_24k(samples)**: Routes audio to the active orchestrator session if one is running.
+- **on_release(radio_ctx, runtime, validation_ctx)**: Finalizes orchestrator session, parses result via `CommandParser` and `RecipientResolver`, constructs a `ToolRequest`, and dispatches via the tool bridge. Returns `PttReleaseOutcome` indicating success, fallback, or error.
+
+The pipeline decouples PTT event handling from audio processing, making it testable and reusable across UI and headless contexts.
 
 ## Grammar Lifecycle
 
@@ -48,6 +68,54 @@ When local recognition is insufficient, the system leverages cloud-based AI:
 4. **Dispatch**: `AgentFallbackSender` spawns a fire-and-forget task.
 5. **Transmission**: Audio + `FallbackContext` sent to Agent Service via WebSocket.
 6. **Resolution**: Agent Service performs cloud recognition and sends a `tool_request` back to the Core's command port.
+
+## Structured Command Parsing
+
+When an intent is recognized (especially for parameterized or structured commands), the text is parsed to extract semantic components:
+
+1. **CommandParser** — Syntactic decomposition of raw Vosk output:
+   - Extracts **recipient token** (e.g., "magic", "awacs", "tower")
+   - Extracts **sender token** (e.g., "springfield 11") — only in non-VSPX mode
+   - Extracts **cue word** (e.g., "engage", "attack") for combat-action semantics
+   - Extracts **command phrase** — core text matched against intent catalog
+   - Extracts **appendices** — slot-introducer phrases (e.g., "from the north", "with mavericks")
+
+2. **RecipientResolver** — Semantic resolution from tokens to RecipientClass:
+   - Priority order: exact callsign (texaco → Tanker) → role token (tower → ATC) → class keyword (atc → ATC)
+   - Provides `all_tokens()` for parser configuration
+   - Used by pipeline to validate and resolve recipient context
+
+3. **Dispatch** — Pipeline constructs a `ToolRequest` payload with all parsed fields and dispatches via tool bridge.
+
+For detailed design and examples, see [docs/design/structured-commands.md](../../../docs/design/structured-commands.md).
+
+## Components
+
+**Core Orchestration:**
+- `IntentRecognitionPipeline` — Top-level PTT event coordinator; delegates audio and recognition to `RecognitionOrchestrator`
+- `RecognitionOrchestrator` — Session lifecycle, audio buffering, and Vosk integration
+- `RecognizerBackend` trait + `VoskInProcess` — Speech recognition engine abstraction
+
+**Audio Processing:**
+- `AudioDualBuffer` — Ring buffer (24 kHz) + processing buffer (16 kHz resampled)
+- `Resampler` — 24 kHz → 16 kHz conversion via `src` crate
+
+**Grammar & Intent Catalog:**
+- `GrammarManager` — JSON grammar generation from intent definitions
+- `IntentCatalog` — Intent definition loader and lookup
+
+**Structured Parsing:**
+- `CommandParser` — Syntactic decomposition (recipient, sender, cue, command phrase, appendices)
+- `RecipientResolver` — Semantic token → RecipientClass resolution
+- `StructuredCommand` — Parsed output type with extracted fields
+
+**Outcome Types:**
+- `PttPressOutcome::SessionStarted { recipient_class }` — Session successfully started
+- `PttPressOutcome::UnmappedCategory { category }` — Radio context category not recognized
+- `PttReleaseOutcome::Dispatched { intent_id, executed, blocked_reason }` — Intent dispatched and executed
+- `PttReleaseOutcome::Fallback` — Audio sent to Agent Service for cloud recognition
+- `PttReleaseOutcome::NoSession` — No active session on release
+- `RecognitionResult` enum: `Dispatched(intent_id)`, `DispatchedWithParameter { intent_id, parameter }`, `DispatchedStructured { intent_id, resolved_class, command }`, `Fallback`, `Error(String)`
 
 ## Separability Boundary
 

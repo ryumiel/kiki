@@ -59,12 +59,12 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 
 ## Where to find things (repo map)
 - `src/core/`: Domain logic, context management, and rule evaluation.
-    - `speech/`: Local Vosk-based speech recognition and fallback orchestration.
+    - `speech/`: Local Vosk-based speech recognition and fallback orchestration. `speech/pipeline.rs` implements PTT→intent recognition pipeline.
     - `intents/`: Dynamic intent catalog and definition management.
 - `src/api/`: HTTP and WebSocket servers for IPC.
 - `src/adapters/`: External integrations (DCS-BIOS, VAICOM, DCS-Lua).
 - `src/cli/`: Headless CLI entry point.
-- `src/ui-desktop/`: Tauri GUI entry point and desktop integration (Audio, PTT).
+- `src/ui-desktop/`: Tauri GUI shell — desktop integration (Audio, PTT, VR wiring). Business logic delegates to `src/core/speech/pipeline`.
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing). VAICOM types are re-exported from `naval-aviation-core` — no local copies.

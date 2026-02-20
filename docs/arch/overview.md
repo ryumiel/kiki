@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** February 14, 2026 (jarvis-vr extraction and overlay channel hardening)
+> **Last Updated:** February 21, 2026 (pipeline extraction, structured commands, doc sweep)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Jarvis".
 
@@ -27,7 +27,7 @@ On Windows, the `jarvis-vr` crate provides a Send+Sync `VrOverlayHandle` that ma
 │  └───────────────────▲──────────────────────────────────────▲────────────┘  │
 │                      │                                      │               │
 │  ┌───────────────────┴──────────────────────────────────────┘               │
-│  │  PTT Subsystem (gilrs joystick → channel resolution → audio streaming)  │
+│  │  PTT Subsystem (gilrs joystick → IntentRecognitionPipeline → dispatch)   │
 │  └───────────────────┬─────────────────────────────────────────────────────┘│
 └──────────────────────┼──────────────────────────────────────┼───────────────┘
                        │                                      │
@@ -157,6 +157,33 @@ Key design decisions:
 - **System Lane**: Plays voice samples for settings verification. Pre-resampled at decode time.
 - **Volume Control**: Per-lane volume (0.0-1.0) is multiplied by the master `output_volume` setting.
 - **Non-blocking**: All playback methods return immediately; mixing happens in the high-priority `cpal` audio callback.
+
+## Speech Recognition Pipeline
+
+The speech recognition pipeline handles PTT-driven intent recognition, transforming pilot voice input into structured intents for execution.
+
+```
+PTT Press → IntentRecognitionPipeline.on_press()
+    │
+    ▼
+RecognitionOrchestrator (backend management)
+    │
+    ├─► Vosk (local) or Agent Service (fallback)
+    │
+PTT Release → IntentRecognitionPipeline.on_release()
+    │
+    ▼
+Dispatch to intent execution or fallback handling
+```
+
+Key design decisions:
+- **IntentRecognitionPipeline** (`speech/pipeline.rs`): Owns PTT session lifecycle, coordinates PTT press/release events with the orchestrator, and manages recognition state.
+- **RecognitionOrchestrator** (`speech/orchestrator.rs`): Owns backend interaction logic — selects between Vosk and Agent Service based on grammar context, manages fallback behavior.
+- **CommandParser** (`speech/command_parser.rs`): Parses structured utterances (e.g., "set altimeter two niner niner two") into command slots for universal mode operations.
+- **Recipient Resolver** (`speech/recipient_resolver.rs`): Resolves target recipients from pilot utterances using RadioContext and active frequency state.
+- **RadioContext** (`src/core/world_model.rs`): Struct containing current radio state, frequency mappings, and recipient resolution context. The `resolve_radio_context()` method computes the active context from WorldModel state.
+
+For universal mode details, see [Structured Commands](../design/structured-commands.md).
 
 ## VR Overlay Pipeline
 
