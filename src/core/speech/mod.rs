@@ -9,6 +9,7 @@ pub mod command_parser;
 pub mod fallback;
 pub mod grammar;
 pub mod orchestrator;
+pub mod pipeline;
 pub mod recipient_resolver;
 pub mod resampler;
 pub mod worker;
@@ -41,6 +42,27 @@ pub enum RecipientClass {
     JTAC,
     /// Ground — ground crew and support personnel (future use)
     Ground,
+}
+
+impl RecipientClass {
+    /// Map a VAICOM category string to a RecipientClass for grammar selection.
+    ///
+    /// Note: "Ground" maps to `Crew` here because the VAICOM category system
+    /// treats ground crew as a sub-type of crew for grammar selection purposes.
+    /// The `RecipientClass::Ground` variant is used separately by the
+    /// `RecipientResolver` for structured command parsing.
+    pub fn from_category(category: &str) -> Option<RecipientClass> {
+        match category {
+            "ATC" => Some(RecipientClass::ATC),
+            "Carrier" => Some(RecipientClass::Carrier),
+            "AWACS" => Some(RecipientClass::AWACS),
+            "Tanker" => Some(RecipientClass::Tanker),
+            "Wingman" | "Flight" => Some(RecipientClass::Flight),
+            "Ground" | "Crew" => Some(RecipientClass::Crew),
+            "JTAC" | "Jtac" => Some(RecipientClass::JTAC),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for RecipientClass {
@@ -434,6 +456,32 @@ mod tests {
         let h1 = SessionHandle::from_uuid(uuid);
         let h2 = SessionHandle::from_uuid(uuid);
         assert_eq!(h1, h2, "same UUID should produce same handle");
+    }
+
+    #[test]
+    fn test_from_category_canonical() {
+        assert_eq!(RecipientClass::from_category("ATC"), Some(RecipientClass::ATC));
+        assert_eq!(RecipientClass::from_category("Carrier"), Some(RecipientClass::Carrier));
+        assert_eq!(RecipientClass::from_category("AWACS"), Some(RecipientClass::AWACS));
+        assert_eq!(RecipientClass::from_category("Tanker"), Some(RecipientClass::Tanker));
+        assert_eq!(RecipientClass::from_category("Flight"), Some(RecipientClass::Flight));
+        assert_eq!(RecipientClass::from_category("Crew"), Some(RecipientClass::Crew));
+        assert_eq!(RecipientClass::from_category("JTAC"), Some(RecipientClass::JTAC));
+    }
+
+    #[test]
+    fn test_from_category_aliases() {
+        assert_eq!(RecipientClass::from_category("Wingman"), Some(RecipientClass::Flight));
+        assert_eq!(RecipientClass::from_category("Ground"), Some(RecipientClass::Crew));
+        assert_eq!(RecipientClass::from_category("Jtac"), Some(RecipientClass::JTAC));
+    }
+
+    #[test]
+    fn test_from_category_unknown_returns_none() {
+        assert_eq!(RecipientClass::from_category("Unknown"), None);
+        assert_eq!(RecipientClass::from_category(""), None);
+        assert_eq!(RecipientClass::from_category("atc"), None);
+        assert_eq!(RecipientClass::from_category("FLIGHT"), None);
     }
 
     #[test]

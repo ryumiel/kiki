@@ -18,14 +18,14 @@ use audio::{
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{
     api::build_unified_state,
-    contracts::{ToolRequest, CONTRACT_VERSION},
     intents::catalog::IntentCatalog,
     runtime::AudioPlaybackSink,
     speech::{
         fallback::{AgentFallbackSender, DEFAULT_AGENT_URL},
         grammar::GrammarManager,
-        orchestrator::{FallbackRequest, RecognitionOrchestrator, RecognitionResult},
-        RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig, SessionHandle,
+        orchestrator::{FallbackRequest, RecognitionOrchestrator},
+        pipeline::{IntentRecognitionPipeline, PttPressOutcome, PttReleaseOutcome},
+        RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle,
     },
     world_model::{ActiveTx, WorldModel},
     CoreRuntime,
@@ -91,13 +91,7 @@ struct AppState {
     core_runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
     agent_connected: Arc<AtomicBool>,
-    vosk_pipeline: Arc<VoskPipeline>,
-}
-
-struct VoskPipeline {
-    orchestrator: Arc<Mutex<RecognitionOrchestrator>>,
-    grammar_manager: Arc<GrammarManager>,
-    radio_session_active: Arc<AtomicBool>,
+    intent_pipeline: Arc<IntentRecognitionPipeline>,
 }
 
 struct NoopBackend;
@@ -814,81 +808,6 @@ fn active_tx_for_channel(channel: PttChannel) -> ActiveTx {
     }
 }
 
-fn recipient_to_class(context: &PttChannelContext) -> Option<RecipientClass> {
-    let category = context.recipient_category.as_deref()?;
-    match category {
-        "ATC" => Some(RecipientClass::ATC),
-        "Carrier" => Some(RecipientClass::Carrier),
-        "AWACS" => Some(RecipientClass::AWACS),
-        "Tanker" => Some(RecipientClass::Tanker),
-        "Wingman" | "Flight" => Some(RecipientClass::Flight),
-        "Ground" | "Crew" => Some(RecipientClass::Crew),
-        "JTAC" | "Jtac" => Some(RecipientClass::JTAC),
-        _ => None,
-    }
-}
-
-fn resolve_channel_context_from_world_model(
-    model: &naval_aviation_core::world_model::WorldModel,
-    channel: PttChannel,
-) -> PttChannelContext {
-    match channel {
-        PttChannel::Ics => PttChannelContext {
-            channel,
-            radio_name: None,
-            frequency_mhz: None,
-            recipient: None,
-            recipient_category: None,
-            recipient_type: RecipientType::Ics,
-        },
-        PttChannel::JarvisDirect => PttChannelContext {
-            channel,
-            radio_name: None,
-            frequency_mhz: None,
-            recipient: None,
-            recipient_category: None,
-            recipient_type: RecipientType::JarvisDirect,
-        },
-        PttChannel::ReservedMp => PttChannelContext {
-            channel,
-            radio_name: None,
-            frequency_mhz: None,
-            recipient: None,
-            recipient_category: None,
-            recipient_type: RecipientType::ReservedMp,
-        },
-        PttChannel::Radio1 | PttChannel::Radio2 => {
-            let radio_index = match channel {
-                PttChannel::Radio1 => 0,
-                PttChannel::Radio2 => 1,
-                _ => unreachable!(),
-            };
-
-            let comms = model.comms.as_ref();
-            let radio = comms.and_then(|c| c.radios.get(radio_index));
-
-            let (radio_name, frequency_mhz) = match radio {
-                Some(r) => (Some(r.name.clone()), Some(r.frequency_mhz)),
-                None => (None, None),
-            };
-
-            let recipients = model.resolve_recipients_on_active_freq();
-            let recipient = recipients.first().map(|(callsign, _category)| callsign.clone());
-            let recipient_category = recipients
-                .first()
-                .map(|(_callsign, category)| category.clone());
-
-            PttChannelContext {
-                channel,
-                radio_name,
-                frequency_mhz,
-                recipient,
-                recipient_category,
-                recipient_type: RecipientType::Radio,
-            }
-        }
-    }
-}
 
 fn main() {
     naval_aviation_core::logging::init_logging();
@@ -980,11 +899,7 @@ fn main() {
                 fallback_tx,
                 Arc::clone(&grammar_manager),
             );
-            let vosk_pipeline = Arc::new(VoskPipeline {
-                orchestrator: Arc::new(Mutex::new(orchestrator)),
-                grammar_manager,
-                radio_session_active: Arc::new(AtomicBool::new(false)),
-            });
+            let intent_pipeline = Arc::new(IntentRecognitionPipeline::new(orchestrator, grammar_manager));
 
             match settings::get_settings() {
                 Ok(saved_settings) => {
@@ -1034,20 +949,11 @@ fn main() {
             let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));
 
             {
-                let vosk_pipeline_for_chunks = vosk_pipeline.clone();
+                let pipeline_for_chunks = intent_pipeline.clone();
                 tauri::async_runtime::block_on(async {
                     let mut client = bridge_client.lock().await;
                     client.set_chunk_observer(Some(Arc::new(move |samples: &[i16]| {
-                        if !vosk_pipeline_for_chunks
-                            .radio_session_active
-                            .load(Ordering::SeqCst)
-                        {
-                            return;
-                        }
-                        vosk_pipeline_for_chunks
-                            .orchestrator
-                            .lock()
-                            .on_audio_chunk_24k(samples);
+                        pipeline_for_chunks.on_audio_chunk_24k(samples);
                     })));
                 });
             }
@@ -1086,7 +992,7 @@ fn main() {
             let world_model_for_ptt = world_model.clone();
             let core_runtime_for_ptt = core_runtime.clone();
             let active_tx_for_ptt = active_tx_tx.clone();
-            let vosk_pipeline_for_ptt = vosk_pipeline.clone();
+            let intent_pipeline_for_ptt = intent_pipeline.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     let (event, drained_count, recv_wait) = {
@@ -1184,21 +1090,36 @@ fn main() {
                                 );
                             }
 
-                            let context = {
-                                let model = world_model_for_ptt.read().await;
-                                resolve_channel_context_from_world_model(&model, channel)
+                            let (bridge_context, radio_ctx) = if matches!(channel, PttChannel::Radio1 | PttChannel::Radio2) {
+                                let radio_index = match channel {
+                                    PttChannel::Radio1 => 0usize,
+                                    PttChannel::Radio2 => 1,
+                                    _ => unreachable!(),
+                                };
+                                let rctx = {
+                                    let model = world_model_for_ptt.read().await;
+                                    model.resolve_radio_context(radio_index)
+                                };
+                                let bridge_ctx = PttChannelContext {
+                                    channel,
+                                    radio_name: rctx.radio_name.clone(),
+                                    frequency_mhz: rctx.frequency_mhz,
+                                    recipient: rctx.recipient.clone(),
+                                    recipient_category: rctx.recipient_category.clone(),
+                                    recipient_type: RecipientType::Radio,
+                                };
+                                (bridge_ctx, Some(rctx))
+                            } else {
+                                (create_stub_channel_context(channel), None)
                             };
                             log::info!(
                                 "[{}] PTT Pressed: context resolved channel={:?} listener={}",
                                 utc_timestamp_ms(),
                                 channel,
-                                has_listener_stub(&context)
+                                has_listener_stub(&bridge_context)
                             );
-                            
-                            if !has_listener_stub(&context) {
-                                vosk_pipeline_for_ptt
-                                    .radio_session_active
-                                    .store(false, Ordering::SeqCst);
+
+                            if !has_listener_stub(&bridge_context) {
                                 overlay_bridge::emit_overlay(
                                     &app_for_ptt,
                                     "No listener on this frequency",
@@ -1211,51 +1132,27 @@ fn main() {
                                 continue;
                             }
 
-                            if context.recipient_type == RecipientType::Radio {
-                                if let Some(recipient_class) = recipient_to_class(&context) {
-                                    let grammar_json = vosk_pipeline_for_ptt
-                                        .grammar_manager
-                                        .get_grammar_json(recipient_class)
-                                        .to_string();
-                                    let start_result = vosk_pipeline_for_ptt
-                                        .orchestrator
-                                        .lock()
-                                        .on_ptt_start(recipient_class, grammar_json);
-                                    match start_result {
-                                        Ok(()) => {
-                                            vosk_pipeline_for_ptt
-                                                .radio_session_active
-                                                .store(true, Ordering::SeqCst);
-                                            log::info!(
-                                                "[{}] Vosk orchestrator session started class={recipient_class}",
-                                                utc_timestamp_ms()
-                                            );
-                                        }
-                                        Err(error) => {
-                                            vosk_pipeline_for_ptt
-                                                .radio_session_active
-                                                .store(false, Ordering::SeqCst);
-                                            log::warn!(
-                                                "[{}] Vosk orchestrator start failed: {}",
-                                                utc_timestamp_ms(),
-                                                error
-                                            );
-                                        }
+                            if let Some(ref rctx) = radio_ctx {
+                                match intent_pipeline_for_ptt.on_press(rctx) {
+                                    PttPressOutcome::SessionStarted { recipient_class } => {
+                                        log::info!(
+                                            "[{}] Vosk session started class={recipient_class}",
+                                            utc_timestamp_ms()
+                                        );
                                     }
-                                } else {
-                                    vosk_pipeline_for_ptt
-                                        .radio_session_active
-                                        .store(false, Ordering::SeqCst);
-                                    log::debug!(
-                                        "[{}] Vosk orchestrator skipped: unmapped recipient category {:?}",
-                                        utc_timestamp_ms(),
-                                        context.recipient_category
-                                    );
+                                    PttPressOutcome::UnmappedCategory { category } => {
+                                        log::debug!(
+                                            "[{}] Vosk skipped: unmapped category {category:?}",
+                                            utc_timestamp_ms()
+                                        );
+                                    }
+                                    PttPressOutcome::Error(e) => {
+                                        log::warn!(
+                                            "[{}] Vosk start failed: {e}",
+                                            utc_timestamp_ms()
+                                        );
+                                    }
                                 }
-                            } else {
-                                vosk_pipeline_for_ptt
-                                    .radio_session_active
-                                    .store(false, Ordering::SeqCst);
                             }
 
                             let should_connect = {
@@ -1307,7 +1204,7 @@ fn main() {
                             let start_command = {
                                 let mut client = bridge_events.lock().await;
                                 match client.prepare_start_audio_streaming(
-                                    Some(context),
+                                    Some(bridge_context),
                                     preroll,
                                     ptt_start_ms,
                                 ) {
@@ -1346,160 +1243,42 @@ fn main() {
                                 channel
                             );
 
-                            let release_context = {
+                            if matches!(channel, PttChannel::Radio1 | PttChannel::Radio2) {
+                                let radio_index = match channel {
+                                    PttChannel::Radio1 => 0usize,
+                                    PttChannel::Radio2 => 1,
+                                    _ => unreachable!(),
+                                };
                                 let model = world_model_for_ptt.read().await;
-                                resolve_channel_context_from_world_model(&model, channel)
-                            };
-
-                            if vosk_pipeline_for_ptt
-                                .radio_session_active
-                                .swap(false, Ordering::SeqCst)
-                            {
-                                let recognition_result =
-                                    vosk_pipeline_for_ptt.orchestrator.lock().on_ptt_release();
-                                match recognition_result {
-                                    RecognitionResult::Dispatched(intent_id) => {
-                                        let request = ToolRequest {
-                                            version: CONTRACT_VERSION.to_string(),
-                                            intent: intent_id.clone(),
-                                            payload: release_context.recipient.as_ref().map(
-                                                |recipient| json!({ "recipient": recipient }),
-                                            ),
-                                            context_id: "cli".to_string(),
-                                            trace_id: None,
-                                            timestamp: None,
-                                        };
-
-                                        let validation_ctx = {
-                                            let model = world_model_for_ptt.read().await;
-                                            model.validation_context()
-                                        };
-
-                                        let response = {
-                                            let mut runtime = core_runtime_for_ptt.write().await;
-                                            runtime.process_tool_request(&validation_ctx, request)
-                                        };
-
-                                        if response.executed {
+                                let radio_ctx = model.resolve_radio_context(radio_index);
+                                let validation_ctx = model.validation_context();
+                                drop(model);
+                                let mut runtime = core_runtime_for_ptt.write().await;
+                                match intent_pipeline_for_ptt.on_release(&radio_ctx, &mut runtime, &validation_ctx) {
+                                    PttReleaseOutcome::Dispatched { intent_id, executed, blocked_reason } => {
+                                        if executed {
                                             log::info!(
-                                                "[{}] Vosk intent dispatched via tool_bridge: {}",
-                                                utc_timestamp_ms(),
-                                                intent_id
+                                                "[{}] Vosk dispatched: {intent_id}",
+                                                utc_timestamp_ms()
                                             );
                                         } else {
                                             log::warn!(
-                                                "[{}] Vosk intent blocked by tool_bridge: {} ({:?})",
-                                                utc_timestamp_ms(),
-                                                intent_id,
-                                                response.blocked_reason
+                                                "[{}] Vosk blocked: {intent_id} ({blocked_reason:?})",
+                                                utc_timestamp_ms()
                                             );
                                         }
                                     }
-                                    RecognitionResult::DispatchedWithParameter {
-                                        intent_id,
-                                        parameter,
-                                    } => {
-                                        let mut payload = serde_json::Map::new();
-                                        if let Some(recipient) = release_context.recipient.as_ref()
-                                        {
-                                            payload.insert(
-                                                "recipient".to_string(),
-                                                json!(recipient),
-                                            );
-                                        }
-                                        payload.insert(
-                                            "parameter".to_string(),
-                                            json!(parameter),
-                                        );
-
-                                        let request = ToolRequest {
-                                            version: CONTRACT_VERSION.to_string(),
-                                            intent: intent_id.clone(),
-                                            payload: Some(serde_json::Value::Object(payload)),
-                                            context_id: "cli".to_string(),
-                                            trace_id: None,
-                                            timestamp: None,
-                                        };
-
-                                        let validation_ctx = {
-                                            let model = world_model_for_ptt.read().await;
-                                            model.validation_context()
-                                        };
-
-                                        let response = {
-                                            let mut runtime = core_runtime_for_ptt.write().await;
-                                            runtime.process_tool_request(&validation_ctx, request)
-                                        };
-
-                                        if response.executed {
-                                            log::info!(
-                                                "[{}] Vosk intent dispatched with parameter via tool_bridge: {} (param: {})",
-                                                utc_timestamp_ms(),
-                                                intent_id,
-                                                parameter
-                                            );
-                                        } else {
-                                            log::warn!(
-                                                "[{}] Vosk intent with parameter blocked by tool_bridge: {} ({:?})",
-                                                utc_timestamp_ms(),
-                                                intent_id,
-                                                response.blocked_reason
-                                            );
-                                        }
-                                    }
-                                    RecognitionResult::Fallback => {
+                                    PttReleaseOutcome::Fallback => {
                                         log::info!(
-                                            "[{}] Vosk recognition fallback triggered",
+                                            "[{}] Vosk fallback triggered",
                                             utc_timestamp_ms()
                                         );
                                     }
-                                    RecognitionResult::DispatchedStructured {
-                                        intent_id,
-                                        resolved_class,
-                                        ..
-                                    } => {
-                                        let request = ToolRequest {
-                                            version: CONTRACT_VERSION.to_string(),
-                                            intent: intent_id.clone(),
-                                            payload: Some(
-                                                json!({ "recipient": resolved_class.to_string() }),
-                                            ),
-                                            context_id: "cli".to_string(),
-                                            trace_id: None,
-                                            timestamp: None,
-                                        };
-
-                                        let validation_ctx = {
-                                            let model = world_model_for_ptt.read().await;
-                                            model.validation_context()
-                                        };
-
-                                        let response = {
-                                            let mut runtime = core_runtime_for_ptt.write().await;
-                                            runtime.process_tool_request(&validation_ctx, request)
-                                        };
-
-                                        if response.executed {
-                                            log::info!(
-                                                "[{}] Vosk structured intent dispatched: {} (recipient: {})",
-                                                utc_timestamp_ms(),
-                                                intent_id,
-                                                resolved_class
-                                            );
-                                        } else {
-                                            log::warn!(
-                                                "[{}] Vosk structured intent blocked: {} ({:?})",
-                                                utc_timestamp_ms(),
-                                                intent_id,
-                                                response.blocked_reason
-                                            );
-                                        }
-                                    }
-                                    RecognitionResult::Error(msg) => {
+                                    PttReleaseOutcome::NoSession => {}
+                                    PttReleaseOutcome::Error(msg) => {
                                         log::warn!(
-                                            "[{}] Vosk recognition error: {}",
-                                            utc_timestamp_ms(),
-                                            msg
+                                            "[{}] Vosk error: {msg}",
+                                            utc_timestamp_ms()
                                         );
                                     }
                                 }
@@ -1592,7 +1371,7 @@ fn main() {
                 core_runtime,
                 world_model,
                 agent_connected,
-                vosk_pipeline,
+                intent_pipeline,
             });
             app.manage(PreviewProcess(Mutex::new(None)));
 
@@ -1760,27 +1539,4 @@ mod tests {
         assert!(error.contains("not found"));
     }
 
-    #[test]
-    fn test_resolve_channel_context_from_world_model_ics() {
-        let model = naval_aviation_core::world_model::WorldModel::default();
-        let context = resolve_channel_context_from_world_model(&model, PttChannel::Ics);
-        
-        assert_eq!(context.channel, PttChannel::Ics);
-        assert_eq!(context.recipient_type, RecipientType::Ics);
-        assert!(context.radio_name.is_none());
-        assert!(context.frequency_mhz.is_none());
-        assert!(context.recipient.is_none());
-    }
-
-    #[test]
-    fn test_resolve_channel_context_from_world_model_radio_no_comms() {
-        let model = naval_aviation_core::world_model::WorldModel::default();
-        let context = resolve_channel_context_from_world_model(&model, PttChannel::Radio1);
-        
-        assert_eq!(context.channel, PttChannel::Radio1);
-        assert_eq!(context.recipient_type, RecipientType::Radio);
-        assert!(context.radio_name.is_none());
-        assert!(context.frequency_mhz.is_none());
-        assert!(context.recipient.is_none());
-    }
 }

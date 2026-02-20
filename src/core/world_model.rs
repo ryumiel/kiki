@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 use tokio::sync::watch;
 
+use crate::core::speech::RecipientClass;
 use crate::core::context_v2::{
     update_phase_v2, ContextSnapshotV2, GearState as SnapshotGearState, PowerState,
 };
@@ -41,6 +42,29 @@ pub struct ToolValidationContext {
 impl ToolValidationContext {
     pub fn any_radio_tuned_to_khz(&self, freq_khz: u32) -> bool {
         self.radio_freqs_khz.contains(&freq_khz)
+    }
+}
+
+/// Core-level resolved radio context for a given radio index.
+/// UI-agnostic — no dependency on PttChannel or PttChannelContext.
+#[derive(Debug, Clone)]
+pub struct RadioContext {
+    pub radio_index: usize,
+    pub radio_name: Option<String>,
+    pub frequency_mhz: Option<f64>,
+    pub recipient: Option<String>,
+    pub recipient_category: Option<String>,
+}
+
+impl RadioContext {
+    /// Whether a radio listener exists (recipient resolved on this frequency).
+    pub fn has_listener(&self) -> bool {
+        self.recipient.is_some()
+    }
+
+    /// Resolve RecipientClass from the category string.
+    pub fn recipient_class(&self) -> Option<RecipientClass> {
+        self.recipient_category.as_deref().and_then(RecipientClass::from_category)
     }
 }
 
@@ -569,6 +593,32 @@ impl WorldModel {
             recipients_on_active_freq: self.resolve_recipients_on_active_freq_for(active_tx),
             all_recipients,
             weight_on_wheels: self.snapshot_v2.controls.weight_on_wheels,
+        }
+    }
+
+    /// Resolve radio context for a given radio index (0 = Radio1, 1 = Radio2).
+    ///
+    /// Resolves recipients against the specified radio's frequency directly,
+    /// independent of the current `active_tx` watch channel.
+    pub fn resolve_radio_context(&self, radio_index: usize) -> RadioContext {
+        let comms = self.comms.as_ref();
+        let radio = comms.and_then(|c| c.radios.get(radio_index));
+
+        let (radio_name, frequency_mhz) = match radio {
+            Some(r) => (Some(r.name.clone()), Some(r.frequency_mhz)),
+            None => (None, None),
+        };
+
+        let recipients = self.resolve_recipients_on_active_freq_for(ActiveTx::Radio(radio_index));
+        let recipient = recipients.first().map(|(callsign, _)| callsign.clone());
+        let recipient_category = recipients.first().map(|(_, category)| category.clone());
+
+        RadioContext {
+            radio_index,
+            radio_name,
+            frequency_mhz,
+            recipient,
+            recipient_category,
         }
     }
 
@@ -1624,6 +1674,31 @@ mod tests {
         model.update_from_lua_telemetry(&payload);
 
         assert_eq!(model.snapshot_v2.armament.cannon_shells, Some(480));
+    }
+
+    #[test]
+    fn test_resolve_radio_context_default_model_all_none() {
+        let model = WorldModel::default();
+        let ctx = model.resolve_radio_context(0);
+        assert_eq!(ctx.radio_index, 0);
+        assert!(ctx.radio_name.is_none());
+        assert!(ctx.frequency_mhz.is_none());
+        assert!(ctx.recipient.is_none());
+        assert!(ctx.recipient_category.is_none());
+    }
+
+    #[test]
+    fn test_radio_context_has_listener_false_when_no_recipient() {
+        let model = WorldModel::default();
+        let ctx = model.resolve_radio_context(0);
+        assert!(!ctx.has_listener());
+    }
+
+    #[test]
+    fn test_radio_context_recipient_class_none_when_no_category() {
+        let model = WorldModel::default();
+        let ctx = model.resolve_radio_context(0);
+        assert!(ctx.recipient_class().is_none());
     }
 
     #[test]
