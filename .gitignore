@@ -25,9 +25,7 @@ Thumbs.db
 # Jarvis dev app data directory
 .jarvis-dev/
 
-# Vosk speech recognition (downloaded separately)
-third_party/vosk-win64-*/
-third_party/vosk-model-*/
+# Vosk speech recognition (tracked via Git LFS)
 
 # Oh-My-Opencode
 .sisyphus/
