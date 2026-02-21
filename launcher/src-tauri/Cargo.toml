@@ -15,7 +15,7 @@ path = "../../src/ui-desktop/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [features]
-default = []
+default = ["vosk-recognition"]
 vosk-recognition = ["naval_aviation_core/vosk-recognition"]
 
 [dependencies]

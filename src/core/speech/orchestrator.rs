@@ -20,7 +20,10 @@ const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecognitionResult {
-    Dispatched(String),
+    Dispatched {
+        intent_id: String,
+        raw_transcript: String,
+    },
     DispatchedWithParameter {
         intent_id: String,
         parameter: String,
@@ -84,6 +87,8 @@ pub struct RecognitionOrchestrator {
     active_session: Option<ActiveSession>,
     /// Semantic resolver used in universal-grammar mode.
     recipient_resolver: RecipientResolver,
+    agent_fallback_enabled: bool,
+    last_partial_text: Option<String>,
 }
 
 impl RecognitionOrchestrator {
@@ -100,6 +105,8 @@ impl RecognitionOrchestrator {
             grammar_manager,
             active_session: None,
             recipient_resolver: RecipientResolver::new(),
+            agent_fallback_enabled: true,
+            last_partial_text: None,
         }
     }
 
@@ -121,7 +128,21 @@ impl RecognitionOrchestrator {
             grammar_manager,
             active_session: None,
             recipient_resolver,
+            agent_fallback_enabled: true,
+            last_partial_text: None,
         }
+    }
+
+    /// Control whether the agent service is used as a fallback when local
+    /// recognition fails (Unknown/Timeout/Error). Defaults to `true`.
+    /// Set to `false` for test sessions to prevent audio leaking to Agent Service.
+    pub fn set_agent_fallback_enabled(&mut self, enabled: bool) {
+        self.agent_fallback_enabled = enabled;
+    }
+
+    /// Returns the last partial transcript text from the current session.
+    pub fn last_partial_text(&self) -> Option<&str> {
+        self.last_partial_text.as_deref()
     }
 
     /// Start a recognition session using the per-class grammar for
@@ -155,6 +176,7 @@ impl RecognitionOrchestrator {
         grammar_json: String,
         universal_mode: bool,
     ) -> Result<(), String> {
+        self.last_partial_text = None;
         self.drop_active_session();
 
         let session_id = Uuid::new_v4().to_string();
@@ -223,6 +245,8 @@ impl RecognitionOrchestrator {
     }
 
     pub fn on_ptt_release(&mut self) -> RecognitionResult {
+        self.last_partial_text = None;
+
         let Some(session) = self.active_session.take() else {
             return RecognitionResult::Error("no active recognition session".to_string());
         };
@@ -277,6 +301,8 @@ impl RecognitionOrchestrator {
         if partial.is_empty() {
             return;
         }
+
+        self.last_partial_text = Some(partial.clone());
 
         let recipient_class = session.context.recipient_class;
         let partial_lower = partial.to_lowercase();
@@ -374,7 +400,9 @@ impl RecognitionOrchestrator {
             Ok(outcome) => outcome,
             Err(err) => {
                 error!("[speech::orchestrator] end_session failed: {err}");
-                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                if self.agent_fallback_enabled {
+                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                }
                 return RecognitionResult::Error(err);
             }
         };
@@ -396,13 +424,21 @@ impl RecognitionOrchestrator {
                         .catalog
                         .resolve_phrase(context.recipient_class, raw_text.trim())
                     {
-                        RecognitionResult::Dispatched(intent_id.to_string())
+                        RecognitionResult::Dispatched {
+                            intent_id: intent_id.to_string(),
+                            raw_transcript: raw_text.to_string(),
+                        }
                     } else if let Some(intent_id) =
                         self.catalog.resolve_phrase(context.recipient_class, &id)
                     {
-                        RecognitionResult::Dispatched(intent_id.to_string())
+                        RecognitionResult::Dispatched {
+                            intent_id: intent_id.to_string(),
+                            raw_transcript: raw_text.to_string(),
+                        }
                     } else {
-                        self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                        if self.agent_fallback_enabled {
+                            self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                        }
                         RecognitionResult::Fallback
                     }
                 }
@@ -410,12 +446,16 @@ impl RecognitionOrchestrator {
             RecognitionOutcome::Unknown { .. }
             | RecognitionOutcome::Timeout
             | RecognitionOutcome::Overloaded => {
-                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                if self.agent_fallback_enabled {
+                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                }
                 RecognitionResult::Fallback
             }
             RecognitionOutcome::Error(msg) => {
                 error!("[speech::orchestrator] recognizer error: {msg}");
-                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                if self.agent_fallback_enabled {
+                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                }
                 RecognitionResult::Error(msg)
             }
         }
@@ -472,7 +512,9 @@ impl RecognitionOrchestrator {
         }
 
         // No match — send to fallback.
-        self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+        if self.agent_fallback_enabled {
+            self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+        }
         RecognitionResult::Fallback
     }
 
@@ -506,7 +548,9 @@ impl RecognitionOrchestrator {
             Ok(outcome) => outcome,
             Err(err) => {
                 error!("[speech::orchestrator] end_session (parameter stage) failed: {err}");
-                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                if self.agent_fallback_enabled {
+                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                }
                 return RecognitionResult::Error(err);
             }
         };
@@ -516,7 +560,10 @@ impl RecognitionOrchestrator {
                 let parameter = raw_text.trim().to_string();
                 if parameter.is_empty() || parameter == "[unk]" {
                     // No useful parameter captured — fall back to plain dispatch.
-                    RecognitionResult::Dispatched(intent_id)
+                    RecognitionResult::Dispatched {
+                        intent_id,
+                        raw_transcript: String::new(),
+                    }
                 } else {
                     RecognitionResult::DispatchedWithParameter {
                         intent_id,
@@ -529,11 +576,16 @@ impl RecognitionOrchestrator {
             | RecognitionOutcome::Overloaded => {
                 // Parameter capture failed — still dispatch the intent without a
                 // parameter rather than sending to fallback (stage 1 was valid).
-                RecognitionResult::Dispatched(intent_id)
+                RecognitionResult::Dispatched {
+                    intent_id,
+                    raw_transcript: String::new(),
+                }
             }
             RecognitionOutcome::Error(msg) => {
                 error!("[speech::orchestrator] recognizer error (parameter stage): {msg}");
-                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                if self.agent_fallback_enabled {
+                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                }
                 RecognitionResult::Error(msg)
             }
         }
@@ -834,9 +886,13 @@ mod tests {
         orchestrator.on_audio_chunk_24k(&[3, 6, 9, 12]);
 
         let result = orchestrator.on_ptt_release();
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.ATC_REQUEST_TAKEOFF".to_string())
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::Dispatched { intent_id, .. }
+                    if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"
+            ),
+            "expected Dispatched(COMMS.ATC_REQUEST_TAKEOFF), got: {result:?}"
         );
         assert!(
             fallback_rx.try_recv().is_err(),
@@ -868,9 +924,13 @@ mod tests {
 
         let result = orchestrator.on_ptt_release();
 
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.ATC_REQUEST_TAKEOFF".to_string())
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::Dispatched { intent_id, .. }
+                    if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"
+            ),
+            "expected Dispatched(COMMS.ATC_REQUEST_TAKEOFF), got: {result:?}"
         );
     }
 
@@ -1254,9 +1314,13 @@ mod tests {
 
         let result = orchestrator.on_ptt_release();
         // Timeout in parameter stage -> Dispatched without parameter
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.ATC_TUNE_RADIO".to_string())
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::Dispatched { intent_id, .. }
+                    if intent_id == "COMMS.ATC_TUNE_RADIO"
+            ),
+            "expected Dispatched(COMMS.ATC_TUNE_RADIO), got: {result:?}"
         );
         // No fallback should be enqueued
         assert!(
@@ -1336,9 +1400,13 @@ mod tests {
 
         let result = orchestrator.on_ptt_release();
         // [unk] parameter -> fall back to plain Dispatched
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.ATC_TUNE_RADIO".to_string())
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::Dispatched { intent_id, .. }
+                    if intent_id == "COMMS.ATC_TUNE_RADIO"
+            ),
+            "expected Dispatched(COMMS.ATC_TUNE_RADIO), got: {result:?}"
         );
         assert!(fallback_rx.try_recv().is_err());
     }
@@ -1639,9 +1707,13 @@ mod tests {
         orchestrator.on_audio_chunk_24k(&[0i16; 48]);
 
         let result = orchestrator.on_ptt_release();
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.ATC_REQUEST_TAKEOFF".to_string())
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::Dispatched { intent_id, .. }
+                    if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"
+            ),
+            "expected Dispatched(COMMS.ATC_REQUEST_TAKEOFF), got: {result:?}"
         );
         assert!(fallback_rx.try_recv().is_err());
     }
@@ -1677,5 +1749,184 @@ mod tests {
             } if *intent_id == "COMMS.AWACS_PICTURE".to_string() && resolved_class == RecipientClass::AWACS
         ));
         assert!(fallback_rx.try_recv().is_err());
+    }
+
+    // ------------------------------------------------------------------
+    // Intent Testing Panel feature tests
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn test_agent_fallback_enabled_default() {
+        // A new orchestrator should have agent_fallback_enabled = true by default.
+        // When Unknown outcome occurs, fallback IS sent.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
+            raw_text: "garbled".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[1, 2, 3, 4]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback);
+        assert!(
+            fallback_rx.try_recv().is_ok(),
+            "fallback should be sent when agent_fallback_enabled defaults to true"
+        );
+    }
+
+    #[test]
+    fn test_agent_fallback_disabled_suppresses_fallback() {
+        // When agent_fallback_enabled is set to false, Unknown outcome
+        // should NOT enqueue a fallback request.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
+            raw_text: "garbled".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+        orchestrator.set_agent_fallback_enabled(false);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[1, 2, 3, 4]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback);
+        assert!(
+            fallback_rx.try_recv().is_err(),
+            "fallback channel should be EMPTY when agent_fallback_enabled is false"
+        );
+    }
+
+    #[test]
+    fn test_last_partial_text_stored() {
+        // When the backend returns a partial result, last_partial_text()
+        // should return that text.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
+            raw_text: "some text".to_string(),
+        })]));
+        state
+            .partial_results
+            .lock()
+            .unwrap()
+            .push_back("hello partial".to_string());
+
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+
+        // Push enough audio to trigger a partial poll (4 resampled chunks).
+        // Each call produces one 16kHz chunk; need >= 4 to trigger check_partial_result().
+        for _ in 0..4 {
+            orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+        }
+
+        assert_eq!(
+            orchestrator.last_partial_text(),
+            Some("hello partial"),
+            "last_partial_text should store the partial result from the backend"
+        );
+    }
+
+    #[test]
+    fn test_last_partial_text_reset_on_new_session() {
+        // last_partial_text should be None after starting a new session.
+        let state = Arc::new(MockState::new(vec![
+            Ok(RecognitionOutcome::Unknown {
+                raw_text: "a".to_string(),
+            }),
+            Ok(RecognitionOutcome::Unknown {
+                raw_text: "b".to_string(),
+            }),
+        ]));
+        state
+            .partial_results
+            .lock()
+            .unwrap()
+            .push_back("partial text".to_string());
+
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+
+        // First session: trigger partial (need 4 chunks to trigger check_partial_result)
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+        for _ in 0..4 {
+            orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+        }
+        assert!(orchestrator.last_partial_text().is_some());
+
+        // Start a new session — last_partial_text should be reset
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("second session should start");
+        assert!(
+            orchestrator.last_partial_text().is_none(),
+            "last_partial_text should be None after starting a new session"
+        );
+    }
+
+    #[test]
+    fn test_dispatched_includes_raw_transcript() {
+        // RecognitionResult::Dispatched should include both intent_id and raw_transcript.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.ATC_REQUEST_TAKEOFF".to_string(),
+            confidence: 0.95,
+            raw_text: "request takeoff".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start(
+                RecipientClass::ATC,
+                "[\"request takeoff\",\"[unk]\"]".to_string(),
+            )
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+
+        let result = orchestrator.on_ptt_release();
+        match result {
+            RecognitionResult::Dispatched {
+                intent_id,
+                raw_transcript,
+            } => {
+                assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
+                assert_eq!(raw_transcript, "request takeoff");
+            }
+            other => panic!(
+                "expected RecognitionResult::Dispatched with intent_id and raw_transcript, got: {other:?}"
+            ),
+        }
     }
 }

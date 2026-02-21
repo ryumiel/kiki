@@ -5,6 +5,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Overlay } from "./components/overlay";
 import { SettingsTab } from "./components/settings/SettingsTab";
 import { AudioPttTab } from "./components/audio/AudioPttTab";
+import { IntentTestingTab } from "./components/intents/IntentTestingTab";
 import { StateViewerModal } from "./components/StateViewerModal";
 import * as coreApi from "./core/coreApi";
 import { getNextMsgId, updateTranscriptMessages } from "./lib/transcript-dedup";
@@ -64,7 +65,7 @@ interface ProcessStatus {
   uptime_seconds: number | null;
 }
 
-type Tab = "status" | "settings" | "audio" | "overlay";
+type Tab = "status" | "settings" | "audio" | "overlay" | "intents";
 
 function App() {
   const [activeTab, setActiveTab] = useState<Tab>("status");
@@ -734,11 +735,17 @@ function App() {
         >
           Audio & PTT
         </button>
-        <button 
-          className={activeTab === "overlay" ? "active" : ""} 
+        <button
+          className={activeTab === "overlay" ? "active" : ""}
           onClick={() => setActiveTab("overlay")}
         >
           Debug Overlay
+        </button>
+        <button
+          className={activeTab === "intents" ? "active" : ""}
+          onClick={() => setActiveTab("intents")}
+        >
+          Intent Testing
         </button>
       </nav>
 
@@ -760,6 +767,7 @@ function App() {
           />
         )}
         {activeTab === "overlay" && renderOverlayTab()}
+        {activeTab === "intents" && <IntentTestingTab />}
       </div>
 
       {overlayState && (

@@ -116,7 +116,7 @@ impl IntentRecognitionPipeline {
         let recognition_result = self.orchestrator.lock().on_ptt_release();
 
         match recognition_result {
-            RecognitionResult::Dispatched(intent_id) => {
+            RecognitionResult::Dispatched { intent_id, .. } => {
                 let request = ToolRequest {
                     version: CONTRACT_VERSION.to_string(),
                     intent: intent_id.clone(),
@@ -205,9 +205,20 @@ impl IntentRecognitionPipeline {
         }
     }
 
-    /// Access the underlying orchestrator (e.g., for audio chunk observer setup).
+    /// Access the session_active flag (for test mode audio gating).
+    pub fn session_active(&self) -> &Arc<AtomicBool> {
+        &self.session_active
+    }
+
+    /// Access the underlying orchestrator (e.g., for audio chunk observer setup
+    /// or test mode direct control).
     pub fn orchestrator(&self) -> &Arc<Mutex<RecognitionOrchestrator>> {
         &self.orchestrator
+    }
+
+    /// Access the grammar manager (for test mode grammar lookup).
+    pub fn grammar_manager(&self) -> &Arc<GrammarManager> {
+        &self.grammar_manager
     }
 }
 

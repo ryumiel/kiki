@@ -109,7 +109,7 @@ mod vosk_integration {
         assert!(
             matches!(
                 result,
-                RecognitionResult::Dispatched(_) | RecognitionResult::Fallback
+                RecognitionResult::Dispatched { .. } | RecognitionResult::Fallback
             ),
             "expected dispatch or fallback from full pipeline, got: {result:?}"
         );
@@ -155,9 +155,8 @@ mod vosk_integration {
             RecipientClass::ATC,
             "atc_request_takeoff_24k",
         );
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.ATC_REQUEST_TAKEOFF".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"),
             "expected 'request takeoff' → COMMS.ATC_REQUEST_TAKEOFF, got: {result:?}"
         );
     }
@@ -174,9 +173,8 @@ mod vosk_integration {
             RecipientClass::ATC,
             "atc_inbound_for_landing_24k",
         );
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.ATC_INBOUND".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.ATC_INBOUND"),
             "expected 'inbound for landing' → COMMS.ATC_INBOUND, got: {result:?}"
         );
     }
@@ -193,9 +191,8 @@ mod vosk_integration {
             RecipientClass::Carrier,
             "carrier_request_inbound_24k",
         );
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.CARRIER_REQUEST_INBOUND".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.CARRIER_REQUEST_INBOUND"),
             "expected 'request inbound' → COMMS.CARRIER_REQUEST_INBOUND, got: {result:?}"
         );
     }
@@ -212,9 +209,8 @@ mod vosk_integration {
             RecipientClass::Carrier,
             "carrier_tomcat_ball_24k",
         );
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.BALL_CALL".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.BALL_CALL"),
             "expected 'tomcat ball' → COMMS.BALL_CALL, got: {result:?}"
         );
     }
@@ -231,9 +227,8 @@ mod vosk_integration {
             RecipientClass::Tanker,
             "tanker_abort_refuel_24k",
         );
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.TANKER_ABORT_REFUEL".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.TANKER_ABORT_REFUEL"),
             "expected 'abort refuel' → COMMS.TANKER_ABORT_REFUEL, got: {result:?}"
         );
     }
@@ -250,9 +245,8 @@ mod vosk_integration {
             RecipientClass::AWACS,
             "awacs_bogey_dope_24k",
         );
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.AWACS_VECTOR_TO_BANDIT".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.AWACS_VECTOR_TO_BANDIT"),
             "expected 'bogey dope' → COMMS.AWACS_VECTOR_TO_BANDIT, got: {result:?}"
         );
     }
@@ -269,9 +263,8 @@ mod vosk_integration {
             RecipientClass::Crew,
             "crew_ground_power_on_24k",
         );
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.CREW_GROUND_POWER_ON".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.CREW_GROUND_POWER_ON"),
             "expected 'ground power on' → COMMS.CREW_GROUND_POWER_ON, got: {result:?}"
         );
     }
@@ -288,9 +281,8 @@ mod vosk_integration {
             RecipientClass::Flight,
             "flight_break_right_24k",
         );
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.FLIGHT_BREAK_RIGHT".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.FLIGHT_BREAK_RIGHT"),
             "expected 'break right' → COMMS.FLIGHT_BREAK_RIGHT, got: {result:?}"
         );
     }
@@ -307,9 +299,8 @@ mod vosk_integration {
             RecipientClass::Flight,
             "flight_return_to_base_24k",
         );
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.FLIGHT_RETURN_TO_BASE".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.FLIGHT_RETURN_TO_BASE"),
             "expected 'return to base' → COMMS.FLIGHT_RETURN_TO_BASE, got: {result:?}"
         );
     }
@@ -326,9 +317,8 @@ mod vosk_integration {
             RecipientClass::JTAC,
             "jtac_ready_to_copy_24k",
         );
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.JTAC_READY_TO_COPY".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.JTAC_READY_TO_COPY"),
             "expected 'ready to copy' → COMMS.JTAC_READY_TO_COPY, got: {result:?}"
         );
     }
@@ -340,9 +330,8 @@ mod vosk_integration {
         };
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(&mut orch, &gm, RecipientClass::JTAC, "jtac_bombs_away_24k");
-        assert_eq!(
-            result,
-            RecognitionResult::Dispatched("COMMS.JTAC_BOMBS_AWAY".to_string()),
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.JTAC_BOMBS_AWAY"),
             "expected 'bombs away' → COMMS.JTAC_BOMBS_AWAY, got: {result:?}"
         );
     }
@@ -394,7 +383,7 @@ mod vosk_integration {
                     if intent_id == "COMMS.CREW_REQUEST_REFUELING"
             ) || matches!(
                 &result,
-                RecognitionResult::Dispatched(id)
+                RecognitionResult::Dispatched { intent_id: id, .. }
                     if id == "COMMS.CREW_REQUEST_REFUELING"
             ) || matches!(result, RecognitionResult::Fallback),
             "expected two-stage dispatch, single-stage dispatch, or fallback; got: {result:?}"
@@ -410,7 +399,7 @@ mod vosk_integration {
     /// Run a full recognition pipeline in universal-grammar mode.
     fn recognize_wav_universal(
         orchestrator: &mut RecognitionOrchestrator,
-        grammar_manager: &GrammarManager,
+        _grammar_manager: &GrammarManager,
         fallback_class: RecipientClass,
         wav_name: &str,
     ) -> RecognitionResult {

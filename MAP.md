@@ -106,6 +106,8 @@
 - How do I build the OpenXR layer DLL? → `cmake --preset default && cmake --build --preset release` (from [openxr-layer/](openxr-layer/))
 - Where are the voice sample files? → [launcher/src/assets/voices/](launcher/src/assets/voices/) (5 Opus files, `.opus` extension per RFC 7845)
 - How is the AudioPttTab component structured? → [launcher/src/components/audio/AudioPttTab.tsx](launcher/src/components/audio/AudioPttTab.tsx)
+- How is the Intent Testing panel structured? → [launcher/src/components/intents/IntentTestingTab.tsx](launcher/src/components/intents/IntentTestingTab.tsx)
+- Where are the Intent Testing panel styles? → [launcher/src/components/intents/IntentTestingTab.css](launcher/src/components/intents/IntentTestingTab.css)
 - Where is the WorldModel struct? → [src/core/world_model.rs](src/core/world_model.rs)
 - Where is the ContextSnapshotV2 struct? → [src/core/context_v2.rs](src/core/context_v2.rs)
 - Where is the DCS-BIOS subscription engine? → [src/core/subscriptions.rs](src/core/subscriptions.rs)

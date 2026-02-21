@@ -1,0 +1,569 @@
+/* IntentTestingTab styles */
+
+.intent-testing-tab {
+  max-width: 900px;
+  margin: 0 auto;
+}
+
+/* Panel A: Recipient Class Selector */
+.recipient-class-panel {
+  background-color: var(--bg-secondary);
+  border-radius: var(--border-radius);
+  padding: var(--spacing-lg);
+  margin-bottom: var(--spacing-lg);
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+}
+
+.recipient-class-panel h2 {
+  margin-top: 0;
+  margin-bottom: var(--spacing-md);
+  font-size: 1.25rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding-bottom: var(--spacing-sm);
+}
+
+.class-button-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+.class-btn {
+  background-color: var(--bg-tertiary);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--border-radius);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 500;
+  padding: 8px 14px;
+  transition: all 0.2s;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.class-btn:hover:not(:disabled) {
+  border-color: rgba(77, 171, 247, 0.4);
+  color: var(--text-primary);
+}
+
+.class-btn.active {
+  background-color: rgba(77, 171, 247, 0.15);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.class-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.intent-count-badge {
+  background-color: rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  min-width: 20px;
+  padding: 1px 6px;
+  text-align: center;
+}
+
+.class-btn.active .intent-count-badge {
+  background-color: rgba(77, 171, 247, 0.3);
+}
+
+.class-loading {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+/* Panel B: Intent Browser */
+.intent-browser-panel {
+  background-color: var(--bg-secondary);
+  border-radius: var(--border-radius);
+  padding: var(--spacing-lg);
+  margin-bottom: var(--spacing-lg);
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+}
+
+.intent-browser-panel h2 {
+  margin-top: 0;
+  margin-bottom: var(--spacing-md);
+  font-size: 1.25rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding-bottom: var(--spacing-sm);
+}
+
+.intent-filter-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-md);
+}
+
+.intent-filter-input {
+  background-color: var(--bg-tertiary);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--border-radius);
+  color: var(--text-primary);
+  flex: 1;
+  font-size: 0.9rem;
+  outline: none;
+  padding: 7px 12px;
+  transition: border-color 0.2s;
+}
+
+.intent-filter-input::placeholder {
+  color: var(--text-secondary);
+}
+
+.intent-filter-input:focus {
+  border-color: var(--accent);
+}
+
+.intent-filter-count {
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.intent-list {
+  max-height: 340px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.intent-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.intent-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.intent-list::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.15);
+  border-radius: 3px;
+}
+
+.intent-item {
+  background-color: var(--bg-tertiary);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.intent-item:hover {
+  border-color: rgba(77, 171, 247, 0.25);
+}
+
+.intent-item.expanded {
+  border-color: rgba(77, 171, 247, 0.4);
+}
+
+.intent-item-header {
+  align-items: center;
+  display: flex;
+  gap: var(--spacing-sm);
+  padding: 10px 12px;
+}
+
+.intent-id {
+  color: var(--accent);
+  font-family: 'Fira Code', monospace;
+  font-size: 0.8rem;
+  min-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.intent-description {
+  color: var(--text-primary);
+  flex: 1;
+  font-size: 0.9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.intent-phrase-count {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.intent-expand-arrow {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  transition: transform 0.15s;
+}
+
+.intent-item.expanded .intent-expand-arrow {
+  transform: rotate(180deg);
+}
+
+.intent-phrases-list {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px 10px 12px;
+}
+
+.intent-phrase {
+  color: var(--text-secondary);
+  font-family: 'Fira Code', monospace;
+  font-size: 0.8rem;
+  padding: 2px 0;
+}
+
+.intent-phrase::before {
+  content: '"';
+  color: rgba(255, 255, 255, 0.3);
+}
+
+.intent-phrase::after {
+  content: '"';
+  color: rgba(255, 255, 255, 0.3);
+}
+
+/* Panel C: Recognition Test */
+.recognition-test-panel {
+  background-color: var(--bg-secondary);
+  border-radius: var(--border-radius);
+  padding: var(--spacing-lg);
+  margin-bottom: var(--spacing-lg);
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+}
+
+.recognition-test-panel h2 {
+  margin-top: 0;
+  margin-bottom: var(--spacing-md);
+  font-size: 1.25rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding-bottom: var(--spacing-sm);
+}
+
+.test-controls-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+}
+
+.test-toggle-btn {
+  border: none;
+  border-radius: var(--border-radius);
+  cursor: pointer;
+  font-size: 0.95rem;
+  font-weight: 600;
+  min-width: 120px;
+  padding: 9px 20px;
+  transition: all 0.2s;
+}
+
+.test-toggle-btn.start-test {
+  background-color: rgba(76, 217, 100, 0.2);
+  border: 1px solid rgba(76, 217, 100, 0.3);
+  color: var(--success);
+}
+
+.test-toggle-btn.start-test:hover:not(:disabled) {
+  background-color: rgba(76, 217, 100, 0.3);
+}
+
+.test-toggle-btn.stop-test {
+  background-color: rgba(255, 59, 48, 0.2);
+  border: 1px solid rgba(255, 59, 48, 0.3);
+  color: var(--error);
+}
+
+.test-toggle-btn.stop-test:hover:not(:disabled) {
+  background-color: rgba(255, 59, 48, 0.3);
+}
+
+.test-toggle-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.test-status-indicator {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.test-dot {
+  animation: pulse-green 1.5s infinite;
+  background-color: var(--success);
+  border-radius: 50%;
+  box-shadow: 0 0 8px var(--success);
+  display: inline-block;
+  height: 10px;
+  width: 10px;
+}
+
+@keyframes pulse-green {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.test-listening-text {
+  color: var(--success);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.test-error-box {
+  background-color: rgba(255, 59, 48, 0.1);
+  border: 1px solid rgba(255, 59, 48, 0.3);
+  border-radius: 6px;
+  color: var(--error);
+  font-size: 0.85rem;
+  margin-bottom: var(--spacing-md);
+  padding: 10px 14px;
+}
+
+/* Partial transcript display */
+.partial-transcript-box {
+  background-color: var(--bg-tertiary);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  margin-bottom: var(--spacing-md);
+  min-height: 52px;
+  padding: 12px;
+}
+
+.partial-transcript-label {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  margin-bottom: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.partial-transcript-text {
+  color: var(--warning);
+  font-family: 'Fira Code', monospace;
+  font-size: 0.9rem;
+  font-style: italic;
+  min-height: 1.2em;
+}
+
+.partial-transcript-text.empty {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+/* WAV Fixture Testing */
+.wav-fixture-section {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: var(--spacing-md);
+  padding-top: var(--spacing-md);
+}
+
+.wav-fixture-label {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  margin-bottom: var(--spacing-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.wav-fixture-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wav-fixture-btn {
+  align-items: center;
+  background-color: var(--bg-tertiary);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--border-radius);
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  font-size: 0.8rem;
+  gap: 6px;
+  padding: 5px 12px;
+  transition: all 0.2s;
+}
+
+.wav-fixture-btn:hover:not(:disabled) {
+  background-color: rgba(77, 171, 247, 0.1);
+  border-color: rgba(77, 171, 247, 0.3);
+  color: var(--text-primary);
+}
+
+.wav-fixture-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.wav-fixture-btn.testing {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.wav-fixture-phrase {
+  font-family: 'Fira Code', monospace;
+}
+
+.wav-fixture-spinner {
+  animation: spin 0.8s linear infinite;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  border-top-color: var(--accent);
+  display: inline-block;
+  height: 12px;
+  width: 12px;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.wav-fixture-empty {
+  font-size: 0.8rem;
+  padding: var(--spacing-sm) 0;
+}
+
+/* Source badge in result history */
+.result-source-badge {
+  border-radius: 4px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.result-source-badge.wav {
+  background-color: rgba(175, 82, 222, 0.2);
+  color: #af52de;
+}
+
+.result-source-badge.mic {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+}
+
+/* Result history */
+.result-history-label {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  margin-bottom: var(--spacing-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.result-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.result-history-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.result-history-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.result-history-list::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.15);
+  border-radius: 3px;
+}
+
+.result-history-empty {
+  color: var(--text-secondary);
+  font-style: italic;
+  padding: var(--spacing-md);
+  text-align: center;
+}
+
+.result-history-entry {
+  align-items: flex-start;
+  background-color: var(--bg-tertiary);
+  border-radius: 6px;
+  display: flex;
+  gap: 10px;
+  padding: 8px 12px;
+}
+
+.result-status-badge {
+  border-radius: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  min-width: 72px;
+  padding: 2px 7px;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.result-status-badge.matched {
+  background-color: rgba(76, 217, 100, 0.2);
+  color: var(--success);
+}
+
+.result-status-badge.no_match {
+  background-color: rgba(255, 204, 0, 0.2);
+  color: var(--warning);
+}
+
+.result-status-badge.fallback {
+  background-color: rgba(77, 171, 247, 0.2);
+  color: var(--accent);
+}
+
+.result-status-badge.error {
+  background-color: rgba(255, 59, 48, 0.2);
+  color: var(--error);
+}
+
+.result-entry-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.result-intent-id {
+  color: var(--accent);
+  font-family: 'Fira Code', monospace;
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-transcript {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-timestamp {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.placeholder-text {
+  color: var(--text-secondary);
+  font-style: italic;
+  padding: var(--spacing-lg);
+  text-align: center;
+}

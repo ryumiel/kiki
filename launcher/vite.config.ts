@@ -10,6 +10,7 @@ export default defineConfig(async () => ({
 
   test: {
     exclude: ["e2e/**", "node_modules/**"],
+    environment: "jsdom",
   },
 
   clearScreen: false,

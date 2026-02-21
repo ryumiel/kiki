@@ -10,11 +10,11 @@ use std::env;
 use std::fs;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::core::speech::RecipientClass;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct IntentEntry {
     pub id: String,
     pub description: String,
@@ -245,6 +245,14 @@ impl IntentCatalog {
             .values()
             .flat_map(|entries| entries.iter())
             .collect()
+    }
+
+    /// Returns all recipient classes that have loaded intent definitions.
+    /// Sorted by Display name for deterministic UI ordering.
+    pub fn loaded_classes(&self) -> Vec<RecipientClass> {
+        let mut classes: Vec<RecipientClass> = self.entries.keys().copied().collect();
+        classes.sort_by_key(|c| c.to_string());
+        classes
     }
 
     pub fn get_by_category(&self, category: &str) -> Vec<&IntentEntry> {
@@ -956,6 +964,38 @@ mod tests {
             "VAICOM sync PASSED: {} catalog IDs, {} VAICOM IDs — fully bidirectional",
             catalog_ids.len(),
             vaicom_ids.len()
+        );
+    }
+
+    #[test]
+    fn test_loaded_classes_sorted() {
+        // loaded_classes() should return classes in alphabetical order by Display name.
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let classes = catalog.loaded_classes();
+        assert!(
+            classes.len() >= 2,
+            "expected at least 2 classes loaded, got {}",
+            classes.len()
+        );
+        let names: Vec<String> = classes.iter().map(|c| c.to_string()).collect();
+        let mut sorted_names = names.clone();
+        sorted_names.sort();
+        assert_eq!(
+            names, sorted_names,
+            "loaded_classes() should return classes sorted alphabetically"
+        );
+    }
+
+    #[test]
+    fn test_loaded_classes_excludes_ground() {
+        // loaded_classes() should NOT include RecipientClass::Ground
+        // because no intent definition file uses "Ground" as a recipient class
+        // (ground intents are under Crew).
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let classes = catalog.loaded_classes();
+        assert!(
+            !classes.contains(&RecipientClass::Ground),
+            "loaded_classes() should not include Ground (ground intents are under Crew)"
         );
     }
 

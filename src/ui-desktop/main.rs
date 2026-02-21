@@ -18,15 +18,15 @@ use audio::{
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{
     api::build_unified_state,
-    intents::catalog::IntentCatalog,
+    intents::catalog::{IntentCatalog, IntentEntry},
     runtime::AudioPlaybackSink,
     speech::{
         fallback::{AgentFallbackSender, DEFAULT_AGENT_URL},
         grammar::{GrammarManager, GrammarTokens},
         recipient_resolver::RecipientResolver,
-        orchestrator::{FallbackRequest, RecognitionOrchestrator},
+        orchestrator::{FallbackRequest, RecognitionOrchestrator, RecognitionResult},
         pipeline::{IntentRecognitionPipeline, PttPressOutcome, PttReleaseOutcome},
-        RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle,
+        RecipientClass, RecognizerBackend,
     },
     world_model::{ActiveTx, WorldModel},
     CoreRuntime,
@@ -46,7 +46,7 @@ use std::fs::File;
 use std::io::{Read, Seek};
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use supervisor::{ProcessManager, ProcessStatus};
@@ -59,6 +59,14 @@ use tokio::sync::{broadcast, mpsc, watch, Mutex as TokioMutex, RwLock};
 
 #[cfg(feature = "vosk-recognition")]
 use naval_aviation_core::speech::worker::VoskInProcess;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SessionOwner {
+    Idle,
+    #[allow(dead_code)] // Reserved for future PTT event loop guard integration
+    Ptt(PttChannel),
+    Test(RecipientClass),
+}
 
 struct MixerHandle {
     mixer: Arc<Mutex<AudioMixer>>,
@@ -95,10 +103,22 @@ struct AppState {
     world_model: Arc<RwLock<WorldModel>>,
     agent_connected: Arc<AtomicBool>,
     _intent_pipeline: Arc<IntentRecognitionPipeline>,
+    intent_catalog: Arc<IntentCatalog>,
+    session_owner: Arc<Mutex<SessionOwner>>,
+    /// Monotonically increasing counter — each test session gets a unique generation.
+    /// Old audio producers compare their generation and exit if stale.
+    test_session_generation: Arc<AtomicU64>,
+    /// Workspace root directory for resolving test fixtures and other resources.
+    workspace_path: PathBuf,
 }
 
+#[cfg(not(feature = "vosk-recognition"))]
+use naval_aviation_core::speech::{RecognitionOutcome, SessionConfig, SessionHandle};
+
+#[cfg(not(feature = "vosk-recognition"))]
 struct NoopBackend;
 
+#[cfg(not(feature = "vosk-recognition"))]
 impl RecognizerBackend for NoopBackend {
     fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
         Ok(SessionHandle::new(1))
@@ -133,13 +153,18 @@ struct VrHandleState(Arc<jarvis_vr::VrOverlayHandle>);
 struct PreviewProcess(Mutex<Option<std::process::Child>>);
 
 #[cfg(feature = "vosk-recognition")]
-fn create_recognizer_backend() -> Box<dyn RecognizerBackend> {
-    let model_path = naval_aviation_core::config_registry::resolve_vosk_model_path();
+fn create_recognizer_backend(workspace_path: &std::path::Path) -> Box<dyn RecognizerBackend> {
+    let model_rel = naval_aviation_core::config_registry::resolve_vosk_model_path();
+    let model_path = if std::path::Path::new(&model_rel).is_absolute() || std::path::Path::new(&model_rel).exists() {
+        model_rel
+    } else {
+        workspace_path.join(&model_rel).to_string_lossy().to_string()
+    };
     Box::new(VoskInProcess::new(model_path))
 }
 
 #[cfg(not(feature = "vosk-recognition"))]
-fn create_recognizer_backend() -> Box<dyn RecognizerBackend> {
+fn create_recognizer_backend(_workspace_path: &std::path::Path) -> Box<dyn RecognizerBackend> {
     Box::new(NoopBackend)
 }
 
@@ -299,6 +324,17 @@ where
 }
 
 fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, String> {
+    // Guard against path traversal: reject any component that could escape the
+    // voices directory (double-dot, separators, null bytes, Windows drive letters).
+    if voice_id.contains("..")
+        || voice_id.contains('/')
+        || voice_id.contains('\\')
+        || voice_id.contains('\0')
+        || voice_id.get(1..2) == Some(":")
+    {
+        return Err(format!("Invalid voice ID: '{voice_id}'"));
+    }
+
     let file_name = format!("{voice_id}.opus");
     let mut candidates = vec![
         // CWD = launcher/src-tauri/ (tauri dev)
@@ -331,24 +367,13 @@ fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, String> {
         return Ok(existing_path.clone());
     }
 
-    let tried_paths = candidates
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    Err(format!(
-        "Voice sample '{voice_id}' not found. Tried: {tried_paths}"
-    ))
+    Err(format!("Voice sample '{voice_id}' not found"))
 }
 
 fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, String> {
     let voice_path = resolve_voice_path(voice_id)?;
-    let file = File::open(&voice_path).map_err(|error| {
-        format!(
-            "Failed to open voice sample {}: {error}",
-            voice_path.display()
-        )
+    let file = File::open(&voice_path).map_err(|_error| {
+        format!("Failed to open voice sample '{voice_id}'")
     })?;
 
     decode_ogg_opus_pcm16_mono_48khz(file)
@@ -677,6 +702,463 @@ async fn get_core_state(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(build_unified_state(&world_model, agent_connected))
 }
 
+#[tauri::command]
+fn list_recipient_classes(state: State<AppState>) -> Vec<RecipientClass> {
+    state.intent_catalog.loaded_classes()
+}
+
+#[tauri::command]
+fn list_intents_for_class(
+    state: State<AppState>,
+    class: RecipientClass,
+) -> Vec<IntentEntry> {
+    state.intent_catalog.intents_for_class(class).to_vec()
+}
+
+#[derive(serde::Serialize, Clone)]
+struct TestRecognitionResult {
+    status: String,
+    intent_id: Option<String>,
+    raw_transcript: Option<String>,
+    recipient_class: RecipientClass,
+}
+
+#[tauri::command]
+async fn start_test_recognition(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    class: RecipientClass,
+) -> Result<(), String> {
+    // 1–3. Acquire session, clean up stale, configure orchestrator.
+    //       All in spawn_blocking because Vosk backend uses blocking_send/blocking_recv.
+    let session_owner_ref = state.session_owner.clone();
+    let pipeline_ref = state._intent_pipeline.clone();
+    let audio_capture_ref = state.audio_capture.clone();
+    let grammar_json = state
+        ._intent_pipeline
+        .grammar_manager()
+        .get_grammar_json(class)
+        .to_string();
+
+    tokio::task::spawn_blocking(move || {
+        // Acquire session owner (auto-cleanup stale test session if needed)
+        {
+            let stale = {
+                let owner = session_owner_ref.lock();
+                match *owner {
+                    SessionOwner::Idle => false,
+                    SessionOwner::Test(stale_class) => {
+                        log::warn!("[TestRecognition] Cleaning up stale test session: {:?}", stale_class);
+                        true
+                    }
+                    ref other => {
+                        return Err(format!("Cannot start test: session owned by {:?}", other));
+                    }
+                }
+                // lock dropped here
+            };
+
+            if stale {
+                // Clean up the stale session with lock NOT held, matching
+                // stop_test_recognition's lock ordering (audio/pipeline before orchestrator).
+                audio_capture_ref.on_ptt_release();
+                pipeline_ref.session_active().store(false, Ordering::SeqCst);
+                let mut orch = pipeline_ref.orchestrator().lock();
+                let _ = orch.on_ptt_release();
+                orch.set_agent_fallback_enabled(true);
+                drop(orch);
+            }
+
+            *session_owner_ref.lock() = SessionOwner::Test(class);
+        }
+
+        // Configure orchestrator for test mode
+        let mut orch = pipeline_ref.orchestrator().lock();
+        orch.set_agent_fallback_enabled(false);
+        orch.on_ptt_start(class, grammar_json).map_err(|e| {
+            *session_owner_ref.lock() = SessionOwner::Idle;
+            format!("Failed to start recognition: {e}")
+        })
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking join error: {e}"))??;
+
+    // 4. Start audio capture (ensure running, then gate mic input)
+    if !state.audio_capture.is_running() {
+        // Convert any error to String in a tight scope so the non-Send
+        // Box<dyn StdError> is dropped before the first .await below.
+        let capture_err: Option<String> = state
+            .audio_capture
+            .start(None)
+            .err()
+            .map(|e| format!("Failed to start audio capture: {e}"));
+
+        if let Some(error_msg) = capture_err {
+            // Roll back session owner on failure — must use spawn_blocking because
+            // on_ptt_release() internally calls blocking_send (Vosk backend).
+            let pipeline_for_rollback = state._intent_pipeline.clone();
+            tokio::task::spawn_blocking(move || {
+                pipeline_for_rollback.orchestrator().lock().on_ptt_release();
+            })
+            .await
+            .ok();
+            *state.session_owner.lock() = SessionOwner::Idle;
+            return Err(error_msg);
+        }
+    }
+    let _preroll_samples = state.audio_capture.on_ptt_press();
+
+    // 5. Set pipeline session active for chunk forwarding
+    state
+        ._intent_pipeline
+        .session_active()
+        .store(true, Ordering::SeqCst);
+
+    // 6. Spawn direct audio-to-orchestrator loop on a dedicated OS thread.
+    //    Test mode bypasses the bridge entirely — audio flows directly from
+    //    AudioCapture → orchestrator.on_audio_chunk_24k(). No Agent Service needed.
+    //    Must be a std::thread (not tokio task) because the orchestrator internally
+    //    calls VoskInProcess methods that use blocking_send/blocking_recv.
+    let generation = state
+        .test_session_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let generation_ref = state.test_session_generation.clone();
+    let audio_capture_for_test = state.audio_capture.clone();
+    let pipeline_for_audio = state._intent_pipeline.clone();
+    let rt_handle = tokio::runtime::Handle::current();
+    let spawn_result = std::thread::Builder::new()
+        .name(format!("test-audio-gen{generation}"))
+        .spawn(move || {
+            log::info!("[TestRecognition:gen={generation}] Audio producer started");
+            let mut chunk_count: u64 = 0;
+            loop {
+                // Check if this producer is still current (not superseded by a newer session).
+                if generation_ref.load(Ordering::SeqCst) != generation {
+                    log::info!("[TestRecognition:gen={generation}] Superseded by newer session, exiting after {chunk_count} chunks");
+                    break;
+                }
+                let chunk = rt_handle.block_on(audio_capture_for_test.recv_chunk());
+                let Some(audio_chunk) = chunk else {
+                    log::info!("[TestRecognition:gen={generation}] Channel closed after {chunk_count} chunks");
+                    break;
+                };
+                chunk_count += 1;
+                if chunk_count <= 3 || chunk_count.is_multiple_of(50) {
+                    log::debug!(
+                        "[TestRecognition:gen={generation}] Audio chunk #{chunk_count}: {} samples",
+                        audio_chunk.len()
+                    );
+                }
+                pipeline_for_audio.on_audio_chunk_24k(&audio_chunk);
+            }
+            log::info!("[TestRecognition:gen={generation}] Audio producer exited (total chunks: {chunk_count})");
+        });
+
+    if let Err(spawn_error) = spawn_result {
+        // Thread creation failed — roll back the session so it doesn't stay stuck.
+        state
+            ._intent_pipeline
+            .session_active()
+            .store(false, Ordering::SeqCst);
+        let pipeline_for_rollback = state._intent_pipeline.clone();
+        tokio::task::spawn_blocking(move || {
+            pipeline_for_rollback.orchestrator().lock().on_ptt_release();
+        })
+        .await
+        .ok();
+        *state.session_owner.lock() = SessionOwner::Idle;
+        return Err(format!("Failed to spawn audio producer thread: {spawn_error}"));
+    }
+
+    // 7. Spawn partial polling task
+    let pipeline = state._intent_pipeline.clone();
+    let app_handle = app.clone();
+    let owner_ref = state.session_owner.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            if !matches!(*owner_ref.lock(), SessionOwner::Test(_)) {
+                break;
+            }
+            let partial = pipeline
+                .orchestrator()
+                .lock()
+                .last_partial_text()
+                .map(|s| s.to_string());
+            if let Some(text) = partial {
+                let _ = app_handle.emit("test-recognition-partial", &text);
+            }
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop_test_recognition(
+    state: State<'_, AppState>,
+) -> Result<TestRecognitionResult, String> {
+    // 1. Verify test session is active and atomically claim it (set Idle under lock)
+    //    to prevent a concurrent call from double-finalizing.
+    let class = {
+        let mut owner = state.session_owner.lock();
+        match *owner {
+            SessionOwner::Test(class) => {
+                *owner = SessionOwner::Idle;
+                class
+            }
+            _ => return Err("No active test session".to_string()),
+        }
+    };
+
+    // 2. Stop audio capture and deactivate pipeline session.
+    //    This breaks the audio producer loop (recv_chunk returns None or owner check fails).
+    state.audio_capture.on_ptt_release();
+    // Bump generation counter so the audio producer thread exits faster
+    // (it checks this on each iteration before blocking on recv_chunk).
+    state.test_session_generation.fetch_add(1, Ordering::SeqCst);
+
+    // 3. Deactivate pipeline session
+    state
+        ._intent_pipeline
+        .session_active()
+        .store(false, Ordering::SeqCst);
+
+    // 4. Release session owner BEFORE spawn_blocking to prevent TOCTOU:
+    //    a concurrent start_test_recognition could race the owner check
+    //    while we are blocked in spawn_blocking below.
+    *state.session_owner.lock() = SessionOwner::Idle;
+
+    // 5. Get recognition result and re-enable agent fallback (spawn_blocking: Vosk uses blocking channels)
+    let pipeline_for_stop = state._intent_pipeline.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut orch = pipeline_for_stop.orchestrator().lock();
+        let result = orch.on_ptt_release();
+        log::info!("[TestRecognition] Recognition result: {:?}", result);
+        orch.set_agent_fallback_enabled(true);
+        result
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking join error: {e}"))?;
+
+    Ok(recognition_result_to_dto(result, class))
+}
+
+/// Convert a [`RecognitionResult`] into the frontend-facing DTO.
+fn recognition_result_to_dto(
+    result: RecognitionResult,
+    class: RecipientClass,
+) -> TestRecognitionResult {
+    match result {
+        RecognitionResult::Dispatched {
+            intent_id,
+            raw_transcript,
+        } => TestRecognitionResult {
+            status: "matched".to_string(),
+            intent_id: Some(intent_id),
+            raw_transcript: Some(raw_transcript),
+            recipient_class: class,
+        },
+        RecognitionResult::DispatchedWithParameter {
+            intent_id,
+            parameter,
+        } => TestRecognitionResult {
+            status: "matched".to_string(),
+            intent_id: Some(format!("{intent_id} ({parameter})")),
+            raw_transcript: Some(parameter),
+            recipient_class: class,
+        },
+        RecognitionResult::DispatchedStructured {
+            intent_id,
+            resolved_class,
+            command,
+        } => TestRecognitionResult {
+            status: "matched".to_string(),
+            intent_id: Some(intent_id),
+            raw_transcript: Some(command.raw_text),
+            recipient_class: resolved_class,
+        },
+        RecognitionResult::Fallback => TestRecognitionResult {
+            status: "no_match".to_string(),
+            intent_id: None,
+            raw_transcript: None,
+            recipient_class: class,
+        },
+        RecognitionResult::Error(msg) => TestRecognitionResult {
+            status: "error".to_string(),
+            intent_id: None,
+            raw_transcript: Some(msg),
+            recipient_class: class,
+        },
+    }
+}
+
+// ── WAV fixture testing ──────────────────────────────────────────────────────
+
+#[derive(serde::Serialize, Clone)]
+struct WavFixture {
+    /// Filename stem, e.g. "atc_request_takeoff_24k"
+    name: String,
+}
+
+/// List WAV fixture files available for the given recipient class.
+/// Scans `test-data/speech-fixtures/` for files whose stem starts with the
+/// lowercase class prefix (e.g. "atc_" for ATC).
+#[tauri::command]
+fn list_wav_fixtures(state: State<AppState>, class: RecipientClass) -> Vec<WavFixture> {
+    let fixtures_dir = state.workspace_path.join("test-data").join("speech-fixtures");
+    if !fixtures_dir.is_dir() {
+        return vec![];
+    }
+
+    let prefix = match class {
+        RecipientClass::ATC => "atc_",
+        RecipientClass::AWACS => "awacs_",
+        RecipientClass::Carrier => "carrier_",
+        RecipientClass::Crew => "crew_",
+        RecipientClass::Flight => "flight_",
+        RecipientClass::Ground => "ground_",
+        RecipientClass::JTAC => "jtac_",
+        RecipientClass::Tanker => "tanker_",
+    };
+
+    let mut fixtures = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&fixtures_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("wav") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if stem.starts_with(prefix) {
+                        fixtures.push(WavFixture {
+                            name: stem.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    fixtures.sort_by(|a, b| a.name.cmp(&b.name));
+    fixtures
+}
+
+/// Run intent recognition on a pre-recorded WAV fixture.
+/// Loads the file, feeds audio through the orchestrator in realistic chunks,
+/// and returns the recognition result synchronously (no microphone needed).
+#[tauri::command]
+async fn test_recognition_with_wav(
+    state: State<'_, AppState>,
+    class: RecipientClass,
+    fixture_name: String,
+) -> Result<TestRecognitionResult, String> {
+    #[cfg(not(feature = "vosk-recognition"))]
+    return Err("Vosk recognition not available. Rebuild with: cargo tauri dev --features vosk-recognition".to_string());
+
+    // 1. Validate fixture name (prevent path traversal)
+    if fixture_name.contains("..")
+        || fixture_name.contains('/')
+        || fixture_name.contains('\\')
+        || fixture_name.contains('\0')
+        || fixture_name.contains(':')
+    {
+        return Err("Invalid fixture name".to_string());
+    }
+
+    let wav_path = state
+        .workspace_path
+        .join("test-data")
+        .join("speech-fixtures")
+        .join(format!("{fixture_name}.wav"));
+
+    if !wav_path.is_file() {
+        return Err(format!("Fixture not found: {fixture_name}"));
+    }
+
+    // 2. Load WAV samples (24 kHz mono 16-bit PCM, skip 44-byte header)
+    const MAX_WAV_BYTES: u64 = 10 * 1024 * 1024; // 10 MB guard against OOM
+    let file_size = std::fs::metadata(&wav_path)
+        .map_err(|e| format!("Failed to stat WAV: {e}"))?
+        .len();
+    if file_size > MAX_WAV_BYTES {
+        return Err(format!(
+            "WAV fixture too large ({} bytes > {} byte limit)",
+            file_size, MAX_WAV_BYTES
+        ));
+    }
+    let data =
+        std::fs::read(&wav_path).map_err(|e| format!("Failed to read WAV: {e}"))?;
+    if data.len() <= 44 {
+        return Err("WAV file too small".to_string());
+    }
+    if &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return Err("Invalid WAV file: missing RIFF/WAVE header".to_string());
+    }
+    let samples: Vec<i16> = data[44..]
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+
+    // 3. Acquire session + run recognition in spawn_blocking
+    //    (Vosk backend uses blocking_send/blocking_recv which panic on the tokio runtime)
+    let pipeline = state._intent_pipeline.clone();
+    let session_owner = state.session_owner.clone();
+
+    let grammar_json = state
+        ._intent_pipeline
+        .grammar_manager()
+        .get_grammar_json(class)
+        .to_string();
+
+    let result = tokio::task::spawn_blocking(move || {
+        // Acquire session (must be idle or stale test)
+        {
+            let mut owner = session_owner.lock();
+            match *owner {
+                SessionOwner::Idle => {}
+                SessionOwner::Test(_) => {
+                    log::warn!("[TestRecognition:WAV] Cleaning up stale test session");
+                    let mut orch = pipeline.orchestrator().lock();
+                    let _ = orch.on_ptt_release();
+                    orch.set_agent_fallback_enabled(true);
+                }
+                ref other => {
+                    return Err(format!("Cannot test: session owned by {:?}", other));
+                }
+            }
+            *owner = SessionOwner::Test(class);
+        }
+
+        // Run recognition: start session → feed audio in chunks → finalize
+        let mut orch = pipeline.orchestrator().lock();
+        orch.set_agent_fallback_enabled(false);
+        if let Err(e) = orch.on_ptt_start(class, grammar_json) {
+            *session_owner.lock() = SessionOwner::Idle;
+            return Err(format!("Failed to start recognition: {e}"));
+        }
+
+        // Feed audio in ~40ms chunks (960 samples at 24kHz), matching real-time behavior
+        let chunk_size = 960;
+        for chunk in samples.chunks(chunk_size) {
+            orch.on_audio_chunk_24k(chunk);
+        }
+
+        let result = orch.on_ptt_release();
+        log::info!(
+            "[TestRecognition:WAV] fixture={fixture_name} class={class:?} result={result:?}"
+        );
+        orch.set_agent_fallback_enabled(true);
+
+        // Release session owner
+        *session_owner.lock() = SessionOwner::Idle;
+
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking join error: {e}"))??;
+
+    Ok(recognition_result_to_dto(result, class))
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_i = MenuItemBuilder::with_id("show", "Show").build(app)?;
     let hide_i = MenuItemBuilder::with_id("hide", "Hide").build(app)?;
@@ -870,6 +1352,7 @@ fn main() {
             });
 
             let intent_dir = workspace_path.join("intent_definitions");
+            let workspace_path_for_state = workspace_path.clone();
             let process_manager = Arc::new(ProcessManager::new(workspace_path)?);
             let audio_capture = Arc::new(AudioCapture::new());
             let initial_mixer =
@@ -879,9 +1362,10 @@ fn main() {
             let audio_mixer = Arc::new(Mutex::new(initial_mixer));
             let sfx_bank = Arc::new(Mutex::new(initial_sfx_bank));
             let ptt_handler = Arc::new(PttHandler::new());
-            let catalog = IntentCatalog::load(&intent_dir).map_err(|error| {
+            let catalog = Arc::new(IntentCatalog::load(&intent_dir).map_err(|error| {
                 std::io::Error::other(format!("Failed to load intent catalog: {error}"))
-            })?;
+            })?);
+            let catalog_for_state = Arc::clone(&catalog);
             let tokens = GrammarTokens::load(&intent_dir).map_err(|error| {
                 std::io::Error::other(format!("Failed to load grammar tokens: {error}"))
             })?;
@@ -903,8 +1387,8 @@ fn main() {
             });
 
             let orchestrator = RecognitionOrchestrator::with_resolver(
-                Arc::new(catalog),
-                create_recognizer_backend(),
+                catalog,
+                create_recognizer_backend(&workspace_path_for_state),
                 fallback_tx,
                 Arc::clone(&grammar_manager),
                 recipient_resolver,
@@ -993,6 +1477,9 @@ fn main() {
                 }
             });
 
+            let session_owner: Arc<Mutex<SessionOwner>> =
+                Arc::new(Mutex::new(SessionOwner::Idle));
+
             let ptt_events = ptt_handler.get_event_rx();
             let bridge_events = bridge_client.clone();
             let audio_capture_for_ptt = audio_capture.clone();
@@ -1003,6 +1490,7 @@ fn main() {
             let core_runtime_for_ptt = core_runtime.clone();
             let active_tx_for_ptt = active_tx_tx.clone();
             let intent_pipeline_for_ptt = intent_pipeline.clone();
+            let session_owner_for_ptt = session_owner.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     let (event, drained_count, recv_wait) = {
@@ -1042,6 +1530,19 @@ fn main() {
 
                     match event {
                         PttEvent::Pressed(channel) => {
+                            // Guard: skip if a test session owns the pipeline
+                            {
+                                let owner = session_owner_for_ptt.lock();
+                                if !matches!(*owner, SessionOwner::Idle) {
+                                    log::warn!(
+                                        "[{}] PTT Pressed: ignored — session owned by {:?}",
+                                        utc_timestamp_ms(),
+                                        *owner
+                                    );
+                                    continue;
+                                }
+                            }
+
                             log::info!(
                                 "[{}] PTT Pressed: begin channel={:?}",
                                 utc_timestamp_ms(),
@@ -1382,6 +1883,10 @@ fn main() {
                 world_model,
                 agent_connected,
                 _intent_pipeline: intent_pipeline,
+                intent_catalog: catalog_for_state,
+                session_owner: session_owner.clone(),
+                test_session_generation: Arc::new(AtomicU64::new(0)),
+                workspace_path: workspace_path_for_state,
             });
             app.manage(PreviewProcess(Mutex::new(None)));
 
@@ -1466,6 +1971,12 @@ fn main() {
             env_config::set_env_value,
             env_config::get_all_env_values,
             env_config::get_all_config_keys,
+            list_recipient_classes,
+            list_intents_for_class,
+            start_test_recognition,
+            stop_test_recognition,
+            list_wav_fixtures,
+            test_recognition_with_wav,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

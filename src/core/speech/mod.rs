@@ -18,14 +18,14 @@ pub mod worker;
 pub mod integration_tests;
 
 use std::fmt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Recipient classification for grammar selection and intent routing.
 ///
 /// These 8 categories map to distinct communication contexts in DCS World.
 /// Used to select the appropriate grammar/intent set during speech recognition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RecipientClass {
     /// Air Traffic Control (ATC) — ground-based air traffic services
     ATC,

@@ -16,6 +16,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
     - `npm install` in `agent-service/` and `launcher/`.
 - **Run**:
      - **App (GUI + Core)**: `npm run tauri dev` in `launcher/` (starts unified runtime).
+       - **Intent Testing Tab**: Open the launcher app and navigate to the "Intent Testing" tab to browse intents by recipient class and test speech recognition end-to-end using the real Vosk pipeline.
      - **Agent Service**: `npm run dev` in `agent-service/`.
      - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
      - **Run with Vosk recognition** (enabled by default, requires libvosk.dll in PATH):
@@ -48,6 +49,12 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
      - **Send intent (direct)**: `cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.GROUND_POWER_ON`
      - **Tune radio (Jester)**: `cargo run --bin naval-aviation-core -- vaicom jester tune-radio 5`
      - **Show presets**: `cargo run --bin naval-aviation-core -- vaicom presets`
+- **Intent Testing (Tauri Commands)**: Available via the Intent Testing tab in the launcher GUI:
+     - `list_recipient_classes` — Returns a sorted list of all recipient classes with loaded intents.
+     - `list_intents_for_class(class)` — Returns all intents for a given recipient class.
+     - `start_test_recognition(class)` — Starts a test recognition session with the real Vosk pipeline for a recipient class.
+     - `stop_test_recognition()` — Stops the test session and returns the matched intent (if any).
+     - **Event**: `test-recognition-partial` — Emitted during test recognition with partial transcript text (approximately every 200ms).
 - **Environment**: API keys can be set via CLI (recommended) or by manually editing `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed. See [App Data Directories](docs/getting-started.md#app-data-directories) for `JARVIS_DATA_DIR` and `JARVIS_DEV` configuration.
 
 ## How to test
@@ -59,7 +66,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 
 ## Where to find things (repo map)
 - `src/core/`: Domain logic, context management, and rule evaluation.
-    - `speech/`: Local Vosk-based speech recognition and fallback orchestration. `speech/pipeline.rs` implements PTT→intent recognition pipeline.
+    - `speech/`: Local Vosk-based speech recognition and fallback orchestration. `speech/pipeline.rs` implements PTT→intent recognition pipeline. `speech/orchestrator.rs` contains `SessionOwner` guard enum (Idle/Ptt/Test) to prevent conflicts between real PTT and test mode.
     - `intents/`: Dynamic intent catalog and definition management.
 - `intent_definitions/`: JSON intent definition files. Files prefixed with `_` (e.g. `_grammar_tokens.json`, `_recipient_map.json`) are metadata files loaded by specific subsystems, not the IntentCatalog scanner.
 - `src/api/`: HTTP and WebSocket servers for IPC.
@@ -68,6 +75,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `src/ui-desktop/`: Tauri GUI shell — desktop integration (Audio, PTT, VR wiring). Business logic delegates to `src/core/speech/pipeline`.
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
+    - `components/intents/`: Intent Testing UI for browsing recipient classes and testing speech recognition end-to-end.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing). VAICOM types are re-exported from `naval-aviation-core` — no local copies.
 - `jarvis-vr/`: VR runtime wrapper (VrOverlayHandle, VrOverlay, VrBridge, VrSettings).
 - `vr-compositor/`: Standalone VR overlay compositor (atlas + layout + shared memory + preview).
