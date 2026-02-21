@@ -145,7 +145,7 @@
       "id": "COMMS.CARRIER_PASSING_2_5_KILO",
       "description": "Passing 2 5 kilo",
       "category": "carrier",
-      "phrases": ["passing 2 5 kilo", "two five kilo"],
+      "phrases": ["passing two fife kilo", "two fife kilo"],
       "vaicom_slug": "wMsgLeaderPassing2_5Kilo"
     },
     {

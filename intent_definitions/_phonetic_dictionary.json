@@ -1,0 +1,81 @@
+{
+  "_description": "Common dictionary mapping intended words to Vosk-recognizable equivalents. Vosk can only recognize words in its ~152K vocabulary. This file documents known substitutions so contributors can reuse them.",
+  "phonetic_substitutes": {
+    "_comment": "Maps OOV words to phonetically similar words in the Vosk vocabulary. The substitute shares pronunciation, not meaning.",
+    "helo": {
+      "vosk_word": "hilo",
+      "ipa": "/hiːloʊ/",
+      "reason": "Identical vowel sounds — Vosk matches pilot saying 'helo' to 'hilo'"
+    },
+    "spi": {
+      "vosk_word": "spree",
+      "ipa": "/spiː/ → /spriː/",
+      "reason": "Very close sound — minimal acoustic distance"
+    }
+  },
+  "compound_splits": {
+    "_comment": "OOV compound words split into separate in-vocabulary words.",
+    "precontact": "pre contact",
+    "datalink": "data link",
+    "steerpoint": "steer point",
+    "wheelchocks": "wheel chock"
+  },
+  "abbreviation_expansions": {
+    "_comment": "Abbreviations/acronyms spelled out as individual letters or full words.",
+    "rtb": "r t b",
+    "bda": "b d a",
+    "ecm": "e c m",
+    "ip": "i p"
+  },
+  "plural_to_singular": {
+    "_comment": "Plural forms not in vocab — use singular instead (sounds nearly identical).",
+    "chocks": "chock"
+  },
+  "icao_numbers": {
+    "_comment": "ICAO standard number pronunciation. All numbers in phrases MUST be written as words. Vosk cannot recognize digit characters. Pilots use these pronunciations per ICAO Annex 10.",
+    "digits": {
+      "_comment": "ICAO Vosk-word is the preferred form in phrases. Standard English kept in grammar tokens for fallback recognition.",
+      "0": { "icao": "zero", "vosk_word": "zero" },
+      "1": { "icao": "wun", "vosk_word": "one" },
+      "2": { "icao": "too", "vosk_word": "two" },
+      "3": { "icao": "tree", "vosk_word": "tree", "standard": "three" },
+      "4": { "icao": "fow-er", "vosk_word": "fore", "standard": "four" },
+      "5": { "icao": "fife", "vosk_word": "fife", "standard": "five" },
+      "6": { "icao": "six", "vosk_word": "six" },
+      "7": { "icao": "seven", "vosk_word": "seven" },
+      "8": { "icao": "ait", "vosk_word": "eight" },
+      "9": { "icao": "niner", "vosk_word": "niner", "standard": "nine" }
+    },
+    "compound_numbers": {
+      "_comment": "Used for tactical terms where pilots naturally say the compound form (degree turns, etc.).",
+      "10": "ten",
+      "11": "eleven",
+      "12": "twelve",
+      "20": "twenty",
+      "30": "thirty",
+      "40": "forty",
+      "45": "forty fife",
+      "50": "fifty",
+      "60": "sixty",
+      "70": "seventy",
+      "80": "eighty",
+      "90": "ninety",
+      "100": "hundred",
+      "1000": "thousand"
+    },
+    "multi_digit_as_individual": {
+      "_comment": "Per ICAO, multi-digit values are spoken as individual digits in radio comms. Use ICAO digit words (tree, fife, niner) for distances, playtimes, headings, frequencies.",
+      "10": "one zero",
+      "15": "one fife",
+      "20": "two zero",
+      "25": "two fife",
+      "30": "tree zero",
+      "35": "tree fife",
+      "40": "fore zero",
+      "45": "fore fife",
+      "50": "fife zero",
+      "55": "fife fife",
+      "60": "six zero"
+    }
+  }
+}

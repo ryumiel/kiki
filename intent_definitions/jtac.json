@@ -52,7 +52,7 @@
       "id": "COMMS.JTAC_CHECK_IN_10_MINUTES",
       "description": "Check In 10 minutes",
       "phrases": [
-        "playtime 10 minutes"
+        "playtime one zero minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -61,7 +61,7 @@
       "id": "COMMS.JTAC_CHECK_IN_15_MINUTES",
       "description": "Check In 15 minutes",
       "phrases": [
-        "playtime 15 minutes"
+        "playtime one fife minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -70,7 +70,7 @@
       "id": "COMMS.JTAC_CHECK_IN_20_MINUTES",
       "description": "Check In 20 minutes",
       "phrases": [
-        "playtime 20 minutes"
+        "playtime two zero minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -79,7 +79,7 @@
       "id": "COMMS.JTAC_CHECK_IN_25_MINUTES",
       "description": "Check In 25 minutes",
       "phrases": [
-        "playtime 25 minutes"
+        "playtime two fife minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -88,7 +88,7 @@
       "id": "COMMS.JTAC_CHECK_IN_30_MINUTES",
       "description": "Check In 30 minutes",
       "phrases": [
-        "playtime 30 minutes"
+        "playtime tree zero minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -97,7 +97,7 @@
       "id": "COMMS.JTAC_CHECK_IN_35_MINUTES",
       "description": "Check In 35 minutes",
       "phrases": [
-        "playtime 35 minutes"
+        "playtime tree fife minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -106,7 +106,7 @@
       "id": "COMMS.JTAC_CHECK_IN_40_MINUTES",
       "description": "Check In 40 minutes",
       "phrases": [
-        "playtime 40 minutes"
+        "playtime fore zero minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -115,7 +115,7 @@
       "id": "COMMS.JTAC_CHECK_IN_45_MINUTES",
       "description": "Check In 45 minutes",
       "phrases": [
-        "playtime 45 minutes"
+        "playtime fore fife minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -124,7 +124,7 @@
       "id": "COMMS.JTAC_CHECK_IN_50_MINUTES",
       "description": "Check In 50 minutes",
       "phrases": [
-        "playtime 50 minutes"
+        "playtime fife zero minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -133,7 +133,7 @@
       "id": "COMMS.JTAC_CHECK_IN_55_MINUTES",
       "description": "Check In 55 minutes",
       "phrases": [
-        "playtime 55 minutes"
+        "playtime fife fife minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -142,7 +142,7 @@
       "id": "COMMS.JTAC_CHECK_IN_5_MINUTES",
       "description": "Check In 5 minutes",
       "phrases": [
-        "playtime 5 minutes"
+        "playtime fife minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -151,7 +151,7 @@
       "id": "COMMS.JTAC_CHECK_IN_60_MINUTES",
       "description": "Check In 60 minutes",
       "phrases": [
-        "playtime 60 minutes"
+        "playtime six zero minutes"
       ],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "category": "jtac"
@@ -258,7 +258,7 @@
       "id": "COMMS.JTAC_NINE_LINE_READBACK",
       "description": "Nine-line Readback",
       "phrases": [
-        "copy nine line",
+        "copy niner line",
         "reading back"
       ],
       "vaicom_slug": "wMsgLeader9LineReadback",

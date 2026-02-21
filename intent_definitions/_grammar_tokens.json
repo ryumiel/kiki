@@ -2,8 +2,11 @@
   "cue_words": ["attack", "engage", "strike", "kill", "fire"],
   "slot_introducers": ["from", "with", "at", "bearing", "heading"],
   "number_words": [
-    "one", "two", "three", "four", "five", "six",
-    "seven", "eight", "nine", "ten", "eleven", "twelve"
+    "zero", "one", "two", "tree", "fore", "fife", "six",
+    "seven", "eight", "niner", "ten", "eleven", "twelve",
+    "twenty", "thirty", "forty", "fifty",
+    "sixty", "seventy", "eighty", "ninety",
+    "hundred", "thousand"
   ],
   "recipient_names": ["awacs", "tanker", "tower", "carrier", "flight", "crew", "jtac", "ground"],
   "known_callsigns": ["magic", "overlord", "dark star", "texaco", "shell", "arco"]

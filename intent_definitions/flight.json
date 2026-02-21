@@ -5,7 +5,6 @@
       "id": "COMMS.FLIGHT_30LEFTGO",
       "description": "30leftgo",
       "phrases": [
-        "30 left go",
         "check left",
         "thirty left go"
       ],
@@ -16,7 +15,6 @@
       "id": "COMMS.FLIGHT_30RIGHTGO",
       "description": "30rightgo",
       "phrases": [
-        "30 right go",
         "check right",
         "thirty right go"
       ],
@@ -27,8 +25,7 @@
       "id": "COMMS.FLIGHT_45LEFTGO",
       "description": "45leftgo",
       "phrases": [
-        "45 left go",
-        "forty five left go"
+        "forty fife left go"
       ],
       "vaicom_slug": "wMsgLeaderTacTurnLeft45",
       "category": "wingman"
@@ -37,8 +34,7 @@
       "id": "COMMS.FLIGHT_45RIGHTGO",
       "description": "45rightgo",
       "phrases": [
-        "45 right go",
-        "forty five right go"
+        "forty fife right go"
       ],
       "vaicom_slug": "wMsgLeaderTacTurnRight45",
       "category": "wingman"
@@ -47,7 +43,6 @@
       "id": "COMMS.FLIGHT_60LEFTGO",
       "description": "60leftgo",
       "phrases": [
-        "60 left go",
         "sixty left go"
       ],
       "vaicom_slug": "wMsgLeaderTacTurnLeft60",
@@ -57,7 +52,6 @@
       "id": "COMMS.FLIGHT_60RIGHTGO",
       "description": "60rightgo",
       "phrases": [
-        "60 right go",
         "sixty right go"
       ],
       "vaicom_slug": "wMsgLeaderTacTurnRight60",
@@ -67,7 +61,6 @@
       "id": "COMMS.FLIGHT_90LEFTGO",
       "description": "90leftgo",
       "phrases": [
-        "90 left go",
         "ninety left go",
         "tac left"
       ],
@@ -78,7 +71,6 @@
       "id": "COMMS.FLIGHT_90RIGHTGO",
       "description": "90rightgo",
       "phrases": [
-        "90 right go",
         "ninety right go",
         "tac right"
       ],
@@ -471,7 +463,7 @@
       "id": "COMMS.FLIGHT_GO_FINGER_FOUR",
       "description": "Go Finger Four",
       "phrases": [
-        "go finger four"
+        "go finger fore"
       ],
       "vaicom_slug": "wMsgLeaderFingerFour",
       "category": "wingman"
@@ -489,7 +481,7 @@
       "id": "COMMS.FLIGHT_GO_SPREAD_FOUR",
       "description": "Go Spread Four",
       "phrases": [
-        "go spread four"
+        "go spread fore"
       ],
       "vaicom_slug": "wMsgLeaderSpreadFour",
       "category": "wingman"
@@ -706,8 +698,8 @@
       "id": "COMMS.FLIGHT_MAKE_RECON_10_MILES",
       "description": "Make Recon 10 Miles",
       "phrases": [
-        "kick out to 10 miles",
-        "recon 10 miles"
+        "kick out to one zero miles",
+        "recon one zero miles"
       ],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "category": "wingman"
@@ -716,8 +708,8 @@
       "id": "COMMS.FLIGHT_MAKE_RECON_1_MILE",
       "description": "Make Recon 1 Mile",
       "phrases": [
-        "kick out to 1 mile",
-        "recon 1 mile"
+        "kick out to one mile",
+        "recon one mile"
       ],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "category": "wingman"
@@ -726,8 +718,8 @@
       "id": "COMMS.FLIGHT_MAKE_RECON_2_MILES",
       "description": "Make Recon 2 Miles",
       "phrases": [
-        "kick out to 2 miles",
-        "recon 2 miles"
+        "kick out to two miles",
+        "recon two miles"
       ],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "category": "wingman"
@@ -736,8 +728,8 @@
       "id": "COMMS.FLIGHT_MAKE_RECON_3_MILES",
       "description": "Make Recon 3 Miles",
       "phrases": [
-        "kick out to 3 miles",
-        "recon 3 miles"
+        "kick out to tree miles",
+        "recon tree miles"
       ],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "category": "wingman"
@@ -746,8 +738,8 @@
       "id": "COMMS.FLIGHT_MAKE_RECON_5_MILES",
       "description": "Make Recon 5 Miles",
       "phrases": [
-        "kick out to 5 miles",
-        "recon 5 miles"
+        "kick out to fife miles",
+        "recon fife miles"
       ],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "category": "wingman"
@@ -756,8 +748,8 @@
       "id": "COMMS.FLIGHT_MAKE_RECON_8_MILES",
       "description": "Make Recon 8 Miles",
       "phrases": [
-        "kick out to 8 miles",
-        "recon 8 miles"
+        "kick out to eight miles",
+        "recon eight miles"
       ],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "category": "wingman"
