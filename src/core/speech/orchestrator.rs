@@ -103,6 +103,27 @@ impl RecognitionOrchestrator {
         }
     }
 
+    /// Create an orchestrator with an explicitly-constructed
+    /// [`RecipientResolver`].  Use this when the working directory is not the
+    /// repository root (e.g. inside the Tauri launcher) and the default
+    /// relative-path resolution in [`RecipientResolver::new`] would fail.
+    pub fn with_resolver(
+        catalog: Arc<IntentCatalog>,
+        backend: Box<dyn RecognizerBackend>,
+        fallback_tx: mpsc::Sender<FallbackRequest>,
+        grammar_manager: Arc<GrammarManager>,
+        recipient_resolver: RecipientResolver,
+    ) -> Self {
+        Self {
+            catalog,
+            backend,
+            fallback_tx,
+            grammar_manager,
+            active_session: None,
+            recipient_resolver,
+        }
+    }
+
     /// Start a recognition session using the per-class grammar for
     /// `recipient_class`.  This is the standard (non-universal) path.
     pub fn on_ptt_start(

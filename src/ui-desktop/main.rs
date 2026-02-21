@@ -22,7 +22,8 @@ use naval_aviation_core::{
     runtime::AudioPlaybackSink,
     speech::{
         fallback::{AgentFallbackSender, DEFAULT_AGENT_URL},
-        grammar::GrammarManager,
+        grammar::{GrammarManager, GrammarTokens},
+        recipient_resolver::RecipientResolver,
         orchestrator::{FallbackRequest, RecognitionOrchestrator},
         pipeline::{IntentRecognitionPipeline, PttPressOutcome, PttReleaseOutcome},
         RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle,
@@ -44,7 +45,7 @@ use settings::PttBindingConfig;
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -866,6 +867,7 @@ fn main() {
                 model.set_active_tx_receiver(active_tx_rx);
             });
 
+            let intent_dir = workspace_path.join("intent_definitions");
             let process_manager = Arc::new(ProcessManager::new(workspace_path)?);
             let audio_capture = Arc::new(AudioCapture::new());
             let initial_mixer =
@@ -875,11 +877,16 @@ fn main() {
             let audio_mixer = Arc::new(Mutex::new(initial_mixer));
             let sfx_bank = Arc::new(Mutex::new(initial_sfx_bank));
             let ptt_handler = Arc::new(PttHandler::new());
-
-            let catalog = IntentCatalog::load(Path::new("intent_definitions")).map_err(|error| {
+            let catalog = IntentCatalog::load(&intent_dir).map_err(|error| {
                 std::io::Error::other(format!("Failed to load intent catalog: {error}"))
             })?;
-            let grammar_manager = Arc::new(GrammarManager::from_catalog(&catalog));
+            let tokens = GrammarTokens::load(&intent_dir).map_err(|error| {
+                std::io::Error::other(format!("Failed to load grammar tokens: {error}"))
+            })?;
+            let recipient_resolver = RecipientResolver::load(&intent_dir).map_err(|error| {
+                std::io::Error::other(format!("Failed to load recipient resolver: {error}"))
+            })?;
+            let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
             let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
             let fallback_sender = AgentFallbackSender::new(DEFAULT_AGENT_URL.to_string());
 
@@ -893,11 +900,12 @@ fn main() {
                 }
             });
 
-            let orchestrator = RecognitionOrchestrator::new(
+            let orchestrator = RecognitionOrchestrator::with_resolver(
                 Arc::new(catalog),
                 create_recognizer_backend(),
                 fallback_tx,
                 Arc::clone(&grammar_manager),
+                recipient_resolver,
             );
             let intent_pipeline = Arc::new(IntentRecognitionPipeline::new(orchestrator, grammar_manager));
 
