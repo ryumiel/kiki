@@ -128,6 +128,5 @@ The Vosk library path can be customized via the `VOSK_LIB_DIR` environment varia
 - **Default**: `third_party/vosk-win64-0.3.45` (Windows) or system library path (Linux)
 - **Custom path**: Set `VOSK_LIB_DIR` to override the default location
 - **Build integration**: `build.rs` reads `VOSK_LIB_DIR` and configures the linker accordingly
-- **Gitignore**: Vosk library binaries are excluded from version control; see `.gitignore` for entries
 
 This allows flexible deployment across different environments without modifying source code.
