@@ -89,10 +89,12 @@ struct AppState {
     sfx_bank: Arc<Mutex<SfxBank>>,
     ptt_handler: Arc<PttHandler>,
     bridge_client: Arc<TokioMutex<BridgeClient>>,
-    core_runtime: Arc<RwLock<CoreRuntime>>,
+    // Ownership anchors — closures hold their own Arc clones; these keep the
+    // original allocations alive for the lifetime of the app.
+    _core_runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
     agent_connected: Arc<AtomicBool>,
-    intent_pipeline: Arc<IntentRecognitionPipeline>,
+    _intent_pipeline: Arc<IntentRecognitionPipeline>,
 }
 
 struct NoopBackend;
@@ -1376,10 +1378,10 @@ fn main() {
                 sfx_bank,
                 ptt_handler,
                 bridge_client,
-                core_runtime,
+                _core_runtime: core_runtime,
                 world_model,
                 agent_connected,
-                intent_pipeline,
+                _intent_pipeline: intent_pipeline,
             });
             app.manage(PreviewProcess(Mutex::new(None)));
 

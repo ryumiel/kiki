@@ -10,14 +10,23 @@ STAGED_FILES=$(git diff --cached --name-only)
 
 # Check if any .md, .rs (port files), or .ts (port files) are staged
 HAS_DOCS=$(echo "$STAGED_FILES" | grep -E '\.(md|rs|ts)$' || true)
+HAS_RUST=$(echo "$STAGED_FILES" | grep -E '\.rs$' || true)
 
 # If no relevant files are staged, skip validation (fast path)
-if [ -z "$HAS_DOCS" ]; then
+if [ -z "$HAS_DOCS" ] && [ -z "$HAS_RUST" ]; then
   exit 0
 fi
 
 # Run validators if relevant files are staged
 VALIDATION_FAILED=0
+
+# Run cargo clippy if Rust files are staged
+if [ -n "$HAS_RUST" ]; then
+  if ! cargo clippy --workspace -- -D warnings 2>/dev/null; then
+    echo "❌ Pre-commit hook failed: cargo clippy has warnings"
+    VALIDATION_FAILED=1
+  fi
+fi
 
 # Run validate-doc-paths.mjs
 if ! node scripts/validate-doc-paths.mjs; then

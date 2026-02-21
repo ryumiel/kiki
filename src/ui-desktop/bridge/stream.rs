@@ -14,6 +14,9 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::connect_async;
 
+/// Callback invoked with each audio chunk captured from the stream.
+type ChunkObserver = Option<Arc<dyn Fn(&[i16]) + Send + Sync>>;
+
 enum AudioCommand {
     Start {
         session_id: u64,
@@ -67,7 +70,7 @@ pub struct BridgeClient {
     producer_handle: Option<JoinHandle<()>>,
     pub audio_capture: Arc<AudioCapture>,
     pub streaming: Arc<AtomicBool>,
-    chunk_observer: Option<Arc<dyn Fn(&[i16]) + Send + Sync>>,
+    chunk_observer: ChunkObserver,
     session_counter: u64,
     channel_context: Option<PttChannelContext>,
 }
@@ -320,7 +323,7 @@ impl BridgeClient {
 
     pub(crate) fn set_chunk_observer(
         &mut self,
-        observer: Option<Arc<dyn Fn(&[i16]) + Send + Sync>>,
+        observer: ChunkObserver,
     ) {
         self.chunk_observer = observer;
     }
@@ -385,7 +388,7 @@ impl BridgeClient {
         audio_capture: Arc<AudioCapture>,
         audio_tx: mpsc::Sender<AudioChunk>,
         session_id: u64,
-        chunk_observer: Option<Arc<dyn Fn(&[i16]) + Send + Sync>>,
+        chunk_observer: ChunkObserver,
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
             log::info!("[Bridge:sid={session_id}] Audio producer started");

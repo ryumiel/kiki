@@ -23,6 +23,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: "true"
 
+      - name: Cargo clippy
+        run: cargo clippy --workspace -- -D warnings
+
       - name: Cargo test
         run: cargo test -p naval-aviation-core --verbose
 

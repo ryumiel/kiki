@@ -227,7 +227,7 @@ pub fn parse_appendices(text: &str) -> Vec<CommandAppendix> {
 fn match_longest_prefix(text: &str, candidates: &[String]) -> Option<String> {
     // Sort by length descending to prefer longer matches.
     let mut sorted: Vec<&String> = candidates.iter().collect();
-    sorted.sort_by(|a, b| b.len().cmp(&a.len()));
+    sorted.sort_by_key(|b| std::cmp::Reverse(b.len()));
 
     for candidate in sorted {
         if let Some(remainder) = strip_word_prefix(text, candidate) {
@@ -278,7 +278,7 @@ fn strip_leading_numbers(text: &str) -> &str {
 
 /// Attempt to strip a cue word from the start of `remaining`, updating the
 /// slice in place and returning the matched cue word.
-fn strip_cue_word<'a>(remaining: &mut &'a str) -> Option<String> {
+fn strip_cue_word(remaining: &mut &str) -> Option<String> {
     for &cue in CUE_WORDS {
         if let Some(rest) = strip_word_prefix(remaining, cue) {
             let matched = cue.to_string();

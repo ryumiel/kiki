@@ -98,6 +98,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - Use Conventional Commits with a detailed description.
 - Commit titles should be <= 70 chars; body lines <= 90 chars.
 - Match existing formatting and style in each subproject.
+- **Clippy**: Run `cargo clippy --workspace` before each commit. All warnings must be resolved or explicitly suppressed with `#[allow(clippy::…)]` and a justifying comment.
 - Avoid adding unrelated dependencies.
 - Update relevant documentation when making significant changes.
 - **Documentation Process**:
