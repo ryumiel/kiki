@@ -7,87 +7,59 @@
 //! 4. Returns None -- caller routes to Agent Service fallback.
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::{env, fs};
+
+use serde::Deserialize;
 
 use crate::core::speech::RecipientClass;
 
+/// JSON schema for `_recipient_map.json`.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct RecipientMapFile {
+    callsigns: HashMap<String, RecipientClass>,
+    role_tokens: HashMap<String, RecipientClass>,
+    class_keywords: HashMap<String, RecipientClass>,
+}
+
 pub struct RecipientResolver {
-    callsigns: HashMap<&'static str, RecipientClass>,
-    role_tokens: HashMap<&'static str, RecipientClass>,
-    class_keywords: HashMap<&'static str, RecipientClass>,
+    callsigns: HashMap<String, RecipientClass>,
+    role_tokens: HashMap<String, RecipientClass>,
+    class_keywords: HashMap<String, RecipientClass>,
 }
 
 impl RecipientResolver {
+    /// Create a resolver by loading `_recipient_map.json` from the default
+    /// intent definitions directory.
     pub fn new() -> Self {
-        let callsigns: HashMap<&'static str, RecipientClass> = [
-            ("texaco", RecipientClass::Tanker),
-            ("shell", RecipientClass::Tanker),
-            ("arco", RecipientClass::Tanker),
-            ("overlord", RecipientClass::AWACS),
-            ("magic", RecipientClass::AWACS),
-            ("darkstar", RecipientClass::AWACS),
-            ("wizard", RecipientClass::AWACS),
-            ("focus", RecipientClass::AWACS),
-        ]
-        .into_iter()
-        .collect();
+        let dir = env::var("INTENT_DEFINITIONS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("intent_definitions"));
+        Self::load(&dir).expect("failed to load recipient map from _recipient_map.json")
+    }
 
-        let role_tokens: HashMap<&'static str, RecipientClass> = [
-            ("tower", RecipientClass::ATC),
-            ("approach", RecipientClass::ATC),
-            ("departure", RecipientClass::ATC),
-            ("radar", RecipientClass::ATC),
-            ("director", RecipientClass::ATC),
-            ("centre", RecipientClass::ATC),
-            ("center", RecipientClass::ATC),
-            ("control", RecipientClass::ATC),
-            ("marshal", RecipientClass::Carrier),
-            ("paddles", RecipientClass::Carrier),
-            ("lso", RecipientClass::Carrier),
-            ("catapult", RecipientClass::Carrier),
-            ("tanker", RecipientClass::Tanker),
-            ("refueler", RecipientClass::Tanker),
-            ("awacs", RecipientClass::AWACS),
-            ("gci", RecipientClass::AWACS),
-            ("controller", RecipientClass::AWACS),
-            ("wingman", RecipientClass::Flight),
-            ("lead", RecipientClass::Flight),
-            ("two", RecipientClass::Flight),
-            ("three", RecipientClass::Flight),
-            ("four", RecipientClass::Flight),
-            ("element", RecipientClass::Flight),
-            ("rio", RecipientClass::Crew),
-            ("wso", RecipientClass::Crew),
-            ("crew", RecipientClass::Crew),
-            ("jester", RecipientClass::Crew),
-            ("jtac", RecipientClass::JTAC),
-            ("fac", RecipientClass::JTAC),
-            ("forward", RecipientClass::JTAC),
-        ]
-        .into_iter()
-        .collect();
+    /// Load the recipient mapping from `_recipient_map.json` in the given directory.
+    pub fn load(dir: &Path) -> Result<Self, String> {
+        let path = dir.join("_recipient_map.json");
+        let content = fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+        let map: RecipientMapFile = serde_json::from_str(&content)
+            .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))?;
 
-        let class_keywords: HashMap<&'static str, RecipientClass> = [
-            ("atc", RecipientClass::ATC),
-            ("carrier", RecipientClass::Carrier),
-            ("awacs", RecipientClass::AWACS),
-            ("tanker", RecipientClass::Tanker),
-            ("flight", RecipientClass::Flight),
-            ("crew", RecipientClass::Crew),
-            ("jtac", RecipientClass::JTAC),
-            ("ground", RecipientClass::Ground),
-        ]
-        .into_iter()
-        .collect();
-
-        Self { callsigns, role_tokens, class_keywords }
+        Ok(Self {
+            callsigns: map.callsigns,
+            role_tokens: map.role_tokens,
+            class_keywords: map.class_keywords,
+        })
     }
 
     pub fn resolve(&self, token: &str) -> Option<RecipientClass> {
         let normalised = token.trim().to_lowercase();
-        if let Some(&class) = self.callsigns.get(normalised.as_str()) {
+        if let Some(&class) = self.callsigns.get(&normalised) {
             return Some(class);
         }
-        if let Some(&class) = self.role_tokens.get(normalised.as_str()) {
+        if let Some(&class) = self.role_tokens.get(&normalised) {
             return Some(class);
         }
         if let Some(last_word) = normalised.split_whitespace().last() {
@@ -95,19 +67,19 @@ impl RecipientResolver {
                 return Some(class);
             }
         }
-        if let Some(&class) = self.class_keywords.get(normalised.as_str()) {
+        if let Some(&class) = self.class_keywords.get(&normalised) {
             return Some(class);
         }
         None
     }
 
-    pub fn all_tokens(&self) -> Vec<&'static str> {
-        let mut tokens: Vec<&'static str> = self
+    pub fn all_tokens(&self) -> Vec<String> {
+        let mut tokens: Vec<String> = self
             .callsigns
             .keys()
             .chain(self.role_tokens.keys())
             .chain(self.class_keywords.keys())
-            .copied()
+            .cloned()
             .collect();
         tokens.sort_unstable();
         tokens.dedup();
@@ -141,6 +113,10 @@ mod tests {
     #[test]
     fn magic_resolves_to_awacs() {
         assert_eq!(resolver().resolve("magic"), Some(RecipientClass::AWACS));
+    }
+    #[test]
+    fn dark_star_resolves_to_awacs() {
+        assert_eq!(resolver().resolve("dark star"), Some(RecipientClass::AWACS));
     }
     #[test]
     fn tower_resolves_to_atc() {
@@ -231,19 +207,19 @@ mod tests {
     #[test]
     fn all_tokens_contains_known_callsigns() {
         let tokens = resolver().all_tokens();
-        assert!(tokens.contains(&"texaco"));
-        assert!(tokens.contains(&"overlord"));
+        assert!(tokens.iter().any(|t| t == "texaco"));
+        assert!(tokens.iter().any(|t| t == "overlord"));
     }
     #[test]
     fn all_tokens_contains_role_tokens() {
         let tokens = resolver().all_tokens();
-        assert!(tokens.contains(&"tower"));
-        assert!(tokens.contains(&"paddles"));
+        assert!(tokens.iter().any(|t| t == "tower"));
+        assert!(tokens.iter().any(|t| t == "paddles"));
     }
     #[test]
     fn all_tokens_no_duplicates() {
         let tokens = resolver().all_tokens();
-        let unique: std::collections::HashSet<&&str> = tokens.iter().collect();
+        let unique: std::collections::HashSet<&String> = tokens.iter().collect();
         assert_eq!(tokens.len(), unique.len());
     }
 }

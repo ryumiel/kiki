@@ -136,8 +136,8 @@
       "id": "COMMS.CREW_WHEELCHOCKS_PLACE",
       "description": "Wheelchocks Place",
       "phrases": [
-        "place the wheelchocks",
-        "chocks in"
+        "place the wheel chock",
+        "chock in"
       ],
       "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks",
       "category": "ground"
@@ -146,9 +146,9 @@
       "id": "COMMS.CREW_WHEELCHOCKS_REMOVE",
       "description": "Wheelchocks Remove",
       "phrases": [
-        "remove the wheelchocks",
-        "chocks out",
-        "pull the chocks"
+        "remove the wheel chock",
+        "chock out",
+        "pull the chock"
       ],
       "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks",
       "category": "ground"
@@ -205,8 +205,8 @@
       "id": "COMMS.GROUND_CHOCKS_PLACE",
       "description": "Request ground crew place wheel chocks",
       "phrases": [
-        "place chocks",
-        "wheel chocks on"
+        "place chock",
+        "wheel chock on"
       ],
       "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks",
       "category": "ground"
@@ -215,8 +215,8 @@
       "id": "COMMS.GROUND_CHOCKS_REMOVE",
       "description": "Request ground crew remove wheel chocks",
       "phrases": [
-        "remove chocks",
-        "pull chocks"
+        "remove chock",
+        "pull chock"
       ],
       "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks",
       "category": "ground"

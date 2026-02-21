@@ -414,12 +414,7 @@ impl RecognitionOrchestrator {
         context: FallbackContext,
     ) -> RecognitionResult {
         // Build a parser config using all known tokens from the resolver.
-        let known_recipients: Vec<String> = self
-            .recipient_resolver
-            .all_tokens()
-            .into_iter()
-            .map(|s| s.to_string())
-            .collect();
+        let known_recipients: Vec<String> = self.recipient_resolver.all_tokens();
         let cfg = CommandParserConfig {
             known_recipients,
             known_senders: Vec::new(),

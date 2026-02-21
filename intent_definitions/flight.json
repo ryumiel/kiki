@@ -98,7 +98,7 @@
       "id": "COMMS.FLIGHT_ANCHOR_AT_SPI",
       "description": "Anchor at SPI",
       "phrases": [
-        "reference my spee"
+        "reference my spree"
       ],
       "vaicom_slug": "wMsgLeaderFlyAndOrbitAtSPI",
       "category": "wingman"
@@ -107,7 +107,7 @@
       "id": "COMMS.FLIGHT_ANCHOR_AT_STEERPOINT",
       "description": "Anchor at Steerpoint",
       "phrases": [
-        "reference my steerpoint"
+        "reference my steer point"
       ],
       "vaicom_slug": "wMsgLeaderFlyAndOrbitAtSteerPoint",
       "category": "wingman"
@@ -221,7 +221,7 @@
       "id": "COMMS.FLIGHT_COMPLETE_AND_RTB",
       "description": "Complete and RTB",
       "phrases": [
-        "complete and rtb"
+        "complete and r t b"
       ],
       "vaicom_slug": "wMsgLeaderFulfilTheTaskAndReturnToBase",
       "category": "wingman"
@@ -239,7 +239,7 @@
       "id": "COMMS.FLIGHT_DATALINK_TARGETS_BY_TYPE",
       "description": "Datalink Targets by Type",
       "phrases": [
-        "d-link targets by type"
+        "data link targets by type"
       ],
       "vaicom_slug": "wMsgLeaderEngageDlinkTargetsByType",
       "category": "wingman"
@@ -248,7 +248,7 @@
       "id": "COMMS.FLIGHT_DATALINK_TARGET_BY_TYPE",
       "description": "Datalink Target by Type",
       "phrases": [
-        "d-link target by type"
+        "data link target by type"
       ],
       "vaicom_slug": "wMsgLeaderEngageDlinkTargetByType",
       "category": "wingman"
@@ -327,7 +327,7 @@
       "id": "COMMS.FLIGHT_ENGAGE_DATALINK_TARGET",
       "description": "Engage Datalink Target",
       "phrases": [
-        "d-link target"
+        "data link target"
       ],
       "vaicom_slug": "wMsgLeaderEngageDlinkTarget",
       "category": "wingman"
@@ -336,7 +336,7 @@
       "id": "COMMS.FLIGHT_ENGAGE_DATALINK_TARGETS",
       "description": "Engage Datalink Targets",
       "phrases": [
-        "d-link targets"
+        "data link targets"
       ],
       "vaicom_slug": "wMsgLeaderEngageDlinkTargets",
       "category": "wingman"
@@ -614,7 +614,7 @@
       "id": "COMMS.FLIGHT_HELO_GO_ECHELON",
       "description": "Helo Go Echelon",
       "phrases": [
-        "helos go echelon"
+        "hilo go echelon"
       ],
       "vaicom_slug": "wMsgLeaderHelGoEchelon",
       "category": "wingman"
@@ -632,7 +632,7 @@
       "id": "COMMS.FLIGHT_HELO_GO_LEFT",
       "description": "Helo Go Left",
       "phrases": [
-        "go helo left"
+        "go hilo left"
       ],
       "vaicom_slug": "wMsgLeaderHelGoLeft",
       "category": "wingman"
@@ -650,7 +650,7 @@
       "id": "COMMS.FLIGHT_HELO_GO_RIGHT",
       "description": "Helo Go Right",
       "phrases": [
-        "go helo right"
+        "go hilo right"
       ],
       "vaicom_slug": "wMsgLeaderHelGoRight",
       "category": "wingman"
@@ -659,7 +659,7 @@
       "id": "COMMS.FLIGHT_HELO_GO_SPREAD",
       "description": "Helo Go Spread",
       "phrases": [
-        "helos go spread"
+        "hilo go spread"
       ],
       "vaicom_slug": "wMsgLeaderHelGoSpread",
       "category": "wingman"
@@ -668,7 +668,7 @@
       "id": "COMMS.FLIGHT_HELO_GO_TIGHT",
       "description": "Helo Go Tight",
       "phrases": [
-        "go helo tight"
+        "go hilo tight"
       ],
       "vaicom_slug": "wMsgLeaderHelGoTight",
       "category": "wingman"
@@ -677,7 +677,7 @@
       "id": "COMMS.FLIGHT_HELO_GO_TRAIL",
       "description": "Helo Go Trail",
       "phrases": [
-        "helos go trail"
+        "hilo go trail"
       ],
       "vaicom_slug": "wMsgLeaderHelGoTrail",
       "category": "wingman"
@@ -766,7 +766,7 @@
       "id": "COMMS.FLIGHT_MAKE_RECON_AT_POINT",
       "description": "Make Recon at Point",
       "phrases": [
-        "check my spee"
+        "check my spree"
       ],
       "vaicom_slug": "wMsgLeaderMakeReconAtPoint",
       "category": "wingman"
@@ -881,7 +881,7 @@
       "phrases": [
         "go home",
         "return to base",
-        "rtb"
+        "r t b"
       ],
       "vaicom_slug": "wMsgLeaderReturnToBase",
       "category": "wingman"

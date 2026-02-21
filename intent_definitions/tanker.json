@@ -19,7 +19,7 @@
       "id": "COMMS.TANKER_READY_PRECONTACT",
       "description": "Ready for precontact position",
       "category": "tanker",
-      "phrases": ["astern centre", "astern left", "astern right", "ready precontact"],
+      "phrases": ["astern centre", "astern left", "astern right", "ready pre contact"],
       "vaicom_slug": "wMsgLeaderRefuelingReadyPre"
     },
     {

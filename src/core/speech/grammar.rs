@@ -1,5 +1,9 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
+use std::{env, fs};
+
+use serde::Deserialize;
 
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::RecipientClass;
@@ -14,28 +18,38 @@ const RECIPIENT_CLASSES: [RecipientClass; 7] = [
     RecipientClass::JTAC,
 ];
 
-/// Cue words that signal the start of a structured voice command.
-/// e.g. "attack two six zero" or "engage with guns"
-pub const CUE_WORDS: [&str; 5] = ["attack", "engage", "strike", "kill", "fire"];
+/// Grammar token lists loaded from `_grammar_tokens.json`.
+///
+/// These token categories are used by the universal grammar to recognise
+/// structured voice commands, recipient names, callsigns, and numeric values.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct GrammarTokens {
+    pub cue_words: Vec<String>,
+    pub slot_introducers: Vec<String>,
+    pub number_words: Vec<String>,
+    pub recipient_names: Vec<String>,
+    pub known_callsigns: Vec<String>,
+}
 
-/// Slot introducers used in structured commands to introduce parameters.
-/// e.g. "bearing two seven zero" or "at angels twenty"
-pub const SLOT_INTRODUCERS: [&str; 5] = ["from", "with", "at", "bearing", "heading"];
+impl GrammarTokens {
+    /// Load grammar tokens from `_grammar_tokens.json` in the given directory.
+    pub fn load(dir: &Path) -> Result<Self, String> {
+        let path = dir.join("_grammar_tokens.json");
+        let content = fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+        serde_json::from_str(&content)
+            .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
+    }
 
-/// Number words used to speak numeric slot values aloud.
-pub const NUMBER_WORDS: [&str; 12] = [
-    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
-    "twelve",
-];
-
-/// Recipient names used to address a specific unit or role.
-pub const RECIPIENT_NAMES: [&str; 8] = [
-    "awacs", "tanker", "tower", "carrier", "flight", "crew", "jtac", "ground",
-];
-
-/// Known callsigns for addressable AI wingmen and controllers.
-pub const KNOWN_CALLSIGNS: [&str; 6] =
-    ["magic", "overlord", "darkstar", "texaco", "shell", "arco"];
+    /// Load grammar tokens from the default intent definitions directory.
+    pub fn load_default() -> Result<Self, String> {
+        let dir = env::var("INTENT_DEFINITIONS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("intent_definitions"));
+        Self::load(&dir)
+    }
+}
 
 pub struct GrammarManager {
     grammar_by_class: HashMap<RecipientClass, String>,
@@ -49,6 +63,8 @@ pub struct GrammarManager {
     /// Extra tokens injected at runtime (e.g. dynamic callsigns from VAICOM).
     /// These are included in the universal grammar alongside the static tokens.
     extra_tokens: Vec<String>,
+    /// Token lists loaded from `_grammar_tokens.json`.
+    tokens: GrammarTokens,
 }
 
 impl GrammarManager {
@@ -57,6 +73,15 @@ impl GrammarManager {
     }
 
     pub fn from_catalog(catalog: &IntentCatalog) -> Self {
+        let tokens = GrammarTokens::load_default()
+            .expect("failed to load grammar tokens from _grammar_tokens.json");
+        Self::from_catalog_with_tokens(catalog, tokens)
+    }
+
+    /// Build a `GrammarManager` from a catalog and explicit token data.
+    ///
+    /// Useful for tests or when the tokens are loaded from a non-default path.
+    pub fn from_catalog_with_tokens(catalog: &IntentCatalog, tokens: GrammarTokens) -> Self {
         let mut grammar_by_class = HashMap::with_capacity(RECIPIENT_CLASSES.len());
 
         for class in RECIPIENT_CLASSES {
@@ -98,6 +123,7 @@ impl GrammarManager {
         let universal_grammar = Some(Self::build_universal_grammar_from(
             &catalog_phrases,
             &extra_tokens,
+            &tokens,
         ));
 
         Self {
@@ -106,6 +132,7 @@ impl GrammarManager {
             catalog_phrases,
             universal_grammar,
             extra_tokens,
+            tokens,
         }
     }
 
@@ -116,6 +143,7 @@ impl GrammarManager {
     fn build_universal_grammar_from(
         catalog_phrases: &HashMap<RecipientClass, Vec<String>>,
         extra_tokens: &[String],
+        tokens: &GrammarTokens,
     ) -> String {
         let mut seen = std::collections::HashSet::new();
         let mut phrases: Vec<String> = Vec::new();
@@ -137,27 +165,27 @@ impl GrammarManager {
         }
 
         // Recipient names
-        for name in RECIPIENT_NAMES {
+        for name in &tokens.recipient_names {
             add(name);
         }
 
         // Known callsigns
-        for callsign in KNOWN_CALLSIGNS {
+        for callsign in &tokens.known_callsigns {
             add(callsign);
         }
 
         // Cue words
-        for cue in CUE_WORDS {
+        for cue in &tokens.cue_words {
             add(cue);
         }
 
         // Slot introducers
-        for slot in SLOT_INTRODUCERS {
+        for slot in &tokens.slot_introducers {
             add(slot);
         }
 
         // Number words
-        for num in NUMBER_WORDS {
+        for num in &tokens.number_words {
             add(num);
         }
 
@@ -205,8 +233,17 @@ impl GrammarManager {
     ///
     /// Called internally by [`Self::set_extra_tokens`].
     fn rebuild_universal_grammar(&mut self) {
-        let json = Self::build_universal_grammar_from(&self.catalog_phrases, &self.extra_tokens);
+        let json = Self::build_universal_grammar_from(
+            &self.catalog_phrases,
+            &self.extra_tokens,
+            &self.tokens,
+        );
         self.universal_grammar = Some(json);
+    }
+
+    /// Returns a reference to the loaded grammar token lists.
+    pub fn tokens(&self) -> &GrammarTokens {
+        &self.tokens
     }
 
     /// Set extra dynamic tokens (e.g. runtime callsigns from RecipientRegistry)
@@ -225,6 +262,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    fn load_tokens() -> GrammarTokens {
+        GrammarTokens::load(Path::new("intent_definitions"))
+            .expect("grammar tokens should load successfully")
+    }
 
     fn create_manager() -> GrammarManager {
         let catalog = Arc::new(
@@ -392,14 +434,14 @@ mod tests {
 
     #[test]
     fn universal_grammar_is_valid_json_array() {
-        let mut manager = create_manager();
+        let manager = create_manager();
         let parsed = parse_universal(&manager);
         assert!(!parsed.is_empty(), "universal grammar should not be empty");
     }
 
     #[test]
     fn universal_grammar_contains_unk_token() {
-        let mut manager = create_manager();
+        let manager = create_manager();
         let parsed = parse_universal(&manager);
         assert!(
             parsed.iter().any(|p| p == "[unk]"),
@@ -409,7 +451,7 @@ mod tests {
 
     #[test]
     fn universal_grammar_all_entries_lowercase() {
-        let mut manager = create_manager();
+        let manager = create_manager();
         let parsed = parse_universal(&manager);
         for phrase in &parsed {
             assert_eq!(
@@ -423,9 +465,10 @@ mod tests {
 
     #[test]
     fn universal_grammar_contains_all_cue_words() {
-        let mut manager = create_manager();
+        let manager = create_manager();
+        let tokens = load_tokens();
         let parsed = parse_universal(&manager);
-        for cue in super::CUE_WORDS {
+        for cue in &tokens.cue_words {
             assert!(
                 parsed.iter().any(|p| p == cue),
                 "universal grammar missing cue word '{}'",
@@ -436,9 +479,10 @@ mod tests {
 
     #[test]
     fn universal_grammar_contains_all_slot_introducers() {
-        let mut manager = create_manager();
+        let manager = create_manager();
+        let tokens = load_tokens();
         let parsed = parse_universal(&manager);
-        for slot in super::SLOT_INTRODUCERS {
+        for slot in &tokens.slot_introducers {
             assert!(
                 parsed.iter().any(|p| p == slot),
                 "universal grammar missing slot introducer '{}'",
@@ -449,9 +493,10 @@ mod tests {
 
     #[test]
     fn universal_grammar_contains_all_number_words() {
-        let mut manager = create_manager();
+        let manager = create_manager();
+        let tokens = load_tokens();
         let parsed = parse_universal(&manager);
-        for num in super::NUMBER_WORDS {
+        for num in &tokens.number_words {
             assert!(
                 parsed.iter().any(|p| p == num),
                 "universal grammar missing number word '{}'",
@@ -462,9 +507,10 @@ mod tests {
 
     #[test]
     fn universal_grammar_contains_all_recipient_names() {
-        let mut manager = create_manager();
+        let manager = create_manager();
+        let tokens = load_tokens();
         let parsed = parse_universal(&manager);
-        for name in super::RECIPIENT_NAMES {
+        for name in &tokens.recipient_names {
             assert!(
                 parsed.iter().any(|p| p == name),
                 "universal grammar missing recipient name '{}'",
@@ -475,9 +521,10 @@ mod tests {
 
     #[test]
     fn universal_grammar_contains_all_known_callsigns() {
-        let mut manager = create_manager();
+        let manager = create_manager();
+        let tokens = load_tokens();
         let parsed = parse_universal(&manager);
-        for callsign in super::KNOWN_CALLSIGNS {
+        for callsign in &tokens.known_callsigns {
             assert!(
                 parsed.iter().any(|p| p == callsign),
                 "universal grammar missing callsign '{}'",
@@ -488,7 +535,7 @@ mod tests {
 
     #[test]
     fn universal_grammar_contains_all_per_class_phrases() {
-        let mut manager = create_manager();
+        let manager = create_manager();
         let parsed = parse_universal(&manager);
         let universal_set: std::collections::HashSet<&str> =
             parsed.iter().map(String::as_str).collect();
@@ -511,7 +558,7 @@ mod tests {
 
     #[test]
     fn universal_grammar_has_no_duplicates() {
-        let mut manager = create_manager();
+        let manager = create_manager();
         let parsed = parse_universal(&manager);
         let mut seen = std::collections::HashSet::new();
         for phrase in &parsed {
@@ -525,7 +572,7 @@ mod tests {
 
     #[test]
     fn universal_grammar_is_superset_of_all_per_class_grammars() {
-        let mut manager = create_manager();
+        let manager = create_manager();
         let universal: std::collections::HashSet<String> = parse_universal(&manager)
             .into_iter()
             .collect();
@@ -545,7 +592,7 @@ mod tests {
 
     #[test]
     fn universal_grammar_larger_than_any_single_class_grammar() {
-        let mut manager = create_manager();
+        let manager = create_manager();
         let universal_len = parse_universal(&manager).len();
 
         for class in RECIPIENT_CLASSES {
@@ -562,7 +609,7 @@ mod tests {
 
     #[test]
     fn get_universal_grammar_json_returns_str() {
-        let mut manager = create_manager();
+        let manager = create_manager();
         let json = manager.get_universal_grammar_json();
         assert!(json.starts_with('['), "universal grammar JSON should start with '['");
         assert!(json.ends_with(']'), "universal grammar JSON should end with ']'");
@@ -571,7 +618,7 @@ mod tests {
     #[test]
     fn per_class_grammars_unchanged_after_adding_universal() {
         // Regression: adding universal grammar must not alter per-class grammars.
-        let mut manager = create_manager();
+        let manager = create_manager();
         let _ = parse_universal(&manager);
         let atc = parse_grammar(&manager, RecipientClass::ATC);
         assert!(atc.iter().any(|p| p == "[unk]"));
@@ -586,7 +633,7 @@ mod tests {
     #[test]
     fn universal_grammar_cached_on_second_call() {
         // Calling get_universal_grammar_json twice should return identical content.
-        let mut manager = create_manager();
+        let manager = create_manager();
         let first = manager.get_universal_grammar_json().to_owned();
         let second = manager.get_universal_grammar_json().to_owned();
         assert_eq!(first, second, "cached universal grammar must be identical across calls");

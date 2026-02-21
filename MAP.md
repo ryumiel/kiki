@@ -62,6 +62,7 @@
 - Where is Jester RIO knowledge? → [docs/knowledge/jester-rio.md](docs/knowledge/jester-rio.md)
 - Where is launcher & toolchain knowledge? → [docs/knowledge/launcher-and-toolchain.md](docs/knowledge/launcher-and-toolchain.md)
 - Where are the system automation and setup scripts? → [scripts/](scripts/)
+- How do I validate grammar words against Vosk vocabulary? → `node scripts/validate-vosk-grammar.mjs` (exits 1 if any word is missing)
 - How does the VR overlay research state look? → [docs/archive/VROverlay.md](docs/archive/VROverlay.md) (archived, superseded by OpenXR layer)
 - How do I fix "Address in use" errors? → [AGENTS.md](AGENTS.md)
 - What is the "Golden Path" end-to-end flow? → [AGENTS.md](AGENTS.md)
@@ -117,6 +118,8 @@
 - Where is the Agent Service audio fallback? → [src/core/speech/fallback.rs](src/core/speech/fallback.rs)
 - Where is the runtime intent catalog? → [src/core/intents/catalog.rs](src/core/intents/catalog.rs)
 - Where are the intent definition files? → [intent_definitions/](intent_definitions/) (7 files: atc, carrier, awacs, tanker, flight, crew, jtac)
+- Where are the grammar token lists? → [intent_definitions/_grammar_tokens.json](intent_definitions/_grammar_tokens.json) (cue words, slot introducers, number words, recipient names, callsigns)
+- Where is the recipient resolver mapping? → [intent_definitions/_recipient_map.json](intent_definitions/_recipient_map.json) (callsigns, role tokens, class keywords → RecipientClass)
 - Where is the intent definition schema? → [contracts/intent-definition.schema.json](contracts/intent-definition.schema.json)
 - Where is the Vosk intent recognizer design doc? → [docs/design/VoskIntentRecognizer.md](docs/design/VoskIntentRecognizer.md)
 

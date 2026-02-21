@@ -1,0 +1,52 @@
+{
+  "callsigns": {
+    "texaco": "Tanker",
+    "shell": "Tanker",
+    "arco": "Tanker",
+    "overlord": "AWACS",
+    "magic": "AWACS",
+    "dark star": "AWACS",
+    "wizard": "AWACS",
+    "focus": "AWACS"
+  },
+  "role_tokens": {
+    "tower": "ATC",
+    "approach": "ATC",
+    "departure": "ATC",
+    "radar": "ATC",
+    "director": "ATC",
+    "centre": "ATC",
+    "center": "ATC",
+    "control": "ATC",
+    "marshal": "Carrier",
+    "paddles": "Carrier",
+    "lso": "Carrier",
+    "catapult": "Carrier",
+    "tanker": "Tanker",
+    "awacs": "AWACS",
+    "gci": "AWACS",
+    "controller": "AWACS",
+    "wingman": "Flight",
+    "lead": "Flight",
+    "two": "Flight",
+    "three": "Flight",
+    "four": "Flight",
+    "element": "Flight",
+    "rio": "Crew",
+    "crew": "Crew",
+    "jester": "Crew",
+    "jtac": "JTAC",
+    "fac": "JTAC",
+    "forward": "JTAC"
+  },
+  "class_keywords": {
+    "atc": "ATC",
+    "carrier": "Carrier",
+    "awacs": "AWACS",
+    "tanker": "Tanker",
+    "flight": "Flight",
+    "crew": "Crew",
+    "jtac": "JTAC",
+    "ground": "Ground"
+  }
+}

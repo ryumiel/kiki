@@ -65,6 +65,66 @@ For structured command design details, see [docs/design/structured-commands.md](
 - **`worker`** — Vosk worker thread and `RecognizerBackend` trait implementation
 - **`fallback`** — Agent Service fallback audio transmission
 
+## Vosk Vocabulary Constraint
+
+The Vosk small English model (`vosk-model-small-en-us-0.15`) can **only recognize words present in its ~152K-word vocabulary**. When grammar-constrained decoding is active, any phrase containing an out-of-vocabulary (OOV) word becomes a dead entry — it can never be recognized, silently breaking that voice command.
+
+### How to check
+
+Run the validation script before committing changes to intent definitions or grammar tokens:
+
+```bash
+node scripts/validate-vosk-grammar.mjs          # exit 0 = all good
+node scripts/validate-vosk-grammar.mjs --verbose # show word counts and sources
+```
+
+The script checks all words from:
+- Intent definition phrases and `parameter_grammar` (`intent_definitions/*.json`)
+- Grammar token lists (`intent_definitions/_grammar_tokens.json`)
+- Recipient map keys (`intent_definitions/_recipient_map.json`)
+
+### Common workarounds for OOV words
+
+The **preferred strategy** is to find a word in the vocabulary with **similar pronunciation** (phonetic substitute). This maximises recognition accuracy because Vosk's acoustic model will naturally match the pilot's speech to the substitute word.
+
+| Problem | Strategy | Example | Why it works |
+|---------|----------|---------|--------------|
+| Slang/jargon not in vocab | **Phonetic substitute** (preferred) | `helo` /hiːloʊ/ → `hilo` /hiːloʊ/ | Identical sound — Vosk matches perfectly |
+| Word not in vocab | **Phonetic substitute** | `spee` /spiː/ → `spree` /spriː/ | Very close sound — minimal acoustic distance |
+| Compound word not in vocab | Split into separate words | `precontact` → `pre contact` | Both parts are in vocab |
+| Abbreviation/acronym | Spell out with spaces | `rtb` → `r t b` | Individual letters are in vocab |
+| Plural form missing | Use singular form | `chocks` → `chock` | Singular is in vocab, sounds nearly identical |
+
+**How to find a phonetic substitute:**
+
+1. Identify the pronunciation of the OOV word (e.g. `helo` = /hiːloʊ/)
+2. Search the vocabulary for words with similar sounds: `grep "^hil" third_party/vosk-model-small-en-us-0.15/vocab/*.txt`
+3. Pick the closest match — prioritise identical vowel sounds and stress patterns
+4. Verify with `node scripts/validate-vosk-grammar.mjs`
+
+> **Important:** A phonetic substitute does not need to share meaning with the original word — it only needs to share pronunciation. Vosk's grammar-constrained decoding will output the substitute when the pilot says the original word, and the intent system maps the phrase to the correct command regardless.
+
+### Where the vocabulary file lives
+
+```
+third_party/vosk-model-small-en-us-0.15/vocab/vosk-model-small-en-us-0.15.txt
+```
+
+One word per line, lowercase. To check if a specific word is in the vocabulary:
+
+```bash
+grep -x "yourword" third_party/vosk-model-small-en-us-0.15/vocab/vosk-model-small-en-us-0.15.txt
+```
+
+### Data files with `_` prefix
+
+Files in `intent_definitions/` prefixed with `_` are metadata files loaded by specific subsystems, **not** by the IntentCatalog scanner:
+
+- `_grammar_tokens.json` — Token lists used by `GrammarManager` (cue words, slot introducers, number words, recipient names, callsigns)
+- `_recipient_map.json` — Mappings used by `RecipientResolver` (callsigns, role tokens, class keywords → `RecipientClass`)
+
+When adding new grammar tokens or recipient mappings, edit these JSON files and re-run the validation script.
+
 ## Dependencies
 
 - `vosk` — Local speech recognition (optional, enabled via `vosk-recognition` feature)

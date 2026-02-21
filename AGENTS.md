@@ -61,6 +61,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `src/core/`: Domain logic, context management, and rule evaluation.
     - `speech/`: Local Vosk-based speech recognition and fallback orchestration. `speech/pipeline.rs` implements PTT→intent recognition pipeline.
     - `intents/`: Dynamic intent catalog and definition management.
+- `intent_definitions/`: JSON intent definition files. Files prefixed with `_` (e.g. `_grammar_tokens.json`, `_recipient_map.json`) are metadata files loaded by specific subsystems, not the IntentCatalog scanner.
 - `src/api/`: HTTP and WebSocket servers for IPC.
 - `src/adapters/`: External integrations (DCS-BIOS, VAICOM, DCS-Lua).
 - `src/cli/`: Headless CLI entry point.
@@ -122,6 +123,7 @@ Documentation accuracy is enforced by automated validators:
 When changing ports, file paths, or moving files:
 - Run `node scripts/validate-doc-ports.mjs` to check port references
 - Run `node scripts/validate-doc-paths.mjs` to check file path references
+- Run `node scripts/validate-vosk-grammar.mjs` to check all grammar words exist in the Vosk vocabulary
 - Update `MAP.md` in the same PR if docs/code are moved (per AFDS v1)
 
 ## Windows Toolchain Notes
