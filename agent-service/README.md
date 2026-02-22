@@ -20,12 +20,17 @@ The Agent Service runs two WebSocket servers:
 
 ## Dependencies
 - **Runtime**: Node.js 18+
-- **Key Packages**: `ws` (IPC), `ajv` (Validation), `dotenv` (Config).
+- **Key Packages**: `ws` (IPC), `ajv` (Validation).
 - **External**: xAI API Key (for Grok Realtime).
 
 ## Quickstart
 1. Ensure the Core is running on port `7200`.
-2. Configure `.env` with `XAI_API_KEY`.
+2. Configure the xAI API key via the Core config (writes `<app-data>/config/.env`):
+   - `cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key`
+   - The Launcher injects `XAI_API_KEY` into the Agent Service on startup.
+3. Configure xAI preferences in `<app-data>/config/settings.json`:
+   - `xai.voice` (e.g., `"Ara"`)
+   - `xai.model` (e.g., `"grok-2-realtime"`)
 3. Run:
    ```bash
    npm install

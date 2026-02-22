@@ -1,0 +1,47 @@
+import * as fs from "fs";
+import * as path from "path";
+import type { AppPaths } from "./paths";
+
+export type SettingsJson = {
+  xai?: {
+    voice?: string | null;
+    model?: string | null;
+    [k: string]: unknown;
+  };
+  [k: string]: unknown;
+};
+
+export type XaiSettingsFromFile = {
+  voice?: string;
+  model?: string;
+};
+
+export function loadSettingsJson(paths: AppPaths): SettingsJson | null {
+  const settingsPath = path.join(paths.config, "settings.json");
+  if (!fs.existsSync(settingsPath)) {
+    return null;
+  }
+
+  try {
+    const raw = fs.readFileSync(settingsPath, "utf8");
+    return JSON.parse(raw) as SettingsJson;
+  } catch (err) {
+    console.warn(
+      `[settings] Failed to read settings.json; ignoring. ${(err as Error).message}`
+    );
+    return null;
+  }
+}
+
+export function loadXaiSettingsFromSettingsJson(paths: AppPaths): XaiSettingsFromFile {
+  const settings = loadSettingsJson(paths);
+  const xai = settings?.xai;
+
+  const voice = typeof xai?.voice === "string" ? xai.voice.trim() : undefined;
+  const model = typeof xai?.model === "string" ? xai.model.trim() : undefined;
+
+  return {
+    voice: voice && voice.length > 0 ? voice : undefined,
+    model: model && model.length > 0 ? model : undefined,
+  };
+}

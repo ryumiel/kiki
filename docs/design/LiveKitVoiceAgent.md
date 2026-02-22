@@ -54,10 +54,12 @@ xAI provides a Realtime API compatible with LiveKit Agents framework, enabling:
 ### Configuration
 
 ```typescript
-// Environment variables
+// Configuration sources
+// - Secrets: `.env` / injected env vars
 XAI_API_KEY=xai-...              // Required: xAI API key
-XAI_MODEL=grok-2-realtime        // Optional: model selection
-XAI_VOICE=alloy                  // Optional: TTS voice
+
+// - Preferences: `<app-data>/config/settings.json`
+//   { "xai": { "model": "grok-2-realtime", "voice": "Ara" } }
 ```
 
 ### API Endpoint

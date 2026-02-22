@@ -126,7 +126,12 @@ cargo build --workspace --release
 
 Jarvis stores configuration in `<app-data>/config/`:
 - `.env` — API keys and service URLs (secrets)
-- `settings.json` — User preferences (audio, DCS paths, services)
+- `settings.json` — User preferences (audio, DCS paths, services, xAI voice/model)
+
+**Config ownership / precedence**:
+- **Secrets** (like `xai.api-key`) are stored in `.env` and are typically injected into the Agent Service process by the launcher.
+- **xAI preferences** (`xai.voice`, `xai.model`) live in `settings.json`.
+- The Agent Service will only read `XAI_API_KEY` from `.env` as a fallback when it was not injected via environment variables.
 
 **Set your xAI API key** (required for voice agent):
 
@@ -149,9 +154,6 @@ This shows all 18 configurable keys with their current values (secrets are maske
 **Common configuration tasks**:
 
 ```bash
-# Set xAI model
-cargo run --bin naval-aviation-core -- config set xai.model grok-2-1212
-
 # Set audio volume (0.0 to 1.0)
 cargo run --bin naval-aviation-core -- config set audio.input-volume 0.75
 
@@ -159,6 +161,12 @@ cargo run --bin naval-aviation-core -- config set audio.input-volume 0.75
 cargo run --bin naval-aviation-core -- config get xai.api-key
 # Output: sk-***key (masked)
 ```
+
+**Set xAI voice/model preferences** (stored in `settings.json`):
+
+- Edit `<app-data>/config/settings.json` and set:
+  - `xai.voice` (example: `"Ara"`)
+  - `xai.model` (example: `"grok-2-realtime"`)
 
 **Optional LiveKit configuration** (for voice streaming):
 

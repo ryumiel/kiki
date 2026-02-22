@@ -78,6 +78,29 @@ describe("XaiRealtimeClient", () => {
       expect(sent.session.input_audio_format).toBeUndefined();
       expect(sent.session.output_audio_format).toBeUndefined();
     });
+
+    it("uses model + voice overrides when provided", () => {
+      const client = new XaiRealtimeClient({
+        apiKey: "test-key",
+        model: "grok-2-realtime",
+        voice: "Ara",
+      });
+
+      const mockWs = new WebSocket("wss://fake");
+      (mockWs as any).readyState = WebSocket.OPEN;
+      const mockSend = vi.fn();
+      mockWs.send = mockSend;
+
+      (client as any).ws = mockWs;
+      (client as any).state = "connected";
+
+      (client as any).sendSessionConfig();
+
+      const sent = JSON.parse(mockSend.mock.calls[0][0]);
+      expect(sent.type).toBe("session.update");
+      expect(sent.session.model).toBe("grok-2-realtime");
+      expect(sent.session.voice).toBe("Ara");
+    });
   });
 
   describe("event handlers", () => {

@@ -38,10 +38,35 @@ export function ensureDirs(paths: AppPaths): void {
   fs.mkdirSync(paths.runtime, { recursive: true });
 }
 
-export function loadEnvFile(paths: AppPaths): void {
+/**
+ * Loads ONLY XAI_API_KEY from the app-data `.env` file, and only if it's not
+ * already provided via the process environment (e.g. injected by the launcher).
+ *
+ * Rationale: model/voice come from settings.json; we avoid implicitly loading
+ * unrelated env vars from disk.
+ */
+export function loadApiKeyFromEnvFile(paths: AppPaths): void {
+  const existing = process.env.XAI_API_KEY;
+  if (existing && existing.trim().length > 0) {
+    return;
+  }
+
   const envPath = path.join(paths.config, ".env");
-  if (fs.existsSync(envPath)) {
-    dotenv.config({ path: envPath });
+  if (!fs.existsSync(envPath)) {
+    return;
+  }
+
+  try {
+    const raw = fs.readFileSync(envPath, "utf8");
+    const parsed = dotenv.parse(raw);
+    const apiKey = parsed.XAI_API_KEY;
+    if (apiKey && apiKey.trim().length > 0) {
+      process.env.XAI_API_KEY = apiKey;
+    }
+  } catch (err) {
+    console.warn(
+      `[paths] Failed to parse .env for XAI_API_KEY; ignoring. ${(err as Error).message}`
+    );
   }
 }
 

@@ -132,8 +132,8 @@ Configures the AI agent's voice profile using xAI Grok's native voices.
   - **Leo**: Authoritative, strong
   - **Rex**: Confident, clear
   - **Sal**: Smooth, balanced (Jarvis default)
-- **Persistence**: Selection is saved to `.env` as `XAI_VOICE`.
-- **Note**: The `agent-service` currently requires a restart or manual update to reflect voice changes (planned enhancement).
+- **Persistence**: Selection is saved to `settings.json` as `xai.voice`.
+- **Note**: The `agent-service` reads xAI voice/model preferences from `settings.json` (and uses the launcher-injected API key for auth). A restart may be required depending on how the session is managed.
 
 ### State Viewer
 

@@ -7,6 +7,7 @@ use crate::overlay::events::{emit_event, OverlayEvent};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::sleep;
+use naval_aviation_core::dotenv;
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
@@ -191,16 +192,20 @@ impl ProcessManager {
             naval_aviation_core::paths::AppPaths::resolve().expect("Failed to resolve app paths");
         cmd.env("JARVIS_DATA_DIR", &app_paths.root);
 
+        // Inject xAI API key from the shared app-data .env (core-managed secrets)
+        if let Ok(Some(api_key)) = dotenv::get_env_value(&app_paths.env_file(), "XAI_API_KEY") {
+            if !api_key.trim().is_empty() {
+                cmd.env("XAI_API_KEY", api_key);
+            }
+        }
+
+        // Note: xai.model / xai.voice are user preferences in settings.json.
+
         if let Ok(dev_val) = std::env::var("JARVIS_DEV") {
             cmd.env("JARVIS_DEV", dev_val);
         }
 
-        // Pass xai.voice from settings to agent-service as XAI_VOICE env var
-        if let Ok(settings) = crate::settings::get_settings() {
-            if let Some(voice) = settings.xai.voice.as_deref() {
-                cmd.env("XAI_VOICE", voice);
-            }
-        }
+        // xai.voice / xai.model are preferences in settings.json (agent-service reads them directly).
 
         #[cfg(unix)]
         unsafe {

@@ -1,8 +1,9 @@
-import { resolveAppPaths, ensureDirs, loadEnvFile } from "./paths";
+import { resolveAppPaths, ensureDirs, loadApiKeyFromEnvFile } from "./paths";
+import { loadXaiSettingsFromSettingsJson } from "./settings";
 
 const appPaths = resolveAppPaths();
 ensureDirs(appPaths);
-loadEnvFile(appPaths);
+loadApiKeyFromEnvFile(appPaths);
 
 if (!process.env.JARVIS_DEBUG) {
   console.debug = () => {};
@@ -100,7 +101,8 @@ stateClient.onEventReceived((event) => {
 });
 stateClient.connect();
 
-const xaiConfig = loadXaiConfig();
+const xaiOverrides = loadXaiSettingsFromSettingsJson(appPaths);
+const xaiConfig = loadXaiConfig(xaiOverrides);
 let xaiClient: XaiRealtimeClient | null = null;
 if (xaiConfig) {
   const client = new XaiRealtimeClient(xaiConfig);

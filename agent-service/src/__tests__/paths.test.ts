@@ -1,7 +1,12 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { resolveAppPaths, ensureDirs, loadEnvFile, AppPaths } from "../paths";
+import {
+  resolveAppPaths,
+  ensureDirs,
+  loadApiKeyFromEnvFile,
+  AppPaths,
+} from "../paths";
 
 describe("AppPaths resolution", () => {
   const originalEnv = { ...process.env };
@@ -114,13 +119,16 @@ describe("AppPaths resolution", () => {
     fs.rmSync(testRoot, { recursive: true, force: true });
   });
 
-  it("loadEnvFile loads .env from config directory if it exists", () => {
+  it("loadApiKeyFromEnvFile loads only XAI_API_KEY from config/.env", () => {
     const testRoot = path.join(os.tmpdir(), "jarvis-env-test-" + Date.now());
     const configDir = path.join(testRoot, "config");
     fs.mkdirSync(configDir, { recursive: true });
 
     const envFilePath = path.join(configDir, ".env");
-    fs.writeFileSync(envFilePath, "TEST_VAR_PATHS=loaded_from_config\n");
+    fs.writeFileSync(
+      envFilePath,
+      "XAI_API_KEY=sk-from-file\nTEST_VAR_PATHS=should_not_load\n"
+    );
 
     const paths: AppPaths = {
       root: testRoot,
@@ -131,10 +139,13 @@ describe("AppPaths resolution", () => {
       mode: "custom",
     };
 
+    delete process.env.XAI_API_KEY;
     delete process.env.TEST_VAR_PATHS;
-    loadEnvFile(paths);
 
-    expect(process.env.TEST_VAR_PATHS).toBe("loaded_from_config");
+    loadApiKeyFromEnvFile(paths);
+
+    expect(process.env.XAI_API_KEY).toBe("sk-from-file");
+    expect(process.env.TEST_VAR_PATHS).toBeUndefined();
 
     // Cleanup
     fs.rmSync(testRoot, { recursive: true, force: true });

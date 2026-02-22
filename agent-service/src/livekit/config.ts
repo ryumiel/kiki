@@ -10,6 +10,11 @@ export type XaiConfig = {
   voice?: string;
 };
 
+export type XaiConfigOverrides = {
+  model?: string;
+  voice?: string;
+};
+
 export const loadLiveKitConfig = (): LiveKitConfig | null => {
   const url = process.env.LIVEKIT_URL;
   const apiKey = process.env.LIVEKIT_API_KEY;
@@ -26,16 +31,19 @@ export const loadLiveKitConfig = (): LiveKitConfig | null => {
   };
 };
 
-export const loadXaiConfig = (): XaiConfig | null => {
+export const loadXaiConfig = (overrides?: XaiConfigOverrides): XaiConfig | null => {
   const apiKey = process.env.XAI_API_KEY;
 
   if (!apiKey) {
     return null;
   }
 
+  const model = overrides?.model;
+  const voice = overrides?.voice;
+
   return {
     apiKey,
-    model: process.env.XAI_MODEL,
-    voice: process.env.XAI_VOICE,
+    model,
+    voice,
   };
 };

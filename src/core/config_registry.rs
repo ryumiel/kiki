@@ -48,8 +48,8 @@ pub struct ConfigKey {
 }
 
 /// Complete inventory of all configuration keys (38 total).
-/// - 9 environment variable keys (3 secrets, 3 config, 3 advanced)
-/// - 29 settings file keys (7 audio, 3 DCS, 2 services, 1 speech, 16 VR)
+/// - 7 environment variable keys (3 secrets, 1 config, 3 advanced)
+/// - 31 settings file keys (includes xAI model/voice preferences)
 pub const CONFIG_KEYS: &[ConfigKey] = &[
     // ===== ENVIRONMENT SECRETS (3) =====
     ConfigKey {
@@ -76,13 +76,13 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         description: "LiveKit API secret (LIVEKIT_API_SECRET)",
         default_value: None,
     },
-    // ===== ENVIRONMENT CONFIG (3) =====
+    // ===== SETTINGS xAI PREFERENCES (2) =====
     ConfigKey {
         key: "xai.model",
-        file: ConfigFile::Env,
+        file: ConfigFile::Settings,
         value_type: ConfigType::String,
         secret: false,
-        description: "xAI model name (XAI_MODEL, e.g., 'grok-2')",
+        description: "xAI model name (e.g., 'grok-2-realtime')",
         default_value: None,
     },
     ConfigKey {
@@ -93,6 +93,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         description: "xAI voice ID (e.g., 'Sal', 'Ara')",
         default_value: None,
     },
+    // ===== ENVIRONMENT CONFIG (1) =====
     ConfigKey {
         key: "livekit.url",
         file: ConfigFile::Env,
@@ -376,7 +377,6 @@ pub fn dot_key_to_env_var(dot_key: &str) -> Option<&'static str> {
         "xai.api-key" => Some("XAI_API_KEY"),
         "livekit.api-key" => Some("LIVEKIT_API_KEY"),
         "livekit.api-secret" => Some("LIVEKIT_API_SECRET"),
-        "xai.model" => Some("XAI_MODEL"),
         "livekit.url" => Some("LIVEKIT_URL"),
         "agent.ws-port" => Some("AGENT_WS_PORT"),
         "agent.audio-port" => Some("AUDIO_WS_PORT"),
@@ -703,12 +703,9 @@ mod tests {
 
     #[test]
     fn test_env_keys_have_correct_file() {
-        for key in CONFIG_KEYS
-            .iter()
-            .filter(|k| k.key.starts_with("xai.") && k.key != "xai.voice")
-        {
-            assert_eq!(key.file, ConfigFile::Env);
-        }
+        let xai_key = find_key("xai.api-key").unwrap();
+        assert_eq!(xai_key.file, ConfigFile::Env);
+
         for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("livekit.")) {
             assert_eq!(key.file, ConfigFile::Env);
         }

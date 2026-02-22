@@ -67,7 +67,7 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 
 - **Resampler params**: Copied exactly from deprecated `playback.rs` (SincInterpolationType::Linear, sinc_len 256, f_cutoff 0.95, oversampling 256, BlackmanHarris2)
 - **SFX preloading**: `SfxBank::load()` at app startup, stored in AppState
-- **Voice selection fix**: Moved `xai.voice` from `.env` to `settings.json`, passed to agent-service via env var at spawn
+- **Voice/model preferences**: Stored in `settings.json` (`xai.voice`, `xai.model`) and read directly by the agent-service
 - **Non-blocking playback**: `play_voice_sample` returns immediately, audio plays via System lane
 
 ## Files Modified

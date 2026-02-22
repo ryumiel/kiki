@@ -5,11 +5,12 @@
  *   echo "Hello Jarvis" | npm run text-test
  *   npm run text-test            # interactive stdin
  */
-import { resolveAppPaths, ensureDirs, loadEnvFile } from "./paths";
+import { resolveAppPaths, ensureDirs, loadApiKeyFromEnvFile } from "./paths";
+import { loadXaiSettingsFromSettingsJson } from "./settings";
 
 const appPaths = resolveAppPaths();
 ensureDirs(appPaths);
-loadEnvFile(appPaths);
+loadApiKeyFromEnvFile(appPaths);
 
 import * as readline from "readline";
 import { AgentCoordinator } from "./agent/coordinator";
@@ -17,10 +18,11 @@ import { Intent } from "./contracts/index";
 import { loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
 
-const xaiConfig = loadXaiConfig();
+const xaiOverrides = loadXaiSettingsFromSettingsJson(appPaths);
+const xaiConfig = loadXaiConfig(xaiOverrides);
 if (!xaiConfig) {
   console.error(
-    "ERROR: XAI_API_KEY is not set. Set it in .env or as an environment variable."
+    "ERROR: XAI_API_KEY is not set. Set it via core config (writes <app-data>/config/.env) or as an environment variable (launcher injects it when starting the Agent Service)."
   );
   process.exit(1);
 }

@@ -201,8 +201,8 @@ export class XaiRealtimeClient {
   }
 
   async connect(): Promise<void> {
-    const model = this.config.model || "grok-2-realtime";
-    const url = `wss://api.x.ai/v1/realtime?model=${model}`;
+    const model = (this.config.model || DEFAULT_SESSION_CONFIG.model).trim();
+    const url = `wss://api.x.ai/v1/realtime?model=${encodeURIComponent(model)}`;
 
     this.state = "connecting";
 
@@ -268,8 +268,13 @@ export class XaiRealtimeClient {
   }
 
   private sendSessionConfig(): void {
+    const model = (this.config.model || DEFAULT_SESSION_CONFIG.model).trim();
+    const voice = (this.config.voice || DEFAULT_SESSION_CONFIG.voice).trim();
+
     const sessionConfig: XaiSessionConfig = {
       ...DEFAULT_SESSION_CONFIG,
+      model,
+      voice,
       tools: NAVAL_AVIATION_TOOLS,
     };
 
