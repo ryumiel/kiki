@@ -16,13 +16,14 @@ Jarvis requires low-latency, privacy-preserving, and reliable speech recognition
 
 ## Architecture
 
-The system is built around a "separability boundary" using the `RecognizerBackend` trait, allowing the Core to remain agnostic of the underlying STT engine.
+The system is built around a "separability boundary" using the `RecognizerBackend` trait plus an async `SpeechHandle` actor, allowing the Core to remain agnostic of the underlying STT engine while keeping callback-rate ingestion non-blocking.
 
 ### Components
 
-- **RecognizerBackend (Trait):** Defines the interface for speech-to-intent engines.
-- **VoskInProcess (`src/core/speech/worker.rs`):** A local implementation of `RecognizerBackend` using the Vosk library. It runs in a dedicated long-lived `std::thread` to avoid blocking the async executor, communicating via bounded MPSC channels and oneshot replies.
-- **RecognitionOrchestrator (`src/core/speech/orchestrator.rs`):** Coordinates the PTT lifecycle, audio capture, grammar selection via `IntentCatalog`, and result dispatch.
+- **RecognizerBackend (Trait):** Defines the interface for speech-to-intent engines. Control-plane methods are async (`start_session`, `swap_grammar`, `partial_result`, `end_session`) while high-rate audio ingestion remains non-blocking (`push_audio` via bounded `try_send`).
+- **VoskInProcess (`src/core/speech/worker.rs`):** Local `RecognizerBackend` implementation using Vosk. It runs on a dedicated worker thread and processes commands through async channel operations (`send().await` / oneshot `.await`) instead of Tokio blocking channel APIs.
+- **SpeechHandle (`src/core/speech/actor.rs`):** Async actor API for launcher/PTT integration. Exposes `press`, bounded enqueue `push_audio_chunk_24k`, and `release`.
+- **RecognitionOrchestrator (`src/core/speech/orchestrator.rs`):** Coordinates PTT lifecycle, grammar selection via `IntentCatalog`, and fallback behavior while being driven from actor-owned async context.
 - **GrammarManager (`src/core/speech/grammar.rs`):** Generates Vosk-compatible JSON grammars from the `IntentCatalog` for each `RecipientClass`.
 - **AudioDualBuffer (`src/core/speech/audio_buffer.rs`):** Captures 24kHz audio from the device and is wired into `SpeechOrchestrator`. It provides a 16kHz stream for Vosk (via `resampler.rs`) and retains a 24kHz ring buffer (up to 10s) for Agent Service fallback.
 - **AgentFallbackSender (`src/core/speech/fallback.rs`):** Handles the handoff to the Agent Service when local recognition fails, is uncertain, or errors out. Uses `FallbackContext` (defined in `src/core/speech/mod.rs`) to track session and recipient information.
@@ -49,23 +50,25 @@ pub enum RecognitionOutcome {
     Error(String),
 }
 
-pub trait RecognizerBackend: Send + 'static {
-    fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String>;
+pub trait RecognizerBackend: Send + Sync + 'static {
+  async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String>;
     fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), String>;
     /// Swap the active grammar mid-session for two-stage parameterized recognition.
-    fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String>;
+  async fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String>;
     /// Get the current partial transcript without ending the session.
-    fn partial_result(&self, session: &SessionHandle) -> Result<String, String>;
-    fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
+  async fn partial_result(&self, session: &SessionHandle) -> Result<String, String>;
+  async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
 }
 ```
 
 ## Data Flow
 
 ```
-PTT Press → resolve_channel_context() → RecipientClass
+PTT Press → SpeechHandle.press() → RecipientClass session
     ↓
-AudioDualBuffer.push_chunk_24k() 
+Audio callback → SpeechHandle.push_audio_chunk_24k() (bounded try_send)
+  ↓
+AudioDualBuffer.push_chunk_24k()
     ├─ resample_24k_to_16k() ──→ Vosk Worker → RecognitionOutcome
     └─ 24k Ring Buffer ──────────────────────→ (on fallback) AgentFallbackSender
 ```

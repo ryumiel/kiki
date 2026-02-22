@@ -166,14 +166,15 @@ The speech recognition pipeline handles PTT-driven intent recognition, transform
 PTT Press (any channel: Radio, ICS, JarvisDirect)
     │
     ├─► drain_pending_chunks() — discard stale audio from prior sessions
-    ├─► IntentRecognitionPipeline.on_press() — begin Vosk session
+    ├─► SpeechHandle.press() — begin recognition session
     ├─► Feed preroll samples to Vosk
-    ├─► BridgeClient.start_capture() — audio producer → Vosk (always)
+    ├─► BridgeClient.start_capture() — audio producer
+    ├─► chunk_observer → SpeechHandle.push_audio_chunk_24k() (bounded try_send)
     └─► Background WS connect to Agent Service (optional, non-blocking)
     │
-Audio chunks → chunk_observer (Vosk) + optional WS forwarding
+Audio chunks → Speech actor queue (Vosk path) + optional WS forwarding
     │
-PTT Release → IntentRecognitionPipeline.on_release()
+PTT Release → SpeechHandle.release()
     │
     ▼
 Dispatch to intent execution or fallback handling
@@ -181,10 +182,10 @@ Dispatch to intent execution or fallback handling
 
 Key design decisions:
 - **Vosk-first for all channels**: All PTT channels (Radio, ICS, JarvisDirect) route through local Vosk recognition. ICS resolves with Crew grammar, JarvisDirect with System grammar. Agent Service is an optional fallback, not required for intent recognition.
-- **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the Vosk pipeline; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
+- **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the speech actor; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
 - **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The launcher never imports backend types directly — this eliminates the layer violation.
-- **IntentRecognitionPipeline** (`speech/pipeline.rs`): Owns PTT session lifecycle, coordinates PTT press/release events with the orchestrator, and manages recognition state.
-- **RecognitionOrchestrator** (`speech/orchestrator.rs`): Owns backend interaction logic — selects between Vosk and Agent Service based on grammar context, manages fallback behavior.
+- **SpeechHandle actor** (`speech/actor.rs`): Owns PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.
+- **RecognitionOrchestrator** (`speech/orchestrator.rs`): Owns backend interaction logic/state machine (partial polling + grammar swap) in actor-owned execution context.
 - **CommandParser** (`speech/command_parser.rs`): Parses structured utterances (e.g., "set altimeter two niner niner two") into command slots for universal mode operations.
 - **Recipient Resolver** (`speech/recipient_resolver.rs`): Resolves target recipients from pilot utterances using RadioContext and active frequency state.
 - **RadioContext** (`src/core/world_model.rs`): Struct containing current radio state, frequency mappings, and recipient resolution context. The `resolve_radio_context()` method computes the active context from WorldModel state.

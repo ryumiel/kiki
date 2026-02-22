@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 
+use async_trait::async_trait;
+use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{AudioChunk, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle};
@@ -44,7 +46,13 @@ impl VoskInProcess {
     pub fn new(model_path: impl Into<String>) -> Self {
         let model_path = model_path.into();
         let (sender, receiver) = mpsc::channel(32);
-        let worker = thread::spawn(move || worker_loop(receiver, model_path));
+        let worker = thread::spawn(move || {
+            let runtime = Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("failed to build speech worker runtime");
+            runtime.block_on(worker_loop(receiver, model_path));
+        });
 
         Self {
             sender,
@@ -64,18 +72,20 @@ impl Drop for VoskInProcess {
     }
 }
 
+#[async_trait]
 impl RecognizerBackend for VoskInProcess {
-    fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String> {
+    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.sender
-            .blocking_send(WorkerCommand::StartSession {
+            .send(WorkerCommand::StartSession {
                 config,
                 reply: reply_tx,
             })
+            .await
             .map_err(|_| "worker offline".to_string())?;
 
         reply_rx
-            .blocking_recv()
+            .await
             .map_err(|_| "worker reply channel closed".to_string())?
     }
 
@@ -92,57 +102,60 @@ impl RecognizerBackend for VoskInProcess {
         }
     }
 
-    fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String> {
+    async fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.sender
-            .blocking_send(WorkerCommand::SwapGrammar {
+            .send(WorkerCommand::SwapGrammar {
                 session: *session,
                 grammar_json: grammar_json.to_string(),
                 reply: reply_tx,
             })
+            .await
             .map_err(|_| "worker offline".to_string())?;
 
         reply_rx
-            .blocking_recv()
+            .await
             .map_err(|_| "worker reply channel closed".to_string())?
     }
 
-    fn partial_result(&self, session: &SessionHandle) -> Result<String, String> {
+    async fn partial_result(&self, session: &SessionHandle) -> Result<String, String> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.sender
-            .blocking_send(WorkerCommand::PartialResult {
+            .send(WorkerCommand::PartialResult {
                 session: *session,
                 reply: reply_tx,
             })
+            .await
             .map_err(|_| "worker offline".to_string())?;
 
         reply_rx
-            .blocking_recv()
+            .await
             .map_err(|_| "worker reply channel closed".to_string())?
     }
 
-    fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String> {
+    async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.sender
-            .blocking_send(WorkerCommand::EndSession {
+            .send(WorkerCommand::EndSession {
                 session,
                 reply: reply_tx,
             })
+            .await
             .map_err(|_| "worker offline".to_string())?;
 
         reply_rx
-            .blocking_recv()
+            .await
             .map_err(|_| "worker reply channel closed".to_string())
     }
 }
 
 #[cfg(feature = "vosk-recognition")]
-fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: String) {
+async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: String) {
     let model = vosk::Model::new(&model_path);
     let next_session = AtomicU64::new(1);
     let mut sessions = HashMap::new();
 
-    while let Some(command) = receiver.blocking_recv() {
+    while let Some(command) = receiver.recv().await {
         match command {
             WorkerCommand::StartSession { config, reply } => {
                 let Some(model_ref) = model.as_ref() else {
@@ -253,11 +266,11 @@ fn map_final_result(result: vosk::CompleteResult) -> RecognitionOutcome {
 }
 
 #[cfg(not(feature = "vosk-recognition"))]
-fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, _model_path: String) {
+async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, _model_path: String) {
     let next_session = AtomicU64::new(1);
     let mut sessions = HashSet::new();
 
-    while let Some(command) = receiver.blocking_recv() {
+    while let Some(command) = receiver.recv().await {
         match command {
             WorkerCommand::StartSession { config, reply } => {
                 let _ = (config.grammar_id, config.session_id, config.grammar_json);
@@ -308,20 +321,28 @@ mod tests {
     use super::*;
     use crate::core::speech::RecipientClass;
 
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build test runtime")
+            .block_on(future)
+    }
+
     #[cfg(not(feature = "vosk-recognition"))]
     #[test]
     fn stub_backend_start_and_end_session() {
         let backend = VoskInProcess::new("nonexistent-model-path");
-        let result = backend.start_session(SessionConfig {
+        let result = block_on(backend.start_session(SessionConfig {
             grammar_id: RecipientClass::ATC,
             session_id: "stub-test".to_string(),
             grammar_json: "[\"[unk]\"]".to_string(),
-        });
+        }));
         assert!(result.is_ok(), "stub backend should accept start_session");
 
         let handle = result.unwrap();
-        let outcome = backend
-            .end_session(handle)
+        let outcome = block_on(backend
+            .end_session(handle))
             .expect("end_session should succeed");
         match outcome {
             RecognitionOutcome::Unknown { raw_text } => {
@@ -338,12 +359,12 @@ mod tests {
     #[test]
     fn stub_backend_push_audio_accepts_data() {
         let backend = VoskInProcess::new("nonexistent-model-path");
-        let handle = backend
+        let handle = block_on(backend
             .start_session(SessionConfig {
                 grammar_id: RecipientClass::Carrier,
                 session_id: "push-test".to_string(),
                 grammar_json: "[\"[unk]\"]".to_string(),
-            })
+            }))
             .expect("start should succeed");
 
         let result = backend.push_audio(
@@ -355,7 +376,7 @@ mod tests {
         );
         assert!(result.is_ok(), "push_audio should accept data");
 
-        let _ = backend.end_session(handle);
+        let _ = block_on(backend.end_session(handle));
     }
 
     #[cfg(not(feature = "vosk-recognition"))]
@@ -363,7 +384,7 @@ mod tests {
     fn stub_backend_end_unknown_session_returns_error() {
         let backend = VoskInProcess::new("nonexistent-model-path");
         let bogus_handle = SessionHandle::new(999);
-        let outcome = backend.end_session(bogus_handle).expect("should not fail");
+        let outcome = block_on(backend.end_session(bogus_handle)).expect("should not fail");
         match outcome {
             RecognitionOutcome::Error(msg) => {
                 assert!(msg.contains("session not found"));
@@ -377,44 +398,44 @@ mod tests {
     fn stub_backend_multiple_sessions() {
         let backend = VoskInProcess::new("nonexistent-model-path");
 
-        let h1 = backend
+        let h1 = block_on(backend
             .start_session(SessionConfig {
                 grammar_id: RecipientClass::ATC,
                 session_id: "s1".to_string(),
                 grammar_json: "[]".to_string(),
-            })
+            }))
             .unwrap();
 
-        let h2 = backend
+        let h2 = block_on(backend
             .start_session(SessionConfig {
                 grammar_id: RecipientClass::JTAC,
                 session_id: "s2".to_string(),
                 grammar_json: "[]".to_string(),
-            })
+            }))
             .unwrap();
 
         assert_ne!(h1, h2, "different sessions should have different handles");
 
-        let _ = backend.end_session(h1);
-        let _ = backend.end_session(h2);
+        let _ = block_on(backend.end_session(h1));
+        let _ = block_on(backend.end_session(h2));
     }
 
     #[cfg(not(feature = "vosk-recognition"))]
     #[test]
     fn stub_backend_swap_grammar_succeeds_for_known_session() {
         let backend = VoskInProcess::new("nonexistent-model-path");
-        let handle = backend
+        let handle = block_on(backend
             .start_session(SessionConfig {
                 grammar_id: RecipientClass::Crew,
                 session_id: "swap-test".to_string(),
                 grammar_json: "[\"request refueling\",\"[unk]\"]".to_string(),
-            })
+            }))
             .expect("start should succeed");
 
-        let result = backend.swap_grammar(&handle, "[\"jet fuel\",\"diesel\",\"[unk]\"]");
+        let result = block_on(backend.swap_grammar(&handle, "[\"jet fuel\",\"diesel\",\"[unk]\"]"));
         assert!(result.is_ok(), "swap_grammar should succeed for a known session");
 
-        let _ = backend.end_session(handle);
+        let _ = block_on(backend.end_session(handle));
     }
 
     #[cfg(not(feature = "vosk-recognition"))]
@@ -422,7 +443,7 @@ mod tests {
     fn stub_backend_swap_grammar_fails_for_unknown_session() {
         let backend = VoskInProcess::new("nonexistent-model-path");
         let bogus = SessionHandle::new(999);
-        let result = backend.swap_grammar(&bogus, "[\"[unk]\"]");
+        let result = block_on(backend.swap_grammar(&bogus, "[\"[unk]\"]"));
         assert!(result.is_err(), "swap_grammar should fail for unknown session");
         assert!(result.unwrap_err().contains("session not found"));
     }
@@ -431,19 +452,19 @@ mod tests {
     #[test]
     fn stub_backend_partial_result_returns_empty_string() {
         let backend = VoskInProcess::new("nonexistent-model-path");
-        let handle = backend
+        let handle = block_on(backend
             .start_session(SessionConfig {
                 grammar_id: RecipientClass::Crew,
                 session_id: "partial-test".to_string(),
                 grammar_json: "[\"[unk]\"]".to_string(),
-            })
+            }))
             .expect("start should succeed");
 
-        let result = backend.partial_result(&handle);
+        let result = block_on(backend.partial_result(&handle));
         assert!(result.is_ok(), "partial_result should succeed for a known session");
         assert_eq!(result.unwrap(), "", "stub partial_result should return empty string");
 
-        let _ = backend.end_session(handle);
+        let _ = block_on(backend.end_session(handle));
     }
 
     #[cfg(not(feature = "vosk-recognition"))]
@@ -451,7 +472,7 @@ mod tests {
     fn stub_backend_partial_result_fails_for_unknown_session() {
         let backend = VoskInProcess::new("nonexistent-model-path");
         let bogus = SessionHandle::new(999);
-        let result = backend.partial_result(&bogus);
+        let result = block_on(backend.partial_result(&bogus));
         assert!(result.is_err(), "partial_result should fail for unknown session");
         assert!(result.unwrap_err().contains("session not found"));
     }
@@ -465,12 +486,12 @@ mod tests {
         };
 
         let backend = VoskInProcess::new(model_path);
-        let session = backend
+        let session = block_on(backend
             .start_session(SessionConfig {
                 grammar_id: RecipientClass::ATC,
                 session_id: "worker-test".to_string(),
                 grammar_json: "[\"request landing\",\"request takeoff\",\"[unk]\"]".to_string(),
-            })
+            }))
             .expect("start_session should succeed");
 
         backend
@@ -483,8 +504,8 @@ mod tests {
             )
             .expect("push_audio should succeed");
 
-        let outcome = backend
-            .end_session(session)
+        let outcome = block_on(backend
+            .end_session(session))
             .expect("end_session should succeed");
 
         match outcome {

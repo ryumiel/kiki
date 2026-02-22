@@ -12,6 +12,7 @@ $launcherDir = Join-Path $repoRoot "launcher"
 $logDir = Join-Path $repoRoot "logs"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $cdpUrl = "http://localhost:9222"
+$vitePort = 1420
 
 if (-not (Test-Path $logDir)) {
   New-Item -ItemType Directory -Path $logDir | Out-Null
@@ -29,10 +30,61 @@ function Test-CdpReady {
   }
 }
 
+function Get-ListeningProcessId([int]$Port) {
+  $conn = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if ($null -eq $conn) {
+    return $null
+  }
+  return [int]$conn.OwningProcess
+}
+
+function Stop-StaleLauncherViteIfOwned {
+  param(
+    [int]$Port,
+    [string]$WorkspaceRoot
+  )
+
+  $owningPid = Get-ListeningProcessId -Port $Port
+  if ($null -eq $owningPid) {
+    return
+  }
+
+  $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $owningPid" -ErrorAction SilentlyContinue
+  if ($null -eq $proc) {
+    return
+  }
+
+  $cmd = [string]$proc.CommandLine
+  $workspaceNorm = ($WorkspaceRoot -replace '[\\]', '/').ToLowerInvariant()
+  $cmdNorm = ($cmd -replace '[\\]', '/').ToLowerInvariant()
+
+  $isLocalLauncherVite =
+    (
+      $cmdNorm.Contains("$workspaceNorm/launcher") -or
+      $cmdNorm.Contains('/launcher/node_modules/')
+    ) -and
+    (
+      $cmdNorm.Contains('/vite/bin/vite.js') -or
+      $cmdNorm.Contains(' tauri dev')
+    )
+
+  if (-not $isLocalLauncherVite) {
+    Write-Error "Port $Port is in use by PID $owningPid ($($proc.Name)). Refusing to kill non-local process."
+    exit 1
+  }
+
+  Write-Host "Stopping stale launcher dev process on port $Port (PID $owningPid)..." -ForegroundColor Yellow
+  Stop-Process -Id $owningPid -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 1
+}
+
 if (Test-CdpReady) {
   Write-Host "Tauri app already running (CDP on $cdpUrl). Skipping launch." -ForegroundColor Yellow
   $tauriProcess = $null
 } else {
+  Stop-StaleLauncherViteIfOwned -Port $vitePort -WorkspaceRoot $repoRoot
+
   Write-Host "Starting Tauri dev server..." -ForegroundColor Cyan
   $npmArgs = if ($SkipBuild) { "/c npm run dev" } else { "/c npm run tauri dev" }
   $tauriProcess = Start-Process -FilePath "cmd.exe" -ArgumentList $npmArgs -WorkingDirectory $launcherDir -RedirectStandardOutput $tauriLog -RedirectStandardError $tauriErrorLog -PassThru -NoNewWindow
@@ -43,10 +95,15 @@ if (Test-CdpReady) {
 
   while ((Get-Date) -lt $deadline) {
     if ($tauriProcess.HasExited) {
-      Write-Error "Tauri process exited unexpectedly (exit code: $($tauriProcess.ExitCode))."
+      $exitCode = if ($null -ne $tauriProcess.ExitCode) { $tauriProcess.ExitCode } else { "unknown" }
+      Write-Error "Tauri process exited unexpectedly (exit code: $exitCode)."
       if (Test-Path $tauriErrorLog) {
         Write-Host "--- Tauri stderr ---" -ForegroundColor Red
         Get-Content $tauriErrorLog -Tail 20
+      }
+      if (Test-Path $tauriLog) {
+        Write-Host "--- Tauri stdout ---" -ForegroundColor Red
+        Get-Content $tauriLog -Tail 20
       }
       exit 1
     }

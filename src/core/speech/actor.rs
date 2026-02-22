@@ -1,0 +1,396 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+
+use tokio::runtime::Builder;
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::core::speech::grammar::GrammarManager;
+use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResult};
+use crate::core::speech::pipeline::PttPressOutcome;
+use crate::core::speech::RecipientClass;
+use crate::core::world_model::RadioContext;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dropped {
+    NoSession,
+    Overloaded,
+    Closed,
+}
+
+enum ControlCommand {
+    Press {
+        context: RadioContext,
+        reply: oneshot::Sender<PttPressOutcome>,
+    },
+    Release {
+        reply: oneshot::Sender<RecognitionResult>,
+    },
+    StartTest {
+        class: RecipientClass,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    StopTest {
+        reply: oneshot::Sender<RecognitionResult>,
+    },
+}
+
+pub struct SpeechHandle {
+    control_tx: mpsc::Sender<ControlCommand>,
+    audio_tx: mpsc::Sender<Vec<i16>>,
+    partial_rx: watch::Receiver<Option<String>>,
+    session_active: Arc<AtomicBool>,
+}
+
+impl SpeechHandle {
+    pub fn new(orchestrator: RecognitionOrchestrator, grammar_manager: Arc<GrammarManager>) -> Self {
+        let (control_tx, control_rx) = mpsc::channel(32);
+        let (audio_tx, audio_rx) = mpsc::channel(256);
+        let (partial_tx, partial_rx) = watch::channel::<Option<String>>(None);
+        let session_active = Arc::new(AtomicBool::new(false));
+        let session_active_for_actor = Arc::clone(&session_active);
+
+        thread::Builder::new()
+            .name("speech-actor".to_string())
+            .spawn(move || {
+                let runtime = Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("failed to build speech actor runtime");
+                runtime.block_on(run_actor(
+                    orchestrator,
+                    grammar_manager,
+                    control_rx,
+                    audio_rx,
+                    partial_tx,
+                    session_active_for_actor,
+                ));
+            })
+            .expect("failed to spawn speech actor thread");
+
+        Self {
+            control_tx,
+            audio_tx,
+            partial_rx,
+            session_active,
+        }
+    }
+
+    pub async fn press(&self, context: RadioContext) -> PttPressOutcome {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .control_tx
+            .send(ControlCommand::Press {
+                context,
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            return PttPressOutcome::Error("speech actor offline".to_string());
+        }
+
+        reply_rx
+            .await
+            .unwrap_or_else(|_| PttPressOutcome::Error("speech actor offline".to_string()))
+    }
+
+    pub fn push_audio_chunk_24k(&self, samples: &[i16]) -> Result<(), Dropped> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        if !self.session_active.load(Ordering::SeqCst) {
+            return Err(Dropped::NoSession);
+        }
+
+        match self.audio_tx.try_send(samples.to_vec()) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => Err(Dropped::Overloaded),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(Dropped::Closed),
+        }
+    }
+
+    pub async fn release(&self) -> RecognitionResult {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .control_tx
+            .send(ControlCommand::Release { reply: reply_tx })
+            .await
+            .is_err()
+        {
+            return RecognitionResult::Error("speech actor offline".to_string());
+        }
+
+        reply_rx
+            .await
+            .unwrap_or_else(|_| RecognitionResult::Error("speech actor offline".to_string()))
+    }
+
+    pub async fn start_test(&self, class: RecipientClass) -> Result<(), String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::StartTest {
+                class,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "speech actor offline".to_string())?;
+
+        reply_rx
+            .await
+            .map_err(|_| "speech actor offline".to_string())?
+    }
+
+    pub async fn stop_test(&self) -> RecognitionResult {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .control_tx
+            .send(ControlCommand::StopTest { reply: reply_tx })
+            .await
+            .is_err()
+        {
+            return RecognitionResult::Error("speech actor offline".to_string());
+        }
+
+        reply_rx
+            .await
+            .unwrap_or_else(|_| RecognitionResult::Error("speech actor offline".to_string()))
+    }
+
+    pub fn subscribe_partials(&self) -> watch::Receiver<Option<String>> {
+        self.partial_rx.clone()
+    }
+
+    pub fn is_session_active(&self) -> bool {
+        self.session_active.load(Ordering::SeqCst)
+    }
+}
+
+async fn run_actor(
+    mut orchestrator: RecognitionOrchestrator,
+    grammar_manager: Arc<GrammarManager>,
+    mut control_rx: mpsc::Receiver<ControlCommand>,
+    mut audio_rx: mpsc::Receiver<Vec<i16>>,
+    partial_tx: watch::Sender<Option<String>>,
+    session_active: Arc<AtomicBool>,
+) {
+    while !control_rx.is_closed() || !audio_rx.is_closed() {
+        tokio::select! {
+            Some(command) = control_rx.recv() => {
+                match command {
+                    ControlCommand::Press { context, reply } => {
+                        let outcome = match context.recipient_class() {
+                            Some(recipient_class) => {
+                                let grammar_json = grammar_manager
+                                    .get_grammar_json(recipient_class)
+                                    .to_string();
+                                match orchestrator.on_ptt_start_async(recipient_class, grammar_json).await {
+                                    Ok(()) => {
+                                        session_active.store(true, Ordering::SeqCst);
+                                        let _ = partial_tx.send(None);
+                                        PttPressOutcome::SessionStarted { recipient_class }
+                                    }
+                                    Err(error) => {
+                                        session_active.store(false, Ordering::SeqCst);
+                                        PttPressOutcome::Error(error)
+                                    }
+                                }
+                            }
+                            None => {
+                                PttPressOutcome::UnmappedCategory {
+                                    category: context.recipient_category.clone(),
+                                }
+                            }
+                        };
+                        let _ = reply.send(outcome);
+                    }
+                    ControlCommand::Release { reply } => {
+                        let outcome = if !session_active.swap(false, Ordering::SeqCst) {
+                            RecognitionResult::Error("no active recognition session".to_string())
+                        } else {
+                            let result = orchestrator.on_ptt_release_async().await;
+                            let _ = partial_tx.send(None);
+                            result
+                        };
+                        let _ = reply.send(outcome);
+                    }
+                    ControlCommand::StartTest { class, reply } => {
+                        orchestrator.set_agent_fallback_enabled(false);
+                        let grammar_json = grammar_manager.get_grammar_json(class).to_string();
+                        let outcome = orchestrator.on_ptt_start_async(class, grammar_json).await;
+                        if outcome.is_ok() {
+                            session_active.store(true, Ordering::SeqCst);
+                            let _ = partial_tx.send(None);
+                        } else {
+                            orchestrator.set_agent_fallback_enabled(true);
+                            session_active.store(false, Ordering::SeqCst);
+                        }
+                        let _ = reply.send(outcome);
+                    }
+                    ControlCommand::StopTest { reply } => {
+                        let result = if session_active.swap(false, Ordering::SeqCst) {
+                            let result = orchestrator.on_ptt_release_async().await;
+                            orchestrator.set_agent_fallback_enabled(true);
+                            result
+                        } else {
+                            orchestrator.set_agent_fallback_enabled(true);
+                            RecognitionResult::Error("no active recognition session".to_string())
+                        };
+                        let _ = partial_tx.send(None);
+                        let _ = reply.send(result);
+                    }
+                }
+            }
+            Some(samples) = audio_rx.recv() => {
+                if !session_active.load(Ordering::SeqCst) {
+                    continue;
+                }
+                orchestrator.on_audio_chunk_24k_async(&samples).await;
+                let latest_partial = orchestrator.last_partial_text().map(ToString::to_string);
+                let _ = partial_tx.send(latest_partial);
+            }
+            else => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use tokio::sync::mpsc;
+
+    use super::{Dropped, SpeechHandle};
+    use crate::core::intents::catalog::IntentCatalog;
+    use crate::core::speech::grammar::GrammarManager;
+    use crate::core::speech::orchestrator::{FallbackRequest, RecognitionOrchestrator};
+    use crate::core::speech::recipient_resolver::RecipientResolver;
+    use crate::core::speech::{
+        AudioChunk, RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig,
+        SessionHandle,
+    };
+
+    struct SlowBackend {
+        next_handle: AtomicU64,
+        push_delay: Duration,
+    }
+
+    impl SlowBackend {
+        fn new(push_delay: Duration) -> Self {
+            Self {
+                next_handle: AtomicU64::new(1),
+                push_delay,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl RecognizerBackend for SlowBackend {
+        async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+            Ok(SessionHandle::new(
+                self.next_handle.fetch_add(1, Ordering::SeqCst),
+            ))
+        }
+
+        fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+            if !self.push_delay.is_zero() {
+                thread::sleep(self.push_delay);
+            }
+            Ok(())
+        }
+
+        async fn swap_grammar(
+            &self,
+            _session: &SessionHandle,
+            _grammar_json: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+            Ok(String::new())
+        }
+
+        async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+            Ok(RecognitionOutcome::Unknown {
+                raw_text: String::new(),
+            })
+        }
+    }
+
+    fn make_speech_handle(push_delay: Duration) -> SpeechHandle {
+        let catalog = Arc::new(
+            IntentCatalog::load(Path::new("intent_definitions"))
+                .expect("intent catalog should load in repository tests"),
+        );
+        let grammar_manager = Arc::new(GrammarManager::new(catalog.clone()));
+        let resolver = RecipientResolver::load(Path::new("intent_definitions"))
+            .expect("recipient resolver should load in repository tests");
+        let backend: Box<dyn RecognizerBackend> = Box::new(SlowBackend::new(push_delay));
+        let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(8);
+        let orchestrator = RecognitionOrchestrator::with_resolver(
+            catalog,
+            backend,
+            fallback_tx,
+            grammar_manager.clone(),
+            resolver,
+        );
+
+        SpeechHandle::new(orchestrator, grammar_manager)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn push_audio_without_session_returns_no_session() {
+        let speech = make_speech_handle(Duration::from_millis(0));
+        let dropped = speech.push_audio_chunk_24k(&[1, 2, 3, 4]).unwrap_err();
+        assert_eq!(dropped, Dropped::NoSession);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn start_and_stop_test_toggle_session_active() {
+        let speech = make_speech_handle(Duration::from_millis(0));
+
+        assert!(!speech.is_session_active());
+        speech
+            .start_test(RecipientClass::ATC)
+            .await
+            .expect("test session should start");
+        assert!(speech.is_session_active());
+
+        let _ = speech.stop_test().await;
+        assert!(!speech.is_session_active());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn rapid_enqueue_reports_overload_when_actor_queue_is_full() {
+        let speech = make_speech_handle(Duration::from_millis(8));
+        speech
+            .start_test(RecipientClass::ATC)
+            .await
+            .expect("test session should start");
+
+        let mut overloads = 0usize;
+        let chunk = vec![123_i16; 960];
+        for _ in 0..2_000 {
+            match speech.push_audio_chunk_24k(&chunk) {
+                Ok(()) | Err(Dropped::NoSession) => {}
+                Err(Dropped::Overloaded) => overloads += 1,
+                Err(Dropped::Closed) => break,
+            }
+            if overloads > 0 {
+                break;
+            }
+        }
+
+        let _ = speech.stop_test().await;
+        assert!(
+            overloads > 0,
+            "expected at least one overloaded enqueue under rapid burst"
+        );
+    }
+}

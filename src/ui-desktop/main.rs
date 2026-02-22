@@ -18,15 +18,16 @@ use audio::{
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{
     api::build_unified_state,
+    contracts::{ToolRequest, CONTRACT_VERSION},
     intents::catalog::{IntentCatalog, IntentEntry},
     runtime::AudioPlaybackSink,
     speech::{
+        actor::{Dropped as SpeechDropped, SpeechHandle},
         fallback::{AgentFallbackSender, DEFAULT_AGENT_URL},
         grammar::{GrammarManager, GrammarTokens},
-        ingest_worker::AudioIngestWorker,
         recipient_resolver::RecipientResolver,
         orchestrator::{FallbackRequest, RecognitionOrchestrator, RecognitionResult},
-        pipeline::{IntentRecognitionPipeline, PttPressOutcome, PttReleaseOutcome},
+        pipeline::PttPressOutcome,
         RecipientClass,
     },
     world_model::{ActiveTx, WorldModel},
@@ -100,7 +101,7 @@ struct AppState {
     _core_runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
     agent_connected: Arc<AtomicBool>,
-    _intent_pipeline: Arc<IntentRecognitionPipeline>,
+    speech_handle: Arc<SpeechHandle>,
     intent_catalog: Arc<IntentCatalog>,
     session_owner: Arc<Mutex<SessionOwner>>,
     /// Monotonically increasing counter — each test session gets a unique generation.
@@ -548,7 +549,7 @@ async fn run_ptt_smoke(
         channel,
         hold_ms,
         elapsed_ms: started.elapsed().as_millis() as u64,
-        session_active_after_release: state._intent_pipeline.is_session_active(),
+        session_active_after_release: state.speech_handle.is_session_active(),
     })
 }
 
@@ -711,64 +712,38 @@ async fn start_test_recognition(
     app: AppHandle,
     class: RecipientClass,
 ) -> Result<(), String> {
-    // 1–3. Acquire session, clean up stale, configure orchestrator.
-    //       All in spawn_blocking because Vosk backend uses blocking_send/blocking_recv.
-    let session_owner_ref = state.session_owner.clone();
-    let pipeline_ref = state._intent_pipeline.clone();
-    let audio_capture_ref = state.audio_capture.clone();
-    let grammar_json = state
-        ._intent_pipeline
-        .grammar_manager()
-        .get_grammar_json(class)
-        .to_string();
-
-    tokio::task::spawn_blocking(move || {
-        // Acquire session owner (auto-cleanup stale test session if needed)
-        {
-            let stale = {
-                let owner = session_owner_ref.lock();
-                match *owner {
-                    SessionOwner::Idle => false,
-                    SessionOwner::Test(stale_class) => {
-                        log::warn!("[TestRecognition] Cleaning up stale test session: {:?}", stale_class);
-                        true
-                    }
-                    ref other => {
-                        return Err(format!("Cannot start test: session owned by {:?}", other));
-                    }
-                }
-                // lock dropped here
-            };
-
-            if stale {
-                // Clean up the stale session with lock NOT held, matching
-                // stop_test_recognition's lock ordering (audio/pipeline before orchestrator).
-                audio_capture_ref.on_ptt_release();
-                pipeline_ref.session_active().store(false, Ordering::SeqCst);
-                let mut orch = pipeline_ref.orchestrator().lock();
-                let _ = orch.on_ptt_release();
-                orch.set_agent_fallback_enabled(true);
-                drop(orch);
+    let stale = {
+        let owner = state.session_owner.lock();
+        match *owner {
+            SessionOwner::Idle => false,
+            SessionOwner::Test(stale_class) => {
+                log::warn!(
+                    "[TestRecognition] Cleaning up stale test session: {:?}",
+                    stale_class
+                );
+                true
             }
-
-            *session_owner_ref.lock() = SessionOwner::Test(class);
+            ref other => {
+                return Err(format!("Cannot start test: session owned by {:?}", other));
+            }
         }
+    };
 
-        // Configure orchestrator for test mode
-        let mut orch = pipeline_ref.orchestrator().lock();
-        orch.set_agent_fallback_enabled(false);
-        orch.on_ptt_start(class, grammar_json).map_err(|e| {
-            *session_owner_ref.lock() = SessionOwner::Idle;
-            format!("Failed to start recognition: {e}")
-        })
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking join error: {e}"))??;
+    if stale {
+        state.audio_capture.on_ptt_release();
+        state.test_session_generation.fetch_add(1, Ordering::SeqCst);
+        let _ = state.speech_handle.stop_test().await;
+    }
 
-    // 4. Start audio capture (ensure running, then gate mic input)
+    *state.session_owner.lock() = SessionOwner::Test(class);
+
+    if let Err(error) = state.speech_handle.start_test(class).await {
+        *state.session_owner.lock() = SessionOwner::Idle;
+        return Err(format!("Failed to start recognition: {error}"));
+    }
+
+    // Start audio capture (ensure running, then gate mic input)
     if !state.audio_capture.is_running() {
-        // Convert any error to String in a tight scope so the non-Send
-        // Box<dyn StdError> is dropped before the first .await below.
         let capture_err: Option<String> = state
             .audio_capture
             .start(None)
@@ -776,51 +751,33 @@ async fn start_test_recognition(
             .map(|e| format!("Failed to start audio capture: {e}"));
 
         if let Some(error_msg) = capture_err {
-            // Roll back session owner on failure — must use spawn_blocking because
-            // on_ptt_release() internally calls blocking_send (Vosk backend).
-            let pipeline_for_rollback = state._intent_pipeline.clone();
-            tokio::task::spawn_blocking(move || {
-                pipeline_for_rollback.orchestrator().lock().on_ptt_release();
-            })
-            .await
-            .ok();
+            let _ = state.speech_handle.stop_test().await;
             *state.session_owner.lock() = SessionOwner::Idle;
             return Err(error_msg);
         }
     }
-    let _preroll_samples = state.audio_capture.on_ptt_press();
+    let preroll_samples = state.audio_capture.on_ptt_press();
+    if !preroll_samples.is_empty() {
+        let _ = state.speech_handle.push_audio_chunk_24k(&preroll_samples);
+    }
 
-    // 5. Set pipeline session active for chunk forwarding
-    state
-        ._intent_pipeline
-        .session_active()
-        .store(true, Ordering::SeqCst);
-
-    // 6. Spawn direct audio-to-orchestrator loop on a dedicated OS thread.
-    //    Test mode bypasses the bridge entirely — audio flows directly from
-    //    AudioCapture → orchestrator.on_audio_chunk_24k(). No Agent Service needed.
-    //    Must be a std::thread (not tokio task) because the orchestrator internally
-    //    calls VoskInProcess methods that use blocking_send/blocking_recv.
+    // Spawn direct audio-to-speech actor loop.
     let generation = state
         .test_session_generation
         .fetch_add(1, Ordering::SeqCst)
         + 1;
     let generation_ref = state.test_session_generation.clone();
     let audio_capture_for_test = state.audio_capture.clone();
-    let pipeline_for_audio = state._intent_pipeline.clone();
-    let rt_handle = tokio::runtime::Handle::current();
-    let spawn_result = std::thread::Builder::new()
-        .name(format!("test-audio-gen{generation}"))
-        .spawn(move || {
+    let speech_handle_for_audio = state.speech_handle.clone();
+    tauri::async_runtime::spawn(async move {
             log::info!("[TestRecognition:gen={generation}] Audio producer started");
             let mut chunk_count: u64 = 0;
             loop {
-                // Check if this producer is still current (not superseded by a newer session).
                 if generation_ref.load(Ordering::SeqCst) != generation {
                     log::info!("[TestRecognition:gen={generation}] Superseded by newer session, exiting after {chunk_count} chunks");
                     break;
                 }
-                let chunk = rt_handle.block_on(audio_capture_for_test.recv_chunk());
+                let chunk = audio_capture_for_test.recv_chunk().await;
                 let Some(audio_chunk) = chunk else {
                     log::info!("[TestRecognition:gen={generation}] Channel closed after {chunk_count} chunks");
                     break;
@@ -832,42 +789,24 @@ async fn start_test_recognition(
                         audio_chunk.len()
                     );
                 }
-                pipeline_for_audio.on_audio_chunk_24k(&audio_chunk);
+                let _ = speech_handle_for_audio.push_audio_chunk_24k(&audio_chunk);
             }
             log::info!("[TestRecognition:gen={generation}] Audio producer exited (total chunks: {chunk_count})");
-        });
+    });
 
-    if let Err(spawn_error) = spawn_result {
-        // Thread creation failed — roll back the session so it doesn't stay stuck.
-        state
-            ._intent_pipeline
-            .session_active()
-            .store(false, Ordering::SeqCst);
-        let pipeline_for_rollback = state._intent_pipeline.clone();
-        tokio::task::spawn_blocking(move || {
-            pipeline_for_rollback.orchestrator().lock().on_ptt_release();
-        })
-        .await
-        .ok();
-        *state.session_owner.lock() = SessionOwner::Idle;
-        return Err(format!("Failed to spawn audio producer thread: {spawn_error}"));
-    }
-
-    // 7. Spawn partial polling task
-    let pipeline = state._intent_pipeline.clone();
+    // Spawn partial update task
+    let mut partial_rx = state.speech_handle.subscribe_partials();
     let app_handle = app.clone();
     let owner_ref = state.session_owner.clone();
     tauri::async_runtime::spawn(async move {
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             if !matches!(*owner_ref.lock(), SessionOwner::Test(_)) {
                 break;
             }
-            let partial = pipeline
-                .orchestrator()
-                .lock()
-                .last_partial_text()
-                .map(|s| s.to_string());
+            if partial_rx.changed().await.is_err() {
+                break;
+            }
+            let partial = partial_rx.borrow().clone();
             if let Some(text) = partial {
                 let _ = app_handle.emit("test-recognition-partial", &text);
             }
@@ -881,8 +820,6 @@ async fn start_test_recognition(
 async fn stop_test_recognition(
     state: State<'_, AppState>,
 ) -> Result<TestRecognitionResult, String> {
-    // 1. Verify test session is active and atomically claim it (set Idle under lock)
-    //    to prevent a concurrent call from double-finalizing.
     let class = {
         let mut owner = state.session_owner.lock();
         match *owner {
@@ -894,35 +831,13 @@ async fn stop_test_recognition(
         }
     };
 
-    // 2. Stop audio capture and deactivate pipeline session.
-    //    This breaks the audio producer loop (recv_chunk returns None or owner check fails).
     state.audio_capture.on_ptt_release();
-    // Bump generation counter so the audio producer thread exits faster
-    // (it checks this on each iteration before blocking on recv_chunk).
     state.test_session_generation.fetch_add(1, Ordering::SeqCst);
 
-    // 3. Deactivate pipeline session
-    state
-        ._intent_pipeline
-        .session_active()
-        .store(false, Ordering::SeqCst);
-
-    // 4. Release session owner BEFORE spawn_blocking to prevent TOCTOU:
-    //    a concurrent start_test_recognition could race the owner check
-    //    while we are blocked in spawn_blocking below.
     *state.session_owner.lock() = SessionOwner::Idle;
 
-    // 5. Get recognition result and re-enable agent fallback (spawn_blocking: Vosk uses blocking channels)
-    let pipeline_for_stop = state._intent_pipeline.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let mut orch = pipeline_for_stop.orchestrator().lock();
-        let result = orch.on_ptt_release();
-        log::info!("[TestRecognition] Recognition result: {:?}", result);
-        orch.set_agent_fallback_enabled(true);
-        result
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking join error: {e}"))?;
+    let result = state.speech_handle.stop_test().await;
+    log::info!("[TestRecognition] Recognition result: {:?}", result);
 
     Ok(recognition_result_to_dto(result, class))
 }
@@ -1080,63 +995,37 @@ async fn test_recognition_with_wav(
         .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
         .collect();
 
-    // 3. Acquire session + run recognition in spawn_blocking
-    //    (Vosk backend uses blocking_send/blocking_recv which panic on the tokio runtime)
-    let pipeline = state._intent_pipeline.clone();
-    let session_owner = state.session_owner.clone();
-
-    let grammar_json = state
-        ._intent_pipeline
-        .grammar_manager()
-        .get_grammar_json(class)
-        .to_string();
-
-    let result = tokio::task::spawn_blocking(move || {
-        // Acquire session (must be idle or stale test)
-        {
-            let mut owner = session_owner.lock();
-            match *owner {
-                SessionOwner::Idle => {}
-                SessionOwner::Test(_) => {
-                    log::warn!("[TestRecognition:WAV] Cleaning up stale test session");
-                    let mut orch = pipeline.orchestrator().lock();
-                    let _ = orch.on_ptt_release();
-                    orch.set_agent_fallback_enabled(true);
-                }
-                ref other => {
-                    return Err(format!("Cannot test: session owned by {:?}", other));
-                }
+    // 3. Acquire test session + run recognition through speech actor
+    {
+        let mut owner = state.session_owner.lock();
+        match *owner {
+            SessionOwner::Idle => {}
+            SessionOwner::Test(_) => {
+                log::warn!("[TestRecognition:WAV] Cleaning up stale test session");
             }
-            *owner = SessionOwner::Test(class);
+            ref other => {
+                return Err(format!("Cannot test: session owned by {:?}", other));
+            }
         }
+        *owner = SessionOwner::Test(class);
+    }
 
-        // Run recognition: start session → feed audio in chunks → finalize
-        let mut orch = pipeline.orchestrator().lock();
-        orch.set_agent_fallback_enabled(false);
-        if let Err(e) = orch.on_ptt_start(class, grammar_json) {
-            *session_owner.lock() = SessionOwner::Idle;
-            return Err(format!("Failed to start recognition: {e}"));
-        }
+    if let Err(error) = state.speech_handle.start_test(class).await {
+        *state.session_owner.lock() = SessionOwner::Idle;
+        return Err(format!("Failed to start recognition: {error}"));
+    }
 
-        // Feed audio in ~40ms chunks (960 samples at 24kHz), matching real-time behavior
-        let chunk_size = 960;
-        for chunk in samples.chunks(chunk_size) {
-            orch.on_audio_chunk_24k(chunk);
-        }
+    let chunk_size = 960;
+    for chunk in samples.chunks(chunk_size) {
+        let _ = state.speech_handle.push_audio_chunk_24k(chunk);
+    }
 
-        let result = orch.on_ptt_release();
-        log::info!(
-            "[TestRecognition:WAV] fixture={fixture_name} class={class:?} result={result:?}"
-        );
-        orch.set_agent_fallback_enabled(true);
+    let result = state.speech_handle.stop_test().await;
+    log::info!(
+        "[TestRecognition:WAV] fixture={fixture_name} class={class:?} result={result:?}"
+    );
 
-        // Release session owner
-        *session_owner.lock() = SessionOwner::Idle;
-
-        Ok(result)
-    })
-    .await
-    .map_err(|e| format!("spawn_blocking join error: {e}"))??;
+    *state.session_owner.lock() = SessionOwner::Idle;
 
     Ok(recognition_result_to_dto(result, class))
 }
@@ -1375,13 +1264,7 @@ fn main() {
                 Arc::clone(&grammar_manager),
                 recipient_resolver,
             );
-            let intent_pipeline = Arc::new(IntentRecognitionPipeline::new(orchestrator, grammar_manager));
-            let audio_ingest_worker = Arc::new(AudioIngestWorker::new(25, {
-                let pipeline_for_chunks = intent_pipeline.clone();
-                move |samples: &[i16]| {
-                    pipeline_for_chunks.on_audio_chunk_24k(samples);
-                }
-            }));
+            let speech_handle = Arc::new(SpeechHandle::new(orchestrator, grammar_manager));
 
             match settings::get_settings() {
                 Ok(saved_settings) => {
@@ -1431,11 +1314,20 @@ fn main() {
             let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));
 
             {
-                let audio_ingest_worker_for_observer = audio_ingest_worker.clone();
+                let speech_handle_for_observer = speech_handle.clone();
                 tauri::async_runtime::block_on(async {
                     let mut client = bridge_client.lock().await;
                     client.set_chunk_observer(Some(Arc::new(move |samples: &[i16]| {
-                        audio_ingest_worker_for_observer.enqueue(samples);
+                        match speech_handle_for_observer.push_audio_chunk_24k(samples) {
+                            Ok(()) => {}
+                            Err(SpeechDropped::NoSession) => {}
+                            Err(SpeechDropped::Overloaded) => {
+                                log::warn!("[speech] actor audio queue overloaded; dropping chunk");
+                            }
+                            Err(SpeechDropped::Closed) => {
+                                log::warn!("[speech] actor offline; dropping chunk");
+                            }
+                        }
                     })));
                 });
             }
@@ -1477,8 +1369,7 @@ fn main() {
             let world_model_for_ptt = world_model.clone();
             let core_runtime_for_ptt = core_runtime.clone();
             let active_tx_for_ptt = active_tx_tx.clone();
-            let intent_pipeline_for_ptt = intent_pipeline.clone();
-            let audio_ingest_worker_for_ptt = audio_ingest_worker.clone();
+            let speech_handle_for_ptt = speech_handle.clone();
             let session_owner_for_ptt = session_owner.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -1558,7 +1449,6 @@ fn main() {
 
                             // Drain stale audio chunks before capturing preroll
                             audio_capture_for_ptt.drain_pending_chunks().await;
-                            audio_ingest_worker_for_ptt.flush();
                             let preroll_samples = audio_capture_for_ptt.on_ptt_press();
                             let ptt_start_ms = utc_timestamp_epoch_ms();
                             let preroll: Vec<u8> =
@@ -1659,13 +1549,8 @@ fn main() {
                             }
 
                             // Start Vosk session for all channels that have a radio context.
-                            // spawn_blocking: Vosk backend uses blocking_send/blocking_recv.
                             if let Some(ref rctx) = radio_ctx {
-                                let pipeline_for_press = intent_pipeline_for_ptt.clone();
-                                let rctx_owned = rctx.clone();
-                                let press_outcome = tokio::task::spawn_blocking(move || {
-                                    pipeline_for_press.on_press(&rctx_owned)
-                                }).await.unwrap_or_else(|e| PttPressOutcome::Error(format!("spawn_blocking: {e}")));
+                                let press_outcome = speech_handle_for_ptt.press(rctx.clone()).await;
                                 match press_outcome {
                                     PttPressOutcome::SessionStarted { recipient_class } => {
                                         log::info!(
@@ -1690,7 +1575,7 @@ fn main() {
 
                             // Feed preroll samples to Vosk so early speech is not lost
                             if radio_ctx.is_some() && !preroll_samples.is_empty() {
-                                audio_ingest_worker_for_ptt.enqueue(&preroll_samples);
+                                let _ = speech_handle_for_ptt.push_audio_chunk_24k(&preroll_samples);
                             }
 
                             // Start audio capture producer (feeds Vosk via chunk_observer)
@@ -1778,15 +1663,7 @@ fn main() {
                             };
 
                             if !remaining_samples.is_empty() {
-                                audio_ingest_worker_for_ptt.enqueue(&remaining_samples);
-                                if !audio_ingest_worker_for_ptt
-                                    .wait_until_idle(Duration::from_millis(250))
-                                {
-                                    log::warn!(
-                                        "[{}] Audio ingest worker did not drain before release",
-                                        utc_timestamp_ms()
-                                    );
-                                }
+                                let _ = speech_handle_for_ptt.push_audio_chunk_24k(&remaining_samples);
                             }
 
                             // Resolve release context for all channels
@@ -1824,35 +1701,80 @@ fn main() {
                             };
 
                             if let Some((radio_ctx, validation_ctx)) = release_ctx {
-                                // spawn_blocking: Vosk backend uses blocking_send/blocking_recv.
-                                let pipeline_for_release = intent_pipeline_for_ptt.clone();
-                                let runtime_for_release = core_runtime_for_ptt.clone();
-                                let release_outcome = tokio::task::spawn_blocking(move || {
-                                    let mut runtime = runtime_for_release.blocking_write();
-                                    pipeline_for_release.on_release(&radio_ctx, &mut runtime, &validation_ctx)
-                                }).await.unwrap_or_else(|e| PttReleaseOutcome::Error(format!("spawn_blocking: {e}")));
-                                match release_outcome {
-                                    PttReleaseOutcome::Dispatched { intent_id, executed, blocked_reason } => {
-                                        if executed {
+                                let result = speech_handle_for_ptt.release().await;
+                                match &result {
+                                    RecognitionResult::Dispatched { intent_id, .. }
+                                    | RecognitionResult::DispatchedWithParameter { intent_id, .. }
+                                    | RecognitionResult::DispatchedStructured { intent_id, .. } => {
+                                        let mut payload = serde_json::Map::new();
+                                        if let Some(recipient) = radio_ctx.recipient.as_ref() {
+                                            payload.insert("recipient".to_string(), json!(recipient));
+                                        }
+
+                                        match &result {
+                                            RecognitionResult::DispatchedWithParameter { parameter, .. } => {
+                                                payload.insert("parameter".to_string(), json!(parameter));
+                                            }
+                                            RecognitionResult::DispatchedStructured { resolved_class, command, .. } => {
+                                                payload.insert("recipient".to_string(), json!(resolved_class.to_string()));
+                                                if let Some(token) = &command.recipient_token {
+                                                    payload.insert("recipient_token".to_string(), json!(token));
+                                                }
+                                                if let Some(sender) = &command.sender_token {
+                                                    payload.insert("sender".to_string(), json!(sender));
+                                                }
+                                                if let Some(cue) = &command.cue {
+                                                    payload.insert("cue".to_string(), json!(cue));
+                                                }
+                                                payload.insert("command_phrase".to_string(), json!(command.command_phrase));
+                                                if !command.appendices.is_empty() {
+                                                    let appendices: Vec<_> = command.appendices.iter().map(|a| {
+                                                        json!({ "introducer": a.introducer, "value": a.value })
+                                                    }).collect();
+                                                    payload.insert("appendices".to_string(), json!(appendices));
+                                                }
+                                                payload.insert("raw_text".to_string(), json!(command.raw_text));
+                                            }
+                                            _ => {}
+                                        }
+
+                                        let request = ToolRequest {
+                                            version: CONTRACT_VERSION.to_string(),
+                                            intent: intent_id.clone(),
+                                            payload: if payload.is_empty() {
+                                                None
+                                            } else {
+                                                Some(serde_json::Value::Object(payload))
+                                            },
+                                            context_id: "cli".to_string(),
+                                            trace_id: None,
+                                            timestamp: None,
+                                        };
+
+                                        let mut runtime = core_runtime_for_ptt.write().await;
+                                        let response = runtime.process_tool_request(&validation_ctx, request);
+                                        drop(runtime);
+
+                                        if response.executed {
                                             log::info!(
                                                 "[{}] Vosk dispatched: {intent_id}",
                                                 utc_timestamp_ms()
                                             );
                                         } else {
                                             log::warn!(
-                                                "[{}] Vosk blocked: {intent_id} ({blocked_reason:?})",
-                                                utc_timestamp_ms()
+                                                "[{}] Vosk blocked: {intent_id} ({:?})",
+                                                utc_timestamp_ms(),
+                                                response.blocked_reason
                                             );
                                         }
                                     }
-                                    PttReleaseOutcome::Fallback => {
+                                    RecognitionResult::Fallback => {
                                         log::info!(
                                             "[{}] Vosk fallback triggered",
                                             utc_timestamp_ms()
                                         );
                                     }
-                                    PttReleaseOutcome::NoSession => {}
-                                    PttReleaseOutcome::Error(msg) => {
+                                    RecognitionResult::Error(msg) => {
                                         log::warn!(
                                             "[{}] Vosk error: {msg}",
                                             utc_timestamp_ms()
@@ -1946,7 +1868,7 @@ fn main() {
                 _core_runtime: core_runtime,
                 world_model,
                 agent_connected,
-                _intent_pipeline: intent_pipeline,
+                speech_handle,
                 intent_catalog: catalog_for_state,
                 session_owner: session_owner.clone(),
                 test_session_generation: Arc::new(AtomicU64::new(0)),

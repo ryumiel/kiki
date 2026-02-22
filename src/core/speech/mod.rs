@@ -5,6 +5,7 @@
 //! along with all necessary types for audio input, session management, and recognition outcomes.
 
 pub mod audio_buffer;
+pub mod actor;
 pub mod command_parser;
 pub mod fallback;
 pub mod grammar;
@@ -19,6 +20,7 @@ pub mod worker;
 pub mod integration_tests;
 
 use std::fmt;
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -216,7 +218,8 @@ impl fmt::Display for RecognitionOutcome {
 ///
 /// # Thread Safety
 /// Implementations must be `Send + 'static` to work across async boundaries.
-pub trait RecognizerBackend: Send + 'static {
+#[async_trait]
+pub trait RecognizerBackend: Send + Sync + 'static {
     /// Start a new recognition session.
     ///
     /// # Arguments
@@ -225,7 +228,7 @@ pub trait RecognizerBackend: Send + 'static {
     /// # Returns
     /// * `Ok(SessionHandle)` - Opaque handle for subsequent audio pushes
     /// * `Err(String)` - Error message if session cannot be created
-    fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String>;
+    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String>;
 
     /// Push an audio chunk to an active session.
     ///
@@ -251,7 +254,8 @@ pub trait RecognizerBackend: Send + 'static {
     /// # Returns
     /// * `Ok(())` - Grammar swapped successfully
     /// * `Err(String)` - Error (e.g., session not found, backend does not support swap)
-    fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String>;
+    async fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str)
+        -> Result<(), String>;
 
     /// Get the current partial (in-progress) recognition result for a session.
     ///
@@ -265,7 +269,7 @@ pub trait RecognizerBackend: Send + 'static {
     /// # Returns
     /// * `Ok(String)` - Current partial transcript (empty if nothing recognised yet)
     /// * `Err(String)` - Error (e.g., session not found)
-    fn partial_result(&self, session: &SessionHandle) -> Result<String, String>;
+    async fn partial_result(&self, session: &SessionHandle) -> Result<String, String>;
 
     /// End a session and retrieve the recognition result.
     ///
@@ -275,7 +279,7 @@ pub trait RecognizerBackend: Send + 'static {
     /// # Returns
     /// * `Ok(RecognitionOutcome)` - Final recognition result
     /// * `Err(String)` - Error (e.g., session not found)
-    fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
+    async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
 }
 
 /// Create the default speech recognition backend.

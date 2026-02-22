@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::future::Future;
 
 use log::{error, warn};
 use tokio::sync::mpsc;
@@ -152,7 +153,16 @@ impl RecognitionOrchestrator {
         recipient_class: RecipientClass,
         grammar_json: String,
     ) -> Result<(), String> {
+        block_on_sync(self.on_ptt_start_async(recipient_class, grammar_json))
+    }
+
+    pub async fn on_ptt_start_async(
+        &mut self,
+        recipient_class: RecipientClass,
+        grammar_json: String,
+    ) -> Result<(), String> {
         self.start_session_internal(recipient_class, grammar_json, false)
+            .await
     }
 
     /// Start a recognition session using the universal grammar.
@@ -166,25 +176,33 @@ impl RecognitionOrchestrator {
         &mut self,
         fallback_class: RecipientClass,
     ) -> Result<(), String> {
-        let grammar_json = self.grammar_manager.get_universal_grammar_json().to_string();
-        self.start_session_internal(fallback_class, grammar_json, true)
+        block_on_sync(self.on_ptt_start_universal_async(fallback_class))
     }
 
-    fn start_session_internal(
+    pub async fn on_ptt_start_universal_async(
+        &mut self,
+        fallback_class: RecipientClass,
+    ) -> Result<(), String> {
+        let grammar_json = self.grammar_manager.get_universal_grammar_json().to_string();
+        self.start_session_internal(fallback_class, grammar_json, true)
+            .await
+    }
+
+    async fn start_session_internal(
         &mut self,
         recipient_class: RecipientClass,
         grammar_json: String,
         universal_mode: bool,
     ) -> Result<(), String> {
         self.last_partial_text = None;
-        self.drop_active_session();
+        self.drop_active_session().await;
 
         let session_id = Uuid::new_v4().to_string();
         let handle = self.backend.start_session(SessionConfig {
             grammar_id: recipient_class,
             session_id: session_id.clone(),
             grammar_json,
-        })?;
+        }).await?;
 
         self.active_session = Some(ActiveSession {
             handle,
@@ -203,6 +221,10 @@ impl RecognitionOrchestrator {
     }
 
     pub fn on_audio_chunk_24k(&mut self, samples: &[i16]) {
+        block_on_sync(self.on_audio_chunk_24k_async(samples));
+    }
+
+    pub async fn on_audio_chunk_24k_async(&mut self, samples: &[i16]) {
         let Some(session) = self.active_session.as_mut() else {
             return;
         };
@@ -240,11 +262,15 @@ impl RecognitionOrchestrator {
 
         if should_poll && should_check_partial {
             session.chunks_since_poll = 0;
-            self.check_partial_result();
+            self.check_partial_result().await;
         }
     }
 
     pub fn on_ptt_release(&mut self) -> RecognitionResult {
+        block_on_sync(self.on_ptt_release_async())
+    }
+
+    pub async fn on_ptt_release_async(&mut self) -> RecognitionResult {
         self.last_partial_text = None;
 
         let Some(session) = self.active_session.take() else {
@@ -263,13 +289,19 @@ impl RecognitionOrchestrator {
         match stage {
             RecognitionStage::AwaitingSwap { .. } => {
                 // PTT released before stabilisation — fall back to normal flow.
-                self.finalize_command_session(handle, context, &mut audio_buffer, universal_mode)
+                self
+                    .finalize_command_session(handle, context, &mut audio_buffer, universal_mode)
+                    .await
             }
             RecognitionStage::Command => {
-                self.finalize_command_session(handle, context, &mut audio_buffer, universal_mode)
+                self
+                    .finalize_command_session(handle, context, &mut audio_buffer, universal_mode)
+                    .await
             }
             RecognitionStage::Parameter { intent_id } => {
-                self.finalize_parameter_session(handle, context, &mut audio_buffer, intent_id)
+                self
+                    .finalize_parameter_session(handle, context, &mut audio_buffer, intent_id)
+                    .await
             }
         }
     }
@@ -280,7 +312,7 @@ impl RecognitionOrchestrator {
 
     /// Poll the backend for a partial result and, if it matches a parameterized
     /// intent, advance the stage machine toward AwaitingSwap / Parameter.
-    fn check_partial_result(&mut self) {
+    async fn check_partial_result(&mut self) {
         let Some(session) = self.active_session.as_mut() else {
             return;
         };
@@ -290,7 +322,7 @@ impl RecognitionOrchestrator {
             return;
         }
 
-        let partial = match self.backend.partial_result(&session.handle) {
+        let partial = match self.backend.partial_result(&session.handle).await {
             Ok(text) => text,
             Err(err) => {
                 warn!("[speech::orchestrator] partial_result failed: {err}");
@@ -349,7 +381,7 @@ impl RecognitionOrchestrator {
                     match grammar_json {
                         Some(json) => {
                             // Swap the grammar on the backend.
-                            match self.backend.swap_grammar(&session.handle, json) {
+                            match self.backend.swap_grammar(&session.handle, json).await {
                                 Ok(()) => {
                                     session.stage = RecognitionStage::Parameter {
                                         intent_id: intent_id.clone(),
@@ -389,14 +421,14 @@ impl RecognitionOrchestrator {
     /// [`parse_command`] and the recipient token is resolved via
     /// [`RecipientResolver`] before catalog lookup, enabling class-agnostic
     /// structured commands ("awacs bogey dope", "texaco request fuel", etc.).
-    fn finalize_command_session(
+    async fn finalize_command_session(
         &mut self,
         handle: SessionHandle,
         context: FallbackContext,
         audio_buffer: &mut AudioDualBuffer,
         universal_mode: bool,
     ) -> RecognitionResult {
-        let outcome = match self.backend.end_session(handle) {
+        let outcome = match self.backend.end_session(handle).await {
             Ok(outcome) => outcome,
             Err(err) => {
                 error!("[speech::orchestrator] end_session failed: {err}");
@@ -537,14 +569,14 @@ impl RecognitionOrchestrator {
 
     /// Finalise a two-stage parameter session, combining stage-1 intent with
     /// stage-2 recognised parameter text.
-    fn finalize_parameter_session(
+    async fn finalize_parameter_session(
         &mut self,
         handle: SessionHandle,
         context: FallbackContext,
         audio_buffer: &mut AudioDualBuffer,
         intent_id: String,
     ) -> RecognitionResult {
-        let outcome = match self.backend.end_session(handle) {
+        let outcome = match self.backend.end_session(handle).await {
             Ok(outcome) => outcome,
             Err(err) => {
                 error!("[speech::orchestrator] end_session (parameter stage) failed: {err}");
@@ -591,12 +623,12 @@ impl RecognitionOrchestrator {
         }
     }
 
-    fn drop_active_session(&mut self) {
+    async fn drop_active_session(&mut self) {
         let Some(session) = self.active_session.take() else {
             return;
         };
 
-        if let Err(err) = self.backend.end_session(session.handle) {
+        if let Err(err) = self.backend.end_session(session.handle).await {
             warn!("[speech::orchestrator] failed to drop stale session: {err}");
         }
     }
@@ -619,6 +651,21 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn block_on_sync<F>(future: F) -> F::Output
+where
+    F: Future,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        tokio::task::block_in_place(|| handle.block_on(future))
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build orchestrator runtime")
+            .block_on(future)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -628,6 +675,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use async_trait::async_trait;
 
     struct MockState {
         next_handle: AtomicU64,
@@ -653,8 +701,9 @@ mod tests {
         state: Arc<MockState>,
     }
 
+    #[async_trait]
     impl RecognizerBackend for MockBackend {
-        fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+        async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
             Ok(SessionHandle::new(
                 self.state.next_handle.fetch_add(1, Ordering::SeqCst),
             ))
@@ -664,7 +713,7 @@ mod tests {
             Ok(())
         }
 
-        fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String> {
+        async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String> {
             self.state.end_calls.lock().unwrap().push(session);
             self.state
                 .outcomes
@@ -678,7 +727,7 @@ mod tests {
                 })
         }
 
-        fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+        async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
             Ok(self
                 .state
                 .partial_results
@@ -688,7 +737,7 @@ mod tests {
                 .unwrap_or_default())
         }
 
-        fn swap_grammar(
+        async fn swap_grammar(
             &self,
             _session: &SessionHandle,
             _grammar_json: &str,
@@ -1928,5 +1977,71 @@ mod tests {
                 "expected RecognitionResult::Dispatched with intent_id and raw_transcript, got: {other:?}"
             ),
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn async_api_dispatches_resolved_intent() {
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "ignored-by-orchestrator".to_string(),
+            confidence: 0.99,
+            raw_text: "request takeoff".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+        orchestrator
+            .on_ptt_start_async(
+                RecipientClass::ATC,
+                "[\"request takeoff\",\"[unk]\"]".to_string(),
+            )
+            .await
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k_async(&[0_i16; 960]).await;
+
+        let result = orchestrator.on_ptt_release_async().await;
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::Dispatched { intent_id, .. }
+                    if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"
+            ),
+            "expected async API to dispatch resolved intent, got: {result:?}"
+        );
+        assert!(fallback_rx.try_recv().is_err(), "fallback should stay empty");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn async_ptt_start_replaces_prior_session_cleanly() {
+        let state = Arc::new(MockState::new(vec![
+            Ok(RecognitionOutcome::Unknown {
+                raw_text: "stale".to_string(),
+            }),
+            Ok(RecognitionOutcome::Unknown {
+                raw_text: "current".to_string(),
+            }),
+        ]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+
+        orchestrator
+            .on_ptt_start_async(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .await
+            .expect("first session should start");
+        orchestrator
+            .on_ptt_start_async(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .await
+            .expect("second session should start");
+
+        let calls = state.end_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "stale session should be ended once");
     }
 }
