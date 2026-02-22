@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::core::speech::callsign::{normalize_callsign, suffix_to_spoken_tokens};
 use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::grammar::{build_radio_session_grammar_json, GrammarManager};
 use crate::core::speech::RecipientClass;
@@ -38,34 +39,64 @@ pub fn build_radio_session_start_config(
     }
     dedupe_preserve_order(&mut message_phrases);
 
-    let mut recipient_tokens: Vec<String> = context
+    let mut parser_recipient_tokens: Vec<String> = context
         .recipients_on_frequency
         .iter()
-        .map(|(callsign, _)| derive_callsign_token(callsign))
+        .map(|(callsign, _)| normalize_callsign(callsign).base_token)
         .filter(|token| !token.is_empty())
         .collect();
-    dedupe_preserve_order(&mut recipient_tokens);
+    dedupe_preserve_order(&mut parser_recipient_tokens);
 
-    let mut known_recipients = recipient_tokens.clone();
+    let mut grammar_recipient_prefixes = parser_recipient_tokens.clone();
+    for (callsign, _) in &context.recipients_on_frequency {
+        let parts = normalize_callsign(callsign);
+        if parts.base_token.is_empty() {
+            continue;
+        }
+        if let Some(suffix) = parts.suffix {
+            let spoken_suffix = suffix_to_spoken_tokens(&suffix).join(" ");
+            if !spoken_suffix.is_empty() {
+                grammar_recipient_prefixes.push(format!("{} {}", parts.base_token, spoken_suffix));
+            }
+        }
+    }
+    dedupe_preserve_order(&mut grammar_recipient_prefixes);
+
+    let mut known_recipients = parser_recipient_tokens;
     known_recipients.extend(known_recipient_tokens.iter().cloned());
     dedupe_preserve_order(&mut known_recipients);
 
-    let sender_tokens = context
-        .player_callsign
-        .as_deref()
-        .map(derive_callsign_token)
-        .filter(|token| !token.is_empty())
-        .map(|token| vec![token])
-        .unwrap_or_default();
+    let player_callsign_parts = context.player_callsign.as_deref().map(normalize_callsign);
+    let mut parser_sender_tokens = Vec::new();
+    if let Some(parts) = &player_callsign_parts {
+        if !parts.base_token.is_empty() {
+            parser_sender_tokens.push(parts.base_token.clone());
+        }
+    }
+
+    let mut grammar_sender_prefixes = parser_sender_tokens.clone();
+    if let Some(parts) = player_callsign_parts {
+        if let Some(suffix) = parts.suffix {
+            let spoken_suffix = suffix_to_spoken_tokens(&suffix).join(" ");
+            if !parts.base_token.is_empty() && !spoken_suffix.is_empty() {
+                grammar_sender_prefixes.push(format!("{} {}", parts.base_token, spoken_suffix));
+            }
+        }
+    }
+    dedupe_preserve_order(&mut grammar_sender_prefixes);
 
     let parser_config = CommandParserConfig {
         known_recipients,
-        known_senders: sender_tokens.clone(),
+        known_senders: parser_sender_tokens,
+        callsign_number_words: grammar_manager.tokens().number_words.clone(),
         vspx_mode: false,
     };
 
-    let grammar_json =
-        build_radio_session_grammar_json(&message_phrases, &recipient_tokens, &sender_tokens);
+    let grammar_json = build_radio_session_grammar_json(
+        &message_phrases,
+        &grammar_recipient_prefixes,
+        &grammar_sender_prefixes,
+    );
     let grammar_phrases =
         serde_json::from_str::<Vec<String>>(&grammar_json).unwrap_or_else(|_| Vec::new());
 
@@ -86,40 +117,6 @@ fn parse_message_phrases(grammar_json: &str) -> Vec<String> {
         .into_iter()
         .filter(|phrase| !phrase.trim().is_empty() && phrase != "[unk]")
         .collect()
-}
-
-fn derive_callsign_token(callsign: &str) -> String {
-    let cleaned = callsign
-        .to_lowercase()
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch.is_whitespace() {
-                ch
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>();
-
-    let mut tokens = Vec::new();
-    for part in cleaned.split_whitespace() {
-        if part.chars().all(|ch| ch.is_ascii_digit()) {
-            break;
-        }
-
-        let prefix: String = part.chars().take_while(|ch| !ch.is_ascii_digit()).collect();
-        if prefix.is_empty() {
-            break;
-        }
-
-        let has_digit = prefix.len() != part.len();
-        tokens.push(prefix);
-        if has_digit {
-            break;
-        }
-    }
-
-    tokens.join(" ")
 }
 
 fn collect_candidate_classes(context: &RadioContext) -> Vec<RecipientClass> {

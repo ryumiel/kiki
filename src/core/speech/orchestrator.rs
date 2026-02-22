@@ -548,6 +548,7 @@ impl RecognitionOrchestrator {
         let cfg = parser_config.unwrap_or_else(|| CommandParserConfig {
             known_recipients: self.recipient_resolver.all_tokens(),
             known_senders: Vec::new(),
+            callsign_number_words: self.grammar_manager.tokens().number_words.clone(),
             vspx_mode: true,
         });
 

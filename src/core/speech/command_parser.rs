@@ -19,6 +19,8 @@
 //! * **Greedy left-to-right** — tokens are consumed from the left; the first
 //!   match wins.
 
+use crate::core::speech::callsign::consume_spoken_suffix;
+
 /// Cue words that introduce a combat-action command.
 ///
 /// Re-exported from [`crate::core::speech::grammar`] constants for use in
@@ -41,6 +43,8 @@ pub struct CommandParserConfig {
     /// All known sender tokens in **lowercase** (e.g. `"springfield"`).
     /// Only used when `vspx_mode` is `false`.
     pub known_senders: Vec<String>,
+    /// Number-word vocabulary used for callsign suffix parsing.
+    pub callsign_number_words: Vec<String>,
     /// When `true`, sender parsing is skipped (VSPX mode — the sender is
     /// implicit from the radio frequency).
     pub vspx_mode: bool,
@@ -51,6 +55,7 @@ impl Default for CommandParserConfig {
         Self {
             known_recipients: Vec::new(),
             known_senders: Vec::new(),
+            callsign_number_words: Vec::new(),
             vspx_mode: true,
         }
     }
@@ -76,9 +81,13 @@ pub struct StructuredCommand {
     /// Semantic resolution (token → [`RecipientClass`]) is performed by
     /// [`crate::core::speech::recipient_resolver::RecipientResolver`].
     pub recipient_token: Option<String>,
+    /// Optional canonical recipient callsign suffix (e.g. `"1"`, `"1-1"`).
+    pub recipient_suffix: Option<String>,
     /// Raw sender token (e.g. flight callsign), if any.
     /// Only populated when `vspx_mode` is `false`.
     pub sender_token: Option<String>,
+    /// Optional canonical sender callsign suffix (e.g. `"1"`, `"2-1"`).
+    pub sender_suffix: Option<String>,
     /// Cue word detected after the recipient/sender tokens, if any.
     pub cue: Option<String>,
     /// The core command phrase remaining after stripping recipient, sender,
@@ -112,7 +121,9 @@ pub fn parse_command(text: &str, config: &CommandParserConfig) -> StructuredComm
     if normalised.is_empty() {
         return StructuredCommand {
             recipient_token: None,
+            recipient_suffix: None,
             sender_token: None,
+            sender_suffix: None,
             cue: None,
             command_phrase: String::new(),
             appendices: Vec::new(),
@@ -124,12 +135,13 @@ pub fn parse_command(text: &str, config: &CommandParserConfig) -> StructuredComm
 
     // ── Step 1: strip recipient token ────────────────────────────────────────
     let recipient_token = match_longest_prefix(remaining, &config.known_recipients);
+    let mut recipient_suffix = None;
     if let Some(ref tok) = recipient_token {
         remaining = remaining[tok.len()..].trim_start();
-
-        // Strip trailing numeric tokens directly after the recipient
-        // (e.g. "springfield 11 close formation" → strip "11").
-        remaining = strip_leading_numbers(remaining);
+        let (suffix, remainder) =
+            consume_spoken_suffix(remaining, &config.callsign_number_words);
+        recipient_suffix = suffix;
+        remaining = remainder;
     }
 
     // ── Step 2: strip sender token (only when not vspx_mode) ────────────────
@@ -137,12 +149,18 @@ pub fn parse_command(text: &str, config: &CommandParserConfig) -> StructuredComm
         let tok = match_longest_prefix(remaining, &config.known_senders);
         if let Some(ref t) = tok {
             remaining = remaining[t.len()..].trim_start();
-            remaining = strip_leading_numbers(remaining);
         }
         tok
     } else {
         None
     };
+
+    let mut sender_suffix = None;
+    if sender_token.is_some() {
+        let (suffix, remainder) = consume_spoken_suffix(remaining, &config.callsign_number_words);
+        sender_suffix = suffix;
+        remaining = remainder;
+    }
 
     // ── Step 3: strip cue word ───────────────────────────────────────────────
     let cue = strip_cue_word(&mut remaining);
@@ -155,7 +173,9 @@ pub fn parse_command(text: &str, config: &CommandParserConfig) -> StructuredComm
 
     StructuredCommand {
         recipient_token,
+        recipient_suffix,
         sender_token,
+        sender_suffix,
         cue,
         command_phrase,
         appendices,
@@ -252,30 +272,6 @@ fn strip_word_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
-/// Strip leading numeric tokens (single word that is all digits or a number
-/// word like "one", "two" … "twelve") from `text`.
-fn strip_leading_numbers(text: &str) -> &str {
-    let number_words = [
-        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-        "eleven", "twelve",
-    ];
-    let mut result = text;
-    loop {
-        let word = result.split_whitespace().next().unwrap_or("");
-        if word.is_empty() {
-            break;
-        }
-        let is_numeric = word.chars().all(|c| c.is_ascii_digit());
-        let is_number_word = number_words.contains(&word);
-        if is_numeric || is_number_word {
-            result = result[word.len()..].trim_start();
-        } else {
-            break;
-        }
-    }
-    result
-}
-
 /// Attempt to strip a cue word from the start of `remaining`, updating the
 /// slice in place and returning the matched cue word.
 fn strip_cue_word(remaining: &mut &str) -> Option<String> {
@@ -301,6 +297,13 @@ mod tests {
         CommandParserConfig {
             known_recipients: recipients.iter().map(|s| s.to_string()).collect(),
             known_senders: Vec::new(),
+            callsign_number_words: vec![
+                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
+                "niner",
+            ]
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect(),
             vspx_mode: true,
         }
     }
@@ -309,6 +312,13 @@ mod tests {
         CommandParserConfig {
             known_recipients: recipients.iter().map(|s| s.to_string()).collect(),
             known_senders: senders.iter().map(|s| s.to_string()).collect(),
+            callsign_number_words: vec![
+                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
+                "niner",
+            ]
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect(),
             vspx_mode: false,
         }
     }
@@ -412,6 +422,7 @@ mod tests {
         let cfg = config_with_recipients(&["springfield"]);
         let cmd = parse_command("springfield 11 close formation", &cfg);
         assert_eq!(cmd.recipient_token, Some("springfield".to_string()));
+        assert_eq!(cmd.recipient_suffix, Some("11".to_string()));
         assert_eq!(cmd.command_phrase, "close formation");
     }
 
@@ -420,6 +431,7 @@ mod tests {
         let cfg = config_with_recipients(&["flight"]);
         let cmd = parse_command("flight two rejoin", &cfg);
         assert_eq!(cmd.recipient_token, Some("flight".to_string()));
+        assert_eq!(cmd.recipient_suffix, Some("2".to_string()));
         assert_eq!(cmd.command_phrase, "rejoin");
     }
 
@@ -428,9 +440,19 @@ mod tests {
         let cfg = config_with_recipients(&["flight"]);
         let cmd = parse_command("flight one two attack", &cfg);
         assert_eq!(cmd.recipient_token, Some("flight".to_string()));
+        assert_eq!(cmd.recipient_suffix, Some("1-2".to_string()));
         // "one" and "two" stripped, "attack" is a cue word
         assert!(cmd.cue.is_some() || cmd.command_phrase.is_empty()
             || cmd.command_phrase.contains("attack") || cmd.recipient_token.is_some());
+    }
+
+    #[test]
+    fn recipient_suffix_icao_variant_consumed() {
+        let cfg = config_with_recipients(&["arco"]);
+        let cmd = parse_command("arco niner approaching for refuel", &cfg);
+        assert_eq!(cmd.recipient_token, Some("arco".to_string()));
+        assert_eq!(cmd.recipient_suffix, Some("9".to_string()));
+        assert_eq!(cmd.command_phrase, "approaching for refuel");
     }
 
     // ------------------------------------------------------------------
@@ -511,6 +533,13 @@ mod tests {
         let cfg = CommandParserConfig {
             known_recipients: vec!["tower".to_string()],
             known_senders: vec!["springfield".to_string()],
+            callsign_number_words: vec![
+                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
+                "niner",
+            ]
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect(),
             vspx_mode: true, // sender parsing disabled
         };
         let cmd = parse_command("tower springfield close formation", &cfg);
@@ -525,7 +554,17 @@ mod tests {
         let cfg = config_with_senders(&["tower"], &["springfield"]);
         let cmd = parse_command("tower springfield 11 request taxi", &cfg);
         assert_eq!(cmd.sender_token, Some("springfield".to_string()));
+        assert_eq!(cmd.sender_suffix, Some("11".to_string()));
         assert_eq!(cmd.command_phrase, "request taxi");
+    }
+
+    #[test]
+    fn sender_suffix_icao_variant_consumed_non_vspx() {
+        let cfg = config_with_senders(&["arco"], &["flight"]);
+        let cmd = parse_command("arco flight tree approaching for refuel", &cfg);
+        assert_eq!(cmd.sender_token, Some("flight".to_string()));
+        assert_eq!(cmd.sender_suffix, Some("3".to_string()));
+        assert_eq!(cmd.command_phrase, "approaching for refuel");
     }
 
     // ------------------------------------------------------------------

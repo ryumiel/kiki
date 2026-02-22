@@ -11,6 +11,7 @@ use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResu
 use crate::core::speech::radio_session::{
     build_radio_session_start_config, RadioSessionStartConfig,
 };
+use crate::core::speech::structured_payload::build_structured_payload;
 use crate::core::speech::RecipientClass;
 
 /// Core-level speech recognition pipeline that encapsulates the full flow
@@ -218,30 +219,17 @@ impl IntentRecognitionPipeline {
                 resolved_class,
                 command,
             } => {
-                let mut payload = serde_json::Map::new();
-                payload.insert("recipient".to_string(), json!(resolved_class.to_string()));
-                if let Some(token) = &command.recipient_token {
-                    payload.insert("recipient_token".to_string(), json!(token));
+                let structured_payload = build_structured_payload(context, resolved_class, &command);
+                if structured_payload.recipient_ambiguous
+                    && context.recipients_on_frequency.len() > 1
+                {
+                    return PttReleaseOutcome::Fallback;
                 }
-                if let Some(sender) = &command.sender_token {
-                    payload.insert("sender".to_string(), json!(sender));
-                }
-                if let Some(cue) = &command.cue {
-                    payload.insert("cue".to_string(), json!(cue));
-                }
-                payload.insert("command_phrase".to_string(), json!(command.command_phrase));
-                if !command.appendices.is_empty() {
-                    let appendices: Vec<_> = command.appendices.iter().map(|a| {
-                        json!({ "introducer": a.introducer, "value": a.value })
-                    }).collect();
-                    payload.insert("appendices".to_string(), json!(appendices));
-                }
-                payload.insert("raw_text".to_string(), json!(command.raw_text));
 
                 let request = ToolRequest {
                     version: CONTRACT_VERSION.to_string(),
                     intent: intent_id.clone(),
-                    payload: Some(serde_json::Value::Object(payload)),
+                    payload: Some(serde_json::Value::Object(structured_payload.payload)),
                     context_id: "cli".to_string(),
                     trace_id: None,
                     timestamp: None,

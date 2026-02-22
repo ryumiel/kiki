@@ -63,6 +63,9 @@ $fixtures = [ordered]@{
     # Dynamic radio-session grammar fixtures (recipient + optional sender + message)
     "arco approaching for refuel"      = "dynamic_tanker_arco_approaching_for_refuel_24k"
     "arco colt approaching for refuel" = "dynamic_tanker_arco_colt_approaching_for_refuel_24k"
+    "arco one one approaching for refuel" = "dynamic_tanker_arco_one_one_approaching_for_refuel_24k"
+    "arco colt one approaching for refuel" = "dynamic_tanker_arco_colt_one_approaching_for_refuel_24k"
+    "arco one one colt one one approaching for refuel" = "dynamic_tanker_arco_one_one_colt_one_one_approaching_for_refuel_24k"
     "magic request picture"            = "dynamic_awacs_magic_request_picture_24k"
     "lincoln request inbound"          = "dynamic_carrier_lincoln_request_inbound_24k"
     "colt close formation"             = "dynamic_flight_colt_close_formation_24k"

@@ -6,6 +6,7 @@
 
 pub mod audio_buffer;
 pub mod actor;
+pub mod callsign;
 pub mod command_parser;
 pub mod fallback;
 pub mod grammar;
@@ -15,6 +16,7 @@ pub mod pipeline;
 pub mod radio_session;
 pub mod recipient_resolver;
 pub mod resampler;
+pub mod structured_payload;
 pub mod worker;
 
 #[cfg(test)]

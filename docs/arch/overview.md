@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** February 22, 2026 (live dynamic radio grammar + catalog path hardening)
+> **Last Updated:** February 22, 2026 (numbered callsign normalization + shared structured payload builder)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Jarvis".
 
@@ -186,14 +186,17 @@ Key design decisions:
 - **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The launcher never imports backend types directly — this eliminates the layer violation.
 - **SpeechHandle actor** (`speech/actor.rs`): Owns live PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.
 - **Dynamic radio session grammar** (`speech/radio_session.rs`): For radio contexts, core builds per-session structured grammar variants (`<message>`, `<recipient> <message>`, `<recipient> <sender> <message>`) and starts recognition via structured session API. The same helper is shared by actor and pipeline to prevent behavior drift.
+- **Numbered callsign normalization** (`speech/callsign.rs`): Callsign parsing is centralized into `base_token + numeric_suffix` with shared helpers for grammar expansion and parser suffix consumption. ICAO/plain variants (for example, `tree/three`, `fife/five`, `niner/nine`) are normalized consistently.
+- **Grammar/parser split for prefixes** (`speech/radio_session.rs`): Grammar prefixes include bounded numbered variants derived from the current radio context; parser-known prefixes remain base tokens and resolver tokens to avoid over-broad parsing.
+- **Shared structured payload assembly** (`speech/structured_payload.rs`): Core and launcher use one builder so `payload.recipient` remains the exact recipient callsign while `recipient_class` is carried separately. Ambiguous recipient matches are flagged for safe fallback.
 - **Ambiguity-safe recipient handling** (`src/core/world_model.rs`): Radio context tracks `recipients_on_frequency`; when more than one recipient matches, structured recognition requires explicit recipient token (no silent `.first()` targeting).
 - **RecognitionOrchestrator** (`speech/orchestrator.rs`): Owns backend interaction logic/state machine (partial polling + grammar swap) in actor-owned execution context.
 - **CommandParser** (`speech/command_parser.rs`): Parses structured utterances (e.g., "set altimeter two niner niner two") into command slots for universal mode operations.
 - **Recipient Resolver** (`speech/recipient_resolver.rs`): Resolves target recipients from pilot utterances using RadioContext and active frequency state.
 - **RadioContext** (`src/core/world_model.rs`): Struct containing current radio state, frequency mappings, and recipient resolution context. The `resolve_radio_context()` method computes the active context from WorldModel state.
 
-Known limitation:
-- Spoken numeric suffix normalization in recipient/sender prefixes is not fully handled yet for forms like `arco one one` and `colt one`; base-token forms (`arco`, `colt`) are supported.
+Implementation note:
+- Numbered recipient/sender forms such as `arco one one` and `colt one` are supported in dynamic radio sessions. See [.context/callsign-numbered-prefix-normalization.md](../../.context/callsign-numbered-prefix-normalization.md) for normalization and disambiguation details.
 
 For universal mode details, see [Structured Commands](../design/structured-commands.md).
 

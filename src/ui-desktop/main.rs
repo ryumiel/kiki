@@ -28,6 +28,7 @@ use naval_aviation_core::{
         recipient_resolver::RecipientResolver,
         orchestrator::{FallbackRequest, RecognitionOrchestrator, RecognitionResult},
         pipeline::PttPressOutcome,
+        structured_payload::build_structured_payload,
         RecipientClass,
     },
     world_model::{ActiveTx, WorldModel},
@@ -1724,6 +1725,7 @@ fn main() {
                                     | RecognitionResult::DispatchedWithParameter { intent_id, .. }
                                     | RecognitionResult::DispatchedStructured { intent_id, .. } => {
                                         let mut payload = serde_json::Map::new();
+                                        let mut skip_dispatch = false;
                                         if let Some(recipient) = radio_ctx.recipient.as_ref() {
                                             payload.insert("recipient".to_string(), json!(recipient));
                                         }
@@ -1733,55 +1735,56 @@ fn main() {
                                                 payload.insert("parameter".to_string(), json!(parameter));
                                             }
                                             RecognitionResult::DispatchedStructured { resolved_class, command, .. } => {
-                                                payload.insert("recipient".to_string(), json!(resolved_class.to_string()));
-                                                if let Some(token) = &command.recipient_token {
-                                                    payload.insert("recipient_token".to_string(), json!(token));
+                                                let structured_payload =
+                                                    build_structured_payload(&radio_ctx, *resolved_class, command);
+                                                if structured_payload.recipient_ambiguous
+                                                    && radio_ctx.recipients_on_frequency.len() > 1
+                                                {
+                                                    log::info!(
+                                                        "[{}] Vosk structured recipient ambiguous; routing to fallback",
+                                                        utc_timestamp_ms()
+                                                    );
+                                                    skip_dispatch = true;
                                                 }
-                                                if let Some(sender) = &command.sender_token {
-                                                    payload.insert("sender".to_string(), json!(sender));
-                                                }
-                                                if let Some(cue) = &command.cue {
-                                                    payload.insert("cue".to_string(), json!(cue));
-                                                }
-                                                payload.insert("command_phrase".to_string(), json!(command.command_phrase));
-                                                if !command.appendices.is_empty() {
-                                                    let appendices: Vec<_> = command.appendices.iter().map(|a| {
-                                                        json!({ "introducer": a.introducer, "value": a.value })
-                                                    }).collect();
-                                                    payload.insert("appendices".to_string(), json!(appendices));
-                                                }
-                                                payload.insert("raw_text".to_string(), json!(command.raw_text));
+                                                payload.extend(structured_payload.payload);
                                             }
                                             _ => {}
                                         }
 
-                                        let request = ToolRequest {
-                                            version: CONTRACT_VERSION.to_string(),
-                                            intent: intent_id.clone(),
-                                            payload: if payload.is_empty() {
-                                                None
+                                        if !skip_dispatch {
+                                            let request = ToolRequest {
+                                                version: CONTRACT_VERSION.to_string(),
+                                                intent: intent_id.clone(),
+                                                payload: if payload.is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(serde_json::Value::Object(payload))
+                                                },
+                                                context_id: "cli".to_string(),
+                                                trace_id: None,
+                                                timestamp: None,
+                                            };
+
+                                            let mut runtime = core_runtime_for_ptt.write().await;
+                                            let response = runtime.process_tool_request(&validation_ctx, request);
+                                            drop(runtime);
+
+                                            if response.executed {
+                                                log::info!(
+                                                    "[{}] Vosk dispatched: {intent_id}",
+                                                    utc_timestamp_ms()
+                                                );
                                             } else {
-                                                Some(serde_json::Value::Object(payload))
-                                            },
-                                            context_id: "cli".to_string(),
-                                            trace_id: None,
-                                            timestamp: None,
-                                        };
-
-                                        let mut runtime = core_runtime_for_ptt.write().await;
-                                        let response = runtime.process_tool_request(&validation_ctx, request);
-                                        drop(runtime);
-
-                                        if response.executed {
-                                            log::info!(
-                                                "[{}] Vosk dispatched: {intent_id}",
-                                                utc_timestamp_ms()
-                                            );
+                                                log::warn!(
+                                                    "[{}] Vosk blocked: {intent_id} ({:?})",
+                                                    utc_timestamp_ms(),
+                                                    response.blocked_reason
+                                                );
+                                            }
                                         } else {
-                                            log::warn!(
-                                                "[{}] Vosk blocked: {intent_id} ({:?})",
-                                                utc_timestamp_ms(),
-                                                response.blocked_reason
+                                            log::info!(
+                                                "[{}] Vosk structured dispatch skipped due to ambiguous recipient",
+                                                utc_timestamp_ms()
                                             );
                                         }
                                     }

@@ -1,0 +1,246 @@
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallsignParts {
+    pub base_token: String,
+    pub suffix: Option<String>,
+}
+
+pub fn normalize_callsign(callsign: &str) -> CallsignParts {
+    let mut base_tokens: Vec<String> = Vec::new();
+    let mut suffix_segments: Vec<String> = Vec::new();
+
+    for raw_token in sanitize_callsign_text(callsign).split_whitespace() {
+        if let Some((prefix, digits)) = split_alpha_prefix_and_digits(raw_token) {
+            if !prefix.is_empty() {
+                base_tokens.push(prefix);
+            }
+            if !digits.is_empty() {
+                suffix_segments.push(digits);
+            }
+            continue;
+        }
+
+        if raw_token.chars().all(|ch| ch.is_ascii_digit()) {
+            suffix_segments.push(raw_token.to_string());
+            continue;
+        }
+
+        if suffix_segments.is_empty() {
+            base_tokens.push(raw_token.to_string());
+        }
+    }
+
+    let suffix = canonicalize_suffix_segments(&suffix_segments);
+    CallsignParts {
+        base_token: base_tokens.join(" "),
+        suffix,
+    }
+}
+
+pub fn suffix_to_spoken_tokens(suffix: &str) -> Vec<String> {
+    let mut spoken = Vec::new();
+    for segment in suffix.split('-') {
+        for digit in segment.chars() {
+            if let Some(word) = digit_to_word(digit) {
+                spoken.push(word.to_string());
+            }
+        }
+    }
+    spoken
+}
+
+pub fn consume_spoken_suffix<'a>(
+    text: &'a str,
+    number_words: &[String],
+) -> (Option<String>, &'a str) {
+    let mut consumed_segments: Vec<String> = Vec::new();
+    let mut remaining = text;
+    let lexicon = build_number_lexicon(number_words);
+
+    loop {
+        let next_word = remaining.split_whitespace().next().unwrap_or("");
+        if next_word.is_empty() {
+            break;
+        }
+
+        if next_word.chars().all(|ch| ch.is_ascii_digit()) {
+            consumed_segments.push(next_word.to_string());
+            remaining = remaining[next_word.len()..].trim_start();
+            continue;
+        }
+
+        if let Some(digit) = lexicon.get(next_word) {
+            consumed_segments.push(digit.to_string());
+            remaining = remaining[next_word.len()..].trim_start();
+            continue;
+        }
+
+        break;
+    }
+
+    (canonicalize_suffix_segments(&consumed_segments), remaining)
+}
+
+fn sanitize_callsign_text(text: &str) -> String {
+    text
+        .to_lowercase()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch.is_whitespace() {
+                ch
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .replace('-', " ")
+}
+
+fn split_alpha_prefix_and_digits(token: &str) -> Option<(String, String)> {
+    let alpha_prefix: String = token.chars().take_while(|ch| ch.is_ascii_alphabetic()).collect();
+    if alpha_prefix.is_empty() {
+        return None;
+    }
+
+    let digit_suffix: String = token
+        .chars()
+        .skip_while(|ch| ch.is_ascii_alphabetic())
+        .filter(|ch| ch.is_ascii_digit())
+        .collect();
+
+    Some((alpha_prefix, digit_suffix))
+}
+
+fn canonicalize_suffix_segments(segments: &[String]) -> Option<String> {
+    let filtered: Vec<String> = segments
+        .iter()
+        .filter_map(|segment| {
+            let digits: String = segment.chars().filter(|ch| ch.is_ascii_digit()).collect();
+            if digits.is_empty() {
+                None
+            } else {
+                Some(digits)
+            }
+        })
+        .collect();
+
+    if filtered.is_empty() {
+        None
+    } else {
+        Some(filtered.join("-"))
+    }
+}
+
+fn build_number_lexicon(number_words: &[String]) -> HashMap<&str, char> {
+    let mut lexicon = HashMap::new();
+
+    for word in number_words {
+        if let Some(digit) = number_word_to_digit(word) {
+            lexicon.insert(word.as_str(), digit);
+        }
+    }
+
+    lexicon.insert("zero", '0');
+    lexicon.insert("one", '1');
+    lexicon.insert("two", '2');
+    lexicon.insert("three", '3');
+    lexicon.insert("tree", '3');
+    lexicon.insert("four", '4');
+    lexicon.insert("fore", '4');
+    lexicon.insert("five", '5');
+    lexicon.insert("fife", '5');
+    lexicon.insert("six", '6');
+    lexicon.insert("seven", '7');
+    lexicon.insert("eight", '8');
+    lexicon.insert("nine", '9');
+    lexicon.insert("niner", '9');
+
+    lexicon
+}
+
+fn number_word_to_digit(word: &str) -> Option<char> {
+    match word {
+        "zero" => Some('0'),
+        "one" => Some('1'),
+        "two" => Some('2'),
+        "three" | "tree" => Some('3'),
+        "four" | "fore" => Some('4'),
+        "five" | "fife" => Some('5'),
+        "six" => Some('6'),
+        "seven" => Some('7'),
+        "eight" => Some('8'),
+        "nine" | "niner" => Some('9'),
+        _ => None,
+    }
+}
+
+fn digit_to_word(digit: char) -> Option<&'static str> {
+    match digit {
+        '0' => Some("zero"),
+        '1' => Some("one"),
+        '2' => Some("two"),
+        '3' => Some("three"),
+        '4' => Some("four"),
+        '5' => Some("five"),
+        '6' => Some("six"),
+        '7' => Some("seven"),
+        '8' => Some("eight"),
+        '9' => Some("nine"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn number_words() -> Vec<String> {
+        vec![
+            "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
+            "niner",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+
+    #[test]
+    fn normalize_arco_one_one() {
+        let callsign = normalize_callsign("Arco 1-1");
+        assert_eq!(callsign.base_token, "arco");
+        assert_eq!(callsign.suffix.as_deref(), Some("1-1"));
+    }
+
+    #[test]
+    fn normalize_colt_one() {
+        let callsign = normalize_callsign("Colt 1");
+        assert_eq!(callsign.base_token, "colt");
+        assert_eq!(callsign.suffix.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn normalize_combined_token() {
+        let callsign = normalize_callsign("Uzi21");
+        assert_eq!(callsign.base_token, "uzi");
+        assert_eq!(callsign.suffix.as_deref(), Some("21"));
+    }
+
+    #[test]
+    fn consume_spoken_suffix_accepts_icao_and_plain_words() {
+        let (suffix, remaining) = consume_spoken_suffix("tree niner request refuel", &number_words());
+        assert_eq!(suffix.as_deref(), Some("3-9"));
+        assert_eq!(remaining, "request refuel");
+
+        let (suffix_plain, remaining_plain) =
+            consume_spoken_suffix("three nine request refuel", &number_words());
+        assert_eq!(suffix_plain.as_deref(), Some("3-9"));
+        assert_eq!(remaining_plain, "request refuel");
+    }
+
+    #[test]
+    fn suffix_spoken_tokens_are_digit_by_digit() {
+        assert_eq!(suffix_to_spoken_tokens("1-1"), vec!["one", "one"]);
+        assert_eq!(suffix_to_spoken_tokens("21"), vec!["two", "one"]);
+    }
+}

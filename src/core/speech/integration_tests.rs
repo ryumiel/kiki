@@ -491,18 +491,33 @@ mod vosk_integration {
         fallback_class: RecipientClass,
         wav_name: &str,
         message_phrases: &[&str],
-        recipient_tokens: &[&str],
-        sender_tokens: &[&str],
+        grammar_recipient_prefixes: &[&str],
+        grammar_sender_prefixes: &[&str],
+        parser_known_recipients: &[&str],
+        parser_known_senders: &[&str],
     ) -> RecognitionResult {
         let messages: Vec<String> = message_phrases.iter().map(|s| s.to_string()).collect();
-        let recipients: Vec<String> = recipient_tokens.iter().map(|s| s.to_string()).collect();
-        let senders: Vec<String> = sender_tokens.iter().map(|s| s.to_string()).collect();
+        let grammar_recipients: Vec<String> =
+            grammar_recipient_prefixes.iter().map(|s| s.to_string()).collect();
+        let grammar_senders: Vec<String> =
+            grammar_sender_prefixes.iter().map(|s| s.to_string()).collect();
+        let parser_recipients: Vec<String> =
+            parser_known_recipients.iter().map(|s| s.to_string()).collect();
+        let parser_senders: Vec<String> =
+            parser_known_senders.iter().map(|s| s.to_string()).collect();
 
         let grammar_json =
-            build_radio_session_grammar_json(&messages, &recipients, &senders);
+            build_radio_session_grammar_json(&messages, &grammar_recipients, &grammar_senders);
         let parser_config = CommandParserConfig {
-            known_recipients: recipients,
-            known_senders: senders,
+            known_recipients: parser_recipients,
+            known_senders: parser_senders,
+            callsign_number_words: vec![
+                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
+                "niner",
+            ]
+            .into_iter()
+            .map(|s| s.to_string())
+            .collect(),
             vspx_mode: false,
         };
 
@@ -528,6 +543,8 @@ mod vosk_integration {
             &["approaching for refuel"],
             &["arco"],
             &[],
+            &["arco"],
+            &[],
         );
 
         assert!(
@@ -549,12 +566,99 @@ mod vosk_integration {
             &["approaching for refuel"],
             &["arco"],
             &["colt"],
+            &["arco"],
+            &["colt"],
         );
 
         assert!(
             matches!(&result, RecognitionResult::DispatchedStructured { intent_id, .. } if intent_id == "COMMS.TANKER_INTENT_TO_REFUEL"),
             "expected COMMS.TANKER_INTENT_TO_REFUEL, got: {result:?}"
         );
+    }
+
+    #[test]
+    fn vosk_wav_dynamic_tanker_arco_one_one_approaching_for_refuel() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, _gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_structured_dynamic(
+            &mut orch,
+            RecipientClass::Tanker,
+            "dynamic_tanker_arco_one_one_approaching_for_refuel_24k",
+            &["approaching for refuel"],
+            &["arco", "arco one one"],
+            &[],
+            &["arco"],
+            &[],
+        );
+
+        match &result {
+            RecognitionResult::DispatchedStructured {
+                intent_id, command, ..
+            } => {
+                assert_eq!(intent_id, "COMMS.TANKER_INTENT_TO_REFUEL");
+                assert_eq!(command.recipient_suffix.as_deref(), Some("1-1"));
+            }
+            _ => panic!("expected structured dispatch, got: {result:?}"),
+        }
+    }
+
+    #[test]
+    fn vosk_wav_dynamic_tanker_arco_colt_one_approaching_for_refuel() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, _gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_structured_dynamic(
+            &mut orch,
+            RecipientClass::Tanker,
+            "dynamic_tanker_arco_colt_one_approaching_for_refuel_24k",
+            &["approaching for refuel"],
+            &["arco"],
+            &["colt", "colt one"],
+            &["arco"],
+            &["colt"],
+        );
+
+        match &result {
+            RecognitionResult::DispatchedStructured {
+                intent_id, command, ..
+            } => {
+                assert_eq!(intent_id, "COMMS.TANKER_INTENT_TO_REFUEL");
+                assert_eq!(command.sender_suffix.as_deref(), Some("1"));
+            }
+            _ => panic!("expected structured dispatch, got: {result:?}"),
+        }
+    }
+
+    #[test]
+    fn vosk_wav_dynamic_tanker_arco_one_one_colt_one_one_approaching_for_refuel() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, _gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_structured_dynamic(
+            &mut orch,
+            RecipientClass::Tanker,
+            "dynamic_tanker_arco_one_one_colt_one_one_approaching_for_refuel_24k",
+            &["approaching for refuel"],
+            &["arco", "arco one one"],
+            &["colt", "colt one one"],
+            &["arco"],
+            &["colt"],
+        );
+
+        match &result {
+            RecognitionResult::DispatchedStructured {
+                intent_id, command, ..
+            } => {
+                assert_eq!(intent_id, "COMMS.TANKER_INTENT_TO_REFUEL");
+                assert_eq!(command.recipient_suffix.as_deref(), Some("1-1"));
+                assert_eq!(command.sender_suffix.as_deref(), Some("1-1"));
+            }
+            _ => panic!("expected structured dispatch, got: {result:?}"),
+        }
     }
 
     #[test]
@@ -568,6 +672,8 @@ mod vosk_integration {
             RecipientClass::AWACS,
             "dynamic_awacs_magic_request_picture_24k",
             &["request picture"],
+            &["magic"],
+            &[],
             &["magic"],
             &[],
         );
@@ -591,6 +697,8 @@ mod vosk_integration {
             &["request inbound"],
             &["lincoln"],
             &[],
+            &["lincoln"],
+            &[],
         );
 
         assert!(
@@ -610,6 +718,8 @@ mod vosk_integration {
             RecipientClass::Flight,
             "dynamic_flight_colt_close_formation_24k",
             &["close formation"],
+            &["colt"],
+            &[],
             &["colt"],
             &[],
         );
