@@ -1,5 +1,6 @@
 #[cfg(feature = "vosk-recognition")]
 mod vosk_integration {
+    use std::future::Future;
     use std::path::Path;
     use std::sync::Arc;
 
@@ -11,6 +12,54 @@ mod vosk_integration {
     use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResult};
     use crate::core::speech::worker::VoskInProcess;
     use crate::core::speech::RecipientClass;
+
+    fn run_async<F>(future: F) -> F::Output
+    where
+        F: Future,
+    {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build integration test runtime")
+            .block_on(future)
+    }
+
+    trait OrchestratorTestExt {
+        fn on_ptt_start(
+            &mut self,
+            recipient_class: RecipientClass,
+            grammar_json: String,
+        ) -> Result<(), String>;
+        fn on_ptt_start_universal(&mut self, fallback_class: RecipientClass)
+            -> Result<(), String>;
+        fn on_audio_chunk_24k(&mut self, samples: &[i16]);
+        fn on_ptt_release(&mut self) -> RecognitionResult;
+    }
+
+    impl OrchestratorTestExt for RecognitionOrchestrator {
+        fn on_ptt_start(
+            &mut self,
+            recipient_class: RecipientClass,
+            grammar_json: String,
+        ) -> Result<(), String> {
+            run_async(self.on_ptt_start_async(recipient_class, grammar_json))
+        }
+
+        fn on_ptt_start_universal(
+            &mut self,
+            fallback_class: RecipientClass,
+        ) -> Result<(), String> {
+            run_async(self.on_ptt_start_universal_async(fallback_class))
+        }
+
+        fn on_audio_chunk_24k(&mut self, samples: &[i16]) {
+            run_async(self.on_audio_chunk_24k_async(samples));
+        }
+
+        fn on_ptt_release(&mut self) -> RecognitionResult {
+            run_async(self.on_ptt_release_async())
+        }
+    }
 
     fn model_path_if_available() -> Option<String> {
         let path = resolve_vosk_model_path();

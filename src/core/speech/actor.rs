@@ -1,6 +1,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::thread;
+use std::thread::JoinHandle;
 
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -33,6 +35,9 @@ enum ControlCommand {
     StopTest {
         reply: oneshot::Sender<RecognitionResult>,
     },
+    Shutdown {
+        reply: oneshot::Sender<()>,
+    },
 }
 
 pub struct SpeechHandle {
@@ -40,6 +45,7 @@ pub struct SpeechHandle {
     audio_tx: mpsc::Sender<Vec<i16>>,
     partial_rx: watch::Receiver<Option<String>>,
     session_active: Arc<AtomicBool>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl SpeechHandle {
@@ -50,7 +56,7 @@ impl SpeechHandle {
         let session_active = Arc::new(AtomicBool::new(false));
         let session_active_for_actor = Arc::clone(&session_active);
 
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("speech-actor".to_string())
             .spawn(move || {
                 let runtime = Builder::new_current_thread()
@@ -73,6 +79,7 @@ impl SpeechHandle {
             audio_tx,
             partial_rx,
             session_active,
+            worker: Mutex::new(Some(worker)),
         }
     }
 
@@ -164,6 +171,31 @@ impl SpeechHandle {
     pub fn is_session_active(&self) -> bool {
         self.session_active.load(Ordering::SeqCst)
     }
+
+    pub async fn shutdown(&self) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .control_tx
+            .send(ControlCommand::Shutdown { reply: reply_tx })
+            .await
+            .is_ok()
+        {
+            let _ = reply_rx.await;
+        }
+
+        let handle = if let Ok(mut guard) = self.worker.lock() {
+            guard.take()
+        } else {
+            None
+        };
+
+        if let Some(handle) = handle {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await;
+        }
+    }
 }
 
 async fn run_actor(
@@ -238,6 +270,13 @@ async fn run_actor(
                         };
                         let _ = partial_tx.send(None);
                         let _ = reply.send(result);
+                    }
+                    ControlCommand::Shutdown { reply } => {
+                        session_active.store(false, Ordering::SeqCst);
+                        orchestrator.abort_active_session_async().await;
+                        let _ = partial_tx.send(None);
+                        let _ = reply.send(());
+                        break;
                     }
                 }
             }
@@ -349,6 +388,7 @@ mod tests {
         let speech = make_speech_handle(Duration::from_millis(0));
         let dropped = speech.push_audio_chunk_24k(&[1, 2, 3, 4]).unwrap_err();
         assert_eq!(dropped, Dropped::NoSession);
+        speech.shutdown().await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -364,6 +404,7 @@ mod tests {
 
         let _ = speech.stop_test().await;
         assert!(!speech.is_session_active());
+        speech.shutdown().await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -392,5 +433,6 @@ mod tests {
             overloads > 0,
             "expected at least one overloaded enqueue under rapid burst"
         );
+        speech.shutdown().await;
     }
 }

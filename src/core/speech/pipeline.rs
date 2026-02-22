@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use parking_lot::Mutex;
 use serde_json::json;
+use tokio::sync::Mutex;
 
 use crate::contracts::{ToolRequest, CONTRACT_VERSION};
 use crate::core::world_model::{RadioContext, ToolValidationContext};
@@ -64,14 +64,18 @@ impl IntentRecognitionPipeline {
     }
 
     /// Feed a 24 kHz audio chunk into the active session (if any).
-    pub fn on_audio_chunk_24k(&self, samples: &[i16]) {
+    pub async fn on_audio_chunk_24k(&self, samples: &[i16]) {
         if self.session_active.load(Ordering::SeqCst) {
-            self.orchestrator.lock().on_audio_chunk_24k(samples);
+            self.orchestrator
+                .lock()
+                .await
+                .on_audio_chunk_24k_async(samples)
+                .await;
         }
     }
 
     /// Handle PTT press: start a recognition session for the given radio context.
-    pub fn on_press(&self, context: &RadioContext) -> PttPressOutcome {
+    pub async fn on_press(&self, context: &RadioContext) -> PttPressOutcome {
         let recipient_class = match context.recipient_class() {
             Some(cls) => cls,
             None => {
@@ -89,7 +93,9 @@ impl IntentRecognitionPipeline {
         match self
             .orchestrator
             .lock()
-            .on_ptt_start(recipient_class, grammar_json)
+            .await
+            .on_ptt_start_async(recipient_class, grammar_json)
+            .await
         {
             Ok(()) => {
                 self.session_active.store(true, Ordering::SeqCst);
@@ -103,7 +109,7 @@ impl IntentRecognitionPipeline {
     }
 
     /// Handle PTT release: finalize recognition and dispatch intent via tool bridge.
-    pub fn on_release(
+    pub async fn on_release(
         &self,
         context: &RadioContext,
         runtime: &mut CoreRuntime,
@@ -113,7 +119,12 @@ impl IntentRecognitionPipeline {
             return PttReleaseOutcome::NoSession;
         }
 
-        let recognition_result = self.orchestrator.lock().on_ptt_release();
+        let recognition_result = self
+            .orchestrator
+            .lock()
+            .await
+            .on_ptt_release_async()
+            .await;
 
         match recognition_result {
             RecognitionResult::Dispatched { intent_id, .. } => {

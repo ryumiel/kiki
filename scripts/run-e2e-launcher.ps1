@@ -12,7 +12,36 @@ $launcherDir = Join-Path $repoRoot "launcher"
 $logDir = Join-Path $repoRoot "logs"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $cdpUrl = "http://localhost:9222"
-$vitePort = 1420
+
+function Get-LauncherVitePort {
+  param(
+    [string]$LauncherDirectory,
+    [int]$DefaultPort = 1420
+  )
+
+  if ($env:JARVIS_LAUNCHER_VITE_PORT) {
+    $fromEnv = 0
+    if ([int]::TryParse($env:JARVIS_LAUNCHER_VITE_PORT, [ref]$fromEnv)) {
+      return $fromEnv
+    }
+    Write-Warning "Ignoring invalid JARVIS_LAUNCHER_VITE_PORT='$($env:JARVIS_LAUNCHER_VITE_PORT)'"
+  }
+
+  $viteConfigPath = Join-Path $LauncherDirectory "vite.config.ts"
+  if (-not (Test-Path $viteConfigPath)) {
+    return $DefaultPort
+  }
+
+  $content = Get-Content $viteConfigPath -Raw
+  $match = [regex]::Match($content, 'server\s*:\s*\{[\s\S]*?port\s*:\s*(\d+)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+  if ($match.Success) {
+    return [int]$match.Groups[1].Value
+  }
+
+  return $DefaultPort
+}
+
+$vitePort = Get-LauncherVitePort -LauncherDirectory $launcherDir
 
 if (-not (Test-Path $logDir)) {
   New-Item -ItemType Directory -Path $logDir | Out-Null

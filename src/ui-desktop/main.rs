@@ -55,7 +55,7 @@ use supervisor::{ProcessManager, ProcessStatus};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State,
+    AppHandle, Emitter, Manager, RunEvent, State,
 };
 use tokio::sync::{broadcast, mpsc, watch, Mutex as TokioMutex, RwLock};
 
@@ -1167,6 +1167,7 @@ fn active_tx_for_channel(channel: PttChannel) -> ActiveTx {
 
 fn main() {
     naval_aviation_core::logging::init_logging();
+    let speech_shutdown_started = Arc::new(AtomicBool::new(false));
 
     #[cfg(all(debug_assertions, windows))]
     unsafe {
@@ -1176,7 +1177,7 @@ fn main() {
         );
     }
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             ensure_tcp_port_available(7200)
@@ -1965,8 +1966,29 @@ fn main() {
             list_wav_fixtures,
             test_recognition_with_wav,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    let shutdown_guard = Arc::clone(&speech_shutdown_started);
+    app.run(move |app_handle, event| {
+        if !matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            return;
+        }
+
+        if shutdown_guard.swap(true, Ordering::SeqCst) {
+            return;
+        }
+
+        let state = app_handle.state::<AppState>();
+        if let Err(error) = state.shutdown_tx.send(()) {
+            log::warn!("[shutdown] failed to signal core shutdown: {error}");
+        }
+        let speech_handle = Arc::clone(&state.speech_handle);
+
+        tauri::async_runtime::block_on(async move {
+            speech_handle.shutdown().await;
+        });
+    });
 }
 
 #[cfg(test)]

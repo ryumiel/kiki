@@ -1,6 +1,5 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::future::Future;
 
 use log::{error, warn};
 use tokio::sync::mpsc;
@@ -146,16 +145,6 @@ impl RecognitionOrchestrator {
         self.last_partial_text.as_deref()
     }
 
-    /// Start a recognition session using the per-class grammar for
-    /// `recipient_class`.  This is the standard (non-universal) path.
-    pub fn on_ptt_start(
-        &mut self,
-        recipient_class: RecipientClass,
-        grammar_json: String,
-    ) -> Result<(), String> {
-        block_on_sync(self.on_ptt_start_async(recipient_class, grammar_json))
-    }
-
     pub async fn on_ptt_start_async(
         &mut self,
         recipient_class: RecipientClass,
@@ -172,13 +161,6 @@ impl RecognitionOrchestrator {
     /// keyword or known callsign can be addressed regardless of the
     /// `recipient_class` supplied here (which acts as a fallback when
     /// resolution fails).
-    pub fn on_ptt_start_universal(
-        &mut self,
-        fallback_class: RecipientClass,
-    ) -> Result<(), String> {
-        block_on_sync(self.on_ptt_start_universal_async(fallback_class))
-    }
-
     pub async fn on_ptt_start_universal_async(
         &mut self,
         fallback_class: RecipientClass,
@@ -218,10 +200,6 @@ impl RecognitionOrchestrator {
         });
 
         Ok(())
-    }
-
-    pub fn on_audio_chunk_24k(&mut self, samples: &[i16]) {
-        block_on_sync(self.on_audio_chunk_24k_async(samples));
     }
 
     pub async fn on_audio_chunk_24k_async(&mut self, samples: &[i16]) {
@@ -266,10 +244,6 @@ impl RecognitionOrchestrator {
         }
     }
 
-    pub fn on_ptt_release(&mut self) -> RecognitionResult {
-        block_on_sync(self.on_ptt_release_async())
-    }
-
     pub async fn on_ptt_release_async(&mut self) -> RecognitionResult {
         self.last_partial_text = None;
 
@@ -304,6 +278,11 @@ impl RecognitionOrchestrator {
                     .await
             }
         }
+    }
+
+    pub async fn abort_active_session_async(&mut self) {
+        self.last_partial_text = None;
+        self.drop_active_session().await;
     }
 
     // ------------------------------------------------------------------
@@ -651,23 +630,9 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn block_on_sync<F>(future: F) -> F::Output
-where
-    F: Future,
-{
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        tokio::task::block_in_place(|| handle.block_on(future))
-    } else {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("failed to build orchestrator runtime")
-            .block_on(future)
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
     use std::collections::VecDeque;
     use std::fs;
     use std::path::PathBuf;
@@ -676,6 +641,54 @@ mod tests {
 
     use super::*;
     use async_trait::async_trait;
+
+    fn run_async<F>(future: F) -> F::Output
+    where
+        F: Future,
+    {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build test runtime")
+            .block_on(future)
+    }
+
+    trait OrchestratorTestExt {
+        fn on_ptt_start(
+            &mut self,
+            recipient_class: RecipientClass,
+            grammar_json: String,
+        ) -> Result<(), String>;
+        fn on_ptt_start_universal(&mut self, fallback_class: RecipientClass)
+            -> Result<(), String>;
+        fn on_audio_chunk_24k(&mut self, samples: &[i16]);
+        fn on_ptt_release(&mut self) -> RecognitionResult;
+    }
+
+    impl OrchestratorTestExt for RecognitionOrchestrator {
+        fn on_ptt_start(
+            &mut self,
+            recipient_class: RecipientClass,
+            grammar_json: String,
+        ) -> Result<(), String> {
+            run_async(self.on_ptt_start_async(recipient_class, grammar_json))
+        }
+
+        fn on_ptt_start_universal(
+            &mut self,
+            fallback_class: RecipientClass,
+        ) -> Result<(), String> {
+            run_async(self.on_ptt_start_universal_async(fallback_class))
+        }
+
+        fn on_audio_chunk_24k(&mut self, samples: &[i16]) {
+            run_async(self.on_audio_chunk_24k_async(samples));
+        }
+
+        fn on_ptt_release(&mut self) -> RecognitionResult {
+            run_async(self.on_ptt_release_async())
+        }
+    }
 
     struct MockState {
         next_handle: AtomicU64,
