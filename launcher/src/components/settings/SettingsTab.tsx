@@ -416,6 +416,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
         <select
           value={editValue}
           onChange={(e) => setEditValue(e.target.value)}
+          onKeyDown={(e) => handleKeyDown(e as any, key)}
           autoFocus
           style={{
             flex: 1,
@@ -613,7 +614,10 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
                               Save
                             </button>
                             <button
-                              onClick={cancelEditing}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                cancelEditing();
+                              }}
                               style={{
                                 padding: "4px 12px",
                                 fontSize: "0.8rem",

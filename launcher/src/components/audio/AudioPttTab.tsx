@@ -235,8 +235,8 @@ export function AudioPttTab({
               color: '#fff',
             }}
           >
-            {inputDevices.map((device) => (
-              <option key={device.id} value={device.id}>
+            {inputDevices.map((device, index) => (
+              <option key={`${device.id}-${index}`} value={device.id}>
                 {device.name} {device.is_default ? '(Default)' : ''}
               </option>
             ))}
@@ -283,8 +283,8 @@ export function AudioPttTab({
               color: '#fff',
             }}
           >
-            {outputDevices.map((device) => (
-              <option key={device.id} value={device.id}>
+            {outputDevices.map((device, index) => (
+              <option key={`${device.id}-${index}`} value={device.id}>
                 {device.name} {device.is_default ? '(Default)' : ''}
               </option>
             ))}

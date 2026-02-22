@@ -3,15 +3,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { Overlay } from "./components/overlay";
-import { SettingsTab } from "./components/settings/SettingsTab";
-import { AudioPttTab } from "./components/audio/AudioPttTab";
 import { IntentTestingTab } from "./components/intents/IntentTestingTab";
 import { StateViewerModal } from "./components/StateViewerModal";
 import * as coreApi from "./core/coreApi";
 import { getNextMsgId, updateTranscriptMessages } from "./lib/transcript-dedup";
-import { asRecord } from "./lib/state-viewer-utils";
 import type { LogMessage, TranscriptPayload } from "./lib/transcript-dedup";
 import type { UnifiedState } from "./core/coreApi";
+import { GlobalHeader } from "./components/layout/GlobalHeader";
+import { Sidebar, ViewTab } from "./components/layout/Sidebar";
+import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
+import { MainLayout } from "./components/layout/MainLayout";
+import { DashboardView } from "./components/views/DashboardView";
+import { TranscriptView } from "./components/views/TranscriptView";
+import { TelemetryView } from "./components/views/TelemetryView";
+import { SettingsView } from "./components/views/SettingsView";
 import "./App.css";
 
 export interface AudioDevice {
@@ -58,17 +63,15 @@ export interface CapturedBinding {
   binding: PttBinding;
 }
 
-interface ProcessStatus {
+export interface ProcessStatus {
   name: string;
   state: "Stopped" | "Starting" | "Running" | "Stopping" | { Failed: string };
   pid: number | null;
   uptime_seconds: number | null;
 }
 
-type Tab = "status" | "settings" | "audio" | "overlay" | "intents";
-
 function App() {
-  const [activeTab, setActiveTab] = useState<Tab>("status");
+  const [activeTab, setActiveTab] = useState<ViewTab>("dashboard");
   const [overlayState, setOverlayState] = useState<{message: string, timestamp: number, duration?: number} | null>(null);
   const [messages, setMessages] = useState<LogMessage[]>([]);
   const [agentStatus, setAgentStatus] = useState<"idle" | "listening" | "processing" | "responding">("idle");
@@ -267,7 +270,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (activeTab !== "audio" && activeTab !== "overlay") return;
+    if (activeTab !== "settings" && activeTab !== "comms" && activeTab !== "telemetry") return;
     
     const interval = setInterval(async () => {
       try {
@@ -337,369 +340,18 @@ function App() {
     }
   };
 
-   const renderStatusTab = () => {
-     const dcsConnected = coreState?.status?.dcsBios?.connected ?? false;
-     const vaicomConnected = coreState?.status?.vaicomState?.connected ?? false;
-     const dcsStatusLabel = coreConnected ? (dcsConnected ? "Connected" : "Disconnected") : "Unknown";
-     const dcsStatusClass = coreConnected ? (dcsConnected ? "ok" : "error") : "warning";
-     const vaicomStatusLabel = coreConnected
-       ? (vaicomConnected ? "Connected" : "Disconnected")
-       : "Unknown";
-     const vaicomStatusClass = coreConnected
-       ? (vaicomConnected ? "ok" : "error")
-       : "warning";
-     const agentConnected = coreState?.status?.agent?.connected ?? false;
-     const agentStatusLabel = coreConnected ? (agentConnected ? "Connected" : "Disconnected") : "Unknown";
-     const agentStatusClass = coreConnected ? (agentConnected ? "ok" : "error") : "warning";
-    const renderCoreServiceRow = () => {
-      const proc = processStatus.find(p => p.name === "Core");
-      let statusText = "Running (in-process)";
-      let statusClass = "ok";
-
-      if (proc) {
-        if (typeof proc.state === 'string') {
-          if (proc.state === "Running") {
-            statusText = "Running (in-process)";
-            statusClass = "ok";
-          } else if (proc.state === "Stopped") {
-            statusText = "Running (in-process)";
-            statusClass = "ok";
-          } else {
-            statusText = "Running (in-process)";
-            statusClass = "ok";
-          }
-        } else if ('Failed' in proc.state) {
-          statusText = "Running (in-process)";
-          statusClass = "ok";
-        }
-      }
-
-      return (
-        <div className="process-item">
-          <div className="process-details">
-            <span className="label">Core Service</span>
-            <div className="status-line">
-              <span className={`value ${statusClass}`}>{statusText}</span>
-              {proc?.pid ? <span className="meta">PID: {proc.pid}</span> : null}
-              {proc?.uptime_seconds ? <span className="meta">Up: {formatUptime(proc.uptime_seconds)}</span> : null}
-            </div>
-          </div>
-          <div className="process-controls">
-            <span className="info-text">No controls (in-process)</span>
-          </div>
-        </div>
-      );
-    };
-
-    const controls = asRecord(coreState?.controls);
-    const weightOnWheels = controls?.['weight_on_wheels'];
-
-    return (
-      <div className="tab-content status-tab">
-        <div className="panel status-panel">
-          <h2>System Status</h2>
-          <div className="status-grid">
-            <div className="status-item">
-              <span className="label">DCS Connection</span>
-              <span className={`value ${dcsStatusClass}`}>
-                {dcsStatusLabel}
-              </span>
-            </div>
-            <div className="status-item">
-              <span className="label">Core HTTP API</span>
-              <span className={`value ${coreConnected ? "ok" : "error"}`}>
-                {coreConnected ? "Connected" : "Disconnected"}
-              </span>
-            </div>
-            <div className="status-item">
-              <span className="label">VAICOM</span>
-              <span className={`value ${vaicomStatusClass}`}>
-                {vaicomStatusLabel}
-              </span>
-            </div>
-            {coreState?.snapshot?.phase && (
-              <div className="status-item">
-                <span className="label">Flight Phase</span>
-                <span className="value">
-                  {coreState.snapshot.phase}
-                  {coreState.snapshot.phase_confidence !== undefined && coreState.snapshot.phase_confidence !== null
-                    ? ` (${(coreState.snapshot.phase_confidence * 100).toFixed(0)}%)`
-                    : ""}
-                </span>
-              </div>
-            )}
-            {coreState?.snapshot?.kinematics && coreState.snapshot.kinematics['ias_kts'] != null && (
-              <div className="status-item">
-                <span className="label">Airspeed</span>
-                <span className="value">{coreState.snapshot.kinematics['ias_kts']!.toFixed(1)} kts</span>
-              </div>
-            )}
-            {coreState?.snapshot?.kinematics && coreState.snapshot.kinematics['altitude_ft'] != null && (
-              <div className="status-item">
-                <span className="label">Altitude</span>
-                <span className="value">{coreState.snapshot.kinematics['altitude_ft']!.toFixed(0)} ft</span>
-              </div>
-            )}
-            {coreState && typeof coreState.power_state === 'string' && (
-              <div className="status-item">
-                <span className="label">Power State</span>
-                <span className="value">{coreState.power_state}</span>
-              </div>
-            )}
-            {weightOnWheels != null && (
-              <div className="status-item">
-                <span className="label">Weight on Wheels</span>
-                <span className={`value ${weightOnWheels ? "ok" : "warning"}`}>
-                  {weightOnWheels ? "On Ground" : "Airborne"}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-        
-        <div className="panel services-panel">
-          <h2>Services</h2>
-          <div className="process-list">
-            {renderCoreServiceRow()}
-            <div className="process-item">
-              <div className="process-details">
-                <span className="label">Agent Service</span>
-                <div className="status-line">
-                  <span className={`value ${agentStatusClass}`}>{agentStatusLabel}</span>
-                </div>
-              </div>
-              <div className="process-controls">
-                <button 
-                  className="control-btn start" 
-                  onClick={async () => {
-                    try {
-                      await invoke("start_agent");
-                    } catch (e) {
-                      console.error("Failed to start agent:", e);
-                      setMessages(prev => {
-                        const msg: LogMessage = {
-                          id: getNextMsgId(),
-                          timestamp: Date.now(),
-                          speaker: "System",
-                          text: `Agent start failed: ${e}`,
-                          isFinal: true,
-                        };
-                        const updated = [...prev, msg];
-                        if (updated.length > 100) updated.shift();
-                        return updated;
-                      });
-                    }
-                  }}
-                >
-                  Start
-                </button>
-                <button 
-                  className="control-btn stop" 
-                  onClick={async () => {
-                    try {
-                      await invoke("stop_agent");
-                    } catch (e) {
-                      console.error("Failed to stop agent:", e);
-                    }
-                  }}
-                >
-                  Stop
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="panel">
-          <h2>Core State</h2>
-          {coreConnected && coreState ? (
-            <div className="core-state-actions">
-              <button className="control-btn" onClick={openStateViewer}>
-                View State
-              </button>
-              <button className="control-btn" onClick={copyStateToClipboard}>
-                {copyFeedback}
-              </button>
-            </div>
-          ) : (
-            <p className="placeholder">Core API disconnected.</p>
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  const renderSettingsTab = () => (
-    <SettingsTab onAgentRestart={async () => { 
-      try {
-        await invoke("restart_agent");
-      } catch (e) {
-        console.error("Failed to restart agent:", e);
-      }
-    }} />
-  );
-
-
-
-  const renderOverlayTab = () => {
-    const pttChannels: PttChannel[] = ["Radio1", "Radio2", "Ics", "JarvisDirect", "ReservedMp"];
-    // Use Core's agent connection status instead of process manager
-    // (agent service is typically started externally, not by launcher)
-     const agentConnected = coreState?.status?.agent?.connected ?? false;
-    const agentStatusLabel = coreConnected ? (agentConnected ? "Connected" : "Disconnected") : "Unknown";
-    const agentStatusClass = coreConnected ? (agentConnected ? "ok" : "error") : "warning";
-    
-    const toggleDevPtt = async (channel: PttChannel) => {
-      const isCurrentlyPressed = devPttOverrides[channel];
-      const newState = !isCurrentlyPressed;
-      setDevPttOverrides(prev => ({
-        ...prev,
-        [channel]: newState
-      }));
-      try {
-        await invoke("simulate_ptt", { channel, pressed: newState });
-      } catch (e) {
-        console.error("Failed to simulate PTT:", e);
-      }
-    };
-
-    return (
-      <div className="tab-content overlay-tab">
-        <div className="dashboard-grid">
-          {/* Panel 1: Jarvis Message Log */}
-          <div className="panel log-panel">
-            <div className={`status-bar ${agentConnected ? agentStatus : "disconnected"}`}>
-              <div className="status-indicator"></div>
-              <div className="status-text">
-                {!agentConnected && "Agent Disconnected"}
-                {agentConnected && agentStatus === "idle" && "Ready"}
-                {agentConnected && agentStatus === "listening" && "Listening..."}
-                {agentConnected && agentStatus === "processing" && "Thinking..."}
-                {agentConnected && agentStatus === "responding" && "Speaking..."}
-              </div>
-            </div>
-            <h2>Jarvis Message Log</h2>
-            <div className="message-log">
-              {messages.length === 0 ? (
-                <div className="empty-log">No messages yet...</div>
-              ) : (
-                messages.map((msg, i) => (
-                  <div key={msg.id + i} className={`log-entry ${msg.speaker.toLowerCase()} ${msg.isStatus ? 'status-entry' : ''}`}>
-                    <span className="timestamp">
-                      [{new Date(msg.timestamp).toLocaleTimeString([], {hour12: false, hour: '2-digit', minute:'2-digit', second:'2-digit'})}]
-                    </span>
-                    <span className={`speaker-badge ${msg.speaker.toLowerCase()}`}>{msg.speaker}</span>
-                    <span className="message-text">{msg.text}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-
-
-          {/* Panel 2: PTT & Audio Status */}
-          <div className="panel status-panel">
-            <h2>PTT & Audio Status</h2>
-            <div className="status-grid">
-              <div className="status-item">
-                <span className="label">Capture Status</span>
-                <span className={`value ${audioCaptureStatus?.is_running ? 'ok' : 'stopped'}`}>
-                  {audioCaptureStatus?.is_running ? 'Running' : 'Stopped'}
-                </span>
-              </div>
-              <div className="status-item">
-                <span className="label">PTT Active</span>
-                <span className={`value ${audioCaptureStatus?.is_ptt_active ? 'ok' : 'stopped'}`}>
-                  {audioCaptureStatus?.is_ptt_active ? 'Yes' : 'No'}
-                </span>
-              </div>
-              <div className="status-item">
-                <span className="label">Active Channel</span>
-                <span className="value">
-                  {pttState?.active_channel || 'None'} 
-                  {pttState?.active_channel && <span className="tx-indicator"> (TX)</span>}
-                </span>
-              </div>
-              <div className="status-item">
-                <span className="label">Input Device</span>
-                <span className="value small">{audioCaptureStatus?.device_name || 'None'}</span>
-              </div>
-              <div className="status-item">
-                <span className="label">Output Device</span>
-                <span className="value small">
-                  {outputDevices.find(d => d.id === selectedOutputDevice)?.name || 'Default'}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Panel 3: Dev PTT Controls */}
-          <div className="panel controls-panel">
-            <h2>Dev Controls</h2>
-            <div className="dev-controls-grid">
-              {pttChannels.map(channel => (
-                <button
-                  key={channel}
-                  className={`control-btn ${devPttOverrides[channel] ? 'start' : ''}`}
-                  onClick={() => toggleDevPtt(channel)}
-                  style={{ 
-                    backgroundColor: devPttOverrides[channel] ? '#4caf50' : '#333',
-                  }}
-                >
-                  {devPttOverrides[channel] ? 'Release ' : 'Press '} {channel}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Panel 4: Core State Inspector */}
-          <div className="panel state-panel">
-            <h2>Core State</h2>
-            {coreConnected && coreState ? (
-              <div className="core-state-grid">
-                <div className="state-row">
-                  <span className="key">DCS:</span>
-                  <span className={`val ${coreState.status?.dcsBios?.connected ? 'ok' : 'error'}`}>
-                    {coreState.status?.dcsBios?.connected ? 'Connected' : 'Disconnected'}
-                  </span>
-                </div>
-                <div className="state-row">
-                  <span className="key">VAICOM:</span>
-                  <span className={`val ${coreState.status?.vaicomState?.connected ? 'ok' : 'warning'}`}>
-                    {coreState.status?.vaicomState?.connected ? 'Connected' : 'Disconnected'}
-                  </span>
-                </div>
-                <div className="state-row">
-                  <span className="key">Agent:</span>
-                  <span className={`val ${coreState.status?.agent?.connected ? 'ok' : 'error'}`}>
-                    {coreState.status?.agent?.connected ? 'Connected' : 'Disconnected'}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <p className="placeholder">Core API disconnected.</p>
-            )}
-          </div>
-
-          {/* Panel 5: Agent Status */}
-          <div className="panel agent-panel">
-            <h2>Agent Status</h2>
-            <div className="status-grid">
-               <div className="status-item">
-                <span className="label">Service Status</span>
-                <span className={`value ${agentStatusClass}`}>{agentStatusLabel}</span>
-              </div>
-               <div className="status-item">
-                  <span className="label">xAI Connection</span>
-                  <span className={`value ${agentConnected ? "ok" : "unknown"}`}>
-                    {agentConnected ? "Connected" : "Unknown"}
-                  </span>
-               </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
+  const toggleDevPtt = async (channel: PttChannel) => {
+    const isCurrentlyPressed = devPttOverrides[channel];
+    const newState = !isCurrentlyPressed;
+    setDevPttOverrides(prev => ({
+      ...prev,
+      [channel]: newState
+    }));
+    try {
+      await invoke("simulate_ptt", { channel, pressed: newState });
+    } catch (e) {
+      console.error("Failed to simulate PTT:", e);
+    }
   };
 
   if (loading) {
@@ -707,68 +359,66 @@ function App() {
   }
 
   return (
-    <main className="container">
-      <header className="app-header">
-         <h1>Jarvis Launcher</h1>
-         <div style={{ display: "flex", alignItems: "center" }}>
-           {appVersion && <div className="version-tag">v{appVersion}</div>}
-           {appMode === "dev" && <div className="dev-badge">DEV</div>}
-         </div>
-       </header>
-
-      <nav className="tab-nav">
-        <button 
-          className={activeTab === "status" ? "active" : ""} 
-          onClick={() => setActiveTab("status")}
-        >
-          Status
-        </button>
-        <button 
-          className={activeTab === "settings" ? "active" : ""} 
-          onClick={() => setActiveTab("settings")}
-        >
-          Settings
-        </button>
-        <button 
-          className={activeTab === "audio" ? "active" : ""} 
-          onClick={() => setActiveTab("audio")}
-        >
-          Audio & PTT
-        </button>
-        <button
-          className={activeTab === "overlay" ? "active" : ""}
-          onClick={() => setActiveTab("overlay")}
-        >
-          Debug Overlay
-        </button>
-        <button
-          className={activeTab === "intents" ? "active" : ""}
-          onClick={() => setActiveTab("intents")}
-        >
-          Intent Testing
-        </button>
-      </nav>
-
-      <div className="content-area">
-        {activeTab === "status" && renderStatusTab()}
-        {activeTab === "settings" && renderSettingsTab()}
-        {activeTab === "audio" && (
-          <AudioPttTab
-            inputDevices={inputDevices}
-            outputDevices={outputDevices}
-            selectedDevice={selectedDevice}
-            setSelectedDevice={setSelectedDevice}
-            selectedOutputDevice={selectedOutputDevice}
-            setSelectedOutputDevice={setSelectedOutputDevice}
-            audioCaptureStatus={audioCaptureStatus}
-            pttState={pttState}
-            setPttState={setPttState}
-            devPttOverrides={devPttOverrides}
-          />
-        )}
-        {activeTab === "overlay" && renderOverlayTab()}
-        {activeTab === "intents" && <IntentTestingTab />}
-      </div>
+    <MainLayout
+      header={
+        <GlobalHeader
+          appVersion={appVersion}
+          appMode={appMode}
+          coreConnected={coreConnected}
+          coreState={coreState}
+        />
+      }
+      sidebar={<Sidebar activeTab={activeTab} setActiveTab={setActiveTab} />}
+      footer={<GlobalStatusBar pttState={pttState} agentStatus={agentStatus} />}
+    >
+      {activeTab === "dashboard" && (
+        <DashboardView
+          coreState={coreState}
+          coreConnected={coreConnected}
+          processStatus={processStatus}
+          setMessages={setMessages}
+          getNextMsgId={getNextMsgId}
+        />
+      )}
+      {activeTab === "settings" && (
+        <SettingsView
+          onAgentRestart={async () => { 
+            try {
+              await invoke("restart_agent");
+            } catch (e) {
+              console.error("Failed to restart agent:", e);
+            }
+          }}
+          inputDevices={inputDevices}
+          outputDevices={outputDevices}
+          selectedDevice={selectedDevice}
+          setSelectedDevice={setSelectedDevice}
+          selectedOutputDevice={selectedOutputDevice}
+          setSelectedOutputDevice={setSelectedOutputDevice}
+          audioCaptureStatus={audioCaptureStatus}
+          pttState={pttState}
+          setPttState={setPttState}
+          devPttOverrides={devPttOverrides}
+          toggleDevPtt={toggleDevPtt}
+        />
+      )}
+      {activeTab === "comms" && (
+        <TranscriptView
+          messages={messages}
+          agentConnected={coreState?.status?.agent?.connected ?? false}
+          agentStatus={agentStatus}
+        />
+      )}
+      {activeTab === "telemetry" && (
+        <TelemetryView
+          coreState={coreState}
+          coreConnected={coreConnected}
+          openStateViewer={openStateViewer}
+          copyStateToClipboard={copyStateToClipboard}
+          copyFeedback={copyFeedback}
+        />
+      )}
+      {activeTab === "intents" && <IntentTestingTab />}
 
       {overlayState && (
         <Overlay 
@@ -782,7 +432,7 @@ function App() {
         onClose={() => setStateViewerOpen(false)}
         data={stateViewerData}
       />
-    </main>
+    </MainLayout>
   );
 }
 

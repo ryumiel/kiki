@@ -2,8 +2,8 @@ import { test, expect } from '../fixtures';
 
 test.describe('Jarvis Launcher - Audio & PTT', () => {
   test.beforeEach(async ({ tauriPage }) => {
-    const audioButton = tauriPage.getByRole('button', { name: 'Audio & PTT' });
-    await audioButton.click();
+    const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
+    await settingsButton.click();
   });
 
   test('should display Audio Devices section header', async ({ tauriPage }) => {

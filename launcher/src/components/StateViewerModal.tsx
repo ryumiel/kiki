@@ -26,7 +26,9 @@ export function StateViewerModal({ isOpen, onClose, data }: StateViewerModalProp
   useEffect(() => {
     if (!isOpen) return;
     const handler = (e: KeyboardEvent) => { 
-      if (e.key === 'Escape') onClose(); 
+      if (e.key === 'Escape') {
+        onClose(); 
+      }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
@@ -45,7 +47,7 @@ export function StateViewerModal({ isOpen, onClose, data }: StateViewerModalProp
 
   return (
     <div className="state-viewer-backdrop" onClick={onClose}>
-      <div className="state-viewer-modal" onClick={e => e.stopPropagation()}>
+      <div className="state-viewer-modal" tabIndex={-1} onClick={e => e.stopPropagation()}>
         <div className="state-viewer-header">
           <h2>Core State Inspector</h2>
           <button className="state-viewer-close-btn" onClick={onClose}>×</button>

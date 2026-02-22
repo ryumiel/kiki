@@ -115,8 +115,9 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
     const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();
 
-    const boolKeyRow = tauriPage.locator('[data-testid="config-row-services.start-on-boot"]');
-    const valueDisplay = tauriPage.locator('[data-testid="config-value-services.start-on-boot"]');
+    const boolKeyRow = tauriPage.locator('[data-testid="config-row-dcs.auto-detect"]');
+    const valueDisplay = tauriPage.locator('[data-testid="config-value-dcs.auto-detect"]');
+    
     await valueDisplay.click();
 
     const selectField = boolKeyRow.locator('select');
@@ -126,8 +127,7 @@ test.describe('Jarvis Launcher - Settings Config Panel', () => {
     const optionCount = await options.count();
     expect(optionCount).toBeGreaterThanOrEqual(2);
 
-    const cancelButton = boolKeyRow.locator('button', { hasText: 'Cancel' });
-    await cancelButton.click();
+    await selectField.press('Escape');
 
     await expect(selectField).not.toBeVisible();
   });

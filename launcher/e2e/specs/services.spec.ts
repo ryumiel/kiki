@@ -2,8 +2,8 @@ import { test, expect } from '../fixtures';
 
 test.describe('Jarvis Launcher - Services Control', () => {
   test.beforeEach(async ({ tauriPage }) => {
-    const statusButton = tauriPage.getByRole('button', { name: 'Status' });
-    await statusButton.click();
+    const dashboardButton = tauriPage.getByRole('button', { name: 'Dashboard' });
+    await dashboardButton.click();
   });
 
   test('should display Core Service as in-process (no controls)', async ({ tauriPage }) => {
