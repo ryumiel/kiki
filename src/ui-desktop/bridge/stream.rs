@@ -6,7 +6,7 @@ use naval_aviation_core::transport::binary_audio::{
 };
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -65,7 +65,7 @@ struct PttStartMessage {
 
 pub struct BridgeClient {
     control_tx: Option<mpsc::Sender<WriterControl>>,
-    audio_tx: Option<mpsc::Sender<AudioChunk>>,
+    ws_audio_tx: Arc<StdMutex<Option<mpsc::Sender<AudioChunk>>>>,
     writer_handle: Option<JoinHandle<()>>,
     producer_handle: Option<JoinHandle<()>>,
     pub audio_capture: Arc<AudioCapture>,
@@ -197,7 +197,7 @@ where
                     .and_then(|c| c.recipient.as_deref())
                     .unwrap_or("none")
                     .to_string();
-                
+
                 let ptt_start = PttStartMessage {
                     msg_type: "ptt_start".to_string(),
                     ptt_channel: context,
@@ -310,7 +310,7 @@ impl BridgeClient {
     pub fn new(audio_capture: Arc<AudioCapture>) -> Self {
         Self {
             control_tx: None,
-            audio_tx: None,
+            ws_audio_tx: Arc::new(StdMutex::new(None)),
             writer_handle: None,
             producer_handle: None,
             audio_capture,
@@ -362,13 +362,10 @@ impl BridgeClient {
     pub(crate) fn mark_disconnected(&mut self) {
         log::info!("[Bridge] Marked disconnected — writer dropped");
         self.control_tx = None;
-        self.audio_tx = None;
-        if let Some(handle) = self.producer_handle.take() {
-            handle.abort();
-        }
+        *self.ws_audio_tx.lock().unwrap() = None;
         self.writer_handle = None;
         self.channel_context = None;
-        self.streaming.store(false, Ordering::SeqCst);
+        // Do NOT abort producer_handle or set streaming=false
     }
 
     pub(crate) fn install_writer(
@@ -378,15 +375,16 @@ impl BridgeClient {
         writer_handle: JoinHandle<()>,
     ) {
         self.control_tx = Some(control_tx);
-        self.audio_tx = Some(audio_tx);
+        *self.ws_audio_tx.lock().unwrap() = Some(audio_tx);
         self.writer_handle = Some(writer_handle);
         log::info!("[Bridge] Writer installed — connection active");
     }
 
+    #[allow(dead_code)]
     fn spawn_audio_producer(
         streaming: Arc<AtomicBool>,
         audio_capture: Arc<AudioCapture>,
-        audio_tx: mpsc::Sender<AudioChunk>,
+        ws_audio_tx: Arc<StdMutex<Option<mpsc::Sender<AudioChunk>>>>,
         session_id: u64,
         chunk_observer: ChunkObserver,
     ) -> JoinHandle<()> {
@@ -399,28 +397,49 @@ impl BridgeClient {
                     break;
                 };
 
+                // Always call observer first (local Vosk path)
                 if let Some(observer) = chunk_observer.as_ref() {
                     observer(&audio_chunk);
                 }
 
+                // Optionally forward to WebSocket (non-blocking)
                 let data = pcm16_to_bytes(&audio_chunk);
-                match audio_tx.try_send(AudioChunk { session_id, data }) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        log::debug!(
-                            "[Bridge] Dropping audio chunk: writer channel full for session {session_id}"
-                        );
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        log::debug!(
-                            "[Bridge] Dropping audio chunk: writer channel closed for session {session_id}"
-                        );
-                        break;
+                if let Ok(guard) = ws_audio_tx.try_lock() {
+                    if let Some(ref tx) = *guard {
+                        match tx.try_send(AudioChunk { session_id, data }) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                log::debug!(
+                                    "[Bridge] Dropping audio chunk: writer channel full for session {session_id}"
+                                );
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                log::debug!(
+                                    "[Bridge] WS channel closed for session {session_id}, continuing local-only"
+                                );
+                            }
+                        }
                     }
                 }
             }
             log::info!("[Bridge:sid={session_id}] Audio producer exited");
         })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn start_capture(&mut self) {
+        if let Some(handle) = self.producer_handle.take() {
+            handle.abort();
+        }
+        self.streaming.store(true, Ordering::SeqCst);
+        self.session_counter = self.session_counter.wrapping_add(1);
+        self.producer_handle = Some(Self::spawn_audio_producer(
+            self.streaming.clone(),
+            self.audio_capture.clone(),
+            self.ws_audio_tx.clone(),
+            self.session_counter,
+            self.chunk_observer.clone(),
+        ));
     }
 
     pub(crate) fn prepare_start_audio_streaming(
@@ -429,50 +448,40 @@ impl BridgeClient {
         preroll: Vec<u8>,
         ptt_start_ms: u64,
     ) -> Result<(mpsc::Sender<WriterControl>, WriterControl), String> {
-        if let Some(handle) = self.producer_handle.take() {
-            log::debug!("[Bridge] Aborting previous audio producer before starting a new stream");
-            handle.abort();
-        }
-
         let control_tx = self.control_tx.as_ref().ok_or("Not connected")?.clone();
-        let audio_tx = self.audio_tx.as_ref().ok_or("Not connected")?.clone();
-
-        self.streaming.store(true, Ordering::SeqCst);
         self.channel_context = channel_context.clone();
-        self.session_counter = self.session_counter.wrapping_add(1);
         let session_id = self.session_counter;
-
-        self.producer_handle = Some(Self::spawn_audio_producer(
-            self.streaming.clone(),
-            self.audio_capture.clone(),
-            audio_tx,
-            session_id,
-            self.chunk_observer.clone(),
-        ));
-
         let start_command = WriterControl::Start {
             session_id,
             context: channel_context,
             preroll,
             ptt_start_ms,
         };
-
         Ok((control_tx, start_command))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn stop_audio_streaming(&mut self) {
+        let remaining_samples = self.stop_capture();
+        self.send_final_frame(&remaining_samples);
+    }
+
+    pub(crate) fn stop_capture(&mut self) -> Vec<i16> {
         self.streaming.store(false, Ordering::SeqCst);
         if let Some(handle) = self.producer_handle.take() {
             handle.abort();
         }
         self.channel_context = None;
 
-        let remaining_samples = self.audio_capture.on_ptt_release();
+        self.audio_capture.on_ptt_release()
+    }
+
+    pub(crate) fn send_final_frame(&mut self, remaining_samples: &[i16]) {
         let Some(control_tx) = self.control_tx.as_ref().cloned() else {
             return;
         };
 
-        let remaining_bytes = pcm16_to_bytes(&remaining_samples);
+        let remaining_bytes = pcm16_to_bytes(remaining_samples);
         match control_tx.try_send(WriterControl::FinalFrame {
             session_id: self.session_counter,
             data: remaining_bytes,
@@ -497,7 +506,7 @@ impl BridgeClient {
     #[allow(dead_code)]
     pub(crate) fn shutdown(&mut self) {
         self.control_tx = None;
-        self.audio_tx = None;
+        *self.ws_audio_tx.lock().unwrap() = None;
         if let Some(writer_handle) = self.writer_handle.take() {
             writer_handle.abort();
         }
@@ -895,6 +904,7 @@ mod tests {
             for _ in 0..100 {
                 let preroll = client.audio_capture.on_ptt_press();
                 let preroll_bytes = pcm16_to_bytes(&preroll);
+                client.start_capture();
                 let (control_tx, start_command) = client
                     .prepare_start_audio_streaming(None, preroll_bytes, 0)
                     .expect("client should be connected");

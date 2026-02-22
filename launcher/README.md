@@ -25,9 +25,17 @@ npm run tauri dev
 The launcher uses Playwright for E2E testing, connecting via CDP.
 
 ```powershell
-# Ensure the app is running (npm run tauri dev) then run:
+# Recommended: uses e2e/playwright.config.ts (global setup + teardown)
 npm run test:e2e
+
+# Single spec
+npx playwright test --config e2e/playwright.config.ts e2e/specs/ptt-smoke.spec.ts
 ```
+
+Notes:
+- `global-setup.ts` probes `http://127.0.0.1:9222/json/version`.
+- If CDP is unavailable, it auto-starts `npm run tauri dev` and waits for readiness.
+- If setup started Tauri, teardown kills the spawned process tree after tests finish.
 
 ---
 For more details on architecture, audio engine, or PTT implementation, see the [main documentation](../docs/jarvis-launcher.md).

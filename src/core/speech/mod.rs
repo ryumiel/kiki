@@ -8,6 +8,7 @@ pub mod audio_buffer;
 pub mod command_parser;
 pub mod fallback;
 pub mod grammar;
+pub mod ingest_worker;
 pub mod orchestrator;
 pub mod pipeline;
 pub mod recipient_resolver;
@@ -275,6 +276,21 @@ pub trait RecognizerBackend: Send + 'static {
     /// * `Ok(RecognitionOutcome)` - Final recognition result
     /// * `Err(String)` - Error (e.g., session not found)
     fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
+}
+
+/// Create the default speech recognition backend.
+///
+/// With the `vosk-recognition` feature enabled, creates a `VoskInProcess` backend
+/// using the resolved model path. Without the feature, creates the same `VoskInProcess`
+/// which has a built-in stub worker that returns `RecognitionOutcome::Unknown`.
+pub fn create_default_backend(workspace_path: &std::path::Path) -> Box<dyn RecognizerBackend> {
+    let model_rel = crate::config_registry::resolve_vosk_model_path();
+    let model_path = if std::path::Path::new(&model_rel).is_absolute() || std::path::Path::new(&model_rel).exists() {
+        model_rel
+    } else {
+        workspace_path.join(&model_rel).to_string_lossy().to_string()
+    };
+    Box::new(worker::VoskInProcess::new(model_path))
 }
 
 #[cfg(test)]

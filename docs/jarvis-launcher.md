@@ -654,6 +654,9 @@ powershell scripts/run-e2e-launcher.ps1 -Headed
 cd launcher && npm run tauri dev          # Terminal 1
 cd launcher && npm run test:e2e           # Terminal 2
 
+# E2E: direct Playwright invocation (must include config)
+cd launcher && npx playwright test --config e2e/playwright.config.ts
+
 # Type checking
 cd launcher && npm run tauri build -- --debug
 ```
@@ -664,8 +667,10 @@ The launcher uses Playwright for E2E testing, connecting to the running Tauri ap
 
 **How it works:**
 1. In debug builds, the Rust code enables CDP on WebView2 via environment variable
-2. Playwright connects to the running app via `chromium.connectOverCDP('http://localhost:9222')`
-3. Tests interact with the real app UI and Tauri backend
+2. Playwright connects via `chromium.connectOverCDP('http://127.0.0.1:9222')`
+3. `e2e/global-setup.ts` probes CDP and auto-starts `npm run tauri dev` when needed
+4. Teardown stops the spawned Tauri process tree after tests complete
+5. Tests interact with the real app UI and Tauri backend
 
 **Key files:**
 ```
@@ -673,7 +678,7 @@ launcher/
 ├── src/ui-desktop/main.rs     # CDP enabled via WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 ├── e2e/
 │   ├── playwright.config.ts   # Playwright configuration
-│   ├── global-setup.ts        # CDP endpoint setup
+│   ├── global-setup.ts        # CDP probe + optional app startup + teardown cleanup
 │   ├── fixtures.ts            # Custom tauriPage fixture (singleton page via CDP)
 │   └── specs/
 │       ├── navigation.spec.ts         # Tab navigation (7 tests)
@@ -682,7 +687,8 @@ launcher/
 │       ├── debug-dashboard.spec.ts    # Debug overlay panels (3 tests)
 │       ├── settings-config.spec.ts    # Settings config (11 tests)
 │       ├── vr-overlay-settings.spec.ts # VR overlay settings (7 tests)
-│       └── state-viewer.spec.ts       # State viewer modal & crash regression (7 tests)
+│       ├── state-viewer.spec.ts       # State viewer modal & crash regression (7 tests)
+│       └── ptt-smoke.spec.ts          # Non-interactive PTT smoke (ICS)
 scripts/
 └── run-e2e-launcher.ps1       # Automated E2E runner (start app → test → cleanup)
 ```
@@ -699,7 +705,7 @@ fn main() {
 }
 ```
 
-**Test coverage:** 51 tests across 7 spec files covering navigation, service controls, audio/PTT, debug dashboard, settings config, VR overlay settings, and state viewer.
+**Test coverage:** 53 tests across 8 spec files covering navigation, service controls, audio/PTT, debug dashboard, settings config, VR overlay settings, state viewer, and non-interactive PTT smoke.
 
 ### Common Issues
 
@@ -756,9 +762,10 @@ Launcher may already be in a job (common in dev tools). Warning is logged but op
 
 **Solution**: 
 1. Use `scripts/run-e2e-launcher.ps1` which handles app lifecycle automatically
-2. For manual runs, ensure app is started with `npm run tauri dev` before running tests
-3. Verify CDP is enabled by checking `http://localhost:9222/json/version` returns JSON
-4. Ensure no other process is using port 9222
+2. For direct Playwright runs, always pass `--config e2e/playwright.config.ts` so global setup runs
+3. For manual runs, ensure app is started with `npm run tauri dev` before running tests
+4. Verify CDP is enabled by checking `http://127.0.0.1:9222/json/version` returns JSON
+5. Ensure no other process is using port 9222
 
 ---
 

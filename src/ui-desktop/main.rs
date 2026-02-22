@@ -23,10 +23,11 @@ use naval_aviation_core::{
     speech::{
         fallback::{AgentFallbackSender, DEFAULT_AGENT_URL},
         grammar::{GrammarManager, GrammarTokens},
+        ingest_worker::AudioIngestWorker,
         recipient_resolver::RecipientResolver,
         orchestrator::{FallbackRequest, RecognitionOrchestrator, RecognitionResult},
         pipeline::{IntentRecognitionPipeline, PttPressOutcome, PttReleaseOutcome},
-        RecipientClass, RecognizerBackend,
+        RecipientClass,
     },
     world_model::{ActiveTx, WorldModel},
     CoreRuntime,
@@ -48,7 +49,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use supervisor::{ProcessManager, ProcessStatus};
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
@@ -56,9 +57,6 @@ use tauri::{
     AppHandle, Emitter, Manager, State,
 };
 use tokio::sync::{broadcast, mpsc, watch, Mutex as TokioMutex, RwLock};
-
-#[cfg(feature = "vosk-recognition")]
-use naval_aviation_core::speech::worker::VoskInProcess;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SessionOwner {
@@ -112,61 +110,10 @@ struct AppState {
     workspace_path: PathBuf,
 }
 
-#[cfg(not(feature = "vosk-recognition"))]
-use naval_aviation_core::speech::{RecognitionOutcome, SessionConfig, SessionHandle};
-
-#[cfg(not(feature = "vosk-recognition"))]
-struct NoopBackend;
-
-#[cfg(not(feature = "vosk-recognition"))]
-impl RecognizerBackend for NoopBackend {
-    fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
-        Ok(SessionHandle::new(1))
-    }
-
-    fn push_audio(
-        &self,
-        _session: &SessionHandle,
-        _chunk: &naval_aviation_core::speech::AudioChunk,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn swap_grammar(&self, _session: &SessionHandle, _grammar_json: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
-        Ok(String::new())
-    }
-
-    fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
-        Ok(RecognitionOutcome::Unknown {
-            raw_text: "noop-backend".to_string(),
-        })
-    }
-}
-
 #[cfg(windows)]
 struct VrHandleState(Arc<jarvis_vr::VrOverlayHandle>);
 
 struct PreviewProcess(Mutex<Option<std::process::Child>>);
-
-#[cfg(feature = "vosk-recognition")]
-fn create_recognizer_backend(workspace_path: &std::path::Path) -> Box<dyn RecognizerBackend> {
-    let model_rel = naval_aviation_core::config_registry::resolve_vosk_model_path();
-    let model_path = if std::path::Path::new(&model_rel).is_absolute() || std::path::Path::new(&model_rel).exists() {
-        model_rel
-    } else {
-        workspace_path.join(&model_rel).to_string_lossy().to_string()
-    };
-    Box::new(VoskInProcess::new(model_path))
-}
-
-#[cfg(not(feature = "vosk-recognition"))]
-fn create_recognizer_backend(_workspace_path: &std::path::Path) -> Box<dyn RecognizerBackend> {
-    Box::new(NoopBackend)
-}
 
 const VOICE_SAMPLE_CHANNELS: u16 = 1;
 const VOICE_SAMPLE_RATE: u32 = 48_000;
@@ -568,6 +515,41 @@ fn simulate_ptt(state: State<AppState>, channel: PttChannel, pressed: bool) -> R
         state.ptt_handler.simulate_release(channel);
     }
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct PttSmokeResult {
+    channel: PttChannel,
+    hold_ms: u64,
+    elapsed_ms: u64,
+    session_active_after_release: bool,
+}
+
+#[tauri::command]
+async fn run_ptt_smoke(
+    state: State<'_, AppState>,
+    channel: PttChannel,
+    hold_ms: Option<u64>,
+) -> Result<PttSmokeResult, String> {
+    let hold_ms = hold_ms.unwrap_or(1200).clamp(100, 10_000);
+    let started = Instant::now();
+
+    state
+        .ptt_handler
+        .simulate_press(channel)
+        .map_err(|active| format!("Channel {:?} already active", active))?;
+
+    tokio::time::sleep(Duration::from_millis(hold_ms)).await;
+    state.ptt_handler.simulate_release(channel);
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    Ok(PttSmokeResult {
+        channel,
+        hold_ms,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        session_active_after_release: state._intent_pipeline.is_session_active(),
+    })
 }
 
 #[tauri::command]
@@ -1237,8 +1219,8 @@ fn create_stub_channel_context(channel: PttChannel) -> PttChannelContext {
             channel,
             radio_name: None,
             frequency_mhz: None,
-            recipient: None,
-            recipient_category: None,
+            recipient: Some("Ground Crew".to_string()),
+            recipient_category: Some("Crew".to_string()),
             recipient_type: RecipientType::Ics,
         },
         PttChannel::JarvisDirect => PttChannelContext {
@@ -1388,12 +1370,18 @@ fn main() {
 
             let orchestrator = RecognitionOrchestrator::with_resolver(
                 catalog,
-                create_recognizer_backend(&workspace_path_for_state),
+                naval_aviation_core::speech::create_default_backend(&workspace_path_for_state),
                 fallback_tx,
                 Arc::clone(&grammar_manager),
                 recipient_resolver,
             );
             let intent_pipeline = Arc::new(IntentRecognitionPipeline::new(orchestrator, grammar_manager));
+            let audio_ingest_worker = Arc::new(AudioIngestWorker::new(25, {
+                let pipeline_for_chunks = intent_pipeline.clone();
+                move |samples: &[i16]| {
+                    pipeline_for_chunks.on_audio_chunk_24k(samples);
+                }
+            }));
 
             match settings::get_settings() {
                 Ok(saved_settings) => {
@@ -1443,11 +1431,11 @@ fn main() {
             let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));
 
             {
-                let pipeline_for_chunks = intent_pipeline.clone();
+                let audio_ingest_worker_for_observer = audio_ingest_worker.clone();
                 tauri::async_runtime::block_on(async {
                     let mut client = bridge_client.lock().await;
                     client.set_chunk_observer(Some(Arc::new(move |samples: &[i16]| {
-                        pipeline_for_chunks.on_audio_chunk_24k(samples);
+                        audio_ingest_worker_for_observer.enqueue(samples);
                     })));
                 });
             }
@@ -1490,6 +1478,7 @@ fn main() {
             let core_runtime_for_ptt = core_runtime.clone();
             let active_tx_for_ptt = active_tx_tx.clone();
             let intent_pipeline_for_ptt = intent_pipeline.clone();
+            let audio_ingest_worker_for_ptt = audio_ingest_worker.clone();
             let session_owner_for_ptt = session_owner.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -1567,6 +1556,9 @@ fn main() {
                                 }
                             }
 
+                            // Drain stale audio chunks before capturing preroll
+                            audio_capture_for_ptt.drain_pending_chunks().await;
+                            audio_ingest_worker_for_ptt.flush();
                             let preroll_samples = audio_capture_for_ptt.on_ptt_press();
                             let ptt_start_ms = utc_timestamp_epoch_ms();
                             let preroll: Vec<u8> =
@@ -1601,27 +1593,50 @@ fn main() {
                                 );
                             }
 
-                            let (bridge_context, radio_ctx) = if matches!(channel, PttChannel::Radio1 | PttChannel::Radio2) {
-                                let radio_index = match channel {
-                                    PttChannel::Radio1 => 0usize,
-                                    PttChannel::Radio2 => 1,
-                                    _ => unreachable!(),
-                                };
-                                let rctx = {
-                                    let model = world_model_for_ptt.read().await;
-                                    model.resolve_radio_context(radio_index)
-                                };
-                                let bridge_ctx = PttChannelContext {
-                                    channel,
-                                    radio_name: rctx.radio_name.clone(),
-                                    frequency_mhz: rctx.frequency_mhz,
-                                    recipient: rctx.recipient.clone(),
-                                    recipient_category: rctx.recipient_category.clone(),
-                                    recipient_type: RecipientType::Radio,
-                                };
-                                (bridge_ctx, Some(rctx))
-                            } else {
-                                (create_stub_channel_context(channel), None)
+                            // Resolve context for ALL channels (Vosk-first)
+                            let (bridge_context, radio_ctx) = match channel {
+                                PttChannel::Radio1 | PttChannel::Radio2 => {
+                                    let radio_index = match channel {
+                                        PttChannel::Radio1 => 0usize,
+                                        _ => 1,
+                                    };
+                                    let rctx = {
+                                        let model = world_model_for_ptt.read().await;
+                                        model.resolve_radio_context(radio_index)
+                                    };
+                                    let bridge_ctx = PttChannelContext {
+                                        channel,
+                                        radio_name: rctx.radio_name.clone(),
+                                        frequency_mhz: rctx.frequency_mhz,
+                                        recipient: rctx.recipient.clone(),
+                                        recipient_category: rctx.recipient_category.clone(),
+                                        recipient_type: RecipientType::Radio,
+                                    };
+                                    (bridge_ctx, Some(rctx))
+                                }
+                                PttChannel::Ics => {
+                                    use naval_aviation_core::world_model::RadioContext;
+                                    let ics_ctx = RadioContext {
+                                        radio_index: 0,
+                                        radio_name: None,
+                                        frequency_mhz: None,
+                                        recipient: Some("Ground Crew".to_string()),
+                                        recipient_category: Some("Crew".to_string()),
+                                    };
+                                    (create_stub_channel_context(channel), Some(ics_ctx))
+                                }
+                                PttChannel::JarvisDirect => {
+                                    use naval_aviation_core::world_model::RadioContext;
+                                    let jd_ctx = RadioContext {
+                                        radio_index: 0,
+                                        radio_name: None,
+                                        frequency_mhz: None,
+                                        recipient: Some("Jarvis".to_string()),
+                                        recipient_category: Some("System".to_string()),
+                                    };
+                                    (create_stub_channel_context(channel), Some(jd_ctx))
+                                }
+                                _ => (create_stub_channel_context(channel), None),
                             };
                             log::info!(
                                 "[{}] PTT Pressed: context resolved channel={:?} listener={}",
@@ -1643,8 +1658,15 @@ fn main() {
                                 continue;
                             }
 
+                            // Start Vosk session for all channels that have a radio context.
+                            // spawn_blocking: Vosk backend uses blocking_send/blocking_recv.
                             if let Some(ref rctx) = radio_ctx {
-                                match intent_pipeline_for_ptt.on_press(rctx) {
+                                let pipeline_for_press = intent_pipeline_for_ptt.clone();
+                                let rctx_owned = rctx.clone();
+                                let press_outcome = tokio::task::spawn_blocking(move || {
+                                    pipeline_for_press.on_press(&rctx_owned)
+                                }).await.unwrap_or_else(|e| PttPressOutcome::Error(format!("spawn_blocking: {e}")));
+                                match press_outcome {
                                     PttPressOutcome::SessionStarted { recipient_class } => {
                                         log::info!(
                                             "[{}] Vosk session started class={recipient_class}",
@@ -1666,6 +1688,18 @@ fn main() {
                                 }
                             }
 
+                            // Feed preroll samples to Vosk so early speech is not lost
+                            if radio_ctx.is_some() && !preroll_samples.is_empty() {
+                                audio_ingest_worker_for_ptt.enqueue(&preroll_samples);
+                            }
+
+                            // Start audio capture producer (feeds Vosk via chunk_observer)
+                            {
+                                let mut client = bridge_events.lock().await;
+                                client.start_capture();
+                            }
+
+                            // Background WS connect (non-blocking, optional for agent fallback path)
                             let should_connect = {
                                 let mut client = bridge_events.lock().await;
                                 if client.is_connected_and_alive() {
@@ -1677,74 +1711,56 @@ fn main() {
                             };
 
                             if should_connect {
-                                log::info!("[Bridge] Not connected — initiating connection to ws://localhost:8080/audio");
-                                let mut new_connection = Some(
+                                log::info!("[Bridge] Not connected — initiating background connection to ws://localhost:8080/audio");
+                                let bridge_for_ws = bridge_events.clone();
+                                tokio::spawn(async move {
                                     match BridgeClient::connect_ws("ws://localhost:8080/audio").await {
-                                        Ok(connection) => connection,
+                                        Ok((control_tx, audio_tx, writer_handle)) => {
+                                            let mut client = bridge_for_ws.lock().await;
+                                            if client.is_connected_and_alive() {
+                                                writer_handle.abort();
+                                            } else {
+                                                client.install_writer(control_tx, audio_tx, writer_handle);
+                                            }
+                                        }
+                                        Err(e) => log::warn!("[Bridge] Background WS connect failed: {e}"),
+                                    }
+                                });
+                            }
+
+                            // Optionally send WS start command if already connected (non-blocking)
+                            {
+                                let mut client = bridge_events.lock().await;
+                                if client.is_connected_and_alive() {
+                                    match client.prepare_start_audio_streaming(
+                                        Some(bridge_context),
+                                        preroll,
+                                        ptt_start_ms,
+                                    ) {
+                                        Ok((control_tx, command)) => {
+                                            if let Err(error) = control_tx.try_send(command) {
+                                                client.mark_disconnected();
+                                                log::warn!(
+                                                    "[{}] BridgeClient: start_audio_streaming send failed: {}",
+                                                    utc_timestamp_ms(),
+                                                    error
+                                                );
+                                            } else {
+                                                log::info!(
+                                                    "[{}] PTT Pressed: WS streaming started",
+                                                    utc_timestamp_ms()
+                                                );
+                                            }
+                                        }
                                         Err(error) => {
-                                            log::warn!(
-                                                "[{}] BridgeClient: connect failed, cannot stream audio: {}",
+                                            log::debug!(
+                                                "[{}] BridgeClient: WS not ready, Vosk-only mode: {}",
                                                 utc_timestamp_ms(),
                                                 error
                                             );
-                                            continue;
                                         }
-                                    },
-                                );
-
-                                let mut client = bridge_events.lock().await;
-                                if client.is_connected_and_alive() {
-                                    if let Some((_control_tx, _audio_tx, writer_handle)) = new_connection.take() {
-                                        writer_handle.abort();
-                                        log::info!(
-                                            "[{}] BridgeClient: concurrent connection already active; dropped duplicate",
-                                            utc_timestamp_ms()
-                                        );
-                                    }
-                                } else if let Some((control_tx, audio_tx, writer_handle)) =
-                                    new_connection.take()
-                                {
-                                    client.install_writer(control_tx, audio_tx, writer_handle);
-                                    log::info!(
-                                        "[{}] BridgeClient: connection installed",
-                                        utc_timestamp_ms()
-                                    );
-                                }
-                            }
-
-                            let start_command = {
-                                let mut client = bridge_events.lock().await;
-                                match client.prepare_start_audio_streaming(
-                                    Some(bridge_context),
-                                    preroll,
-                                    ptt_start_ms,
-                                ) {
-                                    Ok(command) => command,
-                                    Err(error) => {
-                                        log::warn!(
-                                            "[{}] BridgeClient: prepare start streaming failed: {}",
-                                            utc_timestamp_ms(),
-                                            error
-                                        );
-                                        continue;
                                     }
                                 }
-                            };
-
-                            let (control_tx, command) = start_command;
-                            if let Err(error) = control_tx.send(command).await {
-                                let mut client = bridge_events.lock().await;
-                                client.mark_disconnected();
-                                log::warn!(
-                                    "[{}] BridgeClient: start_audio_streaming send failed: {}",
-                                    utc_timestamp_ms(),
-                                    error
-                                );
-                            } else {
-                                log::info!(
-                                    "[{}] PTT Pressed: streaming started",
-                                    utc_timestamp_ms()
-                                );
                             }
                         }
                         PttEvent::Released(channel) => {
@@ -1754,18 +1770,68 @@ fn main() {
                                 channel
                             );
 
-                            if matches!(channel, PttChannel::Radio1 | PttChannel::Radio2) {
-                                let radio_index = match channel {
-                                    PttChannel::Radio1 => 0usize,
-                                    PttChannel::Radio2 => 1,
-                                    _ => unreachable!(),
-                                };
-                                let model = world_model_for_ptt.read().await;
-                                let radio_ctx = model.resolve_radio_context(radio_index);
-                                let validation_ctx = model.validation_context();
-                                drop(model);
-                                let mut runtime = core_runtime_for_ptt.write().await;
-                                match intent_pipeline_for_ptt.on_release(&radio_ctx, &mut runtime, &validation_ctx) {
+                            let remaining_samples = {
+                                let mut client = bridge_events.lock().await;
+                                let samples = client.stop_capture();
+                                client.send_final_frame(&samples);
+                                samples
+                            };
+
+                            if !remaining_samples.is_empty() {
+                                audio_ingest_worker_for_ptt.enqueue(&remaining_samples);
+                                if !audio_ingest_worker_for_ptt
+                                    .wait_until_idle(Duration::from_millis(250))
+                                {
+                                    log::warn!(
+                                        "[{}] Audio ingest worker did not drain before release",
+                                        utc_timestamp_ms()
+                                    );
+                                }
+                            }
+
+                            // Resolve release context for all channels
+                            let release_ctx = match channel {
+                                PttChannel::Radio1 | PttChannel::Radio2 => {
+                                    let radio_index = match channel {
+                                        PttChannel::Radio1 => 0usize,
+                                        _ => 1,
+                                    };
+                                    let model = world_model_for_ptt.read().await;
+                                    let rctx = model.resolve_radio_context(radio_index);
+                                    let vctx = model.validation_context();
+                                    drop(model);
+                                    Some((rctx, vctx))
+                                }
+                                PttChannel::Ics => {
+                                    use naval_aviation_core::world_model::RadioContext;
+                                    let ics_ctx = RadioContext {
+                                        radio_index: 0,
+                                        radio_name: None,
+                                        frequency_mhz: None,
+                                        recipient: Some("Ground Crew".to_string()),
+                                        recipient_category: Some("Crew".to_string()),
+                                    };
+                                    let model = world_model_for_ptt.read().await;
+                                    let vctx = model.validation_context();
+                                    drop(model);
+                                    Some((ics_ctx, vctx))
+                                }
+                                PttChannel::JarvisDirect => {
+                                    // No Vosk grammar — skip recognition, fallback handled by orchestrator
+                                    None
+                                }
+                                _ => None,
+                            };
+
+                            if let Some((radio_ctx, validation_ctx)) = release_ctx {
+                                // spawn_blocking: Vosk backend uses blocking_send/blocking_recv.
+                                let pipeline_for_release = intent_pipeline_for_ptt.clone();
+                                let runtime_for_release = core_runtime_for_ptt.clone();
+                                let release_outcome = tokio::task::spawn_blocking(move || {
+                                    let mut runtime = runtime_for_release.blocking_write();
+                                    pipeline_for_release.on_release(&radio_ctx, &mut runtime, &validation_ctx)
+                                }).await.unwrap_or_else(|e| PttReleaseOutcome::Error(format!("spawn_blocking: {e}")));
+                                match release_outcome {
                                     PttReleaseOutcome::Dispatched { intent_id, executed, blocked_reason } => {
                                         if executed {
                                             log::info!(
@@ -1813,10 +1879,8 @@ fn main() {
                                 );
                             }
 
-                            let mut client = bridge_events.lock().await;
-                            client.stop_audio_streaming();
                             log::info!(
-                                "[{}] BridgeClient: stop_audio_streaming",
+                                "[{}] BridgeClient: stop_capture + final_frame complete",
                                 utc_timestamp_ms()
                             );
                         }
@@ -1964,6 +2028,7 @@ fn main() {
             stop_ptt_listening,
             poll_captured_binding,
             simulate_ptt,
+            run_ptt_smoke,
             get_core_health,
             get_app_mode,
             get_core_state,

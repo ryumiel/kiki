@@ -272,6 +272,18 @@ npm run tauri dev
 - Launcher window appears
 - System tray icon for show/hide toggle
 
+**Launcher E2E tests (optional):**
+
+```bash
+# From repo root (automated lifecycle: start app -> test -> cleanup)
+powershell scripts/run-e2e-launcher.ps1
+
+# From launcher/ (direct Playwright run; include config so global setup runs)
+npx playwright test --config e2e/playwright.config.ts
+```
+
+`global-setup.ts` probes `http://127.0.0.1:9222/json/version`, auto-starts `npm run tauri dev` if needed, and tears down spawned processes after tests finish.
+
 ---
 
 ## Verification

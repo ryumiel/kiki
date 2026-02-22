@@ -35,8 +35,11 @@ Outcome?
 The speech module uses a hybrid concurrency model to balance async responsiveness with CPU-intensive recognition:
 
 - **Main Tokio Runtime**: Hosts the `RecognitionOrchestrator`. Handles IPC, PTT events, and coordination.
+- **Audio Ingest Worker Thread**: Wrappers should enqueue PCM chunks into a dedicated blocking worker (`AudioIngestWorker`) instead of calling `IntentRecognitionPipeline::on_audio_chunk_24k()` from Tokio tasks.
 - **Dedicated Worker Thread**: `VoskInProcess` spawns a dedicated native OS thread for the Vosk model. This prevents heavy speech recognition from blocking the async executor.
 - **Communication**: Bounded `mpsc` channels route commands and audio chunks to the worker. `oneshot` channels return session handles and final outcomes.
+
+Current backend control APIs (`start_session`, `swap_grammar`, `partial_result`, `end_session`) use blocking channel operations internally. Calling the pipeline directly from Tokio runtime threads can panic under load; enqueue-only ingestion avoids that until the planned async backend/orchestrator refactor is complete.
 
 ## Pipeline Layer
 

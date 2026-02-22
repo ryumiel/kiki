@@ -436,6 +436,13 @@ impl AudioCapture {
         self.chunk_rx.lock().await.recv().await
     }
 
+    /// Drain any pending audio chunks from the channel without processing.
+    #[allow(dead_code)]
+    pub async fn drain_pending_chunks(&self) {
+        let mut rx = self.chunk_rx.lock().await;
+        while rx.try_recv().is_ok() {}
+    }
+
     pub fn on_ptt_press(&self) -> Vec<i16> {
         let preroll = self.ring_buffer.lock().iter().copied().collect();
         self.chunk_accumulator.lock().clear();
