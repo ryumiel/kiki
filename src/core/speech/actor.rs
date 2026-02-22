@@ -4,12 +4,14 @@ use std::sync::Mutex;
 use std::thread;
 use std::thread::JoinHandle;
 
+use log::info;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResult};
 use crate::core::speech::pipeline::PttPressOutcome;
+use crate::core::speech::radio_session::build_radio_session_start_config;
 use crate::core::speech::RecipientClass;
 use crate::core::world_model::RadioContext;
 
@@ -211,26 +213,64 @@ async fn run_actor(
             Some(command) = control_rx.recv() => {
                 match command {
                     ControlCommand::Press { context, reply } => {
-                        let outcome = match context.recipient_class() {
-                            Some(recipient_class) => {
-                                let grammar_json = grammar_manager
-                                    .get_grammar_json(recipient_class)
-                                    .to_string();
-                                match orchestrator.on_ptt_start_async(recipient_class, grammar_json).await {
+                        let outcome = if let Some(radio_start) = build_radio_session_start_config(
+                            &context,
+                            grammar_manager.as_ref(),
+                            &orchestrator.recipient_tokens(),
+                        ) {
+                            let preview: Vec<String> =
+                                radio_start.grammar_phrases.iter().take(10).cloned().collect();
+                            info!(
+                                "[speech::actor] dynamic radio grammar generated: phrase_count={} fallback_class={} recipients_on_frequency={} preview={:?}",
+                                radio_start.grammar_phrases.len(),
+                                radio_start.fallback_class,
+                                context.recipients_on_frequency.len(),
+                                preview,
+                            );
+
+                            match orchestrator
+                                .on_ptt_start_structured_async(
+                                    radio_start.fallback_class,
+                                    radio_start.grammar_json,
+                                    radio_start.parser_config,
+                                    radio_start.require_explicit_recipient,
+                                )
+                                .await
+                            {
                                     Ok(()) => {
                                         session_active.store(true, Ordering::SeqCst);
                                         let _ = partial_tx.send(None);
-                                        PttPressOutcome::SessionStarted { recipient_class }
+                                        PttPressOutcome::SessionStarted {
+                                            recipient_class: radio_start.fallback_class,
+                                        }
                                     }
                                     Err(error) => {
                                         session_active.store(false, Ordering::SeqCst);
                                         PttPressOutcome::Error(error)
                                     }
                                 }
-                            }
-                            None => {
-                                PttPressOutcome::UnmappedCategory {
-                                    category: context.recipient_category.clone(),
+                        } else {
+                            match context.recipient_class() {
+                                Some(recipient_class) => {
+                                    let grammar_json = grammar_manager
+                                        .get_grammar_json(recipient_class)
+                                        .to_string();
+                                    match orchestrator.on_ptt_start_async(recipient_class, grammar_json).await {
+                                        Ok(()) => {
+                                            session_active.store(true, Ordering::SeqCst);
+                                            let _ = partial_tx.send(None);
+                                            PttPressOutcome::SessionStarted { recipient_class }
+                                        }
+                                        Err(error) => {
+                                            session_active.store(false, Ordering::SeqCst);
+                                            PttPressOutcome::Error(error)
+                                        }
+                                    }
+                                }
+                                None => {
+                                    PttPressOutcome::UnmappedCategory {
+                                        category: context.recipient_category.clone(),
+                                    }
                                 }
                             }
                         };
@@ -297,7 +337,7 @@ async fn run_actor(
 mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
 
@@ -305,6 +345,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{Dropped, SpeechHandle};
+    use crate::core::speech::pipeline::PttPressOutcome;
     use crate::core::intents::catalog::IntentCatalog;
     use crate::core::speech::grammar::GrammarManager;
     use crate::core::speech::orchestrator::{FallbackRequest, RecognitionOrchestrator};
@@ -313,10 +354,16 @@ mod tests {
         AudioChunk, RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig,
         SessionHandle,
     };
+    use crate::core::world_model::RadioContext;
 
     struct SlowBackend {
         next_handle: AtomicU64,
         push_delay: Duration,
+    }
+
+    struct CapturingBackend {
+        next_handle: AtomicU64,
+        sessions: Arc<Mutex<Vec<SessionConfig>>>,
     }
 
     impl SlowBackend {
@@ -324,6 +371,15 @@ mod tests {
             Self {
                 next_handle: AtomicU64::new(1),
                 push_delay,
+            }
+        }
+    }
+
+    impl CapturingBackend {
+        fn new(sessions: Arc<Mutex<Vec<SessionConfig>>>) -> Self {
+            Self {
+                next_handle: AtomicU64::new(1),
+                sessions,
             }
         }
     }
@@ -362,7 +418,47 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl RecognizerBackend for CapturingBackend {
+        async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String> {
+            self.sessions
+                .lock()
+                .expect("sessions mutex poisoned")
+                .push(config);
+            Ok(SessionHandle::new(
+                self.next_handle.fetch_add(1, Ordering::SeqCst),
+            ))
+        }
+
+        fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn swap_grammar(
+            &self,
+            _session: &SessionHandle,
+            _grammar_json: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+            Ok(String::new())
+        }
+
+        async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+            Ok(RecognitionOutcome::Unknown {
+                raw_text: String::new(),
+            })
+        }
+    }
+
     fn make_speech_handle(push_delay: Duration) -> SpeechHandle {
+        let backend: Box<dyn RecognizerBackend> = Box::new(SlowBackend::new(push_delay));
+        make_speech_handle_with_backend(backend)
+    }
+
+    fn make_speech_handle_with_backend(backend: Box<dyn RecognizerBackend>) -> SpeechHandle {
         let catalog = Arc::new(
             IntentCatalog::load(Path::new("intent_definitions"))
                 .expect("intent catalog should load in repository tests"),
@@ -370,7 +466,6 @@ mod tests {
         let grammar_manager = Arc::new(GrammarManager::new(catalog.clone()));
         let resolver = RecipientResolver::load(Path::new("intent_definitions"))
             .expect("recipient resolver should load in repository tests");
-        let backend: Box<dyn RecognizerBackend> = Box::new(SlowBackend::new(push_delay));
         let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(8);
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
@@ -433,6 +528,58 @@ mod tests {
             overloads > 0,
             "expected at least one overloaded enqueue under rapid burst"
         );
+        speech.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn press_radio_context_loads_dynamic_structured_grammar() {
+        let sessions = Arc::new(Mutex::new(Vec::<SessionConfig>::new()));
+        let backend: Box<dyn RecognizerBackend> =
+            Box::new(CapturingBackend::new(sessions.clone()));
+        let speech = make_speech_handle_with_backend(backend);
+
+        let context = RadioContext {
+            radio_index: 2,
+            radio_name: Some("AN/ARC-182".to_string()),
+            frequency_mhz: Some(251.0),
+            player_callsign: Some("Colt 1-1".to_string()),
+            recipient: Some("Arco 1-1".to_string()),
+            recipient_category: Some("Tanker".to_string()),
+            recipients_on_frequency: vec![("Arco 1-1".to_string(), "Tanker".to_string())],
+        };
+
+        let outcome = speech.press(context).await;
+        assert!(
+            matches!(outcome, PttPressOutcome::SessionStarted { recipient_class: RecipientClass::Tanker }),
+            "expected tanker session to start, got: {outcome:?}"
+        );
+
+        let captured = sessions.lock().expect("sessions mutex poisoned");
+        let session_config = captured
+            .last()
+            .expect("expected one started session with captured grammar");
+        let grammar: Vec<String> = serde_json::from_str(&session_config.grammar_json)
+            .expect("captured grammar_json should be valid JSON array");
+
+        assert!(
+            grammar.iter().any(|entry| entry == "approaching for refuel"),
+            "dynamic grammar should include base tanker phrase"
+        );
+        assert!(
+            grammar
+                .iter()
+                .any(|entry| entry == "arco approaching for refuel"),
+            "dynamic grammar should include recipient+message variant"
+        );
+        assert!(
+            grammar
+                .iter()
+                .any(|entry| entry == "arco colt approaching for refuel"),
+            "dynamic grammar should include recipient+sender+message variant"
+        );
+
+        drop(captured);
+        let _ = speech.release().await;
         speech.shutdown().await;
     }
 }

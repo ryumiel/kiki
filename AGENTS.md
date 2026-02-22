@@ -66,13 +66,13 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 
 ## Where to find things (repo map)
 - `src/core/`: Domain logic, context management, and rule evaluation.
-    - `speech/`: Local Vosk-based speech recognition and fallback orchestration. `speech/pipeline.rs` implements PTT→intent recognition pipeline. `speech/orchestrator.rs` contains `SessionOwner` guard enum (Idle/Ptt/Test) to prevent conflicts between real PTT and test mode. `speech/mod.rs` exports `create_default_backend()` factory used by the launcher to create the recognizer backend without importing backend types directly.
+  - `speech/`: Local Vosk-based speech recognition and fallback orchestration. Live launcher PTT uses `speech/actor.rs` (`SpeechHandle.press/release`) and now starts radio sessions with dynamic structured grammar via `speech/radio_session.rs`. `speech/pipeline.rs` retains the core PTT pipeline API for non-launcher paths and shared behavior. `speech/mod.rs` exports `create_default_backend()` factory used by the launcher to create the recognizer backend without importing backend types directly.
     - `intents/`: Dynamic intent catalog and definition management.
 - `intent_definitions/`: JSON intent definition files. Files prefixed with `_` (e.g. `_grammar_tokens.json`, `_recipient_map.json`) are metadata files loaded by specific subsystems, not the IntentCatalog scanner.
 - `src/api/`: HTTP and WebSocket servers for IPC.
 - `src/adapters/`: External integrations (DCS-BIOS, VAICOM, DCS-Lua).
 - `src/cli/`: Headless CLI entry point.
-- `src/ui-desktop/`: Tauri GUI shell — desktop integration (Audio, PTT, VR wiring). Business logic delegates to `src/core/speech/pipeline`. Audio capture is decoupled from the Agent Service WebSocket — `BridgeClient.start_capture()` feeds audio to the local Vosk pipeline independently, while WS streaming is optional and connects in the background. All PTT channels (Radio, ICS, JarvisDirect) use Vosk-first recognition.
+- `src/ui-desktop/`: Tauri GUI shell — desktop integration (Audio, PTT, VR wiring). PTT session lifecycle delegates to `src/core/speech/actor` (`SpeechHandle`) with core-owned dynamic radio grammar session setup. Audio capture is decoupled from the Agent Service WebSocket — `BridgeClient.start_capture()` feeds audio to local Vosk recognition independently, while WS streaming is optional and connects in the background. All PTT channels (Radio, ICS, JarvisDirect) use Vosk-first recognition.
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
     - `components/intents/`: Intent Testing UI for browsing recipient classes and testing speech recognition end-to-end.

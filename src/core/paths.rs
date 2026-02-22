@@ -79,7 +79,7 @@ impl AppPaths {
     }
 }
 
-fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
+pub(crate) fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
     let mut current = if start.is_file() {
         start.parent()
     } else {

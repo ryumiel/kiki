@@ -51,6 +51,74 @@ impl GrammarTokens {
     }
 }
 
+/// Build a dynamic session grammar for radio transmissions.
+///
+/// Includes:
+/// - Plain message phrases (`<message>`)
+/// - Recipient-prefixed phrases (`<recipient> <message>`)
+/// - Recipient + sender prefixed phrases (`<recipient> <sender> <message>`)
+/// - `[unk]` sentinel
+///
+/// All entries are normalised to lowercase and deduplicated while preserving
+/// insertion order.
+pub fn build_radio_session_grammar_json(
+    message_phrases: &[String],
+    recipient_tokens: &[String],
+    sender_tokens: &[String],
+) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut phrases: Vec<String> = Vec::new();
+
+    let mut add = |phrase: &str| {
+        let normalized = normalize_grammar_phrase(phrase);
+        if !normalized.is_empty() && seen.insert(normalized.clone()) {
+            phrases.push(normalized);
+        }
+    };
+
+    for message in message_phrases {
+        add(message);
+    }
+
+    for recipient in recipient_tokens {
+        for message in message_phrases {
+            add(&format!("{recipient} {message}"));
+        }
+    }
+
+    for recipient in recipient_tokens {
+        for sender in sender_tokens {
+            for message in message_phrases {
+                add(&format!("{recipient} {sender} {message}"));
+            }
+        }
+    }
+
+    add("[unk]");
+    serde_json::to_string(&phrases).expect("failed to serialize radio session grammar JSON")
+}
+
+fn normalize_grammar_phrase(phrase: &str) -> String {
+    if phrase.trim() == "[unk]" {
+        return "[unk]".to_string();
+    }
+
+    phrase
+        .to_lowercase()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch.is_whitespace() {
+                ch
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub struct GrammarManager {
     grammar_by_class: HashMap<RecipientClass, String>,
     parameter_grammars: HashMap<String, String>,
@@ -705,5 +773,20 @@ mod tests {
             !parsed.iter().any(|p| p == "alpha"),
             "old extra token 'alpha' must not appear after replacing extra tokens"
         );
+    }
+
+    #[test]
+    fn radio_session_grammar_contains_expected_variants() {
+        let messages = vec!["request rejoin".to_string()];
+        let recipients = vec!["arco".to_string()];
+        let senders = vec!["colt".to_string()];
+
+        let json = build_radio_session_grammar_json(&messages, &recipients, &senders);
+        let parsed: Vec<String> = serde_json::from_str(&json).expect("valid json");
+
+        assert!(parsed.iter().any(|p| p == "request rejoin"));
+        assert!(parsed.iter().any(|p| p == "arco request rejoin"));
+        assert!(parsed.iter().any(|p| p == "arco colt request rejoin"));
+        assert!(parsed.iter().any(|p| p == "[unk]"));
     }
 }

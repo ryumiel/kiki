@@ -8,7 +8,10 @@ mod vosk_integration {
 
     use crate::core::config_registry::resolve_vosk_model_path;
     use crate::core::intents::catalog::IntentCatalog;
-    use crate::core::speech::grammar::GrammarManager;
+    use crate::core::speech::command_parser::CommandParserConfig;
+    use crate::core::speech::grammar::{
+        build_radio_session_grammar_json, GrammarManager,
+    };
     use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResult};
     use crate::core::speech::worker::VoskInProcess;
     use crate::core::speech::RecipientClass;
@@ -32,6 +35,13 @@ mod vosk_integration {
         ) -> Result<(), String>;
         fn on_ptt_start_universal(&mut self, fallback_class: RecipientClass)
             -> Result<(), String>;
+        fn on_ptt_start_structured(
+            &mut self,
+            fallback_class: RecipientClass,
+            grammar_json: String,
+            parser_config: CommandParserConfig,
+            require_explicit_recipient: bool,
+        ) -> Result<(), String>;
         fn on_audio_chunk_24k(&mut self, samples: &[i16]);
         fn on_ptt_release(&mut self) -> RecognitionResult;
     }
@@ -50,6 +60,21 @@ mod vosk_integration {
             fallback_class: RecipientClass,
         ) -> Result<(), String> {
             run_async(self.on_ptt_start_universal_async(fallback_class))
+        }
+
+        fn on_ptt_start_structured(
+            &mut self,
+            fallback_class: RecipientClass,
+            grammar_json: String,
+            parser_config: CommandParserConfig,
+            require_explicit_recipient: bool,
+        ) -> Result<(), String> {
+            run_async(self.on_ptt_start_structured_async(
+                fallback_class,
+                grammar_json,
+                parser_config,
+                require_explicit_recipient,
+            ))
         }
 
         fn on_audio_chunk_24k(&mut self, samples: &[i16]) {
@@ -459,6 +484,140 @@ mod vosk_integration {
         let samples = load_wav_fixture(wav_name);
         orchestrator.on_audio_chunk_24k(&samples);
         orchestrator.on_ptt_release()
+    }
+
+    fn recognize_wav_structured_dynamic(
+        orchestrator: &mut RecognitionOrchestrator,
+        fallback_class: RecipientClass,
+        wav_name: &str,
+        message_phrases: &[&str],
+        recipient_tokens: &[&str],
+        sender_tokens: &[&str],
+    ) -> RecognitionResult {
+        let messages: Vec<String> = message_phrases.iter().map(|s| s.to_string()).collect();
+        let recipients: Vec<String> = recipient_tokens.iter().map(|s| s.to_string()).collect();
+        let senders: Vec<String> = sender_tokens.iter().map(|s| s.to_string()).collect();
+
+        let grammar_json =
+            build_radio_session_grammar_json(&messages, &recipients, &senders);
+        let parser_config = CommandParserConfig {
+            known_recipients: recipients,
+            known_senders: senders,
+            vspx_mode: false,
+        };
+
+        orchestrator
+            .on_ptt_start_structured(fallback_class, grammar_json, parser_config, false)
+            .expect("PTT structured start should succeed");
+
+        let samples = load_wav_fixture(wav_name);
+        orchestrator.on_audio_chunk_24k(&samples);
+        orchestrator.on_ptt_release()
+    }
+
+    #[test]
+    fn vosk_wav_dynamic_tanker_arco_approaching_for_refuel() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, _gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_structured_dynamic(
+            &mut orch,
+            RecipientClass::Tanker,
+            "dynamic_tanker_arco_approaching_for_refuel_24k",
+            &["approaching for refuel"],
+            &["arco"],
+            &[],
+        );
+
+        assert!(
+            matches!(&result, RecognitionResult::DispatchedStructured { intent_id, .. } if intent_id == "COMMS.TANKER_INTENT_TO_REFUEL"),
+            "expected COMMS.TANKER_INTENT_TO_REFUEL, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_dynamic_tanker_arco_colt_approaching_for_refuel() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, _gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_structured_dynamic(
+            &mut orch,
+            RecipientClass::Tanker,
+            "dynamic_tanker_arco_colt_approaching_for_refuel_24k",
+            &["approaching for refuel"],
+            &["arco"],
+            &["colt"],
+        );
+
+        assert!(
+            matches!(&result, RecognitionResult::DispatchedStructured { intent_id, .. } if intent_id == "COMMS.TANKER_INTENT_TO_REFUEL"),
+            "expected COMMS.TANKER_INTENT_TO_REFUEL, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_dynamic_awacs_magic_request_picture() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, _gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_structured_dynamic(
+            &mut orch,
+            RecipientClass::AWACS,
+            "dynamic_awacs_magic_request_picture_24k",
+            &["request picture"],
+            &["magic"],
+            &[],
+        );
+
+        assert!(
+            matches!(&result, RecognitionResult::DispatchedStructured { intent_id, .. } if intent_id == "COMMS.AWACS_PICTURE"),
+            "expected COMMS.AWACS_PICTURE, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_dynamic_carrier_lincoln_request_inbound() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, _gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_structured_dynamic(
+            &mut orch,
+            RecipientClass::Carrier,
+            "dynamic_carrier_lincoln_request_inbound_24k",
+            &["request inbound"],
+            &["lincoln"],
+            &[],
+        );
+
+        assert!(
+            matches!(&result, RecognitionResult::DispatchedStructured { intent_id, .. } if intent_id == "COMMS.CARRIER_REQUEST_INBOUND"),
+            "expected COMMS.CARRIER_REQUEST_INBOUND, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_wav_dynamic_flight_colt_close_formation() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, _gm) = build_orchestrator(&model_path);
+        let result = recognize_wav_structured_dynamic(
+            &mut orch,
+            RecipientClass::Flight,
+            "dynamic_flight_colt_close_formation_24k",
+            &["close formation"],
+            &["colt"],
+            &[],
+        );
+
+        assert!(
+            matches!(&result, RecognitionResult::DispatchedStructured { intent_id, .. } if intent_id == "COMMS.FLIGHT_CLOSE_FORMATION"),
+            "expected COMMS.FLIGHT_CLOSE_FORMATION, got: {result:?}"
+        );
     }
 
     #[test]

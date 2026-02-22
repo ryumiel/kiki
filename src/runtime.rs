@@ -91,16 +91,39 @@ impl CoreRuntime {
         snapshot.phase = phase;
         snapshot.phase_confidence = confidence;
 
-        let catalog = Arc::new(IntentCatalog::load_default().unwrap_or_else(|_| {
-            IntentCatalog::load(std::path::Path::new("nonexistent")).unwrap()
-        }));
+        let overlay = Overlay::with_sender(overlay_tx);
+
+        let catalog = match IntentCatalog::load_default() {
+            Ok(catalog) => Arc::new(catalog),
+            Err(load_error) => {
+                let message = format!(
+                    "Failed to load intent catalog from default locations: {load_error}"
+                );
+
+                #[cfg(debug_assertions)]
+                panic!("{message}");
+
+                #[cfg(not(debug_assertions))]
+                {
+                    log::error!("{message}");
+                    overlay.render_subtitle(
+                        "Intent catalog failed to load; COMMS intents unavailable",
+                        OverlaySeverity::Error,
+                    );
+                    Arc::new(
+                        IntentCatalog::load(std::path::Path::new("nonexistent"))
+                            .expect("empty fallback catalog must load"),
+                    )
+                }
+            }
+        };
 
         Self {
             ingest,
             rules: RuleEngine::new(),
             tool_bridge: ToolBridge::new(catalog),
             checklist_engine: ChecklistEngine::new(),
-            overlay: Overlay::with_sender(overlay_tx),
+            overlay,
             audio_playback: None,
             logger: EventLogger::new(),
             snapshot,

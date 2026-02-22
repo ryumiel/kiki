@@ -8,6 +8,9 @@ use crate::core::world_model::{RadioContext, ToolValidationContext};
 use crate::runtime::CoreRuntime;
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResult};
+use crate::core::speech::radio_session::{
+    build_radio_session_start_config, RadioSessionStartConfig,
+};
 use crate::core::speech::RecipientClass;
 
 /// Core-level speech recognition pipeline that encapsulates the full flow
@@ -76,34 +79,73 @@ impl IntentRecognitionPipeline {
 
     /// Handle PTT press: start a recognition session for the given radio context.
     pub async fn on_press(&self, context: &RadioContext) -> PttPressOutcome {
-        let recipient_class = match context.recipient_class() {
-            Some(cls) => cls,
-            None => {
-                return PttPressOutcome::UnmappedCategory {
-                    category: context.recipient_category.clone(),
-                };
-            }
-        };
+        if let Some(radio_start) = build_radio_session_start_config(
+            context,
+            self.grammar_manager.as_ref(),
+            &self.orchestrator.lock().await.recipient_tokens(),
+        ) {
+            let RadioSessionStartConfig {
+                fallback_class,
+                grammar_json,
+                parser_config,
+                require_explicit_recipient,
+                ..
+            } = radio_start;
 
-        let grammar_json = self
-            .grammar_manager
-            .get_grammar_json(recipient_class)
-            .to_string();
+            let start_result = self
+                .orchestrator
+                .lock()
+                .await
+                .on_ptt_start_structured_async(
+                    fallback_class,
+                    grammar_json,
+                    parser_config,
+                    require_explicit_recipient,
+                )
+                .await;
 
-        match self
-            .orchestrator
-            .lock()
-            .await
-            .on_ptt_start_async(recipient_class, grammar_json)
-            .await
-        {
-            Ok(()) => {
-                self.session_active.store(true, Ordering::SeqCst);
-                PttPressOutcome::SessionStarted { recipient_class }
+            match start_result {
+                Ok(()) => {
+                    self.session_active.store(true, Ordering::SeqCst);
+                    PttPressOutcome::SessionStarted {
+                        recipient_class: fallback_class,
+                    }
+                }
+                Err(msg) => {
+                    self.session_active.store(false, Ordering::SeqCst);
+                    PttPressOutcome::Error(msg)
+                }
             }
-            Err(msg) => {
-                self.session_active.store(false, Ordering::SeqCst);
-                PttPressOutcome::Error(msg)
+        } else {
+            let recipient_class = match context.recipient_class() {
+                Some(cls) => cls,
+                None => {
+                    return PttPressOutcome::UnmappedCategory {
+                        category: context.recipient_category.clone(),
+                    };
+                }
+            };
+
+            let grammar_json = self
+                .grammar_manager
+                .get_grammar_json(recipient_class)
+                .to_string();
+
+            match self
+                .orchestrator
+                .lock()
+                .await
+                .on_ptt_start_async(recipient_class, grammar_json)
+                .await
+            {
+                Ok(()) => {
+                    self.session_active.store(true, Ordering::SeqCst);
+                    PttPressOutcome::SessionStarted { recipient_class }
+                }
+                Err(msg) => {
+                    self.session_active.store(false, Ordering::SeqCst);
+                    PttPressOutcome::Error(msg)
+                }
             }
         }
     }

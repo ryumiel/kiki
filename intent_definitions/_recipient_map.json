@@ -7,7 +7,17 @@
     "magic": "AWACS",
     "dark star": "AWACS",
     "wizard": "AWACS",
-    "focus": "AWACS"
+    "focus": "AWACS",
+    "roosevelt": "Carrier",
+    "rough rider": "Carrier",
+    "lincoln": "Carrier",
+    "union": "Carrier",
+    "washington": "Carrier",
+    "warfighter": "Carrier",
+    "stennis": "Carrier",
+    "courage": "Carrier",
+    "truman": "Carrier",
+    "lone warrior": "Carrier"
   },
   "role_tokens": {
     "tower": "ATC",

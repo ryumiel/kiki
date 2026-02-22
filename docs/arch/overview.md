@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** February 21, 2026 (pipeline extraction, structured commands, doc sweep)
+> **Last Updated:** February 22, 2026 (live dynamic radio grammar + catalog path hardening)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Jarvis".
 
@@ -184,11 +184,16 @@ Key design decisions:
 - **Vosk-first for all channels**: All PTT channels (Radio, ICS, JarvisDirect) route through local Vosk recognition. ICS resolves with Crew grammar, JarvisDirect with System grammar. Agent Service is an optional fallback, not required for intent recognition.
 - **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the speech actor; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
 - **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The launcher never imports backend types directly — this eliminates the layer violation.
-- **SpeechHandle actor** (`speech/actor.rs`): Owns PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.
+- **SpeechHandle actor** (`speech/actor.rs`): Owns live PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.
+- **Dynamic radio session grammar** (`speech/radio_session.rs`): For radio contexts, core builds per-session structured grammar variants (`<message>`, `<recipient> <message>`, `<recipient> <sender> <message>`) and starts recognition via structured session API. The same helper is shared by actor and pipeline to prevent behavior drift.
+- **Ambiguity-safe recipient handling** (`src/core/world_model.rs`): Radio context tracks `recipients_on_frequency`; when more than one recipient matches, structured recognition requires explicit recipient token (no silent `.first()` targeting).
 - **RecognitionOrchestrator** (`speech/orchestrator.rs`): Owns backend interaction logic/state machine (partial polling + grammar swap) in actor-owned execution context.
 - **CommandParser** (`speech/command_parser.rs`): Parses structured utterances (e.g., "set altimeter two niner niner two") into command slots for universal mode operations.
 - **Recipient Resolver** (`speech/recipient_resolver.rs`): Resolves target recipients from pilot utterances using RadioContext and active frequency state.
 - **RadioContext** (`src/core/world_model.rs`): Struct containing current radio state, frequency mappings, and recipient resolution context. The `resolve_radio_context()` method computes the active context from WorldModel state.
+
+Known limitation:
+- Spoken numeric suffix normalization in recipient/sender prefixes is not fully handled yet for forms like `arco one one` and `colt one`; base-token forms (`arco`, `colt`) are supported.
 
 For universal mode details, see [Structured Commands](../design/structured-commands.md).
 

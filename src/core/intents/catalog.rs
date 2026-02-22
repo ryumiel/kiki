@@ -8,10 +8,11 @@
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::paths::find_repo_root_from;
 use crate::core::speech::RecipientClass;
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,10 +80,64 @@ fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
 
 impl IntentCatalog {
     pub fn load_default() -> Result<IntentCatalog, String> {
-        let dir = env::var("INTENT_DEFINITIONS_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| std::path::PathBuf::from("intent_definitions"));
+        if let Ok(dir) = env::var("INTENT_DEFINITIONS_DIR").map(PathBuf::from) {
+            Self::validate_default_dir(&dir)?;
+            return Self::load(&dir);
+        }
 
+        Self::load_default_from(None, None)
+    }
+
+    fn load_default_from(
+        exe_path_override: Option<&Path>,
+        cwd_override: Option<&Path>,
+    ) -> Result<IntentCatalog, String> {
+        let exe_path = match exe_path_override {
+            Some(path) => Some(path.to_path_buf()),
+            None => std::env::current_exe().ok(),
+        };
+
+        let cwd = match cwd_override {
+            Some(path) => Some(path.to_path_buf()),
+            None => std::env::current_dir().ok(),
+        };
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        candidates.push(PathBuf::from("intent_definitions"));
+
+        if let Some(exe_path) = exe_path {
+            if let Some(repo_root) = find_repo_root_from(&exe_path) {
+                candidates.push(repo_root.join("intent_definitions"));
+            }
+        }
+
+        if let Some(cwd) = cwd {
+            if let Some(repo_root) = find_repo_root_from(&cwd) {
+                candidates.push(repo_root.join("intent_definitions"));
+            }
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let mut errors = Vec::new();
+
+        for dir in candidates {
+            if !seen.insert(dir.clone()) {
+                continue;
+            }
+
+            match Self::validate_default_dir(&dir) {
+                Ok(()) => return Self::load(&dir),
+                Err(err) => errors.push(err),
+            }
+        }
+
+        Err(format!(
+            "Unable to locate intent definitions directory from default locations: {}",
+            errors.join(" | ")
+        ))
+    }
+
+    fn validate_default_dir(dir: &Path) -> Result<(), String> {
         if !dir.exists() {
             return Err(format!(
                 "Intent definitions directory not found: {}",
@@ -90,7 +145,7 @@ impl IntentCatalog {
             ));
         }
 
-        let json_file_count = fs::read_dir(&dir)
+        let json_file_count = fs::read_dir(dir)
             .map_err(|e| format!("Failed to read directory {}: {}", dir.display(), e))?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
@@ -112,7 +167,7 @@ impl IntentCatalog {
             ));
         }
 
-        Self::load(&dir)
+        Ok(())
     }
 
     /// Load all intent definition JSON files from the given directory.
@@ -295,13 +350,8 @@ mod tests {
 
     #[test]
     fn test_load_default_errors_when_missing_or_too_few_files() {
-        let original = std::env::var("INTENT_DEFINITIONS_DIR").ok();
-
-        std::env::set_var("INTENT_DEFINITIONS_DIR", "nonexistent_dir_98765");
-        let missing_err = match IntentCatalog::load_default() {
-            Ok(_) => panic!("expected load_default to fail when directory is missing"),
-            Err(err) => err,
-        };
+        let missing_err = IntentCatalog::validate_default_dir(Path::new("nonexistent_dir_98765"))
+            .expect_err("missing directory should fail validation");
         assert!(
             missing_err.contains("directory not found"),
             "missing-dir error should mention missing directory, got: {missing_err}"
@@ -321,23 +371,43 @@ mod tests {
         )
         .unwrap();
 
-        std::env::set_var("INTENT_DEFINITIONS_DIR", &dir);
-        let too_few_err = match IntentCatalog::load_default() {
-            Ok(_) => panic!("expected load_default to fail when fewer than 7 files are present"),
-            Err(err) => err,
-        };
+        let too_few_err = IntentCatalog::validate_default_dir(&dir)
+            .expect_err("directory with too few json files should fail validation");
         assert!(
             too_few_err.contains("expected at least 7"),
             "too-few-files error should mention minimum file count, got: {too_few_err}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
 
-        if let Some(value) = original {
-            std::env::set_var("INTENT_DEFINITIONS_DIR", value);
-        } else {
-            std::env::remove_var("INTENT_DEFINITIONS_DIR");
+    #[test]
+    fn test_load_default_resolves_from_nested_working_directory() {
+        if std::env::var("INTENT_DEFINITIONS_DIR").is_ok() {
+            eprintln!(
+                "SKIP: test_load_default_resolves_from_nested_working_directory requires INTENT_DEFINITIONS_DIR to be unset"
+            );
+            return;
         }
+
+        let nested = std::env::current_dir()
+            .expect("current_dir should resolve")
+            .join("src")
+            .join("core")
+            .join("speech");
+        assert!(
+            nested.exists(),
+            "expected nested repository path to exist: {}",
+            nested.display()
+        );
+
+        let catalog = IntentCatalog::load_default_from(None, Some(&nested))
+            .expect("load_default should find repo intent_definitions from nested cwd");
+
+        assert!(
+            catalog.find_by_id("COMMS.TANKER_INTENT_TO_REFUEL").is_some(),
+            "expected tanker intent to resolve from default-loaded catalog"
+        );
     }
 
     #[test]

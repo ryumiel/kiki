@@ -115,6 +115,7 @@
 - Where is the Vosk worker implementation? → [src/core/speech/worker.rs](src/core/speech/worker.rs)
 - Where is the speech orchestrator? → [src/core/speech/orchestrator.rs](src/core/speech/orchestrator.rs)
 - How is speech grammar managed? → [src/core/speech/grammar.rs](src/core/speech/grammar.rs)
+- How does dynamic radio session grammar work? → [.context/dynamic-radio-session-grammar.md](.context/dynamic-radio-session-grammar.md)
 - Where is the audio resampler for Vosk? → [src/core/speech/resampler.rs](src/core/speech/resampler.rs)
 - Where is the dual audio buffer? → [src/core/speech/audio_buffer.rs](src/core/speech/audio_buffer.rs)
 - Where is the Agent Service audio fallback? → [src/core/speech/fallback.rs](src/core/speech/fallback.rs)

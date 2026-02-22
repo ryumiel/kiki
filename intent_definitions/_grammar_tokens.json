@@ -9,5 +9,9 @@
     "hundred", "thousand"
   ],
   "recipient_names": ["awacs", "tanker", "tower", "carrier", "flight", "crew", "jtac", "ground"],
-  "known_callsigns": ["magic", "overlord", "dark star", "texaco", "shell", "arco"]
+  "known_callsigns": [
+    "magic", "overlord", "dark star", "texaco", "shell", "arco",
+    "roosevelt", "rough rider", "lincoln", "union", "washington",
+    "warfighter", "stennis", "courage", "truman", "lone warrior"
+  ]
 }

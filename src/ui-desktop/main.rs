@@ -1511,8 +1511,12 @@ fn main() {
                                         radio_index: 0,
                                         radio_name: None,
                                         frequency_mhz: None,
+                                        player_callsign: None,
                                         recipient: Some("Ground Crew".to_string()),
                                         recipient_category: Some("Crew".to_string()),
+                                        recipients_on_frequency: vec![
+                                            ("Ground Crew".to_string(), "Crew".to_string()),
+                                        ],
                                     };
                                     (create_stub_channel_context(channel), Some(ics_ctx))
                                 }
@@ -1522,21 +1526,29 @@ fn main() {
                                         radio_index: 0,
                                         radio_name: None,
                                         frequency_mhz: None,
+                                        player_callsign: None,
                                         recipient: Some("Jarvis".to_string()),
                                         recipient_category: Some("System".to_string()),
+                                        recipients_on_frequency: vec![
+                                            ("Jarvis".to_string(), "System".to_string()),
+                                        ],
                                     };
                                     (create_stub_channel_context(channel), Some(jd_ctx))
                                 }
                                 _ => (create_stub_channel_context(channel), None),
                             };
+                            let has_listener = match (&bridge_context.recipient_type, &radio_ctx) {
+                                (RecipientType::Radio, Some(rctx)) => rctx.has_listener(),
+                                _ => has_listener_stub(&bridge_context),
+                            };
                             log::info!(
                                 "[{}] PTT Pressed: context resolved channel={:?} listener={}",
                                 utc_timestamp_ms(),
                                 channel,
-                                has_listener_stub(&bridge_context)
+                                has_listener
                             );
 
-                            if !has_listener_stub(&bridge_context) {
+                            if !has_listener {
                                 overlay_bridge::emit_overlay(
                                     &app_for_ptt,
                                     "No listener on this frequency",
@@ -1686,8 +1698,12 @@ fn main() {
                                         radio_index: 0,
                                         radio_name: None,
                                         frequency_mhz: None,
+                                        player_callsign: None,
                                         recipient: Some("Ground Crew".to_string()),
                                         recipient_category: Some("Crew".to_string()),
+                                        recipients_on_frequency: vec![
+                                            ("Ground Crew".to_string(), "Crew".to_string()),
+                                        ],
                                     };
                                     let model = world_model_for_ptt.read().await;
                                     let vctx = model.validation_context();

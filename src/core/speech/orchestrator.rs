@@ -77,6 +77,10 @@ struct ActiveSession {
     /// When true, recognition was started with the universal grammar and the
     /// raw transcript will be parsed via CommandParser + RecipientResolver.
     universal_mode: bool,
+    /// Optional parser config to use in universal mode.
+    parser_config: Option<CommandParserConfig>,
+    /// When true, universal finalization requires an explicit parsed recipient token.
+    require_explicit_recipient: bool,
 }
 
 pub struct RecognitionOrchestrator {
@@ -145,12 +149,17 @@ impl RecognitionOrchestrator {
         self.last_partial_text.as_deref()
     }
 
+    /// Returns all known recipient tokens from the semantic resolver.
+    pub fn recipient_tokens(&self) -> Vec<String> {
+        self.recipient_resolver.all_tokens()
+    }
+
     pub async fn on_ptt_start_async(
         &mut self,
         recipient_class: RecipientClass,
         grammar_json: String,
     ) -> Result<(), String> {
-        self.start_session_internal(recipient_class, grammar_json, false)
+        self.start_session_internal(recipient_class, grammar_json, false, None, false)
             .await
     }
 
@@ -166,7 +175,32 @@ impl RecognitionOrchestrator {
         fallback_class: RecipientClass,
     ) -> Result<(), String> {
         let grammar_json = self.grammar_manager.get_universal_grammar_json().to_string();
-        self.start_session_internal(fallback_class, grammar_json, true)
+        self.start_session_internal(fallback_class, grammar_json, true, None, false)
+            .await
+    }
+
+    /// Start a universal-mode session with a caller-supplied grammar and parser config.
+    pub async fn on_ptt_start_structured_async(
+        &mut self,
+        fallback_class: RecipientClass,
+        grammar_json: String,
+        parser_config: CommandParserConfig,
+        require_explicit_recipient: bool,
+    ) -> Result<(), String> {
+        if require_explicit_recipient && parser_config.known_recipients.is_empty() {
+            return Err(
+                "structured recognition requires known recipients when explicit recipient is required"
+                    .to_string(),
+            );
+        }
+
+        self.start_session_internal(
+            fallback_class,
+            grammar_json,
+            true,
+            Some(parser_config),
+            require_explicit_recipient,
+        )
             .await
     }
 
@@ -175,6 +209,8 @@ impl RecognitionOrchestrator {
         recipient_class: RecipientClass,
         grammar_json: String,
         universal_mode: bool,
+        parser_config: Option<CommandParserConfig>,
+        require_explicit_recipient: bool,
     ) -> Result<(), String> {
         self.last_partial_text = None;
         self.drop_active_session().await;
@@ -197,6 +233,8 @@ impl RecognitionOrchestrator {
             chunks_since_poll: 0,
             swap_attempted: false,
             universal_mode,
+            parser_config,
+            require_explicit_recipient,
         });
 
         Ok(())
@@ -257,6 +295,8 @@ impl RecognitionOrchestrator {
             mut audio_buffer,
             stage,
             universal_mode,
+            parser_config,
+            require_explicit_recipient,
             ..
         } = session;
 
@@ -264,12 +304,26 @@ impl RecognitionOrchestrator {
             RecognitionStage::AwaitingSwap { .. } => {
                 // PTT released before stabilisation — fall back to normal flow.
                 self
-                    .finalize_command_session(handle, context, &mut audio_buffer, universal_mode)
+                    .finalize_command_session(
+                        handle,
+                        context,
+                        &mut audio_buffer,
+                        universal_mode,
+                        parser_config,
+                        require_explicit_recipient,
+                    )
                     .await
             }
             RecognitionStage::Command => {
                 self
-                    .finalize_command_session(handle, context, &mut audio_buffer, universal_mode)
+                    .finalize_command_session(
+                        handle,
+                        context,
+                        &mut audio_buffer,
+                        universal_mode,
+                        parser_config,
+                        require_explicit_recipient,
+                    )
                     .await
             }
             RecognitionStage::Parameter { intent_id } => {
@@ -406,6 +460,8 @@ impl RecognitionOrchestrator {
         context: FallbackContext,
         audio_buffer: &mut AudioDualBuffer,
         universal_mode: bool,
+        parser_config: Option<CommandParserConfig>,
+        require_explicit_recipient: bool,
     ) -> RecognitionResult {
         let outcome = match self.backend.end_session(handle).await {
             Ok(outcome) => outcome,
@@ -428,6 +484,8 @@ impl RecognitionOrchestrator {
                         context.recipient_class,
                         audio_buffer,
                         context,
+                        parser_config,
+                        require_explicit_recipient,
                     )
                 } else {
                     // Standard per-class mode: direct phrase / id lookup.
@@ -484,16 +542,23 @@ impl RecognitionOrchestrator {
         fallback_class: RecipientClass,
         audio_buffer: &mut AudioDualBuffer,
         context: FallbackContext,
+        parser_config: Option<CommandParserConfig>,
+        require_explicit_recipient: bool,
     ) -> RecognitionResult {
-        // Build a parser config using all known tokens from the resolver.
-        let known_recipients: Vec<String> = self.recipient_resolver.all_tokens();
-        let cfg = CommandParserConfig {
-            known_recipients,
+        let cfg = parser_config.unwrap_or_else(|| CommandParserConfig {
+            known_recipients: self.recipient_resolver.all_tokens(),
             known_senders: Vec::new(),
             vspx_mode: true,
-        };
+        });
 
         let cmd = parse_command(raw_text, &cfg);
+
+        if require_explicit_recipient && cmd.recipient_token.is_none() {
+            if self.agent_fallback_enabled {
+                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+            }
+            return RecognitionResult::Fallback;
+        }
 
         // Determine recipient class: try the parsed token, fall back to session class.
         let resolved_class = cmd
