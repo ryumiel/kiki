@@ -598,7 +598,7 @@ mod vosk_integration {
                 intent_id, command, ..
             } => {
                 assert_eq!(intent_id, "COMMS.TANKER_INTENT_TO_REFUEL");
-                assert_eq!(command.recipient_suffix.as_deref(), Some("1-1"));
+                assert_eq!(command.recipient_suffix.as_deref(), Some("11"));
             }
             _ => panic!("expected structured dispatch, got: {result:?}"),
         }
@@ -654,8 +654,8 @@ mod vosk_integration {
                 intent_id, command, ..
             } => {
                 assert_eq!(intent_id, "COMMS.TANKER_INTENT_TO_REFUEL");
-                assert_eq!(command.recipient_suffix.as_deref(), Some("1-1"));
-                assert_eq!(command.sender_suffix.as_deref(), Some("1-1"));
+                assert_eq!(command.recipient_suffix.as_deref(), Some("11"));
+                assert_eq!(command.sender_suffix.as_deref(), Some("11"));
             }
             _ => panic!("expected structured dispatch, got: {result:?}"),
         }

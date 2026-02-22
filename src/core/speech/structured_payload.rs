@@ -1,6 +1,6 @@
 use serde_json::{json, Map, Value};
 
-use crate::core::speech::callsign::normalize_callsign;
+use crate::core::speech::callsign::{normalize_callsign, normalize_suffix_digits};
 use crate::core::speech::command_parser::StructuredCommand;
 use crate::core::speech::RecipientClass;
 use crate::core::world_model::RadioContext;
@@ -98,6 +98,10 @@ fn resolve_exact_recipient_callsign(
     let mut base_matches = Vec::new();
     let mut exact_suffix_matches = Vec::new();
 
+    let requested_suffix_digits = recipient_suffix
+        .map(normalize_suffix_digits)
+        .filter(|digits| !digits.is_empty());
+
     for (callsign, _) in &context.recipients_on_frequency {
         let normalized = normalize_callsign(callsign);
         if normalized.base_token != token {
@@ -106,8 +110,13 @@ fn resolve_exact_recipient_callsign(
 
         base_matches.push(callsign.clone());
 
-        if let Some(suffix) = recipient_suffix {
-            if normalized.suffix.as_deref() == Some(suffix) {
+        if let Some(requested_digits) = requested_suffix_digits.as_deref() {
+            let candidate_digits = normalized
+                .suffix
+                .as_deref()
+                .map(normalize_suffix_digits)
+                .unwrap_or_default();
+            if candidate_digits == requested_digits {
                 exact_suffix_matches.push(callsign.clone());
             }
         }
@@ -179,7 +188,7 @@ mod tests {
     #[test]
     fn payload_contains_recipient_class_and_debug_fields() {
         let mut command = base_command();
-        command.recipient_suffix = Some("1-1".to_string());
+        command.recipient_suffix = Some("11".to_string());
         let result = build_structured_payload(&radio_context(), RecipientClass::Tanker, &command);
 
         assert_eq!(
@@ -195,7 +204,7 @@ mod tests {
         );
         assert_eq!(
             result.payload.get("recipient_suffix").and_then(|v| v.as_str()),
-            Some("1-1")
+            Some("11")
         );
         assert_eq!(
             result.payload.get("sender_suffix").and_then(|v| v.as_str()),
@@ -209,5 +218,34 @@ mod tests {
         let result = build_structured_payload(&radio_context(), RecipientClass::Tanker, &command);
         assert!(result.recipient_ambiguous);
         assert!(result.payload.get("recipient").is_none());
+    }
+
+    #[test]
+    fn suffix_format_variant_still_resolves_real_callsign() {
+        let command = StructuredCommand {
+            recipient_token: Some("uzi".to_string()),
+            recipient_suffix: Some("2-1".to_string()),
+            sender_token: None,
+            sender_suffix: None,
+            cue: None,
+            command_phrase: "close formation".to_string(),
+            appendices: Vec::new(),
+            raw_text: "uzi 2-1 close formation".to_string(),
+        };
+
+        let ctx = RadioContext {
+            radio_index: 0,
+            radio_name: Some("UHF".to_string()),
+            frequency_mhz: Some(251.0),
+            player_callsign: None,
+            recipient: None,
+            recipient_category: None,
+            recipients_on_frequency: vec![("Uzi21".to_string(), "Flight".to_string())],
+        };
+
+        let result = build_structured_payload(&ctx, RecipientClass::Flight, &command);
+        assert!(!result.recipient_ambiguous);
+        assert_eq!(result.payload.get("recipient").and_then(|v| v.as_str()), Some("Uzi21"));
+        assert_eq!(result.payload.get("recipient_suffix").and_then(|v| v.as_str()), Some("2-1"));
     }
 }

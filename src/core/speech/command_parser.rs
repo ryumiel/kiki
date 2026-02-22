@@ -81,12 +81,14 @@ pub struct StructuredCommand {
     /// Semantic resolution (token → [`RecipientClass`]) is performed by
     /// [`crate::core::speech::recipient_resolver::RecipientResolver`].
     pub recipient_token: Option<String>,
-    /// Optional canonical recipient callsign suffix (e.g. `"1"`, `"1-1"`).
+    /// Optional canonical recipient callsign suffix in digits-only form
+    /// (e.g. `"1"`, `"11"`, `"21"`).
     pub recipient_suffix: Option<String>,
     /// Raw sender token (e.g. flight callsign), if any.
     /// Only populated when `vspx_mode` is `false`.
     pub sender_token: Option<String>,
-    /// Optional canonical sender callsign suffix (e.g. `"1"`, `"2-1"`).
+    /// Optional canonical sender callsign suffix in digits-only form
+    /// (e.g. `"1"`, `"21"`).
     pub sender_suffix: Option<String>,
     /// Cue word detected after the recipient/sender tokens, if any.
     pub cue: Option<String>,
@@ -440,7 +442,7 @@ mod tests {
         let cfg = config_with_recipients(&["flight"]);
         let cmd = parse_command("flight one two attack", &cfg);
         assert_eq!(cmd.recipient_token, Some("flight".to_string()));
-        assert_eq!(cmd.recipient_suffix, Some("1-2".to_string()));
+        assert_eq!(cmd.recipient_suffix, Some("12".to_string()));
         // "one" and "two" stripped, "attack" is a cue word
         assert!(cmd.cue.is_some() || cmd.command_phrase.is_empty()
             || cmd.command_phrase.contains("attack") || cmd.recipient_token.is_some());

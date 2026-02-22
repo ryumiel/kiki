@@ -6,6 +6,36 @@ pub struct CallsignParts {
     pub suffix: Option<String>,
 }
 
+/// Normalize a suffix string into digits-only form for comparison.
+///
+/// Examples:
+/// - "2-1" -> "21"
+/// - " 2 1 " -> "21"
+/// - "21" -> "21"
+pub fn normalize_suffix_digits(suffix: &str) -> String {
+    suffix.chars().filter(|ch| ch.is_ascii_digit()).collect()
+}
+
+/// Returns true if two callsign strings refer to the same logical callsign.
+///
+/// This treats common DCS variants as equivalent, e.g.:
+/// - "uzi21" == "uzi 21" == "uzi 2-1"
+pub fn callsigns_equivalent(a: &str, b: &str) -> bool {
+    let na = normalize_callsign(a);
+    let nb = normalize_callsign(b);
+    na.base_token == nb.base_token
+        && na
+            .suffix
+            .as_deref()
+            .map(normalize_suffix_digits)
+            .unwrap_or_default()
+            == nb
+                .suffix
+                .as_deref()
+                .map(normalize_suffix_digits)
+                .unwrap_or_default()
+}
+
 pub fn normalize_callsign(callsign: &str) -> CallsignParts {
     let mut base_tokens: Vec<String> = Vec::new();
     let mut suffix_segments: Vec<String> = Vec::new();
@@ -31,7 +61,7 @@ pub fn normalize_callsign(callsign: &str) -> CallsignParts {
         }
     }
 
-    let suffix = canonicalize_suffix_segments(&suffix_segments);
+    let suffix = canonicalize_suffix_digits(&suffix_segments);
     CallsignParts {
         base_token: base_tokens.join(" "),
         suffix,
@@ -40,11 +70,9 @@ pub fn normalize_callsign(callsign: &str) -> CallsignParts {
 
 pub fn suffix_to_spoken_tokens(suffix: &str) -> Vec<String> {
     let mut spoken = Vec::new();
-    for segment in suffix.split('-') {
-        for digit in segment.chars() {
-            if let Some(word) = digit_to_word(digit) {
-                spoken.push(word.to_string());
-            }
+    for digit in suffix.chars().filter(|ch| ch.is_ascii_digit()) {
+        if let Some(word) = digit_to_word(digit) {
+            spoken.push(word.to_string());
         }
     }
     spoken
@@ -79,7 +107,7 @@ pub fn consume_spoken_suffix<'a>(
         break;
     }
 
-    (canonicalize_suffix_segments(&consumed_segments), remaining)
+    (canonicalize_suffix_digits(&consumed_segments), remaining)
 }
 
 fn sanitize_callsign_text(text: &str) -> String {
@@ -112,23 +140,16 @@ fn split_alpha_prefix_and_digits(token: &str) -> Option<(String, String)> {
     Some((alpha_prefix, digit_suffix))
 }
 
-fn canonicalize_suffix_segments(segments: &[String]) -> Option<String> {
-    let filtered: Vec<String> = segments
+fn canonicalize_suffix_digits(segments: &[String]) -> Option<String> {
+    let concatenated: String = segments
         .iter()
-        .filter_map(|segment| {
-            let digits: String = segment.chars().filter(|ch| ch.is_ascii_digit()).collect();
-            if digits.is_empty() {
-                None
-            } else {
-                Some(digits)
-            }
-        })
+        .flat_map(|segment| segment.chars().filter(|ch| ch.is_ascii_digit()))
         .collect();
 
-    if filtered.is_empty() {
+    if concatenated.is_empty() {
         None
     } else {
-        Some(filtered.join("-"))
+        Some(concatenated)
     }
 }
 
@@ -209,7 +230,7 @@ mod tests {
     fn normalize_arco_one_one() {
         let callsign = normalize_callsign("Arco 1-1");
         assert_eq!(callsign.base_token, "arco");
-        assert_eq!(callsign.suffix.as_deref(), Some("1-1"));
+        assert_eq!(callsign.suffix.as_deref(), Some("11"));
     }
 
     #[test]
@@ -229,18 +250,26 @@ mod tests {
     #[test]
     fn consume_spoken_suffix_accepts_icao_and_plain_words() {
         let (suffix, remaining) = consume_spoken_suffix("tree niner request refuel", &number_words());
-        assert_eq!(suffix.as_deref(), Some("3-9"));
+        assert_eq!(suffix.as_deref(), Some("39"));
         assert_eq!(remaining, "request refuel");
 
         let (suffix_plain, remaining_plain) =
             consume_spoken_suffix("three nine request refuel", &number_words());
-        assert_eq!(suffix_plain.as_deref(), Some("3-9"));
+        assert_eq!(suffix_plain.as_deref(), Some("39"));
         assert_eq!(remaining_plain, "request refuel");
     }
 
     #[test]
     fn suffix_spoken_tokens_are_digit_by_digit() {
+        assert_eq!(suffix_to_spoken_tokens("11"), vec!["one", "one"]);
         assert_eq!(suffix_to_spoken_tokens("1-1"), vec!["one", "one"]);
         assert_eq!(suffix_to_spoken_tokens("21"), vec!["two", "one"]);
+    }
+
+    #[test]
+    fn callsign_variants_are_equivalent() {
+        assert!(callsigns_equivalent("uzi21", "uzi 21"));
+        assert!(callsigns_equivalent("uzi21", "uzi 2-1"));
+        assert!(callsigns_equivalent("uzi 2-1", "uzi 21"));
     }
 }
