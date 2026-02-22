@@ -407,6 +407,8 @@ function App() {
           messages={messages}
           agentConnected={coreState?.status?.agent?.connected ?? false}
           agentStatus={agentStatus}
+          devPttOverrides={devPttOverrides}
+          toggleDevPtt={toggleDevPtt}
         />
       )}
       {activeTab === "telemetry" && (

@@ -52,24 +52,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           devPttOverrides={devPttOverrides}
         />
       </div>
-
-      <div className="panel controls-panel" style={{ marginTop: '2rem' }}>
-        <h2>Dev PTT Controls</h2>
-        <div className="dev-controls-grid">
-          {pttChannels.map(channel => (
-            <button
-              key={channel}
-              className={`control-btn ${devPttOverrides[channel] ? 'start' : ''}`}
-              onClick={() => toggleDevPtt(channel)}
-              style={{ 
-                backgroundColor: devPttOverrides[channel] ? '#4caf50' : '#333',
-              }}
-            >
-              {devPttOverrides[channel] ? 'Release ' : 'Press '} {channel}
-            </button>
-          ))}
-        </div>
-      </div>
     </div>
   );
 };
