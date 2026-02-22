@@ -77,10 +77,12 @@ npm run tauri build
 |  +--------------------------------------------------------------------+ |
 |  +--------------------------------------------------------------------+ |
 |  | WebView Frontend (React + TypeScript)                               | |
-|  |  +-- Settings Panel (devices, PTT, folder selection)               | |
-|  |  +-- Service Status (core + agent monitoring)                      | |
-|  |  +-- DCS Script Manager                                            | |
-|  |  +-- Debug Overlay (subtitle, comms_card, checklist)               | |
+|  |  +-- Sidebar Navigation (Dashboard, Comms, Telemetry, Intents, Settings) | |
+|  |  +-- Dashboard (Service Status, Quick Actions)                     | |
+|  |  +-- Comms & Transcripts (Jarvis Message Log)                      | |
+|  |  +-- Telemetry (Core State Inspector, Raw Data)                    | |
+|  |  +-- Intent Testing (Vosk Recognition Testing)                     | |
+|  |  +-- Settings (General, VR Overlay, Audio, PTT)                    | |
 |  +--------------------------------------------------------------------+ |
 +-------------------------------------------------------------------------+
           |                    |
