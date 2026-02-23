@@ -76,7 +76,7 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({
             {pttChannels.map(channel => {
               const info = slotInfos.find(s => s.slot === channel);
               const label = info ? `${channel} (${info.label})` : channel;
-              const freqStr = info?.frequency_mhz ? ` ${info.frequency_mhz.toFixed(3)} MHz` : '';
+              const freqStr = info?.frequency_mhz ? `${info.frequency_mhz.toFixed(3)} MHz` : '';
               const recipientStr = info?.recipients.map(r => r.callsign).join(', ') || '';
               return (
                 <button
@@ -100,9 +100,9 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({
                   <div style={{ fontWeight: 'bold' }}>
                     {devPttOverrides[channel] ? `Release ${label}` : `Press ${label}`}
                   </div>
-                  {recipientStr && (
+                  {(freqStr || recipientStr) && (
                     <div style={{ fontSize: '0.75rem', opacity: 0.8, marginTop: '2px' }}>
-                      {freqStr ? `${freqStr} · ` : ''}{recipientStr}
+                      {freqStr && recipientStr ? `${freqStr} · ${recipientStr}` : freqStr || recipientStr}
                     </div>
                   )}
                 </button>

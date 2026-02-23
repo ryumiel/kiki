@@ -291,8 +291,13 @@ fn resolve_input_source(
     }
 
     match ctx.active_tx {
-        ActiveTx::Radio(_) => InputSource::Radio,
-        ActiveTx::Ics => InputSource::Ics,
+        ActiveTx::Radio(_) => {
+            if ctx.active_radio_is_intercom {
+                InputSource::Ics
+            } else {
+                InputSource::Radio
+            }
+        }
         ActiveTx::None => InputSource::None,
     }
 }
@@ -375,6 +380,7 @@ mod tests {
                 })
                 .collect(),
             weight_on_wheels: wow,
+            active_radio_is_intercom: false,
         }
     }
 
@@ -545,7 +551,8 @@ mod tests {
     #[test]
     fn jester_on_ics_executes() {
         let mut bridge = make_bridge();
-        let ctx = test_ctx(ActiveTx::Ics, &[], &[], &[], Some(false));
+        let mut ctx = test_ctx(ActiveTx::Radio(2), &[], &[], &[], Some(false));
+        ctx.active_radio_is_intercom = true;
         let request = make_request("JESTER.RADAR_TWS");
 
         let response = bridge.execute(&ctx, request);
@@ -569,7 +576,8 @@ mod tests {
     #[test]
     fn ground_on_ics_with_weight_on_wheels_executes() {
         let mut bridge = make_bridge();
-        let ctx = test_ctx(ActiveTx::Ics, &[], &[], &[], Some(true));
+        let mut ctx = test_ctx(ActiveTx::Radio(2), &[], &[], &[], Some(true));
+        ctx.active_radio_is_intercom = true;
         let request = make_request("COMMS.GROUND_POWER_ON");
 
         let response = bridge.execute(&ctx, request);
@@ -581,7 +589,8 @@ mod tests {
     #[test]
     fn ground_on_ics_when_airborne_is_blocked() {
         let mut bridge = make_bridge();
-        let ctx = test_ctx(ActiveTx::Ics, &[], &[], &[], Some(false));
+        let mut ctx = test_ctx(ActiveTx::Radio(2), &[], &[], &[], Some(false));
+        ctx.active_radio_is_intercom = true;
         let request = make_request("COMMS.GROUND_POWER_ON");
 
         let response = bridge.execute(&ctx, request);

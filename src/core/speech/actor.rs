@@ -546,6 +546,7 @@ mod tests {
             recipient: Some("Arco 1-1".to_string()),
             recipient_category: Some("Tanker".to_string()),
             recipients_on_frequency: vec![("Arco 1-1".to_string(), "Tanker".to_string())],
+            is_intercom: false,
         };
 
         let outcome = speech.press(context).await;

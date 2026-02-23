@@ -3,7 +3,7 @@
 //!
 //! Given a [`PttTxSlot`], looks up the corresponding radio frequency from
 //! [`VaicomRadioState`] and scans the [`RecipientRegistry`] for a matching
-//! recipient. Slots like TX3 (ICS) and TX4 (SystemAgent) skip frequency lookup.
+//! recipient. TX4 (SystemAgent) skips frequency lookup.
 
 use naval_aviation_core::vaicom::radio::VaicomRadioState;
 use naval_aviation_core::vaicom::recipients::RecipientRegistry;
@@ -48,7 +48,7 @@ fn normalize_freq_to_mhz(freq_raw: f64) -> f64 {
 ///
 /// - **TX1/TX2**: looks up the radio frequency via `VaicomRadioState`,
 ///   then scans `RecipientRegistry` for a recipient on that frequency.
-/// - **TX3**: no frequency lookup; always resolves as ICS.
+/// - **TX3**: looks up radio index 2 from VaicomRadioState.
 /// - **TX4**: no frequency lookup; always resolves as SystemAgent.
 pub fn resolve_channel_context(
     channel: PttTxSlot,
@@ -58,14 +58,7 @@ pub fn resolve_channel_context(
     match channel {
         PttTxSlot::TX1 => resolve_radio(channel, 0, radio_state, registry),
         PttTxSlot::TX2 => resolve_radio(channel, 1, radio_state, registry),
-        PttTxSlot::TX3 => PttChannelContext {
-            channel,
-            radio_name: None,
-            frequency_mhz: None,
-            recipient: None,
-            recipient_category: None,
-            recipient_type: RecipientType::Ics,
-        },
+        PttTxSlot::TX3 => resolve_radio(channel, 2, radio_state, registry),
         PttTxSlot::TX4 => PttChannelContext {
             channel,
             radio_name: None,
@@ -80,13 +73,12 @@ pub fn resolve_channel_context(
 /// Check if the resolved channel has a listener (someone will hear the pilot).
 ///
 /// Returns `true` if:
-/// - Channel is ICS (crew always listening)
 /// - Channel is SystemAgent (system always listening)
 /// - A radio recipient was found
 pub fn has_listener(context: &PttChannelContext) -> bool {
     match context.recipient_type {
-        RecipientType::Ics | RecipientType::SystemAgent => true,
-        RecipientType::Radio => context.recipient.is_some(),
+        RecipientType::SystemAgent => true,
+        RecipientType::Radio | RecipientType::Ics => context.recipient.is_some(),
     }
 }
 
@@ -242,17 +234,17 @@ mod tests {
     }
 
     #[test]
-    fn test_tx3_ics_no_frequency_lookup() {
-        let radio = make_radio_state(vec![("UHF", 265.0)]);
+    fn test_tx3_resolves_to_radio() {
+        let radio = make_radio_state(vec![("UHF", 265.0), ("VHF", 127.5), ("ICS", 0.0)]);
         let registry = make_registry(vec![("Tanker", "Texaco", 265.0)]);
 
         let ctx = resolve_channel_context(PttTxSlot::TX3, &radio, &registry);
         assert_eq!(ctx.channel, PttTxSlot::TX3);
-        assert!(ctx.radio_name.is_none());
-        assert!(ctx.frequency_mhz.is_none());
+        assert_eq!(ctx.radio_name.as_deref(), Some("ICS"));
+        assert_eq!(ctx.frequency_mhz, Some(0.0));
         assert!(ctx.recipient.is_none());
-        assert_eq!(ctx.recipient_type, RecipientType::Ics);
-        assert!(has_listener(&ctx));
+        assert_eq!(ctx.recipient_type, RecipientType::Radio);
+        assert!(!has_listener(&ctx));
     }
 
     #[test]
@@ -344,16 +336,17 @@ mod tests {
         };
         assert!(!has_listener(&no_recipient));
 
-        // ICS (TX3) → always true
-        let ics = PttChannelContext {
+        // Radio-typed intercom (TX3 with intercom radio, no recipients) → false via channel.rs
+        // (main.rs path uses RadioContext::has_listener() which has intercom awareness)
+        let intercom_radio = PttChannelContext {
             channel: PttTxSlot::TX3,
-            radio_name: None,
-            frequency_mhz: None,
+            radio_name: Some("ICS".into()),
+            frequency_mhz: Some(0.0),
             recipient: None,
             recipient_category: None,
-            recipient_type: RecipientType::Ics,
+            recipient_type: RecipientType::Radio,
         };
-        assert!(has_listener(&ics));
+        assert!(!has_listener(&intercom_radio));
 
         // SystemAgent (TX4) → always true
         let system_agent = PttChannelContext {

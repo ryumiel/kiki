@@ -182,6 +182,7 @@ mod tests {
                 ("Arco 1-1".to_string(), "Tanker".to_string()),
                 ("Arco 1-2".to_string(), "Tanker".to_string()),
             ],
+            is_intercom: false,
         }
     }
 
@@ -241,6 +242,7 @@ mod tests {
             recipient: None,
             recipient_category: None,
             recipients_on_frequency: vec![("Uzi21".to_string(), "Flight".to_string())],
+            is_intercom: false,
         };
 
         let result = build_structured_payload(&ctx, RecipientClass::Flight, &command);

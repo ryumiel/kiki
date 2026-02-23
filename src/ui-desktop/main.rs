@@ -496,15 +496,7 @@ pub struct PttSlotInfo {
 async fn get_ptt_slot_info(state: State<'_, AppState>) -> Result<Vec<PttSlotInfo>, String> {
     let model = state.world_model.read().await;
 
-    // VAICOM radios array may include ICS (intercom=true) at index 0.
-    // Filter to non-intercom radios so TX1/TX2 map to actual radios.
     let radios = model.comms.as_ref().map(|c| &c.radios).cloned().unwrap_or_default();
-    let non_intercom_indices: Vec<usize> = radios
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.intercom != Some(true))
-        .map(|(i, _)| i)
-        .collect();
 
     let make_radio_slot = |slot: PttTxSlot, radio_idx: Option<usize>, fallback: &str| -> PttSlotInfo {
         match radio_idx {
@@ -536,18 +528,9 @@ async fn get_ptt_slot_info(state: State<'_, AppState>) -> Result<Vec<PttSlotInfo
     };
 
     let slots = vec![
-        make_radio_slot(PttTxSlot::TX1, non_intercom_indices.first().copied(), "Radio 1"),
-        make_radio_slot(PttTxSlot::TX2, non_intercom_indices.get(1).copied(), "Radio 2"),
-        PttSlotInfo {
-            slot: PttTxSlot::TX3,
-            label: "ICS".to_string(),
-            radio_name: None,
-            frequency_mhz: None,
-            recipients: vec![SlotRecipient {
-                callsign: "Ground Crew".to_string(),
-                category: "Crew".to_string(),
-            }],
-        },
+        make_radio_slot(PttTxSlot::TX1, if !radios.is_empty() { Some(0) } else { None }, "Radio 1"),
+        make_radio_slot(PttTxSlot::TX2, if radios.len() > 1 { Some(1) } else { None }, "Radio 2"),
+        make_radio_slot(PttTxSlot::TX3, if radios.len() > 2 { Some(2) } else { None }, "Radio 3"),
         PttSlotInfo {
             slot: PttTxSlot::TX4,
             label: "System+Agent".to_string(),
@@ -1190,14 +1173,6 @@ fn coordinate_shutdown(app: &AppHandle) {
 #[allow(dead_code)]
 fn create_stub_channel_context(channel: PttTxSlot) -> PttChannelContext {
     match channel {
-        PttTxSlot::TX3 => PttChannelContext {
-            channel,
-            radio_name: None,
-            frequency_mhz: None,
-            recipient: Some("Ground Crew".to_string()),
-            recipient_category: Some("Crew".to_string()),
-            recipient_type: RecipientType::Ics,
-        },
         PttTxSlot::TX4 => PttChannelContext {
             channel,
             radio_name: None,
@@ -1206,7 +1181,7 @@ fn create_stub_channel_context(channel: PttTxSlot) -> PttChannelContext {
             recipient_category: None,
             recipient_type: RecipientType::SystemAgent,
         },
-        PttTxSlot::TX1 | PttTxSlot::TX2 => PttChannelContext {
+        _ => PttChannelContext {
             channel,
             radio_name: None,
             frequency_mhz: None,
@@ -1219,8 +1194,8 @@ fn create_stub_channel_context(channel: PttTxSlot) -> PttChannelContext {
 
 fn has_listener_stub(context: &PttChannelContext) -> bool {
     match context.recipient_type {
-        RecipientType::Ics | RecipientType::SystemAgent => true,
-        RecipientType::Radio => context.recipient.is_some(),
+        RecipientType::SystemAgent => true,
+        RecipientType::Radio | RecipientType::Ics => context.recipient.is_some(),
     }
 }
 
@@ -1236,7 +1211,7 @@ fn active_tx_for_slot(channel: PttTxSlot) -> ActiveTx {
     match channel {
         PttTxSlot::TX1 => ActiveTx::Radio(0),
         PttTxSlot::TX2 => ActiveTx::Radio(1),
-        PttTxSlot::TX3 => ActiveTx::Ics,
+        PttTxSlot::TX3 => ActiveTx::Radio(2),
         PttTxSlot::TX4 => ActiveTx::None,
     }
 }
@@ -1577,10 +1552,12 @@ fn main() {
 
                             // Resolve context for ALL TX slots (Vosk-first)
                             let (bridge_context, radio_ctx) = match channel {
-                                PttTxSlot::TX1 | PttTxSlot::TX2 => {
+                                PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
                                     let radio_index = match channel {
                                         PttTxSlot::TX1 => 0usize,
-                                        _ => 1,
+                                        PttTxSlot::TX2 => 1,
+                                        PttTxSlot::TX3 => 2,
+                                        _ => unreachable!(),
                                     };
                                     let rctx = {
                                         let model = world_model_for_ptt.read().await;
@@ -1596,21 +1573,6 @@ fn main() {
                                     };
                                     (bridge_ctx, Some(rctx))
                                 }
-                                PttTxSlot::TX3 => {
-                                    use naval_aviation_core::world_model::RadioContext;
-                                    let ics_ctx = RadioContext {
-                                        radio_index: 0,
-                                        radio_name: None,
-                                        frequency_mhz: None,
-                                        player_callsign: None,
-                                        recipient: Some("Ground Crew".to_string()),
-                                        recipient_category: Some("Crew".to_string()),
-                                        recipients_on_frequency: vec![
-                                            ("Ground Crew".to_string(), "Crew".to_string()),
-                                        ],
-                                    };
-                                    (create_stub_channel_context(channel), Some(ics_ctx))
-                                }
                                 PttTxSlot::TX4 => {
                                     use naval_aviation_core::world_model::RadioContext;
                                     let sys_ctx = RadioContext {
@@ -1623,6 +1585,7 @@ fn main() {
                                         recipients_on_frequency: vec![
                                             ("Jarvis".to_string(), "System".to_string()),
                                         ],
+                                        is_intercom: false,
                                     };
                                     (create_stub_channel_context(channel), Some(sys_ctx))
                                 }
@@ -1632,9 +1595,12 @@ fn main() {
                                 _ => has_listener_stub(&bridge_context),
                             };
                             log::info!(
-                                "[{}] PTT Pressed: context resolved channel={:?} listener={}",
+                                "[{}] PTT Pressed: context resolved channel={:?} freq={} listener={}",
                                 utc_timestamp_ms(),
                                 channel,
+                                bridge_context.frequency_mhz
+                                    .map(|f| format!("{:.3}", f))
+                                    .unwrap_or_else(|| "none".to_string()),
                                 has_listener
                             );
 
@@ -1645,8 +1611,11 @@ fn main() {
                                     Some(3000),
                                 );
                                 log::warn!(
-                                    "[{}] PTT Pressed: no listener on frequency, skipping stream start",
-                                    utc_timestamp_ms()
+                                    "[{}] PTT Pressed: no listener on freq={}, skipping stream start",
+                                    utc_timestamp_ms(),
+                                    bridge_context.frequency_mhz
+                                        .map(|f| format!("{:.3}", f))
+                                        .unwrap_or_else(|| "unknown".to_string())
                                 );
                                 continue;
                             }
@@ -1771,10 +1740,12 @@ fn main() {
 
                             // Resolve release context for all TX slots
                             let release_ctx = match channel {
-                                PttTxSlot::TX1 | PttTxSlot::TX2 => {
+                                PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
                                     let radio_index = match channel {
                                         PttTxSlot::TX1 => 0usize,
-                                        _ => 1,
+                                        PttTxSlot::TX2 => 1,
+                                        PttTxSlot::TX3 => 2,
+                                        _ => unreachable!(),
                                     };
                                     let model = world_model_for_ptt.read().await;
                                     let rctx = model.resolve_radio_context(radio_index);
@@ -1782,29 +1753,22 @@ fn main() {
                                     drop(model);
                                     Some((rctx, vctx))
                                 }
-                                PttTxSlot::TX3 => {
-                                    use naval_aviation_core::world_model::RadioContext;
-                                    let ics_ctx = RadioContext {
-                                        radio_index: 0,
-                                        radio_name: None,
-                                        frequency_mhz: None,
-                                        player_callsign: None,
-                                        recipient: Some("Ground Crew".to_string()),
-                                        recipient_category: Some("Crew".to_string()),
-                                        recipients_on_frequency: vec![
-                                            ("Ground Crew".to_string(), "Crew".to_string()),
-                                        ],
-                                    };
-                                    let model = world_model_for_ptt.read().await;
-                                    let vctx = model.validation_context();
-                                    drop(model);
-                                    Some((ics_ctx, vctx))
-                                }
                                 PttTxSlot::TX4 => {
-                                    // SystemAgent: skip Vosk recognition, fallback handled by orchestrator
+                                    // SystemAgent: skip Vosk recognition
                                     None
                                 }
                             };
+
+                            if let Some((ref rctx, _)) = release_ctx {
+                                log::info!(
+                                    "[{}] PTT Released: context resolved channel={:?} freq={}",
+                                    utc_timestamp_ms(),
+                                    channel,
+                                    rctx.frequency_mhz
+                                        .map(|f| format!("{:.3}", f))
+                                        .unwrap_or_else(|| "none".to_string())
+                                );
+                            }
 
                             if let Some((radio_ctx, validation_ctx)) = release_ctx {
                                 let result = speech_handle_for_ptt.release().await;

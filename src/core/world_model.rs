@@ -27,7 +27,6 @@ pub enum ActiveTx {
     #[default]
     None,
     Radio(usize),
-    Ics,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +36,7 @@ pub struct ToolValidationContext {
     pub recipients_on_active_freq: Vec<(String, String)>,
     pub all_recipients: Vec<(String, String, Option<u32>)>,
     pub weight_on_wheels: Option<bool>,
+    pub active_radio_is_intercom: bool,
 }
 
 impl ToolValidationContext {
@@ -56,12 +56,13 @@ pub struct RadioContext {
     pub recipient: Option<String>,
     pub recipient_category: Option<String>,
     pub recipients_on_frequency: Vec<(String, String)>,
+    pub is_intercom: bool,
 }
 
 impl RadioContext {
     /// Whether a radio listener exists (recipient resolved on this frequency).
     pub fn has_listener(&self) -> bool {
-        !self.recipients_on_frequency.is_empty()
+        self.is_intercom || !self.recipients_on_frequency.is_empty()
     }
 
     /// Resolve RecipientClass from the category string.
@@ -532,7 +533,7 @@ impl WorldModel {
     fn active_radio_frequency_for(&self, active_tx: ActiveTx) -> Option<f64> {
         let index = match active_tx {
             ActiveTx::Radio(index) => index,
-            ActiveTx::None | ActiveTx::Ics => return None,
+            ActiveTx::None => return None,
         };
 
         let comms = self.comms.as_ref()?;
@@ -614,12 +615,21 @@ impl WorldModel {
             None => (vec![], vec![]),
         };
 
+        let active_radio_is_intercom = match active_tx {
+            ActiveTx::Radio(idx) => self.comms.as_ref()
+                .and_then(|c| c.radios.get(idx))
+                .and_then(|r| r.intercom)
+                .unwrap_or(false),
+            _ => false,
+        };
+
         ToolValidationContext {
             active_tx,
             radio_freqs_khz,
             recipients_on_active_freq: self.resolve_recipients_on_active_freq_for(active_tx),
             all_recipients,
             weight_on_wheels: self.snapshot_v2.controls.weight_on_wheels,
+            active_radio_is_intercom,
         }
     }
 
@@ -631,6 +641,8 @@ impl WorldModel {
         let comms = self.comms.as_ref();
         let radio = comms.and_then(|c| c.radios.get(radio_index));
         let player_callsign = comms.and_then(|c| c.player.callsign.clone());
+
+        let is_intercom = radio.and_then(|r| r.intercom).unwrap_or(false);
 
         let (radio_name, frequency_mhz) = match radio {
             Some(r) => (Some(r.name.clone()), Some(r.frequency_mhz)),
@@ -655,6 +667,7 @@ impl WorldModel {
             recipient,
             recipient_category,
             recipients_on_frequency: recipients,
+            is_intercom,
         }
     }
 
@@ -1361,7 +1374,7 @@ mod tests {
         model.update_from_telemetry(&F14Telemetry::default());
         model.update_from_vaicom_state(&sample_vaicom_state_for_frequency_resolution());
 
-        model.active_tx = ActiveTx::Ics;
+        model.active_tx = ActiveTx::Radio(99);
         tx.send(ActiveTx::Radio(0)).unwrap();
 
         let context = model.validation_context();
