@@ -163,7 +163,7 @@ Key design decisions:
 The speech recognition pipeline handles PTT-driven intent recognition, transforming pilot voice input into structured intents for execution.
 
 ```
-PTT Press (any channel: Radio, ICS, JarvisDirect)
+PTT Press (any TX slot: TX1/TX2 Radio, TX3 ICS, TX4 System+Agent)
     │
     ├─► drain_pending_chunks() — discard stale audio from prior sessions
     ├─► SpeechHandle.press() — begin recognition session
@@ -181,7 +181,7 @@ Dispatch to intent execution or fallback handling
 ```
 
 Key design decisions:
-- **Vosk-first for all channels**: All PTT channels (Radio, ICS, JarvisDirect) route through local Vosk recognition. ICS resolves with Crew grammar, JarvisDirect with System grammar. Agent Service is an optional fallback, not required for intent recognition.
+- **Vosk-first for all channels**: All PTT TX slots (TX1/TX2 Radio, TX3 ICS, TX4 System+Agent) route through local Vosk recognition. ICS resolves with Crew grammar, System+Agent with System grammar. Agent Service is an optional fallback, not required for intent recognition.
 - **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the speech actor; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
 - **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The launcher never imports backend types directly — this eliminates the layer violation.
 - **SpeechHandle actor** (`speech/actor.rs`): Owns live PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.

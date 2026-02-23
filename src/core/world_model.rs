@@ -46,7 +46,7 @@ impl ToolValidationContext {
 }
 
 /// Core-level resolved radio context for a given radio index.
-/// UI-agnostic — no dependency on PttChannel or PttChannelContext.
+/// UI-agnostic — no dependency on PttTxSlot or PttChannelContext.
 #[derive(Debug, Clone)]
 pub struct RadioContext {
     pub radio_index: usize,
@@ -119,6 +119,9 @@ pub struct CommsRadio {
     pub modulation: Option<String>,
     pub volume: Option<f64>,
     pub guard: Option<bool>,
+    /// True when this entry is an intercom (ICS), not an actual radio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intercom: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -461,6 +464,7 @@ impl WorldModel {
                         modulation: radio.modulation.clone(),
                         volume: radio.volume,
                         guard: radio.guard,
+                        intercom: radio.intercom,
                     })
                     .collect()
             })

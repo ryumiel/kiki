@@ -676,7 +676,7 @@ mod tests {
     #[test]
     fn test_ptt_start_message_with_channel_context() {
         let ctx = PttChannelContext {
-            channel: crate::ptt::PttChannel::Radio1,
+            channel: crate::ptt::PttTxSlot::TX1,
             radio_name: Some("UHF".to_string()),
             frequency_mhz: Some(265.0),
             recipient: Some("Texaco".to_string()),

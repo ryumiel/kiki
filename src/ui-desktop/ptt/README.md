@@ -13,15 +13,15 @@ Joystick PTT detection, channel mapping, and event production for the audio stre
 - `start_capture(channel)` — Listen for next joystick button press
 
 **`resolve_channel_context()`** — Channel resolution:
-- Maps `PttChannel` → radio frequency → recipient lookup
-- Handles Radio1, Radio2, ICS, JarvisDirect, ReservedMp
+- Maps `PttTxSlot` → radio frequency → recipient lookup
+- Handles TX1, TX2, TX3 (ICS), TX4 (SystemAgent)
 
 ## Key Types
 
-- `PttEvent` — `Pressed(PttChannel)` | `Released(PttChannel)`
-- `PttChannel` — Radio1 | Radio2 | Ics | JarvisDirect | ReservedMp
+- `PttEvent` — `Pressed(PttTxSlot)` | `Released(PttTxSlot)`
+- `PttTxSlot` — TX1 | TX2 | TX3 | TX4
 - `PttChannelContext` — Enriched context: channel, frequency, recipient, type
-- `RecipientType` — Radio | Ics | JarvisDirect | ReservedMp (for comm routing)
+- `RecipientType` — Radio | Ics | SystemAgent (for comm routing)
 - `JoystickButton` — device_uuid, device_name, button_code
 
 ## Architecture

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PttStart",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "ptt_start"
+    },
+    "ptt_channel": {
+      "$ref": "#/$defs/PttChannelContext"
+    }
+  },
+  "required": ["type", "ptt_channel"],
+  "$defs": {
+    "PttTxSlot": {
+      "type": "string",
+      "enum": ["TX1", "TX2", "TX3", "TX4"]
+    },
+    "RecipientType": {
+      "type": "string",
+      "enum": ["Radio", "Ics", "SystemAgent"]
+    },
+    "PttChannelContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "$ref": "#/$defs/PttTxSlot"
+        },
+        "radio_name": {
+          "type": ["string", "null"]
+        },
+        "frequency_mhz": {
+          "type": ["number", "null"]
+        },
+        "recipient": {
+          "type": ["string", "null"]
+        },
+        "recipient_type": {
+          "$ref": "#/$defs/RecipientType"
+        },
+        "recipient_category": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["channel", "radio_name", "frequency_mhz", "recipient", "recipient_type", "recipient_category"]
+    }
+  }
+}

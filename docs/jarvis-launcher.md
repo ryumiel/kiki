@@ -187,7 +187,7 @@ pub struct PttBindingConfig {
 /// v2 PTT settings with multi-binding support.
 pub struct PttSettings {
     pub enabled: bool,
-    pub bindings: HashMap<PttChannel, PttBindingConfig>,
+    pub bindings: HashMap<PttTxSlot, PttBindingConfig>,
 }
 ```
 
@@ -306,8 +306,8 @@ Multi-channel joystick input system using cross-platform `gilrs` listener.
 
 **PTT Binding Structures**:
 ```rust
-/// Radio channels supported by VAICOM (5 channels)
-pub enum PttChannel { Radio1, Radio2, Ics, JarvisDirect, ReservedMp }
+/// TX slots (4 slots: TX1=ARC-159, TX2=ARC-182, TX3=ICS, TX4=System+Agent)
+pub enum PttTxSlot { TX1, TX2, TX3, TX4 }
 
 pub struct JoystickButton {
     pub device_uuid: Option<String>,
@@ -321,15 +321,15 @@ pub struct PttBinding {
 }
 
 pub struct PttState {
-    pub active_channel: Option<PttChannel>,
-    pub bindings: HashMap<PttChannel, PttBinding>,
+    pub active_channel: Option<PttTxSlot>,
+    pub bindings: HashMap<PttTxSlot, PttBinding>,
     pub is_listening: bool,
-    pub listening_channel: Option<PttChannel>,
+    pub listening_channel: Option<PttTxSlot>,
 }
 ```
 
 **Channel Resolution** (`channel.rs`):
-Maps `PttChannel` → VAICOM radio frequency (via `VaicomRadioState`) → recipient lookup (via `RecipientRegistry`). 
+Maps `PttTxSlot` → VAICOM radio frequency (via `VaicomRadioState`) → recipient lookup (via `RecipientRegistry`).
 Returns `PttChannelContext`: `channel`, `radio_name`, `frequency_mhz`, `recipient`, `recipient_type`.
 
 **No-Listener Detection**:
@@ -350,8 +350,8 @@ The PTT handler supports a "listening mode" for capturing new joystick bindings:
 
 **Tauri Commands**:
 - `get_ptt_state()` -> `PttState` - Multi-channel state with all bindings
-- `set_ptt_binding(channel: PttChannel, binding: Option<PttBinding>)` - Set binding for specific channel
-- `start_ptt_listening(channel: PttChannel)` - Enter binding capture for specific channel
+- `set_ptt_binding(channel: PttTxSlot, binding: Option<PttBinding>)` - Set binding for specific TX slot
+- `start_ptt_listening(channel: PttTxSlot)` - Enter binding capture for specific TX slot
 - `stop_ptt_listening()` - Cancel binding capture
 - `poll_captured_binding()` -> `Option<CapturedBinding>` - Poll captured joystick button (returns channel + binding)
 
@@ -423,7 +423,7 @@ The bridge uses a **persistent writer actor** that owns the WebSocket connection
    {
      "type": "ptt_start",
      "ptt_channel": {
-       "channel": "Radio1",
+       "channel": "TX1",
        "radio_name": "UHF",
        "frequency_mhz": 265.0,
        "recipient": "Texaco",
@@ -456,7 +456,7 @@ The Debug Overlay tab is a 5-panel development dashboard for monitoring Jarvis r
 
 - **Jarvis Message Log** — Scrollable transcript of all agent/pilot messages with status bar showing agent connection state
 - **PTT & Audio Status** — Real-time audio capture status, PTT active state, active channel, and device names
-- **Dev Controls** — PTT simulation buttons for each radio channel (Radio1, Radio2, ICS, JarvisDirect, ReservedMp)
+- **Dev Controls** — PTT simulation buttons for each TX slot (TX1 ARC-159, TX2 ARC-182, TX3 ICS, TX4 System+Agent)
 - **Core State Inspector** — DCS, VAICOM, and Agent connection status from the unified state API
 - **Agent Status** — Agent service connection and xAI connection status
 
@@ -560,11 +560,11 @@ fs::rename(&tmp_path, &result_path)?;
 | `play_voice_sample` | `voice_id, device_name` | `Result<()>` | Play a voice sample through the output device |
 
 | `get_ptt_state` | - | `PttState` | Get multi-channel PTT state (active channel, all bindings, listening state) |
-| `set_ptt_binding` | `channel: PttChannel, binding: Option<PttBinding>` | `()` | Set or clear PTT binding for specific channel |
-| `start_ptt_listening` | `channel: PttChannel` | `()` | Enter binding capture mode for specific channel (drains any stale captured binding) |
+| `set_ptt_binding` | `channel: PttTxSlot, binding: Option<PttBinding>` | `()` | Set or clear PTT binding for specific TX slot |
+| `start_ptt_listening` | `channel: PttTxSlot` | `()` | Enter binding capture mode for specific TX slot (drains any stale captured binding) |
 | `stop_ptt_listening` | - | `()` | Cancel binding capture mode |
-| `poll_captured_binding` | - | `Option<CapturedBinding>` | Poll for captured joystick button (returns channel + binding) |
-| `simulate_ptt` | `channel: PttChannel, pressed: bool` | `Result<()>` | Simulate PTT press/release (respects first-press-wins) |
+| `poll_captured_binding` | - | `Option<CapturedBinding>` | Poll for captured joystick button (returns TX slot + binding) |
+| `simulate_ptt` | `channel: PttTxSlot, pressed: bool` | `Result<()>` | Simulate PTT press/release (respects first-press-wins) |
 | `start_agent` / `stop_agent` | - | `Result<()>` | Manage agent-service |
 | `get_process_status` | - | `Vec<ProcessStatus>` | Get service status |
 | `get_core_state` | - | `UnifiedStateResponse` | Returns the full unified state. Shape defined in `src/api/server.rs:84-99` (`UnifiedStateResponse`). Matches the HTTP `/v1/state` endpoint format. |

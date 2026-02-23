@@ -6,16 +6,15 @@ type AudioServerOptions = {
   onAudio?: (audioBuffer: Buffer, channel: PttChannelContext | null, isLast: boolean) => void;
 };
 
-/** Mirrors Rust PttChannel enum variants. */
+/** Mirrors Rust PttTxSlot enum variants. */
 export type PttChannel =
-  | "Radio1"
-  | "Radio2"
-  | "Ics"
-  | "JarvisDirect"
-  | "ReservedMp";
+  | "TX1"
+  | "TX2"
+  | "TX3"
+  | "TX4";
 
 /** Mirrors Rust RecipientType enum variants. */
-export type RecipientType = "Radio" | "Ics" | "JarvisDirect" | "ReservedMp";
+export type RecipientType = "Radio" | "Ics" | "SystemAgent";
 
 /** Mirrors Rust PttChannelContext — resolved channel with radio/recipient info. */
 export interface PttChannelContext {
@@ -51,14 +50,11 @@ const isAudioMessage = (payload: unknown): payload is AudioMessage => {
 };
 
 export const formatChannelLog = (ctx: PttChannelContext): string => {
-  if (ctx.recipient_type === "JarvisDirect") {
-    return "[Audio] Receiving on JarvisDirect — Jarvis";
+  if (ctx.recipient_type === "SystemAgent") {
+    return "[Audio] Receiving on SystemAgent — Jarvis";
   }
   if (ctx.recipient_type === "Ics") {
     return "[Audio] Receiving on ICS — Intercom";
-  }
-  if (ctx.recipient_type === "ReservedMp") {
-    return "[Audio] Receiving on ReservedMp — Multiplayer (reserved)";
   }
   const radio = ctx.radio_name ?? "Unknown";
   const freq = ctx.frequency_mhz != null ? `${ctx.frequency_mhz} MHz` : "unknown freq";
@@ -67,14 +63,11 @@ export const formatChannelLog = (ctx: PttChannelContext): string => {
 };
 
 export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
-  if (ctx.recipient_type === "JarvisDirect") {
+  if (ctx.recipient_type === "SystemAgent") {
     return "Pilot is speaking directly to you (Jarvis). This is a casual interaction, not a radio call.";
   }
   if (ctx.recipient_type === "Ics") {
     return "Pilot is on the intercom (ICS). This is internal crew communication, not an external radio call.";
-  }
-  if (ctx.recipient_type === "ReservedMp") {
-    return "Pilot is on a multiplayer channel. Do not respond as this is reserved for player-to-player communication.";
   }
   const radio = ctx.radio_name ?? "unknown radio";
   const freq = ctx.frequency_mhz != null ? `${ctx.frequency_mhz} MHz` : "unknown frequency";

@@ -1,12 +1,11 @@
 import React, { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
-export type PttChannel = 
-  | "Radio1"
-  | "Radio2"
-  | "Ics"
-  | "JarvisDirect"
-  | "ReservedMp";
+export type PttTxSlot =
+  | "TX1"
+  | "TX2"
+  | "TX3"
+  | "TX4";
 
 export interface JoystickButton {
   device_uuid: string | null;
@@ -20,10 +19,10 @@ export interface PttBinding {
 }
 
 export interface PttState {
-  active_channel: PttChannel | null;
-  bindings: Record<PttChannel, PttBinding>;
+  active_channel: PttTxSlot | null;
+  bindings: Record<PttTxSlot, PttBinding>;
   is_listening: boolean;
-  listening_channel: PttChannel | null;
+  listening_channel: PttTxSlot | null;
 }
 
 export interface AudioDevice {
@@ -48,7 +47,7 @@ interface AudioPttTabProps {
   audioCaptureStatus: AudioCaptureStatus | null;
   pttState: PttState | null;
   setPttState: (state: PttState | null) => void;
-  devPttOverrides: Record<PttChannel, boolean>;
+  devPttOverrides: Record<PttTxSlot, boolean>;
 }
 
 interface Settings {
@@ -176,7 +175,7 @@ export function AudioPttTab({
     }
   };
 
-  const handleStartListening = async (channel: PttChannel) => {
+  const handleStartListening = async (channel: PttTxSlot) => {
     try {
       await invoke("start_ptt_listening", { channel });
     } catch (e) {
@@ -184,7 +183,7 @@ export function AudioPttTab({
     }
   };
 
-  const handleClearBinding = async (channel: PttChannel) => {
+  const handleClearBinding = async (channel: PttTxSlot) => {
     try {
       await invoke("set_ptt_binding", { channel, binding: null });
       const updatedPtt = await invoke<PttState>("get_ptt_state");
@@ -215,7 +214,13 @@ export function AudioPttTab({
     }
   };
 
-  const pttChannels: PttChannel[] = ["Radio1", "Radio2", "Ics", "JarvisDirect", "ReservedMp"];
+  const pttChannels: PttTxSlot[] = ["TX1", "TX2", "TX3", "TX4"];
+  const pttChannelLabels: Record<PttTxSlot, string> = {
+    TX1: "TX1 (Radio 1 / ARC-159)",
+    TX2: "TX2 (Radio 2 / ARC-182)",
+    TX3: "TX3 (ICS)",
+    TX4: "TX4 (System+Agent)",
+  };
 
   return (
     <div className="tab-content audio-tab">
@@ -443,11 +448,11 @@ export function AudioPttTab({
             
             return (
               <React.Fragment key={channel}>
-                <div className={`channel-label ${isActive ? 'active-channel' : ''}`} style={{ 
+                <div className={`channel-label ${isActive ? 'active-channel' : ''}`} style={{
                   color: isActive ? '#4caf50' : '#ccc',
                   fontWeight: isActive ? 'bold' : 'normal'
                 }}>
-                  {channel} {isActive && '(TX)'}
+                  {pttChannelLabels[channel]} {isActive && '(TX)'}
                 </div>
                 <div className="channel-binding" style={{ 
                   fontFamily: 'monospace', 

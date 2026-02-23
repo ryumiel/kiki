@@ -40,8 +40,8 @@ use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate};
 use parking_lot::Mutex;
 use ptt::{
     channel::{PttChannelContext, RecipientType},
-    start_joystick_listener, CapturedBinding, PttBinding, PttChannel, PttEvent, PttHandler,
-    PttState,
+    start_joystick_listener, CapturedBinding, PttBinding, PttEvent, PttHandler,
+    PttState, PttTxSlot,
 };
 use serde_json::{json, Value};
 use settings::PttBindingConfig;
@@ -64,7 +64,7 @@ use tokio::sync::{broadcast, mpsc, watch, Mutex as TokioMutex, RwLock};
 enum SessionOwner {
     Idle,
     #[allow(dead_code)] // Reserved for future PTT event loop guard integration
-    Ptt(PttChannel),
+    Ptt(PttTxSlot),
     Test(RecipientClass),
 }
 
@@ -147,7 +147,7 @@ fn ptt_binding_config_to_binding(config: PttBindingConfig) -> PttBinding {
 
 fn apply_ptt_binding_to_settings(
     settings: &mut settings::Settings,
-    channel: PttChannel,
+    channel: PttTxSlot,
     binding: Option<PttBinding>,
 ) {
     match binding {
@@ -477,8 +477,93 @@ fn get_ptt_state(state: State<AppState>) -> PttState {
     state.ptt_handler.get_state()
 }
 
+#[derive(serde::Serialize, Clone)]
+pub struct SlotRecipient {
+    pub callsign: String,
+    pub category: String,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct PttSlotInfo {
+    pub slot: PttTxSlot,
+    pub label: String,
+    pub radio_name: Option<String>,
+    pub frequency_mhz: Option<f64>,
+    pub recipients: Vec<SlotRecipient>,
+}
+
 #[tauri::command]
-fn set_ptt_binding(state: State<AppState>, channel: PttChannel, binding: Option<PttBinding>) {
+async fn get_ptt_slot_info(state: State<'_, AppState>) -> Result<Vec<PttSlotInfo>, String> {
+    let model = state.world_model.read().await;
+
+    // VAICOM radios array may include ICS (intercom=true) at index 0.
+    // Filter to non-intercom radios so TX1/TX2 map to actual radios.
+    let radios = model.comms.as_ref().map(|c| &c.radios).cloned().unwrap_or_default();
+    let non_intercom_indices: Vec<usize> = radios
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.intercom != Some(true))
+        .map(|(i, _)| i)
+        .collect();
+
+    let make_radio_slot = |slot: PttTxSlot, radio_idx: Option<usize>, fallback: &str| -> PttSlotInfo {
+        match radio_idx {
+            Some(idx) => {
+                let rctx = model.resolve_radio_context(idx);
+                PttSlotInfo {
+                    slot,
+                    label: rctx.radio_name.clone().unwrap_or_else(|| fallback.to_string()),
+                    radio_name: rctx.radio_name.clone(),
+                    frequency_mhz: rctx.frequency_mhz,
+                    recipients: rctx
+                        .recipients_on_frequency
+                        .iter()
+                        .map(|(cs, cat)| SlotRecipient {
+                            callsign: cs.clone(),
+                            category: cat.clone(),
+                        })
+                        .collect(),
+                }
+            }
+            None => PttSlotInfo {
+                slot,
+                label: fallback.to_string(),
+                radio_name: None,
+                frequency_mhz: None,
+                recipients: vec![],
+            },
+        }
+    };
+
+    let slots = vec![
+        make_radio_slot(PttTxSlot::TX1, non_intercom_indices.first().copied(), "Radio 1"),
+        make_radio_slot(PttTxSlot::TX2, non_intercom_indices.get(1).copied(), "Radio 2"),
+        PttSlotInfo {
+            slot: PttTxSlot::TX3,
+            label: "ICS".to_string(),
+            radio_name: None,
+            frequency_mhz: None,
+            recipients: vec![SlotRecipient {
+                callsign: "Ground Crew".to_string(),
+                category: "Crew".to_string(),
+            }],
+        },
+        PttSlotInfo {
+            slot: PttTxSlot::TX4,
+            label: "System+Agent".to_string(),
+            radio_name: None,
+            frequency_mhz: None,
+            recipients: vec![SlotRecipient {
+                callsign: "Jarvis".to_string(),
+                category: "System".to_string(),
+            }],
+        },
+    ];
+    Ok(slots)
+}
+
+#[tauri::command]
+fn set_ptt_binding(state: State<AppState>, channel: PttTxSlot, binding: Option<PttBinding>) {
     let binding_for_settings = binding.clone();
     state.ptt_handler.set_binding(channel, binding);
 
@@ -492,7 +577,7 @@ fn set_ptt_binding(state: State<AppState>, channel: PttChannel, binding: Option<
 }
 
 #[tauri::command]
-fn start_ptt_listening(state: State<AppState>, channel: PttChannel) {
+fn start_ptt_listening(state: State<AppState>, channel: PttTxSlot) {
     state.ptt_handler.start_listening(channel);
 }
 
@@ -507,7 +592,7 @@ fn poll_captured_binding(state: State<AppState>) -> Option<CapturedBinding> {
 }
 
 #[tauri::command]
-fn simulate_ptt(state: State<AppState>, channel: PttChannel, pressed: bool) -> Result<(), String> {
+fn simulate_ptt(state: State<AppState>, channel: PttTxSlot, pressed: bool) -> Result<(), String> {
     if pressed {
         state
             .ptt_handler
@@ -521,7 +606,7 @@ fn simulate_ptt(state: State<AppState>, channel: PttChannel, pressed: bool) -> R
 
 #[derive(serde::Serialize)]
 struct PttSmokeResult {
-    channel: PttChannel,
+    channel: PttTxSlot,
     hold_ms: u64,
     elapsed_ms: u64,
     session_active_after_release: bool,
@@ -530,7 +615,7 @@ struct PttSmokeResult {
 #[tauri::command]
 async fn run_ptt_smoke(
     state: State<'_, AppState>,
-    channel: PttChannel,
+    channel: PttTxSlot,
     hold_ms: Option<u64>,
 ) -> Result<PttSmokeResult, String> {
     let hold_ms = hold_ms.unwrap_or(1200).clamp(100, 10_000);
@@ -1103,9 +1188,9 @@ fn coordinate_shutdown(app: &AppHandle) {
 }
 
 #[allow(dead_code)]
-fn create_stub_channel_context(channel: PttChannel) -> PttChannelContext {
+fn create_stub_channel_context(channel: PttTxSlot) -> PttChannelContext {
     match channel {
-        PttChannel::Ics => PttChannelContext {
+        PttTxSlot::TX3 => PttChannelContext {
             channel,
             radio_name: None,
             frequency_mhz: None,
@@ -1113,23 +1198,15 @@ fn create_stub_channel_context(channel: PttChannel) -> PttChannelContext {
             recipient_category: Some("Crew".to_string()),
             recipient_type: RecipientType::Ics,
         },
-        PttChannel::JarvisDirect => PttChannelContext {
+        PttTxSlot::TX4 => PttChannelContext {
             channel,
             radio_name: None,
             frequency_mhz: None,
             recipient: None,
             recipient_category: None,
-            recipient_type: RecipientType::JarvisDirect,
+            recipient_type: RecipientType::SystemAgent,
         },
-        PttChannel::ReservedMp => PttChannelContext {
-            channel,
-            radio_name: None,
-            frequency_mhz: None,
-            recipient: None,
-            recipient_category: None,
-            recipient_type: RecipientType::ReservedMp,
-        },
-        PttChannel::Radio1 | PttChannel::Radio2 => PttChannelContext {
+        PttTxSlot::TX1 | PttTxSlot::TX2 => PttChannelContext {
             channel,
             radio_name: None,
             frequency_mhz: None,
@@ -1142,9 +1219,8 @@ fn create_stub_channel_context(channel: PttChannel) -> PttChannelContext {
 
 fn has_listener_stub(context: &PttChannelContext) -> bool {
     match context.recipient_type {
-        RecipientType::Ics | RecipientType::JarvisDirect => true,
+        RecipientType::Ics | RecipientType::SystemAgent => true,
         RecipientType::Radio => context.recipient.is_some(),
-        RecipientType::ReservedMp => false,
     }
 }
 
@@ -1156,12 +1232,12 @@ fn utc_timestamp_epoch_ms() -> u64 {
     chrono::Utc::now().timestamp_millis() as u64
 }
 
-fn active_tx_for_channel(channel: PttChannel) -> ActiveTx {
+fn active_tx_for_slot(channel: PttTxSlot) -> ActiveTx {
     match channel {
-        PttChannel::Radio1 => ActiveTx::Radio(0),
-        PttChannel::Radio2 => ActiveTx::Radio(1),
-        PttChannel::Ics => ActiveTx::Ics,
-        PttChannel::JarvisDirect | PttChannel::ReservedMp => ActiveTx::None,
+        PttTxSlot::TX1 => ActiveTx::Radio(0),
+        PttTxSlot::TX2 => ActiveTx::Radio(1),
+        PttTxSlot::TX3 => ActiveTx::Ics,
+        PttTxSlot::TX4 => ActiveTx::None,
     }
 }
 
@@ -1431,6 +1507,12 @@ fn main() {
                                 channel
                             );
 
+                            log::debug!(
+                                "[{}] PTT Pressed: audio_capture running={}",
+                                utc_timestamp_ms(),
+                                audio_capture_for_ptt.is_running()
+                            );
+
                             if !audio_capture_for_ptt.is_running() {
                                 match audio_capture_for_ptt.start(None) {
                                     Ok(()) => {
@@ -1450,7 +1532,15 @@ fn main() {
                             }
 
                             // Drain stale audio chunks before capturing preroll
+                            log::debug!(
+                                "[{}] PTT Pressed: draining pending chunks...",
+                                utc_timestamp_ms()
+                            );
                             audio_capture_for_ptt.drain_pending_chunks().await;
+                            log::debug!(
+                                "[{}] PTT Pressed: drain complete, capturing preroll",
+                                utc_timestamp_ms()
+                            );
                             let preroll_samples = audio_capture_for_ptt.on_ptt_press();
                             let ptt_start_ms = utc_timestamp_epoch_ms();
                             let preroll: Vec<u8> =
@@ -1467,7 +1557,7 @@ fn main() {
                             );
 
                             let previous_active_tx = *active_tx_for_ptt.borrow();
-                            let next_active_tx = active_tx_for_channel(channel);
+                            let next_active_tx = active_tx_for_slot(channel);
                             if let Err(error) = active_tx_for_ptt.send(next_active_tx) {
                                 log::warn!(
                                     "[{}] ActiveTx update failed {:?} -> {:?}: {}",
@@ -1485,11 +1575,11 @@ fn main() {
                                 );
                             }
 
-                            // Resolve context for ALL channels (Vosk-first)
+                            // Resolve context for ALL TX slots (Vosk-first)
                             let (bridge_context, radio_ctx) = match channel {
-                                PttChannel::Radio1 | PttChannel::Radio2 => {
+                                PttTxSlot::TX1 | PttTxSlot::TX2 => {
                                     let radio_index = match channel {
-                                        PttChannel::Radio1 => 0usize,
+                                        PttTxSlot::TX1 => 0usize,
                                         _ => 1,
                                     };
                                     let rctx = {
@@ -1506,7 +1596,7 @@ fn main() {
                                     };
                                     (bridge_ctx, Some(rctx))
                                 }
-                                PttChannel::Ics => {
+                                PttTxSlot::TX3 => {
                                     use naval_aviation_core::world_model::RadioContext;
                                     let ics_ctx = RadioContext {
                                         radio_index: 0,
@@ -1521,9 +1611,9 @@ fn main() {
                                     };
                                     (create_stub_channel_context(channel), Some(ics_ctx))
                                 }
-                                PttChannel::JarvisDirect => {
+                                PttTxSlot::TX4 => {
                                     use naval_aviation_core::world_model::RadioContext;
-                                    let jd_ctx = RadioContext {
+                                    let sys_ctx = RadioContext {
                                         radio_index: 0,
                                         radio_name: None,
                                         frequency_mhz: None,
@@ -1534,9 +1624,8 @@ fn main() {
                                             ("Jarvis".to_string(), "System".to_string()),
                                         ],
                                     };
-                                    (create_stub_channel_context(channel), Some(jd_ctx))
+                                    (create_stub_channel_context(channel), Some(sys_ctx))
                                 }
-                                _ => (create_stub_channel_context(channel), None),
                             };
                             let has_listener = match (&bridge_context.recipient_type, &radio_ctx) {
                                 (RecipientType::Radio, Some(rctx)) => rctx.has_listener(),
@@ -1680,11 +1769,11 @@ fn main() {
                                 let _ = speech_handle_for_ptt.push_audio_chunk_24k(&remaining_samples);
                             }
 
-                            // Resolve release context for all channels
+                            // Resolve release context for all TX slots
                             let release_ctx = match channel {
-                                PttChannel::Radio1 | PttChannel::Radio2 => {
+                                PttTxSlot::TX1 | PttTxSlot::TX2 => {
                                     let radio_index = match channel {
-                                        PttChannel::Radio1 => 0usize,
+                                        PttTxSlot::TX1 => 0usize,
                                         _ => 1,
                                     };
                                     let model = world_model_for_ptt.read().await;
@@ -1693,7 +1782,7 @@ fn main() {
                                     drop(model);
                                     Some((rctx, vctx))
                                 }
-                                PttChannel::Ics => {
+                                PttTxSlot::TX3 => {
                                     use naval_aviation_core::world_model::RadioContext;
                                     let ics_ctx = RadioContext {
                                         radio_index: 0,
@@ -1711,11 +1800,10 @@ fn main() {
                                     drop(model);
                                     Some((ics_ctx, vctx))
                                 }
-                                PttChannel::JarvisDirect => {
-                                    // No Vosk grammar — skip recognition, fallback handled by orchestrator
+                                PttTxSlot::TX4 => {
+                                    // SystemAgent: skip Vosk recognition, fallback handled by orchestrator
                                     None
                                 }
-                                _ => None,
                             };
 
                             if let Some((radio_ctx, validation_ctx)) = release_ctx {
@@ -1965,6 +2053,7 @@ fn main() {
             set_lane_volume,
             play_voice_sample,
             get_ptt_state,
+            get_ptt_slot_info,
             set_ptt_binding,
             start_ptt_listening,
             stop_ptt_listening,
@@ -2029,12 +2118,12 @@ mod tests {
     #[test]
     fn test_ptt_binding_save_reload_round_trip() {
         let mut settings = settings::Settings {
-            version: 2,
+            version: 3,
             ..Default::default()
         };
         let binding = make_binding("Warthog", 5);
 
-        apply_ptt_binding_to_settings(&mut settings, PttChannel::Radio1, Some(binding.clone()));
+        apply_ptt_binding_to_settings(&mut settings, PttTxSlot::TX1, Some(binding.clone()));
 
         let json = serde_json::to_string(&settings).unwrap();
         let reloaded_settings: settings::Settings = serde_json::from_str(&json).unwrap();
@@ -2042,7 +2131,7 @@ mod tests {
         let handler = PttHandler::new();
         load_saved_ptt_bindings_into_handler(&handler, &reloaded_settings);
 
-        let loaded = handler.get_binding(PttChannel::Radio1).unwrap();
+        let loaded = handler.get_binding(PttTxSlot::TX1).unwrap();
         assert_eq!(loaded.button.device_uuid, binding.button.device_uuid);
         assert_eq!(loaded.button.device_name, binding.button.device_name);
         assert_eq!(loaded.button.button_code, binding.button.button_code);
@@ -2052,20 +2141,20 @@ mod tests {
     #[test]
     fn test_ptt_binding_clear_removes_hashmap_entry() {
         let mut settings = settings::Settings {
-            version: 2,
+            version: 3,
             ..Default::default()
         };
 
         apply_ptt_binding_to_settings(
             &mut settings,
-            PttChannel::Radio2,
+            PttTxSlot::TX2,
             Some(make_binding("Warthog", 3)),
         );
-        assert!(settings.ptt.bindings.contains_key(&PttChannel::Radio2));
+        assert!(settings.ptt.bindings.contains_key(&PttTxSlot::TX2));
 
-        apply_ptt_binding_to_settings(&mut settings, PttChannel::Radio2, None);
+        apply_ptt_binding_to_settings(&mut settings, PttTxSlot::TX2, None);
 
-        assert!(!settings.ptt.bindings.contains_key(&PttChannel::Radio2));
+        assert!(!settings.ptt.bindings.contains_key(&PttTxSlot::TX2));
     }
     const TEST_OPUS: &[u8] = include_bytes!("tests/fixtures/test_voice_sample.opus");
 

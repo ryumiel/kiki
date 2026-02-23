@@ -44,11 +44,11 @@ function createAudioMessage(
   return {
     audio: Array.from(samples),
     ptt_channel: channel || {
-      channel: "JarvisDirect",
+      channel: "SystemAgent",
       radio_name: null,
       frequency_mhz: null,
       recipient: null,
-      recipient_type: "JarvisDirect",
+      recipient_type: "SystemAgent",
     },
     is_last: isLast,
   };
@@ -144,7 +144,7 @@ test("Audio pipeline: Mock validation (no xAI key required)", () => {
   const message = createAudioMessage(chunks[0], false);
   expect(message.audio).toHaveLength(CHUNK_SIZE);
   expect(message.is_last).toBe(false);
-  expect(message.ptt_channel?.recipient_type).toBe("JarvisDirect");
+  expect(message.ptt_channel?.recipient_type).toBe("SystemAgent");
   
   const finalMessage = createAudioMessage(chunks[chunks.length - 1], true);
   expect(finalMessage.is_last).toBe(true);

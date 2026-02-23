@@ -127,7 +127,7 @@ fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ptt::handler::{PttBinding, PttChannel, PttHandler};
+    use crate::ptt::handler::{PttBinding, PttHandler, PttTxSlot};
     use std::sync::Arc;
 
     // ── Helper factories ──
@@ -195,19 +195,19 @@ mod tests {
     fn test_button_press_dispatches_to_handler() {
         let handler = PttHandler::new();
         let btn = make_button("Warthog", 5);
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 5)));
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 5)));
 
         let result = handler.on_joystick_button_down(&btn);
-        assert_eq!(result, Ok(Some(PttChannel::Radio1)));
+        assert_eq!(result, Ok(Some(PttTxSlot::TX1)));
         assert!(handler.is_pressed());
-        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX1));
     }
 
     #[test]
     fn test_button_release_dispatches_to_handler() {
         let handler = PttHandler::new();
         let btn = make_button("Warthog", 5);
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 5)));
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 5)));
 
         handler.on_joystick_button_down(&btn).unwrap();
         handler.on_joystick_button_up(&btn);
@@ -221,7 +221,7 @@ mod tests {
     fn test_disconnect_releases_active_ptt() {
         let handler = PttHandler::new();
         let btn = make_button("Warthog", 5);
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 5)));
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 5)));
 
         handler.on_joystick_button_down(&btn).unwrap();
         assert!(handler.is_pressed());
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn test_listening_mode_captures_button() {
         let handler = PttHandler::new();
-        handler.start_listening(PttChannel::Radio2);
+        handler.start_listening(PttTxSlot::TX2);
 
         let btn = make_button("Virpil", 3);
         let result = handler.on_joystick_button_down(&btn);
@@ -254,7 +254,7 @@ mod tests {
         let captured = handler.try_get_captured_binding();
         assert!(captured.is_some());
         let captured = captured.unwrap();
-        assert_eq!(captured.channel, PttChannel::Radio2);
+        assert_eq!(captured.channel, PttTxSlot::TX2);
         assert_eq!(captured.binding.button.device_name, "Virpil");
         assert_eq!(captured.binding.button.button_code, 3);
         assert!(captured.binding.button.device_uuid.is_some());
@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn test_listening_mode_does_not_activate_channel() {
         let handler = PttHandler::new();
-        handler.start_listening(PttChannel::Ics);
+        handler.start_listening(PttTxSlot::TX3);
 
         let btn = make_button("Warthog", 0);
         handler.on_joystick_button_down(&btn).unwrap();
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn test_listening_mode_auto_stops_after_capture() {
         let handler = PttHandler::new();
-        handler.start_listening(PttChannel::JarvisDirect);
+        handler.start_listening(PttTxSlot::TX4);
         assert!(handler.is_listening());
 
         let btn = make_button("Warthog", 1);
@@ -290,21 +290,21 @@ mod tests {
     #[test]
     fn test_different_devices_independently_bind() {
         let handler = PttHandler::new();
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 5)));
-        handler.set_binding(PttChannel::Radio2, Some(make_binding("Virpil", 3)));
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 5)));
+        handler.set_binding(PttTxSlot::TX2, Some(make_binding("Virpil", 3)));
 
         let warthog_btn = make_button("Warthog", 5);
         let virpil_btn = make_button("Virpil", 3);
 
         let r = handler.on_joystick_button_down(&warthog_btn);
-        assert_eq!(r, Ok(Some(PttChannel::Radio1)));
+        assert_eq!(r, Ok(Some(PttTxSlot::TX1)));
 
         let r = handler.on_joystick_button_down(&virpil_btn);
-        assert_eq!(r, Err(PttChannel::Radio1));
+        assert_eq!(r, Err(PttTxSlot::TX1));
 
         handler.on_joystick_button_up(&warthog_btn);
         let r = handler.on_joystick_button_down(&virpil_btn);
-        assert_eq!(r, Ok(Some(PttChannel::Radio2)));
+        assert_eq!(r, Ok(Some(PttTxSlot::TX2)));
     }
 
     // ── Stop flag ──

@@ -3,6 +3,6 @@ pub mod handler;
 pub mod joystick;
 
 pub use handler::{
-    CapturedBinding, JoystickButton, PttBinding, PttChannel, PttEvent, PttHandler, PttState,
+    CapturedBinding, JoystickButton, PttBinding, PttEvent, PttHandler, PttState, PttTxSlot,
 };
 pub use joystick::start_joystick_listener;

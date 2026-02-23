@@ -33,12 +33,11 @@ export interface AudioCaptureStatus {
 
 // ── PTT Types ──
 
-export type PttChannel = 
-  | "Radio1"
-  | "Radio2"
-  | "Ics"
-  | "JarvisDirect"
-  | "ReservedMp";
+export type PttTxSlot =
+  | "TX1"
+  | "TX2"
+  | "TX3"
+  | "TX4";
 
 export interface JoystickButton {
   device_uuid: string | null;
@@ -52,14 +51,14 @@ export interface PttBinding {
 }
 
 export interface PttState {
-  active_channel: PttChannel | null;
-  bindings: Record<PttChannel, PttBinding>;
+  active_channel: PttTxSlot | null;
+  bindings: Record<PttTxSlot, PttBinding>;
   is_listening: boolean;
-  listening_channel: PttChannel | null;
+  listening_channel: PttTxSlot | null;
 }
 
 export interface CapturedBinding {
-  channel: PttChannel;
+  channel: PttTxSlot;
   binding: PttBinding;
 }
 
@@ -194,12 +193,11 @@ function App() {
   const [copyFeedback, setCopyFeedback] = useState("Copy JSON");
 
   // Dev controls: simulate holding PTT buttons via UI toggles
-  const [devPttOverrides, setDevPttOverrides] = useState<Record<PttChannel, boolean>>({
-    Radio1: false,
-    Radio2: false,
-    Ics: false,
-    JarvisDirect: false,
-    ReservedMp: false,
+  const [devPttOverrides, setDevPttOverrides] = useState<Record<PttTxSlot, boolean>>({
+    TX1: false,
+    TX2: false,
+    TX3: false,
+    TX4: false,
   });
 
   useEffect(() => {
@@ -316,14 +314,6 @@ function App() {
     fetchVersionAndMode();
   }, []);
 
-  const formatUptime = (seconds: number) => {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    const s = seconds % 60;
-    if (h > 0) return `${h}h ${m}m ${s}s`;
-    return `${m}m ${s}s`;
-  };
-
   const openStateViewer = () => {
     setStateViewerData(coreState as Record<string, unknown> | null);
     setStateViewerOpen(true);
@@ -340,7 +330,7 @@ function App() {
     }
   };
 
-  const toggleDevPtt = async (channel: PttChannel) => {
+  const toggleDevPtt = async (channel: PttTxSlot) => {
     const isCurrentlyPressed = devPttOverrides[channel];
     const newState = !isCurrentlyPressed;
     setDevPttOverrides(prev => ({

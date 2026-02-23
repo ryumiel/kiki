@@ -296,7 +296,7 @@ startAudioServer({
     const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
     console.debug(`[Audio:sid=${sid}] onAudio: buf=${audioBuffer.length}B isLast=${isLast} pttActive=${pttActive} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`);
 
-    if (!xaiClient || (channel?.recipient_type !== "JarvisDirect" && channel?.recipient_type !== "Ics")) {
+    if (!xaiClient || (channel?.recipient_type !== "SystemAgent" && channel?.recipient_type !== "Ics")) {
       console.log(`[Audio:sid=${sid}] Rejected: client=${!!xaiClient} type=${channel?.recipient_type}`);
       return;
     }

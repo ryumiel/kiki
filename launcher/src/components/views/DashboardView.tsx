@@ -10,7 +10,7 @@ interface DashboardViewProps {
   coreConnected: boolean;
   processStatus: ProcessStatus[];
   setMessages: React.Dispatch<React.SetStateAction<LogMessage[]>>;
-  getNextMsgId: () => string;
+  getNextMsgId: () => number;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({

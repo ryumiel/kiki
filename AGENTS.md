@@ -72,7 +72,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `src/api/`: HTTP and WebSocket servers for IPC.
 - `src/adapters/`: External integrations (DCS-BIOS, VAICOM, DCS-Lua).
 - `src/cli/`: Headless CLI entry point.
-- `src/ui-desktop/`: Tauri GUI shell — desktop integration (Audio, PTT, VR wiring). PTT session lifecycle delegates to `src/core/speech/actor` (`SpeechHandle`) with core-owned dynamic radio grammar session setup. Audio capture is decoupled from the Agent Service WebSocket — `BridgeClient.start_capture()` feeds audio to local Vosk recognition independently, while WS streaming is optional and connects in the background. All PTT channels (Radio, ICS, JarvisDirect) use Vosk-first recognition.
+- `src/ui-desktop/`: Tauri GUI shell — desktop integration (Audio, PTT, VR wiring). PTT session lifecycle delegates to `src/core/speech/actor` (`SpeechHandle`) with core-owned dynamic radio grammar session setup. Audio capture is decoupled from the Agent Service WebSocket — `BridgeClient.start_capture()` feeds audio to local Vosk recognition independently, while WS streaming is optional and connects in the background. All PTT TX slots (Radio, ICS, System+Agent) use Vosk-first recognition.
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
     - `components/intents/`: Intent Testing UI for browsing recipient classes and testing speech recognition end-to-end.

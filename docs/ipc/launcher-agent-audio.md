@@ -8,7 +8,7 @@ This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). Th
 
 ## Contract(s)
 
-- **PTT Start**: `contracts/ptt-start.schema.json` (Note: Schema creation pending, current definition in prose below)
+- **PTT Start**: `contracts/ptt-start.schema.json`
 - **Audio Capture**: Binary frame layout (no JSON schema, see [Message Format](#message-format))
 
 ## Transport
@@ -32,7 +32,7 @@ Sent as a text frame once per PTT press to establish context.
 {
   "type": "ptt_start",
   "ptt_channel": {
-    "channel": "Radio1",
+    "channel": "TX1",
     "radio_name": "UHF",
     "frequency_mhz": 265.0,
     "recipient": "Texaco",
@@ -60,18 +60,18 @@ The `PttChannelContext` is constructed by the Launcher by querying the `WorldMod
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `channel` | `PttChannel` | Enum: `Radio1`, `Radio2`, `Ics`, `JarvisDirect`, `ReservedMp` |
-| `radio_name` | `string?` | Radio name (e.g., "UHF", "VHF/AM") — null for ICS/JarvisDirect |
-| `frequency_mhz` | `f64?` | Tuned frequency in MHz — null for ICS/JarvisDirect |
+| `channel` | `PttTxSlot` | Enum: `TX1`, `TX2`, `TX3`, `TX4` |
+| `radio_name` | `string?` | Radio name (e.g., "UHF", "VHF/AM") — null for ICS/SystemAgent |
+| `frequency_mhz` | `f64?` | Tuned frequency in MHz — null for ICS/SystemAgent |
 | `recipient` | `string?` | Resolved recipient (e.g., "Texaco", "Jester") — null if unknown |
-| `recipient_type` | `RecipientType` | Enum: `Radio`, `Ics`, `JarvisDirect`, `ReservedMp` |
+| `recipient_type` | `RecipientType` | Enum: `Radio`, `Ics`, `SystemAgent` |
 
 ## Sequences
 
 ### PTT Press → Audio Stream
 
 ```
-Joystick ──button press──► PttHandler ──PttEvent::Pressed(channel)──► PTT Event Loop
+Joystick ──button press──► PttHandler ──PttEvent::Pressed(slot)──► PTT Event Loop
                                                                          │
                                                                     resolve channel
                                                                     context (WorldModel)
@@ -105,8 +105,7 @@ The Agent Service uses `PttChannelContext` to build a system prompt for the AI:
 |-------------|-------------|
 | `Radio` (with recipient) | Respond as the addressed station (e.g., Texaco tanker) |
 | `Ics` | Internal crew communication, casual tone |
-| `JarvisDirect` | Direct interaction with Jarvis AI assistant |
-| `ReservedMp` | Do not respond (player-to-player) |
+| `SystemAgent` | Direct interaction with Jarvis AI assistant |
 
 ## Invariants
 

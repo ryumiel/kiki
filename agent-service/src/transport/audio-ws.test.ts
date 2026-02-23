@@ -152,11 +152,11 @@ describe("audio-ws", () => {
     const pttStart = JSON.stringify({
       type: "ptt_start",
       ptt_channel: {
-        channel: "JarvisDirect",
+        channel: "TX4",
         radio_name: null,
         frequency_mhz: null,
         recipient: null,
-        recipient_type: "JarvisDirect",
+        recipient_type: "SystemAgent",
       },
     });
     messageHandlers.message?.(pttStart);
@@ -187,7 +187,7 @@ describe("audio-ws", () => {
     const pttStart = JSON.stringify({
       type: "ptt_start",
       ptt_channel: {
-        channel: "Radio1",
+        channel: "TX1",
         radio_name: "AN/ARC-159",
         frequency_mhz: 264.0,
         recipient: "Texaco",
@@ -210,7 +210,7 @@ describe("audio-ws", () => {
 
     // Channel should come from the ptt_start message
     expect(channelArg).toEqual({
-      channel: "Radio1",
+      channel: "TX1",
       radio_name: "AN/ARC-159",
       frequency_mhz: 264.0,
       recipient: "Texaco",
@@ -242,11 +242,11 @@ describe("audio-ws", () => {
     messageHandlers.message?.(JSON.stringify({
       type: "ptt_start",
       ptt_channel: {
-        channel: "JarvisDirect",
+        channel: "TX4",
         radio_name: null,
         frequency_mhz: null,
         recipient: null,
-        recipient_type: "JarvisDirect",
+        recipient_type: "SystemAgent",
       },
     }));
 
@@ -259,7 +259,7 @@ describe("audio-ws", () => {
 
     expect(Buffer.isBuffer(audioArg)).toBe(true);
     expect(audioArg.length).toBe(0);
-    expect(channelArg?.recipient_type).toBe("JarvisDirect");
+    expect(channelArg?.recipient_type).toBe("SystemAgent");
     expect(isLastArg).toBe(true);
 
     logSpy.mockRestore();

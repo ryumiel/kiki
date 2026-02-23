@@ -27,11 +27,11 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 
 ### PTT (Push-to-Talk)
 - `get_ptt_state()` → `PttState` (bindings + active channel)
-- `set_ptt_binding(channel: PttChannel, binding: Option<PttBinding>)` — Map joystick button
-- `start_ptt_listening(channel: PttChannel)` — Begin button capture
+- `set_ptt_binding(channel: PttTxSlot, binding: Option<PttBinding>)` — Map joystick button
+- `start_ptt_listening(channel: PttTxSlot)` — Begin button capture
 - `stop_ptt_listening()` — End capture
 - `poll_captured_binding()` → `Option<CapturedBinding>` — Get captured button
-- `simulate_ptt(channel: PttChannel, pressed: bool)` — Test PTT (dev)
+- `simulate_ptt(channel: PttTxSlot, pressed: bool)` — Test PTT (dev)
 
 ### Process Management
 - `start_agent()` — Launch agent service subprocess

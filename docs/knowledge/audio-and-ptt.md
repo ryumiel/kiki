@@ -119,8 +119,8 @@ writer actor:
 
 ### 6. PttHandler: Multi-Channel and Race Conditions
 
-`PttHandler` manages five PTT slots: `Radio1`, `Radio2`, `Ics`, `JarvisDirect`, `ReservedMp`.
-Bindings are stored as `HashMap<PttChannel, PttBinding>` with a first-press-wins policy.
+`PttHandler` manages four TX slots: `TX1`, `TX2`, `TX3`, `TX4`.
+Bindings are stored as `HashMap<PttTxSlot, PttBindingConfig>` with a first-press-wins policy.
 
 - **Consolidated state**: all mutable fields live in a single `PttInnerState` behind one
   `Arc<Mutex<PttInnerState>>`, eliminating torn reads from multiple independent locks.

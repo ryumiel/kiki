@@ -215,7 +215,7 @@ describe("XaiRealtimeClient", () => {
       const { client, mockSend } = createConnectedClient();
 
        client.updateChannelContext({
-         channel: "Radio1",
+         channel: "TX1",
          radio_name: "UHF1",
          frequency_mhz: 251.0,
          recipient: "Tower",
@@ -239,7 +239,7 @@ describe("XaiRealtimeClient", () => {
       const { client, mockSend } = createConnectedClient();
 
        client.updateChannelContext({
-         channel: "Radio2",
+         channel: "TX2",
          radio_name: "UHF2",
          frequency_mhz: 251.0,
          recipient: "AWACS",

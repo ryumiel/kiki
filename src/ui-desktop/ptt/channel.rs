@@ -1,15 +1,15 @@
 #![allow(dead_code)]
-//! Channel resolution: maps PTT channel → VAICOM radio freq → recipient.
+//! Channel resolution: maps PTT TX slot → VAICOM radio freq → recipient.
 //!
-//! Given a [`PttChannel`], looks up the corresponding radio frequency from
+//! Given a [`PttTxSlot`], looks up the corresponding radio frequency from
 //! [`VaicomRadioState`] and scans the [`RecipientRegistry`] for a matching
-//! recipient. Channels like ICS and JarvisDirect skip frequency lookup.
+//! recipient. Slots like TX3 (ICS) and TX4 (SystemAgent) skip frequency lookup.
 
 use naval_aviation_core::vaicom::radio::VaicomRadioState;
 use naval_aviation_core::vaicom::recipients::RecipientRegistry;
 use serde::{Deserialize, Serialize};
 
-use super::handler::PttChannel;
+use super::handler::PttTxSlot;
 
 /// Frequency matching tolerance in MHz.
 /// Covers rounding from Hz→MHz normalization (e.g. 265000000 Hz → 265.0 MHz).
@@ -19,13 +19,12 @@ const FREQ_TOLERANCE_MHZ: f64 = 0.05;
 pub enum RecipientType {
     Radio,
     Ics,
-    JarvisDirect,
-    ReservedMp,
+    SystemAgent,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PttChannelContext {
-    pub channel: PttChannel,
+    pub channel: PttTxSlot,
     pub radio_name: Option<String>,
     pub frequency_mhz: Option<f64>,
     pub recipient: Option<String>,
@@ -45,22 +44,21 @@ fn normalize_freq_to_mhz(freq_raw: f64) -> f64 {
     }
 }
 
-/// Resolve a PTT channel to its full context.
+/// Resolve a PTT TX slot to its full context.
 ///
-/// - **Radio1/Radio2**: looks up the radio frequency via `VaicomRadioState`,
+/// - **TX1/TX2**: looks up the radio frequency via `VaicomRadioState`,
 ///   then scans `RecipientRegistry` for a recipient on that frequency.
-/// - **Ics**: no frequency lookup; always resolves as ICS.
-/// - **JarvisDirect**: no frequency lookup; always resolves as JarvisDirect.
-/// - **ReservedMp**: no frequency lookup; always resolves as ReservedMp.
+/// - **TX3**: no frequency lookup; always resolves as ICS.
+/// - **TX4**: no frequency lookup; always resolves as SystemAgent.
 pub fn resolve_channel_context(
-    channel: PttChannel,
+    channel: PttTxSlot,
     radio_state: &VaicomRadioState,
     registry: &RecipientRegistry,
 ) -> PttChannelContext {
     match channel {
-        PttChannel::Radio1 => resolve_radio(channel, 0, radio_state, registry),
-        PttChannel::Radio2 => resolve_radio(channel, 1, radio_state, registry),
-        PttChannel::Ics => PttChannelContext {
+        PttTxSlot::TX1 => resolve_radio(channel, 0, radio_state, registry),
+        PttTxSlot::TX2 => resolve_radio(channel, 1, radio_state, registry),
+        PttTxSlot::TX3 => PttChannelContext {
             channel,
             radio_name: None,
             frequency_mhz: None,
@@ -68,21 +66,13 @@ pub fn resolve_channel_context(
             recipient_category: None,
             recipient_type: RecipientType::Ics,
         },
-        PttChannel::JarvisDirect => PttChannelContext {
+        PttTxSlot::TX4 => PttChannelContext {
             channel,
             radio_name: None,
             frequency_mhz: None,
             recipient: None,
             recipient_category: None,
-            recipient_type: RecipientType::JarvisDirect,
-        },
-        PttChannel::ReservedMp => PttChannelContext {
-            channel,
-            radio_name: None,
-            frequency_mhz: None,
-            recipient: None,
-            recipient_category: None,
-            recipient_type: RecipientType::ReservedMp,
+            recipient_type: RecipientType::SystemAgent,
         },
     }
 }
@@ -91,20 +81,19 @@ pub fn resolve_channel_context(
 ///
 /// Returns `true` if:
 /// - Channel is ICS (crew always listening)
-/// - Channel is JarvisDirect (Jarvis always listening)
+/// - Channel is SystemAgent (system always listening)
 /// - A radio recipient was found
 pub fn has_listener(context: &PttChannelContext) -> bool {
     match context.recipient_type {
-        RecipientType::Ics | RecipientType::JarvisDirect => true,
+        RecipientType::Ics | RecipientType::SystemAgent => true,
         RecipientType::Radio => context.recipient.is_some(),
-        RecipientType::ReservedMp => false,
     }
 }
 
 // ── Internal ──
 
 fn resolve_radio(
-    channel: PttChannel,
+    channel: PttTxSlot,
     radio_index: usize,
     radio_state: &VaicomRadioState,
     registry: &RecipientRegistry,
@@ -220,15 +209,15 @@ mod tests {
     // ── Tests ──
 
     #[test]
-    fn test_radio1_resolves_to_recipient() {
+    fn test_tx1_resolves_to_recipient() {
         let radio = make_radio_state(vec![("UHF", 265.0), ("VHF", 127.5)]);
         let registry = make_registry(vec![
             ("Tanker", "Texaco", 265.0),
             ("AWACS", "Overlord", 251.0),
         ]);
 
-        let ctx = resolve_channel_context(PttChannel::Radio1, &radio, &registry);
-        assert_eq!(ctx.channel, PttChannel::Radio1);
+        let ctx = resolve_channel_context(PttTxSlot::TX1, &radio, &registry);
+        assert_eq!(ctx.channel, PttTxSlot::TX1);
         assert_eq!(ctx.radio_name.as_deref(), Some("UHF"));
         assert_eq!(ctx.frequency_mhz, Some(265.0));
         assert_eq!(ctx.recipient.as_deref(), Some("Texaco"));
@@ -237,15 +226,15 @@ mod tests {
     }
 
     #[test]
-    fn test_radio2_resolves_to_recipient() {
+    fn test_tx2_resolves_to_recipient() {
         let radio = make_radio_state(vec![("UHF", 265.0), ("VHF", 251.0)]);
         let registry = make_registry(vec![
             ("Tanker", "Texaco", 265.0),
             ("AWACS", "Overlord", 251.0),
         ]);
 
-        let ctx = resolve_channel_context(PttChannel::Radio2, &radio, &registry);
-        assert_eq!(ctx.channel, PttChannel::Radio2);
+        let ctx = resolve_channel_context(PttTxSlot::TX2, &radio, &registry);
+        assert_eq!(ctx.channel, PttTxSlot::TX2);
         assert_eq!(ctx.radio_name.as_deref(), Some("VHF"));
         assert_eq!(ctx.frequency_mhz, Some(251.0));
         assert_eq!(ctx.recipient.as_deref(), Some("Overlord"));
@@ -253,12 +242,12 @@ mod tests {
     }
 
     #[test]
-    fn test_ics_no_frequency_lookup() {
+    fn test_tx3_ics_no_frequency_lookup() {
         let radio = make_radio_state(vec![("UHF", 265.0)]);
         let registry = make_registry(vec![("Tanker", "Texaco", 265.0)]);
 
-        let ctx = resolve_channel_context(PttChannel::Ics, &radio, &registry);
-        assert_eq!(ctx.channel, PttChannel::Ics);
+        let ctx = resolve_channel_context(PttTxSlot::TX3, &radio, &registry);
+        assert_eq!(ctx.channel, PttTxSlot::TX3);
         assert!(ctx.radio_name.is_none());
         assert!(ctx.frequency_mhz.is_none());
         assert!(ctx.recipient.is_none());
@@ -267,31 +256,17 @@ mod tests {
     }
 
     #[test]
-    fn test_jarvis_direct_no_frequency_lookup() {
+    fn test_tx4_system_agent_no_frequency_lookup() {
         let radio = make_radio_state(vec![("UHF", 265.0)]);
         let registry = make_registry(vec![("Tanker", "Texaco", 265.0)]);
 
-        let ctx = resolve_channel_context(PttChannel::JarvisDirect, &radio, &registry);
-        assert_eq!(ctx.channel, PttChannel::JarvisDirect);
+        let ctx = resolve_channel_context(PttTxSlot::TX4, &radio, &registry);
+        assert_eq!(ctx.channel, PttTxSlot::TX4);
         assert!(ctx.radio_name.is_none());
         assert!(ctx.frequency_mhz.is_none());
         assert!(ctx.recipient.is_none());
-        assert_eq!(ctx.recipient_type, RecipientType::JarvisDirect);
+        assert_eq!(ctx.recipient_type, RecipientType::SystemAgent);
         assert!(has_listener(&ctx));
-    }
-
-    #[test]
-    fn test_reserved_mp_no_frequency_lookup() {
-        let radio = make_radio_state(vec![("UHF", 265.0)]);
-        let registry = make_registry(vec![("Tanker", "Texaco", 265.0)]);
-
-        let ctx = resolve_channel_context(PttChannel::ReservedMp, &radio, &registry);
-        assert_eq!(ctx.channel, PttChannel::ReservedMp);
-        assert!(ctx.radio_name.is_none());
-        assert!(ctx.frequency_mhz.is_none());
-        assert!(ctx.recipient.is_none());
-        assert_eq!(ctx.recipient_type, RecipientType::ReservedMp);
-        assert!(!has_listener(&ctx));
     }
 
     #[test]
@@ -302,8 +277,8 @@ mod tests {
             ("AWACS", "Overlord", 251.0),
         ]);
 
-        let ctx = resolve_channel_context(PttChannel::Radio1, &radio, &registry);
-        assert_eq!(ctx.channel, PttChannel::Radio1);
+        let ctx = resolve_channel_context(PttTxSlot::TX1, &radio, &registry);
+        assert_eq!(ctx.channel, PttTxSlot::TX1);
         assert_eq!(ctx.radio_name.as_deref(), Some("UHF"));
         assert_eq!(ctx.frequency_mhz, Some(300.0));
         assert!(ctx.recipient.is_none());
@@ -316,7 +291,7 @@ mod tests {
         let radio = empty_radio_state();
         let registry = make_registry(vec![("Tanker", "Texaco", 265.0)]);
 
-        let ctx = resolve_channel_context(PttChannel::Radio1, &radio, &registry);
+        let ctx = resolve_channel_context(PttTxSlot::TX1, &radio, &registry);
         assert!(ctx.radio_name.is_none());
         assert!(ctx.frequency_mhz.is_none());
         assert!(ctx.recipient.is_none());
@@ -328,7 +303,7 @@ mod tests {
         let radio = make_radio_state(vec![("UHF", 265.0)]);
         let registry = empty_registry();
 
-        let ctx = resolve_channel_context(PttChannel::Radio1, &radio, &registry);
+        let ctx = resolve_channel_context(PttTxSlot::TX1, &radio, &registry);
         assert_eq!(ctx.frequency_mhz, Some(265.0));
         assert!(ctx.recipient.is_none());
         assert!(!has_listener(&ctx));
@@ -340,7 +315,7 @@ mod tests {
         let radio = make_radio_state(vec![("UHF", 265_000_000.0)]);
         let registry = make_registry(vec![("Tanker", "Texaco", 265.0)]);
 
-        let ctx = resolve_channel_context(PttChannel::Radio1, &radio, &registry);
+        let ctx = resolve_channel_context(PttTxSlot::TX1, &radio, &registry);
         assert_eq!(ctx.frequency_mhz, Some(265.0));
         assert_eq!(ctx.recipient.as_deref(), Some("Texaco"));
     }
@@ -349,7 +324,7 @@ mod tests {
     fn test_has_listener_semantics() {
         // Radio with recipient → true
         let with_recipient = PttChannelContext {
-            channel: PttChannel::Radio1,
+            channel: PttTxSlot::TX1,
             radio_name: Some("UHF".into()),
             frequency_mhz: Some(265.0),
             recipient: Some("Texaco".into()),
@@ -360,7 +335,7 @@ mod tests {
 
         // Radio without recipient → false
         let no_recipient = PttChannelContext {
-            channel: PttChannel::Radio1,
+            channel: PttTxSlot::TX1,
             radio_name: Some("UHF".into()),
             frequency_mhz: Some(300.0),
             recipient: None,
@@ -369,9 +344,9 @@ mod tests {
         };
         assert!(!has_listener(&no_recipient));
 
-        // ICS → always true
+        // ICS (TX3) → always true
         let ics = PttChannelContext {
-            channel: PttChannel::Ics,
+            channel: PttTxSlot::TX3,
             radio_name: None,
             frequency_mhz: None,
             recipient: None,
@@ -380,26 +355,15 @@ mod tests {
         };
         assert!(has_listener(&ics));
 
-        // JarvisDirect → always true
-        let jarvis = PttChannelContext {
-            channel: PttChannel::JarvisDirect,
+        // SystemAgent (TX4) → always true
+        let system_agent = PttChannelContext {
+            channel: PttTxSlot::TX4,
             radio_name: None,
             frequency_mhz: None,
             recipient: None,
             recipient_category: None,
-            recipient_type: RecipientType::JarvisDirect,
+            recipient_type: RecipientType::SystemAgent,
         };
-        assert!(has_listener(&jarvis));
-
-        // ReservedMp → always false
-        let mp = PttChannelContext {
-            channel: PttChannel::ReservedMp,
-            radio_name: None,
-            frequency_mhz: None,
-            recipient: None,
-            recipient_category: None,
-            recipient_type: RecipientType::ReservedMp,
-        };
-        assert!(!has_listener(&mp));
+        assert!(has_listener(&system_agent));
     }
 }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::ptt::handler::PttChannel;
+use crate::ptt::handler::PttTxSlot;
 use jarvis_vr::VrSettings;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -59,7 +59,7 @@ impl Default for AudioSettings {
     }
 }
 
-/// v2 PTT binding configuration for a single channel.
+/// PTT binding configuration for a single TX slot.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PttBindingConfig {
     pub device_uuid: Option<String>,
@@ -68,12 +68,12 @@ pub struct PttBindingConfig {
     pub display_name: String,
 }
 
-/// v2 PTT settings with multi-binding support (HashMap<PttChannel, PttBindingConfig>).
+/// v3 PTT settings with multi-binding support (HashMap<PttTxSlot, PttBindingConfig>).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PttSettings {
     pub enabled: bool,
     #[serde(default)]
-    pub bindings: HashMap<PttChannel, PttBindingConfig>,
+    pub bindings: HashMap<PttTxSlot, PttBindingConfig>,
 }
 
 impl Default for PttSettings {
@@ -175,6 +175,17 @@ fn migrate_settings_to_v2(settings: &mut Settings) {
     settings.ptt.bindings = HashMap::new();
 }
 
+fn migrate_settings_to_v3(settings: &mut Settings) {
+    if settings.version >= 3 {
+        return;
+    }
+
+    settings.version = 3;
+    // v2 bindings used PttChannel keys (Radio1/Radio2/Ics/JarvisDirect/ReservedMp)
+    // which are incompatible with v3 PttTxSlot keys (TX1-TX4). Clear them.
+    settings.ptt.bindings = HashMap::new();
+}
+
 #[tauri::command]
 pub fn get_settings() -> Result<Settings, String> {
     let path = get_settings_path();
@@ -190,7 +201,7 @@ pub fn get_settings() -> Result<Settings, String> {
                 .map_err(|e| format!("Failed to migrate settings from legacy path: {}", e))?;
         } else {
             let settings = Settings {
-                version: 2,
+                version: 3,
                 ..Default::default()
             };
             return Ok(settings);
@@ -217,12 +228,27 @@ pub fn get_settings() -> Result<Settings, String> {
             bindings: HashMap::new(),
         };
         s
+    } else if version < 3 {
+        // v2 bindings use old PttChannel keys (Radio1/Ics/etc.) that can't
+        // deserialize into PttTxSlot. Clear them before deserializing so the
+        // v3 migration succeeds.
+        let mut json_mut = json_value;
+        if let Some(ptt) = json_mut.get_mut("ptt") {
+            // as_object_mut returns None for malformed ptt values (null/string);
+            // valid v2 JSON always has ptt as an object so this is safe to skip.
+            if let Some(obj) = ptt.as_object_mut() {
+                obj.insert("bindings".to_string(), serde_json::json!({}));
+            }
+        }
+        serde_json::from_value(json_mut)
+            .map_err(|e| format!("Failed to deserialize v2 settings: {}", e))?
     } else {
         serde_json::from_value(json_value)
             .map_err(|e| format!("Failed to deserialize settings: {}", e))?
     };
 
     migrate_settings_to_v2(&mut settings);
+    migrate_settings_to_v3(&mut settings);
 
     Ok(settings)
 }
@@ -242,7 +268,7 @@ pub fn save_settings(mut settings: Settings) -> Result<(), String> {
             .map_err(|e| format!("Failed to create settings directory: {}", e))?;
     }
 
-    settings.version = 2;
+    settings.version = 3;
 
     let content = serde_json::to_string_pretty(&settings)
         .map_err(|e| format!("Failed to serialize settings: {}", e))?;
@@ -332,13 +358,13 @@ mod tests {
     }
 
     #[test]
-    fn test_v2_fresh_install_has_empty_bindings() {
+    fn test_v3_fresh_install_has_empty_bindings() {
         let settings = Settings {
-            version: 2,
+            version: 3,
             ..Default::default()
         };
 
-        assert_eq!(settings.version, 2);
+        assert_eq!(settings.version, 3);
         assert!(settings.ptt.bindings.is_empty());
         assert!(settings.ptt.enabled);
     }
@@ -362,10 +388,10 @@ mod tests {
     }
 
     #[test]
-    fn test_ptt_settings_v2_with_multiple_bindings() {
+    fn test_ptt_settings_v3_with_multiple_bindings() {
         let mut bindings = HashMap::new();
         bindings.insert(
-            PttChannel::Radio1,
+            PttTxSlot::TX1,
             PttBindingConfig {
                 device_uuid: Some("uuid-1".to_string()),
                 device_name: "Warthog".to_string(),
@@ -374,7 +400,7 @@ mod tests {
             },
         );
         bindings.insert(
-            PttChannel::Radio2,
+            PttTxSlot::TX2,
             PttBindingConfig {
                 device_uuid: Some("uuid-2".to_string()),
                 device_name: "Warthog".to_string(),
@@ -384,7 +410,7 @@ mod tests {
         );
 
         let settings = Settings {
-            version: 2,
+            version: 3,
             ptt: PttSettings {
                 enabled: true,
                 bindings,
@@ -395,10 +421,95 @@ mod tests {
         let json = serde_json::to_string_pretty(&settings).unwrap();
         let parsed: Settings = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(parsed.version, 2);
+        assert_eq!(parsed.version, 3);
         assert_eq!(parsed.ptt.bindings.len(), 2);
-        assert!(parsed.ptt.bindings.contains_key(&PttChannel::Radio1));
-        assert!(parsed.ptt.bindings.contains_key(&PttChannel::Radio2));
+        assert!(parsed.ptt.bindings.contains_key(&PttTxSlot::TX1));
+        assert!(parsed.ptt.bindings.contains_key(&PttTxSlot::TX2));
+    }
+
+    #[test]
+    fn test_v2_to_v3_migration_clears_bindings() {
+        let mut settings = Settings {
+            version: 2,
+            ..Default::default()
+        };
+
+        migrate_settings_to_v3(&mut settings);
+
+        assert_eq!(settings.version, 3);
+        assert!(
+            settings.ptt.bindings.is_empty(),
+            "v2 bindings should be cleared during v3 migration"
+        );
+    }
+
+    #[test]
+    fn test_v3_migration_is_idempotent() {
+        let mut bindings = HashMap::new();
+        bindings.insert(
+            PttTxSlot::TX1,
+            PttBindingConfig {
+                device_uuid: Some("uuid-1".to_string()),
+                device_name: "Warthog".to_string(),
+                button_code: 0,
+                display_name: "Warthog Button 0".to_string(),
+            },
+        );
+
+        let mut settings = Settings {
+            version: 3,
+            ptt: PttSettings {
+                enabled: true,
+                bindings,
+            },
+            ..Default::default()
+        };
+
+        migrate_settings_to_v3(&mut settings);
+
+        assert_eq!(settings.version, 3);
+        assert_eq!(
+            settings.ptt.bindings.len(),
+            1,
+            "v3 bindings should not be cleared"
+        );
+    }
+
+    #[test]
+    fn test_ptt_bindings_v3_roundtrip_serialization() {
+        let mut bindings = HashMap::new();
+        bindings.insert(
+            PttTxSlot::TX1,
+            PttBindingConfig {
+                device_uuid: Some("uuid-1".to_string()),
+                device_name: "Warthog".to_string(),
+                button_code: 0,
+                display_name: "Warthog Button 0".to_string(),
+            },
+        );
+        bindings.insert(
+            PttTxSlot::TX3,
+            PttBindingConfig {
+                device_uuid: Some("uuid-2".to_string()),
+                device_name: "Virpil".to_string(),
+                button_code: 7,
+                display_name: "Virpil Button 7".to_string(),
+            },
+        );
+
+        let ptt = PttSettings {
+            enabled: true,
+            bindings,
+        };
+
+        let json = serde_json::to_string(&ptt).unwrap();
+        let parsed: PttSettings = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(parsed.bindings.len(), 2);
+        assert!(parsed.bindings.contains_key(&PttTxSlot::TX1));
+        assert!(parsed.bindings.contains_key(&PttTxSlot::TX3));
+        assert_eq!(parsed.bindings[&PttTxSlot::TX1].button_code, 0);
+        assert_eq!(parsed.bindings[&PttTxSlot::TX3].button_code, 7);
     }
 
     #[test]

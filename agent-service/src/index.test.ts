@@ -12,11 +12,11 @@ describe("Audio PTT Deduplication", () => {
       commitAndRespond: mockCommitAndRespond,
     };
 
-    const channel = { recipient_type: "JarvisDirect" };
+    const channel = { recipient_type: "SystemAgent" };
     let pttActive = false;
 
     const onAudio = (audioBuffer: Buffer, ch: typeof channel, isLast: boolean) => {
-      if (!xaiClient || ch?.recipient_type !== "JarvisDirect") return;
+      if (!xaiClient || ch?.recipient_type !== "SystemAgent") return;
 
       const base64Audio = audioBuffer.toString("base64");
 
@@ -57,11 +57,11 @@ describe("Audio PTT Deduplication", () => {
       commitAndRespond: mockCommitAndRespond,
     };
 
-    const channel = { recipient_type: "JarvisDirect" };
+    const channel = { recipient_type: "SystemAgent" };
     let pttActive = false;
 
     const onAudio = (audioBuffer: Buffer, ch: typeof channel, isLast: boolean) => {
-      if (!xaiClient || ch?.recipient_type !== "JarvisDirect") return;
+      if (!xaiClient || ch?.recipient_type !== "SystemAgent") return;
 
       const base64Audio = audioBuffer.toString("base64");
 
@@ -104,11 +104,11 @@ describe("Audio PTT Deduplication", () => {
       commitAndRespond: mockCommitAndRespond,
     };
 
-    const channel = { recipient_type: "JarvisDirect" };
+    const channel = { recipient_type: "SystemAgent" };
     let pttActive = false;
 
     const onAudio = (audioBuffer: Buffer, ch: typeof channel, isLast: boolean) => {
-      if (!xaiClient || ch?.recipient_type !== "JarvisDirect") return;
+      if (!xaiClient || ch?.recipient_type !== "SystemAgent") return;
 
       const base64Audio = audioBuffer.toString("base64");
 
@@ -130,7 +130,7 @@ describe("Audio PTT Deduplication", () => {
 
     onAudio(Buffer.from([1, 2, 3]), channel, false);
 
-    expect(logSpy).toHaveBeenCalledWith("[xAI] Channel context updated:", "JarvisDirect");
+    expect(logSpy).toHaveBeenCalledWith("[xAI] Channel context updated:", "SystemAgent");
     logSpy.mockRestore();
   });
 });

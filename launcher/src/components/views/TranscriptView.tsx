@@ -1,13 +1,27 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { LogMessage } from '../../lib/transcript-dedup';
-import { PttChannel } from '../../App';
+import { PttTxSlot } from '../../App';
+
+interface SlotRecipient {
+  callsign: string;
+  category: string;
+}
+
+interface PttSlotInfo {
+  slot: PttTxSlot;
+  label: string;
+  radio_name: string | null;
+  frequency_mhz: number | null;
+  recipients: SlotRecipient[];
+}
 
 interface TranscriptViewProps {
   messages: LogMessage[];
   agentConnected: boolean;
   agentStatus: "idle" | "listening" | "processing" | "responding";
-  devPttOverrides: Record<PttChannel, boolean>;
-  toggleDevPtt: (channel: PttChannel) => Promise<void>;
+  devPttOverrides: Record<PttTxSlot, boolean>;
+  toggleDevPtt: (channel: PttTxSlot) => Promise<void>;
 }
 
 export const TranscriptView: React.FC<TranscriptViewProps> = ({
@@ -18,7 +32,23 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({
   toggleDevPtt
 }) => {
   const [showDevControls, setShowDevControls] = useState(false);
-  const pttChannels: PttChannel[] = ["Radio1", "Radio2", "Ics", "JarvisDirect", "ReservedMp"];
+  const [slotInfos, setSlotInfos] = useState<PttSlotInfo[]>([]);
+  const pttChannels: PttTxSlot[] = ["TX1", "TX2", "TX3", "TX4"];
+
+  // Poll slot info when dev controls are visible
+  useEffect(() => {
+    if (!showDevControls) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const infos = await invoke<PttSlotInfo[]>('get_ptt_slot_info');
+        if (!cancelled) setSlotInfos(infos);
+      } catch (e) { console.error('get_ptt_slot_info failed:', e); }
+    };
+    poll();
+    const id = setInterval(poll, 2000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [showDevControls]);
 
   return (
     <div className="tab-content overlay-tab" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -43,25 +73,41 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({
         <div className="panel controls-panel" style={{ marginBottom: '15px', flexShrink: 0 }}>
           <h2 style={{ marginTop: 0, marginBottom: '10px', fontSize: '1rem' }}>Dev PTT Controls</h2>
           <div className="dev-controls-grid" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-            {pttChannels.map(channel => (
-              <button
-                key={channel}
-                className={`control-btn ${devPttOverrides[channel] ? 'start' : ''}`}
-                onClick={() => toggleDevPtt(channel)}
-                style={{ 
-                  backgroundColor: devPttOverrides[channel] ? '#4caf50' : '#333',
-                  padding: '8px 16px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  color: 'white',
-                  cursor: 'pointer',
-                  flex: 1,
-                  minWidth: '120px'
-                }}
-              >
-                {devPttOverrides[channel] ? 'Release ' : 'Press '} {channel}
-              </button>
-            ))}
+            {pttChannels.map(channel => {
+              const info = slotInfos.find(s => s.slot === channel);
+              const label = info ? `${channel} (${info.label})` : channel;
+              const freqStr = info?.frequency_mhz ? ` ${info.frequency_mhz.toFixed(3)} MHz` : '';
+              const recipientStr = info?.recipients.map(r => r.callsign).join(', ') || '';
+              return (
+                <button
+                  key={channel}
+                  className={`control-btn ${devPttOverrides[channel] ? 'start' : ''}`}
+                  onClick={() => toggleDevPtt(channel)}
+                  title={recipientStr ? `Recipients: ${recipientStr}` : undefined}
+                  style={{
+                    backgroundColor: devPttOverrides[channel] ? '#4caf50' : '#333',
+                    padding: '8px 16px',
+                    border: 'none',
+                    borderRadius: '4px',
+                    color: 'white',
+                    cursor: 'pointer',
+                    flex: 1,
+                    minWidth: '140px',
+                    textAlign: 'center',
+                    lineHeight: '1.4'
+                  }}
+                >
+                  <div style={{ fontWeight: 'bold' }}>
+                    {devPttOverrides[channel] ? `Release ${label}` : `Press ${label}`}
+                  </div>
+                  {recipientStr && (
+                    <div style={{ fontSize: '0.75rem', opacity: 0.8, marginTop: '2px' }}>
+                      {freqStr ? `${freqStr} · ` : ''}{recipientStr}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

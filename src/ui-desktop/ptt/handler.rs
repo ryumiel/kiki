@@ -4,25 +4,23 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex as TokioMutex};
 
-/// Identifies which radio/comm channel a PTT binding controls.
+/// Identifies which TX slot a PTT binding controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum PttChannel {
-    Radio1,
-    Radio2,
-    Ics,
-    JarvisDirect,
-    ReservedMp,
+pub enum PttTxSlot {
+    TX1,
+    TX2,
+    TX3,
+    TX4,
 }
 
-impl PttChannel {
-    /// All channel variants for iteration.
+impl PttTxSlot {
+    /// All TX slot variants for iteration.
     #[allow(dead_code)]
-    pub const ALL: [PttChannel; 5] = [
-        PttChannel::Radio1,
-        PttChannel::Radio2,
-        PttChannel::Ics,
-        PttChannel::JarvisDirect,
-        PttChannel::ReservedMp,
+    pub const ALL: [PttTxSlot; 4] = [
+        PttTxSlot::TX1,
+        PttTxSlot::TX2,
+        PttTxSlot::TX3,
+        PttTxSlot::TX4,
     ];
 }
 
@@ -47,17 +45,17 @@ pub struct PttBinding {
 /// Channel-aware PTT events.
 #[derive(Debug, Clone)]
 pub enum PttEvent {
-    Pressed(PttChannel),
-    Released(PttChannel),
+    Pressed(PttTxSlot),
+    Released(PttTxSlot),
 }
 
 /// Serializable snapshot of the PTT subsystem state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PttState {
-    pub active_channel: Option<PttChannel>,
-    pub bindings: HashMap<PttChannel, PttBinding>,
+    pub active_channel: Option<PttTxSlot>,
+    pub bindings: HashMap<PttTxSlot, PttBinding>,
     pub is_listening: bool,
-    pub listening_channel: Option<PttChannel>,
+    pub listening_channel: Option<PttTxSlot>,
 }
 
 /// A captured binding paired with the channel it was captured for.
@@ -65,15 +63,15 @@ pub struct PttState {
 /// independently (the backend clears it before the frontend can poll).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapturedBinding {
-    pub channel: PttChannel,
+    pub channel: PttTxSlot,
     pub binding: PttBinding,
 }
 
 /// Consolidated PTT state behind a single mutex for atomic snapshots.
 struct PttInnerState {
-    active_channel: Option<PttChannel>,
-    bindings: HashMap<PttChannel, PttBinding>,
-    listening_channel: Option<PttChannel>,
+    active_channel: Option<PttTxSlot>,
+    bindings: HashMap<PttTxSlot, PttBinding>,
+    listening_channel: Option<PttTxSlot>,
 }
 
 pub struct PttHandler {
@@ -102,7 +100,7 @@ impl PttHandler {
     }
 
     /// Set a binding for a specific channel slot.
-    pub fn set_binding(&self, channel: PttChannel, binding: Option<PttBinding>) {
+    pub fn set_binding(&self, channel: PttTxSlot, binding: Option<PttBinding>) {
         let mut state = self.state.lock();
         match binding {
             Some(b) => {
@@ -116,19 +114,19 @@ impl PttHandler {
 
     /// Get the binding for a specific channel.
     #[allow(dead_code)]
-    pub fn get_binding(&self, channel: PttChannel) -> Option<PttBinding> {
+    pub fn get_binding(&self, channel: PttTxSlot) -> Option<PttBinding> {
         self.state.lock().bindings.get(&channel).cloned()
     }
 
     /// Get all bindings.
     #[allow(dead_code)]
-    pub fn get_bindings(&self) -> HashMap<PttChannel, PttBinding> {
+    pub fn get_bindings(&self) -> HashMap<PttTxSlot, PttBinding> {
         self.state.lock().bindings.clone()
     }
 
     /// Start listening for a joystick button press to bind to the given
     /// channel.
-    pub fn start_listening(&self, channel: PttChannel) {
+    pub fn start_listening(&self, channel: PttTxSlot) {
         let _ = self.captured_binding_rx.lock().try_recv();
         self.state.lock().listening_channel = Some(channel);
     }
@@ -146,7 +144,7 @@ impl PttHandler {
 
     /// Which channel we're listening for (if any).
     #[allow(dead_code)]
-    pub fn listening_channel(&self) -> Option<PttChannel> {
+    pub fn listening_channel(&self) -> Option<PttTxSlot> {
         self.state.lock().listening_channel
     }
 
@@ -166,7 +164,7 @@ impl PttHandler {
     pub fn on_joystick_button_down(
         &self,
         button: &JoystickButton,
-    ) -> Result<Option<PttChannel>, PttChannel> {
+    ) -> Result<Option<PttTxSlot>, PttTxSlot> {
         // Listening mode: capture the button for the target channel
         {
             let mut state = self.state.lock();
@@ -247,7 +245,7 @@ impl PttHandler {
         }
     }
 
-    pub fn simulate_press(&self, channel: PttChannel) -> Result<(), PttChannel> {
+    pub fn simulate_press(&self, channel: PttTxSlot) -> Result<(), PttTxSlot> {
         let mut state = self.state.lock();
         if let Some(existing) = state.active_channel {
             if existing != channel {
@@ -263,7 +261,7 @@ impl PttHandler {
         Ok(())
     }
 
-    pub fn simulate_release(&self, channel: PttChannel) {
+    pub fn simulate_release(&self, channel: PttTxSlot) {
         let mut state = self.state.lock();
         state.active_channel = None;
         drop(state);
@@ -285,7 +283,7 @@ impl PttHandler {
 
     /// Which channel is currently active (pressed).
     #[allow(dead_code)]
-    pub fn active_channel(&self) -> Option<PttChannel> {
+    pub fn active_channel(&self) -> Option<PttTxSlot> {
         self.state.lock().active_channel
     }
 
@@ -335,36 +333,48 @@ mod tests {
         }
     }
 
-    // ── PttChannel enum ──
+    // ── PttTxSlot enum ──
 
     #[test]
-    fn test_ptt_channel_has_5_variants() {
-        assert_eq!(PttChannel::ALL.len(), 5);
+    fn test_ptt_tx_slot_has_4_variants() {
+        assert_eq!(PttTxSlot::ALL.len(), 4);
         let expected = [
-            PttChannel::Radio1,
-            PttChannel::Radio2,
-            PttChannel::Ics,
-            PttChannel::JarvisDirect,
-            PttChannel::ReservedMp,
+            PttTxSlot::TX1,
+            PttTxSlot::TX2,
+            PttTxSlot::TX3,
+            PttTxSlot::TX4,
         ];
-        assert_eq!(PttChannel::ALL, expected);
+        assert_eq!(PttTxSlot::ALL, expected);
     }
 
     #[test]
-    fn test_ptt_channel_eq_and_hash() {
-        let mut map: HashMap<PttChannel, &str> = HashMap::new();
-        map.insert(PttChannel::Radio1, "r1");
-        map.insert(PttChannel::Radio2, "r2");
-        assert_eq!(map.get(&PttChannel::Radio1), Some(&"r1"));
-        assert_eq!(map.get(&PttChannel::Radio2), Some(&"r2"));
-        assert_eq!(map.get(&PttChannel::Ics), None);
+    fn test_ptt_tx_slot_eq_and_hash() {
+        let mut map: HashMap<PttTxSlot, &str> = HashMap::new();
+        map.insert(PttTxSlot::TX1, "tx1");
+        map.insert(PttTxSlot::TX2, "tx2");
+        assert_eq!(map.get(&PttTxSlot::TX1), Some(&"tx1"));
+        assert_eq!(map.get(&PttTxSlot::TX2), Some(&"tx2"));
+        assert_eq!(map.get(&PttTxSlot::TX3), None);
     }
 
     #[test]
-    fn test_ptt_channel_serialization() {
-        let json = serde_json::to_string(&PttChannel::JarvisDirect).unwrap();
-        let parsed: PttChannel = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed, PttChannel::JarvisDirect);
+    fn test_ptt_tx_slot_serialization() {
+        let json = serde_json::to_string(&PttTxSlot::TX1).unwrap();
+        let parsed: PttTxSlot = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, PttTxSlot::TX1);
+    }
+
+    #[test]
+    fn test_ptt_tx_slot_serde_round_trip() {
+        assert_eq!(serde_json::to_string(&PttTxSlot::TX1).unwrap(), r#""TX1""#);
+        assert_eq!(serde_json::to_string(&PttTxSlot::TX2).unwrap(), r#""TX2""#);
+        assert_eq!(serde_json::to_string(&PttTxSlot::TX3).unwrap(), r#""TX3""#);
+        assert_eq!(serde_json::to_string(&PttTxSlot::TX4).unwrap(), r#""TX4""#);
+        for slot in PttTxSlot::ALL {
+            let json = serde_json::to_string(&slot).unwrap();
+            let parsed: PttTxSlot = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, slot);
+        }
     }
 
     // ── Initial state ──
@@ -387,12 +397,12 @@ mod tests {
         let b1 = make_binding("Warthog", 0);
         let b2 = make_binding("Warthog", 3);
 
-        handler.set_binding(PttChannel::Radio1, Some(b1));
-        handler.set_binding(PttChannel::Radio2, Some(b2));
+        handler.set_binding(PttTxSlot::TX1, Some(b1));
+        handler.set_binding(PttTxSlot::TX2, Some(b2));
 
         assert_eq!(
             handler
-                .get_binding(PttChannel::Radio1)
+                .get_binding(PttTxSlot::TX1)
                 .unwrap()
                 .button
                 .button_code,
@@ -400,60 +410,60 @@ mod tests {
         );
         assert_eq!(
             handler
-                .get_binding(PttChannel::Radio2)
+                .get_binding(PttTxSlot::TX2)
                 .unwrap()
                 .button
                 .button_code,
             3
         );
-        assert!(handler.get_binding(PttChannel::Ics).is_none());
+        assert!(handler.get_binding(PttTxSlot::TX3).is_none());
     }
 
     #[test]
     fn test_multi_binding_independence() {
         let handler = PttHandler::new();
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 0)));
-        handler.set_binding(PttChannel::Radio2, Some(make_binding("Warthog", 3)));
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        handler.set_binding(PttTxSlot::TX2, Some(make_binding("Warthog", 3)));
 
-        // Remove Radio1 binding — Radio2 should be unaffected
-        handler.set_binding(PttChannel::Radio1, None);
-        assert!(handler.get_binding(PttChannel::Radio1).is_none());
-        assert!(handler.get_binding(PttChannel::Radio2).is_some());
+        // Remove TX1 binding — TX2 should be unaffected
+        handler.set_binding(PttTxSlot::TX1, None);
+        assert!(handler.get_binding(PttTxSlot::TX1).is_none());
+        assert!(handler.get_binding(PttTxSlot::TX2).is_some());
     }
 
     #[test]
     fn test_get_bindings_returns_all() {
         let handler = PttHandler::new();
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 0)));
-        handler.set_binding(PttChannel::Ics, Some(make_binding("Warthog", 1)));
-        handler.set_binding(PttChannel::JarvisDirect, Some(make_binding("Warthog", 2)));
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        handler.set_binding(PttTxSlot::TX3, Some(make_binding("Warthog", 1)));
+        handler.set_binding(PttTxSlot::TX4, Some(make_binding("Warthog", 2)));
 
         let bindings = handler.get_bindings();
         assert_eq!(bindings.len(), 3);
-        assert!(bindings.contains_key(&PttChannel::Radio1));
-        assert!(bindings.contains_key(&PttChannel::Ics));
-        assert!(bindings.contains_key(&PttChannel::JarvisDirect));
+        assert!(bindings.contains_key(&PttTxSlot::TX1));
+        assert!(bindings.contains_key(&PttTxSlot::TX3));
+        assert!(bindings.contains_key(&PttTxSlot::TX4));
     }
 
     // ── Press / Release basics ──
 
     #[test]
-    fn test_joystick_button_down_activates_channel() {
+    fn test_joystick_button_down_activates_slot() {
         let handler = PttHandler::new();
         let button = make_button("Warthog", 5);
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 5)));
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 5)));
 
         let result = handler.on_joystick_button_down(&button);
-        assert_eq!(result, Ok(Some(PttChannel::Radio1)));
+        assert_eq!(result, Ok(Some(PttTxSlot::TX1)));
         assert!(handler.is_pressed());
-        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX1));
     }
 
     #[test]
-    fn test_joystick_button_up_releases_channel() {
+    fn test_joystick_button_up_releases_slot() {
         let handler = PttHandler::new();
         let button = make_button("Warthog", 5);
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 5)));
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 5)));
 
         handler.on_joystick_button_down(&button).unwrap();
         handler.on_joystick_button_up(&button);
@@ -475,60 +485,60 @@ mod tests {
     // ── First-press-wins ──
 
     #[test]
-    fn test_first_press_wins_rejects_second_channel() {
+    fn test_first_press_wins_rejects_second_slot() {
         let handler = PttHandler::new();
-        let btn_r1 = make_button("Warthog", 0);
-        let btn_r2 = make_button("Warthog", 3);
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 0)));
-        handler.set_binding(PttChannel::Radio2, Some(make_binding("Warthog", 3)));
+        let btn_tx1 = make_button("Warthog", 0);
+        let btn_tx2 = make_button("Warthog", 3);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        handler.set_binding(PttTxSlot::TX2, Some(make_binding("Warthog", 3)));
 
-        // Press Radio1
-        let r = handler.on_joystick_button_down(&btn_r1);
-        assert_eq!(r, Ok(Some(PttChannel::Radio1)));
+        // Press TX1
+        let r = handler.on_joystick_button_down(&btn_tx1);
+        assert_eq!(r, Ok(Some(PttTxSlot::TX1)));
 
-        // Press Radio2 while Radio1 is held — should be rejected
-        let r = handler.on_joystick_button_down(&btn_r2);
-        assert_eq!(r, Err(PttChannel::Radio1));
+        // Press TX2 while TX1 is held — should be rejected
+        let r = handler.on_joystick_button_down(&btn_tx2);
+        assert_eq!(r, Err(PttTxSlot::TX1));
 
-        // Radio1 still active
-        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+        // TX1 still active
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX1));
     }
 
     #[test]
-    fn test_same_channel_double_press_is_idempotent() {
+    fn test_same_slot_double_press_is_idempotent() {
         let handler = PttHandler::new();
         let button = make_button("Warthog", 5);
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 5)));
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 5)));
 
         handler.on_joystick_button_down(&button).unwrap();
         let r = handler.on_joystick_button_down(&button);
-        assert_eq!(r, Ok(Some(PttChannel::Radio1)));
-        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+        assert_eq!(r, Ok(Some(PttTxSlot::TX1)));
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX1));
     }
 
     #[test]
-    fn test_second_channel_allowed_after_first_released() {
+    fn test_second_slot_allowed_after_first_released() {
         let handler = PttHandler::new();
-        let btn_r1 = make_button("Warthog", 0);
-        let btn_r2 = make_button("Warthog", 3);
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 0)));
-        handler.set_binding(PttChannel::Radio2, Some(make_binding("Warthog", 3)));
+        let btn_tx1 = make_button("Warthog", 0);
+        let btn_tx2 = make_button("Warthog", 3);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        handler.set_binding(PttTxSlot::TX2, Some(make_binding("Warthog", 3)));
 
-        handler.on_joystick_button_down(&btn_r1).unwrap();
-        handler.on_joystick_button_up(&btn_r1);
+        handler.on_joystick_button_down(&btn_tx1).unwrap();
+        handler.on_joystick_button_up(&btn_tx1);
 
-        let r = handler.on_joystick_button_down(&btn_r2);
-        assert_eq!(r, Ok(Some(PttChannel::Radio2)));
-        assert_eq!(handler.active_channel(), Some(PttChannel::Radio2));
+        let r = handler.on_joystick_button_down(&btn_tx2);
+        assert_eq!(r, Ok(Some(PttTxSlot::TX2)));
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX2));
     }
 
     // ── release_all ──
 
     #[test]
-    fn test_release_all_clears_active_channel() {
+    fn test_release_all_clears_active_slot() {
         let handler = PttHandler::new();
         let button = make_button("Warthog", 5);
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 5)));
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 5)));
 
         handler.on_joystick_button_down(&button).unwrap();
         assert!(handler.is_pressed());
@@ -548,18 +558,18 @@ mod tests {
     // ── Per-slot listening ──
 
     #[test]
-    fn test_start_listening_targets_specific_channel() {
+    fn test_start_listening_targets_specific_slot() {
         let handler = PttHandler::new();
-        handler.start_listening(PttChannel::Radio2);
+        handler.start_listening(PttTxSlot::TX2);
 
         assert!(handler.is_listening());
-        assert_eq!(handler.listening_channel(), Some(PttChannel::Radio2));
+        assert_eq!(handler.listening_channel(), Some(PttTxSlot::TX2));
     }
 
     #[test]
     fn test_listening_captures_button_and_stops() {
         let handler = PttHandler::new();
-        handler.start_listening(PttChannel::Ics);
+        handler.start_listening(PttTxSlot::TX3);
 
         let button = make_button("Warthog", 7);
         let result = handler.on_joystick_button_down(&button);
@@ -572,7 +582,7 @@ mod tests {
         let captured = handler.try_get_captured_binding();
         assert!(captured.is_some());
         let captured = captured.unwrap();
-        assert_eq!(captured.channel, PttChannel::Ics);
+        assert_eq!(captured.channel, PttTxSlot::TX3);
         assert_eq!(captured.binding.button.button_code, 7);
         assert_eq!(captured.binding.button.device_name, "Warthog");
     }
@@ -580,7 +590,7 @@ mod tests {
     #[test]
     fn test_stop_listening_cancels() {
         let handler = PttHandler::new();
-        handler.start_listening(PttChannel::Radio1);
+        handler.start_listening(PttTxSlot::TX1);
         assert!(handler.is_listening());
 
         handler.stop_listening();
@@ -592,14 +602,14 @@ mod tests {
     fn test_start_listening_drains_stale_captured_binding() {
         let handler = PttHandler::new();
 
-        handler.start_listening(PttChannel::Radio1);
+        handler.start_listening(PttTxSlot::TX1);
         let button1 = make_button("Warthog", 1);
         handler.on_joystick_button_down(&button1).unwrap();
 
         let captured = handler.try_get_captured_binding();
         assert!(captured.is_some());
 
-        handler.start_listening(PttChannel::Radio2);
+        handler.start_listening(PttTxSlot::TX2);
 
         let stale = handler.try_get_captured_binding();
         assert!(stale.is_none());
@@ -609,26 +619,26 @@ mod tests {
     fn test_simulate_press_respects_first_press_wins() {
         let handler = PttHandler::new();
 
-        let result1 = handler.simulate_press(PttChannel::Radio1);
+        let result1 = handler.simulate_press(PttTxSlot::TX1);
         assert_eq!(result1, Ok(()));
-        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX1));
 
-        let result2 = handler.simulate_press(PttChannel::Radio2);
-        assert_eq!(result2, Err(PttChannel::Radio1));
-        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+        let result2 = handler.simulate_press(PttTxSlot::TX2);
+        assert_eq!(result2, Err(PttTxSlot::TX1));
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX1));
     }
 
     #[test]
-    fn test_simulate_press_same_channel_is_idempotent() {
+    fn test_simulate_press_same_slot_is_idempotent() {
         let handler = PttHandler::new();
 
-        let result1 = handler.simulate_press(PttChannel::Ics);
+        let result1 = handler.simulate_press(PttTxSlot::TX3);
         assert_eq!(result1, Ok(()));
 
-        let result2 = handler.simulate_press(PttChannel::Ics);
+        let result2 = handler.simulate_press(PttTxSlot::TX3);
         assert_eq!(result2, Ok(()));
 
-        assert_eq!(handler.active_channel(), Some(PttChannel::Ics));
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX3));
     }
 
     // ── PttState snapshot ──
@@ -636,28 +646,28 @@ mod tests {
     #[test]
     fn test_get_state_snapshot() {
         let handler = PttHandler::new();
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 0)));
-        handler.start_listening(PttChannel::Radio2);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        handler.start_listening(PttTxSlot::TX2);
 
         let state = handler.get_state();
         assert!(state.active_channel.is_none());
         assert_eq!(state.bindings.len(), 1);
         assert!(state.is_listening);
-        assert_eq!(state.listening_channel, Some(PttChannel::Radio2));
+        assert_eq!(state.listening_channel, Some(PttTxSlot::TX2));
     }
 
     #[test]
     fn test_get_state_is_consistent() {
         let handler = PttHandler::new();
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 0)));
-        handler.set_binding(PttChannel::Ics, Some(make_binding("Warthog", 1)));
-        handler.start_listening(PttChannel::Radio2);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        handler.set_binding(PttTxSlot::TX3, Some(make_binding("Warthog", 1)));
+        handler.start_listening(PttTxSlot::TX2);
 
         let state = handler.get_state();
 
         assert_eq!(state.bindings.len(), 2);
         assert!(state.is_listening);
-        assert_eq!(state.listening_channel, Some(PttChannel::Radio2));
+        assert_eq!(state.listening_channel, Some(PttTxSlot::TX2));
         assert!(state.active_channel.is_none());
     }
 
@@ -680,17 +690,16 @@ mod tests {
     #[test]
     fn test_release_wrong_button_is_noop() {
         let handler = PttHandler::new();
-        let btn_r1 = make_button("Warthog", 0);
-        let btn_r2 = make_button("Warthog", 3);
-        handler.set_binding(PttChannel::Radio1, Some(make_binding("Warthog", 0)));
-        handler.set_binding(PttChannel::Radio2, Some(make_binding("Warthog", 3)));
+        let btn_tx1 = make_button("Warthog", 0);
+        let btn_tx2 = make_button("Warthog", 3);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        handler.set_binding(PttTxSlot::TX2, Some(make_binding("Warthog", 3)));
 
-        handler.on_joystick_button_down(&btn_r1).unwrap();
-        // Release Radio2's button while Radio1 is active — should not
-        // release
-        handler.on_joystick_button_up(&btn_r2);
+        handler.on_joystick_button_down(&btn_tx1).unwrap();
+        // Release TX2's button while TX1 is active — should not release
+        handler.on_joystick_button_up(&btn_tx2);
         assert!(handler.is_pressed());
-        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX1));
     }
 
     // ── Binding serialization ──
@@ -712,21 +721,21 @@ mod tests {
         let handler = PttHandler::new();
         let rx = handler.get_event_rx();
 
-        let _ = handler.simulate_press(PttChannel::JarvisDirect);
+        let _ = handler.simulate_press(PttTxSlot::TX4);
 
         let event = rx.lock().await.recv().await;
         assert!(matches!(
             event,
-            Some(PttEvent::Pressed(PttChannel::JarvisDirect))
+            Some(PttEvent::Pressed(PttTxSlot::TX4))
         ));
     }
 
     #[tokio::test]
-    async fn test_simulate_press_sets_active_channel() {
+    async fn test_simulate_press_sets_active_slot() {
         let handler = PttHandler::new();
-        let _ = handler.simulate_press(PttChannel::Radio1);
+        let _ = handler.simulate_press(PttTxSlot::TX1);
 
-        assert_eq!(handler.active_channel(), Some(PttChannel::Radio1));
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX1));
         assert!(handler.is_pressed());
     }
 
@@ -735,22 +744,22 @@ mod tests {
         let handler = PttHandler::new();
         let rx = handler.get_event_rx();
 
-        handler.simulate_release(PttChannel::Radio1);
+        handler.simulate_release(PttTxSlot::TX1);
 
         let event = rx.lock().await.recv().await;
         assert!(matches!(
             event,
-            Some(PttEvent::Released(PttChannel::Radio1))
+            Some(PttEvent::Released(PttTxSlot::TX1))
         ));
     }
 
     #[tokio::test]
-    async fn test_simulate_release_clears_active_channel() {
+    async fn test_simulate_release_clears_active_slot() {
         let handler = PttHandler::new();
-        let _ = handler.simulate_press(PttChannel::Ics);
+        let _ = handler.simulate_press(PttTxSlot::TX3);
         assert!(handler.is_pressed());
 
-        handler.simulate_release(PttChannel::Ics);
+        handler.simulate_release(PttTxSlot::TX3);
 
         assert!(handler.active_channel().is_none());
         assert!(!handler.is_pressed());
@@ -761,19 +770,19 @@ mod tests {
         let handler = PttHandler::new();
         let rx = handler.get_event_rx();
 
-        let _ = handler.simulate_press(PttChannel::Radio2);
+        let _ = handler.simulate_press(PttTxSlot::TX2);
         let press_event = rx.lock().await.recv().await;
         assert!(matches!(
             press_event,
-            Some(PttEvent::Pressed(PttChannel::Radio2))
+            Some(PttEvent::Pressed(PttTxSlot::TX2))
         ));
-        assert_eq!(handler.active_channel(), Some(PttChannel::Radio2));
+        assert_eq!(handler.active_channel(), Some(PttTxSlot::TX2));
 
-        handler.simulate_release(PttChannel::Radio2);
+        handler.simulate_release(PttTxSlot::TX2);
         let release_event = rx.lock().await.recv().await;
         assert!(matches!(
             release_event,
-            Some(PttEvent::Released(PttChannel::Radio2))
+            Some(PttEvent::Released(PttTxSlot::TX2))
         ));
         assert!(handler.active_channel().is_none());
     }

@@ -15,11 +15,11 @@ test.describe('Debug Overlay Dashboard', () => {
     // Check they ARE in Comms tab
     await tauriPage.getByRole('button', { name: 'Show Dev PTT Controls' }).click();
     await expect(tauriPage.getByRole('heading', { name: 'Dev PTT Controls' })).toBeVisible();
-    await expect(tauriPage.getByRole('button', { name: 'Press JarvisDirect' })).toBeVisible();
+    await expect(tauriPage.getByRole('button', { name: 'Press TX4' })).toBeVisible();
 
     // Check they are NOT in Settings tab
     await tauriPage.getByRole('button', { name: 'Settings' }).click();
     await expect(tauriPage.getByRole('heading', { name: 'Dev PTT Controls' })).not.toBeVisible();
-    await expect(tauriPage.getByRole('button', { name: 'Press JarvisDirect' })).not.toBeVisible();
+    await expect(tauriPage.getByRole('button', { name: 'Press TX4' })).not.toBeVisible();
   });
 });
