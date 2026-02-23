@@ -1,7 +1,7 @@
 # Design: Intent Routing and Radio Gating
 
 > **Status:** Implemented
-> **Implementation:** `src/core/tool_bridge.rs`, `src/core/world_model.rs`, `src/core/comms/`
+> **Implementation:** `src/core/tool_bridge.rs`, `src/core/world_model/mod.rs`, `src/core/comms/`
 > **Priority:** HIGH
 > **Component:** Core (tool_bridge, world_model, contracts), Agent Service
 
@@ -666,9 +666,9 @@ Not in scope for this plan. Phase-based filtering (e.g., can't request takeoff w
 | `contracts/blocked-reasons.json` | 3 | Update reason list |
 | `scripts/generate-contracts.js` | 1 | Update to generate from COMM_INTENTS |
 | `agent-service/src/contracts/index.ts` | 1 | Regenerate intent list |
-| `src/core/world_model.rs` | 2 | Add ActiveTx, ToolValidationContext, resolution methods |
+| `src/core/world_model/types.rs` | 2 | Add ActiveTx, ToolValidationContext, resolution methods |
 | `src/core/tool_bridge.rs` | 4 | Rewrite execute/evaluate_comms/evaluate_jester; take &ToolValidationContext |
-| `src/runtime.rs` | 4 | Build ToolValidationContext, pass to tool_bridge |
+| `src/runtime/mod.rs` | 4 | Build ToolValidationContext, pass to tool_bridge |
 | `src/api/server.rs` | 4 | Build ToolValidationContext under read lock |
 | `src/ui-desktop/ptt/channel.rs` | 2 | Simplify — resolution moves to WorldModel |
 | `agent-service/` (TTS templates) | 3 | Handle new blocked reason strings |

@@ -1,6 +1,8 @@
 pub mod chunks;
 pub mod client;
+mod comm_types;
 pub mod events;
+mod intent_map;
 pub mod intents;
 pub mod jester;
 pub mod mock;

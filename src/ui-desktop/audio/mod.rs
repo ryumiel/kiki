@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod codec;
 pub mod devices;
 pub mod mixer;
 pub mod sfx;

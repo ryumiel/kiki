@@ -285,7 +285,7 @@ VAICOM state detection works perfectly on the first mission entry. However, if t
 
 ### Root Cause
 
-State variables in `src/runtime.rs` were not being reset when a mission ended. 
+State variables in `src/runtime/vaicom_task.rs` were not being reset when a mission ended. 
 
 Specifically, `prev_mission_identity` retained the identity of the previous mission. When re-entering the same mission, the state detection logic in `src/adapters/vaicom/state.rs` would compare the "new" mission identity against the "old" one. Since they matched, it concluded no new mission had started and skipped initialization.
 
@@ -304,7 +304,7 @@ pub fn detect_new_mission(prev: Option<&MissionIdentity>, current: &WorldModelSn
 
 ### Fix
 
-Added an explicit state reset in the `MissionLifecycleEvent::MissionEnd` handler in `src/runtime.rs`:
+Added an explicit state reset in the `MissionLifecycleEvent::MissionEnd` handler in `src/runtime/vaicom_task.rs`:
 
 ```rust
 MissionLifecycleEvent::MissionEnd => {

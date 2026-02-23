@@ -147,7 +147,9 @@ async fn run_vaicom_send_intent(
         category_to_reccat, command_insert_and_parameters, find_intent_by_id, find_vaicom_mapping,
     };
 
-    let category = find_intent_by_id(&intent_id)
+    let catalog = IntentCatalog::load_default()
+        .map_err(|e| format!("Failed to load intent catalog: {}", e))?;
+    let category = find_intent_by_id(&catalog, &intent_id)
         .map_err(|e| format!("Failed to find intent {}: {}", intent_id, e))?;
     let (_, dcsid, wmsg_id) = find_vaicom_mapping(&intent_id)
         .map_err(|e| format!("Failed to find VAICOM mapping for {}: {}", intent_id, e))?;

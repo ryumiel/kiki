@@ -1,9 +1,9 @@
 # Design: Unified DCS Data Plane (Agent-First)
 
 > **Status:** Implemented
-> **Implementation:** `src/core/context_v2.rs` (ContextSnapshotV2), `src/core/world_model.rs`
+> **Implementation:** `src/core/context_v2.rs` (ContextSnapshotV2), `src/core/world_model/mod.rs`
 > **Priority:** HIGH
-> **Component:** src/runtime.rs, src/api/server.rs, src/adapters/{dcs_bios,vaicom,dcs_lua}, contracts/
+> **Component:** src/runtime/mod.rs, src/api/server.rs, src/adapters/{dcs_bios,vaicom,dcs_lua}, contracts/
 
 ## Problem
 
@@ -49,7 +49,7 @@ We need a unified, meaningful data plane primarily to:
 
 - `src/adapters/vaicom/state.rs` assembles chunked JSON messages into `VaicomState` (typed chunk payloads in `src/adapters/vaicom/chunks.rs`).
 - `src/adapters/vaicom/events.rs` parses radio message JSON on port `44111` into `MessagePayload`.
-- `src/runtime.rs` uses VAICOM state at execution time in `run_vaicom_manager()` to construct:
+- `src/runtime/vaicom_task.rs` uses VAICOM state at execution time in `run_vaicom_manager()` to construct:
   - `VaicomRadioState` from chunk 2 (`src/adapters/vaicom/radio.rs`)
   - `RecipientRegistry` from chunks 4-8 (`src/adapters/vaicom/recipients.rs`)
 

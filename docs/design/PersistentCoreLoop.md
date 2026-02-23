@@ -1,9 +1,9 @@
 # Design: Persistent Core Loop
 
 > **Status:** Implemented
-> **Implementation:** `src/runtime.rs` (tokio async runtime)
+> **Implementation:** `src/runtime/mod.rs` (tokio async runtime)
 > **Priority:** HIGH
-> **Component:** src/cli/main.rs, src/runtime.rs
+> **Component:** src/cli/main.rs, src/runtime/mod.rs
 
 ## Problem
 

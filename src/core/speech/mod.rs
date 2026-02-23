@@ -13,6 +13,7 @@ pub mod grammar;
 pub mod ingest_worker;
 pub mod orchestrator;
 pub mod pipeline;
+pub mod ptt_dispatcher;
 pub mod radio_session;
 pub mod recipient_resolver;
 pub mod resampler;

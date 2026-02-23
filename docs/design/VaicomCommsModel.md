@@ -3,7 +3,7 @@
 > **Status:** Implemented
 > **Implementation:** `src/adapters/vaicom/` (protocol, state, recipients, events)
 > **Priority:** HIGH
-> **Component:** src/adapters/vaicom, src/runtime.rs, contracts/
+> **Component:** src/adapters/vaicom, src/runtime/mod.rs, contracts/
 
 ## Problem
 

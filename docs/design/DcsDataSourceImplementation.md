@@ -1,9 +1,9 @@
 # Design: DCS Data Source Implementation
 
 > **Status:** Implemented
-> **Implementation:** `src/core/world_model.rs`, `src/core/context_v2.rs`, `src/adapters/dcs_bios/`
+> **Implementation:** `src/core/world_model/mod.rs`, `src/core/context_v2.rs`, `src/adapters/dcs_bios/`
 > **Priority:** HIGH
-> **Component:** `src/core/world_model.rs`, `src/core/context_v2.rs`, `src/adapters/dcs_bios/`, `scripts/dcs/JarvisExport.lua`
+> **Component:** `src/core/world_model/mod.rs`, `src/core/context_v2.rs`, `src/adapters/dcs_bios/`, `scripts/dcs/JarvisExport.lua`
 
 ## Overview
 
@@ -118,7 +118,7 @@ The `JarvisExport.lua` script has been extended with the following APIs:
 ## Implementation References
 
 - `src/core/context_v2.rs` — ContextSnapshotV2 and all sub-structs
-- `src/core/world_model.rs` — per-section merge, update_bios_sections(), update_lua_sections()
+- `src/core/world_model/bios_mapping.rs` — per-section merge, update_bios_sections(), update_lua_sections()
 - `src/core/ingest.rs` — ingest_snapshot_v2()
 - `src/adapters/dcs_bios/telemetry.rs` — F14Telemetry with engine/systems/warnings
 - `src/adapters/dcs_lua/protocol.rs` — extended TelemetryPayload

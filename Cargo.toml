@@ -17,7 +17,7 @@ path = "src/cli/main.rs"
 
 [[bin]]
 name = "generate-catalog"
-path = "src/bin/generate_catalog.rs"
+path = "src/bin/generate_catalog/main.rs"
 
 [dependencies]
 axum = "0.7"

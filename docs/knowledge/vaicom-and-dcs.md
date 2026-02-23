@@ -6,7 +6,7 @@ VAICOM PRO (v3.0.8.1+) is the primary integration for DCS World communication au
 exposes three UDP ports — 33491 (commands), 33492 (state), 44111 (events) — and relies on a
 Lua script injected into DCS that must be triggered by opening the comm menu before it begins
 broadcasting. The Jarvis Core reconciles VAICOM state, DCS-BIOS telemetry, and DCS Lua export
-data into a unified `WorldModel` (`src/core/world_model.rs`) backed by `ContextSnapshotV2`
+data into a unified `WorldModel` (`src/core/world_model/mod.rs`) backed by `ContextSnapshotV2`
 (`src/core/context_v2.rs`).
 
 ## Key Learnings
@@ -45,7 +45,7 @@ Mission start is reliably detected by comparing a `MissionIdentity` snapshot (fi
 double-fire with a dedup check.
 
 - Detection: `src/adapters/vaicom/state.rs` — `detect_new_mission(prev, current)`
-- Mission identity tracking: `src/runtime.rs` — `prev_mission_identity`
+- Mission identity tracking: `src/runtime/vaicom_task.rs` — `prev_mission_identity`
 - Critical: reset `prev_mission_identity`, `current_state`, and `in_ready_room_mode` on every
   `MissionEnd` event, or re-entry into the same mission will not be detected (the identity
   fields match the stored value and `detect_new_mission` returns `false`)
@@ -57,7 +57,7 @@ key is category string, inner key is unit ID. It serializes to nested JSON objec
 Any CLI or client code that calls `.as_array()` on recipient data will silently get nothing.
 
 - Registry: `src/adapters/vaicom/recipients.rs` — `RecipientRegistry::from_state()`
-- World model path: `src/core/world_model.rs` — `recipients_by_category()`
+- World model path: `src/core/world_model/recipients.rs` — `recipients_by_category()`
 - Serde rename: the `id` field on `Recipient` is serialized as `"id_"` (not `"id"` or `"unitId"`)
 - Frequency normalization (`normalize_freq_to_mhz`) must be applied to both `freq` and `altfreq`
   at both normalization sites; the function is idempotent (divides by 1M only if >100,000)
@@ -111,7 +111,7 @@ normalized form). The canonical power-state signal is the gun rate LEDs:
 - Both off → `Unpowered`
 - Neither data present → `Unknown`
 
-Implementation: `src/core/world_model.rs` — `determine_power_state()`
+Implementation: `src/core/world_model/bios_mapping.rs` — `determine_power_state()`
 
 ### 9. DCS Lua Adapter: Lua Is the Server, Core Is the Client (Port 44100)
 
@@ -121,7 +121,7 @@ did not change, only the direction. The Lua script uses `socket.bind("*", 44100)
 non-blocking `accept()` in `LuaExportAfterNextFrame`.
 
 - Core client: `src/adapters/dcs_lua/` (was `DcsLuaServer`, now `DcsLuaClient`)
-- Runtime spawn: `src/runtime.rs` — `run_dcs_lua_client()`
+- Runtime spawn: `src/runtime/lua_task.rs` — `run_dcs_lua_client()`
 
 ### 10. JarvisExport.lua: Wall-Clock Throttling, Not Frame-Count
 
@@ -134,7 +134,7 @@ The `LoIsOwnshipExportAllowed` capability check has a subtle Lua pitfall:
 
 ### 11. Unified World Model: Per-Section Multi-Source Merge
 
-`WorldModel` (`src/core/world_model.rs`) owns both a v1 `ContextSnapshot` (deprecated) and the
+`WorldModel` (`src/core/world_model/mod.rs`) owns both a v1 `ContextSnapshot` (deprecated) and the
 authoritative `ContextSnapshotV2` (`snapshot_v2`). Updates are split by source:
 
 - `update_bios_sections(&F14Telemetry)` — populates systems, controls, warnings, BIOS kinematics
@@ -198,7 +198,7 @@ frames arrive within the heartbeat timeout, Core marks the `dcs_bios` source as 
 were current.
 
 - Implementation: `src/adapters/dcs_bios/telemetry.rs`
-- Status tracking: `src/core/world_model.rs` — `SourceStatusMap`
+- Status tracking: `src/core/world_model/mod.rs` — `SourceStatusMap`
 
 ## Common Pitfalls
 
