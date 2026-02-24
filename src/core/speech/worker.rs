@@ -426,7 +426,7 @@ mod tests {
         let backend = VoskInProcess::new("nonexistent-model-path");
         let handle = block_on(backend
             .start_session(SessionConfig {
-                grammar_id: RecipientClass::Crew,
+                grammar_id: RecipientClass::GroundCrew,
                 session_id: "swap-test".to_string(),
                 grammar_json: "[\"request refueling\",\"[unk]\"]".to_string(),
             }))
@@ -454,7 +454,7 @@ mod tests {
         let backend = VoskInProcess::new("nonexistent-model-path");
         let handle = block_on(backend
             .start_session(SessionConfig {
-                grammar_id: RecipientClass::Crew,
+                grammar_id: RecipientClass::GroundCrew,
                 session_id: "partial-test".to_string(),
                 grammar_json: "[\"[unk]\"]".to_string(),
             }))

@@ -80,10 +80,13 @@ impl IntentRecognitionPipeline {
 
     /// Handle PTT press: start a recognition session for the given radio context.
     pub async fn on_press(&self, context: &RadioContext) -> PttPressOutcome {
+        let orch_guard = self.orchestrator.lock().await;
+        let known_tokens = orch_guard.recipient_tokens();
         if let Some(radio_start) = build_radio_session_start_config(
             context,
             self.grammar_manager.as_ref(),
-            &self.orchestrator.lock().await.recipient_tokens(),
+            &known_tokens,
+            orch_guard.resolver(),
         ) {
             let RadioSessionStartConfig {
                 fallback_class,

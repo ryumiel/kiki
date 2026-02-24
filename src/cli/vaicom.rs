@@ -188,7 +188,7 @@ fn run_vaicom_list_intents() -> Result<(), String> {
                 intent_id,
                 dcsid,
                 wmsg_id,
-                intent.category.as_deref().unwrap_or(""),
+                intent.routing_category.as_deref().unwrap_or(""),
                 intent.description
             );
         }

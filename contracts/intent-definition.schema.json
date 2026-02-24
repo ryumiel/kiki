@@ -8,12 +8,17 @@
   "properties": {
     "recipient_class": {
       "type": "string",
-      "enum": ["ATC", "Carrier", "AWACS", "Tanker", "Flight", "Crew", "JTAC"],
+      "enum": ["ATC", "Carrier", "AWACS", "Tanker", "Flight", "GroundCrew", "Jester", "JTAC"],
       "description": "Recipient class this intent definition file targets"
+    },
+    "routing_category": {
+      "type": "string",
+      "enum": ["tanker", "awacs", "atc", "carrier", "wingman", "ground", "jtac", "jester"],
+      "description": "Default routing category for all intents in this file. Can be overridden per-intent."
     },
     "intents": {
       "type": "array",
-      "minItems": 1,
+      "minItems": 0,
       "description": "Array of intent definitions for this recipient class",
       "items": {
         "type": "object",
@@ -44,10 +49,10 @@
              "type": "string",
              "description": "Optional VAICOM message key for traceability (e.g., wMsgLeaderRequestTakeOff)"
            },
-           "category": {
+           "routing_category": {
              "type": "string",
-             "enum": ["tanker", "awacs", "atc", "carrier", "wingman", "ground", "jtac"],
-             "description": "Intent category for dispatch and filtering"
+             "enum": ["tanker", "awacs", "atc", "carrier", "wingman", "ground", "jtac", "jester"],
+             "description": "Per-intent routing category override. Falls back to file-level routing_category."
            },
            "triggers": {
              "type": "array",
@@ -63,6 +68,13 @@
            "recipient_type": {
              "type": "string",
              "description": "Recipient type for intent routing (e.g., 'tanker', 'awacs', 'atc')"
+           },
+           "parameter_grammar": {
+             "type": "array",
+             "items": {
+               "type": "string"
+             },
+             "description": "Optional Vosk-format JSON grammar for the second recognition stage"
            }
          },
          "required": ["id", "description", "phrases"]

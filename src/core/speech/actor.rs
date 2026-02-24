@@ -217,6 +217,7 @@ async fn run_actor(
                             &context,
                             grammar_manager.as_ref(),
                             &orchestrator.recipient_tokens(),
+                            orchestrator.resolver(),
                         ) {
                             let preview: Vec<String> =
                                 radio_start.grammar_phrases.iter().take(10).cloned().collect();

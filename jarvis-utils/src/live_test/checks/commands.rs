@@ -263,7 +263,7 @@ impl CommandCheck {
             Ok(catalog) => {
                 catalog
                     .find_by_id(intent)
-                    .and_then(|entry| entry.category.as_deref())
+                    .and_then(|entry| entry.routing_category.as_deref())
                     .and_then(|cat| {
                         // Map category string to reccat
                         match cat {

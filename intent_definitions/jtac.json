@@ -1,5 +1,6 @@
 {
   "recipient_class": "JTAC",
+  "routing_category": "jtac",
   "intents": [
     {
       "id": "COMMS.JTAC_ADVISE_READY_FOR_BDA",
@@ -7,8 +8,7 @@
       "phrases": [
         "advise ready for bda"
       ],
-      "vaicom_slug": "wMsgLeaderAdviseWhenReadyToCopyBDA",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderAdviseWhenReadyToCopyBDA"
     },
     {
       "id": "COMMS.JTAC_ATTACK_COMPLETE",
@@ -17,8 +17,7 @@
         "attack complete",
         "copy kill"
       ],
-      "vaicom_slug": "wMsgLeader_ATTACK_COMPLETE",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_ATTACK_COMPLETE"
     },
     {
       "id": "COMMS.JTAC_BDA",
@@ -26,8 +25,7 @@
       "phrases": [
         "standby for bda"
       ],
-      "vaicom_slug": "wMsgLeaderBDA",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderBDA"
     },
     {
       "id": "COMMS.JTAC_BOMBS_AWAY",
@@ -35,8 +33,7 @@
       "phrases": [
         "bombs away"
       ],
-      "vaicom_slug": "wMsgLeaderBombsAway",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderBombsAway"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN",
@@ -45,8 +42,7 @@
         "check in",
         "checking in"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_10_MINUTES",
@@ -54,8 +50,7 @@
       "phrases": [
         "playtime one zero minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_15_MINUTES",
@@ -63,8 +58,7 @@
       "phrases": [
         "playtime one fife minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_20_MINUTES",
@@ -72,8 +66,7 @@
       "phrases": [
         "playtime two zero minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_25_MINUTES",
@@ -81,8 +74,7 @@
       "phrases": [
         "playtime two fife minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_30_MINUTES",
@@ -90,8 +82,7 @@
       "phrases": [
         "playtime tree zero minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_35_MINUTES",
@@ -99,8 +90,7 @@
       "phrases": [
         "playtime tree fife minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_40_MINUTES",
@@ -108,8 +98,7 @@
       "phrases": [
         "playtime fore zero minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_45_MINUTES",
@@ -117,8 +106,7 @@
       "phrases": [
         "playtime fore fife minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_50_MINUTES",
@@ -126,8 +114,7 @@
       "phrases": [
         "playtime fife zero minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_55_MINUTES",
@@ -135,8 +122,7 @@
       "phrases": [
         "playtime fife fife minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_5_MINUTES",
@@ -144,8 +130,7 @@
       "phrases": [
         "playtime fife minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_IN_60_MINUTES",
@@ -153,8 +138,7 @@
       "phrases": [
         "playtime six zero minutes"
       ],
-      "vaicom_slug": "wMsgLeaderCheckIn",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckIn"
     },
     {
       "id": "COMMS.JTAC_CHECK_OUT",
@@ -164,8 +148,7 @@
         "checking out",
         "game over"
       ],
-      "vaicom_slug": "wMsgLeaderCheckOut",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderCheckOut"
     },
     {
       "id": "COMMS.JTAC_CONTACT",
@@ -174,8 +157,7 @@
         "contact",
         "target visual"
       ],
-      "vaicom_slug": "wMsgLeaderContact",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderContact"
     },
     {
       "id": "COMMS.JTAC_CONTACT_SPARKLE",
@@ -185,8 +167,7 @@
         "tally sparkle",
         "tracking sparkle"
       ],
-      "vaicom_slug": "wMsgLeader_CONTACT_SPARKLE",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_CONTACT_SPARKLE"
     },
     {
       "id": "COMMS.JTAC_CONTACT_THE_MARK",
@@ -197,8 +178,7 @@
         "tally smoke",
         "tracking smoke"
       ],
-      "vaicom_slug": "wMsgLeader_CONTACT_the_mark",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_CONTACT_the_mark"
     },
     {
       "id": "COMMS.JTAC_GUNS_GUNS_GUNS",
@@ -206,8 +186,7 @@
       "phrases": [
         "guns guns guns"
       ],
-      "vaicom_slug": "wMsgLeaderGuns",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderGuns"
     },
     {
       "id": "COMMS.JTAC_IN",
@@ -223,8 +202,7 @@
         "in from the west",
         "in hot"
       ],
-      "vaicom_slug": "wMsgLeader_IN",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_IN"
     },
     {
       "id": "COMMS.JTAC_IN_FLIGHT_REP",
@@ -232,8 +210,7 @@
       "phrases": [
         "standby for report"
       ],
-      "vaicom_slug": "wMsgLeaderINFLIGHTREP",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderINFLIGHTREP"
     },
     {
       "id": "COMMS.JTAC_IP_INBOUND",
@@ -242,8 +219,7 @@
         "copy miss",
         "ip inbound"
       ],
-      "vaicom_slug": "wMsgLeader_IP_INBOUND",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_IP_INBOUND"
     },
     {
       "id": "COMMS.JTAC_LASER_ON",
@@ -251,8 +227,7 @@
       "phrases": [
         "laser on"
       ],
-      "vaicom_slug": "wMsgLeader_LASER_ON",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_LASER_ON"
     },
     {
       "id": "COMMS.JTAC_NINE_LINE_READBACK",
@@ -261,8 +236,7 @@
         "copy niner line",
         "reading back"
       ],
-      "vaicom_slug": "wMsgLeader9LineReadback",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader9LineReadback"
     },
     {
       "id": "COMMS.JTAC_NO_JOY",
@@ -270,8 +244,7 @@
       "phrases": [
         "no joy"
       ],
-      "vaicom_slug": "wMsgLeader_NO_JOY",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_NO_JOY"
     },
     {
       "id": "COMMS.JTAC_OFF",
@@ -279,8 +252,7 @@
       "phrases": [
         "exit area"
       ],
-      "vaicom_slug": "wMsgLeader_OFF",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_OFF"
     },
     {
       "id": "COMMS.JTAC_ONE_MINUTE",
@@ -288,8 +260,7 @@
       "phrases": [
         "one minute"
       ],
-      "vaicom_slug": "wMsgLeader_ONE_MINUTE",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_ONE_MINUTE"
     },
     {
       "id": "COMMS.JTAC_PULSE",
@@ -297,8 +268,7 @@
       "phrases": [
         "pulse"
       ],
-      "vaicom_slug": "wMsgLeader_PULSE",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_PULSE"
     },
     {
       "id": "COMMS.JTAC_READY_FOR_REMARKS",
@@ -308,8 +278,7 @@
         "remarks",
         "say remarks"
       ],
-      "vaicom_slug": "wMsgLeaderReadyToCopyRemarks",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderReadyToCopyRemarks"
     },
     {
       "id": "COMMS.JTAC_READY_TO_COPY",
@@ -317,8 +286,7 @@
       "phrases": [
         "ready to copy"
       ],
-      "vaicom_slug": "wMsgLeaderReadyToCopy",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderReadyToCopy"
     },
     {
       "id": "COMMS.JTAC_REQUEST_BDA",
@@ -328,8 +296,7 @@
         "request bda",
         "send damage report"
       ],
-      "vaicom_slug": "wMsgLeaderRequestBDA",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderRequestBDA"
     },
     {
       "id": "COMMS.JTAC_REQUEST_TASKING",
@@ -340,8 +307,7 @@
         "request tasking",
         "send new target"
       ],
-      "vaicom_slug": "wMsgLeaderRequestTasking",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderRequestTasking"
     },
     {
       "id": "COMMS.JTAC_RIFLE",
@@ -349,8 +315,7 @@
       "phrases": [
         "rifle"
       ],
-      "vaicom_slug": "wMsgLeaderRIFLE",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderRIFLE"
     },
     {
       "id": "COMMS.JTAC_ROCKETS",
@@ -358,8 +323,7 @@
       "phrases": [
         "rockets"
       ],
-      "vaicom_slug": "wMsgLeaderRockets",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderRockets"
     },
     {
       "id": "COMMS.JTAC_ROPE",
@@ -367,8 +331,7 @@
       "phrases": [
         "rope"
       ],
-      "vaicom_slug": "wMsgLeader_ROPE",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_ROPE"
     },
     {
       "id": "COMMS.JTAC_SHIFT",
@@ -376,8 +339,7 @@
       "phrases": [
         "shift beam"
       ],
-      "vaicom_slug": "wMsgLeader_SHIFT",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_SHIFT"
     },
     {
       "id": "COMMS.JTAC_SNAKE",
@@ -385,8 +347,7 @@
       "phrases": [
         "snake"
       ],
-      "vaicom_slug": "wMsgLeader_SNAKE",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_SNAKE"
     },
     {
       "id": "COMMS.JTAC_SPARKLE",
@@ -394,8 +355,7 @@
       "phrases": [
         "sparkle"
       ],
-      "vaicom_slug": "wMsgLeader_SPARKLE",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_SPARKLE"
     },
     {
       "id": "COMMS.JTAC_SPOT",
@@ -407,8 +367,7 @@
         "tracking beam",
         "tracking ray"
       ],
-      "vaicom_slug": "wMsgLeader_SPOT",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_SPOT"
     },
     {
       "id": "COMMS.JTAC_STEADY",
@@ -416,8 +375,7 @@
       "phrases": [
         "steady"
       ],
-      "vaicom_slug": "wMsgLeader_STEADY",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_STEADY"
     },
     {
       "id": "COMMS.JTAC_STOP",
@@ -425,8 +383,7 @@
       "phrases": [
         "stop"
       ],
-      "vaicom_slug": "wMsgLeader_STOP",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_STOP"
     },
     {
       "id": "COMMS.JTAC_TEN_SECONDS",
@@ -434,8 +391,7 @@
       "phrases": [
         "ten seconds"
       ],
-      "vaicom_slug": "wMsgLeader_TEN_SECONDS",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_TEN_SECONDS"
     },
     {
       "id": "COMMS.JTAC_TERMINATE",
@@ -443,8 +399,7 @@
       "phrases": [
         "terminate"
       ],
-      "vaicom_slug": "wMsgLeader_TERMINATE",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeader_TERMINATE"
     },
     {
       "id": "COMMS.JTAC_UNABLE_TO_COMPLY",
@@ -453,8 +408,7 @@
         "showstopper",
         "unable"
       ],
-      "vaicom_slug": "wMsgLeaderUnableToComply",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderUnableToComply"
     },
     {
       "id": "COMMS.JTAC_WHAT_IS_MY_TARGET",
@@ -462,8 +416,7 @@
       "phrases": [
         "what is my target"
       ],
-      "vaicom_slug": "wMsgLeaderRequestTargetDescription",
-      "category": "jtac"
+      "vaicom_slug": "wMsgLeaderRequestTargetDescription"
     }
   ]
 }

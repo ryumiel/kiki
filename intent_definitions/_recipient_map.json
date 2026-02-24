@@ -28,6 +28,7 @@
     "centre": "ATC",
     "center": "ATC",
     "control": "ATC",
+    "ground": "ATC",
     "marshal": "Carrier",
     "paddles": "Carrier",
     "lso": "Carrier",
@@ -42,12 +43,14 @@
     "tree": "Flight",
     "fore": "Flight",
     "element": "Flight",
-    "rio": "Crew",
-    "crew": "Crew",
-    "jester": "Crew",
+    "jester": "Jester",
     "jtac": "JTAC",
     "fac": "JTAC",
     "forward": "JTAC"
+  },
+  "nickname_tokens": {
+    "chief": "GroundCrew",
+    "sarge": "GroundCrew"
   },
   "class_keywords": {
     "atc": "ATC",
@@ -55,8 +58,6 @@
     "awacs": "AWACS",
     "tanker": "Tanker",
     "flight": "Flight",
-    "crew": "Crew",
-    "jtac": "JTAC",
-    "ground": "Ground"
+    "jtac": "JTAC"
   }
 }

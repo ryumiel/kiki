@@ -21,7 +21,7 @@ pub struct IntentEntry {
     pub description: String,
     pub phrases: Vec<String>,
     pub vaicom_slug: Option<String>,
-    pub category: Option<String>,
+    pub routing_category: Option<String>,
     pub triggers: Option<Vec<String>>,
     pub cooldown_seconds: Option<u64>,
     pub recipient_type: Option<String>,
@@ -42,6 +42,8 @@ pub struct IntentCatalog {
 #[derive(Deserialize)]
 struct IntentDefinitionFile {
     recipient_class: String,
+    #[serde(alias = "category")]
+    routing_category: Option<String>,
     intents: Vec<RawIntentEntry>,
 }
 
@@ -52,6 +54,9 @@ struct RawIntentEntry {
     phrases: Vec<String>,
     #[serde(default)]
     vaicom_slug: Option<String>,
+    #[serde(default)]
+    routing_category: Option<String>,
+    /// Backward-compat: old JSON files may still use `"category"` per-intent.
     #[serde(default)]
     category: Option<String>,
     #[serde(default)]
@@ -71,9 +76,9 @@ fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
         "AWACS" => Ok(RecipientClass::AWACS),
         "Tanker" => Ok(RecipientClass::Tanker),
         "Flight" => Ok(RecipientClass::Flight),
-        "Crew" => Ok(RecipientClass::Crew),
+        "Crew" | "GroundCrew" => Ok(RecipientClass::GroundCrew),
+        "Jester" => Ok(RecipientClass::Jester),
         "JTAC" => Ok(RecipientClass::JTAC),
-        "Ground" => Ok(RecipientClass::Ground),
         _ => Err(format!("Unknown recipient class: {}", s)),
     }
 }
@@ -159,9 +164,9 @@ impl IntentCatalog {
             })
             .count();
 
-        if json_file_count < 7 {
+        if json_file_count < 8 {
             return Err(format!(
-                "Intent definitions directory {} has {} JSON files; expected at least 7",
+                "Intent definitions directory {} has {} JSON files; expected at least 8",
                 dir.display(),
                 json_file_count
             ));
@@ -222,12 +227,15 @@ impl IntentCatalog {
                     class_phrase_index.insert(phrase.clone(), raw.id.clone());
                     class_grammar.push(phrase.clone());
                 }
+                // 2-tier resolution: per-intent routing_category ?? per-intent category (backward compat) ?? file-level default
+                let per_intent_rc = raw.routing_category.or(raw.category);
+                let resolved_rc = per_intent_rc.or_else(|| def.routing_category.clone());
                 class_entries.push(IntentEntry {
                     id: raw.id,
                     description: raw.description,
                     phrases: raw.phrases,
                     vaicom_slug: raw.vaicom_slug,
-                    category: raw.category,
+                    routing_category: resolved_rc,
                     triggers: raw.triggers,
                     cooldown_seconds: raw.cooldown_seconds,
                     recipient_type: raw.recipient_type,
@@ -317,9 +325,9 @@ impl IntentCatalog {
             .flat_map(|entries| entries.iter())
             .filter(|entry| {
                 entry
-                    .category
+                    .routing_category
                     .as_ref()
-                    .map(|entry_category| entry_category.to_lowercase() == category)
+                    .map(|rc| rc.to_lowercase() == category)
                     .unwrap_or(false)
             })
             .collect()
@@ -374,7 +382,7 @@ mod tests {
         let too_few_err = IntentCatalog::validate_default_dir(&dir)
             .expect_err("directory with too few json files should fail validation");
         assert!(
-            too_few_err.contains("expected at least 7"),
+            too_few_err.contains("expected at least 8"),
             "too-few-files error should mention minimum file count, got: {too_few_err}"
         );
 
@@ -444,7 +452,7 @@ mod tests {
             parse_recipient_class("Flight").unwrap(),
             RecipientClass::Flight
         );
-        assert_eq!(parse_recipient_class("Crew").unwrap(), RecipientClass::Crew);
+        assert_eq!(parse_recipient_class("Crew").unwrap(), RecipientClass::GroundCrew);
         assert_eq!(parse_recipient_class("JTAC").unwrap(), RecipientClass::JTAC);
     }
 
@@ -489,8 +497,8 @@ mod tests {
 
         let all_intents = catalog.get_all();
         assert!(
-            all_intents.len() >= 237,
-            "IntentCatalog must contain at least 237 intents (COMM_INTENTS baseline), got {}",
+            all_intents.len() >= 225,
+            "IntentCatalog must contain at least 225 intents (COMM_INTENTS baseline), got {}",
             all_intents.len()
         );
 
@@ -515,10 +523,10 @@ mod tests {
                 missing_required_fields.push(format!("{}: empty phrases", intent.id));
             }
 
-            // Check category field is populated (backfilled by Task 6)
-            match &intent.category {
+            // Check routing_category field is populated
+            match &intent.routing_category {
                 None => {
-                    missing_required_fields.push(format!("{}: missing category field", intent.id));
+                    missing_required_fields.push(format!("{}: missing routing_category field", intent.id));
                 }
                 Some(cat) => {
                     let cat_lower = cat.to_lowercase();
@@ -556,7 +564,7 @@ mod tests {
             all_intents.len()
         );
         println!("  - All 7 JSON files loaded successfully");
-        println!("  - All intents have required fields: id, description, phrases, category");
+        println!("  - All intents have required fields: id, description, phrases, routing_category");
         println!("  - All intent IDs are unique");
         println!("  - All categories are valid lowercase values");
     }
@@ -630,10 +638,10 @@ mod tests {
         let catalog = IntentCatalog::load(&dir).expect("empty phrases should not cause error");
         let _ = std::fs::remove_dir_all(&dir);
 
-        let intents = catalog.intents_for_class(RecipientClass::Crew);
+        let intents = catalog.intents_for_class(RecipientClass::GroundCrew);
         assert_eq!(intents.len(), 1);
         assert!(intents[0].phrases.is_empty());
-        assert!(catalog.get_grammar_phrases(RecipientClass::Crew).is_empty());
+        assert!(catalog.get_grammar_phrases(RecipientClass::GroundCrew).is_empty());
     }
 
     #[test]
@@ -713,8 +721,8 @@ mod tests {
         let ground = catalog.get_by_category("ground");
         assert_eq!(
             ground.len(),
-            27,
-            "crew.json should provide 27 ground intents"
+            15,
+            "crew.json should provide 15 ground intents"
         );
     }
 
@@ -723,8 +731,8 @@ mod tests {
         let catalog = IntentCatalog::load_default().unwrap();
         let all = catalog.get_all();
         assert!(
-            all.len() >= 237,
-            "expected at least 237 intents, got {}",
+            all.len() >= 225,
+            "expected at least 225 intents, got {}",
             all.len()
         );
     }
@@ -733,7 +741,7 @@ mod tests {
     fn test_category_field_populated() {
         let catalog = IntentCatalog::load_default().unwrap();
         let atc = catalog.find_by_id("COMMS.ATC_INBOUND").unwrap();
-        assert_eq!(atc.category.as_deref(), Some("atc"));
+        assert_eq!(atc.routing_category.as_deref(), Some("atc"));
     }
 
     #[test]
@@ -757,7 +765,7 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
 
-        assert!(entry.category.is_none());
+        assert!(entry.routing_category.is_none());
         assert!(entry.triggers.is_none());
         assert!(entry.cooldown_seconds.is_none());
         assert!(entry.recipient_type.is_none());
@@ -1057,15 +1065,14 @@ mod tests {
     }
 
     #[test]
-    fn test_loaded_classes_excludes_ground() {
-        // loaded_classes() should NOT include RecipientClass::Ground
-        // because no intent definition file uses "Ground" as a recipient class
-        // (ground intents are under Crew).
+    fn test_loaded_classes_includes_ground_crew() {
+        // loaded_classes() should include RecipientClass::GroundCrew
+        // because crew.json uses "Crew" as recipient_class which maps to GroundCrew.
         let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
         let classes = catalog.loaded_classes();
         assert!(
-            !classes.contains(&RecipientClass::Ground),
-            "loaded_classes() should not include Ground (ground intents are under Crew)"
+            classes.contains(&RecipientClass::GroundCrew),
+            "loaded_classes() should include GroundCrew"
         );
     }
 

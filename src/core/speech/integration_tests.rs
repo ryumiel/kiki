@@ -334,7 +334,7 @@ mod vosk_integration {
         let result = recognize_wav(
             &mut orch,
             &gm,
-            RecipientClass::Crew,
+            RecipientClass::GroundCrew,
             "crew_ground_power_on_24k",
         );
         assert!(
@@ -444,7 +444,7 @@ mod vosk_integration {
         let result = recognize_wav_chunked(
             &mut orch,
             &gm,
-            RecipientClass::Crew,
+            RecipientClass::GroundCrew,
             "crew_request_refueling_jet_fuel_24k",
         );
         // The ideal outcome is DispatchedWithParameter, but we accept several
@@ -506,8 +506,14 @@ mod vosk_integration {
         let parser_senders: Vec<String> =
             parser_known_senders.iter().map(|s| s.to_string()).collect();
 
+        use crate::core::speech::addressing_policy::UtteranceTemplate;
+        let all_templates = vec![
+            UtteranceTemplate::Message,
+            UtteranceTemplate::RecipientMessage,
+            UtteranceTemplate::RecipientSenderMessage,
+        ];
         let grammar_json =
-            build_radio_session_grammar_json(&messages, &grammar_recipients, &grammar_senders);
+            build_radio_session_grammar_json(&messages, &grammar_recipients, &grammar_senders, &all_templates);
         let parser_config = CommandParserConfig {
             known_recipients: parser_recipients,
             known_senders: parser_senders,

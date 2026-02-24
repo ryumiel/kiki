@@ -388,7 +388,7 @@ pub fn run_intents(
             .map(|i| {
                 json!({
                     "id": i.id,
-                    "category": category_display_label(i.category.as_deref().unwrap_or("")),
+                    "category": category_display_label(i.routing_category.as_deref().unwrap_or("")),
                     "description": i.description,
                     "recipient_type": i.recipient_type,
                     "cooldown_seconds": i.cooldown_seconds,
@@ -455,7 +455,7 @@ fn group_intents_by_category<'a>(
     let mut map: BTreeMap<String, Vec<&IntentEntry>> = BTreeMap::new();
 
     for intent in intents {
-        let label = category_display_label(intent.category.as_deref().unwrap_or("other"));
+        let label = category_display_label(intent.routing_category.as_deref().unwrap_or("other"));
         map.entry(label).or_default().push(intent);
     }
 

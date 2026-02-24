@@ -1,5 +1,6 @@
 {
   "recipient_class": "Flight",
+  "routing_category": "wingman",
   "intents": [
     {
       "id": "COMMS.FLIGHT_30LEFTGO",
@@ -8,8 +9,7 @@
         "check left",
         "thirty left go"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnLeft30",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnLeft30"
     },
     {
       "id": "COMMS.FLIGHT_30RIGHTGO",
@@ -18,8 +18,7 @@
         "check right",
         "thirty right go"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnRight30",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnRight30"
     },
     {
       "id": "COMMS.FLIGHT_45LEFTGO",
@@ -27,8 +26,7 @@
       "phrases": [
         "forty fife left go"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnLeft45",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnLeft45"
     },
     {
       "id": "COMMS.FLIGHT_45RIGHTGO",
@@ -36,8 +34,7 @@
       "phrases": [
         "forty fife right go"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnRight45",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnRight45"
     },
     {
       "id": "COMMS.FLIGHT_60LEFTGO",
@@ -45,8 +42,7 @@
       "phrases": [
         "sixty left go"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnLeft60",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnLeft60"
     },
     {
       "id": "COMMS.FLIGHT_60RIGHTGO",
@@ -54,8 +50,7 @@
       "phrases": [
         "sixty right go"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnRight60",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnRight60"
     },
     {
       "id": "COMMS.FLIGHT_90LEFTGO",
@@ -64,8 +59,7 @@
         "ninety left go",
         "tac left"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnLeft90",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnLeft90"
     },
     {
       "id": "COMMS.FLIGHT_90RIGHTGO",
@@ -74,8 +68,7 @@
         "ninety right go",
         "tac right"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnRight90",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnRight90"
     },
     {
       "id": "COMMS.FLIGHT_ANCHOR_AT_POINT",
@@ -83,8 +76,7 @@
       "phrases": [
         "reference point"
       ],
-      "vaicom_slug": "wMsgLeaderFlyAndOrbitAtPoint",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderFlyAndOrbitAtPoint"
     },
     {
       "id": "COMMS.FLIGHT_ANCHOR_AT_SPI",
@@ -92,8 +84,7 @@
       "phrases": [
         "reference my spree"
       ],
-      "vaicom_slug": "wMsgLeaderFlyAndOrbitAtSPI",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderFlyAndOrbitAtSPI"
     },
     {
       "id": "COMMS.FLIGHT_ANCHOR_AT_STEERPOINT",
@@ -101,8 +92,7 @@
       "phrases": [
         "reference my steer point"
       ],
-      "vaicom_slug": "wMsgLeaderFlyAndOrbitAtSteerPoint",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderFlyAndOrbitAtSteerPoint"
     },
     {
       "id": "COMMS.FLIGHT_ANCHOR_HERE",
@@ -111,8 +101,7 @@
         "anchor here",
         "hold position"
       ],
-      "vaicom_slug": "wMsgLeaderAnchorHere",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderAnchorHere"
     },
     {
       "id": "COMMS.FLIGHT_BREAK_HIGH",
@@ -120,8 +109,7 @@
       "phrases": [
         "break high"
       ],
-      "vaicom_slug": "wMsgLeaderBreakHigh",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderBreakHigh"
     },
     {
       "id": "COMMS.FLIGHT_BREAK_LEFT",
@@ -129,8 +117,7 @@
       "phrases": [
         "break left"
       ],
-      "vaicom_slug": "wMsgLeaderBreakLeft",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderBreakLeft"
     },
     {
       "id": "COMMS.FLIGHT_BREAK_LOW",
@@ -138,8 +125,7 @@
       "phrases": [
         "break low"
       ],
-      "vaicom_slug": "wMsgLeaderBreakLow",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderBreakLow"
     },
     {
       "id": "COMMS.FLIGHT_BREAK_RIGHT",
@@ -147,8 +133,7 @@
       "phrases": [
         "break right"
       ],
-      "vaicom_slug": "wMsgLeaderBreakRight",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderBreakRight"
     },
     {
       "id": "COMMS.FLIGHT_CLEAR_LEFT",
@@ -157,8 +142,7 @@
         "clear left",
         "clear port"
       ],
-      "vaicom_slug": "wMsgLeaderClearLeft",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderClearLeft"
     },
     {
       "id": "COMMS.FLIGHT_CLEAR_RIGHT",
@@ -167,8 +151,7 @@
         "clear right",
         "clear starboard"
       ],
-      "vaicom_slug": "wMsgLeaderClearRight",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderClearRight"
     },
     {
       "id": "COMMS.FLIGHT_CLOSEUP",
@@ -176,8 +159,7 @@
       "phrases": [
         "close up go"
       ],
-      "vaicom_slug": "wMsgLeaderCloseUp",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderCloseUp"
     },
     {
       "id": "COMMS.FLIGHT_CLOSE_FORMATION",
@@ -188,8 +170,7 @@
         "keep it tight",
         "move closer"
       ],
-      "vaicom_slug": "wMsgLeaderCloseFormation",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderCloseFormation"
     },
     {
       "id": "COMMS.FLIGHT_CLOSE_GROUP_FORMATION",
@@ -197,8 +178,7 @@
       "phrases": [
         "close group"
       ],
-      "vaicom_slug": "wMsgLeaderCloseGroupFormation",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderCloseGroupFormation"
     },
     {
       "id": "COMMS.FLIGHT_COMPLETE_AND_REJOIN",
@@ -206,8 +186,7 @@
       "phrases": [
         "complete and rejoin"
       ],
-      "vaicom_slug": "wMsgLeaderFulfilTheTaskAndJoinUp",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderFulfilTheTaskAndJoinUp"
     },
     {
       "id": "COMMS.FLIGHT_COMPLETE_AND_RTB",
@@ -215,8 +194,7 @@
       "phrases": [
         "complete and r t b"
       ],
-      "vaicom_slug": "wMsgLeaderFulfilTheTaskAndReturnToBase",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderFulfilTheTaskAndReturnToBase"
     },
     {
       "id": "COMMS.FLIGHT_COVER_ME",
@@ -224,8 +202,7 @@
       "phrases": [
         "cover me"
       ],
-      "vaicom_slug": "wMsgLeaderCoverMe",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderCoverMe"
     },
     {
       "id": "COMMS.FLIGHT_DATALINK_TARGETS_BY_TYPE",
@@ -233,8 +210,7 @@
       "phrases": [
         "data link targets by type"
       ],
-      "vaicom_slug": "wMsgLeaderEngageDlinkTargetsByType",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageDlinkTargetsByType"
     },
     {
       "id": "COMMS.FLIGHT_DATALINK_TARGET_BY_TYPE",
@@ -242,8 +218,7 @@
       "phrases": [
         "data link target by type"
       ],
-      "vaicom_slug": "wMsgLeaderEngageDlinkTargetByType",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageDlinkTargetByType"
     },
     {
       "id": "COMMS.FLIGHT_ECM_OFF",
@@ -252,8 +227,7 @@
         "ecm off",
         "music off"
       ],
-      "vaicom_slug": "wMsgLeaderDisturberOff",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderDisturberOff"
     },
     {
       "id": "COMMS.FLIGHT_ECM_ON",
@@ -262,8 +236,7 @@
         "ecm on",
         "music on"
       ],
-      "vaicom_slug": "wMsgLeaderDisturberOn",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderDisturberOn"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_AIR_DEFENSES",
@@ -275,8 +248,7 @@
         "sam",
         "sams"
       ],
-      "vaicom_slug": "wMsgLeaderEngageAirDefenses",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageAirDefenses"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_ARMOR",
@@ -287,8 +259,7 @@
         "movers",
         "tanks"
       ],
-      "vaicom_slug": "wMsgLeaderEngageArmor",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageArmor"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_ARTILLERY",
@@ -296,8 +267,7 @@
       "phrases": [
         "artillery"
       ],
-      "vaicom_slug": "wMsgLeaderEngageArtillery",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageArtillery"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_BANDITS",
@@ -312,8 +282,7 @@
         "outlaw",
         "outlaws"
       ],
-      "vaicom_slug": "wMsgLeaderEngageBandits",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageBandits"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_DATALINK_TARGET",
@@ -321,8 +290,7 @@
       "phrases": [
         "data link target"
       ],
-      "vaicom_slug": "wMsgLeaderEngageDlinkTarget",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageDlinkTarget"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_DATALINK_TARGETS",
@@ -330,8 +298,7 @@
       "phrases": [
         "data link targets"
       ],
-      "vaicom_slug": "wMsgLeaderEngageDlinkTargets",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageDlinkTargets"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_GROUND_TARGETS",
@@ -341,8 +308,7 @@
         "ground targets",
         "group"
       ],
-      "vaicom_slug": "wMsgLeaderEngageGroundTargets",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageGroundTargets"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_INFANTRY",
@@ -352,8 +318,7 @@
         "soldiers",
         "troops"
       ],
-      "vaicom_slug": "wMsgLeaderEngageInfantry",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageInfantry"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_MY_ENEMY",
@@ -362,8 +327,7 @@
         "clear my six",
         "my enemy"
       ],
-      "vaicom_slug": "wMsgLeaderMyEnemyAttack",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderMyEnemyAttack"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_MY_TARGET",
@@ -372,8 +336,7 @@
         "my contact",
         "my target"
       ],
-      "vaicom_slug": "wMsgLeaderEngageMyTarget",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageMyTarget"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_SHIPS",
@@ -386,8 +349,7 @@
         "vessel",
         "vessels"
       ],
-      "vaicom_slug": "wMsgLeaderEngageNavalTargets",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageNavalTargets"
     },
     {
       "id": "COMMS.FLIGHT_ENGAGE_UTILITY_VEHICLES",
@@ -398,8 +360,7 @@
         "utility",
         "vehicles"
       ],
-      "vaicom_slug": "wMsgLeaderEngageUtilityVehicles",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageUtilityVehicles"
     },
     {
       "id": "COMMS.FLIGHT_FENCE_IN",
@@ -407,8 +368,7 @@
       "phrases": [
         "fence in"
       ],
-      "vaicom_slug": "wMsgLeaderFenceIn",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderFenceIn"
     },
     {
       "id": "COMMS.FLIGHT_FENCE_OUT",
@@ -416,8 +376,7 @@
       "phrases": [
         "fence out"
       ],
-      "vaicom_slug": "wMsgLeaderFenceOut",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderFenceOut"
     },
     {
       "id": "COMMS.FLIGHT_FLY_ROUTE",
@@ -426,8 +385,7 @@
         "continue",
         "fly route"
       ],
-      "vaicom_slug": "wMsgLeaderFlyRoute",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderFlyRoute"
     },
     {
       "id": "COMMS.FLIGHT_FLY_TO_TANKER",
@@ -436,8 +394,7 @@
         "go to tanker",
         "head to the tanker"
       ],
-      "vaicom_slug": "wMsgLeaderGoRefueling",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderGoRefueling"
     },
     {
       "id": "COMMS.FLIGHT_GO_ECHELON_LEFT",
@@ -446,8 +403,7 @@
         "go echelon left",
         "go port"
       ],
-      "vaicom_slug": "wMsgLeaderEchelonLeft",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEchelonLeft"
     },
     {
       "id": "COMMS.FLIGHT_GO_ECHELON_RIGHT",
@@ -456,8 +412,7 @@
         "go echelon right",
         "go starboard"
       ],
-      "vaicom_slug": "wMsgLeaderEchelonRight",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEchelonRight"
     },
     {
       "id": "COMMS.FLIGHT_GO_FINGER_FOUR",
@@ -465,8 +420,7 @@
       "phrases": [
         "go finger fore"
       ],
-      "vaicom_slug": "wMsgLeaderFingerFour",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderFingerFour"
     },
     {
       "id": "COMMS.FLIGHT_GO_LINE_ABREAST",
@@ -474,8 +428,7 @@
       "phrases": [
         "go line abreast"
       ],
-      "vaicom_slug": "wMsgLeaderLineAbreast",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderLineAbreast"
     },
     {
       "id": "COMMS.FLIGHT_GO_SPREAD_FOUR",
@@ -483,8 +436,7 @@
       "phrases": [
         "go spread fore"
       ],
-      "vaicom_slug": "wMsgLeaderSpreadFour",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderSpreadFour"
     },
     {
       "id": "COMMS.FLIGHT_GO_TRAIL",
@@ -492,8 +444,7 @@
       "phrases": [
         "go trail"
       ],
-      "vaicom_slug": "wMsgLeaderGoTrail",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderGoTrail"
     },
     {
       "id": "COMMS.FLIGHT_GO_WEDGE",
@@ -501,8 +452,7 @@
       "phrases": [
         "go wedge"
       ],
-      "vaicom_slug": "wMsgLeaderWedge",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderWedge"
     },
     {
       "id": "COMMS.FLIGHT_HEADINGE",
@@ -511,8 +461,7 @@
         "flow east",
         "heading east go"
       ],
-      "vaicom_slug": "wMsgLeaderHeading090",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHeading090"
     },
     {
       "id": "COMMS.FLIGHT_HEADINGN",
@@ -521,8 +470,7 @@
         "flow north",
         "heading north go"
       ],
-      "vaicom_slug": "wMsgLeaderHeading000",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHeading000"
     },
     {
       "id": "COMMS.FLIGHT_HEADINGNE",
@@ -531,8 +479,7 @@
         "flow north east",
         "heading north east go"
       ],
-      "vaicom_slug": "wMsgLeaderHeading045",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHeading045"
     },
     {
       "id": "COMMS.FLIGHT_HEADINGNW",
@@ -541,8 +488,7 @@
         "flow north west",
         "heading north west go"
       ],
-      "vaicom_slug": "wMsgLeaderHeading315",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHeading315"
     },
     {
       "id": "COMMS.FLIGHT_HEADINGS",
@@ -551,8 +497,7 @@
         "flow south",
         "heading south go"
       ],
-      "vaicom_slug": "wMsgLeaderHeading180",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHeading180"
     },
     {
       "id": "COMMS.FLIGHT_HEADINGSE",
@@ -561,8 +506,7 @@
         "flow south east",
         "heading south east go"
       ],
-      "vaicom_slug": "wMsgLeaderHeading135",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHeading135"
     },
     {
       "id": "COMMS.FLIGHT_HEADINGSW",
@@ -571,8 +515,7 @@
         "flow south west",
         "heading south west go"
       ],
-      "vaicom_slug": "wMsgLeaderHeading225",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHeading225"
     },
     {
       "id": "COMMS.FLIGHT_HEADINGW",
@@ -581,8 +524,7 @@
         "flow west go",
         "heading west go"
       ],
-      "vaicom_slug": "wMsgLeaderHeading270",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHeading270"
     },
     {
       "id": "COMMS.FLIGHT_HELO_GO_COMBAT",
@@ -590,8 +532,7 @@
       "phrases": [
         "go combat"
       ],
-      "vaicom_slug": "wMsgLeaderHelGoCombat",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHelGoCombat"
     },
     {
       "id": "COMMS.FLIGHT_HELO_GO_CRUISE",
@@ -599,8 +540,7 @@
       "phrases": [
         "go cruise"
       ],
-      "vaicom_slug": "wMsgLeaderHelGoCruise",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHelGoCruise"
     },
     {
       "id": "COMMS.FLIGHT_HELO_GO_ECHELON",
@@ -608,8 +548,7 @@
       "phrases": [
         "hilo go echelon"
       ],
-      "vaicom_slug": "wMsgLeaderHelGoEchelon",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHelGoEchelon"
     },
     {
       "id": "COMMS.FLIGHT_HELO_GO_HEAVY",
@@ -617,8 +556,7 @@
       "phrases": [
         "go heavy"
       ],
-      "vaicom_slug": "wMsgLeaderHelGoHeavy",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHelGoHeavy"
     },
     {
       "id": "COMMS.FLIGHT_HELO_GO_LEFT",
@@ -626,8 +564,7 @@
       "phrases": [
         "go hilo left"
       ],
-      "vaicom_slug": "wMsgLeaderHelGoLeft",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHelGoLeft"
     },
     {
       "id": "COMMS.FLIGHT_HELO_GO_OVERWATCH",
@@ -635,8 +572,7 @@
       "phrases": [
         "go overwatch"
       ],
-      "vaicom_slug": "wMsgLeaderHelGoOverwatch",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHelGoOverwatch"
     },
     {
       "id": "COMMS.FLIGHT_HELO_GO_RIGHT",
@@ -644,8 +580,7 @@
       "phrases": [
         "go hilo right"
       ],
-      "vaicom_slug": "wMsgLeaderHelGoRight",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHelGoRight"
     },
     {
       "id": "COMMS.FLIGHT_HELO_GO_SPREAD",
@@ -653,8 +588,7 @@
       "phrases": [
         "hilo go spread"
       ],
-      "vaicom_slug": "wMsgLeaderHelGoSpread",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHelGoSpread"
     },
     {
       "id": "COMMS.FLIGHT_HELO_GO_TIGHT",
@@ -662,8 +596,7 @@
       "phrases": [
         "go hilo tight"
       ],
-      "vaicom_slug": "wMsgLeaderHelGoTight",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHelGoTight"
     },
     {
       "id": "COMMS.FLIGHT_HELO_GO_TRAIL",
@@ -671,8 +604,7 @@
       "phrases": [
         "hilo go trail"
       ],
-      "vaicom_slug": "wMsgLeaderHelGoTrail",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderHelGoTrail"
     },
     {
       "id": "COMMS.FLIGHT_JETTISON_WEAPONS",
@@ -680,8 +612,7 @@
       "phrases": [
         "jettison stores"
       ],
-      "vaicom_slug": "wMsgLeaderJettisonWeapons",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderJettisonWeapons"
     },
     {
       "id": "COMMS.FLIGHT_JOIN_UP",
@@ -691,8 +622,7 @@
         "join up",
         "rejoin"
       ],
-      "vaicom_slug": "wMsgLeaderJoinUp",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderJoinUp"
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_10_MILES",
@@ -701,8 +631,7 @@
         "kick out to one zero miles",
         "recon one zero miles"
       ],
-      "vaicom_slug": "wMsgLeaderMakeRecon",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderMakeRecon"
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_1_MILE",
@@ -711,8 +640,7 @@
         "kick out to one mile",
         "recon one mile"
       ],
-      "vaicom_slug": "wMsgLeaderMakeRecon",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderMakeRecon"
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_2_MILES",
@@ -721,8 +649,7 @@
         "kick out to two miles",
         "recon two miles"
       ],
-      "vaicom_slug": "wMsgLeaderMakeRecon",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderMakeRecon"
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_3_MILES",
@@ -731,8 +658,7 @@
         "kick out to tree miles",
         "recon tree miles"
       ],
-      "vaicom_slug": "wMsgLeaderMakeRecon",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderMakeRecon"
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_5_MILES",
@@ -741,8 +667,7 @@
         "kick out to fife miles",
         "recon fife miles"
       ],
-      "vaicom_slug": "wMsgLeaderMakeRecon",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderMakeRecon"
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_8_MILES",
@@ -751,8 +676,7 @@
         "kick out to eight miles",
         "recon eight miles"
       ],
-      "vaicom_slug": "wMsgLeaderMakeRecon",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderMakeRecon"
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_AT_POINT",
@@ -760,8 +684,7 @@
       "phrases": [
         "check my spree"
       ],
-      "vaicom_slug": "wMsgLeaderMakeReconAtPoint",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderMakeReconAtPoint"
     },
     {
       "id": "COMMS.FLIGHT_OPEN_FORMATION",
@@ -772,8 +695,7 @@
         "open up",
         "spread out"
       ],
-      "vaicom_slug": "wMsgLeaderOpenFormation",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderOpenFormation"
     },
     {
       "id": "COMMS.FLIGHT_OUT",
@@ -782,8 +704,7 @@
         "off cold",
         "out cold"
       ],
-      "vaicom_slug": "wMsgLeaderOut",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderOut"
     },
     {
       "id": "COMMS.FLIGHT_PINCER_HIGH",
@@ -791,8 +712,7 @@
       "phrases": [
         "pincer high"
       ],
-      "vaicom_slug": "wMsgLeaderPincerHigh",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderPincerHigh"
     },
     {
       "id": "COMMS.FLIGHT_PINCER_LEFT",
@@ -800,8 +720,7 @@
       "phrases": [
         "pincer left"
       ],
-      "vaicom_slug": "wMsgLeaderPincerLeft",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderPincerLeft"
     },
     {
       "id": "COMMS.FLIGHT_PINCER_LOW",
@@ -809,8 +728,7 @@
       "phrases": [
         "pincer low"
       ],
-      "vaicom_slug": "wMsgLeaderPincerLow",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderPincerLow"
     },
     {
       "id": "COMMS.FLIGHT_PINCER_RIGHT",
@@ -818,8 +736,7 @@
       "phrases": [
         "pincer right"
       ],
-      "vaicom_slug": "wMsgLeaderPincerRight",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderPincerRight"
     },
     {
       "id": "COMMS.FLIGHT_PUMP",
@@ -827,8 +744,7 @@
       "phrases": [
         "pump"
       ],
-      "vaicom_slug": "wMsgLeaderPump",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderPump"
     },
     {
       "id": "COMMS.FLIGHT_RADAR_OFF",
@@ -836,8 +752,7 @@
       "phrases": [
         "radar off"
       ],
-      "vaicom_slug": "wMsgLeaderRadarOff",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderRadarOff"
     },
     {
       "id": "COMMS.FLIGHT_RADAR_ON",
@@ -845,8 +760,7 @@
       "phrases": [
         "radar on"
       ],
-      "vaicom_slug": "wMsgLeaderRadarOn",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderRadarOn"
     },
     {
       "id": "COMMS.FLIGHT_RADIO_CHECK",
@@ -855,8 +769,7 @@
         "heads up",
         "radio check"
       ],
-      "vaicom_slug": "wMsgLeaderFlightCheckIn",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderFlightCheckIn"
     },
     {
       "id": "COMMS.FLIGHT_RAY_TARGET",
@@ -864,8 +777,7 @@
       "phrases": [
         "ray target"
       ],
-      "vaicom_slug": "wMsgLeaderRayTarget",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderRayTarget"
     },
     {
       "id": "COMMS.FLIGHT_RETURN_TO_BASE",
@@ -875,8 +787,7 @@
         "return to base",
         "r t b"
       ],
-      "vaicom_slug": "wMsgLeaderReturnToBase",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderReturnToBase"
     },
     {
       "id": "COMMS.FLIGHT_ROTATEGO",
@@ -885,8 +796,7 @@
         "cross turn",
         "rotate go"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnRotate180",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnRotate180"
     },
     {
       "id": "COMMS.FLIGHT_SHACKLEGO",
@@ -894,8 +804,7 @@
       "phrases": [
         "shackle go"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnShackle",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnShackle"
     },
     {
       "id": "COMMS.FLIGHT_SMOKE_OFF",
@@ -903,8 +812,7 @@
       "phrases": [
         "smoke off"
       ],
-      "vaicom_slug": "wMsgLeaderSmokeOff",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderSmokeOff"
     },
     {
       "id": "COMMS.FLIGHT_SMOKE_ON",
@@ -912,8 +820,7 @@
       "phrases": [
         "smoke on"
       ],
-      "vaicom_slug": "wMsgLeaderSmokeOn",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderSmokeOn"
     },
     {
       "id": "COMMS.FLIGHT_TURNABOUTLEFTGO",
@@ -923,8 +830,7 @@
         "in place left",
         "turnabout left go"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnLeft180",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnLeft180"
     },
     {
       "id": "COMMS.FLIGHT_TURNABOUTRIGHTGO",
@@ -934,8 +840,7 @@
         "in place right",
         "turnabout right go"
       ],
-      "vaicom_slug": "wMsgLeaderTacTurnRight180",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderTacTurnRight180"
     },
     {
       "id": "COMMS.FLIGHT_WIDEN",
@@ -945,8 +850,7 @@
         "kick out",
         "widen out go"
       ],
-      "vaicom_slug": "wMsgLeaderWiden",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderWiden"
     },
     {
       "id": "COMMS.WINGMAN_ATTACK",
@@ -955,8 +859,7 @@
         "wingman attack",
         "engage my target"
       ],
-      "vaicom_slug": "wMsgLeaderEngageMyTarget",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderEngageMyTarget"
     },
     {
       "id": "COMMS.WINGMAN_COVER",
@@ -965,8 +868,7 @@
         "wingman cover",
         "got my back"
       ],
-      "vaicom_slug": "wMsgLeaderCoverMe",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderCoverMe"
     },
     {
       "id": "COMMS.WINGMAN_REJOIN",
@@ -975,8 +877,7 @@
         "wingman rejoin",
         "form up"
       ],
-      "vaicom_slug": "wMsgLeaderRejoin",
-      "category": "wingman"
+      "vaicom_slug": "wMsgLeaderRejoin"
     }
   ]
 }

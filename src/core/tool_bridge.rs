@@ -105,7 +105,7 @@ impl ToolBridge {
 
         let input = resolve_input_source(request, ctx);
 
-        if intent.category.as_deref() == Some("ground") {
+        if intent.routing_category.as_deref() == Some("ground") {
             if input != InputSource::Ics {
                 return Some("WRONG_INPUT".to_string());
             }
@@ -144,7 +144,7 @@ impl ToolBridge {
             None => return Some("RECIPIENT_NOT_AVAILABLE".to_string()),
         };
 
-        if !is_category_compatible(intent.category.as_deref(), recipient_category) {
+        if !is_category_compatible(intent.routing_category.as_deref(), recipient_category) {
             return Some("RECIPIENT_MISMATCH".to_string());
         }
 
@@ -169,7 +169,7 @@ impl ToolBridge {
         let compatible = ctx
             .recipients_on_active_freq
             .iter()
-            .any(|(_, category)| is_category_compatible(intent.category.as_deref(), category));
+            .any(|(_, category)| is_category_compatible(intent.routing_category.as_deref(), category));
 
         if !compatible {
             return Some("RECIPIENT_MISMATCH".to_string());

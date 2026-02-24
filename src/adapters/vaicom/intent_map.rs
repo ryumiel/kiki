@@ -373,7 +373,7 @@ pub fn command_insert_and_parameters(
     intent_id: &str,
     category: CommIntentCategory,
 ) -> (bool, Vec<serde_json::Value>) {
-    if category != CommIntentCategory::Ground {
+    if category != CommIntentCategory::Ground && category != CommIntentCategory::Jester {
         return (true, vec![]);
     }
 

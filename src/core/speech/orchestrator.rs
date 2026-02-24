@@ -154,6 +154,11 @@ impl RecognitionOrchestrator {
         self.recipient_resolver.all_tokens()
     }
 
+    /// Access the underlying recipient resolver for class-specific token lookups.
+    pub fn resolver(&self) -> &RecipientResolver {
+        &self.recipient_resolver
+    }
+
     pub async fn on_ptt_start_async(
         &mut self,
         recipient_class: RecipientClass,
@@ -1242,7 +1247,7 @@ mod tests {
 
         let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
-            .on_ptt_start(RecipientClass::Crew, "[]".to_string())
+            .on_ptt_start(RecipientClass::GroundCrew, "[]".to_string())
             .expect("session should start");
         orchestrator.on_audio_chunk_24k(&[]);
 

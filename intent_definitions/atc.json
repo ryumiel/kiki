@@ -1,122 +1,106 @@
 {
   "recipient_class": "ATC",
+  "routing_category": "atc",
   "intents": [
     {
       "id": "COMMS.ATC_ABORT_INBOUND",
       "description": "Abort inbound approach",
-      "category": "atc",
       "phrases": ["abort inbound", "cancel approach"],
       "vaicom_slug": "wMsgLeaderAbortInbound"
     },
     {
       "id": "COMMS.ATC_ABORT_TAKEOFF",
       "description": "Abort takeoff",
-      "category": "atc",
       "phrases": ["abort takeoff", "cancel departure"],
       "vaicom_slug": "wMsgLeaderAbortTakeoff"
     },
     {
       "id": "COMMS.ATC_APPROACH_INSTRUMENT",
       "description": "Request instrument approach",
-      "category": "atc",
       "phrases": ["instrument approach"],
       "vaicom_slug": "wMsgLeaderApproachInstrument"
     },
     {
       "id": "COMMS.ATC_APPROACH_OVERHEAD",
       "description": "Request overhead approach",
-      "category": "atc",
       "phrases": ["overhead approach"],
       "vaicom_slug": "wMsgLeaderApproachOverhead"
     },
     {
       "id": "COMMS.ATC_APPROACH_STRAIGHT",
       "description": "Request straight-in approach",
-      "category": "atc",
       "phrases": ["straight approach"],
       "vaicom_slug": "wMsgLeaderApproachStraight"
     },
     {
       "id": "COMMS.ATC_INBOUND",
       "description": "Inbound to airfield",
-      "category": "atc",
       "phrases": ["inbound", "inbound for landing"],
       "vaicom_slug": "wMsgLeaderInbound"
     },
     {
       "id": "COMMS.ATC_INBOUND_STRAIGHT",
       "description": "Inbound straight-in approach",
-      "category": "atc",
       "phrases": ["inbound straight"],
       "vaicom_slug": "wMsgLeaderInboundStraight"
     },
     {
       "id": "COMMS.ATC_REQUEST_AZIMUTH",
       "description": "Request azimuth to airfield",
-      "category": "atc",
       "phrases": ["directions to final", "request vector", "vectors to final"],
       "vaicom_slug": "wMsgLeaderRequestAzimuth"
     },
     {
       "id": "COMMS.ATC_REQUEST_ENGINES_LAUNCH",
       "description": "Request engine start clearance",
-      "category": "atc",
       "phrases": ["request engines start", "request startup"],
       "vaicom_slug": "wMsgLeaderRequestEnginesLaunch"
     },
     {
       "id": "COMMS.ATC_REQUEST_ENGINES_START",
       "description": "Request engines start",
-      "category": "atc",
       "phrases": ["start engines", "engine start"],
       "vaicom_slug": "wMsgLeaderRequestEnginesLaunch"
     },
     {
       "id": "COMMS.ATC_REQUEST_HOVER",
       "description": "Request hover",
-      "category": "atc",
       "phrases": ["request hover"],
       "vaicom_slug": "wMsgLeaderRequestControlHover"
     },
     {
       "id": "COMMS.ATC_REQUEST_LANDING",
       "description": "Request landing clearance",
-      "category": "atc",
       "phrases": ["request landing"],
       "vaicom_slug": "wMsgLeaderRequestLanding"
     },
     {
       "id": "COMMS.ATC_REQUEST_TAKEOFF",
       "description": "Request takeoff clearance",
-      "category": "atc",
       "phrases": ["ready for departure", "ready for takeoff", "request departure", "request takeoff"],
       "vaicom_slug": "wMsgLeaderRequestTakeOff"
     },
     {
       "id": "COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF",
       "description": "Request taxi for takeoff",
-      "category": "atc",
       "phrases": ["taxi for departure", "ready to taxi"],
       "vaicom_slug": "wMsgLeaderRequestTaxiForTakeoff"
     },
     {
       "id": "COMMS.ATC_REQUEST_TAXI_TO_PARKING",
       "description": "Request taxi to parking",
-      "category": "atc",
       "phrases": ["for parking stand", "request taxi to parking"],
       "vaicom_slug": "wMsgLeaderRequestTaxiToParking"
     },
     {
       "id": "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY",
       "description": "Request taxi to runway",
-      "category": "atc",
       "phrases": ["request taxi for takeoff", "request taxi to runway", "taxi clearance"],
       "vaicom_slug": "wMsgLeaderRequestTaxiToRunway"
     },
     {
       "id": "COMMS.ATC_TOWER_REQUEST_TAKEOFF",
       "description": "Tower request takeoff clearance",
-      "category": "atc",
       "phrases": ["ready", "tower request takeoff"],
       "vaicom_slug": "wMsgLeaderTowerRequestTakeOff"
     }

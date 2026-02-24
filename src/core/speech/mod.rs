@@ -4,6 +4,7 @@
 //! It provides a trait-based interface that allows pluggable recognition backends,
 //! along with all necessary types for audio input, session management, and recognition outcomes.
 
+pub mod addressing_policy;
 pub mod audio_buffer;
 pub mod actor;
 pub mod callsign;
@@ -44,21 +45,16 @@ pub enum RecipientClass {
     Tanker,
     /// Flight — wingman/flight lead communication
     Flight,
-    /// Crew — internal cockpit crew (RIO, WSO)
-    Crew,
+    /// GroundCrew — ground crew and support personnel
+    GroundCrew,
+    /// Jester — AI RIO/WSO backseat crew (F-14 Jester, etc.)
+    Jester,
     /// JTAC — Joint Terminal Attack Controller
     JTAC,
-    /// Ground — ground crew and support personnel (future use)
-    Ground,
 }
 
 impl RecipientClass {
     /// Map a VAICOM category string to a RecipientClass for grammar selection.
-    ///
-    /// Note: "Ground" maps to `Crew` here because the VAICOM category system
-    /// treats ground crew as a sub-type of crew for grammar selection purposes.
-    /// The `RecipientClass::Ground` variant is used separately by the
-    /// `RecipientResolver` for structured command parsing.
     pub fn from_category(category: &str) -> Option<RecipientClass> {
         match category {
             "ATC" => Some(RecipientClass::ATC),
@@ -66,7 +62,8 @@ impl RecipientClass {
             "AWACS" => Some(RecipientClass::AWACS),
             "Tanker" => Some(RecipientClass::Tanker),
             "Wingman" | "Flight" => Some(RecipientClass::Flight),
-            "Ground" | "Crew" => Some(RecipientClass::Crew),
+            "Ground" | "Crew" | "GroundCrew" => Some(RecipientClass::GroundCrew),
+            "Jester" => Some(RecipientClass::Jester),
             "JTAC" | "Jtac" => Some(RecipientClass::JTAC),
             _ => None,
         }
@@ -81,9 +78,9 @@ impl fmt::Display for RecipientClass {
             RecipientClass::AWACS => write!(f, "AWACS"),
             RecipientClass::Tanker => write!(f, "Tanker"),
             RecipientClass::Flight => write!(f, "Flight"),
-            RecipientClass::Crew => write!(f, "Crew"),
+            RecipientClass::GroundCrew => write!(f, "GroundCrew"),
+            RecipientClass::Jester => write!(f, "Jester"),
             RecipientClass::JTAC => write!(f, "JTAC"),
-            RecipientClass::Ground => write!(f, "Ground"),
         }
     }
 }
@@ -312,7 +309,8 @@ mod tests {
         assert_eq!(RecipientClass::AWACS.to_string(), "AWACS");
         assert_eq!(RecipientClass::Tanker.to_string(), "Tanker");
         assert_eq!(RecipientClass::Flight.to_string(), "Flight");
-        assert_eq!(RecipientClass::Crew.to_string(), "Crew");
+        assert_eq!(RecipientClass::GroundCrew.to_string(), "GroundCrew");
+        assert_eq!(RecipientClass::Jester.to_string(), "Jester");
         assert_eq!(RecipientClass::JTAC.to_string(), "JTAC");
     }
 
@@ -378,46 +376,20 @@ mod tests {
     }
 
     #[test]
-    fn test_recipient_class_all_seven_variants() {
+    fn test_recipient_class_all_eight_variants() {
         let all = [
             RecipientClass::ATC,
             RecipientClass::Carrier,
             RecipientClass::AWACS,
             RecipientClass::Tanker,
             RecipientClass::Flight,
-            RecipientClass::Crew,
+            RecipientClass::GroundCrew,
+            RecipientClass::Jester,
             RecipientClass::JTAC,
         ];
-        assert_eq!(all.len(), 7, "exactly 7 recipient classes must exist");
+        assert_eq!(all.len(), 8, "exactly 8 recipient classes must exist");
         let unique: std::collections::HashSet<RecipientClass> = all.iter().copied().collect();
-        assert_eq!(unique.len(), 7);
-    }
-
-    #[test]
-    fn test_recipient_class_no_jester_or_airio() {
-        // RecipientClass must NOT include Jester/AIRIO — those are handled
-        // by the VAICOM adapter, not the speech recognition grammar system.
-        let display_values: Vec<String> = [
-            RecipientClass::ATC,
-            RecipientClass::Carrier,
-            RecipientClass::AWACS,
-            RecipientClass::Tanker,
-            RecipientClass::Flight,
-            RecipientClass::Crew,
-            RecipientClass::JTAC,
-        ]
-        .iter()
-        .map(|c| c.to_string())
-        .collect();
-
-        assert!(
-            !display_values.iter().any(|s| s.contains("Jester")),
-            "Jester should not be a RecipientClass"
-        );
-        assert!(
-            !display_values.iter().any(|s| s.contains("AIRIO")),
-            "AIRIO should not be a RecipientClass"
-        );
+        assert_eq!(unique.len(), 8);
     }
 
     #[test]
@@ -490,14 +462,16 @@ mod tests {
         assert_eq!(RecipientClass::from_category("AWACS"), Some(RecipientClass::AWACS));
         assert_eq!(RecipientClass::from_category("Tanker"), Some(RecipientClass::Tanker));
         assert_eq!(RecipientClass::from_category("Flight"), Some(RecipientClass::Flight));
-        assert_eq!(RecipientClass::from_category("Crew"), Some(RecipientClass::Crew));
+        assert_eq!(RecipientClass::from_category("GroundCrew"), Some(RecipientClass::GroundCrew));
+        assert_eq!(RecipientClass::from_category("Jester"), Some(RecipientClass::Jester));
         assert_eq!(RecipientClass::from_category("JTAC"), Some(RecipientClass::JTAC));
     }
 
     #[test]
     fn test_from_category_aliases() {
         assert_eq!(RecipientClass::from_category("Wingman"), Some(RecipientClass::Flight));
-        assert_eq!(RecipientClass::from_category("Ground"), Some(RecipientClass::Crew));
+        assert_eq!(RecipientClass::from_category("Ground"), Some(RecipientClass::GroundCrew));
+        assert_eq!(RecipientClass::from_category("Crew"), Some(RecipientClass::GroundCrew));
         assert_eq!(RecipientClass::from_category("Jtac"), Some(RecipientClass::JTAC));
     }
 

@@ -16,6 +16,7 @@ pub fn category_to_reccat(category: CommIntentCategory) -> &'static str {
         CommIntentCategory::Carrier => "ATC",
         CommIntentCategory::Wingman => "Flight",
         CommIntentCategory::Ground => "Crew",
+        CommIntentCategory::Jester => "Crew",
         CommIntentCategory::Jtac => "JTAC",
     }
 }
@@ -35,13 +36,14 @@ pub fn find_intent_by_id(
         })?;
 
     // Parse category string to CommIntentCategory
-    let category = match entry.category.as_deref().unwrap_or("atc") {
+    let category = match entry.routing_category.as_deref().unwrap_or("atc") {
         "tanker" => CommIntentCategory::Tanker,
         "awacs" => CommIntentCategory::Awacs,
         "atc" => CommIntentCategory::Atc,
         "carrier" => CommIntentCategory::Carrier,
         "wingman" => CommIntentCategory::Wingman,
         "ground" => CommIntentCategory::Ground,
+        "jester" => CommIntentCategory::Jester,
         "jtac" => CommIntentCategory::Jtac,
         _ => CommIntentCategory::Atc,
     };
@@ -64,7 +66,7 @@ pub async fn execute_comm_intent(
     let (_, dcsid, wmsg_id) = mapping;
     let reccat = category_to_reccat(category);
 
-    if category != CommIntentCategory::Ground {
+    if category != CommIntentCategory::Ground && category != CommIntentCategory::Jester {
         if let Some(ref name) = recipient_name {
             let recipient = registry
                 .find_exact(name)
@@ -199,6 +201,7 @@ mod tests {
         assert_eq!(category_to_reccat(CommIntentCategory::Carrier), "ATC");
         assert_eq!(category_to_reccat(CommIntentCategory::Wingman), "Flight");
         assert_eq!(category_to_reccat(CommIntentCategory::Ground), "Crew");
+        assert_eq!(category_to_reccat(CommIntentCategory::Jester), "Crew");
     }
 
     #[test]
@@ -415,11 +418,11 @@ mod tests {
         let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
         for intent in catalog.get_all() {
             if intent.id.starts_with("COMMS.ATC_") {
-                // IntentEntry.category is Option<String>, so we check the string value
+                // IntentEntry.routing_category is Option<String>, so we check the string value
                 assert_eq!(
-                    intent.category.as_deref(),
+                    intent.routing_category.as_deref(),
                     Some("atc"),
-                    "ATC intent {} should have 'atc' category",
+                    "ATC intent {} should have 'atc' routing_category",
                     intent.id
                 );
             }

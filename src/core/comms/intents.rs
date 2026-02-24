@@ -6,5 +6,6 @@ pub enum CommIntentCategory {
     Carrier,
     Wingman,
     Ground,
+    Jester,
     Jtac,
 }

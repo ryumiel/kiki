@@ -238,9 +238,9 @@ pub fn list_wav_fixtures(state: State<AppState>, class: RecipientClass) -> Vec<W
         RecipientClass::ATC => "atc_",
         RecipientClass::AWACS => "awacs_",
         RecipientClass::Carrier => "carrier_",
-        RecipientClass::Crew => "crew_",
+        RecipientClass::GroundCrew => "ground_crew_",
         RecipientClass::Flight => "flight_",
-        RecipientClass::Ground => "ground_",
+        RecipientClass::Jester => "jester_",
         RecipientClass::JTAC => "jtac_",
         RecipientClass::Tanker => "tanker_",
     };

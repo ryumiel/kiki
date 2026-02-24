@@ -1,5 +1,6 @@
 {
-  "recipient_class": "Crew",
+  "recipient_class": "GroundCrew",
+  "routing_category": "ground",
   "intents": [
     {
       "id": "COMMS.GROUND_AIR_CONNECT",
@@ -9,8 +10,7 @@
         "connect air supply",
         "connect ground air"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleAir",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundToggleAir"
     },
     {
       "id": "COMMS.GROUND_AIR_DISCONNECT",
@@ -20,8 +20,7 @@
         "disconnect air supply",
         "pull the ground air"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleAir",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundToggleAir"
     },
     {
       "id": "COMMS.GROUND_APPLY_AIR",
@@ -31,8 +30,7 @@
         "external air on",
         "start valve open"
       ],
-      "vaicom_slug": "wMsgLeaderGroundApplyAir",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundApplyAir"
     },
     {
       "id": "COMMS.GROUND_CANOPY_CLOSE",
@@ -42,8 +40,7 @@
         "canopy close",
         "close the canopy"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleCanopy",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundToggleCanopy"
     },
     {
       "id": "COMMS.GROUND_CANOPY_OPEN",
@@ -53,8 +50,7 @@
         "canopy open",
         "open the canopy"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleCanopy",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundToggleCanopy"
     },
     {
       "id": "COMMS.GROUND_CANNON_RELOAD",
@@ -62,19 +58,16 @@
       "phrases": [
         "load cannon"
       ],
-      "vaicom_slug": "wMsgLeaderRequestCannonReloading",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderRequestCannonReloading"
     },
     {
       "id": "COMMS.GROUND_CAT_LAUNCH",
       "description": "Request catapult launch",
       "phrases": [
         "request launch",
-        "cat launch",
-        "crew request launch"
+        "cat launch"
       ],
-      "vaicom_slug": "wMsgLeaderGroundRequestLaunch",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundRequestLaunch"
     },
     {
       "id": "COMMS.GROUND_CHOCKS_PLACE",
@@ -85,8 +78,7 @@
         "place the wheel chock",
         "chock in"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks"
     },
     {
       "id": "COMMS.GROUND_CHOCKS_REMOVE",
@@ -98,8 +90,7 @@
         "chock out",
         "pull the chock"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundToggleWheelChocks"
     },
     {
       "id": "COMMS.GROUND_POWER_OFF",
@@ -110,8 +101,7 @@
         "external power off",
         "ground power off"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleElecPower",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundToggleElecPower"
     },
     {
       "id": "COMMS.GROUND_POWER_ON",
@@ -122,29 +112,25 @@
         "external power on",
         "ground power on"
       ],
-      "vaicom_slug": "wMsgLeaderGroundToggleElecPower",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundToggleElecPower"
     },
     {
       "id": "COMMS.GROUND_REARM",
       "description": "Request ground crew rearm aircraft",
       "phrases": [
         "request rearming",
-        "reload weapons",
-        "crew request rearming"
+        "reload weapons"
       ],
-      "vaicom_slug": "wMsgLeaderRequestRearming",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderRequestRearming"
     },
     {
       "id": "COMMS.GROUND_REFUEL",
       "description": "Request Refueling",
       "phrases": [
         "request refueling",
-        "crew refuel"
+        "refuel"
       ],
       "vaicom_slug": "wMsgLeaderRequestRefueling",
-      "category": "ground",
       "parameter_grammar": [
         "jet fuel",
         "diesel",
@@ -158,21 +144,17 @@
       "description": "Request ground crew repair aircraft",
       "phrases": [
         "request repair",
-        "repair aircraft",
-        "crew request repair"
+        "repair aircraft"
       ],
-      "vaicom_slug": "wMsgLeaderGroundRepair",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundRepair"
     },
     {
       "id": "COMMS.GROUND_SALUTE",
       "description": "Request ground crew salute",
       "phrases": [
-        "salute",
-        "crew salute"
+        "salute"
       ],
-      "vaicom_slug": "wMsgLeaderGroundGestureSalut",
-      "category": "ground"
+      "vaicom_slug": "wMsgLeaderGroundGestureSalut"
     }
   ]
 }

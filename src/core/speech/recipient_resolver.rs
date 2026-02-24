@@ -20,12 +20,14 @@ use crate::core::speech::RecipientClass;
 struct RecipientMapFile {
     callsigns: HashMap<String, RecipientClass>,
     role_tokens: HashMap<String, RecipientClass>,
+    nickname_tokens: HashMap<String, RecipientClass>,
     class_keywords: HashMap<String, RecipientClass>,
 }
 
 pub struct RecipientResolver {
     callsigns: HashMap<String, RecipientClass>,
     role_tokens: HashMap<String, RecipientClass>,
+    nickname_tokens: HashMap<String, RecipientClass>,
     class_keywords: HashMap<String, RecipientClass>,
 }
 
@@ -50,6 +52,7 @@ impl RecipientResolver {
         Ok(Self {
             callsigns: map.callsigns,
             role_tokens: map.role_tokens,
+            nickname_tokens: map.nickname_tokens,
             class_keywords: map.class_keywords,
         })
     }
@@ -67,10 +70,29 @@ impl RecipientResolver {
                 return Some(class);
             }
         }
+        if let Some(&class) = self.nickname_tokens.get(&normalised) {
+            return Some(class);
+        }
         if let Some(&class) = self.class_keywords.get(&normalised) {
             return Some(class);
         }
         None
+    }
+
+    /// Return all tokens (callsigns, role tokens, nickname tokens) that resolve
+    /// to the given recipient class.
+    pub fn tokens_for_class(&self, class: RecipientClass) -> Vec<String> {
+        let mut tokens: Vec<String> = self
+            .callsigns
+            .iter()
+            .chain(self.role_tokens.iter())
+            .chain(self.nickname_tokens.iter())
+            .filter(|(_, &c)| c == class)
+            .map(|(k, _)| k.clone())
+            .collect();
+        tokens.sort_unstable();
+        tokens.dedup();
+        tokens
     }
 
     pub fn all_tokens(&self) -> Vec<String> {
@@ -78,6 +100,7 @@ impl RecipientResolver {
             .callsigns
             .keys()
             .chain(self.role_tokens.keys())
+            .chain(self.nickname_tokens.keys())
             .chain(self.class_keywords.keys())
             .cloned()
             .collect();
@@ -135,12 +158,12 @@ mod tests {
         assert_eq!(resolver().resolve("marshal"), Some(RecipientClass::Carrier));
     }
     #[test]
-    fn rio_resolves_to_crew() {
-        assert_eq!(resolver().resolve("rio"), Some(RecipientClass::Crew));
+    fn rio_no_longer_speakable() {
+        assert_eq!(resolver().resolve("rio"), None);
     }
     #[test]
-    fn jester_resolves_to_crew() {
-        assert_eq!(resolver().resolve("jester"), Some(RecipientClass::Crew));
+    fn jester_resolves_to_jester() {
+        assert_eq!(resolver().resolve("jester"), Some(RecipientClass::Jester));
     }
     #[test]
     fn jtac_role_resolves_to_jtac() {
@@ -171,8 +194,21 @@ mod tests {
         assert_eq!(resolver().resolve("flight"), Some(RecipientClass::Flight));
     }
     #[test]
-    fn crew_keyword_resolves_to_crew() {
-        assert_eq!(resolver().resolve("crew"), Some(RecipientClass::Crew));
+    fn crew_keyword_no_longer_resolvable() {
+        // "crew" removed from both role_tokens and class_keywords
+        assert_eq!(resolver().resolve("crew"), None);
+    }
+    #[test]
+    fn chief_nickname_resolves_to_ground_crew() {
+        assert_eq!(resolver().resolve("chief"), Some(RecipientClass::GroundCrew));
+    }
+    #[test]
+    fn sarge_nickname_resolves_to_ground_crew() {
+        assert_eq!(resolver().resolve("sarge"), Some(RecipientClass::GroundCrew));
+    }
+    #[test]
+    fn ground_resolves_to_atc() {
+        assert_eq!(resolver().resolve("ground"), Some(RecipientClass::ATC));
     }
     #[test]
     fn mixed_case_token_normalised() {

@@ -1,52 +1,46 @@
 {
   "recipient_class": "AWACS",
+  "routing_category": "awacs",
   "intents": [
     {
       "id": "COMMS.AWACS_DECLARE",
       "description": "Request bogey dope or declare",
-      "category": "awacs",
       "phrases": ["declare"],
       "vaicom_slug": "wMsgLeaderDeclareBogey"
     },
     {
       "id": "COMMS.AWACS_PICTURE",
       "description": "Request tactical picture",
-      "category": "awacs",
       "phrases": ["request picture"],
       "vaicom_slug": "wMsgLeaderRequestPicture"
     },
     {
       "id": "COMMS.AWACS_REQUEST_PICTURE",
       "description": "Request picture",
-      "category": "awacs",
       "phrases": ["picture", "say picture"],
       "vaicom_slug": "wMsgLeaderPicture"
     },
     {
       "id": "COMMS.AWACS_VECTOR_TO_BANDIT",
       "description": "Vector to bandit",
-      "category": "awacs",
       "phrases": ["bogey dope", "request bogey dope", "request vector to bandit"],
       "vaicom_slug": "wMsgLeaderVectorToNearestBandit"
     },
     {
       "id": "COMMS.AWACS_VECTOR_TO_BASE",
       "description": "Vector to base",
-      "category": "awacs",
       "phrases": ["directions to base", "request directions to base", "request vector to base"],
       "vaicom_slug": "wMsgLeaderVectorToHomeplate"
     },
     {
       "id": "COMMS.AWACS_VECTOR_TO_BULLSEYE",
       "description": "Vector to bullseye",
-      "category": "awacs",
       "phrases": ["request vector to bullseye"],
       "vaicom_slug": "wMsgLeaderVectorToBullseye"
     },
     {
       "id": "COMMS.AWACS_VECTOR_TO_TANKER",
       "description": "Vector to tanker",
-      "category": "awacs",
       "phrases": ["directions to tanker", "request directions to tanker", "request vector to tanker"],
       "vaicom_slug": "wMsgLeaderVectorToTanker"
     }

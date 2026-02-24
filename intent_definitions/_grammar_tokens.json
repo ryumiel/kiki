@@ -8,7 +8,15 @@
     "sixty", "seventy", "eighty", "ninety",
     "hundred", "thousand"
   ],
-  "recipient_names": ["awacs", "tanker", "tower", "carrier", "flight", "crew", "jtac", "ground"],
+  "recipient_role_tokens": [
+    "tower", "approach", "departure", "radar", "director", "centre", "center", "control",
+    "marshal", "paddles", "lso", "catapult",
+    "gci", "controller",
+    "wingman", "lead", "element",
+    "fac", "forward",
+    "ground"
+  ],
+  "recipient_nickname_tokens": ["chief", "sarge", "jester"],
   "known_callsigns": [
     "magic", "overlord", "dark star", "texaco", "shell", "arco",
     "roosevelt", "rough rider", "lincoln", "union", "washington",

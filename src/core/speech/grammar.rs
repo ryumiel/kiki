@@ -6,15 +6,17 @@ use std::{env, fs};
 use serde::Deserialize;
 
 use crate::core::intents::catalog::IntentCatalog;
+use crate::core::speech::addressing_policy::UtteranceTemplate;
 use crate::core::speech::RecipientClass;
 
-const RECIPIENT_CLASSES: [RecipientClass; 7] = [
+const RECIPIENT_CLASSES: [RecipientClass; 8] = [
     RecipientClass::ATC,
     RecipientClass::Carrier,
     RecipientClass::AWACS,
     RecipientClass::Tanker,
     RecipientClass::Flight,
-    RecipientClass::Crew,
+    RecipientClass::GroundCrew,
+    RecipientClass::Jester,
     RecipientClass::JTAC,
 ];
 
@@ -28,7 +30,8 @@ pub struct GrammarTokens {
     pub cue_words: Vec<String>,
     pub slot_introducers: Vec<String>,
     pub number_words: Vec<String>,
-    pub recipient_names: Vec<String>,
+    pub recipient_role_tokens: Vec<String>,
+    pub recipient_nickname_tokens: Vec<String>,
     pub known_callsigns: Vec<String>,
 }
 
@@ -65,6 +68,7 @@ pub fn build_radio_session_grammar_json(
     message_phrases: &[String],
     recipient_tokens: &[String],
     sender_tokens: &[String],
+    allowed_templates: &[UtteranceTemplate],
 ) -> String {
     let mut seen = std::collections::HashSet::new();
     let mut phrases: Vec<String> = Vec::new();
@@ -76,20 +80,29 @@ pub fn build_radio_session_grammar_json(
         }
     };
 
-    for message in message_phrases {
-        add(message);
-    }
-
-    for recipient in recipient_tokens {
+    // <message> — bare command with no addressing prefix
+    if allowed_templates.contains(&UtteranceTemplate::Message) {
         for message in message_phrases {
-            add(&format!("{recipient} {message}"));
+            add(message);
         }
     }
 
-    for recipient in recipient_tokens {
-        for sender in sender_tokens {
+    // <recipient> <message> — recipient-prefixed command
+    if allowed_templates.contains(&UtteranceTemplate::RecipientMessage) {
+        for recipient in recipient_tokens {
             for message in message_phrases {
-                add(&format!("{recipient} {sender} {message}"));
+                add(&format!("{recipient} {message}"));
+            }
+        }
+    }
+
+    // <recipient> <sender> <message> — full radio-style call
+    if allowed_templates.contains(&UtteranceTemplate::RecipientSenderMessage) {
+        for recipient in recipient_tokens {
+            for sender in sender_tokens {
+                for message in message_phrases {
+                    add(&format!("{recipient} {sender} {message}"));
+                }
             }
         }
     }
@@ -232,9 +245,14 @@ impl GrammarManager {
             }
         }
 
-        // Recipient names
-        for name in &tokens.recipient_names {
-            add(name);
+        // Recipient role tokens (speakable roles like "tower", "paddles", "ground")
+        for token in &tokens.recipient_role_tokens {
+            add(token);
+        }
+
+        // Recipient nickname tokens (speakable nicknames like "chief", "sarge", "jester")
+        for token in &tokens.recipient_nickname_tokens {
+            add(token);
         }
 
         // Known callsigns
@@ -574,15 +592,29 @@ mod tests {
     }
 
     #[test]
-    fn universal_grammar_contains_all_recipient_names() {
+    fn universal_grammar_contains_all_recipient_role_tokens() {
         let manager = create_manager();
         let tokens = load_tokens();
         let parsed = parse_universal(&manager);
-        for name in &tokens.recipient_names {
+        for token in &tokens.recipient_role_tokens {
             assert!(
-                parsed.iter().any(|p| p == name),
-                "universal grammar missing recipient name '{}'",
-                name
+                parsed.iter().any(|p| p == token),
+                "universal grammar missing recipient role token '{}'",
+                token
+            );
+        }
+    }
+
+    #[test]
+    fn universal_grammar_contains_all_recipient_nickname_tokens() {
+        let manager = create_manager();
+        let tokens = load_tokens();
+        let parsed = parse_universal(&manager);
+        for token in &tokens.recipient_nickname_tokens {
+            assert!(
+                parsed.iter().any(|p| p == token),
+                "universal grammar missing recipient nickname token '{}'",
+                token
             );
         }
     }
@@ -777,16 +809,57 @@ mod tests {
 
     #[test]
     fn radio_session_grammar_contains_expected_variants() {
+        use crate::core::speech::addressing_policy::UtteranceTemplate;
+
         let messages = vec!["request rejoin".to_string()];
         let recipients = vec!["arco".to_string()];
         let senders = vec!["colt".to_string()];
+        let all_templates = vec![
+            UtteranceTemplate::Message,
+            UtteranceTemplate::RecipientMessage,
+            UtteranceTemplate::RecipientSenderMessage,
+        ];
 
-        let json = build_radio_session_grammar_json(&messages, &recipients, &senders);
+        let json = build_radio_session_grammar_json(&messages, &recipients, &senders, &all_templates);
         let parsed: Vec<String> = serde_json::from_str(&json).expect("valid json");
 
         assert!(parsed.iter().any(|p| p == "request rejoin"));
         assert!(parsed.iter().any(|p| p == "arco request rejoin"));
         assert!(parsed.iter().any(|p| p == "arco colt request rejoin"));
         assert!(parsed.iter().any(|p| p == "[unk]"));
+    }
+
+    #[test]
+    fn radio_session_grammar_recipient_only_excludes_bare_message() {
+        use crate::core::speech::addressing_policy::UtteranceTemplate;
+
+        let messages = vec!["request rejoin".to_string()];
+        let recipients = vec!["chief".to_string()];
+        let senders = vec!["colt".to_string()];
+        let templates = vec![UtteranceTemplate::RecipientMessage];
+
+        let json = build_radio_session_grammar_json(&messages, &recipients, &senders, &templates);
+        let parsed: Vec<String> = serde_json::from_str(&json).expect("valid json");
+
+        assert!(!parsed.iter().any(|p| p == "request rejoin"), "bare message should be excluded");
+        assert!(parsed.iter().any(|p| p == "chief request rejoin"));
+        assert!(!parsed.iter().any(|p| p == "chief colt request rejoin"), "sender pattern should be excluded");
+    }
+
+    #[test]
+    fn radio_session_grammar_sender_pattern_only() {
+        use crate::core::speech::addressing_policy::UtteranceTemplate;
+
+        let messages = vec!["request taxi".to_string()];
+        let recipients = vec!["tower".to_string()];
+        let senders = vec!["colt".to_string()];
+        let templates = vec![UtteranceTemplate::RecipientSenderMessage];
+
+        let json = build_radio_session_grammar_json(&messages, &recipients, &senders, &templates);
+        let parsed: Vec<String> = serde_json::from_str(&json).expect("valid json");
+
+        assert!(!parsed.iter().any(|p| p == "request taxi"), "bare message should be excluded");
+        assert!(!parsed.iter().any(|p| p == "tower request taxi"), "recipient-only should be excluded");
+        assert!(parsed.iter().any(|p| p == "tower colt request taxi"));
     }
 }
