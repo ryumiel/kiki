@@ -338,8 +338,8 @@ mod vosk_integration {
             "crew_ground_power_on_24k",
         );
         assert!(
-            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.CREW_GROUND_POWER_ON"),
-            "expected 'ground power on' → COMMS.CREW_GROUND_POWER_ON, got: {result:?}"
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.GROUND_POWER_ON"),
+            "expected 'ground power on' → COMMS.GROUND_POWER_ON, got: {result:?}"
         );
     }
 
@@ -454,11 +454,11 @@ mod vosk_integration {
             matches!(
                 &result,
                 RecognitionResult::DispatchedWithParameter { intent_id, .. }
-                    if intent_id == "COMMS.CREW_REQUEST_REFUELING"
+                    if intent_id == "COMMS.GROUND_REFUEL"
             ) || matches!(
                 &result,
                 RecognitionResult::Dispatched { intent_id: id, .. }
-                    if id == "COMMS.CREW_REQUEST_REFUELING"
+                    if id == "COMMS.GROUND_REFUEL"
             ) || matches!(result, RecognitionResult::Fallback),
             "expected two-stage dispatch, single-stage dispatch, or fallback; got: {result:?}"
         );

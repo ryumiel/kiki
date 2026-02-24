@@ -450,10 +450,10 @@ mod tests {
     #[test]
     fn parameter_grammar_for_crew_request_refueling_is_present() {
         let manager = create_manager();
-        let json = manager.get_parameter_grammar_json("COMMS.CREW_REQUEST_REFUELING");
+        let json = manager.get_parameter_grammar_json("COMMS.GROUND_REFUEL");
         assert!(
             json.is_some(),
-            "COMMS.CREW_REQUEST_REFUELING should have a parameter grammar"
+            "COMMS.GROUND_REFUEL should have a parameter grammar"
         );
         let parsed: Vec<String> =
             serde_json::from_str(json.unwrap()).expect("parameter grammar should be valid JSON");
@@ -470,10 +470,10 @@ mod tests {
     #[test]
     fn parameter_grammar_returns_none_for_intent_without_parameter_grammar() {
         let manager = create_manager();
-        let json = manager.get_parameter_grammar_json("COMMS.CREW_SALUTE");
+        let json = manager.get_parameter_grammar_json("COMMS.GROUND_SALUTE");
         assert!(
             json.is_none(),
-            "COMMS.CREW_SALUTE should not have a parameter grammar"
+            "COMMS.GROUND_SALUTE should not have a parameter grammar"
         );
     }
 
@@ -486,7 +486,7 @@ mod tests {
     #[test]
     fn parameter_grammar_json_is_valid_json_array() {
         let manager = create_manager();
-        if let Some(json) = manager.get_parameter_grammar_json("COMMS.CREW_REQUEST_REFUELING") {
+        if let Some(json) = manager.get_parameter_grammar_json("COMMS.GROUND_REFUEL") {
             let parsed: Vec<String> =
                 serde_json::from_str(json).expect("parameter grammar should parse as Vec<String>");
             assert!(!parsed.is_empty());

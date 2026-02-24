@@ -143,54 +143,21 @@ pub static INTENT_TO_VAICOM: &[(&str, &str, u32)] = &[
     ("COMMS.WINGMAN_ATTACK", "wMsgLeaderEngageMyTarget", 4003),
     ("COMMS.WINGMAN_COVER", "wMsgLeaderCoverMe", 4020),
     ("COMMS.WINGMAN_REJOIN", "wMsgLeaderRejoin", 4039),
-    (
-        "COMMS.GROUND_POWER_ON",
-        "wMsgLeaderGroundToggleElecPower",
-        4174,
-    ),
-    (
-        "COMMS.GROUND_POWER_OFF",
-        "wMsgLeaderGroundToggleElecPower",
-        4174,
-    ),
-    (
-        "COMMS.GROUND_CHOCKS_PLACE",
-        "wMsgLeaderGroundToggleWheelChocks",
-        4174,
-    ),
-    (
-        "COMMS.GROUND_CHOCKS_REMOVE",
-        "wMsgLeaderGroundToggleWheelChocks",
-        4174,
-    ),
-    (
-        "COMMS.GROUND_CANOPY_OPEN",
-        "wMsgLeaderGroundToggleCanopy",
-        4174,
-    ),
-    (
-        "COMMS.GROUND_CANOPY_CLOSE",
-        "wMsgLeaderGroundToggleCanopy",
-        4174,
-    ),
-    (
-        "COMMS.GROUND_AIR_CONNECT",
-        "wMsgLeaderGroundToggleAir",
-        4174,
-    ),
-    (
-        "COMMS.GROUND_AIR_DISCONNECT",
-        "wMsgLeaderGroundToggleAir",
-        4174,
-    ),
-    ("COMMS.GROUND_REPAIR", "wMsgLeaderGroundRepair", 4174),
-    ("COMMS.GROUND_REARM", "wMsgLeaderRequestRearming", 4174),
-    ("COMMS.GROUND_SALUTE", "wMsgLeaderGroundGestureSalut", 4174),
-    (
-        "COMMS.GROUND_CAT_LAUNCH",
-        "wMsgLeaderGroundRequestLaunch",
-        4174,
-    ),
+    ("COMMS.GROUND_AIR_CONNECT", "wMsgLeaderGroundToggleAir", 4178),
+    ("COMMS.GROUND_AIR_DISCONNECT", "wMsgLeaderGroundToggleAir", 4178),
+    ("COMMS.GROUND_APPLY_AIR", "wMsgLeaderGroundApplyAir", 4179),
+    ("COMMS.GROUND_CANNON_RELOAD", "wMsgLeaderRequestCannonReloading", 4172),
+    ("COMMS.GROUND_CANOPY_CLOSE", "wMsgLeaderGroundToggleCanopy", 4177),
+    ("COMMS.GROUND_CANOPY_OPEN", "wMsgLeaderGroundToggleCanopy", 4177),
+    ("COMMS.GROUND_CAT_LAUNCH", "wMsgLeaderGroundRequestLaunch", 4182),
+    ("COMMS.GROUND_CHOCKS_PLACE", "wMsgLeaderGroundToggleWheelChocks", 4175),
+    ("COMMS.GROUND_CHOCKS_REMOVE", "wMsgLeaderGroundToggleWheelChocks", 4175),
+    ("COMMS.GROUND_POWER_OFF", "wMsgLeaderGroundToggleElecPower", 4174),
+    ("COMMS.GROUND_POWER_ON", "wMsgLeaderGroundToggleElecPower", 4174),
+    ("COMMS.GROUND_REARM", "wMsgLeaderRequestRearming", 4173),
+    ("COMMS.GROUND_REFUEL", "wMsgLeaderRequestRefueling", 4171),
+    ("COMMS.GROUND_REPAIR", "wMsgLeaderGroundRepair", 4180),
+    ("COMMS.GROUND_SALUTE", "wMsgLeaderGroundGestureSalut", 4181),
     // === ATC (expanded) ===
     ("COMMS.ATC_REQUEST_ENGINES_START", "wMsgLeaderRequestEnginesLaunch", 4099),
     ("COMMS.ATC_REQUEST_HOVER", "wMsgLeaderRequestControlHover", 4100),
@@ -326,22 +293,6 @@ pub static INTENT_TO_VAICOM: &[(&str, &str, u32)] = &[
     ("COMMS.FLIGHT_TURNABOUTLEFTGO", "wMsgLeaderTacTurnLeft180", 4081),
     ("COMMS.FLIGHT_TURNABOUTRIGHTGO", "wMsgLeaderTacTurnRight180", 4082),
     ("COMMS.FLIGHT_WIDEN", "wMsgLeaderWiden", 4093),
-    // === Crew (expanded) ===
-    ("COMMS.CREW_APPLY_AIR", "wMsgLeaderGroundApplyAir", 4179),
-    ("COMMS.CREW_CANOPY_CLOSE", "wMsgLeaderGroundToggleCanopy", 4177),
-    ("COMMS.CREW_CANOPY_OPEN", "wMsgLeaderGroundToggleCanopy", 4177),
-    ("COMMS.CREW_CONNECT_AIR_SUPPLY", "wMsgLeaderGroundToggleAir", 4178),
-    ("COMMS.CREW_DISCONNECT_AIR_SUPPLY", "wMsgLeaderGroundToggleAir", 4178),
-    ("COMMS.CREW_GROUND_POWER_OFF", "wMsgLeaderGroundToggleElecPower", 4174),
-    ("COMMS.CREW_GROUND_POWER_ON", "wMsgLeaderGroundToggleElecPower", 4174),
-    ("COMMS.CREW_REQUEST_CANNON_RELOAD", "wMsgLeaderRequestCannonReloading", 4172),
-    ("COMMS.CREW_REQUEST_CATAPULT_LAUNCH", "wMsgLeaderGroundRequestLaunch", 4182),
-    ("COMMS.CREW_REQUEST_REARMING", "wMsgLeaderRequestRearming", 4173),
-    ("COMMS.CREW_REQUEST_REFUELING", "wMsgLeaderRequestRefueling", 4171),
-    ("COMMS.CREW_REQUEST_REPAIR", "wMsgLeaderGroundRepair", 4180),
-    ("COMMS.CREW_SALUTE", "wMsgLeaderGroundGestureSalut", 4181),
-    ("COMMS.CREW_WHEELCHOCKS_PLACE", "wMsgLeaderGroundToggleWheelChocks", 4175),
-    ("COMMS.CREW_WHEELCHOCKS_REMOVE", "wMsgLeaderGroundToggleWheelChocks", 4175),
     // === JTAC ===
     ("COMMS.JTAC_ADVISE_READY_FOR_BDA", "wMsgLeaderAdviseWhenReadyToCopyBDA", 4146),
     ("COMMS.JTAC_ATTACK_COMPLETE", "wMsgLeader_ATTACK_COMPLETE", 4145),
@@ -437,4 +388,37 @@ pub fn command_insert_and_parameters(
     };
 
     (false, parameters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every Ground-category intent whose vaicom_slug contains "Toggle" must
+    /// have a corresponding entry in GROUND_BOOL_PARAMETERS so that VAICOM
+    /// receives an explicit on/off parameter instead of a bare toggle.
+    #[test]
+    fn toggle_intents_have_bool_parameters() {
+        let toggle_intents: Vec<&str> = INTENT_TO_VAICOM
+            .iter()
+            .filter(|(_, slug, _)| slug.contains("Toggle"))
+            .map(|(id, _, _)| *id)
+            .collect();
+
+        assert!(
+            !toggle_intents.is_empty(),
+            "sanity: should find at least one Toggle intent"
+        );
+
+        for intent_id in &toggle_intents {
+            let has_param = GROUND_BOOL_PARAMETERS
+                .iter()
+                .any(|(id, _)| id == intent_id);
+            assert!(
+                has_param,
+                "Toggle intent {intent_id} is missing from GROUND_BOOL_PARAMETERS — \
+                 VAICOM will send a bare toggle instead of explicit on/off"
+            );
+        }
+    }
 }
