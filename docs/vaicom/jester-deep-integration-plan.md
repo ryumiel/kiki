@@ -3,7 +3,7 @@
 Living architecture document for Jester (F-14 AI RIO) voice control integration via VAICOM PRO.
 
 **Last updated**: 2026-02-26
-**Status**: Phases 1-4 complete. Phase 5 (adapter simplification) pending.
+**Status**: Phases 1-5 complete. Next: Phase 4 direct command expansion (discover command_defs.lua IDs).
 
 ---
 
@@ -20,7 +20,7 @@ An architecture analysis revealed **sextuple data duplication** across six indep
 1. **Single source of truth**: `intent_definitions/Jester.json` owns IDs, phrases, execution paths, and command metadata. All runtime code resolves from the `IntentCatalog`, not static arrays.
 2. **Two-tier command execution**: Direct DCS device commands (Tier 1, no wheel menu) preferred over menu sequences (Tier 2, fallback only).
 3. **Expanded coverage**: 40+ commands using direct device commands from `command_defs.lua`, especially radar target management (10024/10025) and range controls.
-4. **Zero data duplication**: Eliminate `JESTER_INTENTS` static array in `src/core/jester/intents.rs`. The VAICOM adapter's `JesterCommand` enum and `INTENT_PATTERNS` remain as the typed execution layer but are loaded from catalog data.
+4. **Zero data duplication**: `JESTER_INTENTS` (source #2) eliminated in Phase 2. `INTENT_PATTERNS` (source #3) eliminated in Phase 5 — replaced by `IntentMatcher` built from `IntentCatalog` at runtime. Only `JesterCommand` enum (source #4) remains as the typed execution layer.
 
 ### Key Decisions
 
@@ -36,45 +36,20 @@ An architecture analysis revealed **sextuple data duplication** across six indep
 
 ## Architecture: Data Flow & Sources
 
-### The Quadruple Duplication Problem
+### The Duplication Problem (Resolved)
 
-Jester intent data currently lives in **four independent, manually-synchronized locations**:
+Jester intent data originally lived in **four independent, manually-synchronized locations**. Phases 1-5 consolidated these down to two:
 
-| # | File | Count | Data | Role |
-|---|------|-------|------|------|
-| 1 | `intent_definitions/Jester.json` | 17 intents | IDs, phrases, descriptions | Vosk grammar generation |
-| 2 | `src/core/jester/intents.rs` (`JESTER_INTENTS`) | 18 entries | IDs, triggers, sequences, categories, feedback | Runtime intent resolution |
-| 3 | `src/adapters/vaicom/jester/intents.rs` (`INTENT_PATTERNS`) | 22 patterns | Phrases, keywords -> `JesterCommand` enum | VAICOM adapter intent matching |
-| 4 | `src/adapters/vaicom/jester/commands.rs` (`JesterCommand`) | 22 variants | Command types (Direct/Menu/SET), device IDs, values | Command execution |
+| # | File | Status | Data | Role |
+|---|------|--------|------|------|
+| 1 | `intent_definitions/Jester.json` | **Active (single source of truth)** | IDs, phrases, keywords, descriptions, command_type, sequence, direct_command | Grammar generation, intent matching via IntentCatalog |
+| 2 | `src/core/jester/intents.rs` (`JESTER_INTENTS`) | **Eliminated (Phase 2)** | — | — |
+| 3 | `src/adapters/vaicom/jester/intents.rs` (`INTENT_PATTERNS`) | **Eliminated (Phase 5)** | — | Replaced by `IntentMatcher::from_catalog()` |
+| 4 | `src/adapters/vaicom/jester/commands.rs` (`JesterCommand`) | **Active (typed execution layer)** | Command types (Direct/Menu/SET), device IDs, values | Command execution dispatch |
 
-Sources 3 and 4 are tightly coupled (1:1 mapping between `IntentPattern` and `JesterCommand`). Sources 1 and 2 are fully independent with **no compile-time consistency checks**. The count mismatches (17 vs 18 vs 22) are themselves evidence of drift.
+Sources 1 and 4 are the two remaining data locations. Source 1 owns all phrase, keyword, and execution metadata. Source 4 provides compile-time type safety for command dispatch. Adding a new intent requires a `Jester.json` entry + a `JesterCommand` variant + a `from_intent_id()` match arm.
 
-### Current Data Flow
-
-```
-Voice Input
-    |
-    v
-Vosk Recognition (grammar from Jester.json via IntentCatalog)
-    |
-    v
-IntentCatalog phrase lookup -> intent ID (e.g., "JESTER.RADAR_TWS")
-    |
-    v
-runtime/mod.rs execute_tool()
-    |-- checks payload.sequence override
-    |-- falls back to find_intent_by_id() in src/core/jester/intents.rs  <-- SOURCE 2
-    |
-    v
-DcsCommand::JesterCommand { sequence }
-    |
-    v
-DCS World (via VAICOM UDP)
-```
-
-Note: Sources 3 and 4 (`INTENT_PATTERNS` / `JesterCommand`) are used by `JesterController.execute_from_voice()` but this path is **not currently wired** into the main runtime dispatch. The runtime uses source 2 exclusively.
-
-### Target Data Flow (After Unification)
+### Data Flow
 
 ```
 Voice Input
@@ -83,7 +58,7 @@ Voice Input
 Vosk Recognition (grammar from Jester.json via IntentCatalog)
     |
     v
-IntentCatalog phrase lookup -> IntentEntry (with sequence + command_type)
+IntentCatalog phrase lookup -> IntentEntry (with sequence + command_type + keywords)
     |
     v
 runtime/mod.rs execute_tool()
@@ -92,6 +67,18 @@ runtime/mod.rs execute_tool()
     |
     v
 DCS World (via VAICOM UDP)
+```
+
+For Jester-specific voice matching, `IntentMatcher::from_catalog()` builds owned patterns at startup:
+
+```
+IntentCatalog -> IntentMatcher::from_catalog(&catalog) -> Vec<OwnedIntentPattern>
+    |
+    v
+IntentMatcher::match_intent(input) -> IntentMatch { command, confidence, matched_phrase }
+    |
+    v
+JesterController::execute(command) -> DeviceAction(s) -> VaicomClient UDP
 ```
 
 ### Schema Changes Required
@@ -464,26 +451,28 @@ Commands 10024 and 10025 are especially significant: they allow direct radar tar
 - At least 2 former menu-sequence commands converted to direct
 - All new commands have tests
 
-### Phase 5: Adapter Simplification
+### Phase 5: Adapter Simplification ✓ COMPLETE
 
 **Goal**: Reduce VAICOM adapter complexity now that catalog is authoritative.
 
+**Completed**: 2026-02-26 (Branch: `feature/jester`)
+
 **Deliverables**:
 
-1. **Generate `INTENT_PATTERNS`** from catalog data at startup or compile time
-   - `IntentPattern` struct stays, but the static array is built from `IntentCatalog`
-   - Or: `match_intent()` reads from catalog directly
+1. ✅ **Generated intent patterns from catalog** — `IntentMatcher::from_catalog(&IntentCatalog)` builds `Vec<OwnedIntentPattern>` with owned `String` data
+2. ✅ **Simplified `JesterController`** — Constructor takes `&IntentCatalog`, builds matcher internally. `execute_from_voice()` uses `self.matcher.match_intent()`
+3. ✅ **Removed duplicate phrase data** — `INTENT_PATTERNS` static array eliminated. Phrases and keywords live only in `Jester.json`
+4. ✅ **Added `keywords` field to Jester.json** — Hand-curated keywords prevent false-positive matching (consensus revision R1)
+5. ✅ **Added `JesterCommand::from_intent_id()`** — Maps 22 catalog intent IDs to enum variants
+6. ✅ **Removed dead code** — `execute_from_intent()`, `list_intents()` free functions deleted
 
-2. **Simplify `JesterController`**
-   - Accept `IntentEntry` directly instead of string-matching through `INTENT_PATTERNS`
-   - `execute()` takes catalog entry, extracts command_type, dispatches
+**Implementation details**: See `.omc/plans/jester-adapter-simplification-plan.md` for the full consensus-reviewed plan.
 
-3. **Remove duplicate phrase data** from adapter
-   - Phrases live only in `Jester.json`, not in both JSON and Rust
-
-**Acceptance Criteria**:
-- Adding a new Jester intent requires editing only `Jester.json` and (optionally) a new `JesterCommand` variant
-- No phrase data duplicated between `Jester.json` and Rust source
+**Acceptance Criteria** (all met):
+- ✅ Adding a new Jester intent requires editing only `Jester.json` and a new `JesterCommand` variant
+- ✅ No phrase data duplicated between `Jester.json` and Rust source
+- ✅ `cargo test --workspace` passes (811 tests)
+- ✅ `cargo clippy --workspace -- -D warnings` clean
 
 ---
 
@@ -567,25 +556,22 @@ fn all_adapter_commands_exist_in_jester_json() {
 
 ```
 src/adapters/vaicom/jester/
-├── mod.rs          # JesterController, execute_command(), backward-compat API
-├── commands.rs     # JesterCommand enum (22 variants), CommandType, device/command constants
-├── intents.rs      # INTENT_PATTERNS (22 patterns), match_intent(), IntentMatch
+├── mod.rs          # JesterController (owns IntentMatcher), execute_command(), backward-compat API
+├── commands.rs     # JesterCommand enum (22 variants), CommandType, from_intent_id(), device/command constants
+├── intents.rs      # IntentMatcher (catalog-driven), OwnedIntentPattern, IntentMatch, match_intent()
 ├── sequences.rs    # build_command_actions(), build_menu_sequence(), build_direct_action()
 └── state.rs        # JesterState, RadarMode, WeaponType, Chunk10 integration
 ```
 
-### Core Jester Module (TO BE ELIMINATED in Phase 2)
+### Core Jester Module (ELIMINATED in Phase 2)
 
-```
-src/core/jester/
-└── intents.rs      # JESTER_INTENTS static array (18 entries), find_intent(), find_intent_by_id()
-```
+The static `JESTER_INTENTS` array formerly in `src/core/jester/intents.rs` has been removed. All intent data now flows from `Jester.json` through `IntentCatalog`.
 
 ### Intent Definitions
 
 ```
 intent_definitions/
-└── Jester.json     # 17 intents (will grow to 22+ and gain execution metadata)
+└── Jester.json     # 22 intents with full execution metadata (phrases, keywords, command_type, sequence/direct_command)
 ```
 
 ### Runtime Dispatch
@@ -740,3 +726,4 @@ Root Menu (Options 1-8)
 | 2026-02-01 | 1.1-1.4 | Sprint 1-4 completion reports |
 | 2026-02-15 | 1.5 | ATC Comms & Radio Tuning |
 | 2026-02-25 | 2.0 | Complete rewrite as architecture document. Quadruple duplication analysis, confirmed bugs, command_defs.lua audit, single-source-of-truth strategy, phased implementation roadmap |
+| 2026-02-26 | 3.0 | Phase 5 complete. INTENT_PATTERNS eliminated, IntentMatcher built from IntentCatalog. Updated data flow, file structure, duplication status |

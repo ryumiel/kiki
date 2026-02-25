@@ -47,9 +47,9 @@ Example sequences (from `src/adapters/vaicom/jester/sequences.rs`):
 - `CM_CHAFF`: `[5, 1]`
 - `CM_FLARE`: `[5, 2]`
 
-Sequences are defined as `&'static [u8]` slices (not `Vec`) to avoid heap allocation in `const`
-contexts. Mixing array references of different lengths in a tuple array requires explicit
-coercion to `&[u8]` slices — define them as named `&[u8]` variables first.
+Menu sequences are defined in `Jester.json` as JSON arrays (e.g., `"sequence": [2, 1]`) and loaded
+by `IntentCatalog` as `Vec<u8>`. The `JesterCommand::command_type()` method returns `CommandType::MenuSequence(&[u8])`
+for each command variant.
 
 ### 3. Direct Commands Bypass the Wheel Menu
 
@@ -96,6 +96,8 @@ Key enums:
 
 `JesterController` wraps the execute path behind a `tokio::sync::Mutex` to serialize concurrent
 Jester command requests. It is `Send + Sync` for safe use across async task boundaries.
+Construction requires `Arc<VaicomClient>` and `&IntentCatalog` — the controller builds an
+`IntentMatcher` from the catalog at initialization for voice-to-command matching.
 
 The `InternalTestUnverified` command variant exists solely to maintain test coverage for error
 paths (the "unverified command" code path) now that all production commands are verified. Do
@@ -130,6 +132,25 @@ ATC comm intents map to VAICOM `wmsg_id` values sourced from `DcsMessageTable.cs
 The `CommIntentCategory::Atc` maps to `"ATC"` reccat string for VAICOM recipient filtering.
 All ATC intent IDs are cross-referenced in `src/core/comms/intents.rs` and
 `src/adapters/vaicom/intents.rs`.
+
+### 9. Intent Matching: Catalog-Driven IntentMatcher
+
+As of Phase 5, intent matching is handled by `IntentMatcher` (in `src/adapters/vaicom/jester/intents.rs`),
+built from `IntentCatalog` at startup via `IntentMatcher::from_catalog(&catalog)`. The matcher owns
+`Vec<OwnedIntentPattern>` with `Vec<String>` phrases and keywords (no `&'static` references).
+
+The matching algorithm uses three confidence tiers:
+- **1.0 (exact phrase)**: Input exactly matches a phrase from `Jester.json`
+- **0.9 (contained phrase)**: A catalog phrase is found within the input
+- **0.7 (keyword)**: A keyword from `Jester.json` matches within the input
+
+Keywords are hand-curated in `Jester.json` (not auto-generated from phrase splitting) to avoid
+false positives from common short words like "be", "up", "way", "data".
+
+Adding a new intent requires:
+1. A `Jester.json` entry (id, phrases, keywords, command_type, execution data)
+2. A `JesterCommand` enum variant in `commands.rs`
+3. A `from_intent_id()` match arm in `commands.rs`
 
 ## Common Pitfalls
 
