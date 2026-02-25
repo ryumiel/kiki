@@ -125,9 +125,13 @@ impl WorldModel {
         };
 
         let recipients = if is_intercom {
-            // ICS (intercom) doesn't use frequency-based recipient resolution.
-            // Synthetic Crew entry enables Crew grammar in speech recognition.
-            vec![("Jester".to_string(), "Crew".to_string())]
+            // ICS (intercom) provides both Jester (AI RIO) and Ground Crew recipients.
+            // This enables grammar for both Jester commands (radar, weapons, etc.)
+            // and Ground Crew commands (ground power, chocks, etc.) on intercom.
+            vec![
+                ("Jester".to_string(), "Jester".to_string()),
+                ("Ground Crew".to_string(), "Crew".to_string()),
+            ]
         } else {
             self.resolve_recipients_on_active_freq_for(ActiveTx::Radio(radio_index))
         };

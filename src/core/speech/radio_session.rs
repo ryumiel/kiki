@@ -255,64 +255,69 @@ mod tests {
             .expect("recipient resolver should load")
     }
 
-    /// Simulate an ICS ground-crew session: freq=0.0, one recipient
-    /// "Jester" with category "Crew" (as injected by the world model).
-    fn ics_ground_crew_context() -> RadioContext {
+    /// Simulate an ICS intercom session: freq=0.0, two recipients —
+    /// Jester (AI RIO) and Ground Crew — as injected by the world model.
+    fn ics_intercom_context() -> RadioContext {
         RadioContext {
             radio_index: 0,
             radio_name: None,
             frequency_mhz: Some(0.0),
             player_callsign: None,
             recipient: None,
-            recipient_category: Some("Crew".to_string()),
-            recipients_on_frequency: vec![("Jester".to_string(), "Crew".to_string())],
+            recipient_category: None,
+            recipients_on_frequency: vec![
+                ("Jester".to_string(), "Jester".to_string()),
+                ("Ground Crew".to_string(), "Crew".to_string()),
+            ],
             is_intercom: true,
         }
     }
 
     #[test]
-    fn ground_crew_grammar_uses_chief_sarge_not_jester() {
+    fn ics_grammar_includes_jester_and_ground_crew() {
         let gm = test_grammar_manager();
         let resolver = test_resolver();
-        let context = ics_ground_crew_context();
+        let context = ics_intercom_context();
 
         let config = build_radio_session_start_config(&context, &gm, &[], &resolver)
-            .expect("should produce a config for ICS ground crew");
+            .expect("should produce a config for ICS intercom");
 
-        assert_eq!(config.fallback_class, RecipientClass::GroundCrew);
+        // With 2 recipients and Jester first, fallback_class is Jester.
+        assert_eq!(config.fallback_class, RecipientClass::Jester);
 
-        // Every grammar phrase (except [unk]) should start with "chief" or "sarge",
-        // never "jester", "crew", or "ground".
-        let forbidden_prefixes = ["jester ", "crew ", "ground "];
-        let allowed_prefixes = ["chief ", "sarge "];
+        // All non-[unk] phrases must start with an allowed prefix.
+        // Jester phrases use "jester", GroundCrew phrases use "chief"/"sarge".
+        let allowed_prefixes = ["jester ", "chief ", "sarge "];
+
+        let mut has_jester = false;
+        let mut has_chief = false;
 
         for phrase in &config.grammar_phrases {
             if phrase == "[unk]" {
                 continue;
             }
-            for bad in &forbidden_prefixes {
-                assert!(
-                    !phrase.starts_with(bad),
-                    "GroundCrew grammar phrase '{}' must not start with '{}'",
-                    phrase,
-                    bad.trim()
-                );
-            }
-            // Every non-[unk] phrase must start with an allowed prefix
-            // (GroundCrew policy = RecipientMessage only, no bare Message).
             assert!(
                 allowed_prefixes.iter().any(|p| phrase.starts_with(p)),
-                "GroundCrew grammar phrase '{}' must start with 'chief' or 'sarge'",
+                "ICS grammar phrase '{}' must start with 'jester', 'chief', or 'sarge'",
                 phrase
             );
+            if phrase.starts_with("jester ") {
+                has_jester = true;
+            }
+            if phrase.starts_with("chief ") {
+                has_chief = true;
+            }
         }
+
+        assert!(has_jester, "ICS grammar must include Jester-prefixed phrases");
+        assert!(has_chief, "ICS grammar must include GroundCrew-prefixed phrases");
     }
 
     #[test]
     fn ground_crew_grammar_no_bare_message_phrases() {
         let gm = test_grammar_manager();
         let resolver = test_resolver();
-        let context = ics_ground_crew_context();
+        let context = ics_intercom_context();
 
         let config = build_radio_session_start_config(&context, &gm, &[], &resolver)
             .expect("should produce a config");
@@ -328,7 +333,7 @@ mod tests {
     fn ground_crew_grammar_no_sender_patterns() {
         let gm = test_grammar_manager();
         let resolver = test_resolver();
-        let mut context = ics_ground_crew_context();
+        let mut context = ics_intercom_context();
         context.player_callsign = Some("Colt 1-1".to_string());
 
         let config = build_radio_session_start_config(&context, &gm, &[], &resolver)
