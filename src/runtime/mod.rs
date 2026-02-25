@@ -196,9 +196,10 @@ impl CoreRuntime {
         request: ToolRequest,
     ) -> ToolResponse {
         let intent = request.intent.clone();
+        let payload = request.payload.clone();
         let trace_id = request.trace_id.clone();
 
-        let response = self.tool_bridge.execute(validation_ctx, request);
+        let mut response = self.tool_bridge.execute(validation_ctx, request);
 
         if response.executed {
             self.overlay
@@ -214,17 +215,54 @@ impl CoreRuntime {
                     println!("[Core] Dropped: Command Queue Full");
                 }
             } else if intent.starts_with("JESTER.") {
-                if let Some(jester_intent) = crate::jester::intents::find_intent(&intent) {
+                let mut sequence_override: Option<Vec<u8>> = None;
+
+                if let Some(ref payload) = payload {
+                    if let Some(seq) = payload.get("sequence").and_then(|v| v.as_array()) {
+                        let mut parsed: Vec<u8> = Vec::with_capacity(seq.len());
+                        let mut ok = true;
+
+                        for item in seq {
+                            let Some(n) = item.as_u64() else {
+                                ok = false;
+                                break;
+                            };
+                            if n > u8::MAX as u64 {
+                                ok = false;
+                                break;
+                            }
+                            parsed.push(n as u8);
+                        }
+
+                        if ok && !parsed.is_empty() {
+                            sequence_override = Some(parsed);
+                        }
+                    }
+                }
+
+                let resolved_sequence = sequence_override.or_else(|| {
+                    self.tool_bridge.catalog().find_by_id(&intent)
+                        .and_then(|entry| entry.sequence.clone())
+                });
+
+                if let Some(sequence) = resolved_sequence {
                     let cmd = crate::dcs_lua::protocol::DcsCommand::JesterCommand {
                         id: format!("jester-{}", uuid::Uuid::new_v4()),
                         payload: crate::dcs_lua::protocol::JesterCommandPayload {
-                            sequence: jester_intent.sequence.to_vec(),
+                            sequence,
                             intent_id: Some(intent.clone()),
                         },
                     };
                     if self.command_tx.try_send(cmd).is_err() {
                         println!("[Core] Dropped: Jester Command Queue Full");
                     }
+                } else {
+                    response.executed = false;
+                    response.blocked_reason = Some("NOT_IMPLEMENTED".to_string());
+                    log::warn!(
+                        "[Core] No Jester sequence found for intent {} (missing payload.sequence and unknown ID)",
+                        intent
+                    );
                 }
             }
         } else if let Some(reason) = response.blocked_reason.as_deref() {

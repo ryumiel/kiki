@@ -26,8 +26,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^COMMS\\.[A-Z0-9_]+$",
-            "description": "Unique intent identifier in format COMMS.{CATEGORY}_{ACTION}"
+            "description": "Unique intent identifier. For recipient_class=Jester this must be JESTER.[A-Z0-9_]+, otherwise COMMS.[A-Z0-9_]+."
           },
           "description": {
             "type": "string",
@@ -75,11 +74,84 @@
                "type": "string"
              },
              "description": "Optional Vosk-format JSON grammar for the second recognition stage"
+           },
+           "command_type": {
+             "type": "string",
+             "enum": ["direct", "menu", "set"],
+             "description": "Command execution type"
+           },
+           "sequence": {
+             "type": "array",
+             "items": {
+               "type": "integer",
+               "minimum": 0,
+               "maximum": 255
+             },
+             "description": "Jester wheel menu sequence"
+           },
+           "direct_command": {
+             "type": "object",
+             "properties": {
+               "device": {"type": "integer"},
+               "command": {"type": "integer"},
+               "value": {"type": "number"}
+             },
+             "required": ["device", "command", "value"],
+             "additionalProperties": false,
+             "description": "Direct DCS command"
+           },
+           "voice_feedback": {
+             "type": "string",
+             "description": "Voice feedback text from Jester"
            }
          },
          "required": ["id", "description", "phrases"]
       }
     }
   },
-  "required": ["recipient_class", "intents"]
+  "required": ["recipient_class", "intents"],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "recipient_class": { "const": "Jester" }
+        }
+      },
+      "then": {
+        "properties": {
+          "intents": {
+            "items": {
+              "properties": {
+                "id": {
+                  "pattern": "^JESTER\\.[A-Z0-9_]+$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "recipient_class": {
+            "not": { "const": "Jester" }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "intents": {
+            "items": {
+              "properties": {
+                "id": {
+                  "pattern": "^COMMS\\.[A-Z0-9_]+$"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

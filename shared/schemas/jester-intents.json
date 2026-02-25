@@ -58,8 +58,8 @@
     {
       "id": "JESTER.WEAPON_PHOENIX",
       "category": "weapons",
-      "type": "unverified",
-      "verified": false,
+      "type": "menu",
+      "verified": true,
       "triggers": ["phoenix", "aim-54"],
       "sequence": [2, 1],
       "description": "Select AIM-54 Phoenix missile",
@@ -68,8 +68,8 @@
     {
       "id": "JESTER.WEAPON_SPARROW",
       "category": "weapons",
-      "type": "unverified",
-      "verified": false,
+      "type": "menu",
+      "verified": true,
       "triggers": ["sparrow", "aim-7"],
       "sequence": [2, 2],
       "description": "Select AIM-7 Sparrow missile",
@@ -78,8 +78,8 @@
     {
       "id": "JESTER.WEAPON_SIDEWINDER",
       "category": "weapons",
-      "type": "unverified",
-      "verified": false,
+      "type": "menu",
+      "verified": true,
       "triggers": ["sidewinder", "aim-9"],
       "sequence": [2, 3],
       "description": "Select AIM-9 Sidewinder missile",
@@ -88,8 +88,8 @@
     {
       "id": "JESTER.CM_CHAFF",
       "category": "countermeasures",
-      "type": "unverified",
-      "verified": false,
+      "type": "menu",
+      "verified": true,
       "triggers": ["chaff", "dispense chaff"],
       "sequence": [5, 1],
       "description": "Dispense chaff",
@@ -98,19 +98,29 @@
     {
       "id": "JESTER.CM_FLARE",
       "category": "countermeasures",
-      "type": "unverified",
-      "verified": false,
+      "type": "menu",
+      "verified": true,
       "triggers": ["flare", "dispense flare"],
       "sequence": [5, 2],
       "description": "Dispense flares",
       "voice_feedback": "Jester: Flares away"
     },
     {
+      "id": "JESTER.CM_ECM",
+      "category": "countermeasures",
+      "type": "menu",
+      "sequence": [5, 3],
+      "verified": true,
+      "triggers": ["ecm", "jammer"],
+      "description": "Toggle ECM jammer",
+      "voice_feedback": "Jester: ECM active"
+    },
+    {
       "id": "JESTER.RADAR_PULSE_STT",
       "category": "radar",
       "type": "menu",
       "sequence": [1, 3],
-      "verified": false,
+      "verified": true,
       "triggers": ["pulse stt", "pulse single target"],
       "description": "Set radar to Pulse STT mode",
       "voice_feedback": "Jester: Pulse STT"
@@ -120,7 +130,7 @@
       "category": "radar",
       "type": "menu",
       "sequence": [1, 4],
-      "verified": false,
+      "verified": true,
       "triggers": ["pd stt", "pulse doppler stt"],
       "description": "Set radar to PD STT mode",
       "voice_feedback": "Jester: PD STT"
@@ -130,7 +140,7 @@
       "category": "radar",
       "type": "menu",
       "sequence": [1, 5],
-      "verified": false,
+      "verified": true,
       "triggers": ["spotlight", "lock target", "stt"],
       "description": "Lock target in Spotlight mode",
       "voice_feedback": "Jester: Spotlight, looking"
@@ -140,7 +150,7 @@
       "category": "weapons",
       "type": "menu",
       "sequence": [2, 4],
-      "verified": false,
+      "verified": true,
       "triggers": ["guns", "gun", "vulcan", "select gun"],
       "description": "Select M61 Vulcan gun",
       "voice_feedback": "Jester: Guns guns guns"
@@ -150,7 +160,7 @@
       "category": "navigation",
       "type": "menu",
       "sequence": [3, 1],
-      "verified": false,
+      "verified": true,
       "triggers": ["tune tacan", "tacan", "set tacan"],
       "description": "Open TACAN tuning menu",
       "voice_feedback": "Jester: TACAN, go ahead",
@@ -161,7 +171,7 @@
       "category": "navigation",
       "type": "menu",
       "sequence": [3, 2, 1],
-      "verified": false,
+      "verified": true,
       "triggers": ["next waypoint", "waypoint next"],
       "description": "Select next waypoint",
       "voice_feedback": "Jester: Next waypoint"
@@ -171,7 +181,7 @@
       "category": "navigation",
       "type": "menu",
       "sequence": [3, 2, 2],
-      "verified": false,
+      "verified": true,
       "triggers": ["previous waypoint", "waypoint previous", "last waypoint"],
       "description": "Select previous waypoint",
       "voice_feedback": "Jester: Previous waypoint"
@@ -181,7 +191,7 @@
       "category": "datalink",
       "type": "menu",
       "sequence": [4, 1],
-      "verified": false,
+      "verified": true,
       "triggers": ["datalink on", "link on", "link 4 on"],
       "description": "Enable Link-4A datalink",
       "voice_feedback": "Jester: Datalink active"
@@ -191,7 +201,7 @@
       "category": "datalink",
       "type": "menu",
       "sequence": [4, 2],
-      "verified": false,
+      "verified": true,
       "triggers": ["datalink off", "link off", "link 4 off"],
       "description": "Disable Link-4A datalink",
       "voice_feedback": "Jester: Datalink off"
@@ -201,10 +211,21 @@
       "category": "crew",
       "type": "menu",
       "sequence": [6, 1],
-      "verified": false,
+      "verified": true,
       "triggers": ["eject warning", "eject eject", "punch out"],
       "description": "Issue eject warning to RIO",
       "voice_feedback": "Jester: Eject eject eject!"
+    },
+    {
+      "id": "JESTER.UNSILENCE",
+      "category": "crew",
+      "type": "direct",
+      "commandId": 3564,
+      "value": 0,
+      "verified": true,
+      "triggers": ["speak", "talk", "unsilence"],
+      "description": "Unsilence Jester",
+      "voice_feedback": "Jester: I'm back"
     }
   ]
 }

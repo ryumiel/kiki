@@ -8,7 +8,6 @@ pub mod dotenv;
 pub mod frequency;
 pub mod ingest;
 pub mod intents;
-pub mod jester;
 pub mod logging;
 pub mod messages;
 pub mod mission;

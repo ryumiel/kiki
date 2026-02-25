@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn test_intent_mapping_completeness() {
         let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
-        for intent in catalog.get_all() {
+        for intent in catalog.get_all().into_iter().filter(|i| i.id.starts_with("COMMS.")) {
             let mapping = INTENT_TO_VAICOM.iter().find(|(id, _, _)| *id == intent.id);
             assert!(
                 mapping.is_some(),

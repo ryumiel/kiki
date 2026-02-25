@@ -45,6 +45,10 @@ impl ToolBridge {
         }
     }
 
+    pub fn catalog(&self) -> &IntentCatalog {
+        &self.catalog
+    }
+
     pub fn set_kill_switch(&mut self, enabled: bool) {
         self.config.kill_switch_enabled = enabled;
     }
@@ -69,7 +73,7 @@ impl ToolBridge {
                 Some("INTENT_UNKNOWN".to_string())
             }
         } else if request.intent.starts_with("JESTER.") {
-            if contracts::JESTER_INTENTS.contains(&request.intent.as_str()) {
+            if self.catalog.find_by_id(&request.intent).is_some() {
                 self.evaluate_jester(ctx, &request)
             } else {
                 Some("INTENT_UNKNOWN".to_string())

@@ -120,8 +120,6 @@ const rustLines = [
   "",
   toRustConstArray("SYSTEM_INTENTS", intents.system),
   "",
-  toRustConstArray("JESTER_INTENTS", intents.jester || []),
-  "",
   "#[derive(Debug, Clone, Serialize, Deserialize)]",
   "#[serde(rename_all = \"camelCase\")]",
   "pub struct ToolRequest {",

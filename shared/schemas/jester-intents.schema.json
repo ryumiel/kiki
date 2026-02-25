@@ -56,7 +56,21 @@
           "description": "Optional slot names for parameterized intents"
         }
       },
-      "required": ["id", "category", "triggers", "sequence", "description", "voice_feedback"]
+      "required": ["id", "category", "triggers", "description", "voice_feedback"],
+      "oneOf": [
+        {
+          "required": ["sequence"],
+          "properties": {
+            "type": { "const": "menu" }
+          }
+        },
+        {
+          "required": ["commandId", "value"],
+          "properties": {
+            "type": { "const": "direct" }
+          }
+        }
+      ]
     }
   }
 }

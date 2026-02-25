@@ -15,6 +15,13 @@ use serde::{Deserialize, Serialize};
 use crate::core::paths::find_repo_root_from;
 use crate::core::speech::RecipientClass;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectCommand {
+    pub device: u32,
+    pub command: u32,
+    pub value: f64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct IntentEntry {
     pub id: String,
@@ -31,6 +38,10 @@ pub struct IntentEntry {
     /// is matched against the main grammar (stage 1), then `parameter_grammar` is swapped
     /// in to capture a parameter value such as a frequency or heading (stage 2).
     pub parameter_grammar: Option<Vec<String>>,
+    pub sequence: Option<Vec<u8>>,
+    pub command_type: Option<String>,
+    pub direct_command: Option<DirectCommand>,
+    pub voice_feedback: Option<String>,
 }
 
 pub struct IntentCatalog {
@@ -67,6 +78,14 @@ struct RawIntentEntry {
     recipient_type: Option<String>,
     #[serde(default)]
     parameter_grammar: Option<Vec<String>>,
+    #[serde(default)]
+    sequence: Option<Vec<u8>>,
+    #[serde(default)]
+    command_type: Option<String>,
+    #[serde(default)]
+    direct_command: Option<DirectCommand>,
+    #[serde(default)]
+    voice_feedback: Option<String>,
 }
 
 fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
@@ -240,6 +259,10 @@ impl IntentCatalog {
                     cooldown_seconds: raw.cooldown_seconds,
                     recipient_type: raw.recipient_type,
                     parameter_grammar: raw.parameter_grammar,
+                    sequence: raw.sequence,
+                    command_type: raw.command_type,
+                    direct_command: raw.direct_command,
+                    voice_feedback: raw.voice_feedback,
                 });
             }
         }
@@ -505,6 +528,7 @@ mod tests {
         // Valid category values (lowercase)
         let valid_categories = HashSet::from([
             "tanker", "awacs", "atc", "carrier", "wingman", "ground", "jtac",
+            "jester",
         ]);
 
         let mut id_set = HashSet::new();
@@ -927,17 +951,17 @@ mod tests {
 
         let mut violations: Vec<String> = Vec::new();
 
-        for (_class, entries) in &catalog.entries {
+        for (class, entries) in &catalog.entries {
             for entry in entries {
-                if !is_valid_intent_id(&entry.id) {
-                    violations.push(entry.id.clone());
+                if !is_valid_intent_id_for_class(*class, &entry.id) {
+                    violations.push(format!("{:?}/{}", class, entry.id));
                 }
             }
         }
 
         assert!(
             violations.is_empty(),
-            "Found {} intent IDs not matching COMMS.[A-Z0-9_]+ format:\n  {}",
+            "Found {} intent IDs not matching expected format:\n  {}",
             violations.len(),
             violations.join("\n  ")
         );
@@ -994,13 +1018,20 @@ mod tests {
             return;
         }
 
+        // VAICOM only maps COMMS intents. The Vosk intent catalog also contains other families
+        // (e.g. JESTER.*) which should not be required to have VAICOM mappings.
         let catalog_ids: HashSet<&str> = catalog
             .entries
             .values()
             .flat_map(|entries| entries.iter().map(|e| e.id.as_str()))
+            .filter(|id| id.starts_with("COMMS."))
             .collect();
 
-        let vaicom_ids: HashSet<&str> = INTENT_TO_VAICOM.iter().map(|(id, _, _)| *id).collect();
+        let vaicom_ids: HashSet<&str> = INTENT_TO_VAICOM
+            .iter()
+            .map(|(id, _, _)| *id)
+            .filter(|id| id.starts_with("COMMS."))
+            .collect();
 
         let vaicom_not_in_catalog: Vec<&str> = vaicom_ids
             .iter()
@@ -1076,9 +1107,15 @@ mod tests {
         );
     }
 
-    /// Pattern: `^COMMS\.[A-Z0-9_]+$`
-    fn is_valid_intent_id(id: &str) -> bool {
-        let Some(suffix) = id.strip_prefix("COMMS.") else {
+    fn is_valid_intent_id_for_class(class: RecipientClass, id: &str) -> bool {
+        match class {
+            RecipientClass::Jester => is_valid_intent_id_with_prefix(id, "JESTER."),
+            _ => is_valid_intent_id_with_prefix(id, "COMMS."),
+        }
+    }
+
+    fn is_valid_intent_id_with_prefix(id: &str, prefix: &str) -> bool {
+        let Some(suffix) = id.strip_prefix(prefix) else {
             return false;
         };
         if suffix.is_empty() {
@@ -1087,5 +1124,98 @@ mod tests {
         suffix
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    }
+
+    #[test]
+    fn test_jester_radar_tws_command_type() {
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let entry = catalog.find_by_id("JESTER.RADAR_TWS").unwrap();
+        assert_eq!(entry.command_type.as_deref(), Some("direct"));
+    }
+
+    #[test]
+    fn test_jester_radar_tws_direct_command() {
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let entry = catalog.find_by_id("JESTER.RADAR_TWS").unwrap();
+        let dc = entry.direct_command.as_ref().unwrap();
+        assert_eq!(dc.device, 62);
+        assert_eq!(dc.command, 3589);
+        assert_eq!(dc.value, 1.0);
+    }
+
+    #[test]
+    fn test_jester_weapon_phoenix_sequence() {
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let entry = catalog.find_by_id("JESTER.WEAPON_PHOENIX").unwrap();
+        assert_eq!(entry.sequence, Some(vec![2, 1]));
+    }
+
+    #[test]
+    fn test_non_jester_intent_has_no_sequence() {
+        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let entry = catalog.find_by_id("COMMS.ATC_INBOUND").unwrap();
+        assert!(entry.sequence.is_none());
+    }
+
+    #[test]
+    fn jester_catalog_vaicom_command_sync() {
+        let catalog = IntentCatalog::load_default().unwrap();
+        let jester_intents: Vec<&IntentEntry> = catalog
+            .intents_for_class(RecipientClass::Jester)
+            .iter()
+            .collect();
+
+        assert_eq!(jester_intents.len(), 22, "Jester.json should have 22 intents");
+
+        for intent in &jester_intents {
+            assert!(
+                intent.command_type.is_some(),
+                "Jester intent {} missing command_type",
+                intent.id
+            );
+        }
+
+        for intent in &jester_intents {
+            if intent.command_type.as_deref() == Some("menu") {
+                assert!(
+                    intent.sequence.is_some() && !intent.sequence.as_ref().unwrap().is_empty(),
+                    "Menu-type intent {} missing sequence",
+                    intent.id
+                );
+            }
+        }
+
+        for intent in &jester_intents {
+            if intent.command_type.as_deref() == Some("direct") {
+                assert!(
+                    intent.direct_command.is_some(),
+                    "Direct-type intent {} missing direct_command",
+                    intent.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn jester_execution_metadata_complete() {
+        let catalog = IntentCatalog::load_default().unwrap();
+        let jester = catalog.intents_for_class(RecipientClass::Jester);
+
+        for intent in jester {
+            let ct = intent.command_type.as_deref()
+                .unwrap_or_else(|| panic!("{}: missing command_type", intent.id));
+            match ct {
+                "menu" => {
+                    let seq = intent.sequence.as_ref()
+                        .unwrap_or_else(|| panic!("{}: menu type but no sequence", intent.id));
+                    assert!(!seq.is_empty(), "{}: empty sequence", intent.id);
+                }
+                "direct" => {
+                    intent.direct_command.as_ref()
+                        .unwrap_or_else(|| panic!("{}: direct type but no direct_command", intent.id));
+                }
+                other => panic!("{}: unexpected command_type '{}'", intent.id, other),
+            }
+        }
     }
 }

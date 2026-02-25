@@ -11,7 +11,6 @@ pub use self::core::contracts;
 pub use self::core::frequency;
 pub use self::core::ingest;
 pub use self::core::intents;
-pub use self::core::jester;
 pub use self::core::logging;
 pub use self::core::messages;
 pub use self::core::mission;

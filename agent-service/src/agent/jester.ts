@@ -23,7 +23,7 @@ export interface JesterState {
 
 export function isRedundant(intent: JesterIntent, state: JesterState): boolean {
   switch (intent.id) {
-    case 'JESTER.RADAR_TWS_AUTO':
+    case 'JESTER.RADAR_TWS':
       return state.radar_mode === 'tws_auto';
     case 'JESTER.RADAR_RWS':
       return state.radar_mode === 'rws';

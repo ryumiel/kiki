@@ -1,423 +1,690 @@
-# Jester Deep Integration Implementation Plan
+# Jester Deep Integration: Architecture & Roadmap
 
-Comprehensive implementation plan for expanding `jester.rs` for full AIRIO (AI RIO) command coverage in the F-14 Tomcat.
+Living architecture document for Jester (F-14 AI RIO) voice control integration via VAICOM PRO.
+
+**Last updated**: 2026-02-26
+**Status**: Phases 1-4 complete. Phase 5 (adapter simplification) pending.
+
+---
 
 ## Executive Summary
 
-**Goal**: Expand `src/adapters/vaicom/jester.rs` for full AIRIO command coverage, enabling comprehensive voice control of Jester in the F-14 Tomcat.
+### Current State
 
-**Current State**: 
-- `jester.rs` exists with basic `execute_jester_command()` that sends Device 62 commands via VAICOM's `DeviceControl` message type
-- Command sequences are simple `Vec<u8>` passed directly
-- No intent definitions, no state tracking, no structured command mappings
+Jester voice control is functional end-to-end: voice input flows through Vosk recognition to the Core runtime, which dispatches commands to DCS via VAICOM UDP. The system supports 22 commands covering radar, weapons, navigation, datalink, countermeasures, crew, and system categories.
 
-**Target State**:
-- Complete Jester intent catalog with structured command definitions
-- State-aware command execution (track radar mode, selected weapon, etc.)
-- Integration with existing `CommIntent` pattern
-- RIO state awareness via Chunk 11 data
-- Voice feedback support
+An architecture analysis revealed **sextuple data duplication** across six independent sources with no compile-time consistency enforcement, confirmed bugs from intent shadowing and phrase mismatches, and significant untapped capability from `command_defs.lua` direct commands. Phases 1-4 have consolidated these into `intent_definitions/Jester.json` as the single source of truth (22 intents with full execution metadata).
 
----
+### Target State
 
-## Sprint 1 Completion Report (2026-02-01)
+1. **Single source of truth**: `intent_definitions/Jester.json` owns IDs, phrases, execution paths, and command metadata. All runtime code resolves from the `IntentCatalog`, not static arrays.
+2. **Two-tier command execution**: Direct DCS device commands (Tier 1, no wheel menu) preferred over menu sequences (Tier 2, fallback only).
+3. **Expanded coverage**: 40+ commands using direct device commands from `command_defs.lua`, especially radar target management (10024/10025) and range controls.
+4. **Zero data duplication**: Eliminate `JESTER_INTENTS` static array in `src/core/jester/intents.rs`. The VAICOM adapter's `JesterCommand` enum and `INTENT_PATTERNS` remain as the typed execution layer but are loaded from catalog data.
 
-**Status**: COMPLETED
+### Key Decisions
 
-### Key Findings from VAICOM Research
-- **Direct Commands**: Research into `VAICOM-Community/RIO/Atoms.cs` revealed that many Jester commands can be sent directly via `DeviceControl` messages, bypassing the slow and error-prone menu navigation sequences.
-- **Corrected Understanding**: Original assumptions about menu sequences (e.g., [1,1] for TWS) were replaced with direct command IDs for improved speed and reliability.
-- **Corrected Command IDs**:
-  - **TWS**: Direct command 3589 (NOT menu sequence)
-  - **RWS**: Direct command 3590 (NOT menu sequence)
-  - **Break Lock**: Direct command 3577
-  - **Silence**: Direct command 3564 with value -1
-  - **Mode Auto**: Menu sequence [2, 5, 1] (corrected from wrong assumption)
-
-### What Was Implemented
-- **Modular Structure**: Created `src/adapters/vaicom/jester/` with 5 files: `commands.rs`, `sequences.rs`, `intents.rs`, `state.rs`, and `mod.rs`.
-- **Core Intents**: Implemented 10 core intents (5 verified with direct commands, 5 stubbed for Sprint 2).
-- **Intent Matching**: Added intent matching with confidence scoring (Exact, Contained, Keyword).
-- **Backward Compatibility**: Preserved `execute_jester_command()` in `vaicom/mod.rs` for existing callers.
-- **Testing**: 39 unit tests passing (exceeding the target of 28+).
-- **Schema**: Updated `shared/schemas/jester-intents.json` with corrected types and IDs.
-
-### Implementation Differences from Original Plan
-- **CommandType Enum**: Introduced `CommandType` (Direct, MenuSequence, Unverified) to handle different execution paths.
-- **Error Handling**: Added `JesterError::Unverified` to gracefully handle stubbed commands.
-- **State Tracking**: `JesterState` now tracks last command time and menu state, but Chunk11 integration is deferred to Sprint 3.
-- **Menu Open Logic**: Used explicit menu open (value -1) instead of toggle to prevent state drift.
-
-### Test Results
-- `commands.rs`: 5 tests
-- `sequences.rs`: 5 tests
-- `intents.rs`: 13 tests
-- `state.rs`: 3 tests
-- `mod.rs`: 3 tests
-- Existing Jester tests: 8 tests
-- **Total**: 39 tests passing
-
-### Next Steps for Sprint 2
-- Complete remaining 15 intents (weapons, navigation, datalink, CM, crew).
-- Verify the 5 stubbed intents from VAICOM `Sequences.cs`.
-- Implement `JesterController` with active state tracking.
-- Add Chunk11 parsing for real-time Jester state.
+| Decision | Rationale |
+|----------|-----------|
+| `Jester.json` becomes the single source | Already loaded by `IntentCatalog`; adding `sequence` and `command_type` fields closes the data gap |
+| Eliminate `src/core/jester/intents.rs` static array | Redundant with catalog; source of shadowing bugs |
+| Keep `JesterCommand` enum in VAICOM adapter | Typed execution layer with `command_type()` mapping is valuable; just load from catalog |
+| Prefer direct commands over menu sequences | Direct commands are instant, deterministic, and immune to menu state desync |
+| `runtime/mod.rs` resolves from catalog | Replaces `find_intent_by_id()` lookup into static array |
 
 ---
 
-## Sprint 2 Completion Report (2026-02-01)
+## Architecture: Data Flow & Sources
 
-**Status**: COMPLETED
+### The Quadruple Duplication Problem
 
-### What Was Implemented
+Jester intent data currently lives in **four independent, manually-synchronized locations**:
 
-- **Full Intent Catalog**: Expanded from 10 to 22 intents covering all Jester wheel menu categories:
-  - Radar (7 intents): TWS, RWS, Break Lock, Mode Auto, Pulse STT, PD STT, Spotlight
-  - Weapons (4 intents): Phoenix, Sparrow, Sidewinder, Gun
-  - Navigation (3 intents): TACAN, Next Waypoint, Previous Waypoint
-  - Datalink (2 intents): Link On, Link Off
-  - Countermeasures (3 intents): Chaff, Flare, ECM
-  - Crew (1 intent): Eject Warning
-  - System (2 intents): Silence, Unsilence
+| # | File | Count | Data | Role |
+|---|------|-------|------|------|
+| 1 | `intent_definitions/Jester.json` | 17 intents | IDs, phrases, descriptions | Vosk grammar generation |
+| 2 | `src/core/jester/intents.rs` (`JESTER_INTENTS`) | 18 entries | IDs, triggers, sequences, categories, feedback | Runtime intent resolution |
+| 3 | `src/adapters/vaicom/jester/intents.rs` (`INTENT_PATTERNS`) | 22 patterns | Phrases, keywords -> `JesterCommand` enum | VAICOM adapter intent matching |
+| 4 | `src/adapters/vaicom/jester/commands.rs` (`JesterCommand`) | 22 variants | Command types (Direct/Menu/SET), device IDs, values | Command execution |
 
-- **SET Command Support**: Added 5 special SET command constants for deep VAICOM integration:
-  - `CMD_SET_LANTIRN_AUTO` (10009): Enable/disable LANTIRN auto-designate
-  - `CMD_SET_SILENCE` (10010): Silence/unsilence Jester
-  - `CMD_SET_DISABLE` (10011): Enable/disable Jester completely
-  - `CMD_SET_TRACK_UNIT` (10012): Track specific unit by name
-  - `CMD_SET_TRACK_ZONE` (10013): Track specific zone by name
+Sources 3 and 4 are tightly coupled (1:1 mapping between `IntentPattern` and `JesterCommand`). Sources 1 and 2 are fully independent with **no compile-time consistency checks**. The count mismatches (17 vs 18 vs 22) are themselves evidence of drift.
 
-- **JesterController**: Implemented stateful command execution with:
-  - `tokio::sync::Mutex` for serialized command execution (prevents menu desync)
-  - `execute()` method for direct command execution
-  - `execute_from_voice()` method for voice transcript processing
-  - `set_silenced()` convenience method
-  - `send_set_command()` for special SET commands
-  - `state()` accessor for JesterState
-
-- **RIO State Stubs**: Added foundation for Sprint 3 Chunk11 integration:
-  - `RadarMode` enum with 7 variants (Unknown, Off, TwsAuto, Rws, PulseStt, PdStt, Spotlight)
-  - `WeaponType` enum with 5 variants (Unknown, Phoenix, Sparrow, Sidewinder, Gun)
-  - Expanded `JesterState` with 5 new fields: `radar_mode`, `selected_weapon`, `datalink_active`, `jester_enabled`, `jester_silenced`
-  - Automatic silence state tracking in `record_command()`
-
-- **CommandType Enhancement**: Added `SetCommand` variant to support future SET command usage
-
-- **Integration Tests**: Created `tests/jester_integration.rs` with 5 comprehensive tests:
-  - `test_all_commands_are_verified`: Verifies all 22 commands generate actions
-  - `test_all_intents_have_matching_commands`: Validates INTENT_PATTERNS integrity
-  - `test_menu_sequences_have_correct_structure`: Confirms menu sequence format
-  - `test_direct_commands_have_single_action`: Validates direct command format
-  - `test_silence_unsilence_values`: Verifies silence value conventions (-1.0 / 0.0)
-
-- **Module Documentation**: Added comprehensive rustdoc to `mod.rs` with:
-  - Module purpose and features overview
-  - Architecture diagram showing voice-to-UDP flow
-  - Usage examples for JesterController
-  - Sprint status tracking
-
-- **Public API Exports**: Updated exports to include all new types and constants
-
-### Test Results
-- `commands.rs`: 11 tests (added 6 new tests)
-- `intents.rs`: 21 tests (added 8 new tests)
-- `sequences.rs`: 6 tests (added 1 new test)
-- `state.rs`: 7 tests (added 4 new tests)
-- `mod.rs`: 4 tests (added 1 new test)
-- Integration tests: 5 tests
-- **Total**: 58 tests passing (up from 39 in Sprint 1)
-
-### Architecture Decisions
-- **Serialization Strategy**: Used `tokio::sync::Mutex` instead of std::sync::Mutex for async-aware locking
-- **Test Coverage**: Added `InternalTestUnverified` variant to JesterCommand to maintain test coverage for error paths when all production commands are verified
-- **Stub Documentation**: Marked RIO state fields as "stubs for Sprint 3" with doc comments for clarity
-
-### Next Steps for Sprint 3
-- Research and capture Chunk11 payload format from live DCS sessions
-- Implement Chunk11 parsing for real-time RIO state
-- Add state-aware command validation (prevent redundant commands)
-- Integrate with Agent Service for voice command handling
-
----
-
-## Sprint 3 Completion Report (2026-02-01)
-
-**Status**: COMPLETED
-
-### Critical Correction
-
-**Important Discovery**: The original plan assumed RIO state was in Chunk 11. After analyzing VAICOM source code (`third_party/VAICOM-Community/VAICOM/Server/ServerStateUpdate.cs` lines 297-314), we discovered:
-- **Chunk 10** contains `riostate` (TomcatState) - F-14 specific RIO state
-- **Chunk 11** contains `payload` (weapon loadout) - not RIO state
-
-### What Was Implemented
-
-- **TomcatState Struct**: Added `src/adapters/vaicom/chunks.rs` with 12 F-14 specific fields:
-  - Radar: `rdr`, `pdstt`, `pstt`, `amt`
-  - Systems: `canopy`, `tcn`, `ics`, `sngl`, `jmr`, `ejsn`
-  - Weapons: `am182` (AIM-7 Sparrow)
-  - Misc: `markers`
-
-- **Chunk10 Enhancement**: Updated `Chunk10Payload` with `riostate: Option<TomcatState>` field for F-14 state tracking
-
-- **State Parsing**: Implemented mapping from TomcatState to internal enums:
-  - `RadarMode::from_tomcat_state()` - Maps boolean flags to 6 radar modes
-  - `WeaponType::from_tomcat_state()` - Detects selected weapon (Sparrow from AM182 flag)
-  - `JesterState::from_chunk10()` - Factory method to create state from Chunk10
-  - `JesterState::update_from_chunk10()` - Updates existing state with new observation
-
-- **State-Aware Validation**: Added redundancy prevention system:
-  - `JesterError::Redundant` - New error variant for redundant commands
-  - `JesterState::is_redundant()` - Checks if command would be redundant
-  - `JesterController::execute()` - Logs warning but executes redundant commands (warn-only policy)
-  - `JesterController::observe_chunk10()` - Updates controller state from Chunk10
-
-- **VaicomState Integration**: Added convenience methods to `src/adapters/vaicom/state.rs`:
-  - `VaicomState::jester_state()` - Extracts JesterState from Chunk10.riostate
-  - `VaicomState::is_f14()` - Detects F-14 aircraft from chunk2.id
-  - `VaicomState::has_jester()` - Combines both checks for Jester availability
-
-- **TypeScript Agent Integration**: Added to `agent-service/src/agent/jester.ts`:
-  - `JesterState` interface with radar_mode, selected_weapon, jester_silenced
-  - `isRedundant()` function for agent-side redundancy detection
-
-### Test Results
-- `chunks.rs`: 20 tests (added 2 new TomcatState tests)
-- `jester/state.rs`: 16 tests (added 8 new state parsing and validation tests)
-- `jester/mod.rs`: 4 tests
-- Integration tests: 5 tests
-- **Total**: 247+ tests passing (up from 58 in Sprint 2)
-
-### Architecture Decisions
-- **Option<T> for All Fields**: Used Option for all TomcatState fields for forward compatibility with VAICOM format changes
-- **Warn-Only Policy**: Redundant commands are logged but still executed to prevent blocking legitimate commands due to state staleness
-- **Serde Rename**: Used `#[serde(rename = "AM182")]` to match VAICOM's field naming
-- **Case-Insensitive F-14 Detection**: `is_f14()` checks for both "f-14" and "f14" in aircraft ID
-
-### Files Changed
-- `src/adapters/vaicom/chunks.rs` - TomcatState struct and tests
-- `src/adapters/vaicom/jester/state.rs` - State parsing and validation
-- `src/adapters/vaicom/jester/mod.rs` - Redundant error variant and controller integration
-- `src/adapters/vaicom/state.rs` - VaicomState integration methods
-- `agent-service/src/agent/jester.ts` - TypeScript agent interface
-- `core/Cargo.toml` - Added `tracing` dependency
-
----
-
-## Sprint 4 Completion Report (2026-02-01)
-
-**Status**: COMPLETED
-
-### Overview
-Sprint 4 completes the Jester voice control integration by connecting the xAI voice pipeline through the Agent Service to the Core runtime, enabling end-to-end voice commands from user speech to DCS execution.
-
-### What Was Implemented
-
-- **Contract Updates**: Added 20 JESTER intents to shared contracts
-- `contracts/intents.json` - Source of truth with jester section
-  - `agent-service/src/contracts/index.ts` - Generated TypeScript JESTER_INTENTS
-  - `src/core/contracts/mod.rs` - Generated Rust JESTER_INTENTS
-
-- **JesterHandler Class**: Created voice command handler in agent-service
-  - `agent-service/src/agent/jester-handler.ts` (44 lines)
-  - Loads intents from jester-intents.json schema
-  - Validates intent existence before execution
-  - Returns voice feedback for spoken responses
-  - Integrates with AgentCoordinator for Core communication
-
-- **Voice Pipeline Integration**: Wired to xAI Realtime function calls
-  - `agent-service/src/index.ts` - Added execute_jester case
-  - Import and instantiate JesterHandler alongside coordinator
-  - Returns JSON response with voice feedback to xAI
-
-- **Core ToolBridge Integration**: Added JESTER intent routing
-  - `src/core/tool_bridge.rs` - Added JESTER_INTENTS to allowlist
-  - Added JESTER.* routing in execute() method
-  - Implemented evaluate_jester() returning None (allow execution)
-  - Added test_all_jester_intents_allowlisted() test
-  - Fixed compilation issues with ToolResponse/OverlayPayload
-
-- **Testing**: Comprehensive test coverage
-  - `agent-service/src/agent/jester-handler.test.ts` - 5 unit tests
-  - All existing Jester tests pass (6 tests in jester.test.ts)
-  - Core Jester tests pass (63+ tests)
-  - ToolBridge tests pass (16 tests including new Jester test)
-
-### Test Results
-- **agent-service**: 11 tests passing
-  - 5 JesterHandler unit tests
-  - 6 existing Jester recognition tests
-- **core**: 80+ tests passing
-  - 16 ToolBridge tests (including JESTER routing)
-  - 63+ Jester module tests
-  - 1 JESTER allowlist verification test
-
-### Architecture Decisions
-
-- **xAI Function Call Pattern**: Follows existing execute_comm pattern rather than transcript interception, leveraging xAI's NLU capabilities
-- **Voice Feedback Flow**: Returns voice_feedback field from JesterResult to xAI, which speaks it back to the user
-- **Single Source of Truth**: Intent matching in Rust (already tested), TypeScript only validates existence
-- **Contract Generation**: Updated scripts/generate-contracts.js to handle new jester section
-
-### Files Changed
-
-| File | Action | Lines |
-|------|--------|-------|
-| `contracts/intents.json` | MODIFY | +22 (jester section) |
-| `scripts/generate-contracts.js` | MODIFY | +5 (jester generation) |
-| `agent-service/src/contracts/index.ts` | GENERATE | +25 (JESTER_INTENTS) |
-| `agent-service/src/agent/jester-handler.ts` | CREATE | 44 lines |
-| `agent-service/src/agent/jester-handler.test.ts` | CREATE | 73 lines (5 tests) |
-| `agent-service/src/agent/jester.ts` | MODIFY | +1 (export) |
-| `agent-service/src/index.ts` | MODIFY | +22 (execute_jester case) |
-| `src/core/contracts/mod.rs` | GENERATE | +25 (JESTER_INTENTS) |
-| `src/core/tool_bridge.rs` | MODIFY | +32/-6 (routing, tests) |
-| `src/core/overlay.rs` | MODIFY | -5 (fix compilation) |
-
-### End-to-End Flow
+### Current Data Flow
 
 ```
-User: "Jester, switch to TWS"
-  ↓
-xAI Realtime: Recognizes Jester intent, calls "execute_jester"
-  ↓
-agent-service/src/index.ts: Receives function call, invokes JesterHandler
-  ↓
-JesterHandler.execute("JESTER.RADAR_TWS"): Validates intent, sends to coordinator
-  ↓
-AgentCoordinator.sendToolRequest(): Sends WebSocket message to Core
-  ↓
-src/core/tool_bridge.rs: Receives request, validates allowlist, routes to evaluate_jester
-  ↓
-src/adapters/vaicom/jester/: Executes command via VAICOM protocol
-  ↓
-DCS World: Jester wheel opens, selects TWS Auto
-  ↓
-Voice Feedback: "Jester: Switching to TWS" (spoken by xAI)
+Voice Input
+    |
+    v
+Vosk Recognition (grammar from Jester.json via IntentCatalog)
+    |
+    v
+IntentCatalog phrase lookup -> intent ID (e.g., "JESTER.RADAR_TWS")
+    |
+    v
+runtime/mod.rs execute_tool()
+    |-- checks payload.sequence override
+    |-- falls back to find_intent_by_id() in src/core/jester/intents.rs  <-- SOURCE 2
+    |
+    v
+DcsCommand::JesterCommand { sequence }
+    |
+    v
+DCS World (via VAICOM UDP)
 ```
 
-### Acceptance Criteria Verification
+Note: Sources 3 and 4 (`INTENT_PATTERNS` / `JesterCommand`) are used by `JesterController.execute_from_voice()` but this path is **not currently wired** into the main runtime dispatch. The runtime uses source 2 exclusively.
 
-| ID | Criterion | Status |
-|----|-----------|--------|
-| AC1 | JESTER_INTENTS in TypeScript contracts | ✅ Verified |
-| AC2 | JesterHandler exists | ✅ Verified |
-| AC3 | execute_jester in pipeline | ✅ Verified (line 97) |
-| AC4 | TypeScript compiles | ✅ Verified (no new errors) |
-| AC5 | Rust compiles | ✅ Verified |
-| AC6 | JesterHandler tests pass | ✅ 5/5 tests |
-| AC7 | Existing Jester tests pass | ✅ 6/6 tests |
-| AC8 | Core Jester tests pass | ✅ 63+ tests |
-| AC9 | ToolBridge routes JESTER.* | ✅ Test passes |
+### Target Data Flow (After Unification)
 
-### Known Limitations
+```
+Voice Input
+    |
+    v
+Vosk Recognition (grammar from Jester.json via IntentCatalog)
+    |
+    v
+IntentCatalog phrase lookup -> IntentEntry (with sequence + command_type)
+    |
+    v
+runtime/mod.rs execute_tool()
+    |-- resolves from IntentCatalog directly
+    |-- dispatches via JesterCommand execution layer
+    |
+    v
+DCS World (via VAICOM UDP)
+```
 
-- **xAI Tool Definition**: May need to configure xAI tool definitions for execute_jester function (fallback to transcript interception if needed)
-- **State Staleness**: Jester commands are executed even if redundant; only warnings are logged
-- **Pre-existing TS Warnings**: TypeScript compilation shows warnings in coordinator.ts (unrelated to this sprint)
+### Schema Changes Required
 
-### Next Steps
+**`intent_definitions/Jester.json`** gains two optional fields per intent:
 
-Jester Deep Integration is **COMPLETE** across all 5 sprints:
-- ✅ Sprint 1: Foundation (10 core intents, modular structure)
-- ✅ Sprint 2: Full Coverage (22 intents, JesterController, SET commands)
-- ✅ Sprint 3: State Awareness (Chunk10 RIO state, redundancy detection)
-- ✅ Sprint 4: Voice Pipeline (end-to-end voice control)
-- ✅ Sprint 5: ATC Comms & Radio Tuning (30 intents, Jester radio control)
+```json
+{
+  "id": "JESTER.RADAR_TWS",
+  "description": "Set radar to TWS (auto)",
+  "phrases": ["track while scan", "track while scanning"],
+  "command_type": "direct",
+  "direct_command": { "device": 62, "command": 3589, "value": 1.0 }
+}
+```
 
-The F-14 Tomcat now has full voice control of Jester AIRIO and ATC communications via VAICOM PRO integration.
+```json
+{
+  "id": "JESTER.WEAPON_PHOENIX",
+  "description": "Select AIM-54 Phoenix",
+  "phrases": ["phoenix", "aim fife fore"],
+  "command_type": "menu",
+  "sequence": [2, 1]
+}
+```
+
+**`contracts/intent-definition.schema.json`** gains:
+
+```json
+{
+  "command_type": {
+    "type": "string",
+    "enum": ["direct", "menu", "set"],
+    "description": "Execution method: direct device command, menu sequence, or SET command"
+  },
+  "sequence": {
+    "type": "array",
+    "items": { "type": "integer", "minimum": 1, "maximum": 8 },
+    "description": "Jester wheel menu sequence (e.g., [2, 1] for Weapons > Phoenix)"
+  },
+  "direct_command": {
+    "type": "object",
+    "properties": {
+      "device": { "type": "integer" },
+      "command": { "type": "integer" },
+      "value": { "type": "number" }
+    },
+    "required": ["device", "command", "value"],
+    "description": "Direct DCS device command parameters"
+  }
+}
+```
+
+**`src/core/intents/catalog.rs`** `IntentEntry` gains:
+
+```rust
+pub struct IntentEntry {
+    // ... existing fields ...
+    pub sequence: Option<Vec<u8>>,
+    pub command_type: Option<String>,       // "direct", "menu", "set"
+    pub direct_command: Option<DirectCommand>,
+}
+
+pub struct DirectCommand {
+    pub device: u32,
+    pub command: u32,
+    pub value: f64,
+}
+```
 
 ---
 
-## ATC Comms & Radio Tuning Completion Report (2026-02-15)
+## Architecture: Command Execution
 
-**Status**: COMPLETED
+### Two-Tier Approach
 
-### What Was Implemented
+**Tier 1: Direct Commands** (preferred)
 
-- **Radio Tuning SET Commands**: Added constants for Jester-controlled radio tuning:
-  - `CMD_SET_TUNE_ARC182` (10015): Tune ARC-182 to channel preset (value `0.XX` where XX = channel 01-30)
-  - `CMD_SET_TUNE_TACAN` (10016): Tune TACAN (value `s0.XXXY` where s=sign, XXX=channel, Y=band)
-  - Routes through Device 62 (JESTERAI) via `jester:performClickableAction()` in proxy_device.lua
+Direct commands bypass the Jester wheel menu entirely. They are sent as a single `DeviceControl` UDP message and execute instantly with no timing dependencies or state desync risk.
 
-- **Radio Tune CLI Commands**: Added `vaicom jester` subcommand with:
-  - `tune-radio <channel>`: Tune ARC-182 to channel 1-30
-  - `tune-tacan <channel> [--mode T] [--aa]`: Tune TACAN to channel 1-126
+Currently implemented direct commands (Device 62):
+- `CMD_RADAR_TWS` (3589) - TWS Auto mode
+- `CMD_RADAR_RWS` (3590) - RWS mode
+- `CMD_RADAR_BREAK_LOCK` (3577) - Break radar lock
+- `CMD_JESTER_QUIET` (3564) - Silence/unsilence (value -1/0)
 
-- **Full ATC Intent Coverage**: Added 24 new comm intents (13 airfield + 11 carrier):
-  - Airfield ATC: Engine start, taxi, takeoff, abort, approaches (wmsg_id 4099-4114)
-  - Carrier ATC: Marshal, launch, emergency, fuel state, platform, bolter (wmsg_id 4189-4204)
+**Tier 2: Menu Sequences** (fallback)
 
-- **Recipients CLI**: Added `vaicom recipients` subcommand for listing mission recipients with category filtering
+Menu sequences open the Jester wheel, navigate option numbers, then close. They require:
+- Precise timing (120ms between steps)
+- Menu state tracking (wheel must be closed before opening)
+- Close command after completion
 
-- **Enhanced send-intent**: Added `--recipient` and `--unit-id` flags for targeted ATC communications
+Currently 18 commands use menu sequences (all weapons, navigation, datalink, countermeasures, crew).
 
-### Key Discovery: No Frequency-Based Tuning
+### Execution Pipeline
 
-Research confirmed that PROXY command 10015 accepts **channel presets only** (1-30), NOT frequencies. All ARC-182 radio frequency atoms in VAICOM source are stub-zeros (never implemented). VAICOM's frequency tuning uses a fragile 354-line menu navigation sequence that we intentionally avoid.
+Both tiers flow through the same adapter code in `src/adapters/vaicom/jester/sequences.rs`:
 
-### Test Results
-- 5 new unit tests: SET constants, ARC-182 encoding, TACAN encoding, ATC category, reccat mapping
-- **Total**: 302 tests passing (up from 247+ in Sprint 4)
+```
+JesterCommand.command_type() -> CommandType enum
+    |
+    |-- Direct { device, command, value }
+    |   -> build_direct_action() -> single DeviceAction
+    |
+    |-- MenuSequence(&[u8])
+    |   -> build_menu_sequence() -> [open, opt1, opt2, ..., close]
+    |
+    |-- SetCommand { command, value }
+    |   -> build_direct_action(PROXY_DEVICE_ID, ...) -> single DeviceAction
+    |
+    v
+VaicomCommand::DeviceControl -> UDP to VAICOM on port 33491
+```
 
-### Files Changed
+### SET Commands
 
-| File | Action | Description |
-|------|--------|-------------|
-| `src/adapters/vaicom/jester/commands.rs` | Modify | +2 constants (10015, 10016), +3 tests |
-| `src/adapters/vaicom/jester/mod.rs` | Modify | +2 pub use exports |
-| `src/core/comms/intents.rs` | Modify | +24 CommIntent entries |
-| `src/adapters/vaicom/intents.rs` | Modify | +24 INTENT_TO_VAICOM tuples, +3 pub fns, +2 tests |
-| `src/cli/main.rs` | Modify | +Jester tune CLI, +Recipients, +enhanced SendIntent |
+SET commands route through Device 1 (PROXY) rather than Device 62 (JESTER). They are used for system-level controls that don't correspond to wheel menu options.
+
+Currently defined SET constants (`src/adapters/vaicom/jester/commands.rs`):
+
+| Constant | ID | Effect |
+|----------|----|--------|
+| `CMD_SET_LANTIRN_AUTO` | 10009 | Disable/Enable LANTIRN auto-designate |
+| `CMD_SET_SILENCE` | 10010 | Silence/Unsilence Jester |
+| `CMD_SET_DISABLE` | 10011 | Disable/Enable Jester completely |
+| `CMD_SET_TRACK_UNIT` | 10012 | Track unit by name (value 0.01-1.00) |
+| `CMD_SET_TRACK_ZONE` | 10013 | Track zone by name (value 0.01-1.00) |
+| `CMD_SET_TUNE_ARC182` | 10015 | Tune ARC-182 to channel preset 1-30 |
+| `CMD_SET_TUNE_TACAN` | 10016 | Tune TACAN (encoded channel+band) |
 
 ---
 
-## Phase 1: Command Mapping & Protocol Research
+## Confirmed Bugs
 
-### 1.1 Jester Device Commands (Confirmed from DCS-BIOS)
+### BUG-1: RADAR_TWS / RADAR_TWS_AUTO Shadowing
 
-**Device ID**: 62 (`devices.JESTERAI`)
+**Location**: `src/core/jester/intents.rs`, lines 30-46
 
-| Command | ID | Value | Description |
-|---------|------|-------|-------------|
-| Toggle Menu | 3550 | 1/-1 | Open/Close Jester wheel |
-| Command 1 | 3551 | -1 | Select option 1 |
-| Command 2 | 3552 | -1 | Select option 2 |
-| Command 3 | 3553 | -1 | Select option 3 |
-| Command 4 | 3554 | -1 | Select option 4 |
-| Command 5 | 3555 | -1 | Select option 5 |
-| Command 6 | 3556 | -1 | Select option 6 |
-| Command 7 | 3557 | -1 | Select option 7 |
-| Command 8 | 3558 | -1 | Select option 8 |
-| Check | 3669 | - | Jester "Check" response |
-| Loud and Clear | 3670 | - | Jester "Loud and Clear" |
-| Close Menu | 3725 | 1 | Force close wheel |
+`JESTER_INTENTS[0]` is `RADAR_TWS_AUTO` with triggers `["tws auto", "track while scan", "tws"]`.
+`JESTER_INTENTS[1]` is `RADAR_TWS` with triggers `["track while scan", "tws"]`.
 
-### 1.2 Special SET Commands (from forum research)
+Since `find_intent()` at line 188 uses `.find()` (returns first match), `RADAR_TWS` is **completely unreachable** -- every trigger it has is already consumed by `RADAR_TWS_AUTO`. This works by coincidence because both share sequence `[1, 1]`, but the ID returned is always `JESTER.RADAR_TWS_AUTO` even when `JESTER.RADAR_TWS` was intended.
 
-| Command | Value | Effect |
-|---------|-------|--------|
-| 10009 | 1/0 | Disable/Enable LANTIRN auto-designate |
-| 10010 | 1/0 | Silence/Unsilence Jester |
-| 10011 | 1/0 | Disable/Enable Jester completely |
-| 10012 | 0.01-1.00 | Track unit named LantirnTarget01-100 |
-| 10013 | 0.01-1.00 | Track zone named LantirnZone01-100 |
+Meanwhile, `Jester.json` only defines `JESTER.RADAR_TWS` (no `_AUTO` variant), creating an ID mismatch between the catalog and the static array.
 
-### 1.3 Jester Wheel Menu Structure (Confirmed from archived docs)
+**Fix**: Remove `RADAR_TWS_AUTO` from the static array. Standardize on `JESTER.RADAR_TWS` as the canonical ID across all sources. If a separate TWS Auto intent is needed, give it distinct triggers.
 
-#### Corrected Command Mappings (Sprint 1 Findings)
+### BUG-2: RADAR_RWS Phrase Mismatch
 
-| Command | Type | Mapping |
-|---------|------|---------|
-| TWS Auto | Direct | 3589 |
-| RWS | Direct | 3590 |
-| Break Lock | Direct | 3577 |
-| Silence | Direct | 3564 (Value -1) |
-| Mode Auto | Menu | [2, 5, 1] |
+**Locations**:
+- `intent_definitions/Jester.json` line 13: `"range while search"`
+- `src/core/jester/intents.rs` line 50: `"range while scan"`
+- `src/adapters/vaicom/jester/intents.rs` line 26: `"range while search"`
 
-#### Original Menu Tree (Legacy Reference)
+Two of three sources say "search", one says "scan". Since Vosk recognition uses `Jester.json` (which says "search") and the runtime fallback uses `src/core/jester/intents.rs` (which says "scan"), a user saying "range while search" would match in Vosk but could fail to resolve in the static array if matched by trigger text rather than ID.
+
+**Fix**: Standardize on "range while search" (the correct F-14 terminology). Update `src/core/jester/intents.rs` line 50.
+
+### BUG-3: Silent No-Op on Unknown Jester Intent
+
+**Location**: `src/runtime/mod.rs`, lines 217-264
+
+When a `JESTER.*` intent ID arrives, the runtime:
+1. Checks `payload.sequence` for an explicit sequence override
+2. Falls back to `find_intent_by_id()` in the static array
+3. If both are `None`, prints a log message but the outer `response.executed` is already `true`
+
+The response was already set to `executed: true` by `tool_bridge.execute()` before the Jester dispatch. If the intent ID is unknown and no `payload.sequence` exists, the agent receives `executed: true` but **nothing reaches DCS**. The only evidence is a `println!` (not even `log::warn!`).
+
+**Fix**: Either set `response.executed = false` when no sequence resolves, or (better) resolve execution path before calling `tool_bridge.execute()` so the bridge can block unknown intents.
+
+### BUG-4: Dead Code
+
+**Location**: `src/core/jester/intents.rs`, line 197
+
+`build_intent_map()` constructs a `HashMap` from `JESTER_INTENTS` but is never called anywhere in the codebase. No callers found via grep.
+
+**Fix**: Remove the function. It will be unnecessary once `JESTER_INTENTS` is eliminated.
+
+---
+
+## Available DCS Commands Reference
+
+### Currently Used (4 direct + 18 menu)
+
+| Command | ID | Type | Current Usage |
+|---------|----|------|---------------|
+| `CMD_RADAR_TWS` | 3589 | Direct (Dev 62) | `JesterCommand::RadarTws` |
+| `CMD_RADAR_RWS` | 3590 | Direct (Dev 62) | `JesterCommand::RadarRws` |
+| `CMD_RADAR_BREAK_LOCK` | 3577 | Direct (Dev 62) | `JesterCommand::RadarBreakLock` |
+| `CMD_JESTER_QUIET` | 3564 | Direct (Dev 62) | `JesterCommand::Silence` / `Unsilence` |
+
+### Available but Unused -- Device 62 (JESTERAI)
+
+Source: `command_defs.lua` in the DCS F-14 module.
+
+| Lua Name | Likely ID | Purpose | Priority |
+|----------|-----------|---------|----------|
+| `JESTER_VSL_High` | TBD | Visual scan lock (high) | Medium |
+| `JESTER_VSL_Low` | TBD | Visual scan lock (low) | Medium |
+| `JESTER_TogglePDorPStt` | TBD | Toggle PD/Pulse STT | High -- replaces 2 menu sequences |
+| `JESTER_Range_Auto` | TBD | Radar range auto | High |
+| `JESTER_Range_25` | TBD | Radar range 25nm | High |
+| `JESTER_Range_50` | TBD | Radar range 50nm | High |
+| `JESTER_Range_100` | TBD | Radar range 100nm | High |
+| `JESTER_Range_200` | TBD | Radar range 200nm | High |
+| `JESTER_Range_400` | TBD | Radar range 400nm | Medium |
+| `JESTER_Lock_Ahead` | TBD | Lock target ahead | High |
+| `JESTER_Lock_Ahead_Enemy` | TBD | Lock enemy target ahead | High |
+| `JESTER_Lock_Ahead_Friendly` | TBD | Lock friendly target ahead | Medium |
+| `JESTER_Ground_Stabilize` | TBD | Ground stabilize mode | Low |
+| `JESTER_Aircraft_Stabilize` | TBD | Aircraft stabilize mode | Low |
+| `JESTER_Radar_CLSN` | TBD | Collision course | Medium |
+| `JESTER_Spot` | TBD | Spotlight mode | Medium -- replaces menu [1,5] |
+| `JESTER_Check` | 3669 | Jester "Check" response | Low |
+| `JESTER_LoudAndClear` | 3670 | Jester "Loud and Clear" | Low |
+| `JESTER_Pause` | TBD | Pause Jester | Low |
+| `JESTER_CloseMenu` | 3725 | Force close wheel | Already used |
+| `JESTER_EnableLandingCallouts` | TBD | Enable landing callouts | Low |
+
+### Available but Unused -- Device 1 PROXY SET Commands (10017-10034)
+
+These are particularly valuable because they provide direct control over systems that would otherwise require multi-step menu navigation.
+
+| ID | Lua Name | Purpose | Priority |
+|----|----------|---------|----------|
+| 10017 | `PROXY_Jester_DEST_knob` | Destination knob control | Low |
+| 10018 | `PROXY_Jester_active_wpt_entry` | Active waypoint entry | Medium |
+| 10019 | `PROXY_Jester_active_wpt_from_trigger_zone` | Waypoint from trigger zone | Low |
+| 10020 | `PROXY_Jester_WCS` | Weapon control system | Medium |
+| 10021 | `PROXY_Jester_RWR_BIT` | RWR built-in test | Low |
+| 10022 | `PROXY_Jester_TID_range` | TID range setting | Medium |
+| 10023 | `PROXY_Jester_eject_RIO` | Eject RIO | Low (safety) |
+| **10024** | **`PROXY_Jester_radar_track_target_id`** | **Direct radar target management** | **Critical** |
+| **10025** | **`PROXY_Jester_radar_drop_track`** | **Direct drop track** | **Critical** |
+| 10026 | `PROXY_Jester_weapon_station` | Weapon station selection | Medium |
+| 10027 | `PROXY_Jester_weapon_delivery` | Weapon delivery mode | Medium |
+| 10028 | `PROXY_Jester_weapon_launch_mode` | Weapon launch mode | Medium |
+| 10029 | `PROXY_Jester_weapon_option` | Weapon option | Medium |
+| 10030 | `PROXY_Jester_radar_azimuth` | Radar azimuth control | High |
+| 10031 | `PROXY_Jester_radar_elevation` | Radar elevation control | High |
+| 10032-10034 | Various | Additional weapon/radar controls | Medium |
+
+Commands 10024 and 10025 are especially significant: they allow direct radar target lock/drop without any menu interaction, enabling instant BVR workflow automation.
+
+---
+
+## Implementation Roadmap
+
+### Phase 1: Bug Fixes & Cleanup (Critical)
+
+**Goal**: Fix confirmed bugs and remove dead code. No schema changes.
+
+**Deliverables**:
+
+1. **Remove RADAR_TWS_AUTO duplicate** in `src/core/jester/intents.rs`
+   - Remove `JESTER_INTENTS[0]` (`RADAR_TWS_AUTO`)
+   - Rename `JESTER_INTENTS[1]` (`RADAR_TWS`) to have triggers that cover both "tws" short form and "track while scan"
+   - Update test `find_tws_auto_intent` to use `JESTER.RADAR_TWS`
+
+2. **Fix RADAR_RWS phrase** in `src/core/jester/intents.rs` line 50
+   - Change `"range while scan"` to `"range while search"`
+
+3. **Fix silent no-op** in `src/runtime/mod.rs` lines 259-264
+   - When no Jester sequence resolves, set response to indicate failure
+   - Replace `println!` with `log::warn!`
+
+4. **Remove dead code** in `src/core/jester/intents.rs`
+   - Delete `build_intent_map()` (line 197-199) and its `use std::collections::HashMap` import
+
+5. **Replace all `println!`** with `log::warn!` or `log::debug!` in Jester dispatch path (`src/runtime/mod.rs` lines 212-263)
+
+**Acceptance Criteria**:
+- `JESTER.RADAR_TWS` is the only TWS intent ID in all sources
+- "range while search" is consistent across all three files
+- Unknown Jester intent IDs produce a visible error (not silent success)
+- `build_intent_map()` no longer exists
+- `cargo test --workspace` passes
+- `cargo clippy --workspace` clean
+
+### Phase 2: Schema Unification
+
+**Goal**: Make `Jester.json` the single source of truth by adding execution metadata.
+
+**Deliverables**:
+
+1. **Extend JSON schema** (`contracts/intent-definition.schema.json`)
+   - Add `command_type`, `sequence`, `direct_command` properties (Jester-only, via `allOf` conditional)
+
+2. **Extend `IntentEntry`** in `src/core/intents/catalog.rs`
+   - Add `sequence: Option<Vec<u8>>`
+   - Add `command_type: Option<String>`
+   - Add `direct_command: Option<DirectCommand>` struct
+
+3. **Populate `Jester.json`** with execution data for all 17 current intents
+   - 4 intents get `command_type: "direct"` + `direct_command`
+   - 13 intents get `command_type: "menu"` + `sequence`
+
+4. **Add missing intents to `Jester.json`**
+   - `JESTER.RADAR_MODE_AUTO` (menu [2,5,1])
+   - `JESTER.RADAR_BREAK_LOCK` (direct 3577)
+   - `JESTER.CM_ECM` (menu [5,3])
+   - `JESTER.SILENCE` (direct 3564, value -1)
+   - `JESTER.UNSILENCE` (direct 3564, value 0)
+   - Total: 22 intents matching VAICOM adapter
+
+5. **Update `runtime/mod.rs`** Jester dispatch
+   - Resolve from `IntentCatalog` instead of `find_intent_by_id()`
+   - Use `IntentEntry.sequence` and `IntentEntry.direct_command`
+
+6. **Eliminate `JESTER_INTENTS`** static array
+   - Delete the body of `src/core/jester/intents.rs` (keep module for any remaining helper functions or remove entirely)
+   - Remove all references to `find_intent_by_id()`
+
+**Acceptance Criteria**:
+- `Jester.json` contains all 22 intents with execution metadata
+- `runtime/mod.rs` resolves Jester intents from `IntentCatalog`
+- `src/core/jester/intents.rs` no longer contains `JESTER_INTENTS`
+- All Jester commands still execute correctly (manual DCS test or mock)
+- `cargo test --workspace` passes
+- Schema validates: `npx ajv validate -s contracts/intent-definition.schema.json -d intent_definitions/Jester.json`
+
+### Phase 3: Cross-Source Consistency Testing
+
+**Goal**: Ensure the remaining two sources (VAICOM adapter's `INTENT_PATTERNS` + `JesterCommand`) stay synchronized with `Jester.json`.
+
+**Deliverables**:
+
+1. **Compile-time or test-time consistency check**
+   - Test that every intent ID in `Jester.json` has a corresponding `JesterCommand` variant
+   - Test that every `JesterCommand` variant has a corresponding `Jester.json` entry
+   - Test that phrases in `Jester.json` match phrases in `INTENT_PATTERNS`
+
+2. **CI gate** for phrase divergence
+   - Script or test that compares `Jester.json` phrases against `INTENT_PATTERNS` phrases
+   - Fails CI on mismatch
+
+**Acceptance Criteria**:
+- Adding an intent to `Jester.json` without updating `INTENT_PATTERNS` (or vice versa) causes a test failure
+- CI catches phrase drift between sources
+
+### Phase 4: Direct Command Expansion
+
+**Goal**: Add new direct commands from `command_defs.lua`, converting menu sequences to direct commands where possible.
+
+**Deliverables**:
+
+1. **Research command IDs**
+   - Extract actual numeric IDs for all `JESTER_*` commands from `command_defs.lua`
+   - Verify via live DCS testing
+
+2. **High-priority additions** (radar workflow):
+   - `JESTER.RADAR_RANGE_AUTO` / `_25` / `_50` / `_100` / `_200` -- direct range control
+   - `JESTER.RADAR_LOCK_AHEAD` / `_ENEMY` -- direct target lock
+   - `JESTER.RADAR_DROP_TRACK` (PROXY 10025) -- direct drop track
+   - `JESTER.RADAR_TRACK_TARGET` (PROXY 10024) -- direct target management
+   - `JESTER.RADAR_AZIMUTH` (PROXY 10030) -- radar azimuth
+   - `JESTER.RADAR_ELEVATION` (PROXY 10031) -- radar elevation
+
+3. **Convert existing menu commands to direct** where `command_defs.lua` provides alternatives:
+   - `RadarSpotlight` (currently menu [1,5]) -> direct if `JESTER_Spot` provides command ID
+   - `RadarPulseStt` / `RadarPdStt` -> direct via `JESTER_TogglePDorPStt` if applicable
+
+4. **Update all four data sources** (or three, if Phase 2 eliminated one)
+
+**Acceptance Criteria**:
+- Radar range commands work via direct device control
+- Target lock/drop commands work via PROXY SET
+- At least 2 former menu-sequence commands converted to direct
+- All new commands have tests
+
+### Phase 5: Adapter Simplification
+
+**Goal**: Reduce VAICOM adapter complexity now that catalog is authoritative.
+
+**Deliverables**:
+
+1. **Generate `INTENT_PATTERNS`** from catalog data at startup or compile time
+   - `IntentPattern` struct stays, but the static array is built from `IntentCatalog`
+   - Or: `match_intent()` reads from catalog directly
+
+2. **Simplify `JesterController`**
+   - Accept `IntentEntry` directly instead of string-matching through `INTENT_PATTERNS`
+   - `execute()` takes catalog entry, extracts command_type, dispatches
+
+3. **Remove duplicate phrase data** from adapter
+   - Phrases live only in `Jester.json`, not in both JSON and Rust
+
+**Acceptance Criteria**:
+- Adding a new Jester intent requires editing only `Jester.json` and (optionally) a new `JesterCommand` variant
+- No phrase data duplicated between `Jester.json` and Rust source
+
+---
+
+## Testing Strategy
+
+### Unit Tests (per module)
+
+| Module | Test Focus | Location |
+|--------|-----------|----------|
+| `src/core/intents/catalog.rs` | Jester.json loading, new field parsing | Existing + extend |
+| `src/core/jester/intents.rs` | Intent matching, trigger coverage | Existing (remove after Phase 2) |
+| `src/adapters/vaicom/jester/commands.rs` | Command type mapping, device/command IDs | 9 existing tests |
+| `src/adapters/vaicom/jester/intents.rs` | Phrase matching, confidence scoring | 19 existing tests |
+| `src/adapters/vaicom/jester/sequences.rs` | Action building, menu sequence format | 7 existing tests |
+| `src/adapters/vaicom/jester/state.rs` | Chunk10 parsing, redundancy detection | Existing tests |
+
+### Cross-Source Consistency Tests (Phase 3)
+
+```rust
+#[test]
+fn all_jester_json_intents_have_adapter_command() {
+    let catalog = IntentCatalog::load().unwrap();
+    let jester_intents = catalog.intents_for_class(RecipientClass::Jester);
+    for entry in jester_intents {
+        assert!(
+            find_jester_command_for_id(&entry.id).is_some(),
+            "Jester.json intent {} has no JesterCommand mapping", entry.id
+        );
+    }
+}
+
+#[test]
+fn all_adapter_commands_exist_in_jester_json() {
+    let catalog = IntentCatalog::load().unwrap();
+    for pattern in INTENT_PATTERNS {
+        let id = pattern.command.intent_id();
+        assert!(
+            catalog.find_intent(&id).is_some(),
+            "JesterCommand {:?} has no Jester.json entry", pattern.command
+        );
+    }
+}
 ```
-Root Menu (Option numbers 1-8)
+
+### Runtime Dispatch Tests
+
+- Test that known JESTER intent IDs produce `DcsCommand::JesterCommand` in the command channel
+- Test that unknown JESTER intent IDs produce an error response (not silent success)
+- Test that `payload.sequence` override still works
+
+### Manual DCS Testing Checklist
+
+- [ ] Start DCS with F-14B, verify VAICOM connection
+- [ ] Test each radar mode command (TWS, RWS, Pulse STT, PD STT, Spotlight)
+- [ ] Test break lock
+- [ ] Test each weapon selection (Phoenix, Sparrow, Sidewinder, Gun)
+- [ ] Test navigation (TACAN, next/prev waypoint)
+- [ ] Test countermeasures (chaff, flare, ECM)
+- [ ] Test silence/unsilence
+- [ ] Verify voice feedback plays for each command
+- [ ] Test new direct commands (Phase 4) with timing comparison vs menu
+
+---
+
+## Risk Assessment
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| **command_defs.lua IDs change between F-14 versions** | Medium | Pin to known Heatblur version; document tested version; test on both F-14A/B |
+| **IntentCatalog load failure at startup** | High | Catalog loading is already fail-fast; add specific error message for missing Jester.json fields |
+| **VAICOM protocol changes break SET commands** | Low | SET command protocol is stable since VAICOM 3.0; monitor VAICOM updates |
+| **Menu timing issues during DCS load** | Medium | Already using 120ms delays; configurable timing; close-then-open pattern prevents desync |
+| **Removing JESTER_INTENTS breaks downstream code** | Medium | Grep all references before removal; provide migration path through IntentCatalog |
+| **Phase 4 command IDs are wrong** | Medium | Verify every ID via live DCS testing before merging; use `Unverified` command type as safety valve |
+
+---
+
+## Current File Structure
+
+### VAICOM Jester Adapter
+
+```
+src/adapters/vaicom/jester/
+├── mod.rs          # JesterController, execute_command(), backward-compat API
+├── commands.rs     # JesterCommand enum (22 variants), CommandType, device/command constants
+├── intents.rs      # INTENT_PATTERNS (22 patterns), match_intent(), IntentMatch
+├── sequences.rs    # build_command_actions(), build_menu_sequence(), build_direct_action()
+└── state.rs        # JesterState, RadarMode, WeaponType, Chunk10 integration
+```
+
+### Core Jester Module (TO BE ELIMINATED in Phase 2)
+
+```
+src/core/jester/
+└── intents.rs      # JESTER_INTENTS static array (18 entries), find_intent(), find_intent_by_id()
+```
+
+### Intent Definitions
+
+```
+intent_definitions/
+└── Jester.json     # 17 intents (will grow to 22+ and gain execution metadata)
+```
+
+### Runtime Dispatch
+
+```
+src/runtime/mod.rs  # execute_tool() handles JESTER.* prefix at line 217
+```
+
+### Catalog
+
+```
+src/core/intents/catalog.rs  # IntentCatalog loads all intent_definitions/*.json
+```
+
+---
+
+## Appendix A: Historical Sprint Reports (Condensed)
+
+### Sprint 1 (2026-02-01): Foundation
+
+Established modular `src/adapters/vaicom/jester/` structure with 5 files. Implemented 10 core intents. Discovered direct command IDs (3589, 3590, 3577, 3564) from VAICOM `Atoms.cs`, replacing incorrect menu sequence assumptions. 39 tests passing.
+
+### Sprint 2 (2026-02-01): Full Coverage
+
+Expanded to 22 intents across all Jester wheel categories. Implemented `JesterController` with `tokio::sync::Mutex` for serialized execution. Added 5 SET command constants (10009-10013). Added RIO state stubs (`RadarMode`, `WeaponType`). 58 tests passing.
+
+### Sprint 3 (2026-02-01): State Awareness
+
+Corrected Chunk 10 (not Chunk 11) as the source of F-14 RIO state. Implemented `TomcatState` parsing with `RadarMode::from_tomcat_state()`. Added redundancy detection with warn-only policy. Integrated with `VaicomState` via `jester_state()`, `is_f14()`, `has_jester()`. 247+ tests passing.
+
+### Sprint 4 (2026-02-01): Voice Pipeline
+
+Connected xAI voice pipeline through Agent Service to Core runtime. Created `JesterHandler` class in agent-service. Added `JESTER.*` routing in `tool_bridge.rs`. End-to-end flow: voice -> xAI -> agent-service -> Core -> VAICOM -> DCS. 80+ core tests, 11 agent tests passing.
+
+### ATC Comms & Radio Tuning (2026-02-15)
+
+Added radio tuning SET commands (10015 ARC-182, 10016 TACAN). Added `vaicom jester tune-radio` and `tune-tacan` CLI commands. Added 24 ATC comm intents (13 airfield + 11 carrier). Key discovery: ARC-182 radio tuning accepts channel presets only (1-30), not frequencies. 302 tests passing.
+
+---
+
+## Appendix B: DCS Command Reference (Full Table)
+
+### Device 62 (JESTERAI) -- Menu Control
+
+| Constant | ID | Value | Purpose |
+|----------|----|-------|---------|
+| `CMD_MENU_TOGGLE` | 3550 | 1 (toggle) / -1 (open) | Open/close Jester wheel |
+| `CMD_MENU_OPTION_1` | 3551 | -1 | Select option 1 |
+| `CMD_MENU_OPTION_2` | 3552 | -1 | Select option 2 |
+| `CMD_MENU_OPTION_3` | 3553 | -1 | Select option 3 |
+| `CMD_MENU_OPTION_4` | 3554 | -1 | Select option 4 |
+| `CMD_MENU_OPTION_5` | 3555 | -1 | Select option 5 |
+| `CMD_MENU_OPTION_6` | 3556 | -1 | Select option 6 |
+| `CMD_MENU_OPTION_7` | 3557 | -1 | Select option 7 |
+| `CMD_MENU_OPTION_8` | 3558 | -1 | Select option 8 |
+| `CMD_MENU_CLOSE` | 3725 | 1 | Force close wheel |
+
+### Device 62 (JESTERAI) -- Direct Commands
+
+| Constant | ID | Value | Purpose |
+|----------|----|-------|---------|
+| `CMD_JESTER_QUIET` | 3564 | -1 (quiet) / 0 (talk) | Silence/unsilence Jester |
+| `CMD_RADAR_BREAK_LOCK` | 3577 | 1 | Break radar lock |
+| `CMD_RADAR_TWS` | 3589 | 1 | Set TWS Auto mode |
+| `CMD_RADAR_RWS` | 3590 | 1 | Set RWS mode |
+| `JESTER_CHECK` | 3669 | -- | Jester "Check" response |
+| `JESTER_LOUD_CLEAR` | 3670 | -- | Jester "Loud and Clear" |
+
+### Device 1 (PROXY) -- SET Commands
+
+| Constant | ID | Value Range | Purpose |
+|----------|----|-------------|---------|
+| `CMD_SET_LANTIRN_AUTO` | 10009 | 1/0 | Disable/Enable LANTIRN auto-designate |
+| `CMD_SET_SILENCE` | 10010 | 1/0 | Silence/Unsilence Jester |
+| `CMD_SET_DISABLE` | 10011 | 1/0 | Disable/Enable Jester completely |
+| `CMD_SET_TRACK_UNIT` | 10012 | 0.01-1.00 | Track unit LantirnTarget01-100 |
+| `CMD_SET_TRACK_ZONE` | 10013 | 0.01-1.00 | Track zone LantirnZone01-100 |
+| `CMD_SET_TUNE_ARC182` | 10015 | 0.01-0.30 | Tune ARC-182 to channel 01-30 |
+| `CMD_SET_TUNE_TACAN` | 10016 | s0.XXXY | Tune TACAN (sign, channel, band) |
+| `PROXY_Jester_DEST_knob` | 10017 | TBD | Destination knob |
+| `PROXY_Jester_active_wpt_entry` | 10018 | TBD | Active waypoint entry |
+| `PROXY_Jester_active_wpt_from_trigger_zone` | 10019 | TBD | Waypoint from trigger zone |
+| `PROXY_Jester_WCS` | 10020 | TBD | Weapon control system |
+| `PROXY_Jester_RWR_BIT` | 10021 | TBD | RWR built-in test |
+| `PROXY_Jester_TID_range` | 10022 | TBD | TID range setting |
+| `PROXY_Jester_eject_RIO` | 10023 | TBD | Eject RIO |
+| `PROXY_Jester_radar_track_target_id` | 10024 | TBD | Direct radar target lock |
+| `PROXY_Jester_radar_drop_track` | 10025 | TBD | Direct drop track |
+| `PROXY_Jester_weapon_station` | 10026 | TBD | Weapon station selection |
+| `PROXY_Jester_weapon_delivery` | 10027 | TBD | Weapon delivery mode |
+| `PROXY_Jester_weapon_launch_mode` | 10028 | TBD | Weapon launch mode |
+| `PROXY_Jester_weapon_option` | 10029 | TBD | Weapon option |
+| `PROXY_Jester_radar_azimuth` | 10030 | TBD | Radar azimuth control |
+| `PROXY_Jester_radar_elevation` | 10031 | TBD | Radar elevation control |
+
+### Jester Wheel Menu Tree (Legacy Reference)
+
+```
+Root Menu (Options 1-8)
 ├── [1] Radar
 │   ├── [1] TWS Auto
 │   ├── [2] RWS
@@ -452,549 +719,24 @@ Root Menu (Option numbers 1-8)
 
 ---
 
-## Phase 2: Module Architecture Design
-
-### 2.1 New File Structure
-
-```
-src/adapters/vaicom/
-├── jester/
-│   ├── mod.rs              # Public API: execute_jester_intent(), JesterController
-│   ├── commands.rs         # JesterCommand enum, raw command definitions
-│   ├── intents.rs          # JESTER_INTENTS static array, JesterIntent struct
-│   ├── state.rs            # JesterState from Chunk11, radar mode tracking
-│   └── sequences.rs        # Menu sequence builders, timing constants
-├── jester.rs → DEPRECATED  # Migrate to jester/mod.rs
-└── ...
-```
-
-### 2.2 Key Type Definitions
-
-```rust
-// jester/commands.rs
-pub const JESTER_DEVICE: u32 = 62;
-pub const JESTER_WHEEL_OPEN: u32 = 3550;
-pub const JESTER_WHEEL_CLOSE: u32 = 3725;
-pub const JESTER_OPTION_BASE: u32 = 3550;  // + option number
-pub const JESTER_CHECK: u32 = 3669;
-pub const JESTER_LOUD_CLEAR: u32 = 3670;
-
-// Special SET commands
-pub const JESTER_LANTIRN_AUTO: u32 = 10009;
-pub const JESTER_SILENCE: u32 = 10010;
-pub const JESTER_DISABLE: u32 = 10011;
-pub const JESTER_TRACK_UNIT: u32 = 10012;
-pub const JESTER_TRACK_ZONE: u32 = 10013;
-
-/// Low-level Jester command types
-#[derive(Debug, Clone)]
-pub enum JesterCommand {
-    /// Navigate wheel menu with sequence
-    WheelSequence(Vec<u8>),
-    /// Direct device action (for special commands)
-    DeviceAction { command: u32, value: f64 },
-    /// Check/acknowledgment
-    Check,
-    /// Loud and Clear response
-    LoudAndClear,
-}
-```
-
-```rust
-// jester/intents.rs
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum JesterIntentCategory {
-    Radar,
-    Weapons,
-    Navigation,
-    Datalink,
-    Countermeasures,
-    Crew,
-    Radio,
-    LANTIRN,
-    System,
-}
-
-#[derive(Debug, Clone)]
-pub struct JesterIntent {
-    pub id: &'static str,
-    pub category: JesterIntentCategory,
-    pub sequence: &'static [u8],
-    pub description: &'static str,
-    pub triggers: &'static [&'static str],
-    pub voice_feedback: Option<&'static str>,
-    pub requires_confirmation: bool,
-}
-
-pub static JESTER_INTENTS: &[JesterIntent] = &[
-    // Radar commands
-    JesterIntent {
-        id: "JESTER.RADAR_TWS_AUTO",
-        category: JesterIntentCategory::Radar,
-        sequence: &[1, 1],
-        description: "Set radar to TWS Auto mode",
-        triggers: &["tws auto", "track while scan", "tws"],
-        voice_feedback: Some("Jester: Switching to TWS Auto"),
-        requires_confirmation: false,
-    },
-    JesterIntent {
-        id: "JESTER.RADAR_RWS",
-        category: JesterIntentCategory::Radar,
-        sequence: &[1, 2],
-        description: "Set radar to RWS mode",
-        triggers: &["rws", "range while scan"],
-        voice_feedback: Some("Jester: RWS selected"),
-        requires_confirmation: false,
-    },
-    // ... (full list in implementation)
-];
-```
-
-```rust
-// jester/state.rs
-use crate::vaicom::chunks::Chunk11Payload;
-
-#[derive(Debug, Clone, Default)]
-pub struct JesterState {
-    pub radar_mode: Option<RadarMode>,
-    pub selected_weapon: Option<WeaponType>,
-    pub datalink_active: bool,
-    pub jester_enabled: bool,
-    pub jester_silenced: bool,
-    // Raw chunk data for extensions
-    pub raw_chunk11: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RadarMode {
-    Off,
-    TwsAuto,
-    Rws,
-    PulseSTT,
-    PdSTT,
-    Spotlight,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum WeaponType {
-    None,
-    Phoenix,
-    Sparrow,
-    Sidewinder,
-    Gun,
-}
-
-impl JesterState {
-    pub fn from_chunk11(chunk: &Chunk11Payload) -> Self {
-        // Parse Chunk11 payload for RIO state
-        // Fields: riostate, jecmstate, intercept
-        Self::default() // TODO: Implement when Chunk11 format is better understood
-    }
-}
-```
-
-### 2.3 Controller API
-
-```rust
-// jester/mod.rs
-pub struct JesterController {
-    client: VaicomClient,
-    state: Option<JesterState>,
-}
-
-impl JesterController {
-    pub fn new(client: VaicomClient) -> Self {
-        Self { client, state: None }
-    }
-    
-    pub fn update_state(&mut self, chunk11: &Chunk11Payload) {
-        self.state = Some(JesterState::from_chunk11(chunk11));
-    }
-    
-    /// Execute a Jester intent by ID
-    pub async fn execute_intent(&self, intent_id: &str) -> Result<JesterResult, JesterError> {
-        let intent = find_jester_intent(intent_id)?;
-        self.execute_sequence(&intent.sequence).await?;
-        Ok(JesterResult {
-            intent_id: intent_id.to_string(),
-            voice_feedback: intent.voice_feedback.map(String::from),
-        })
-    }
-    
-    /// Execute raw wheel sequence
-    pub async fn execute_sequence(&self, sequence: &[u8]) -> Result<(), JesterError> {
-        execute_jester_command(&self.client, sequence.to_vec()).await
-            .map_err(|e| JesterError::ExecutionFailed(e.to_string()))
-    }
-    
-    /// Execute special SET command
-    pub async fn set_command(&self, command: u32, value: f64) -> Result<(), JesterError> {
-        let cmd = VaicomCommand::DeviceControl {
-            device: Some(JESTER_DEVICE),
-            command: Some(command),
-            value: Some(value),
-            extsequence: Vec::new(),
-            devsequence: Vec::new(),
-            client: "JARVIS".to_string(),
-        };
-        self.client.send_command(cmd).await
-            .map_err(|e| JesterError::ExecutionFailed(e.to_string()))
-    }
-    
-    /// Silence/unsilence Jester
-    pub async fn set_silenced(&self, silenced: bool) -> Result<(), JesterError> {
-        self.set_command(JESTER_SILENCE, if silenced { 1.0 } else { 0.0 }).await
-    }
-    
-    /// Enable/disable Jester completely
-    pub async fn set_enabled(&self, enabled: bool) -> Result<(), JesterError> {
-        self.set_command(JESTER_DISABLE, if enabled { 0.0 } else { 1.0 }).await
-    }
-}
-```
-
----
-
-## Phase 3: Implementation Tasks
-
-### Task 3.1: Create Jester Module Structure
-
-**Files**: 
-- `src/adapters/vaicom/jester/mod.rs` (new)
-- `src/adapters/vaicom/jester/commands.rs` (new)
-- `src/adapters/vaicom/jester/intents.rs` (new)
-- `src/adapters/vaicom/jester/state.rs` (new)
-- `src/adapters/vaicom/jester/sequences.rs` (new)
-
-**Changes to existing files**:
-- `src/adapters/vaicom/mod.rs`: Change `pub mod jester;` to point to directory
-- Move/refactor `src/adapters/vaicom/jester.rs` content to `jester/mod.rs`
-
-### Task 3.2: Define Complete Intent Catalog
-
-**File**: `src/adapters/vaicom/jester/intents.rs`
-
-Full intent list to implement (Updated with Sprint 1 findings):
-
-| ID | Category | Type | Command ID / Sequence | Triggers |
-|----|----------|------|-----------------------|----------|
-| JESTER.RADAR_TWS_AUTO | Radar | Direct | 3589 | tws auto, tws |
-| JESTER.RADAR_RWS | Radar | Direct | 3590 | rws, range while scan |
-| JESTER.RADAR_BREAK_LOCK | Radar | Direct | 3577 | break lock, unlock |
-| JESTER.RADAR_MODE_AUTO | Radar | Menu | [2,5,1] | mode auto, auto mode |
-| JESTER.RADAR_PULSE_STT | Radar | Menu | [1,3] | pulse stt, pulse |
-| JESTER.RADAR_PD_STT | Radar | Menu | [1,4] | pd stt, pulse doppler |
-| JESTER.RADAR_SPOTLIGHT | Radar | Menu | [1,5] | spotlight, lock target |
-| JESTER.WEAPON_PHOENIX | Weapons | Menu | [2,1] | phoenix, aim-54 |
-| JESTER.WEAPON_SPARROW | Weapons | Menu | [2,2] | sparrow, aim-7 |
-| JESTER.WEAPON_SIDEWINDER | Weapons | Menu | [2,3] | sidewinder, aim-9, heaters |
-| JESTER.WEAPON_GUN | Weapons | Menu | [2,4] | gun, guns, vulcan |
-| JESTER.NAV_TACAN | Navigation | Menu | [3,1] | tacan, tune tacan |
-| JESTER.NAV_WPT_NEXT | Navigation | Menu | [3,2,1] | next waypoint, waypoint next |
-| JESTER.NAV_WPT_PREV | Navigation | Menu | [3,2,2] | previous waypoint, waypoint previous |
-| JESTER.DATALINK_ON | Datalink | Menu | [4,1] | datalink on, link on |
-| JESTER.DATALINK_OFF | Datalink | Menu | [4,2] | datalink off, link off |
-| JESTER.CM_CHAFF | Countermeasures | Menu | [5,1] | chaff, dispense chaff |
-| JESTER.CM_FLARE | Countermeasures | Menu | [5,2] | flare, dispense flare |
-| JESTER.CM_ECM | Countermeasures | Menu | [5,3] | ecm, jammer |
-| JESTER.CREW_EJECT_WARN | Crew | Menu | [6,1] | eject warning |
-| JESTER.SILENCE | System | Direct | 3564 (val: -1) | be quiet, shut up, silence |
-| JESTER.UNSILENCE | System | Direct | 3564 (val: 0) | speak, talk, unsilence |
-
-
-### Task 3.3: Enhance Chunk11 Payload Structure
-
-**File**: `src/adapters/vaicom/chunks.rs`
-
-```rust
-/// Chunk 11: RIO state (F-14 specific)
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Chunk11Payload {
-    pub riostate: Option<RioState>,
-    pub jecmstate: Option<serde_json::Value>,
-    pub intercept: Option<InterceptState>,
-    // Fallback for unknown fields
-    #[serde(flatten)]
-    pub extra: HashMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct RioState {
-    pub radar_mode: Option<String>,
-    pub selected_weapon: Option<String>,
-    pub target_locked: Option<bool>,
-    // ... other RIO state fields
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct InterceptState {
-    pub target_aspect: Option<f64>,
-    pub target_range: Option<f64>,
-    pub closure_rate: Option<f64>,
-}
-```
-
-**Note**: The exact Chunk11 format needs to be captured from live DCS sessions. This task includes research.
-
-### Task 3.4: Update VaicomState to Expose JesterState
-
-**File**: `src/adapters/vaicom/state.rs`
-
-```rust
-impl VaicomState {
-    // Add new method
-    pub fn jester_state(&self) -> Option<JesterState> {
-        self.chunk11.as_ref().map(JesterState::from_chunk11)
-    }
-    
-    /// Check if we're in an F-14
-    pub fn is_f14(&self) -> bool {
-        self.chunk2.as_ref()
-            .and_then(|c| c.id.as_ref())
-            .map(|id| id.contains("F-14") || id.contains("f-14"))
-            .unwrap_or(false)
-    }
-}
-```
-
-### Task 3.5: Integration with Agent Service
-
-**File**: `agent-service/src/handlers/jester.ts` (new)
-
-```typescript
-interface JesterIntent {
-    id: string;
-    category: 'radar' | 'weapons' | 'navigation' | 'datalink' | 'countermeasures' | 'crew' | 'system';
-    triggers: string[];
-    description: string;
-    voiceFeedback?: string;
-}
-
-export class JesterHandler {
-    private intents: Map<string, JesterIntent>;
-    
-    constructor(private coreClient: CoreClient) {
-        this.loadIntents();
-    }
-    
-    async handleTranscript(transcript: string): Promise<JesterResult | null> {
-        const normalized = transcript.toLowerCase();
-        
-        // Must contain "jester" or be in jester command mode
-        if (!normalized.includes('jester')) {
-            return null;
-        }
-        
-        const intent = this.matchIntent(normalized);
-        if (!intent) {
-            return null;
-        }
-        
-        const result = await this.coreClient.executeJesterIntent(intent.id);
-        return {
-            status: result.success ? 'executed' : 'failed',
-            intentId: intent.id,
-            feedback: intent.voiceFeedback || `Jester: ${intent.description}`,
-        };
-    }
-}
-```
-
-### Task 3.6: Public API Export
-
-**File**: `src/adapters/vaicom/mod.rs`
-
-```rust
-pub mod jester;
-
-// Re-exports
-pub use jester::{
-    JesterController,
-    JesterIntent,
-    JesterState,
-    JesterError,
-    JesterResult,
-    find_jester_intent,
-    execute_jester_command,  // Keep backward compat
-    JESTER_INTENTS,
-};
-```
-
----
-
-## Phase 4: Testing Strategy
-
-### 4.1 Unit Tests
-
-**File**: `src/adapters/vaicom/jester/tests.rs`
-
-1. **Intent matching tests**
-   - Verify all triggers match correct intents
-   - Test case-insensitive matching
-   - Test partial phrase matching
-
-2. **Sequence generation tests**
-   - Verify correct DeviceAction sequences generated
-   - Test command ID calculations (3550 + option)
-
-3. **State parsing tests** (when Chunk11 format is known)
-   - Parse sample Chunk11 payloads
-   - Verify radar mode detection
-   - Verify weapon selection detection
-
-### 4.2 Integration Tests
-
-**File**: `tests/vaicom_jester_integration.rs`
-
-1. **Mock command execution**
-   - Use VaicomMock to verify command payloads
-   - Verify timing between commands in sequence
-
-2. **State update flow**
-   - Simulate Chunk11 updates
-   - Verify JesterState updates correctly
-
-### 4.3 Live Testing Scenarios
-
-**File**: `tests/scenarios/vaicom-jester-tws.yaml`
-
-```yaml
-metadata:
-  name: "Jester TWS Auto Test"
-  description: "F-14 Jester radar mode command"
-  aircraft: "F-14B"
-
-prerequisites:
-  - aircraft: "F-14B"
-  - jester_available: true
-
-jester_tests:
-  - name: "Set TWS Auto"
-    intent: "JESTER.RADAR_TWS_AUTO"
-    expected_commands:
-      - device: 62
-        command: 3550
-        value: 1.0
-      - device: 62
-        command: 3551
-        value: -1.0
-      - device: 62
-        command: 3551
-        value: -1.0
-```
-
-### 4.4 Manual Testing Checklist
-
-- [ ] Start DCS with F-14B
-- [ ] Verify Jester wheel opens with "Jester, options"
-- [ ] Test each radar mode command
-- [ ] Test each weapon selection command
-- [ ] Test countermeasures (chaff/flare)
-- [ ] Test TACAN tuning
-- [ ] Test silence/unsilence
-- [ ] Verify voice feedback plays
-
----
-
-## Phase 5: Risk Assessment
-
-| Risk | Severity | Mitigation |
-|------|----------|------------|
-| **Chunk11 format unknown** | Medium | Capture live data before implementing state tracking; make state optional |
-| **Wheel timing issues** | Medium | Use configurable delays (current: 120ms); add retry logic |
-| **Menu state desync** | Medium | Always start with wheel open command; track menu state |
-| **Jester version differences** | Low | Document tested Heatblur versions; test across F-14A/B |
-| **VAICOM protocol changes** | Low | DeviceControl is stable; monitor VAICOM updates |
-| **Conflicting keybinds** | Low | Detect if Jester wheel bound; warn user |
-
----
-
-## Phase 6: Implementation Order
-
-### Sprint 1: Foundation (Recommended first)
-
-1. Create `jester/` module structure
-2. Migrate existing `jester.rs` code
-3. Define command constants
-4. Implement basic intent definitions (10 most common)
-5. Unit tests for intent matching
-
-**Deliverables**: Working module structure, core intents functional
-
-### Sprint 2: Full Coverage
-
-1. Complete all intent definitions (~25 intents)
-2. Implement JesterController with state tracking stub
-3. Add special SET commands (silence, disable, LANTIRN)
-4. Integration tests with VaicomMock
-
-**Deliverables**: Complete intent catalog, all commands working
-
-### Sprint 3: State Awareness
-
-1. Research Chunk11 format (capture live data)
-2. Implement Chunk11Payload with RioState
-3. Implement JesterState tracking
-4. State-aware command validation
-
-**Deliverables**: RIO state parsing, context-aware commands
-
-### Sprint 4: Agent Integration
-
-1. Create JesterHandler in agent-service
-2. Intent matching from voice transcripts
-3. Voice feedback integration
-4. End-to-end testing
-
-**Deliverables**: Full voice control integration
-
----
-
-## Appendix A: File Change Summary
-
-| File | Action | Description |
-|------|--------|-------------|
-| `src/adapters/vaicom/jester/mod.rs` | Create | Public API, JesterController |
-| `src/adapters/vaicom/jester/commands.rs` | Create | Command constants, JesterCommand enum |
-| `src/adapters/vaicom/jester/intents.rs` | Create | JESTER_INTENTS catalog |
-| `src/adapters/vaicom/jester/state.rs` | Create | JesterState, RadarMode, WeaponType |
-| `src/adapters/vaicom/jester/sequences.rs` | Create | Sequence builders |
-| `src/adapters/vaicom/jester.rs` | Delete | Migrated to jester/mod.rs |
-| `src/adapters/vaicom/mod.rs` | Modify | Update module declarations, re-exports |
-| `src/adapters/vaicom/chunks.rs` | Modify | Enhance Chunk11Payload |
-| `src/adapters/vaicom/state.rs` | Modify | Add jester_state() method |
-| `agent-service/src/handlers/jester.ts` | Create | Voice command handling |
-
----
-
-## Appendix B: Dependencies
-
-**Rust crates** (already present):
-- `serde`, `serde_json` - Serialization
-- `tokio` - Async runtime
-- `uuid` - Command IDs
-
-**No new dependencies required.**
-
----
-
 ## Appendix C: References
 
-1. **DCS-BIOS F-14 Module**: `third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua` (local submodule)
-2. **VAICOM AIRIO**: `third_party/VAICOM-Community/` (local submodule)
+1. **DCS F-14 Module**: `command_defs.lua` (local DCS installation)
+2. **VAICOM Source**: `third_party/VAICOM-Community/` (local submodule)
+   - `VAICOM/RIO/Atoms.cs` -- Direct command IDs
+   - `VAICOM/Server/ServerStateUpdate.cs` -- Chunk 10 RIO state
 3. **Jester SET Commands**: https://forum.dcs.world/topic/311033-jester-set-commands-full-list/
-4. **VAICOM Integration Report**: [INTEGRATION-REPORT.md](./INTEGRATION-REPORT.md)
-5. **Protocol & Ports**: [architecture/protocol-and-ports.md](./architecture/protocol-and-ports.md)
+4. **VAICOM Integration Report**: [INTEGRATION-REPORT.md](INTEGRATION-REPORT.md)
+5. **Protocol & Ports**: [architecture/protocol-and-ports.md](architecture/protocol-and-ports.md)
+6. **Intent Definition Schema**: [contracts/intent-definition.schema.json](../../contracts/intent-definition.schema.json)
 
 ---
 
 ## Revision History
 
-| Date | Version | Author | Changes |
-|------|---------|--------|---------|
-| 2026-01 | 1.0 | Jarvis | Initial plan created |
-| 2026-02-01 | 1.1 | Antigravity | Added Sprint 1 Completion Report; updated command sequences with direct command findings |
-| 2026-02-01 | 1.2 | Atlas | Added Sprint 2 Completion Report; 22 intents, JesterController, SET commands, RIO state stubs |
-| 2026-02-01 | 1.3 | Atlas | Added Sprint 3 Completion Report; Chunk10 RIO state, redundancy detection, 247+ tests |
-| 2026-02-01 | 1.4 | Atlas | Added Sprint 4 Completion Report; voice pipeline integration, JesterHandler, end-to-end voice control |
+| Date | Version | Changes |
+|------|---------|---------|
+| 2026-01 | 1.0 | Initial plan created |
+| 2026-02-01 | 1.1-1.4 | Sprint 1-4 completion reports |
+| 2026-02-15 | 1.5 | ATC Comms & Radio Tuning |
+| 2026-02-25 | 2.0 | Complete rewrite as architecture document. Quadruple duplication analysis, confirmed bugs, command_defs.lua audit, single-source-of-truth strategy, phased implementation roadmap |
