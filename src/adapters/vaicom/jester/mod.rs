@@ -9,18 +9,20 @@
 //! # Architecture
 //!
 //! ```text
-//! Voice Input → match_intent() → JesterCommand → execute_command() → VAICOM UDP
+//! Voice Input → IntentMatcher::match_intent() → JesterCommand → execute_command() → VAICOM UDP
 //! ```
 //!
 //! # Example
 //!
 //! ```no_run
 //! use naval_aviation_core::vaicom::{VaicomClient, jester::JesterController};
+//! use naval_aviation_core::intents::catalog::IntentCatalog;
 //! use std::sync::Arc;
 //!
 //! # tokio::runtime::Runtime::new().unwrap().block_on(async {
 //! let client = Arc::new(VaicomClient::new().await.unwrap());
-//! let controller = JesterController::new(client);
+//! let catalog = IntentCatalog::load_default().unwrap();
+//! let controller = JesterController::new(client, &catalog);
 //!
 //! // From voice: "set radar to track while scan"
 //! controller.execute_from_voice("track while scan").await.unwrap();
@@ -36,6 +38,7 @@
 //! - Sprint 2: Full Coverage (IN PROGRESS) - 22 intents, JesterController
 //! - Sprint 3: State Awareness (PLANNED) - Chunk11 integration
 
+use crate::core::intents::catalog::IntentCatalog;
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::protocol::{DeviceAction, VaicomCommand};
 use std::fmt;
@@ -53,7 +56,7 @@ pub use commands::{
     CMD_SET_SILENCE, CMD_SET_TRACK_UNIT, CMD_SET_TRACK_ZONE, CMD_SET_TUNE_ARC182,
     CMD_SET_TUNE_TACAN, JESTER_DEVICE_ID, PROXY_DEVICE_ID,
 };
-pub use intents::{list_intents, match_intent, IntentMatch, IntentPattern, INTENT_PATTERNS};
+pub use intents::{IntentMatch, IntentMatcher, OwnedIntentPattern};
 pub use sequences::{build_command_actions, build_direct_action, build_menu_sequence};
 pub use state::{JesterState, RadarMode, WeaponType};
 
@@ -101,13 +104,15 @@ impl std::error::Error for JesterError {}
 pub struct JesterController {
     client: Arc<VaicomClient>,
     state: Mutex<JesterState>,
+    matcher: IntentMatcher,
 }
 
 impl JesterController {
-    pub fn new(client: Arc<VaicomClient>) -> Self {
+    pub fn new(client: Arc<VaicomClient>, catalog: &IntentCatalog) -> Self {
         Self {
             client,
             state: Mutex::new(JesterState::new()),
+            matcher: IntentMatcher::from_catalog(catalog),
         }
     }
 
@@ -133,7 +138,9 @@ impl JesterController {
     }
 
     pub async fn execute_from_voice(&self, input: &str) -> Result<JesterCommand, JesterError> {
-        let intent = match_intent(input)
+        let intent = self
+            .matcher
+            .match_intent(input)
             .ok_or_else(|| JesterError::InvalidCommand(format!("No match: {}", input)))?;
         self.execute(intent.command).await?;
         Ok(intent.command)
@@ -210,15 +217,6 @@ pub async fn execute_command(
         .map_err(|e| JesterError::Transport(e.to_string()))
 }
 
-pub async fn execute_from_intent(client: &VaicomClient, input: &str) -> Result<(), JesterError> {
-    match match_intent(input) {
-        Some(intent_match) => execute_command(client, intent_match.command).await,
-        None => Err(JesterError::InvalidCommand(format!(
-            "No intent matched for input: {}",
-            input
-        ))),
-    }
-}
 
 /// Maps a Jester command sequence to VAICOM DeviceControl format and executes it.
 /// BACKWARD COMPATIBILITY: This is the legacy API from the old jester.rs

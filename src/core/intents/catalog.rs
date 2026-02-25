@@ -42,6 +42,7 @@ pub struct IntentEntry {
     pub command_type: Option<String>,
     pub direct_command: Option<DirectCommand>,
     pub voice_feedback: Option<String>,
+    pub keywords: Option<Vec<String>>,
 }
 
 pub struct IntentCatalog {
@@ -86,6 +87,8 @@ struct RawIntentEntry {
     direct_command: Option<DirectCommand>,
     #[serde(default)]
     voice_feedback: Option<String>,
+    #[serde(default)]
+    keywords: Option<Vec<String>>,
 }
 
 fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
@@ -263,6 +266,7 @@ impl IntentCatalog {
                     command_type: raw.command_type,
                     direct_command: raw.direct_command,
                     voice_feedback: raw.voice_feedback,
+                    keywords: raw.keywords,
                 });
             }
         }

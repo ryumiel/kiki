@@ -1,8 +1,7 @@
 //! Integration tests for Jester command execution.
 
 use naval_aviation_core::vaicom::jester::{
-    build_command_actions, match_intent, CommandType, JesterCommand, INTENT_PATTERNS,
-    JESTER_DEVICE_ID,
+    build_command_actions, CommandType, IntentMatcher, JesterCommand, JESTER_DEVICE_ID,
 };
 
 #[test]
@@ -46,16 +45,22 @@ fn test_all_commands_are_verified() {
 
 #[test]
 fn test_all_intents_have_matching_commands() {
-    assert_eq!(INTENT_PATTERNS.len(), 22, "Expected 22 intent patterns");
+    use naval_aviation_core::intents::catalog::IntentCatalog;
 
-    for pattern in INTENT_PATTERNS {
-        // Verify first phrase matches
-        let result = match_intent(pattern.phrases[0])
-            .expect(&format!("Phrase '{}' should match", pattern.phrases[0]));
+    let catalog = IntentCatalog::load_default().expect("catalog load failed");
+    let matcher = IntentMatcher::from_catalog(&catalog);
+
+    assert_eq!(matcher.pattern_count(), 22, "Expected 22 intent patterns");
+
+    for pattern in matcher.patterns() {
+        let first_phrase = &pattern.phrases[0];
+        let result = matcher
+            .match_intent(first_phrase)
+            .unwrap_or_else(|| panic!("Phrase '{}' should match", first_phrase));
         assert_eq!(
             result.command, pattern.command,
             "Phrase '{}' should match {:?}",
-            pattern.phrases[0], pattern.command
+            first_phrase, pattern.command
         );
     }
 }

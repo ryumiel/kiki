@@ -8,7 +8,8 @@
       "command_type": "direct",
       "direct_command": {"device": 62, "command": 3589, "value": 1.0},
       "voice_feedback": "Jester: Switching to TWS",
-      "phrases": ["track while scan", "track while scanning", "tws"]
+      "phrases": ["track while scan", "track while scanning", "tws"],
+      "keywords": ["tws", "track", "scan"]
     },
     {
       "id": "JESTER.RADAR_RWS",
@@ -16,7 +17,8 @@
       "command_type": "direct",
       "direct_command": {"device": 62, "command": 3590, "value": 1.0},
       "voice_feedback": "Jester: RWS selected",
-      "phrases": ["rws", "range while search", "range while scan"]
+      "phrases": ["rws", "range while search", "range while scan"],
+      "keywords": ["rws", "range", "search"]
     },
     {
       "id": "JESTER.RADAR_PULSE_STT",
@@ -24,7 +26,8 @@
       "command_type": "menu",
       "sequence": [1, 3],
       "voice_feedback": "Jester: Pulse STT",
-      "phrases": ["pulse stt", "pulse single target"]
+      "phrases": ["pulse stt", "pulse single target"],
+      "keywords": ["pulse", "stt"]
     },
     {
       "id": "JESTER.RADAR_PD_STT",
@@ -32,7 +35,8 @@
       "command_type": "menu",
       "sequence": [1, 4],
       "voice_feedback": "Jester: PD STT",
-      "phrases": ["pd stt", "pulse doppler", "pulse doppler stt"]
+      "phrases": ["pd stt", "pulse doppler", "pulse doppler stt"],
+      "keywords": ["pd", "doppler"]
     },
     {
       "id": "JESTER.RADAR_SPOTLIGHT",
@@ -40,7 +44,8 @@
       "command_type": "menu",
       "sequence": [1, 5],
       "voice_feedback": "Jester: Spotlight, looking",
-      "phrases": ["spotlight", "lock target", "stt"]
+      "phrases": ["spotlight", "lock target", "stt"],
+      "keywords": ["spotlight"]
     },
     {
       "id": "JESTER.RADAR_MODE_AUTO",
@@ -48,7 +53,8 @@
       "command_type": "menu",
       "sequence": [2, 5, 1],
       "voice_feedback": "Jester: Radar auto",
-      "phrases": ["radar auto", "auto mode"]
+      "phrases": ["radar auto", "auto mode"],
+      "keywords": ["radar", "auto", "mode"]
     },
     {
       "id": "JESTER.RADAR_BREAK_LOCK",
@@ -56,7 +62,8 @@
       "command_type": "direct",
       "direct_command": {"device": 62, "command": 3577, "value": 1.0},
       "voice_feedback": "Jester: Breaking lock",
-      "phrases": ["break lock", "unlock"]
+      "phrases": ["break lock", "unlock"],
+      "keywords": ["break", "lock", "unlock"]
     },
     {
       "id": "JESTER.WEAPON_PHOENIX",
@@ -64,7 +71,8 @@
       "command_type": "menu",
       "sequence": [2, 1],
       "voice_feedback": "Jester: Phoenix selected",
-      "phrases": ["phoenix", "aim fife fore", "aim-54"]
+      "phrases": ["phoenix", "aim fife fore", "aim-54"],
+      "keywords": ["phoenix", "aim-54"]
     },
     {
       "id": "JESTER.WEAPON_SPARROW",
@@ -72,7 +80,8 @@
       "command_type": "menu",
       "sequence": [2, 2],
       "voice_feedback": "Jester: Sparrow ready",
-      "phrases": ["sparrow", "aim seven", "aim-7"]
+      "phrases": ["sparrow", "aim seven", "aim-7"],
+      "keywords": ["sparrow", "aim-7"]
     },
     {
       "id": "JESTER.WEAPON_SIDEWINDER",
@@ -80,7 +89,8 @@
       "command_type": "menu",
       "sequence": [2, 3],
       "voice_feedback": "Jester: Heaters selected",
-      "phrases": ["sidewinder", "aim niner", "heaters", "aim-9"]
+      "phrases": ["sidewinder", "aim niner", "heaters", "aim-9"],
+      "keywords": ["sidewinder", "heaters"]
     },
     {
       "id": "JESTER.WEAPON_GUN",
@@ -88,7 +98,8 @@
       "command_type": "menu",
       "sequence": [2, 4],
       "voice_feedback": "Jester: Guns guns guns",
-      "phrases": ["gun", "guns", "vulcan", "select gun"]
+      "phrases": ["gun", "guns", "vulcan", "select gun"],
+      "keywords": ["gun", "vulcan"]
     },
     {
       "id": "JESTER.NAV_TACAN",
@@ -96,7 +107,8 @@
       "command_type": "menu",
       "sequence": [3, 1],
       "voice_feedback": "Jester: TACAN, go ahead",
-      "phrases": ["tack on", "tune tack on", "tacan", "tune tacan"]
+      "phrases": ["tack on", "tune tack on", "tacan", "tune tacan"],
+      "keywords": ["tacan"]
     },
     {
       "id": "JESTER.NAV_WPT_NEXT",
@@ -104,7 +116,8 @@
       "command_type": "menu",
       "sequence": [3, 2, 1],
       "voice_feedback": "Jester: Next waypoint",
-      "phrases": ["next way point", "way point next", "next waypoint", "waypoint next"]
+      "phrases": ["next way point", "way point next", "next waypoint", "waypoint next"],
+      "keywords": ["next", "waypoint"]
     },
     {
       "id": "JESTER.NAV_WPT_PREV",
@@ -112,7 +125,8 @@
       "command_type": "menu",
       "sequence": [3, 2, 2],
       "voice_feedback": "Jester: Previous waypoint",
-      "phrases": ["previous way point", "way point previous", "last way point", "previous waypoint", "waypoint previous", "last waypoint"]
+      "phrases": ["previous way point", "way point previous", "last way point", "previous waypoint", "waypoint previous", "last waypoint"],
+      "keywords": ["previous", "waypoint"]
     },
     {
       "id": "JESTER.DATALINK_ON",
@@ -120,7 +134,8 @@
       "command_type": "menu",
       "sequence": [4, 1],
       "voice_feedback": "Jester: Datalink active",
-      "phrases": ["data link on", "link on", "link fore on", "datalink on"]
+      "phrases": ["data link on", "link on", "link fore on", "datalink on"],
+      "keywords": ["datalink", "on"]
     },
     {
       "id": "JESTER.DATALINK_OFF",
@@ -128,7 +143,8 @@
       "command_type": "menu",
       "sequence": [4, 2],
       "voice_feedback": "Jester: Datalink off",
-      "phrases": ["data link off", "link off", "link fore off", "datalink off"]
+      "phrases": ["data link off", "link off", "link fore off", "datalink off"],
+      "keywords": ["datalink", "off"]
     },
     {
       "id": "JESTER.CM_CHAFF",
@@ -136,7 +152,8 @@
       "command_type": "menu",
       "sequence": [5, 1],
       "voice_feedback": "Jester: Chaff away",
-      "phrases": ["chaff", "dispense chaff"]
+      "phrases": ["chaff", "dispense chaff"],
+      "keywords": ["chaff"]
     },
     {
       "id": "JESTER.CM_FLARE",
@@ -144,7 +161,8 @@
       "command_type": "menu",
       "sequence": [5, 2],
       "voice_feedback": "Jester: Flares away",
-      "phrases": ["flare", "flares", "dispense flare", "dispense flares"]
+      "phrases": ["flare", "flares", "dispense flare", "dispense flares"],
+      "keywords": ["flare"]
     },
     {
       "id": "JESTER.CM_ECM",
@@ -152,7 +170,8 @@
       "command_type": "menu",
       "sequence": [5, 3],
       "voice_feedback": "Jester: ECM active",
-      "phrases": ["ecm", "jammer"]
+      "phrases": ["ecm", "jammer"],
+      "keywords": ["ecm", "jammer"]
     },
     {
       "id": "JESTER.SILENCE",
@@ -160,7 +179,8 @@
       "command_type": "direct",
       "direct_command": {"device": 62, "command": 3564, "value": -1.0},
       "voice_feedback": "Jester: I'll shut up",
-      "phrases": ["be quiet", "shut up", "silence"]
+      "phrases": ["be quiet", "shut up", "silence"],
+      "keywords": ["quiet", "shut", "silence"]
     },
     {
       "id": "JESTER.UNSILENCE",
@@ -168,7 +188,8 @@
       "command_type": "direct",
       "direct_command": {"device": 62, "command": 3564, "value": 0.0},
       "voice_feedback": "Jester: I'm back",
-      "phrases": ["speak", "talk", "unsilence"]
+      "phrases": ["speak", "talk", "unsilence"],
+      "keywords": ["speak", "talk", "unsilence"]
     },
     {
       "id": "JESTER.CREW_EJECT_WARNING",
@@ -176,7 +197,8 @@
       "command_type": "menu",
       "sequence": [6, 1],
       "voice_feedback": "Jester: Eject eject eject!",
-      "phrases": ["eject warning", "eject eject", "punch out"]
+      "phrases": ["eject warning", "eject eject", "punch out"],
+      "keywords": ["eject"]
     }
   ]
 }

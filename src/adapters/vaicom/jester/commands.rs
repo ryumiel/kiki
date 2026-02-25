@@ -189,6 +189,34 @@ impl JesterCommand {
     pub fn is_verified(&self) -> bool {
         !matches!(self.command_type(), CommandType::Unverified)
     }
+
+    pub fn from_intent_id(id: &str) -> Option<JesterCommand> {
+        match id {
+            "JESTER.RADAR_TWS" => Some(JesterCommand::RadarTws),
+            "JESTER.RADAR_RWS" => Some(JesterCommand::RadarRws),
+            "JESTER.RADAR_MODE_AUTO" => Some(JesterCommand::RadarModeAuto),
+            "JESTER.RADAR_BREAK_LOCK" => Some(JesterCommand::RadarBreakLock),
+            "JESTER.RADAR_PULSE_STT" => Some(JesterCommand::RadarPulseStt),
+            "JESTER.RADAR_PD_STT" => Some(JesterCommand::RadarPdStt),
+            "JESTER.RADAR_SPOTLIGHT" => Some(JesterCommand::RadarSpotlight),
+            "JESTER.WEAPON_PHOENIX" => Some(JesterCommand::WeaponPhoenix),
+            "JESTER.WEAPON_SPARROW" => Some(JesterCommand::WeaponSparrow),
+            "JESTER.WEAPON_SIDEWINDER" => Some(JesterCommand::WeaponSidewinder),
+            "JESTER.WEAPON_GUN" => Some(JesterCommand::WeaponGun),
+            "JESTER.NAV_TACAN" => Some(JesterCommand::NavTacan),
+            "JESTER.NAV_WPT_NEXT" => Some(JesterCommand::NavWptNext),
+            "JESTER.NAV_WPT_PREV" => Some(JesterCommand::NavWptPrev),
+            "JESTER.DATALINK_ON" => Some(JesterCommand::DatalinkOn),
+            "JESTER.DATALINK_OFF" => Some(JesterCommand::DatalinkOff),
+            "JESTER.CM_CHAFF" => Some(JesterCommand::CmChaff),
+            "JESTER.CM_FLARE" => Some(JesterCommand::CmFlare),
+            "JESTER.CM_ECM" => Some(JesterCommand::CmEcm),
+            "JESTER.CREW_EJECT_WARNING" => Some(JesterCommand::CrewEjectWarn),
+            "JESTER.SILENCE" => Some(JesterCommand::Silence),
+            "JESTER.UNSILENCE" => Some(JesterCommand::Unsilence),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -303,6 +331,48 @@ mod tests {
         assert_eq!(JesterCommand::RadarTws.name(), "radar_tws");
         assert_eq!(JesterCommand::RadarModeAuto.name(), "radar_mode_auto");
         assert_eq!(JesterCommand::NavTacan.name(), "nav_tacan");
+    }
+
+    #[test]
+    fn test_from_intent_id_all_variants() {
+        let ids = [
+            ("JESTER.RADAR_TWS", JesterCommand::RadarTws),
+            ("JESTER.RADAR_RWS", JesterCommand::RadarRws),
+            ("JESTER.RADAR_MODE_AUTO", JesterCommand::RadarModeAuto),
+            ("JESTER.RADAR_BREAK_LOCK", JesterCommand::RadarBreakLock),
+            ("JESTER.RADAR_PULSE_STT", JesterCommand::RadarPulseStt),
+            ("JESTER.RADAR_PD_STT", JesterCommand::RadarPdStt),
+            ("JESTER.RADAR_SPOTLIGHT", JesterCommand::RadarSpotlight),
+            ("JESTER.WEAPON_PHOENIX", JesterCommand::WeaponPhoenix),
+            ("JESTER.WEAPON_SPARROW", JesterCommand::WeaponSparrow),
+            ("JESTER.WEAPON_SIDEWINDER", JesterCommand::WeaponSidewinder),
+            ("JESTER.WEAPON_GUN", JesterCommand::WeaponGun),
+            ("JESTER.NAV_TACAN", JesterCommand::NavTacan),
+            ("JESTER.NAV_WPT_NEXT", JesterCommand::NavWptNext),
+            ("JESTER.NAV_WPT_PREV", JesterCommand::NavWptPrev),
+            ("JESTER.DATALINK_ON", JesterCommand::DatalinkOn),
+            ("JESTER.DATALINK_OFF", JesterCommand::DatalinkOff),
+            ("JESTER.CM_CHAFF", JesterCommand::CmChaff),
+            ("JESTER.CM_FLARE", JesterCommand::CmFlare),
+            ("JESTER.CM_ECM", JesterCommand::CmEcm),
+            ("JESTER.CREW_EJECT_WARNING", JesterCommand::CrewEjectWarn),
+            ("JESTER.SILENCE", JesterCommand::Silence),
+            ("JESTER.UNSILENCE", JesterCommand::Unsilence),
+        ];
+        for (id, expected) in ids {
+            assert_eq!(
+                JesterCommand::from_intent_id(id),
+                Some(expected),
+                "from_intent_id({}) failed", id
+            );
+        }
+    }
+
+    #[test]
+    fn test_from_intent_id_unknown() {
+        assert_eq!(JesterCommand::from_intent_id("JESTER.NONEXISTENT"), None);
+        assert_eq!(JesterCommand::from_intent_id("COMMS.ATC_INBOUND"), None);
+        assert_eq!(JesterCommand::from_intent_id(""), None);
     }
 
     #[test]

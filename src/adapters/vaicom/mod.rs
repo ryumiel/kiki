@@ -20,8 +20,7 @@ pub use events::VaicomEventListener;
 pub use intents::{execute_comm_intent, send_intent_direct, CommError, CommResult};
 pub use jester::execute_jester_command;
 pub use jester::{
-    execute_command as execute_jester, execute_from_intent, match_intent, JesterCommand,
-    JesterError, JesterState,
+    execute_command as execute_jester, IntentMatcher, JesterCommand, JesterError, JesterState,
 };
 pub use presets::{parse_terrain_radio_lua, ChannelPreset};
 pub use radio::VaicomRadioState;
