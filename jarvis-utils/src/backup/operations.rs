@@ -54,6 +54,71 @@ pub fn detect_backup_state(scripts_dir: &Path) -> BackupState {
     }
 }
 
+/// Copies files from `source` to `target`, skipping .lua.bak and .dcs-backups paths.
+/// If `lua_only` is true, only copies .lua files (for module backups that skip textures/binaries).
+/// Returns (file_count, total_size_bytes).
+fn copy_dir_recursive(source: &Path, target: &Path, lua_only: bool) -> Result<(usize, u64), String> {
+    let mut file_count = 0;
+    let mut total_size = 0u64;
+
+    for entry in WalkDir::new(source)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            !e.path().to_string_lossy().contains(".dcs-backups")
+        })
+    {
+        let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
+        let path = entry.path();
+
+        // Skip .lua.bak files
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.ends_with(".lua.bak"))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+
+        // Skip directories
+        if !entry.file_type().is_file() {
+            continue;
+        }
+
+        // If lua_only, skip non-.lua files
+        if lua_only {
+            let is_lua = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("lua"))
+                .unwrap_or(false);
+            if !is_lua {
+                continue;
+            }
+        }
+
+        let rel_path = path
+            .strip_prefix(source)
+            .map_err(|e| format!("Failed to compute relative path: {}", e))?;
+        let target_path = target.join(rel_path);
+
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory {:?}: {}", parent, e))?;
+        }
+
+        fs::copy(path, &target_path).map_err(|e| format!("Failed to copy {:?}: {}", path, e))?;
+
+        file_count += 1;
+        if let Ok(metadata) = entry.metadata() {
+            total_size += metadata.len();
+        }
+    }
+
+    Ok((file_count, total_size))
+}
+
 /// Performs a backup of the DCS Scripts directory.
 ///
 /// # Process
@@ -109,10 +174,26 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
         .join("Scripts");
 
     if target_dir.exists() {
-        return Err(format!(
-            "Backup already exists: {:?}. Use --force to overwrite",
+        eprintln!(
+            "Skipping: backup already exists at {:?}",
             target_dir
-        ));
+        );
+        let meta = super::metadata::load_metadata(target_dir.parent().unwrap())
+            .unwrap_or_else(|_| super::metadata::BackupMetadata {
+                version: version_info.version,
+                branch: version_info.branch,
+                state: state_str.to_string(),
+                timestamp: String::new(),
+                file_count: 0,
+                total_size_bytes: 0,
+                source_path: config.dcs_root.to_string_lossy().to_string(),
+                source_type: "dcs-scripts".to_string(),
+            });
+        return Ok(BackupResult {
+            file_count: meta.file_count,
+            total_size_bytes: meta.total_size_bytes,
+            backup_path: target_dir.parent().unwrap().to_path_buf(),
+        });
     }
 
     fs::create_dir_all(&target_dir)
@@ -120,55 +201,7 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
 
     // 4. Copy files recursively
     let source_scripts = dcs_root.join("Scripts");
-    let mut file_count = 0;
-    let mut total_size = 0u64;
-
-    for entry in WalkDir::new(&source_scripts)
-        .follow_links(false) // Don't follow symlinks
-        .into_iter()
-        .filter_entry(|e| {
-            // Skip .dcs-backups directories (prevent nested backups)
-            !e.path().to_string_lossy().contains(".dcs-backups")
-        })
-    {
-        let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
-        let path = entry.path();
-
-        // Skip .lua.bak files
-        if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.ends_with(".lua.bak"))
-            .unwrap_or(false)
-        {
-            continue;
-        }
-
-        // Skip directories
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
-        // Calculate relative path from Scripts/ root
-        let rel_path = path
-            .strip_prefix(&source_scripts)
-            .map_err(|e| format!("Failed to compute relative path: {}", e))?;
-        let target_path = target_dir.join(rel_path);
-
-        // Create parent directory if needed
-        if let Some(parent) = target_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create directory {:?}: {}", parent, e))?;
-        }
-
-        // Copy file
-        fs::copy(path, &target_path).map_err(|e| format!("Failed to copy {:?}: {}", path, e))?;
-
-        file_count += 1;
-        if let Ok(metadata) = entry.metadata() {
-            total_size += metadata.len();
-        }
-    }
+    let (file_count, total_size) = copy_dir_recursive(&source_scripts, &target_dir, false)?;
 
     let metadata = super::metadata::BackupMetadata {
         version: version_info.version,
@@ -178,6 +211,7 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
         file_count,
         total_size_bytes: total_size,
         source_path: config.dcs_root.to_string_lossy().to_string(),
+        source_type: "dcs-scripts".to_string(),
     };
 
     super::metadata::save_metadata(target_dir.parent().unwrap(), &metadata)
@@ -187,6 +221,183 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
         file_count,
         total_size_bytes: total_size,
         backup_path: target_dir.parent().unwrap().to_path_buf(),
+    })
+}
+
+/// Backs up the Saved Games Scripts directory (Export.lua hooks, VAICOM patches).
+///
+/// Unlike DCS Scripts, there is no original/patched distinction — these are always
+/// user-space scripts, so we use state "snapshot".
+pub fn backup_saved_games(config: &BackupConfig) -> Result<BackupResult, String> {
+    let lockfile = config.backup_dir.join(".lock");
+    if lockfile.exists() {
+        return Err("Another backup operation is in progress".to_string());
+    }
+
+    fs::create_dir_all(&config.backup_dir)
+        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+
+    fs::write(&lockfile, "locked").map_err(|e| format!("Failed to create lockfile: {}", e))?;
+    let _lock_guard = LockGuard::new(lockfile.clone());
+
+    let dcs_root = if is_wsl() {
+        windows_to_wsl_path(config.dcs_root.to_str().ok_or("Invalid DCS root path")?)
+    } else {
+        config.dcs_root.clone()
+    };
+
+    let version_info =
+        get_dcs_version(&dcs_root).map_err(|e| format!("Failed to detect DCS version: {}", e))?;
+
+    let source = config.saved_games.join("Scripts");
+    if !source.exists() {
+        return Err(format!(
+            "Saved Games Scripts directory not found: {:?}",
+            source
+        ));
+    }
+
+    let target_dir = config
+        .backup_dir
+        .join(&version_info.full_version)
+        .join("saved-games")
+        .join("Scripts");
+
+    if target_dir.exists() {
+        eprintln!(
+            "Skipping: backup already exists at {:?}",
+            target_dir
+        );
+        let meta = super::metadata::load_metadata(target_dir.parent().unwrap())
+            .unwrap_or_else(|_| super::metadata::BackupMetadata {
+                version: version_info.version.clone(),
+                branch: version_info.branch.clone(),
+                state: "snapshot".to_string(),
+                timestamp: String::new(),
+                file_count: 0,
+                total_size_bytes: 0,
+                source_path: config.saved_games.to_string_lossy().to_string(),
+                source_type: "saved-games".to_string(),
+            });
+        return Ok(BackupResult {
+            file_count: meta.file_count,
+            total_size_bytes: meta.total_size_bytes,
+            backup_path: target_dir.parent().unwrap().to_path_buf(),
+        });
+    }
+
+    fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+
+    let (file_count, total_size) = copy_dir_recursive(&source, &target_dir, false)?;
+
+    let metadata = super::metadata::BackupMetadata {
+        version: version_info.version,
+        branch: version_info.branch,
+        state: "snapshot".to_string(),
+        timestamp: super::metadata::generate_timestamp(),
+        file_count,
+        total_size_bytes: total_size,
+        source_path: config.saved_games.to_string_lossy().to_string(),
+        source_type: "saved-games".to_string(),
+    };
+
+    super::metadata::save_metadata(target_dir.parent().unwrap(), &metadata)
+        .map_err(|e| format!("Failed to save backup metadata: {}", e))?;
+
+    Ok(BackupResult {
+        file_count,
+        total_size_bytes: total_size,
+        backup_path: target_dir.parent().unwrap().to_path_buf(),
+    })
+}
+
+/// Backs up the F-14 aircraft module (Lua files only).
+///
+/// The F-14 module directory contains cockpit bindings, device/command definitions,
+/// radio configs, and input mappings. Only `.lua` files are backed up — textures,
+/// models, and DLLs are skipped since we only need the Lua sources for bindings,
+/// mocking, and migration tracking.
+pub fn backup_f14_module(config: &BackupConfig) -> Result<BackupResult, String> {
+    let lockfile = config.backup_dir.join(".lock");
+    if lockfile.exists() {
+        return Err("Another backup operation is in progress".to_string());
+    }
+
+    fs::create_dir_all(&config.backup_dir)
+        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+
+    fs::write(&lockfile, "locked").map_err(|e| format!("Failed to create lockfile: {}", e))?;
+    let _lock_guard = LockGuard::new(lockfile.clone());
+
+    let dcs_root = if is_wsl() {
+        windows_to_wsl_path(config.dcs_root.to_str().ok_or("Invalid DCS root path")?)
+    } else {
+        config.dcs_root.clone()
+    };
+
+    let version_info =
+        get_dcs_version(&dcs_root).map_err(|e| format!("Failed to detect DCS version: {}", e))?;
+
+    let source = dcs_root.join("Mods").join("aircraft").join("F14");
+    if !source.exists() {
+        return Err(format!(
+            "F-14 module directory not found: {:?}",
+            source
+        ));
+    }
+
+    let target_dir = config
+        .backup_dir
+        .join(&version_info.full_version)
+        .join("f14-module");
+
+    if target_dir.exists() {
+        eprintln!(
+            "Skipping: backup already exists at {:?}",
+            target_dir
+        );
+        let meta = super::metadata::load_metadata(&target_dir)
+            .unwrap_or_else(|_| super::metadata::BackupMetadata {
+                version: version_info.version.clone(),
+                branch: version_info.branch.clone(),
+                state: "snapshot".to_string(),
+                timestamp: String::new(),
+                file_count: 0,
+                total_size_bytes: 0,
+                source_path: source.to_string_lossy().to_string(),
+                source_type: "f14-module".to_string(),
+            });
+        return Ok(BackupResult {
+            file_count: meta.file_count,
+            total_size_bytes: meta.total_size_bytes,
+            backup_path: target_dir,
+        });
+    }
+
+    fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+
+    let (file_count, total_size) = copy_dir_recursive(&source, &target_dir, true)?;
+
+    let metadata = super::metadata::BackupMetadata {
+        version: version_info.version,
+        branch: version_info.branch,
+        state: "snapshot".to_string(),
+        timestamp: super::metadata::generate_timestamp(),
+        file_count,
+        total_size_bytes: total_size,
+        source_path: source.to_string_lossy().to_string(),
+        source_type: "f14-module".to_string(),
+    };
+
+    super::metadata::save_metadata(&target_dir, &metadata)
+        .map_err(|e| format!("Failed to save backup metadata: {}", e))?;
+
+    Ok(BackupResult {
+        file_count,
+        total_size_bytes: total_size,
+        backup_path: target_dir,
     })
 }
 
@@ -357,6 +568,67 @@ mod tests {
         let temp = TempDir::new().unwrap();
         // Empty directory - no RadioCommandDialogsPanel.lua
         assert_eq!(detect_backup_state(temp.path()), BackupState::Unknown);
+    }
+
+    #[test]
+    fn test_copy_dir_recursive_copies_all_files() {
+        let source = TempDir::new().unwrap();
+        let target = TempDir::new().unwrap();
+
+        // Create mixed file types
+        fs::write(source.path().join("script.lua"), "lua content").unwrap();
+        fs::write(source.path().join("texture.png"), "png content").unwrap();
+        fs::write(source.path().join("model.dll"), "dll content").unwrap();
+        fs::write(source.path().join("old.lua.bak"), "bak content").unwrap();
+
+        let (count, _size) = copy_dir_recursive(source.path(), target.path(), false).unwrap();
+
+        // Should copy all except .lua.bak
+        assert_eq!(count, 3);
+        assert!(target.path().join("script.lua").exists());
+        assert!(target.path().join("texture.png").exists());
+        assert!(target.path().join("model.dll").exists());
+        assert!(!target.path().join("old.lua.bak").exists());
+    }
+
+    #[test]
+    fn test_copy_dir_recursive_lua_only() {
+        let source = TempDir::new().unwrap();
+        let target = TempDir::new().unwrap();
+
+        // Create mixed file types
+        fs::write(source.path().join("script.lua"), "lua content").unwrap();
+        fs::write(source.path().join("UPPER.LUA"), "upper lua").unwrap();
+        fs::write(source.path().join("texture.png"), "png content").unwrap();
+        fs::write(source.path().join("model.dll"), "dll content").unwrap();
+        fs::write(source.path().join("config.txt"), "text content").unwrap();
+
+        let (count, _size) = copy_dir_recursive(source.path(), target.path(), true).unwrap();
+
+        // Should only copy .lua files (case-insensitive)
+        assert_eq!(count, 2);
+        assert!(target.path().join("script.lua").exists());
+        assert!(target.path().join("UPPER.LUA").exists());
+        assert!(!target.path().join("texture.png").exists());
+        assert!(!target.path().join("model.dll").exists());
+        assert!(!target.path().join("config.txt").exists());
+    }
+
+    #[test]
+    fn test_copy_dir_recursive_preserves_subdirs() {
+        let source = TempDir::new().unwrap();
+        let target = TempDir::new().unwrap();
+
+        let subdir = source.path().join("Cockpit").join("Scripts");
+        fs::create_dir_all(&subdir).unwrap();
+        fs::write(subdir.join("devices.lua"), "devices").unwrap();
+        fs::write(source.path().join("entry.lua"), "entry").unwrap();
+
+        let (count, _size) = copy_dir_recursive(source.path(), target.path(), true).unwrap();
+
+        assert_eq!(count, 2);
+        assert!(target.path().join("entry.lua").exists());
+        assert!(target.path().join("Cockpit").join("Scripts").join("devices.lua").exists());
     }
 
     #[test]

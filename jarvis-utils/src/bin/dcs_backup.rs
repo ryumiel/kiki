@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use jarvis_utils::backup::{
-    backup_scripts, detect_backup_state, list_backups, restore_scripts, BackupConfig, BackupState,
+    backup_f14_module, backup_saved_games, backup_scripts, detect_backup_state, list_backups,
+    restore_scripts, BackupConfig, BackupState,
 };
 use jarvis_utils::patcher::{detect_dcs_installation, DcsInstallation};
 use naval_aviation_core::paths::AppPaths;
@@ -38,6 +39,12 @@ enum Commands {
         #[arg(long, help = "Backup state: original, patched, or auto")]
         state: Option<String>,
     },
+    /// Back up Saved Games Scripts (Export.lua hooks, VAICOM patches)
+    BackupSavedGames,
+    /// Back up F-14 aircraft module (Lua files only)
+    BackupF14,
+    /// Run all backups: DCS Scripts + Saved Games + F-14 module
+    BackupAll,
     List,
     Restore {
         #[arg(long, help = "DCS version to restore (e.g., 2.9.10.63439_openbeta)")]
@@ -90,6 +97,15 @@ fn main() -> ExitCode {
                 Commands::Status => handle_status(&dcs),
                 Commands::Backup { state } => {
                     handle_backup(&dcs, &backup_dir, state, cli.dry_run, cli.verbose)
+                }
+                Commands::BackupSavedGames => {
+                    handle_backup_saved_games(&dcs, &backup_dir, cli.dry_run, cli.verbose)
+                }
+                Commands::BackupF14 => {
+                    handle_backup_f14(&dcs, &backup_dir, cli.dry_run, cli.verbose)
+                }
+                Commands::BackupAll => {
+                    handle_backup_all(&dcs, &backup_dir, cli.dry_run, cli.verbose)
                 }
                 Commands::Restore {
                     version,
@@ -236,6 +252,130 @@ fn handle_restore(
     }
 }
 
+fn handle_backup_saved_games(
+    dcs: &DcsInstallation,
+    backup_dir: &Path,
+    dry_run: bool,
+    verbose: bool,
+) -> ExitCode {
+    if dry_run {
+        println!("DRY RUN: Would back up Saved Games Scripts");
+        println!("  Source: {:?}", dcs.saved_games.join("Scripts"));
+        println!("  Target: {:?}", backup_dir);
+        return ExitCode::SUCCESS;
+    }
+
+    let config = BackupConfig {
+        dcs_root: dcs.root.clone(),
+        saved_games: dcs.saved_games.clone(),
+        backup_dir: backup_dir.to_path_buf(),
+        state: BackupState::Unknown,
+    };
+
+    println!("Backing up Saved Games Scripts...");
+    match backup_saved_games(&config) {
+        Ok(result) => {
+            println!("Saved Games backup complete!");
+            println!("  Location: {:?}", result.backup_path);
+            println!("  Files: {}", result.file_count);
+            println!("  Size: {} bytes", result.total_size_bytes);
+            if verbose {
+                println!(
+                    "  Size (MB): {:.2}",
+                    result.total_size_bytes as f64 / 1_048_576.0
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ERROR: Saved Games backup failed: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn handle_backup_f14(dcs: &DcsInstallation, backup_dir: &Path, dry_run: bool, verbose: bool) -> ExitCode {
+    if dry_run {
+        println!("DRY RUN: Would back up F-14 module (Lua files only)");
+        println!("  Source: {:?}", dcs.root.join("Mods").join("aircraft").join("F14"));
+        println!("  Target: {:?}", backup_dir);
+        return ExitCode::SUCCESS;
+    }
+
+    let config = BackupConfig {
+        dcs_root: dcs.root.clone(),
+        saved_games: dcs.saved_games.clone(),
+        backup_dir: backup_dir.to_path_buf(),
+        state: BackupState::Unknown,
+    };
+
+    println!("Backing up F-14 module (Lua files only)...");
+    match backup_f14_module(&config) {
+        Ok(result) => {
+            println!("F-14 module backup complete!");
+            println!("  Location: {:?}", result.backup_path);
+            println!("  Files: {}", result.file_count);
+            println!("  Size: {} bytes", result.total_size_bytes);
+            if verbose {
+                println!(
+                    "  Size (MB): {:.2}",
+                    result.total_size_bytes as f64 / 1_048_576.0
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ERROR: F-14 module backup failed: {}", e);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn handle_backup_all(
+    dcs: &DcsInstallation,
+    backup_dir: &Path,
+    dry_run: bool,
+    verbose: bool,
+) -> ExitCode {
+    let mut had_error = false;
+
+    // 1. DCS Scripts
+    println!("=== DCS Scripts ===");
+    let scripts_result = handle_backup(dcs, backup_dir, None, dry_run, verbose);
+    if scripts_result != ExitCode::SUCCESS {
+        eprintln!("WARNING: DCS Scripts backup failed, continuing...");
+        had_error = true;
+    }
+
+    // 2. Saved Games
+    println!();
+    println!("=== Saved Games Scripts ===");
+    let saved_result = handle_backup_saved_games(dcs, backup_dir, dry_run, verbose);
+    if saved_result != ExitCode::SUCCESS {
+        eprintln!("WARNING: Saved Games backup failed, continuing...");
+        had_error = true;
+    }
+
+    // 3. F-14 Module
+    println!();
+    println!("=== F-14 Module ===");
+    let f14_result = handle_backup_f14(dcs, backup_dir, dry_run, verbose);
+    if f14_result != ExitCode::SUCCESS {
+        eprintln!("WARNING: F-14 module backup failed, continuing...");
+        had_error = true;
+    }
+
+    if had_error {
+        eprintln!();
+        eprintln!("Some backups failed. Check errors above.");
+        ExitCode::from(1)
+    } else {
+        println!();
+        println!("All backups completed successfully!");
+        ExitCode::SUCCESS
+    }
+}
+
 fn handle_list(backup_dir: &Path) -> ExitCode {
     if !backup_dir.exists() {
         println!("No backups found at {:?}", backup_dir);
@@ -250,16 +390,21 @@ fn handle_list(backup_dir: &Path) -> ExitCode {
 
     println!("Available Backups");
     println!(
-        "{:<20} {:<10} {:<12} {:<10} {:>12}",
-        "Version", "Branch", "State", "Files", "Size (MB)"
+        "{:<20} {:<10} {:<12} {:<14} {:<10} {:>12}",
+        "Version", "Branch", "State", "Source", "Files", "Size (MB)"
     );
-    println!("{}", "-".repeat(70));
+    println!("{}", "-".repeat(84));
 
     for backup in backups {
         let size_mb = backup.total_size_bytes as f64 / 1_048_576.0;
+        let source_type = if backup.source_type.is_empty() {
+            "dcs-scripts"
+        } else {
+            &backup.source_type
+        };
         println!(
-            "{:<20} {:<10} {:<12} {:<10} {:>12.2}",
-            backup.version, backup.branch, backup.state, backup.file_count, size_mb
+            "{:<20} {:<10} {:<12} {:<14} {:<10} {:>12.2}",
+            backup.version, backup.branch, backup.state, source_type, backup.file_count, size_mb
         );
     }
 

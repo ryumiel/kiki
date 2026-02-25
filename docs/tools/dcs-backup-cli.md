@@ -23,6 +23,15 @@ dcs-backup status
 # Create backup (auto-detects state)
 dcs-backup backup
 
+# Back up Saved Games Scripts
+dcs-backup backup-saved-games
+
+# Back up F-14 module (Lua files only)
+dcs-backup backup-f14
+
+# Back up everything at once
+dcs-backup backup-all
+
 # List all backups
 dcs-backup list
 
@@ -31,6 +40,120 @@ dcs-backup restore --version 2.9.10.63439_openbeta --state original
 ```
 
 ## Commands
+
+### `backup-saved-games`
+
+Back up the Saved Games Scripts directory (`%USERPROFILE%\Saved Games\DCS.openbeta\Scripts\`). These are user-space scripts such as Export.lua hooks and VAICOM patches.
+
+**Usage:**
+```bash
+dcs-backup backup-saved-games [OPTIONS]
+```
+
+**Options:**
+- `--dcs-root <PATH>` - Override DCS installation path
+- `--saved-games <PATH>` - Override Saved Games path
+- `--backup-dir <PATH>` - Backup directory (default: `<app-data>/dcs-backups/`)
+- `--verbose` - Show detailed progress
+
+**Output:**
+```
+Backing up Saved Games Scripts...
+Saved Games backup complete!
+  Location: ".dcs-backups/2.9.10.63439_openbeta/saved-games"
+  Files: 12
+  Size: 45678 bytes
+```
+
+**Notes:**
+- No original/patched state detection — always stored as `snapshot`
+- Source type in metadata: `saved-games`
+
+---
+
+### `backup-f14`
+
+Back up the F-14 aircraft module (`{DCS_ROOT}\Mods\aircraft\F14\`). Only `.lua` files are copied — textures, models, and DLLs are skipped.
+
+**Usage:**
+```bash
+dcs-backup backup-f14 [OPTIONS]
+```
+
+**Options:**
+- `--dcs-root <PATH>` - Override DCS installation path
+- `--saved-games <PATH>` - Override Saved Games path
+- `--backup-dir <PATH>` - Backup directory (default: `<app-data>/dcs-backups/`)
+- `--verbose` - Show detailed progress
+
+**Output:**
+```
+Backing up F-14 module (Lua files only)...
+F-14 module backup complete!
+  Location: ".dcs-backups/2.9.10.63439_openbeta/f14-module"
+  Files: 187
+  Size: 1234567 bytes
+```
+
+**Notes:**
+- Lua-only filter: only `.lua` files are backed up (cockpit bindings, device/command definitions, radio configs, input mappings)
+- Stored as `snapshot` state
+- Source type in metadata: `f14-module`
+
+---
+
+### `backup-all`
+
+Run all three backups in sequence: DCS Scripts + Saved Games + F-14 module. Continues on individual failure and reports a summary at the end.
+
+**Usage:**
+```bash
+dcs-backup backup-all [OPTIONS]
+```
+
+**Options:**
+- `--dcs-root <PATH>` - Override DCS installation path
+- `--saved-games <PATH>` - Override Saved Games path
+- `--backup-dir <PATH>` - Backup directory (default: `<app-data>/dcs-backups/`)
+- `--dry-run` - Show what would be done (DCS Scripts only)
+- `--verbose` - Show detailed progress
+
+**Example:**
+```bash
+dcs-backup backup-all --verbose
+```
+
+**Output:**
+```
+=== DCS Scripts ===
+Creating backup...
+Backup complete!
+  Location: ".dcs-backups/2.9.10.63439_openbeta/original"
+  Files: 487
+  Size: 2453678 bytes
+
+=== Saved Games Scripts ===
+Backing up Saved Games Scripts...
+Saved Games backup complete!
+  Location: ".dcs-backups/2.9.10.63439_openbeta/saved-games"
+  Files: 12
+  Size: 45678 bytes
+
+=== F-14 Module ===
+Backing up F-14 module (Lua files only)...
+F-14 module backup complete!
+  Location: ".dcs-backups/2.9.10.63439_openbeta/f14-module"
+  Files: 187
+  Size: 1234567 bytes
+
+All backups completed successfully!
+```
+
+**Exit Codes:**
+- `0` - All backups succeeded
+- `1` - One or more backups failed (check individual errors above)
+
+---
 
 ### `status`
 
@@ -120,6 +243,15 @@ Backup complete!
 │   ├── {state}/
 │   │   ├── Scripts/          # Complete Scripts/ directory copy
 │   │   └── backup_meta.json  # Metadata
+│   ├── saved-games/          # Saved Games Scripts (via backup-saved-games)
+│   │   ├── Scripts/
+│   │   └── backup_meta.json
+│   ├── f14-module/           # F-14 Lua files (via backup-f14)
+│   │   ├── Cockpit/
+│   │   ├── Input/
+│   │   ├── Entry/
+│   │   ├── entry.lua
+│   │   └── backup_meta.json
 │   └── ...
 └── .lock                     # Lockfile (auto-managed)
 ```
@@ -152,11 +284,12 @@ dcs-backup list [OPTIONS]
 **Example Output:**
 ```
 Available Backups
-Version              Branch     State        Files      Size (MB)
-----------------------------------------------------------------------
-2.9.10.63439_openbeta openbeta  original     487          2.34
-2.9.10.63439_openbeta openbeta  patched      487          2.38
-2.9.9.12345_openbeta  openbeta  original     485          2.31
+Version              Branch     State        Source         Files      Size (MB)
+------------------------------------------------------------------------------------
+2.9.10.63439_openbeta openbeta  original     dcs-scripts    487          2.34
+2.9.10.63439_openbeta openbeta  patched      dcs-scripts    487          2.38
+2.9.10.63439_openbeta openbeta  snapshot     saved-games     12          0.04
+2.9.10.63439_openbeta openbeta  snapshot     f14-module     187          1.18
 ```
 
 **No Backups:**

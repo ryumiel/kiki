@@ -102,6 +102,8 @@
 - Where is the config registry? → [src/core/config_registry.rs](src/core/config_registry.rs)
 - Where are the .env utilities? → [src/core/dotenv.rs](src/core/dotenv.rs)
 - How do I backup and restore DCS scripts? → [docs/tools/dcs-backup-cli.md](docs/tools/dcs-backup-cli.md)
+- What is the backup directory structure? → [.jarvis-dev/dcs-backups/MAP.md](.jarvis-dev/dcs-backups/MAP.md)
+- Where are the backed-up F-14 Lua files? → [.jarvis-dev/dcs-backups/MAP.md](.jarvis-dev/dcs-backups/MAP.md)
 - Where is the DCS backup module documentation? → [jarvis-utils/src/backup/README.md](jarvis-utils/src/backup/README.md)
 - How does the DCS backup system work? → [jarvis-utils/src/backup/architecture.md](jarvis-utils/src/backup/architecture.md)
 - Where is the system data flow diagram? → [docs/arch/overview.md](docs/arch/overview.md)

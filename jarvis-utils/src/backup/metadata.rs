@@ -12,6 +12,8 @@ pub struct BackupMetadata {
     pub file_count: usize,
     pub total_size_bytes: u64,
     pub source_path: String, // Relative or normalized path
+    #[serde(default)]
+    pub source_type: String, // "dcs-scripts" | "saved-games" | "f14-module"
 }
 
 /// Saves metadata to {dir}/backup_meta.json
@@ -102,6 +104,7 @@ mod tests {
             file_count: 10,
             total_size_bytes: 1024,
             source_path: "C:/DCS".to_string(),
+            source_type: "dcs-scripts".to_string(),
         };
 
         save_metadata(&tmp, &metadata).expect("Save should work");
@@ -124,6 +127,7 @@ mod tests {
             file_count: 5,
             total_size_bytes: 500,
             source_path: "/path/1".to_string(),
+            source_type: String::new(),
         };
         let meta2 = BackupMetadata {
             version: "2.0.0".to_string(),
@@ -133,6 +137,7 @@ mod tests {
             file_count: 8,
             total_size_bytes: 800,
             source_path: "/path/2".to_string(),
+            source_type: String::new(),
         };
 
         save_metadata(&backup1_dir, &meta1).unwrap();
