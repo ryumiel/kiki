@@ -10,11 +10,11 @@ use crate::overlay_bridge;
 use crate::SessionOwner;
 
 use naval_aviation_core::{
-    contracts::{ToolRequest, CONTRACT_VERSION},
     speech::{
         actor::SpeechHandle,
+        dispatch::dispatch_tool_request,
         orchestrator::RecognitionResult,
-        pipeline::PttPressOutcome,
+        PttPressOutcome,
         structured_payload::build_structured_payload,
     },
     world_model::{ActiveTx, WorldModel},
@@ -454,25 +454,23 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, channel: PttTxSlot) {
                 }
 
                 if !skip_dispatch {
-                    let request = ToolRequest {
-                        version: CONTRACT_VERSION.to_string(),
-                        intent: intent_id.clone(),
-                        payload: if payload.is_empty() {
-                            None
-                        } else {
-                            Some(serde_json::Value::Object(payload))
-                        },
-                        context_id: "cli".to_string(),
-                        trace_id: None,
-                        timestamp: None,
+                    let dispatch_payload = if payload.is_empty() {
+                        None
+                    } else {
+                        Some(serde_json::Value::Object(payload))
                     };
 
                     let mut runtime: tokio::sync::RwLockWriteGuard<'_, CoreRuntime> =
                         ctx.core_runtime.write().await;
-                    let response = runtime.process_tool_request(&validation_ctx, request);
+                    let outcome = dispatch_tool_request(
+                        &mut runtime,
+                        &validation_ctx,
+                        intent_id.clone(),
+                        dispatch_payload,
+                    );
                     drop(runtime);
 
-                    if response.executed {
+                    if outcome.executed {
                         log::info!(
                             "[{}] Vosk dispatched: {intent_id}",
                             utc_timestamp_ms()
@@ -481,7 +479,7 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, channel: PttTxSlot) {
                         log::warn!(
                             "[{}] Vosk blocked: {intent_id} ({:?})",
                             utc_timestamp_ms(),
-                            response.blocked_reason
+                            outcome.blocked_reason
                         );
                     }
                 } else {

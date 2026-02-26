@@ -27,7 +27,7 @@ On Windows, the `jarvis-vr` crate provides a Send+Sync `VrOverlayHandle` that ma
 │  └───────────────────▲──────────────────────────────────────▲────────────┘  │
 │                      │                                      │               │
 │  ┌───────────────────┴──────────────────────────────────────┘               │
-│  │  PTT Subsystem (gilrs joystick → IntentRecognitionPipeline → dispatch)   │
+│  │  PTT Subsystem (gilrs joystick → SpeechHandle → dispatch_tool_request)   │
 │  └───────────────────┬─────────────────────────────────────────────────────┘│
 └──────────────────────┼──────────────────────────────────────┼───────────────┘
                        │                                      │
@@ -185,7 +185,7 @@ Key design decisions:
 - **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the speech actor; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
 - **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The launcher never imports backend types directly — this eliminates the layer violation.
 - **SpeechHandle actor** (`speech/actor.rs`): Owns live PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.
-- **Dynamic radio session grammar** (`speech/radio_session.rs`): For radio contexts, core builds per-session structured grammar variants (`<message>`, `<recipient> <message>`, `<recipient> <sender> <message>`) and starts recognition via structured session API. The same helper is shared by actor and pipeline to prevent behavior drift.
+- **Dynamic radio session grammar** (`speech/radio_session.rs`): For radio contexts, core builds per-session structured grammar variants (`<message>`, `<recipient> <message>`, `<recipient> <sender> <message>`) and starts recognition via structured session API. The `build_radio_session_start_config()` orchestrator is decomposed into private helpers (`build_recipient_prefixes`, `build_sender_prefixes`, `build_class_grammar_phrases`, `build_require_explicit_recipient`).
 - **Numbered callsign normalization** (`speech/callsign.rs`): Callsign parsing is centralized into `base_token + numeric_suffix` with shared helpers for grammar expansion and parser suffix consumption. ICAO/plain variants (for example, `tree/three`, `fife/five`, `niner/nine`) are normalized consistently.
 -   - **Canonical suffix format**: Suffix comparisons use digits-only canonicalization so DCS variants like `uzi21`, `uzi 21`, and `uzi 2-1` match.
 -   - **Risk note**: This intentionally treats `"2-1"` and `"21"` as equivalent; execution uses `payload.recipient` (real on-frequency callsign). See [.context/callsign-numbered-prefix-normalization.md](../../.context/callsign-numbered-prefix-normalization.md).

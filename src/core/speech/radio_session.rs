@@ -32,93 +32,23 @@ pub fn build_radio_session_start_config(
         .or_else(|| candidate_classes.first().copied())
         .unwrap_or(RecipientClass::ATC);
 
-    let mut parser_recipient_tokens: Vec<String> = context
-        .recipients_on_frequency
-        .iter()
-        .map(|(callsign, _)| normalize_callsign(callsign).base_token)
-        .filter(|token| !token.is_empty())
-        .collect();
-    dedupe_preserve_order(&mut parser_recipient_tokens);
-
-    let mut grammar_recipient_prefixes = parser_recipient_tokens.clone();
-    for (callsign, _) in &context.recipients_on_frequency {
-        let parts = normalize_callsign(callsign);
-        if parts.base_token.is_empty() {
-            continue;
-        }
-        if let Some(suffix) = parts.suffix {
-            let spoken_suffix = suffix_to_spoken_tokens(&suffix).join(" ");
-            if !spoken_suffix.is_empty() {
-                grammar_recipient_prefixes.push(format!("{} {}", parts.base_token, spoken_suffix));
-            }
-        }
-    }
-
-    // Replace callsign-based prefix tokens with class-appropriate
-    // role/nickname tokens from the resolver.  On ICS the world model
-    // provides "Jester" as the recipient callsign, but GroundCrew commands
-    // must be addressed as "chief"/"sarge".  We filter out any callsign
-    // token whose *base word* does not resolve to one of the candidate
-    // classes, then inject role/nickname tokens only for classes that have
-    // no surviving callsign-derived prefixes (e.g. GroundCrew).
-    let candidate_classes = collect_candidate_classes(context);
     let classes_to_resolve = if candidate_classes.is_empty() {
         vec![fallback_class]
     } else {
-        candidate_classes.clone()
+        candidate_classes
     };
 
-    // Filter: keep only prefixes whose base (first) word resolves to a
-    // candidate class.  This preserves suffix variants like "arco one one"
-    // because the base "arco" resolves to Tanker.
     let prefix_class_map = build_prefix_class_map(&context.recipients_on_frequency);
 
-    grammar_recipient_prefixes.retain(|token| {
-        resolve_prefix_class(token, &prefix_class_map, resolver)
-            .is_some_and(|cls| classes_to_resolve.contains(&cls))
-    });
+    let (parser_recipient_tokens, grammar_recipient_prefixes) =
+        build_recipient_prefixes(context, &classes_to_resolve, &prefix_class_map, resolver);
 
-    // Inject class-appropriate tokens only for classes that have NO
-    // surviving callsign-derived prefixes.  For example, on an ICS
-    // GroundCrew session the callsign "Jester" is filtered out above
-    // (resolves to Jester, not GroundCrew), so we inject "chief"/"sarge".
-    // But for a Tanker session with "Arco1-1", "arco" survives the filter,
-    // so we do NOT inject "shell"/"texaco"/"tanker".
-    for class in &classes_to_resolve {
-        let has_surviving_prefix = grammar_recipient_prefixes
-            .iter()
-            .any(|token| {
-                resolve_prefix_class(token, &prefix_class_map, resolver)
-                    .is_some_and(|cls| cls == *class)
-            });
-        if !has_surviving_prefix {
-            grammar_recipient_prefixes.extend(resolver.tokens_for_class(*class));
-        }
-    }
-    dedupe_preserve_order(&mut grammar_recipient_prefixes);
+    let (parser_sender_tokens, grammar_sender_prefixes) =
+        build_sender_prefixes(context);
 
     let mut known_recipients = parser_recipient_tokens;
     known_recipients.extend(known_recipient_tokens.iter().cloned());
     dedupe_preserve_order(&mut known_recipients);
-
-    let player_callsign_parts = context.player_callsign.as_deref().map(normalize_callsign);
-    let mut parser_sender_tokens = Vec::new();
-    if let Some(parts) = &player_callsign_parts {
-        if !parts.base_token.is_empty() {
-            parser_sender_tokens.push(parts.base_token.clone());
-        }
-    }
-
-    let mut grammar_sender_prefixes = parser_sender_tokens.clone();
-    if let Some(parts) = player_callsign_parts {
-        if let Some(suffix) = parts.suffix {
-            let spoken_suffix = suffix_to_spoken_tokens(&suffix).join(" ");
-            if !parts.base_token.is_empty() && !spoken_suffix.is_empty() {
-                grammar_sender_prefixes.push(format!("{} {}", parts.base_token, spoken_suffix));
-            }
-        }
-    }
-    dedupe_preserve_order(&mut grammar_sender_prefixes);
 
     let parser_config = CommandParserConfig {
         known_recipients,
@@ -127,21 +57,152 @@ pub fn build_radio_session_start_config(
         vspx_mode: false,
     };
 
-    // Build grammar per-class: each class gets its own phrases × its own
-    // prefixes × its own addressing policy.  This prevents cross-class
-    // combinations like "chief track while scan" (GroundCrew prefix +
-    // Jester radar phrase).
     let recipient_count = context.recipients_on_frequency.len();
-    let mut all_grammar_phrases: Vec<String> = Vec::new();
 
-    for class in &classes_to_resolve {
+    let all_grammar_phrases = build_class_grammar_phrases(
+        &classes_to_resolve,
+        &grammar_recipient_prefixes,
+        &grammar_sender_prefixes,
+        &prefix_class_map,
+        grammar_manager,
+        resolver,
+        recipient_count,
+    );
+
+    let require_explicit_recipient =
+        build_require_explicit_recipient(&classes_to_resolve, recipient_count);
+
+    let grammar_json = serde_json::to_string(&all_grammar_phrases)
+        .expect("failed to serialize radio session grammar JSON");
+
+    Some(RadioSessionStartConfig {
+        fallback_class,
+        grammar_json,
+        parser_config,
+        require_explicit_recipient,
+        grammar_phrases: all_grammar_phrases,
+    })
+}
+
+/// Build recipient prefix token lists from the on-frequency recipients.
+///
+/// Returns `(parser_tokens, grammar_prefixes)` where:
+/// - `parser_tokens` are the base callsign tokens for the command parser.
+/// - `grammar_prefixes` are the expanded spoken prefixes for grammar generation,
+///   filtered and augmented with class-appropriate role tokens.
+fn build_recipient_prefixes(
+    context: &RadioContext,
+    classes_to_resolve: &[RecipientClass],
+    prefix_class_map: &HashMap<String, RecipientClass>,
+    resolver: &RecipientResolver,
+) -> (Vec<String>, Vec<String>) {
+    let mut parser_tokens: Vec<String> = context
+        .recipients_on_frequency
+        .iter()
+        .map(|(callsign, _)| normalize_callsign(callsign).base_token)
+        .filter(|token| !token.is_empty())
+        .collect();
+    dedupe_preserve_order(&mut parser_tokens);
+
+    // Start with base tokens, then add suffix variants (e.g. "arco one one").
+    let mut grammar_prefixes = parser_tokens.clone();
+    for (callsign, _) in &context.recipients_on_frequency {
+        let parts = normalize_callsign(callsign);
+        if parts.base_token.is_empty() {
+            continue;
+        }
+        if let Some(suffix) = parts.suffix {
+            let spoken_suffix = suffix_to_spoken_tokens(&suffix).join(" ");
+            if !spoken_suffix.is_empty() {
+                grammar_prefixes.push(format!("{} {}", parts.base_token, spoken_suffix));
+            }
+        }
+    }
+
+    // Filter: keep only prefixes whose base word resolves to a candidate class.
+    // Replace callsign-based prefix tokens with class-appropriate role/nickname
+    // tokens from the resolver.  On ICS the world model provides "Jester" as
+    // the recipient callsign, but GroundCrew commands must be addressed as
+    // "chief"/"sarge".  We filter out any callsign token whose *base word* does
+    // not resolve to one of the candidate classes, then inject role/nickname
+    // tokens only for classes that have no surviving callsign-derived prefixes.
+    grammar_prefixes.retain(|token| {
+        resolve_prefix_class(token, prefix_class_map, resolver)
+            .is_some_and(|cls| classes_to_resolve.contains(&cls))
+    });
+
+    // Inject class-appropriate tokens only for classes that have NO surviving
+    // callsign-derived prefixes.  For example, on an ICS GroundCrew session the
+    // callsign "Jester" is filtered out above (resolves to Jester, not
+    // GroundCrew), so we inject "chief"/"sarge".  But for a Tanker session with
+    // "Arco1-1", "arco" survives the filter, so we do NOT inject
+    // "shell"/"texaco"/"tanker".
+    for class in classes_to_resolve {
+        let has_surviving_prefix = grammar_prefixes.iter().any(|token| {
+            resolve_prefix_class(token, prefix_class_map, resolver)
+                .is_some_and(|cls| cls == *class)
+        });
+        if !has_surviving_prefix {
+            grammar_prefixes.extend(resolver.tokens_for_class(*class));
+        }
+    }
+    dedupe_preserve_order(&mut grammar_prefixes);
+
+    (parser_tokens, grammar_prefixes)
+}
+
+/// Build sender prefix token lists from the player callsign.
+///
+/// Returns `(parser_tokens, grammar_prefixes)` where:
+/// - `parser_tokens` are the base callsign tokens for the command parser.
+/// - `grammar_prefixes` include suffix variants (e.g. "colt one one").
+fn build_sender_prefixes(context: &RadioContext) -> (Vec<String>, Vec<String>) {
+    let player_callsign_parts = context.player_callsign.as_deref().map(normalize_callsign);
+    let mut parser_tokens = Vec::new();
+    if let Some(parts) = &player_callsign_parts {
+        if !parts.base_token.is_empty() {
+            parser_tokens.push(parts.base_token.clone());
+        }
+    }
+
+    let mut grammar_prefixes = parser_tokens.clone();
+    if let Some(parts) = player_callsign_parts {
+        if let Some(suffix) = parts.suffix {
+            let spoken_suffix = suffix_to_spoken_tokens(&suffix).join(" ");
+            if !parts.base_token.is_empty() && !spoken_suffix.is_empty() {
+                grammar_prefixes.push(format!("{} {}", parts.base_token, spoken_suffix));
+            }
+        }
+    }
+    dedupe_preserve_order(&mut grammar_prefixes);
+
+    (parser_tokens, grammar_prefixes)
+}
+
+/// Build the combined grammar phrase list across all classes on the frequency.
+///
+/// Each class gets its own phrases × its own prefixes × its own addressing
+/// policy.  This prevents cross-class combinations like "chief track while scan"
+/// (GroundCrew prefix + Jester radar phrase).
+fn build_class_grammar_phrases(
+    classes_to_resolve: &[RecipientClass],
+    grammar_recipient_prefixes: &[String],
+    grammar_sender_prefixes: &[String],
+    prefix_class_map: &HashMap<String, RecipientClass>,
+    grammar_manager: &GrammarManager,
+    resolver: &RecipientResolver,
+    recipient_count: usize,
+) -> Vec<String> {
+    let mut all_phrases: Vec<String> = Vec::new();
+
+    for class in classes_to_resolve {
         let class_phrases = parse_message_phrases(grammar_manager.get_grammar_json(*class));
 
         // Partition prefixes: only those whose base word resolves to this class.
         let class_prefixes: Vec<String> = grammar_recipient_prefixes
             .iter()
             .filter(|token| {
-                resolve_prefix_class(token, &prefix_class_map, resolver)
+                resolve_prefix_class(token, prefix_class_map, resolver)
                     .is_some_and(|cls| cls == *class)
             })
             .cloned()
@@ -151,44 +212,41 @@ pub fn build_radio_session_start_config(
         let templates = resolve_templates(&policy, recipient_count);
 
         let effective_sender = match policy.sender_prefix {
-            SenderPrefixRule::Allowed => grammar_sender_prefixes.as_slice(),
+            SenderPrefixRule::Allowed => grammar_sender_prefixes,
             SenderPrefixRule::Forbidden => &[],
         };
 
-        all_grammar_phrases.extend(build_radio_session_grammar_phrases(
+        all_phrases.extend(build_radio_session_grammar_phrases(
             &class_phrases,
             &class_prefixes,
             effective_sender,
             &templates,
         ));
     }
-    dedupe_preserve_order(&mut all_grammar_phrases);
+    dedupe_preserve_order(&mut all_phrases);
 
     // Ensure [unk] sentinel is always present.
-    if !all_grammar_phrases.iter().any(|p| p == "[unk]") {
-        all_grammar_phrases.push("[unk]".to_string());
+    if !all_phrases.iter().any(|p| p == "[unk]") {
+        all_phrases.push("[unk]".to_string());
     }
 
-    let grammar_json = serde_json::to_string(&all_grammar_phrases)
-        .expect("failed to serialize radio session grammar JSON");
-    let grammar_phrases = all_grammar_phrases;
+    all_phrases
+}
 
-    // Require explicit recipient if ANY class on the frequency demands it.
-    let require_explicit_recipient = classes_to_resolve.iter().any(|class| {
+/// Determine whether an explicit recipient prefix is required for this session.
+///
+/// Returns `true` if ANY class on the frequency demands explicit addressing.
+fn build_require_explicit_recipient(
+    classes_to_resolve: &[RecipientClass],
+    recipient_count: usize,
+) -> bool {
+    classes_to_resolve.iter().any(|class| {
         let policy = AddressingPolicy::default_for(*class);
         match policy.recipient_prefix {
             PrefixRequirement::Required => true,
             PrefixRequirement::Forbidden => false,
             PrefixRequirement::OptionalWhenUnambiguous => recipient_count > 1,
         }
-    });
-
-    Some(RadioSessionStartConfig {
-        fallback_class,
-        grammar_json,
-        parser_config,
-        require_explicit_recipient,
-        grammar_phrases,
     })
 }
 

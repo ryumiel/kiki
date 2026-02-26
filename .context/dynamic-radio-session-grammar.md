@@ -17,12 +17,7 @@ Document the live PTT radio recognition flow after the dynamic grammar integrati
 
 ### Shared core helper
 
-`src/core/speech/radio_session.rs` is shared by both:
-
-- `src/core/speech/actor.rs` (live launcher path)
-- `src/core/speech/pipeline.rs` (core pipeline path)
-
-This avoids duplicated session grammar logic.
+`src/core/speech/radio_session.rs` provides `build_radio_session_start_config()`, an orchestrator function decomposed into private helpers (`build_recipient_prefixes`, `build_sender_prefixes`, `build_class_grammar_phrases`, `build_require_explicit_recipient`). It is called from `src/core/speech/actor.rs` (production PTT path via `SpeechHandle`).
 
 ### Grammar composition
 

@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResult};
-use crate::core::speech::pipeline::PttPressOutcome;
+use crate::core::speech::PttPressOutcome;
 use crate::core::speech::radio_session::build_radio_session_start_config;
 use crate::core::speech::RecipientClass;
 use crate::core::world_model::RadioContext;
@@ -346,10 +346,10 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{Dropped, SpeechHandle};
-    use crate::core::speech::pipeline::PttPressOutcome;
+    use crate::core::speech::PttPressOutcome;
     use crate::core::intents::catalog::IntentCatalog;
     use crate::core::speech::grammar::GrammarManager;
-    use crate::core::speech::orchestrator::{FallbackRequest, RecognitionOrchestrator};
+    use crate::core::speech::orchestrator::{FallbackRequest, RecognitionOrchestrator, RecognitionResult};
     use crate::core::speech::recipient_resolver::RecipientResolver;
     use crate::core::speech::{
         AudioChunk, RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig,
@@ -582,6 +582,225 @@ mod tests {
 
         drop(captured);
         let _ = speech.release().await;
+        speech.shutdown().await;
+    }
+
+    // ── Configurable backend for outcome-driven tests ────────────────────────
+
+    struct ConfigurableBackend {
+        next_handle: AtomicU64,
+        outcome: RecognitionOutcome,
+    }
+
+    impl ConfigurableBackend {
+        fn new(outcome: RecognitionOutcome) -> Self {
+            Self {
+                next_handle: AtomicU64::new(1),
+                outcome,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl RecognizerBackend for ConfigurableBackend {
+        async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+            Ok(SessionHandle::new(
+                self.next_handle.fetch_add(1, Ordering::SeqCst),
+            ))
+        }
+
+        fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn swap_grammar(
+            &self,
+            _session: &SessionHandle,
+            _grammar_json: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+            Ok(String::new())
+        }
+
+        async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+            Ok(self.outcome.clone())
+        }
+    }
+
+    // ── Behavioral tests ─────────────────────────────────────────────────────
+
+    /// press() with a full RadioContext (frequency + recipients) takes the
+    /// structured path and returns SessionStarted with the correct RecipientClass.
+    #[tokio::test(flavor = "current_thread")]
+    async fn press_structured_path_returns_session_started_with_correct_class() {
+        let speech = make_speech_handle(Duration::from_millis(0));
+
+        let context = RadioContext {
+            radio_index: 0,
+            radio_name: Some("AN/ARC-182".to_string()),
+            frequency_mhz: Some(251.0),
+            player_callsign: Some("Colt 1-1".to_string()),
+            recipient: Some("Arco 1-1".to_string()),
+            recipient_category: Some("Tanker".to_string()),
+            recipients_on_frequency: vec![("Arco 1-1".to_string(), "Tanker".to_string())],
+            is_intercom: false,
+        };
+
+        let outcome = speech.press(context).await;
+        assert!(
+            matches!(
+                outcome,
+                PttPressOutcome::SessionStarted {
+                    recipient_class: RecipientClass::Tanker
+                }
+            ),
+            "expected SessionStarted(Tanker) via structured path, got: {outcome:?}"
+        );
+        let _ = speech.release().await;
+        speech.shutdown().await;
+    }
+
+    /// press() with a RadioContext that has NO frequency falls back to the
+    /// legacy grammar path and still returns SessionStarted.
+    #[tokio::test(flavor = "current_thread")]
+    async fn press_legacy_path_returns_session_started_when_no_frequency() {
+        let speech = make_speech_handle(Duration::from_millis(0));
+
+        let context = RadioContext {
+            radio_index: 0,
+            radio_name: None,
+            frequency_mhz: None,
+            player_callsign: None,
+            recipient: None,
+            recipient_category: Some("ATC".to_string()),
+            recipients_on_frequency: vec![],
+            is_intercom: false,
+        };
+
+        let outcome = speech.press(context).await;
+        assert!(
+            matches!(
+                outcome,
+                PttPressOutcome::SessionStarted {
+                    recipient_class: RecipientClass::ATC
+                }
+            ),
+            "expected SessionStarted(ATC) via legacy path, got: {outcome:?}"
+        );
+        let _ = speech.release().await;
+        speech.shutdown().await;
+    }
+
+    /// press() with an unknown recipient_category returns UnmappedCategory.
+    #[tokio::test(flavor = "current_thread")]
+    async fn press_unknown_category_returns_unmapped_category() {
+        let speech = make_speech_handle(Duration::from_millis(0));
+
+        let context = RadioContext {
+            radio_index: 0,
+            radio_name: None,
+            frequency_mhz: None,
+            player_callsign: None,
+            recipient: None,
+            recipient_category: Some("System".to_string()),
+            recipients_on_frequency: vec![],
+            is_intercom: false,
+        };
+
+        let outcome = speech.press(context).await;
+        assert!(
+            matches!(
+                outcome,
+                PttPressOutcome::UnmappedCategory {
+                    category: Some(ref c)
+                } if c == "System"
+            ),
+            "expected UnmappedCategory(System), got: {outcome:?}"
+        );
+        speech.shutdown().await;
+    }
+
+    /// release() called without a prior press() returns an error result.
+    #[tokio::test(flavor = "current_thread")]
+    async fn release_without_prior_press_returns_error() {
+        let speech = make_speech_handle(Duration::from_millis(0));
+        let result = speech.release().await;
+        assert!(
+            matches!(result, RecognitionResult::Error(_)),
+            "expected Error from release with no active session, got: {result:?}"
+        );
+        speech.shutdown().await;
+    }
+
+    /// After a press() starts a session, release() returns a RecognitionResult
+    /// (not an error) and is_session_active() returns false afterwards.
+    #[tokio::test(flavor = "current_thread")]
+    async fn release_after_press_returns_recognition_result_and_clears_active() {
+        let backend: Box<dyn RecognizerBackend> = Box::new(ConfigurableBackend::new(
+            RecognitionOutcome::Unknown {
+                raw_text: String::new(),
+            },
+        ));
+        let speech = make_speech_handle_with_backend(backend);
+
+        let context = RadioContext {
+            radio_index: 0,
+            radio_name: None,
+            frequency_mhz: None,
+            player_callsign: None,
+            recipient: None,
+            recipient_category: Some("ATC".to_string()),
+            recipients_on_frequency: vec![],
+            is_intercom: false,
+        };
+
+        let press_outcome = speech.press(context).await;
+        assert!(
+            matches!(press_outcome, PttPressOutcome::SessionStarted { .. }),
+            "expected SessionStarted before release, got: {press_outcome:?}"
+        );
+        assert!(speech.is_session_active(), "session should be active after press");
+
+        let result = speech.release().await;
+        assert!(
+            !matches!(result, RecognitionResult::Error(_)),
+            "expected non-error result after release, got: {result:?}"
+        );
+        assert!(!speech.is_session_active(), "session should be inactive after release");
+        speech.shutdown().await;
+    }
+
+    /// is_session_active() toggles correctly: false -> true (press) -> false (release).
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_active_flag_lifecycle_press_then_release() {
+        let speech = make_speech_handle(Duration::from_millis(0));
+
+        assert!(!speech.is_session_active(), "initially inactive");
+
+        let context = RadioContext {
+            radio_index: 0,
+            radio_name: None,
+            frequency_mhz: None,
+            player_callsign: None,
+            recipient: None,
+            recipient_category: Some("Flight".to_string()),
+            recipients_on_frequency: vec![],
+            is_intercom: false,
+        };
+
+        let outcome = speech.press(context).await;
+        assert!(
+            matches!(outcome, PttPressOutcome::SessionStarted { .. }),
+            "expected SessionStarted, got: {outcome:?}"
+        );
+        assert!(speech.is_session_active(), "active after press");
+
+        let _ = speech.release().await;
+        assert!(!speech.is_session_active(), "inactive after release");
+
         speech.shutdown().await;
     }
 }

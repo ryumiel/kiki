@@ -5,6 +5,7 @@
 //! along with all necessary types for audio input, session management, and recognition outcomes.
 
 pub mod addressing_policy;
+pub mod dispatch;
 pub mod audio_buffer;
 pub mod actor;
 pub mod callsign;
@@ -13,7 +14,6 @@ pub mod fallback;
 pub mod grammar;
 pub mod ingest_worker;
 pub mod orchestrator;
-pub mod pipeline;
 pub mod ptt_dispatcher;
 pub mod radio_session;
 pub mod recipient_resolver;
@@ -83,6 +83,17 @@ impl fmt::Display for RecipientClass {
             RecipientClass::JTAC => write!(f, "JTAC"),
         }
     }
+}
+
+/// Outcome of starting a recognition session on PTT press.
+#[derive(Debug)]
+pub enum PttPressOutcome {
+    /// Vosk session started for this recipient class.
+    SessionStarted { recipient_class: RecipientClass },
+    /// Category couldn't be mapped to a RecipientClass.
+    UnmappedCategory { category: Option<String> },
+    /// Session start failed.
+    Error(String),
 }
 
 /// Context metadata sent alongside fallback audio to the Agent Service.

@@ -92,17 +92,8 @@ struct RawIntentEntry {
 }
 
 fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
-    match s {
-        "ATC" => Ok(RecipientClass::ATC),
-        "Carrier" => Ok(RecipientClass::Carrier),
-        "AWACS" => Ok(RecipientClass::AWACS),
-        "Tanker" => Ok(RecipientClass::Tanker),
-        "Flight" => Ok(RecipientClass::Flight),
-        "Crew" | "GroundCrew" => Ok(RecipientClass::GroundCrew),
-        "Jester" => Ok(RecipientClass::Jester),
-        "JTAC" => Ok(RecipientClass::JTAC),
-        _ => Err(format!("Unknown recipient class: {}", s)),
-    }
+    RecipientClass::from_category(s)
+        .ok_or_else(|| format!("Unknown recipient class: {}", s))
 }
 
 impl IntentCatalog {
@@ -1220,6 +1211,50 @@ mod tests {
                 }
                 other => panic!("{}: unexpected command_type '{}'", intent.id, other),
             }
+        }
+    }
+
+    #[test]
+    fn test_class_keywords_cover_all_recipient_class_variants() {
+        // Load _recipient_map.json and verify every RecipientClass variant is reachable
+        // via at least one class_keyword entry.
+        let repo_root = crate::core::paths::find_repo_root_from(
+            &std::env::current_dir().unwrap(),
+        )
+        .expect("repo root not found");
+        let map_path = repo_root.join("intent_definitions/_recipient_map.json");
+        let content = std::fs::read_to_string(&map_path)
+            .expect("failed to read _recipient_map.json");
+        let map: serde_json::Value = serde_json::from_str(&content)
+            .expect("failed to parse _recipient_map.json");
+        let class_keywords = map["class_keywords"]
+            .as_object()
+            .expect("class_keywords must be an object");
+
+        let all_variants = [
+            RecipientClass::ATC,
+            RecipientClass::Carrier,
+            RecipientClass::AWACS,
+            RecipientClass::Tanker,
+            RecipientClass::Flight,
+            RecipientClass::GroundCrew,
+            RecipientClass::Jester,
+            RecipientClass::JTAC,
+        ];
+
+        for variant in &all_variants {
+            let variant_str = variant.to_string();
+            let covered = class_keywords.values().any(|v| {
+                v.as_str().map_or(false, |s| {
+                    RecipientClass::from_category(s)
+                        .map_or(false, |rc| rc == *variant)
+                })
+            });
+            assert!(
+                covered,
+                "RecipientClass::{} is not reachable via any class_keyword in _recipient_map.json",
+                variant_str
+            );
         }
     }
 }

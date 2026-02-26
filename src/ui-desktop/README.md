@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Tauri GUI entry point and desktop integration layer. This is a **thin wrapper** — business logic delegates to `src/core/` (especially `speech/pipeline.rs` `IntentRecognitionPipeline`).
+Tauri GUI entry point and desktop integration layer. This is a **thin wrapper** — business logic delegates to `src/core/` (especially `speech/actor.rs` `SpeechHandle` for PTT and `speech/dispatch.rs` for intent dispatch).
 
 Responsibilities:
 - Tauri window and system tray lifecycle
@@ -94,7 +94,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 ## Dependencies
 
 - `tauri` (v2) — Desktop app framework, IPC
-- `naval_aviation_core` — `CoreRuntime`, `IntentRecognitionPipeline`, `WorldModel`
+- `naval_aviation_core` — `CoreRuntime`, `SpeechHandle`, `dispatch_tool_request`, `WorldModel`
 - `jarvis-vr` — VR overlay (Windows, !Send COM types)
 - `gilrs` — Joystick input
 - `cpal` — Audio device enumeration
@@ -106,7 +106,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 ## Architecture Highlights
 
 **Thin wrapper design**: UI owns lifecycle management (window, tray, process spawn). Business logic resides in `src/core/`:
-- Intent recognition → `naval_aviation_core::speech::pipeline::IntentRecognitionPipeline`
+- Intent recognition → `naval_aviation_core::speech::SpeechHandle` (actor) + `speech::dispatch::dispatch_tool_request()`
 - Audio playback → Implements `AudioPlaybackSink` trait, delegates to `AudioMixer`
 - World model updates → Monitored via read-only `RwLock<WorldModel>` snapshots
 

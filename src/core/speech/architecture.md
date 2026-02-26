@@ -2,10 +2,10 @@
 
 ## Data Flow
 
-The speech pipeline coordinates the journey from physical PTT press to canonical intent execution.
+The speech module coordinates the journey from physical PTT press to canonical intent execution. Production PTT uses `SpeechHandle` (in `actor.rs`) which owns the `RecognitionOrchestrator` directly (no mutex, no deadlock).
 
 ```text
-PTT Press → IntentRecognitionPipeline.on_press(radio_ctx)
+PTT Press → SpeechHandle.press(radio_ctx)
      ↓
 WorldModel.resolve_radio_context() → RadioContext
      ↓
@@ -13,20 +13,20 @@ RadioContext.recipient_class() → RecipientClass
      ↓
 RecognitionOrchestrator.on_ptt_start() → Create Session (UUID) → Load Grammar JSON
      ↓
-Audio chunk (24k) → IntentRecognitionPipeline.on_audio_chunk_24k(samples)
+Audio chunk (24k) → SpeechHandle.push_audio_chunk_24k(samples)
      ├→ Store in Ring Buffer (24k, ~10s retention)
      └→ Resample to 16k → push_audio() → Vosk worker
                                 ↓
-PTT Release → IntentRecognitionPipeline.on_release(radio_ctx, runtime, validation_ctx)
+PTT Release → SpeechHandle.release()
      ↓
 RecognitionOrchestrator.on_ptt_release() → end_session() → RecognitionResult
      ↓
-Outcome?
+Outcome? (dispatched in UI layer via dispatch_tool_request from speech::dispatch)
      ├→ Intent/Parameter/Structured → CommandParser → StructuredCommand
      │    ↓
      │    RecipientResolver.resolve(token) → RecipientClass
      │    ↓
-     │    Dispatch via tool_bridge → VAICOM Intent Execution
+     │    dispatch_tool_request() → ToolRequest → VAICOM Intent Execution
      └→ Unknown/Timeout/Error → send_fallback(audio_24k, FallbackContext) → Agent Service
 ```
 
@@ -35,21 +35,29 @@ Outcome?
 The speech module uses a hybrid concurrency model to balance async responsiveness with CPU-intensive recognition:
 
 - **Main Tokio Runtime**: Hosts the `RecognitionOrchestrator`. Handles IPC, PTT events, and coordination.
-- **Audio Ingest Worker Thread**: Wrappers should enqueue PCM chunks into a dedicated blocking worker (`AudioIngestWorker`) instead of calling `IntentRecognitionPipeline::on_audio_chunk_24k()` from Tokio tasks.
+- **Audio Ingest Worker Thread**: Wrappers should enqueue PCM chunks into the `SpeechHandle` actor via bounded `try_send` instead of calling the orchestrator directly from Tokio tasks.
 - **Dedicated Worker Thread**: `VoskInProcess` spawns a dedicated native OS thread for the Vosk model. This prevents heavy speech recognition from blocking the async executor.
 - **Communication**: Bounded `mpsc` channels route commands and audio chunks to the worker. `oneshot` channels return session handles and final outcomes.
 
-Current backend control APIs (`start_session`, `swap_grammar`, `partial_result`, `end_session`) use blocking channel operations internally. Calling the pipeline directly from Tokio runtime threads can panic under load; enqueue-only ingestion avoids that until the planned async backend/orchestrator refactor is complete.
+Current backend control APIs (`start_session`, `swap_grammar`, `partial_result`, `end_session`) use blocking channel operations internally. The `SpeechHandle` actor owns the orchestrator on a dedicated task, avoiding Tokio runtime panics under load.
 
-## Pipeline Layer
+## Actor Layer
 
-The `IntentRecognitionPipeline` sits above `RecognitionOrchestrator` as a PTT-event coordinator:
+`SpeechHandle` (in `actor.rs`) is the production PTT entry point. It owns `RecognitionOrchestrator` directly (no `Arc<Mutex<>>`) and runs on a dedicated actor task via `run_actor()`:
 
-- **on_press(radio_ctx)**: Extracts `RecipientClass` from radio context, initializes a new orchestrator session, returns `PttPressOutcome::SessionStarted` or error.
-- **on_audio_chunk_24k(samples)**: Routes audio to the active orchestrator session if one is running.
-- **on_release(radio_ctx, runtime, validation_ctx)**: Finalizes orchestrator session, parses result via `CommandParser` and `RecipientResolver`, constructs a `ToolRequest`, and dispatches via the tool bridge. Returns `PttReleaseOutcome` indicating success, fallback, or error.
+- **press(radio_ctx)**: Extracts `RecipientClass` from radio context, builds dynamic session config via `radio_session::build_radio_session_start_config()`, initializes a new orchestrator session. Returns `PttPressOutcome::SessionStarted` or error.
+- **push_audio_chunk_24k(samples)**: Bounded `try_send` enqueue for callback-rate audio ingestion.
+- **release()**: Finalizes orchestrator session, returns `RecognitionResult`. The caller (UI layer) handles dispatch via `speech::dispatch::dispatch_tool_request()`.
 
-The pipeline decouples PTT event handling from audio processing, making it testable and reusable across UI and headless contexts.
+## Dispatch Layer
+
+`dispatch.rs` provides `dispatch_tool_request()` which encapsulates ToolRequest construction and execution:
+
+- Constructs `ToolRequest` with `CONTRACT_VERSION`
+- Calls `CoreRuntime::process_tool_request()`
+- Returns `DispatchOutcome { intent_id, executed, blocked_reason }`
+
+This keeps business logic in `src/core/` while the UI layer handles only lock acquisition and logging.
 
 ## Grammar Lifecycle
 
@@ -89,16 +97,17 @@ When an intent is recognized (especially for parameterized or structured command
    - Primary role: post-recognition token resolution in CommandParser
    - Fallback role: grammar prefix classification when primary context-derived map does not match
 
-3. **Dispatch** — Pipeline constructs a `ToolRequest` payload with all parsed fields and dispatches via tool bridge.
+3. **Dispatch** — `dispatch_tool_request()` (in `speech/dispatch.rs`) constructs a `ToolRequest` payload with all parsed fields and dispatches via the core runtime.
 
 For detailed design and examples, see [docs/design/structured-commands.md](../../../docs/design/structured-commands.md).
 
 ## Components
 
 **Core Orchestration:**
-- `IntentRecognitionPipeline` — Top-level PTT event coordinator; delegates audio and recognition to `RecognitionOrchestrator`
+- `SpeechHandle` / `run_actor()` — Production PTT entry point; owns orchestrator directly on a dedicated actor task
 - `RecognitionOrchestrator` — Session lifecycle, audio buffering, and Vosk integration
 - `RecognizerBackend` trait + `VoskInProcess` — Speech recognition engine abstraction
+- `dispatch_tool_request()` — ToolRequest construction and dispatch helper (in `dispatch.rs`)
 
 **Audio Processing:**
 - `AudioDualBuffer` — Ring buffer (24 kHz) + processing buffer (16 kHz resampled)
@@ -115,11 +124,9 @@ For detailed design and examples, see [docs/design/structured-commands.md](../..
 - `StructuredCommand` — Parsed output type with extracted fields
 
 **Outcome Types:**
-- `PttPressOutcome::SessionStarted { recipient_class }` — Session successfully started
+- `PttPressOutcome::SessionStarted { recipient_class }` — Session successfully started (defined in `speech::mod`)
 - `PttPressOutcome::UnmappedCategory { category }` — Radio context category not recognized
-- `PttReleaseOutcome::Dispatched { intent_id, executed, blocked_reason }` — Intent dispatched and executed
-- `PttReleaseOutcome::Fallback` — Audio sent to Agent Service for cloud recognition
-- `PttReleaseOutcome::NoSession` — No active session on release
+- `DispatchOutcome { intent_id, executed, blocked_reason }` — Result of ToolRequest dispatch (defined in `speech::dispatch`)
 - `RecognitionResult` enum: `Dispatched(intent_id)`, `DispatchedWithParameter { intent_id, parameter }`, `DispatchedStructured { intent_id, resolved_class, command }`, `Fallback`, `Error(String)`
 
 ## Separability Boundary

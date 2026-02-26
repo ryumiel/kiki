@@ -6,11 +6,16 @@ Local speech recognition engine for DCS communication intent detection. This mod
 
 ## Public API / Entry Points
 
-**`IntentRecognitionPipeline`** — Top-level coordinator for PTT-driven speech recognition:
-- `new(orchestrator, grammar_manager)` — Initialize the pipeline
-- `on_press(radio_ctx)` → `PttPressOutcome` — Start a recognition session on PTT press
-- `on_release(radio_ctx, runtime, validation_ctx)` → `PttReleaseOutcome` — Finalize recognition and dispatch intent on PTT release
-- `on_audio_chunk_24k(samples)` — Feed audio into the active session
+**`SpeechHandle`** (`actor.rs`) — Production PTT entry point; owns orchestrator on a dedicated actor task:
+- `new(orchestrator, grammar_manager)` — Initialize the speech actor
+- `press(radio_ctx)` → `PttPressOutcome` — Start a recognition session on PTT press
+- `release()` → `RecognitionResult` — Finalize recognition on PTT release
+- `push_audio_chunk_24k(samples)` — Feed audio into the active session (bounded `try_send`)
+- `is_session_active()` → `bool` — Check if a recognition session is running
+
+**`dispatch_tool_request()`** (`dispatch.rs`) — ToolRequest construction and dispatch:
+- Takes `&mut CoreRuntime`, `&ToolValidationContext`, intent_id, payload
+- Returns `DispatchOutcome { intent_id, executed, blocked_reason }`
 
 **`RecognitionOrchestrator`** — Core orchestration layer for the speech pipeline:
 - `new()` — Create orchestrator with intent catalog and backend
@@ -23,10 +28,10 @@ Local speech recognition engine for DCS communication intent detection. This mod
 
 ## Key Types
 
-- **`PttPressOutcome`** — Result of PTT press: `SessionStarted { recipient_class }`, `UnmappedCategory { category }`, `Error(String)`.
-- **`PttReleaseOutcome`** — Result of PTT release: `Dispatched { intent_id, executed, blocked_reason }`, `Fallback`, `NoSession`, `Error(String)`.
+- **`PttPressOutcome`** — Result of PTT press: `SessionStarted { recipient_class }`, `UnmappedCategory { category }`, `Error(String)`. Defined in `speech::mod`.
+- **`DispatchOutcome`** — Result of ToolRequest dispatch: `{ intent_id, executed, blocked_reason }`. Defined in `speech::dispatch`.
 - **`RadioContext`** — Radio state and context from `world_model.rs`, used for recipient resolution.
-- **`RecipientClass`** — Classification for grammar selection: ATC, Carrier, AWACS, Tanker, Flight, Crew, JTAC, Ground.
+- **`RecipientClass`** — Classification for grammar selection: ATC, Carrier, AWACS, Tanker, Flight, GroundCrew, JTAC, Jester.
 - **`ParsedCommand`** — Output of `CommandParser` with recipient, sender, cue, command phrase, and appendices.
 - **`StructuredCommand`** — Parsed voice command with extracted tokens and slot-introducer appendices.
 - **`RecognitionOutcome`** — Result from the backend: Intent, Unknown, Timeout, Overloaded, Error.
@@ -35,12 +40,12 @@ Local speech recognition engine for DCS communication intent detection. This mod
 
 ## Architecture
 
-The module implements a dual-layered pipeline architecture:
+The module implements a layered architecture:
 
-**Pipeline Layer** (`IntentRecognitionPipeline`) — PTT-driven coordination:
+**Actor Layer** (`SpeechHandle` / `run_actor()`) — Production PTT coordination:
 - Translates PTT press/release events into session lifecycle management
-- Resolves `RadioContext` to `RecipientClass` for grammar selection
-- Dispatches recognized intents via the tool bridge to the core runtime
+- Resolves `RadioContext` to `RecipientClass` for grammar selection via `radio_session.rs`
+- Returns `RecognitionResult` to caller; dispatch handled by `speech::dispatch`
 
 **Orchestration Layer** (`RecognitionOrchestrator`) — Audio processing:
 1. **Ingress**: Raw 24 kHz audio is captured and stored in a ring buffer for potential fallback.
@@ -55,7 +60,9 @@ For structured command design details, see [docs/design/structured-commands.md](
 
 ## Sub-modules
 
-- **`pipeline`** — `IntentRecognitionPipeline`, PTT event coordination and intent dispatch
+- **`actor`** — `SpeechHandle` / `run_actor()`, production PTT entry point
+- **`dispatch`** — `dispatch_tool_request()` and `DispatchOutcome`, ToolRequest construction
+- **`radio_session`** — `build_radio_session_start_config()`, dynamic structured grammar session setup
 - **`orchestrator`** — `RecognitionOrchestrator`, session and audio lifecycle management
 - **`command_parser`** — `CommandParser` and `StructuredCommand`, syntactic command decomposition
 - **`recipient_resolver`** — `RecipientResolver`, semantic token-to-class resolution

@@ -194,9 +194,9 @@ mod tests {
         assert_eq!(resolver().resolve("flight"), Some(RecipientClass::Flight));
     }
     #[test]
-    fn crew_keyword_no_longer_resolvable() {
-        // "crew" removed from both role_tokens and class_keywords
-        assert_eq!(resolver().resolve("crew"), None);
+    fn crew_keyword_resolves_to_ground_crew() {
+        // "crew" is a class_keyword mapping to GroundCrew
+        assert_eq!(resolver().resolve("crew"), Some(RecipientClass::GroundCrew));
     }
     #[test]
     fn chief_nickname_resolves_to_ground_crew() {

@@ -58,6 +58,10 @@
     "awacs": "AWACS",
     "tanker": "Tanker",
     "flight": "Flight",
-    "jtac": "JTAC"
+    "jtac": "JTAC",
+    "wingman": "Flight",
+    "groundcrew": "GroundCrew",
+    "crew": "GroundCrew",
+    "jester": "Jester"
   }
 }

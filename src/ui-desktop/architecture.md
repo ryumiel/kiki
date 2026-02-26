@@ -7,7 +7,7 @@ main()
   ↓
 Tauri::Builder::setup()
   ├─ CoreRuntime::start_with_runtime()
-  │   └─ Initializes IntentRecognitionPipeline, WorldModel, audio playback sink
+  │   └─ Initializes SpeechHandle, WorldModel, audio playback sink
   ├─ AudioMixer, AudioCapture, PttHandler initialization
   ├─ BridgeClient wired with audio chunk observer
   ├─ VR overlay setup (Windows): VrOverlayHandle on dedicated thread
@@ -21,18 +21,18 @@ PTT Event Loop (main.rs lines 996–1314)
   │   ├─ Emit PTT SFX
   │   ├─ Update ActiveTx watch channel
   │   ├─ Resolve radio context (frequency, recipient)
-  │   ├─ Call IntentRecognitionPipeline::on_press()
+  │   ├─ Call SpeechHandle::on_press()
   │   ├─ Lazy-reconnect bridge (if needed)
   │   └─ Start audio streaming to bridge
   └─ On release:
-      ├─ Call IntentRecognitionPipeline::on_release() (dispatches intent)
+      ├─ Call SpeechHandle::on_release() (dispatches intent)
       ├─ Update ActiveTx → None
       └─ Stop audio streaming to bridge
 
 Audio Pipeline
   ├─ AudioCapture (main task): WASAPI mic input → ring buffer with preroll
-  ├─ BridgeClient observer: on_audio_chunk_24k() → feeds IntentRecognitionPipeline
-  └─ IntentRecognitionPipeline (core):
+  ├─ BridgeClient observer: on_audio_chunk_24k() → feeds SpeechHandle
+  └─ SpeechHandle (core):
       ├─ Resample 24kHz → 16kHz
       ├─ Feed to RecognizerBackend (Vosk)
       ├─ Grammar swap on PTT press (two-stage)
@@ -78,7 +78,7 @@ The bridge does **not** connect at startup. Instead:
 ### 3. Two-Stage Grammar Swap
 
 Grammar swap occurs in two phases:
-1. **On PTT press**: `IntentRecognitionPipeline::on_press()` loads the context-specific grammar (based on radio recipient class: ATC, Carrier, etc.)
+1. **On PTT press**: `SpeechHandle::on_press()` loads the context-specific grammar (based on radio recipient class: ATC, Carrier, etc.)
 2. **On PTT release**: Audio processing stops, intent dispatching begins
 
 **Why**: Minimizes latency between button press and grammar readiness. Swap is context-aware using `RadioContext` (frequency, recipient name).
@@ -137,7 +137,7 @@ impl AudioPlaybackSink for MixerHandle {
 ┌─────────────────────────────────────┐
 │ Core (naval_aviation_core)          │
 │ ├─ CoreRuntime                      │
-│ ├─ IntentRecognitionPipeline        │
+│ ├─ SpeechHandle        │
 │ ├─ WorldModel                       │
 │ └─ Business logic                   │
 └─────────────────────────────────────┘
