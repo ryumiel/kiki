@@ -1,3 +1,3 @@
 pub mod catalog;
 
-pub use catalog::IntentCatalog;
+pub use catalog::{IntentCatalog, RoutingCategory};

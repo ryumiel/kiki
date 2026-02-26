@@ -378,7 +378,10 @@ pub fn run_intents(
     };
 
     let intents: Vec<&IntentEntry> = match &filter_category {
-        Some(cat) => catalog.get_by_category(&cat.to_lowercase()),
+        Some(cat) => cat.parse::<naval_aviation_core::intents::catalog::RoutingCategory>()
+            .ok()
+            .map(|rc| catalog.get_by_category(rc))
+            .unwrap_or_default(),
         None => catalog.get_all(),
     };
 
@@ -388,7 +391,7 @@ pub fn run_intents(
             .map(|i| {
                 json!({
                     "id": i.id,
-                    "category": category_display_label(i.routing_category.as_deref().unwrap_or("")),
+                    "category": category_display_label(&i.routing_category.map(|c| c.to_string()).unwrap_or_default()),
                     "description": i.description,
                     "recipient_type": i.recipient_type,
                     "cooldown_seconds": i.cooldown_seconds,
@@ -455,7 +458,7 @@ fn group_intents_by_category<'a>(
     let mut map: BTreeMap<String, Vec<&IntentEntry>> = BTreeMap::new();
 
     for intent in intents {
-        let label = category_display_label(intent.routing_category.as_deref().unwrap_or("other"));
+        let label = category_display_label(&intent.routing_category.map(|c| c.to_string()).unwrap_or_else(|| "other".to_string()));
         map.entry(label).or_default().push(intent);
     }
 

@@ -5,6 +5,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 
 use crate::adapters::vaicom::state::{detect_new_mission, MissionIdentity};
 use crate::api::StreamBroadcaster;
+use crate::core::intents::catalog::IntentCatalog;
 use crate::core::world_model::WorldModel;
 use crate::dcs_lua::DcsCommand;
 use crate::vaicom::{MissionLifecycleEvent, VaicomClient, VaicomState};
@@ -12,6 +13,7 @@ use crate::vaicom::{MissionLifecycleEvent, VaicomClient, VaicomState};
 use super::RadioMessage;
 
 pub struct VaicomManagerContext {
+    pub catalog: Arc<IntentCatalog>,
     pub vaicom_client: Arc<VaicomClient>,
     pub command_rx: mpsc::Receiver<DcsCommand>,
     pub state_rx: mpsc::Receiver<VaicomState>,
@@ -28,6 +30,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
     use crate::vaicom::{RecipientRegistry, VaicomRadioState};
 
     let VaicomManagerContext {
+        catalog,
         vaicom_client,
         mut command_rx,
         mut state_rx,
@@ -106,6 +109,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
 
                         match crate::vaicom::execute_comm_intent(
                             &vaicom_client,
+                            &catalog,
                             intent_id,
                             payload.recipient.clone(),
                             None,

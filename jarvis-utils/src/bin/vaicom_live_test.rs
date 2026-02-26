@@ -154,10 +154,12 @@ fn run_send_intent(args: Args) -> ExitCode {
     };
 
     let result = rt.block_on(async {
+        let catalog = naval_aviation_core::intents::IntentCatalog::load_default()
+            .map_err(|e| e.to_string())?;
         let client = naval_aviation_core::vaicom::VaicomClient::new()
             .await
-            .map_err(|e| format!("{}", e))?;
-        naval_aviation_core::vaicom::send_intent_direct(&client, intent_id)
+            .map_err(|e| e.to_string())?;
+        naval_aviation_core::vaicom::send_intent_direct(&client, &catalog, intent_id)
             .await
             .map_err(|e| format!("{}", e))
     });

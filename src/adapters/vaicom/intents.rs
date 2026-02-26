@@ -1,5 +1,4 @@
-use crate::core::comms::CommIntentCategory;
-use crate::core::intents::IntentCatalog;
+use crate::core::intents::catalog::IntentCatalog;
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::radio::VaicomRadioState;
 use crate::vaicom::recipients::RecipientRegistry;
@@ -7,66 +6,32 @@ use crate::vaicom::recipients::RecipientRegistry;
 pub use super::comm_types::{CommError, CommResult};
 pub use super::intent_map::{find_vaicom_mapping, command_insert_and_parameters, INTENT_TO_VAICOM};
 
-/// Maps Jarvis CommIntentCategory to VAICOM reccat string
-pub fn category_to_reccat(category: CommIntentCategory) -> &'static str {
-    match category {
-        CommIntentCategory::Tanker => "Tanker",
-        CommIntentCategory::Awacs => "AWACS",
-        CommIntentCategory::Atc => "ATC",
-        CommIntentCategory::Carrier => "ATC",
-        CommIntentCategory::Wingman => "Flight",
-        CommIntentCategory::Ground => "Crew",
-        CommIntentCategory::Jester => "Crew",
-        CommIntentCategory::Jtac => "JTAC",
-    }
-}
-
 const FUZZY_THRESHOLD: f64 = 0.8;
 const MAX_SUGGESTIONS: usize = 3;
 
-pub fn find_intent_by_id(
-    catalog: &IntentCatalog,
-    intent_id: &str,
-) -> Result<CommIntentCategory, CommError> {
-    let entry = catalog.get_all()
-        .into_iter()
-        .find(|i| i.id == intent_id)
-        .ok_or_else(|| CommError::UnknownIntent {
-            intent_id: intent_id.to_string(),
-        })?;
-
-    // Parse category string to CommIntentCategory
-    let category = match entry.routing_category.as_deref().unwrap_or("atc") {
-        "tanker" => CommIntentCategory::Tanker,
-        "awacs" => CommIntentCategory::Awacs,
-        "atc" => CommIntentCategory::Atc,
-        "carrier" => CommIntentCategory::Carrier,
-        "wingman" => CommIntentCategory::Wingman,
-        "ground" => CommIntentCategory::Ground,
-        "jester" => CommIntentCategory::Jester,
-        "jtac" => CommIntentCategory::Jtac,
-        _ => CommIntentCategory::Atc,
-    };
-
-    Ok(category)
-}
-
 pub async fn execute_comm_intent(
     client: &VaicomClient,
+    catalog: &IntentCatalog,
     intent_id: &str,
     recipient_name: Option<String>,
     recipient_unit_id: Option<u64>,
     radio_state: &VaicomRadioState,
     registry: &RecipientRegistry,
 ) -> Result<CommResult, CommError> {
-    let catalog = IntentCatalog::load_default().map_err(CommError::VaicomError)?;
-    let category = find_intent_by_id(&catalog, intent_id)?;
+    let entry = catalog.find_by_id(intent_id)
+        .ok_or_else(|| CommError::UnknownIntent {
+            intent_id: intent_id.to_string(),
+        })?;
+    let category = entry.routing_category
+        .ok_or_else(|| CommError::UnknownIntent {
+            intent_id: intent_id.to_string(),
+        })?;
     let mapping = find_vaicom_mapping(intent_id)?;
 
     let (_, dcsid, wmsg_id) = mapping;
-    let reccat = category_to_reccat(category);
+    let reccat = category.vaicom_reccat();
 
-    if category != CommIntentCategory::Ground && category != CommIntentCategory::Jester {
+    if !category.requires_ics() {
         if let Some(ref name) = recipient_name {
             let recipient = registry
                 .find_exact(name)
@@ -115,12 +80,19 @@ pub async fn execute_comm_intent(
 /// For CLI testing tools - bypasses frequency checks and recipient registry.
 pub async fn send_intent_direct(
     client: &VaicomClient,
+    catalog: &IntentCatalog,
     intent_id: &str,
 ) -> Result<CommResult, CommError> {
-    let catalog = IntentCatalog::load_default().map_err(CommError::VaicomError)?;
-    let category = find_intent_by_id(&catalog, intent_id)?;
+    let entry = catalog.find_by_id(intent_id)
+        .ok_or_else(|| CommError::UnknownIntent {
+            intent_id: intent_id.to_string(),
+        })?;
+    let category = entry.routing_category
+        .ok_or_else(|| CommError::UnknownIntent {
+            intent_id: intent_id.to_string(),
+        })?;
     let (_, dcsid, wmsg_id) = find_vaicom_mapping(intent_id)?;
-    let reccat = category_to_reccat(category);
+    let reccat = category.vaicom_reccat();
     let (insert, parameters) = command_insert_and_parameters(intent_id, category);
 
     client
@@ -142,6 +114,7 @@ pub async fn send_intent_direct(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::intents::catalog::RoutingCategory;
     use crate::vaicom::chunks::{Chunk2Payload, Chunk4Payload, RadioInfo, Recipient};
     use crate::vaicom::state::VaicomState;
     use std::collections::HashMap;
@@ -194,14 +167,15 @@ mod tests {
     }
 
     #[test]
-    fn test_category_mapping() {
-        assert_eq!(category_to_reccat(CommIntentCategory::Tanker), "Tanker");
-        assert_eq!(category_to_reccat(CommIntentCategory::Awacs), "AWACS");
-        assert_eq!(category_to_reccat(CommIntentCategory::Atc), "ATC");
-        assert_eq!(category_to_reccat(CommIntentCategory::Carrier), "ATC");
-        assert_eq!(category_to_reccat(CommIntentCategory::Wingman), "Flight");
-        assert_eq!(category_to_reccat(CommIntentCategory::Ground), "Crew");
-        assert_eq!(category_to_reccat(CommIntentCategory::Jester), "Crew");
+    fn test_routing_category_vaicom_reccat() {
+        assert_eq!(RoutingCategory::Tanker.vaicom_reccat(), "Tanker");
+        assert_eq!(RoutingCategory::Awacs.vaicom_reccat(), "AWACS");
+        assert_eq!(RoutingCategory::Atc.vaicom_reccat(), "ATC");
+        assert_eq!(RoutingCategory::Carrier.vaicom_reccat(), "ATC");
+        assert_eq!(RoutingCategory::Wingman.vaicom_reccat(), "Flight");
+        assert_eq!(RoutingCategory::Ground.vaicom_reccat(), "Crew");
+        assert_eq!(RoutingCategory::Jester.vaicom_reccat(), "Crew");
+        assert_eq!(RoutingCategory::Jtac.vaicom_reccat(), "JTAC");
     }
 
     #[test]
@@ -234,6 +208,7 @@ mod tests {
     fn test_validation_freq_mismatch_blocks_comm() {
         let radio_state = make_radio_state(vec![251.0, 127.5]);
         let registry = make_registry_with_recipients(vec![("Texaco", Some(265.0))]);
+        let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -244,6 +219,7 @@ mod tests {
             let mock_client = VaicomClient::new().await.unwrap();
             let result = execute_comm_intent(
                 &mock_client,
+                &catalog,
                 "COMMS.TANKER_REQUEST_REFUEL",
                 Some("Texaco".to_string()),
                 None,
@@ -274,6 +250,7 @@ mod tests {
     fn test_validation_recipient_not_found_blocks_comm() {
         let radio_state = make_radio_state(vec![265.0]);
         let registry = make_registry_with_recipients(vec![("Texaco", Some(265.0))]);
+        let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -284,6 +261,7 @@ mod tests {
             let mock_client = VaicomClient::new().await.unwrap();
             let result = execute_comm_intent(
                 &mock_client,
+                &catalog,
                 "COMMS.TANKER_REQUEST_REFUEL",
                 Some("Unknown".to_string()),
                 None,
@@ -312,6 +290,7 @@ mod tests {
             ("Shell", Some(270.0)),
             ("Arco", Some(275.0)),
         ]);
+        let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -322,6 +301,7 @@ mod tests {
             let mock_client = VaicomClient::new().await.unwrap();
             let result = execute_comm_intent(
                 &mock_client,
+                &catalog,
                 "COMMS.TANKER_REQUEST_REFUEL",
                 Some("Txc".to_string()),
                 None,
@@ -351,6 +331,7 @@ mod tests {
     fn test_ground_power_bypasses_frequency_validation() {
         let radio_state = make_radio_state(vec![251.0]);
         let registry = make_registry_with_recipients(vec![]);
+        let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -361,6 +342,7 @@ mod tests {
             let mock_client = VaicomClient::new().await.unwrap();
             let result = execute_comm_intent(
                 &mock_client,
+                &catalog,
                 "COMMS.GROUND_POWER_ON",
                 Some("Ground Crew".to_string()),
                 None,
@@ -386,6 +368,7 @@ mod tests {
     fn test_unknown_intent_returns_error() {
         let radio_state = make_radio_state(vec![265.0]);
         let registry = make_registry_with_recipients(vec![]);
+        let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -396,6 +379,7 @@ mod tests {
             let mock_client = VaicomClient::new().await.unwrap();
             let result = execute_comm_intent(
                 &mock_client,
+                &catalog,
                 "COMMS.DOES_NOT_EXIST",
                 None,
                 None,
@@ -418,11 +402,10 @@ mod tests {
         let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
         for intent in catalog.get_all() {
             if intent.id.starts_with("COMMS.ATC_") {
-                // IntentEntry.routing_category is Option<String>, so we check the string value
                 assert_eq!(
-                    intent.routing_category.as_deref(),
-                    Some("atc"),
-                    "ATC intent {} should have 'atc' routing_category",
+                    intent.routing_category,
+                    Some(RoutingCategory::Atc),
+                    "ATC intent {} should have Atc routing_category",
                     intent.id
                 );
             }
@@ -431,7 +414,7 @@ mod tests {
 
     #[test]
     fn test_atc_category_maps_to_atc_reccat() {
-        let reccat = category_to_reccat(CommIntentCategory::Atc);
+        let reccat = RoutingCategory::Atc.vaicom_reccat();
         assert_eq!(reccat, "ATC");
     }
 }

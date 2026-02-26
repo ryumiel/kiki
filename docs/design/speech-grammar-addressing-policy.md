@@ -249,6 +249,8 @@ JTAC details should be covered in a dedicated JTAC design phase.
 
 The current `category` field behaves as a routing/validation hint (e.g. "ground" implies special validation). To make this explicit, rename `category` → `routing_category`.
 
+**Status (Phase 4):** The typed `RoutingCategory` enum has been implemented in `src/core/intents/catalog.rs`. Intent entries now use `Option<RoutingCategory>` instead of stringly-typed fields. The migration from legacy `CommIntentCategory` is complete.
+
 ### File-level default with per-intent override
 
 To reduce duplication, allow intent definition files to specify:

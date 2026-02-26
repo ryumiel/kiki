@@ -46,7 +46,7 @@ Do not restate schema fields here; refer to the contract for field definitions a
 
 ## VAICOM Integration
 
-The legacy `COMM_INTENTS` static array has been deleted. The `CommIntentCategory` enum still exists in `src/core/comms/intents.rs` (11 lines) and is used for VAICOM dispatch routing. The `IntentCatalog` is the authoritative runtime source for all intent data.
+The legacy `COMM_INTENTS` static array has been deleted. The `CommIntentCategory` enum has been deleted and replaced with a typed `RoutingCategory` enum (in `src/core/intents/catalog.rs`). The `IntentCatalog` is the authoritative runtime source for all intent data, and routing/validation is performed using the typed `RoutingCategory` for each intent.
 
 ## Completeness Validation
 

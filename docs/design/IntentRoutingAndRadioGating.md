@@ -47,11 +47,11 @@ Ground → hardcoded bypass for GROUND_POWER_ON only
 
 | Component | What it does | Where |
 |-----------|-------------|-------|
-| `COMM_INTENTS` (49 intents) | Full definitions with category, triggers, cooldowns | `src/core/comms/intents.rs` |
-| `CommIntentCategory` | Tanker, Awacs, Atc, Carrier, Wingman, Ground | `src/core/comms/intents.rs` |
+| `IntentCatalog` (49+ intents) | Full definitions with routing_category, triggers, cooldowns | `src/core/intents/catalog.rs` |
+| `RoutingCategory` enum | Tanker, Awacs, Atc, Carrier, Wingman, Ground, Jester, Jtac | `src/core/intents/catalog.rs` |
 | `VaicomRadioState` | Multi-radio freq/name/modulation from VAICOM chunk 2 | `src/adapters/vaicom/radio.rs` |
 | `RecipientRegistry` | All recipients by category with freq, fuzzy search | `src/adapters/vaicom/recipients.rs` |
-| `category_to_reccat()` | Maps CommIntentCategory → VAICOM category string | `src/adapters/vaicom/intents.rs` |
+| `vaicom_reccat()` | Maps RoutingCategory → VAICOM category string | `src/core/intents/catalog.rs` |
 | `resolve_channel_context()` | PTT → radio index → freq → recipient | `src/ui-desktop/ptt/channel.rs` |
 | `PttHandler` | Joystick PTT detection, active channel tracking | `src/ui-desktop/ptt/handler.rs` |
 | Agent `payload.recipient` | Agent already sends recipient name in tool_request | `agent-service/src/index.ts` |
@@ -150,18 +150,20 @@ CLI tool_requests use `contextId: "cli"`. Recipient and radio validation is skip
 
 For the agent path: Jester and Ground intents don't need a `recipient` field — the ICS target is implicit. But the Core should still verify that ICS is the active input (desktop) or accept it from the agent since the agent was triggered via ICS PTT.
 
-### Category ↔ VAICOM reccat mapping
+### RoutingCategory ↔ VAICOM reccat mapping
 
-Existing `category_to_reccat()` mapping:
+`RoutingCategory` enum mapping (via `vaicom_reccat()` method):
 
-| CommIntentCategory | VAICOM reccat | Notes |
-|--------------------|---------------|-------|
+| RoutingCategory | VAICOM reccat | Notes |
+|-----------------|---------------|-------|
 | Tanker | `"Tanker"` | 1:1 |
 | Awacs | `"AWACS"` | 1:1 |
 | Atc | `"ATC"` | shared with Carrier |
 | Carrier | `"ATC"` | shared with Atc |
 | Wingman | `"Flight"` | 1:1 |
 | Ground | `"Crew"` | 1:1 |
+| Jester | (ICS-only) | No VAICOM reccat |
+| Jtac | `"JTAC"` | 1:1 |
 
 **Carrier ↔ ATC sharing problem:** VAICOM groups carrier controllers (marshal, LSO, tower) under `"ATC"` alongside shore ATC (airfield towers). If we treat `"ATC"` as universally compatible with both `Atc` and `Carrier` intents, a pilot could validate `COMMS.CARRIER_BALL_CALL` against "Batumi Tower" — a false positive.
 
@@ -176,8 +178,8 @@ For the **agent path** (recipient specified): the agent provides the recipient n
 For the **desktop path** (frequency-resolved): the same discrimination applies. If the frequency resolves to an ATC recipient that is a carrier, carrier intents are valid.
 
 ```rust
-fn is_category_compatible(intent_category: CommIntentCategory, vaicom_reccat: &str) -> bool {
-    let expected = category_to_reccat(intent_category);
+fn is_category_compatible(intent_category: RoutingCategory, vaicom_reccat: &str) -> bool {
+    let expected = intent_category.vaicom_reccat();
     if expected == vaicom_reccat {
         return true;
     }
@@ -400,7 +402,7 @@ fn evaluate_comms(
     let input = resolve_input_source(request, ctx);
 
     // Ground intents: require ICS + weight on wheels
-    if intent.category == CommIntentCategory::Ground {
+    if intent.routing_category == Some(RoutingCategory::Ground) {
         if input != InputSource::Ics {
             return Some("WRONG_INPUT".to_string());
         }

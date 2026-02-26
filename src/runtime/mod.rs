@@ -84,6 +84,7 @@ pub struct CoreRuntime {
     command_tx: mpsc::Sender<DcsCommand>,
     vaicom_mode: bool,
     vaicom_client: Option<Arc<VaicomClient>>,
+    catalog: Arc<IntentCatalog>,
     revision: u64,
     last_telemetry_at: Option<Instant>,
 }
@@ -135,7 +136,8 @@ impl CoreRuntime {
         Self {
             ingest,
             rules: RuleEngine::new(),
-            tool_bridge: ToolBridge::new(catalog),
+            tool_bridge: ToolBridge::new(catalog.clone()),
+            catalog,
             checklist_engine: ChecklistEngine::new(),
             overlay,
             audio_playback: None,
@@ -375,7 +377,9 @@ impl CoreRuntime {
                     let vaicom_radio_tx = radio_message_tx.clone();
                     let vaicom_world_model = world_model.clone();
                     let vaicom_stream = stream_broadcaster.clone();
+                    let vaicom_catalog = runtime.read().await.catalog.clone();
                     handles.push(tokio::spawn(run_vaicom_manager(VaicomManagerContext {
+                        catalog: vaicom_catalog,
                         vaicom_client,
                         command_rx,
                         state_rx,

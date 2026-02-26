@@ -15,6 +15,96 @@ use serde::{Deserialize, Serialize};
 use crate::core::paths::find_repo_root_from;
 use crate::core::speech::RecipientClass;
 
+/// Single source of truth for intent routing categories.
+/// Maps to lowercase JSON values in intent definition files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoutingCategory {
+    Tanker,
+    Awacs,
+    Atc,
+    Carrier,
+    Wingman,
+    Ground,
+    Jester,
+    Jtac,
+}
+
+impl RoutingCategory {
+    /// Returns the VAICOM reccat string for this routing category.
+    /// Note: Carrier maps to "ATC" because VAICOM groups carrier controllers
+    /// under the ATC reccat on the wire (verified in ServerStateUpdate.cs:193-202).
+    pub fn vaicom_reccat(&self) -> &'static str {
+        match self {
+            RoutingCategory::Tanker  => "Tanker",
+            RoutingCategory::Awacs   => "AWACS",
+            RoutingCategory::Atc     => "ATC",
+            RoutingCategory::Carrier => "ATC",
+            RoutingCategory::Wingman => "Flight",
+            RoutingCategory::Ground  => "Crew",
+            RoutingCategory::Jester  => "Crew",
+            RoutingCategory::Jtac    => "JTAC",
+        }
+    }
+
+    /// Returns true if this category requires ICS (intercom) input.
+    pub fn requires_ics(&self) -> bool {
+        matches!(self, RoutingCategory::Ground | RoutingCategory::Jester)
+    }
+
+    /// Returns true if this category matches the given VAICOM reccat string.
+    pub fn is_compatible_with_reccat(&self, vaicom_reccat: &str) -> bool {
+        self.vaicom_reccat().eq_ignore_ascii_case(vaicom_reccat)
+    }
+}
+
+impl std::fmt::Display for RoutingCategory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RoutingCategory::Tanker  => write!(f, "tanker"),
+            RoutingCategory::Awacs   => write!(f, "awacs"),
+            RoutingCategory::Atc     => write!(f, "atc"),
+            RoutingCategory::Carrier => write!(f, "carrier"),
+            RoutingCategory::Wingman => write!(f, "wingman"),
+            RoutingCategory::Ground  => write!(f, "ground"),
+            RoutingCategory::Jester  => write!(f, "jester"),
+            RoutingCategory::Jtac    => write!(f, "jtac"),
+        }
+    }
+}
+
+impl std::str::FromStr for RoutingCategory {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "tanker"  => Ok(RoutingCategory::Tanker),
+            "awacs"   => Ok(RoutingCategory::Awacs),
+            "atc"     => Ok(RoutingCategory::Atc),
+            "carrier" => Ok(RoutingCategory::Carrier),
+            "wingman" => Ok(RoutingCategory::Wingman),
+            "ground"  => Ok(RoutingCategory::Ground),
+            "jester"  => Ok(RoutingCategory::Jester),
+            "jtac"    => Ok(RoutingCategory::Jtac),
+            _         => Err(format!("Unknown routing category: {}", s)),
+        }
+    }
+}
+
+impl From<RoutingCategory> for RecipientClass {
+    fn from(rc: RoutingCategory) -> Self {
+        match rc {
+            RoutingCategory::Tanker  => RecipientClass::Tanker,
+            RoutingCategory::Awacs   => RecipientClass::AWACS,
+            RoutingCategory::Atc     => RecipientClass::ATC,
+            RoutingCategory::Carrier => RecipientClass::Carrier,
+            RoutingCategory::Wingman => RecipientClass::Flight,
+            RoutingCategory::Ground  => RecipientClass::GroundCrew,
+            RoutingCategory::Jester  => RecipientClass::Jester,
+            RoutingCategory::Jtac    => RecipientClass::JTAC,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectCommand {
     pub device: u32,
@@ -28,7 +118,7 @@ pub struct IntentEntry {
     pub description: String,
     pub phrases: Vec<String>,
     pub vaicom_slug: Option<String>,
-    pub routing_category: Option<String>,
+    pub routing_category: Option<RoutingCategory>,
     pub triggers: Option<Vec<String>>,
     pub cooldown_seconds: Option<u64>,
     pub recipient_type: Option<String>,
@@ -242,7 +332,12 @@ impl IntentCatalog {
                 }
                 // 2-tier resolution: per-intent routing_category ?? per-intent category (backward compat) ?? file-level default
                 let per_intent_rc = raw.routing_category.or(raw.category);
-                let resolved_rc = per_intent_rc.or_else(|| def.routing_category.clone());
+                let resolved_rc_str = per_intent_rc.or_else(|| def.routing_category.clone());
+                let resolved_rc: Option<RoutingCategory> = resolved_rc_str
+                    .as_deref()
+                    .map(|s| s.parse::<RoutingCategory>())
+                    .transpose()
+                    .map_err(|e| format!("Invalid routing_category in {}: {}", raw.id, e))?;
                 class_entries.push(IntentEntry {
                     id: raw.id,
                     description: raw.description,
@@ -336,18 +431,11 @@ impl IntentCatalog {
         classes
     }
 
-    pub fn get_by_category(&self, category: &str) -> Vec<&IntentEntry> {
-        let category = category.to_lowercase();
+    pub fn get_by_category(&self, category: RoutingCategory) -> Vec<&IntentEntry> {
         self.entries
             .values()
             .flat_map(|entries| entries.iter())
-            .filter(|entry| {
-                entry
-                    .routing_category
-                    .as_ref()
-                    .map(|rc| rc.to_lowercase() == category)
-                    .unwrap_or(false)
-            })
+            .filter(|entry| entry.routing_category == Some(category))
             .collect()
     }
 }
@@ -543,13 +631,14 @@ mod tests {
             }
 
             // Check routing_category field is populated
+            // (RoutingCategory is validated at parse time, so we only check presence)
             match &intent.routing_category {
                 None => {
                     missing_required_fields.push(format!("{}: missing routing_category field", intent.id));
                 }
                 Some(cat) => {
-                    let cat_lower = cat.to_lowercase();
-                    if !valid_categories.contains(cat_lower.as_str()) {
+                    let cat_str = cat.to_string();
+                    if !valid_categories.contains(cat_str.as_str()) {
                         invalid_categories.push(format!(
                             "{}: invalid category '{}' (must be one of: {:?})",
                             intent.id, cat, valid_categories
@@ -737,7 +826,7 @@ mod tests {
     #[test]
     fn test_get_by_category_ground() {
         let catalog = IntentCatalog::load_default().unwrap();
-        let ground = catalog.get_by_category("ground");
+        let ground = catalog.get_by_category(RoutingCategory::Ground);
         assert_eq!(
             ground.len(),
             15,
@@ -760,7 +849,7 @@ mod tests {
     fn test_category_field_populated() {
         let catalog = IntentCatalog::load_default().unwrap();
         let atc = catalog.find_by_id("COMMS.ATC_INBOUND").unwrap();
-        assert_eq!(atc.routing_category.as_deref(), Some("atc"));
+        assert_eq!(atc.routing_category, Some(RoutingCategory::Atc));
     }
 
     #[test]
@@ -1211,6 +1300,30 @@ mod tests {
                 }
                 other => panic!("{}: unexpected command_type '{}'", intent.id, other),
             }
+        }
+    }
+
+    #[test]
+    fn all_comms_intents_have_routing_category() {
+        let catalog = IntentCatalog::load_default().unwrap();
+        for intent in catalog.get_all() {
+            if intent.id.starts_with("COMMS.") {
+                assert!(
+                    intent.routing_category.is_some(),
+                    "COMMS intent {} is missing routing_category",
+                    intent.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn routing_category_display_and_parse_roundtrip() {
+        use RoutingCategory::*;
+        for rc in [Tanker, Awacs, Atc, Carrier, Wingman, Ground, Jester, Jtac] {
+            let s = rc.to_string();
+            let parsed: RoutingCategory = s.parse().unwrap();
+            assert_eq!(rc, parsed);
         }
     }
 

@@ -109,7 +109,7 @@ impl ToolBridge {
 
         let input = resolve_input_source(request, ctx);
 
-        if intent.routing_category.as_deref() == Some("ground") {
+        if intent.routing_category == Some(crate::core::intents::catalog::RoutingCategory::Ground) {
             if input != InputSource::Ics {
                 return Some("WRONG_INPUT".to_string());
             }
@@ -148,7 +148,7 @@ impl ToolBridge {
             None => return Some("RECIPIENT_NOT_AVAILABLE".to_string()),
         };
 
-        if !is_category_compatible(intent.routing_category.as_deref(), recipient_category) {
+        if !is_category_compatible(intent.routing_category, recipient_category) {
             return Some("RECIPIENT_MISMATCH".to_string());
         }
 
@@ -173,7 +173,7 @@ impl ToolBridge {
         let compatible = ctx
             .recipients_on_active_freq
             .iter()
-            .any(|(_, category)| is_category_compatible(intent.routing_category.as_deref(), category));
+            .any(|(_, category)| is_category_compatible(intent.routing_category, category));
 
         if !compatible {
             return Some("RECIPIENT_MISMATCH".to_string());
@@ -315,16 +315,10 @@ fn recipient_from_payload(request: &contracts::ToolRequest) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
-fn is_category_compatible(intent_category: Option<&str>, vaicom_reccat: &str) -> bool {
+fn is_category_compatible(intent_category: Option<crate::core::intents::catalog::RoutingCategory>, vaicom_reccat: &str) -> bool {
     match intent_category {
-        Some("tanker") => "Tanker".eq_ignore_ascii_case(vaicom_reccat),
-        Some("awacs") => "AWACS".eq_ignore_ascii_case(vaicom_reccat),
-        Some("atc") => "ATC".eq_ignore_ascii_case(vaicom_reccat),
-        Some("carrier") => "ATC".eq_ignore_ascii_case(vaicom_reccat),
-        Some("wingman") => "Flight".eq_ignore_ascii_case(vaicom_reccat),
-        Some("ground") => "Crew".eq_ignore_ascii_case(vaicom_reccat),
-        Some("jtac") => "JTAC".eq_ignore_ascii_case(vaicom_reccat),
-        _ => false,
+        Some(cat) => cat.is_compatible_with_reccat(vaicom_reccat),
+        None => false,
     }
 }
 

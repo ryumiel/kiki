@@ -263,20 +263,8 @@ impl CommandCheck {
             Ok(catalog) => {
                 catalog
                     .find_by_id(intent)
-                    .and_then(|entry| entry.routing_category.as_deref())
-                    .and_then(|cat| {
-                        // Map category string to reccat
-                        match cat {
-                            "tanker" => Some("Tanker"),
-                            "awacs" => Some("AWACS"),
-                            "atc" => Some("ATC"),
-                            "carrier" => Some("ATC"),
-                            "wingman" => Some("Flight"),
-                            "ground" => Some("Crew"),
-                            "jtac" => Some("JTAC"),
-                            _ => None,
-                        }
-                    })
+                    .and_then(|entry| entry.routing_category)
+                    .map(|rc| rc.vaicom_reccat())
                     .unwrap_or("Other")
             }
             Err(_) => "Other",

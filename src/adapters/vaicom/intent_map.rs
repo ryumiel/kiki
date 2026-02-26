@@ -1,4 +1,4 @@
-use crate::core::comms::CommIntentCategory;
+use crate::core::intents::catalog::RoutingCategory;
 
 use super::comm_types::CommError;
 
@@ -371,9 +371,9 @@ pub fn find_vaicom_mapping(
 
 pub fn command_insert_and_parameters(
     intent_id: &str,
-    category: CommIntentCategory,
+    category: RoutingCategory,
 ) -> (bool, Vec<serde_json::Value>) {
-    if category != CommIntentCategory::Ground && category != CommIntentCategory::Jester {
+    if !category.requires_ics() {
         return (true, vec![]);
     }
 

@@ -109,8 +109,11 @@ async fn run_vaicom_send_intent(
         .await
         .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
 
+    let catalog = IntentCatalog::load_default()
+        .map_err(|e| format!("Failed to load intent catalog: {}", e))?;
+
     if recipient.is_none() && unit_id.is_none() {
-        send_intent_direct(&client, &intent_id)
+        send_intent_direct(&client, &catalog, &intent_id)
             .await
             .map_err(|e| format!("Failed to send intent {}: {}", intent_id, e))?;
 
@@ -143,18 +146,16 @@ async fn run_vaicom_send_intent(
         (0, String::new())
     };
 
-    use naval_aviation_core::vaicom::intents::{
-        category_to_reccat, command_insert_and_parameters, find_intent_by_id, find_vaicom_mapping,
-    };
+    use naval_aviation_core::vaicom::intents::{command_insert_and_parameters, find_vaicom_mapping};
 
-    let catalog = IntentCatalog::load_default()
-        .map_err(|e| format!("Failed to load intent catalog: {}", e))?;
-    let category = find_intent_by_id(&catalog, &intent_id)
-        .map_err(|e| format!("Failed to find intent {}: {}", intent_id, e))?;
+    let entry = catalog.find_by_id(&intent_id)
+        .ok_or_else(|| format!("Unknown intent: {}", intent_id))?;
+    let rc = entry.routing_category
+        .ok_or_else(|| format!("Intent {} has no routing_category", intent_id))?;
     let (_, dcsid, wmsg_id) = find_vaicom_mapping(&intent_id)
         .map_err(|e| format!("Failed to find VAICOM mapping for {}: {}", intent_id, e))?;
-    let reccat = category_to_reccat(category);
-    let (insert, parameters) = command_insert_and_parameters(&intent_id, category);
+    let reccat = rc.vaicom_reccat();
+    let (insert, parameters) = command_insert_and_parameters(&intent_id, rc);
 
     client
         .send_aicomms(
@@ -188,7 +189,7 @@ fn run_vaicom_list_intents() -> Result<(), String> {
                 intent_id,
                 dcsid,
                 wmsg_id,
-                intent.routing_category.as_deref().unwrap_or(""),
+                intent.routing_category.map(|c| c.to_string()).unwrap_or_default(),
                 intent.description
             );
         }

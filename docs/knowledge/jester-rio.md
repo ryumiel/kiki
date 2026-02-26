@@ -129,8 +129,8 @@ ATC comm intents map to VAICOM `wmsg_id` values sourced from `DcsMessageTable.cs
 - Airfield ATC: wmsg_id 4099–4114 (engine start, taxi, takeoff, inbound, approach variants)
 - Carrier ATC: wmsg_id 4188–4204 (launch, inbound, marshall, ball call, waveoff, bolter)
 
-The `CommIntentCategory::Atc` maps to `"ATC"` reccat string for VAICOM recipient filtering.
-All ATC intent IDs are cross-referenced in `src/core/comms/intents.rs` and
+The `RoutingCategory::Atc` maps to `"ATC"` reccat string for VAICOM recipient filtering.
+All ATC intent IDs are cross-referenced in `src/core/intents/catalog.rs` and
 `src/adapters/vaicom/intents.rs`.
 
 ### 9. Intent Matching: Catalog-Driven IntentMatcher
