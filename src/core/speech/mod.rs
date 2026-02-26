@@ -26,64 +26,9 @@ pub mod integration_tests;
 
 use std::fmt;
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Recipient classification for grammar selection and intent routing.
-///
-/// These 8 categories map to distinct communication contexts in DCS World.
-/// Used to select the appropriate grammar/intent set during speech recognition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum RecipientClass {
-    /// Air Traffic Control (ATC) — ground-based air traffic services
-    ATC,
-    /// Carrier — ship-based air operations (LSO, Paddles)
-    Carrier,
-    /// AWACS — airborne warning and control system
-    AWACS,
-    /// Tanker — aerial refueling aircraft
-    Tanker,
-    /// Flight — wingman/flight lead communication
-    Flight,
-    /// GroundCrew — ground crew and support personnel
-    GroundCrew,
-    /// Jester — AI RIO/WSO backseat crew (F-14 Jester, etc.)
-    Jester,
-    /// JTAC — Joint Terminal Attack Controller
-    JTAC,
-}
-
-impl RecipientClass {
-    /// Map a VAICOM category string to a RecipientClass for grammar selection.
-    pub fn from_category(category: &str) -> Option<RecipientClass> {
-        match category {
-            "ATC" => Some(RecipientClass::ATC),
-            "Carrier" => Some(RecipientClass::Carrier),
-            "AWACS" => Some(RecipientClass::AWACS),
-            "Tanker" => Some(RecipientClass::Tanker),
-            "Wingman" | "Flight" => Some(RecipientClass::Flight),
-            "Ground" | "Crew" | "GroundCrew" => Some(RecipientClass::GroundCrew),
-            "Jester" => Some(RecipientClass::Jester),
-            "JTAC" | "Jtac" => Some(RecipientClass::JTAC),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for RecipientClass {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            RecipientClass::ATC => write!(f, "ATC"),
-            RecipientClass::Carrier => write!(f, "Carrier"),
-            RecipientClass::AWACS => write!(f, "AWACS"),
-            RecipientClass::Tanker => write!(f, "Tanker"),
-            RecipientClass::Flight => write!(f, "Flight"),
-            RecipientClass::GroundCrew => write!(f, "GroundCrew"),
-            RecipientClass::Jester => write!(f, "Jester"),
-            RecipientClass::JTAC => write!(f, "JTAC"),
-        }
-    }
-}
+pub use crate::core::routing::RecipientClass;
 
 /// Outcome of starting a recognition session on PTT press.
 #[derive(Debug)]

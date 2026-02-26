@@ -555,6 +555,8 @@ impl RecognitionOrchestrator {
             known_senders: Vec::new(),
             callsign_number_words: self.grammar_manager.tokens().number_words.clone(),
             vspx_mode: true,
+            cue_words: self.grammar_manager.tokens().cue_words.clone(),
+            slot_introducers: self.grammar_manager.tokens().slot_introducers.clone(),
         });
 
         let cmd = parse_command(raw_text, &cfg);
@@ -603,12 +605,18 @@ impl RecognitionOrchestrator {
     /// Greedy-stem intent matching.
     ///
     /// Tries the full `phrase` against the catalog, then removes the last word
-    /// one at a time until either a match is found or the phrase is empty.
-    /// Returns the first matching intent ID.
+    /// one at a time until either a match is found or the minimum word count is
+    /// reached. Returns the first matching intent ID.
+    ///
+    /// A minimum of 2 words is required when the phrase contains multiple words,
+    /// preventing single-word false positives caused by greedy truncation.
+    /// Single-word phrases are still tried as-is (exact match only).
     fn greedy_stem_match(&self, class: RecipientClass, phrase: &str) -> Option<String> {
         let words: Vec<&str> = phrase.split_whitespace().collect();
         let n = words.len();
-        for end in (1..=n).rev() {
+        // Minimum 2 words to avoid single-word false positives from truncation
+        let min_words = 2.min(n);
+        for end in (min_words..=n).rev() {
             let candidate = words[..end].join(" ");
             if let Some(id) = self.catalog.resolve_phrase(class, &candidate) {
                 return Some(id.to_string());
@@ -2127,5 +2135,113 @@ mod tests {
 
         let calls = state.end_calls.lock().unwrap();
         assert_eq!(calls.len(), 1, "stale session should be ended once");
+    }
+
+    // ------------------------------------------------------------------
+    // greedy_stem_match guard tests
+    // ------------------------------------------------------------------
+
+    /// Catalog with a single-word phrase "request" and a two-word phrase
+    /// "request takeoff" for ATC, to probe the min-word guard.
+    fn load_greedy_stem_guard_catalog() -> Arc<IntentCatalog> {
+        let dir = unique_test_dir();
+        fs::create_dir_all(&dir).expect("create temp intent dir");
+        fs::write(
+            dir.join("atc.json"),
+            r#"{
+  "recipient_class": "ATC",
+  "intents": [
+    {
+      "id": "COMMS.ATC_REQUEST",
+      "description": "request (single word)",
+      "phrases": ["request"],
+      "vaicom_slug": null
+    },
+    {
+      "id": "COMMS.ATC_REQUEST_TAKEOFF",
+      "description": "request takeoff",
+      "phrases": ["request takeoff"],
+      "vaicom_slug": "wMsgLeaderRequestTakeOff"
+    }
+  ]
+}"#,
+        )
+        .expect("write atc.json");
+        let catalog = IntentCatalog::load(&dir).expect("load greedy stem guard catalog");
+        let _ = fs::remove_dir_all(&dir);
+        Arc::new(catalog)
+    }
+
+    #[test]
+    fn greedy_stem_multi_word_phrase_matches_stem_not_single_word() {
+        // "request takeoff extra" should match "request takeoff" via greedy
+        // stem (dropping "extra"), NOT fall through to the single-word "request".
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.ATC_REQUEST_TAKEOFF".to_string(),
+            confidence: 0.85,
+            raw_text: "atc request takeoff extra".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_greedy_stem_guard_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start_universal(RecipientClass::ATC)
+            .expect("universal session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+
+        let result = orchestrator.on_ptt_release();
+        // Should resolve to the two-word phrase, not the single-word "request".
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedStructured { intent_id, .. }
+                    if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"
+            ),
+            "expected COMMS.ATC_REQUEST_TAKEOFF (two-word stem), got: {result:?}"
+        );
+        assert!(fallback_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn greedy_stem_single_word_phrase_matches_exactly() {
+        // A transcript that is exactly one word matching a catalog phrase should
+        // still resolve (single-word exact match path).
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.ATC_REQUEST".to_string(),
+            confidence: 0.90,
+            raw_text: "atc request".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_greedy_stem_guard_catalog();
+        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let mut orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
+
+        orchestrator
+            .on_ptt_start_universal(RecipientClass::ATC)
+            .expect("universal session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+
+        let result = orchestrator.on_ptt_release();
+        // The command body after stripping the "atc" recipient token is "request"
+        // (single word). The exact-match fallback path should still resolve it.
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedStructured { intent_id, .. }
+                    if intent_id == "COMMS.ATC_REQUEST"
+            ),
+            "expected COMMS.ATC_REQUEST (single-word exact match), got: {result:?}"
+        );
+        assert!(fallback_rx.try_recv().is_err());
     }
 }

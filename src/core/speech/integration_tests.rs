@@ -525,6 +525,7 @@ mod vosk_integration {
             .map(|s| s.to_string())
             .collect(),
             vspx_mode: false,
+            ..Default::default()
         };
 
         orchestrator

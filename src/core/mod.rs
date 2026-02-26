@@ -13,6 +13,7 @@ pub mod messages;
 pub mod mission;
 pub mod overlay;
 pub mod paths;
+pub mod routing;
 pub mod rules;
 pub mod speech;
 pub mod subscriptions;

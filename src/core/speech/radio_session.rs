@@ -55,6 +55,8 @@ pub fn build_radio_session_start_config(
         known_senders: parser_sender_tokens,
         callsign_number_words: grammar_manager.tokens().number_words.clone(),
         vspx_mode: false,
+        cue_words: grammar_manager.tokens().cue_words.clone(),
+        slot_introducers: grammar_manager.tokens().slot_introducers.clone(),
     };
 
     let recipient_count = context.recipients_on_frequency.len();

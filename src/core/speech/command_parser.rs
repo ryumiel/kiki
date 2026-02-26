@@ -21,14 +21,6 @@
 
 use crate::core::speech::callsign::consume_spoken_suffix;
 
-/// Cue words that introduce a combat-action command.
-///
-/// Re-exported from [`crate::core::speech::grammar`] constants for use in
-/// parser configuration.
-pub const CUE_WORDS: &[&str] = &["attack", "engage", "strike", "kill", "fire"];
-
-/// Slot introducers that begin an appendix phrase.
-pub const SLOT_INTRODUCERS: &[&str] = &["from", "with", "at", "bearing", "heading"];
 
 // ---------------------------------------------------------------------------
 // Data model
@@ -48,15 +40,37 @@ pub struct CommandParserConfig {
     /// When `true`, sender parsing is skipped (VSPX mode — the sender is
     /// implicit from the radio frequency).
     pub vspx_mode: bool,
+    /// Cue words that introduce a combat-action command (e.g. "attack", "engage").
+    pub cue_words: Vec<String>,
+    /// Slot introducers that begin an appendix phrase (e.g. "from", "with").
+    pub slot_introducers: Vec<String>,
 }
 
 impl Default for CommandParserConfig {
+    /// Provides fallback values for `cue_words` and `slot_introducers`.
+    ///
+    /// Production code should populate these fields from `GrammarTokens`
+    /// (loaded from `_grammar_tokens.json`) rather than relying on these defaults.
     fn default() -> Self {
         Self {
             known_recipients: Vec::new(),
             known_senders: Vec::new(),
             callsign_number_words: Vec::new(),
             vspx_mode: true,
+            cue_words: vec![
+                "attack".to_string(),
+                "engage".to_string(),
+                "strike".to_string(),
+                "kill".to_string(),
+                "fire".to_string(),
+            ],
+            slot_introducers: vec![
+                "from".to_string(),
+                "with".to_string(),
+                "at".to_string(),
+                "bearing".to_string(),
+                "heading".to_string(),
+            ],
         }
     }
 }
@@ -165,13 +179,13 @@ pub fn parse_command(text: &str, config: &CommandParserConfig) -> StructuredComm
     }
 
     // ── Step 3: strip cue word ───────────────────────────────────────────────
-    let cue = strip_cue_word(&mut remaining);
+    let cue = strip_cue_word(&mut remaining, &config.cue_words);
 
     // ── Step 4: whatever is left is the command phrase ───────────────────────
     let command_phrase = remaining.to_string();
 
     // ── Step 5: parse appendices from the command phrase ────────────────────
-    let appendices = parse_appendices(&command_phrase);
+    let appendices = parse_appendices(&command_phrase, &config.slot_introducers);
 
     StructuredCommand {
         recipient_token,
@@ -187,7 +201,7 @@ pub fn parse_command(text: &str, config: &CommandParserConfig) -> StructuredComm
 
 /// Parse slot-introducer appendices from a text string.
 ///
-/// Scans for the earliest occurrence of any [`SLOT_INTRODUCERS`] token that
+/// Scans for the earliest occurrence of any slot introducer token that
 /// appears at a word boundary.  Everything before the first introducer is
 /// considered part of the command phrase (callers may want to strip it);
 /// everything from the first introducer onward is split into
@@ -200,7 +214,7 @@ pub fn parse_command(text: &str, config: &CommandParserConfig) -> StructuredComm
 /// // → [CommandAppendix { introducer: "from", value: "the north" },
 /// //    CommandAppendix { introducer: "with", value: "mavericks" }]
 /// ```
-pub fn parse_appendices(text: &str) -> Vec<CommandAppendix> {
+pub fn parse_appendices(text: &str, slot_introducers: &[String]) -> Vec<CommandAppendix> {
     let words: Vec<&str> = text.split_whitespace().collect();
     if words.is_empty() {
         return Vec::new();
@@ -211,7 +225,7 @@ pub fn parse_appendices(text: &str) -> Vec<CommandAppendix> {
         .iter()
         .enumerate()
         .filter_map(|(i, w)| {
-            if SLOT_INTRODUCERS.contains(w) {
+            if slot_introducers.iter().any(|s| s == *w) {
                 Some(i)
             } else {
                 None
@@ -276,8 +290,8 @@ fn strip_word_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 
 /// Attempt to strip a cue word from the start of `remaining`, updating the
 /// slice in place and returning the matched cue word.
-fn strip_cue_word(remaining: &mut &str) -> Option<String> {
-    for &cue in CUE_WORDS {
+fn strip_cue_word(remaining: &mut &str, cue_words: &[String]) -> Option<String> {
+    for cue in cue_words {
         if let Some(rest) = strip_word_prefix(remaining, cue) {
             let matched = cue.to_string();
             *remaining = rest.trim_start();
@@ -307,6 +321,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect(),
             vspx_mode: true,
+            ..CommandParserConfig::default()
         }
     }
 
@@ -322,6 +337,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect(),
             vspx_mode: false,
+            ..CommandParserConfig::default()
         }
     }
 
@@ -543,6 +559,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect(),
             vspx_mode: true, // sender parsing disabled
+            ..Default::default()
         };
         let cmd = parse_command("tower springfield close formation", &cfg);
         assert_eq!(cmd.recipient_token, Some("tower".to_string()));
@@ -573,9 +590,13 @@ mod tests {
     // Appendix parsing
     // ------------------------------------------------------------------
 
+    fn default_slot_introducers() -> Vec<String> {
+        CommandParserConfig::default().slot_introducers
+    }
+
     #[test]
     fn single_appendix_from_the_north() {
-        let apps = parse_appendices("engage air defenses from the north");
+        let apps = parse_appendices("engage air defenses from the north", &default_slot_introducers());
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].introducer, "from");
         assert_eq!(apps[0].value, "the north");
@@ -583,7 +604,7 @@ mod tests {
 
     #[test]
     fn two_appendices_from_and_with() {
-        let apps = parse_appendices("from the north with mavericks");
+        let apps = parse_appendices("from the north with mavericks", &default_slot_introducers());
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[0].introducer, "from");
         assert_eq!(apps[0].value, "the north");
@@ -593,7 +614,7 @@ mod tests {
 
     #[test]
     fn appendix_at_angels() {
-        let apps = parse_appendices("report at angels fifteen");
+        let apps = parse_appendices("report at angels fifteen", &default_slot_introducers());
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].introducer, "at");
         assert_eq!(apps[0].value, "angels fifteen");
@@ -601,7 +622,7 @@ mod tests {
 
     #[test]
     fn appendix_bearing() {
-        let apps = parse_appendices("vector bearing two seven zero");
+        let apps = parse_appendices("vector bearing two seven zero", &default_slot_introducers());
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].introducer, "bearing");
         assert_eq!(apps[0].value, "two seven zero");
@@ -609,7 +630,7 @@ mod tests {
 
     #[test]
     fn appendix_heading() {
-        let apps = parse_appendices("fly heading three six zero");
+        let apps = parse_appendices("fly heading three six zero", &default_slot_introducers());
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].introducer, "heading");
         assert_eq!(apps[0].value, "three six zero");
@@ -617,20 +638,20 @@ mod tests {
 
     #[test]
     fn no_appendix_returns_empty_vec() {
-        let apps = parse_appendices("request picture");
+        let apps = parse_appendices("request picture", &default_slot_introducers());
         assert!(apps.is_empty());
     }
 
     #[test]
     fn empty_appendix_text_returns_empty() {
-        let apps = parse_appendices("");
+        let apps = parse_appendices("", &default_slot_introducers());
         assert!(apps.is_empty());
     }
 
     #[test]
     fn appendix_value_can_be_empty_for_trailing_introducer() {
         // Edge case: introducer at end of string — value is empty string.
-        let apps = parse_appendices("engage from");
+        let apps = parse_appendices("engage from", &default_slot_introducers());
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].introducer, "from");
         assert_eq!(apps[0].value, "");
@@ -678,20 +699,22 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // CUE_WORDS and SLOT_INTRODUCERS constants
+    // Default config cue_words and slot_introducers
     // ------------------------------------------------------------------
 
     #[test]
-    fn cue_words_constant_non_empty() {
-        assert!(!CUE_WORDS.is_empty());
-        assert!(CUE_WORDS.contains(&"engage"));
-        assert!(CUE_WORDS.contains(&"attack"));
+    fn default_config_cue_words_non_empty() {
+        let cfg = CommandParserConfig::default();
+        assert!(!cfg.cue_words.is_empty());
+        assert!(cfg.cue_words.iter().any(|w| w == "engage"));
+        assert!(cfg.cue_words.iter().any(|w| w == "attack"));
     }
 
     #[test]
-    fn slot_introducers_constant_non_empty() {
-        assert!(!SLOT_INTRODUCERS.is_empty());
-        assert!(SLOT_INTRODUCERS.contains(&"from"));
-        assert!(SLOT_INTRODUCERS.contains(&"with"));
+    fn default_config_slot_introducers_non_empty() {
+        let cfg = CommandParserConfig::default();
+        assert!(!cfg.slot_introducers.is_empty());
+        assert!(cfg.slot_introducers.iter().any(|w| w == "from"));
+        assert!(cfg.slot_introducers.iter().any(|w| w == "with"));
     }
 }

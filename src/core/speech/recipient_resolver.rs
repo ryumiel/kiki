@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::{env, fs};
+use std::fs;
 
 use serde::Deserialize;
 
@@ -34,11 +34,18 @@ pub struct RecipientResolver {
 impl RecipientResolver {
     /// Create a resolver by loading `_recipient_map.json` from the default
     /// intent definitions directory.
+    ///
+    /// Panics if the file is missing or malformed. Prefer [`try_new`](Self::try_new)
+    /// when graceful error handling is needed.
     pub fn new() -> Self {
-        let dir = env::var("INTENT_DEFINITIONS_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| std::path::PathBuf::from("intent_definitions"));
-        Self::load(&dir).expect("failed to load recipient map from _recipient_map.json")
+        Self::try_new().expect("failed to load recipient map from _recipient_map.json")
+    }
+
+    /// Try to create a resolver from the default intent definitions directory.
+    /// Returns an error if the file is missing or malformed.
+    pub fn try_new() -> Result<Self, String> {
+        let dir = crate::core::paths::resolve_intent_definitions_dir();
+        Self::load(&dir)
     }
 
     /// Load the recipient mapping from `_recipient_map.json` in the given directory.
@@ -55,6 +62,16 @@ impl RecipientResolver {
             nickname_tokens: map.nickname_tokens,
             class_keywords: map.class_keywords,
         })
+    }
+
+    /// Create a resolver from pre-built maps (for testing or non-filesystem use).
+    pub fn from_maps(
+        callsigns: HashMap<String, RecipientClass>,
+        role_tokens: HashMap<String, RecipientClass>,
+        nickname_tokens: HashMap<String, RecipientClass>,
+        class_keywords: HashMap<String, RecipientClass>,
+    ) -> Self {
+        Self { callsigns, role_tokens, nickname_tokens, class_keywords }
     }
 
     pub fn resolve(&self, token: &str) -> Option<RecipientClass> {
@@ -236,6 +253,93 @@ mod tests {
     fn whitespace_token_returns_none() {
         assert_eq!(resolver().resolve("   "), None);
     }
+
+    // ── from_maps tests ─────────────────────────────────────────────────
+
+    fn test_resolver_from_maps() -> RecipientResolver {
+        let mut callsigns = HashMap::new();
+        callsigns.insert("texaco".to_string(), RecipientClass::Tanker);
+        callsigns.insert("overlord".to_string(), RecipientClass::AWACS);
+
+        let mut role_tokens = HashMap::new();
+        role_tokens.insert("tower".to_string(), RecipientClass::ATC);
+        role_tokens.insert("paddles".to_string(), RecipientClass::Carrier);
+
+        let mut nickname_tokens = HashMap::new();
+        nickname_tokens.insert("chief".to_string(), RecipientClass::GroundCrew);
+
+        let mut class_keywords = HashMap::new();
+        class_keywords.insert("tanker".to_string(), RecipientClass::Tanker);
+        class_keywords.insert("atc".to_string(), RecipientClass::ATC);
+
+        RecipientResolver::from_maps(callsigns, role_tokens, nickname_tokens, class_keywords)
+    }
+
+    #[test]
+    fn from_maps_callsign_resolves() {
+        let r = test_resolver_from_maps();
+        assert_eq!(r.resolve("texaco"), Some(RecipientClass::Tanker));
+        assert_eq!(r.resolve("overlord"), Some(RecipientClass::AWACS));
+    }
+
+    #[test]
+    fn from_maps_role_token_resolves() {
+        let r = test_resolver_from_maps();
+        assert_eq!(r.resolve("tower"), Some(RecipientClass::ATC));
+        assert_eq!(r.resolve("paddles"), Some(RecipientClass::Carrier));
+    }
+
+    #[test]
+    fn from_maps_nickname_resolves() {
+        let r = test_resolver_from_maps();
+        assert_eq!(r.resolve("chief"), Some(RecipientClass::GroundCrew));
+    }
+
+    #[test]
+    fn from_maps_class_keyword_resolves() {
+        let r = test_resolver_from_maps();
+        assert_eq!(r.resolve("atc"), Some(RecipientClass::ATC));
+    }
+
+    #[test]
+    fn from_maps_priority_callsign_over_keyword() {
+        // "tanker" is both a callsign key and class_keyword — callsign wins
+        let mut callsigns = HashMap::new();
+        callsigns.insert("tanker".to_string(), RecipientClass::AWACS); // deliberately wrong class
+        let mut class_keywords = HashMap::new();
+        class_keywords.insert("tanker".to_string(), RecipientClass::Tanker);
+        let r = RecipientResolver::from_maps(callsigns, HashMap::new(), HashMap::new(), class_keywords);
+        assert_eq!(r.resolve("tanker"), Some(RecipientClass::AWACS), "callsign should take priority");
+    }
+
+    #[test]
+    fn from_maps_empty_returns_none() {
+        let r = RecipientResolver::from_maps(HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+        assert_eq!(r.resolve("anything"), None);
+    }
+
+    #[test]
+    fn from_maps_mixed_case_normalised() {
+        let r = test_resolver_from_maps();
+        assert_eq!(r.resolve("TOWER"), Some(RecipientClass::ATC));
+        assert_eq!(r.resolve("Texaco"), Some(RecipientClass::Tanker));
+    }
+
+    #[test]
+    fn from_maps_tokens_for_class() {
+        let r = test_resolver_from_maps();
+        let tanker_tokens = r.tokens_for_class(RecipientClass::Tanker);
+        assert!(tanker_tokens.contains(&"texaco".to_string()));
+    }
+
+    #[test]
+    fn from_maps_all_tokens_no_duplicates() {
+        let r = test_resolver_from_maps();
+        let tokens = r.all_tokens();
+        let unique: std::collections::HashSet<&String> = tokens.iter().collect();
+        assert_eq!(tokens.len(), unique.len());
+    }
+
     #[test]
     fn all_tokens_non_empty() {
         assert!(!resolver().all_tokens().is_empty());

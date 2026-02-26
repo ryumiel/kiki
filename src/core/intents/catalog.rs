@@ -6,104 +6,11 @@
 //! safe to share via `Arc`.
 
 use std::collections::HashMap;
-use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-
-use crate::core::paths::find_repo_root_from;
-use crate::core::speech::RecipientClass;
-
-/// Single source of truth for intent routing categories.
-/// Maps to lowercase JSON values in intent definition files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RoutingCategory {
-    Tanker,
-    Awacs,
-    Atc,
-    Carrier,
-    Wingman,
-    Ground,
-    Jester,
-    Jtac,
-}
-
-impl RoutingCategory {
-    /// Returns the VAICOM reccat string for this routing category.
-    /// Note: Carrier maps to "ATC" because VAICOM groups carrier controllers
-    /// under the ATC reccat on the wire (verified in ServerStateUpdate.cs:193-202).
-    pub fn vaicom_reccat(&self) -> &'static str {
-        match self {
-            RoutingCategory::Tanker  => "Tanker",
-            RoutingCategory::Awacs   => "AWACS",
-            RoutingCategory::Atc     => "ATC",
-            RoutingCategory::Carrier => "ATC",
-            RoutingCategory::Wingman => "Flight",
-            RoutingCategory::Ground  => "Crew",
-            RoutingCategory::Jester  => "Crew",
-            RoutingCategory::Jtac    => "JTAC",
-        }
-    }
-
-    /// Returns true if this category requires ICS (intercom) input.
-    pub fn requires_ics(&self) -> bool {
-        matches!(self, RoutingCategory::Ground | RoutingCategory::Jester)
-    }
-
-    /// Returns true if this category matches the given VAICOM reccat string.
-    pub fn is_compatible_with_reccat(&self, vaicom_reccat: &str) -> bool {
-        self.vaicom_reccat().eq_ignore_ascii_case(vaicom_reccat)
-    }
-}
-
-impl std::fmt::Display for RoutingCategory {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RoutingCategory::Tanker  => write!(f, "tanker"),
-            RoutingCategory::Awacs   => write!(f, "awacs"),
-            RoutingCategory::Atc     => write!(f, "atc"),
-            RoutingCategory::Carrier => write!(f, "carrier"),
-            RoutingCategory::Wingman => write!(f, "wingman"),
-            RoutingCategory::Ground  => write!(f, "ground"),
-            RoutingCategory::Jester  => write!(f, "jester"),
-            RoutingCategory::Jtac    => write!(f, "jtac"),
-        }
-    }
-}
-
-impl std::str::FromStr for RoutingCategory {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "tanker"  => Ok(RoutingCategory::Tanker),
-            "awacs"   => Ok(RoutingCategory::Awacs),
-            "atc"     => Ok(RoutingCategory::Atc),
-            "carrier" => Ok(RoutingCategory::Carrier),
-            "wingman" => Ok(RoutingCategory::Wingman),
-            "ground"  => Ok(RoutingCategory::Ground),
-            "jester"  => Ok(RoutingCategory::Jester),
-            "jtac"    => Ok(RoutingCategory::Jtac),
-            _         => Err(format!("Unknown routing category: {}", s)),
-        }
-    }
-}
-
-impl From<RoutingCategory> for RecipientClass {
-    fn from(rc: RoutingCategory) -> Self {
-        match rc {
-            RoutingCategory::Tanker  => RecipientClass::Tanker,
-            RoutingCategory::Awacs   => RecipientClass::AWACS,
-            RoutingCategory::Atc     => RecipientClass::ATC,
-            RoutingCategory::Carrier => RecipientClass::Carrier,
-            RoutingCategory::Wingman => RecipientClass::Flight,
-            RoutingCategory::Ground  => RecipientClass::GroundCrew,
-            RoutingCategory::Jester  => RecipientClass::Jester,
-            RoutingCategory::Jtac    => RecipientClass::JTAC,
-        }
-    }
-}
+pub use crate::core::routing::{RecipientClass, RoutingCategory};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectCommand {
@@ -188,18 +95,19 @@ fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
 
 impl IntentCatalog {
     pub fn load_default() -> Result<IntentCatalog, String> {
-        if let Ok(dir) = env::var("INTENT_DEFINITIONS_DIR").map(PathBuf::from) {
-            Self::validate_default_dir(&dir)?;
-            return Self::load(&dir);
-        }
-
-        Self::load_default_from(None, None)
+        let dir = crate::core::paths::resolve_intent_definitions_dir();
+        Self::validate_default_dir(&dir)?;
+        Self::load(&dir)
     }
 
+    #[cfg(test)]
     fn load_default_from(
         exe_path_override: Option<&Path>,
         cwd_override: Option<&Path>,
     ) -> Result<IntentCatalog, String> {
+        use std::path::PathBuf;
+        use crate::core::paths::find_repo_root_from;
+
         let exe_path = match exe_path_override {
             Some(path) => Some(path.to_path_buf()),
             None => std::env::current_exe().ok(),

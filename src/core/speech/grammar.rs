@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::{env, fs};
+use std::fs;
 
 use serde::Deserialize;
 
@@ -47,9 +47,7 @@ impl GrammarTokens {
 
     /// Load grammar tokens from the default intent definitions directory.
     pub fn load_default() -> Result<Self, String> {
-        let dir = env::var("INTENT_DEFINITIONS_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| std::path::PathBuf::from("intent_definitions"));
+        let dir = crate::core::paths::resolve_intent_definitions_dir();
         Self::load(&dir)
     }
 }

@@ -104,6 +104,39 @@ fn is_target_build_path(path: &Path) -> bool {
         || normalized.ends_with("/target/release")
 }
 
+/// Resolve the intent definitions directory path.
+///
+/// Resolution order:
+/// 1. `INTENT_DEFINITIONS_DIR` env var (if set and points to an existing directory)
+/// 2. `find_repo_root_from(current_exe)` + `/intent_definitions`
+/// 3. `find_repo_root_from(current_dir)` + `/intent_definitions`
+/// 4. Relative `intent_definitions/` fallback
+pub(crate) fn resolve_intent_definitions_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("INTENT_DEFINITIONS_DIR") {
+        let path = PathBuf::from(&dir);
+        if path.is_dir() {
+            return path;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(root) = find_repo_root_from(&exe) {
+            let candidate = root.join("intent_definitions");
+            if candidate.is_dir() {
+                return candidate;
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Some(root) = find_repo_root_from(&cwd) {
+            let candidate = root.join("intent_definitions");
+            if candidate.is_dir() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from("intent_definitions")
+}
+
 fn installed_root() -> io::Result<PathBuf> {
     #[cfg(windows)]
     {
