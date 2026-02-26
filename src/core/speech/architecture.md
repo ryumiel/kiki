@@ -86,7 +86,8 @@ When an intent is recognized (especially for parameterized or structured command
 2. **RecipientResolver** — Semantic resolution from tokens to RecipientClass:
    - Priority order: exact callsign (texaco → Tanker) → role token (tower → ATC) → class keyword (atc → ATC)
    - Provides `all_tokens()` for parser configuration
-   - Used by pipeline to validate and resolve recipient context
+   - Primary role: post-recognition token resolution in CommandParser
+   - Fallback role: grammar prefix classification when primary context-derived map does not match
 
 3. **Dispatch** — Pipeline constructs a `ToolRequest` payload with all parsed fields and dispatches via tool bridge.
 
@@ -106,6 +107,7 @@ For detailed design and examples, see [docs/design/structured-commands.md](../..
 **Grammar & Intent Catalog:**
 - `GrammarManager` — JSON grammar generation from intent definitions
 - `IntentCatalog` — Intent definition loader and lookup
+- Context-derived prefix class map — Dynamic callsign → class resolution built from on-frequency recipients
 
 **Structured Parsing:**
 - `CommandParser` — Syntactic decomposition (recipient, sender, cue, command phrase, appendices)

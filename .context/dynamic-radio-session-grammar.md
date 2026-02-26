@@ -34,8 +34,17 @@ Session grammar includes:
 - `[unk]`
 
 Message phrases are sourced from relevant class grammar(s), deduped and normalized.
-Recipient tokens come from `recipients_on_frequency` plus resolver-known tokens.
+Recipient tokens come from two sources: context-derived prefixes (built dynamically from `recipients_on_frequency`) and resolver-injected role tokens (e.g., "chief"/"sarge" for GroundCrew).
 Sender tokens are derived from player callsign token.
+
+### Context-derived prefix class map
+
+Grammar prefix resolution uses a two-level lookup:
+
+1. **Primary**: `build_prefix_class_map()` constructs a `HashMap<String, RecipientClass>` from on-frequency recipients. Each callsign's normalized base token maps to its class (from the category field). GroundCrew entries are excluded — their callsign tokens are not natural spoken prefixes. Multi-word callsigns (e.g., "Batumi Tower") also insert a first-word shortcut ("batumi" → ATC).
+2. **Fallback**: `RecipientResolver.resolve()` handles resolver-injected tokens (e.g., "chief"/"sarge" for GroundCrew).
+
+A shared helper `resolve_prefix_class()` is used at three call sites: prefix filter (line 76), injection loop (line 91), and per-class partition (line 144). This means dynamic callsigns (Flight wingmen like "Dodge2-1", JTAC controllers like "Axe") now survive prefix filtering without needing entries in `_recipient_map.json`.
 
 ### Disambiguation behavior
 

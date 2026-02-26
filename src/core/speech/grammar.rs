@@ -54,22 +54,16 @@ impl GrammarTokens {
     }
 }
 
-/// Build a dynamic session grammar for radio transmissions.
+/// Build grammar phrases for a single class segment of a radio session.
 ///
-/// Includes:
-/// - Plain message phrases (`<message>`)
-/// - Recipient-prefixed phrases (`<recipient> <message>`)
-/// - Recipient + sender prefixed phrases (`<recipient> <sender> <message>`)
-/// - `[unk]` sentinel
-///
-/// All entries are normalised to lowercase and deduplicated while preserving
-/// insertion order.
-pub fn build_radio_session_grammar_json(
+/// Returns normalised, deduplicated phrases (not JSON) for the given
+/// message/recipient/sender combinations filtered by the allowed templates.
+pub fn build_radio_session_grammar_phrases(
     message_phrases: &[String],
     recipient_tokens: &[String],
     sender_tokens: &[String],
     allowed_templates: &[UtteranceTemplate],
-) -> String {
+) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut phrases: Vec<String> = Vec::new();
 
@@ -107,7 +101,25 @@ pub fn build_radio_session_grammar_json(
         }
     }
 
-    add("[unk]");
+    phrases
+}
+
+/// Build a dynamic session grammar for radio transmissions as a JSON array.
+///
+/// Convenience wrapper around [`build_radio_session_grammar_phrases`] that
+/// appends the `[unk]` sentinel and serializes to JSON.
+pub fn build_radio_session_grammar_json(
+    message_phrases: &[String],
+    recipient_tokens: &[String],
+    sender_tokens: &[String],
+    allowed_templates: &[UtteranceTemplate],
+) -> String {
+    let mut phrases =
+        build_radio_session_grammar_phrases(message_phrases, recipient_tokens, sender_tokens, allowed_templates);
+    let normalized_unk = "[unk]".to_string();
+    if !phrases.contains(&normalized_unk) {
+        phrases.push(normalized_unk);
+    }
     serde_json::to_string(&phrases).expect("failed to serialize radio session grammar JSON")
 }
 

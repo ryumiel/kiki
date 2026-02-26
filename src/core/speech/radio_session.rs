@@ -1,11 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::core::speech::addressing_policy::{
     AddressingPolicy, PrefixRequirement, SenderPrefixRule, UtteranceTemplate,
 };
 use crate::core::speech::callsign::{normalize_callsign, suffix_to_spoken_tokens};
 use crate::core::speech::command_parser::CommandParserConfig;
-use crate::core::speech::grammar::{build_radio_session_grammar_json, GrammarManager};
+use crate::core::speech::grammar::{build_radio_session_grammar_phrases, GrammarManager};
 use crate::core::speech::recipient_resolver::RecipientResolver;
 use crate::core::speech::RecipientClass;
 use crate::core::world_model::RadioContext;
@@ -31,18 +31,6 @@ pub fn build_radio_session_start_config(
         .recipient_class()
         .or_else(|| candidate_classes.first().copied())
         .unwrap_or(RecipientClass::ATC);
-
-    let mut message_phrases = Vec::new();
-    if candidate_classes.is_empty() {
-        message_phrases.extend(parse_message_phrases(
-            grammar_manager.get_grammar_json(fallback_class),
-        ));
-    } else {
-        for class in candidate_classes {
-            message_phrases.extend(parse_message_phrases(grammar_manager.get_grammar_json(class)));
-        }
-    }
-    dedupe_preserve_order(&mut message_phrases);
 
     let mut parser_recipient_tokens: Vec<String> = context
         .recipients_on_frequency
@@ -83,10 +71,10 @@ pub fn build_radio_session_start_config(
     // Filter: keep only prefixes whose base (first) word resolves to a
     // candidate class.  This preserves suffix variants like "arco one one"
     // because the base "arco" resolves to Tanker.
+    let prefix_class_map = build_prefix_class_map(&context.recipients_on_frequency);
+
     grammar_recipient_prefixes.retain(|token| {
-        let base = token.split_whitespace().next().unwrap_or(token.as_str());
-        resolver
-            .resolve(base)
+        resolve_prefix_class(token, &prefix_class_map, resolver)
             .is_some_and(|cls| classes_to_resolve.contains(&cls))
     });
 
@@ -100,8 +88,8 @@ pub fn build_radio_session_start_config(
         let has_surviving_prefix = grammar_recipient_prefixes
             .iter()
             .any(|token| {
-                let base = token.split_whitespace().next().unwrap_or(token.as_str());
-                resolver.resolve(base).is_some_and(|cls| cls == *class)
+                resolve_prefix_class(token, &prefix_class_map, resolver)
+                    .is_some_and(|cls| cls == *class)
             });
         if !has_surviving_prefix {
             grammar_recipient_prefixes.extend(resolver.tokens_for_class(*class));
@@ -139,32 +127,61 @@ pub fn build_radio_session_start_config(
         vspx_mode: false,
     };
 
-    // Look up addressing policy for the fallback class and resolve templates.
-    let policy = AddressingPolicy::default_for(fallback_class);
-    let resolved_templates = resolve_templates(&policy, context.recipients_on_frequency.len());
+    // Build grammar per-class: each class gets its own phrases × its own
+    // prefixes × its own addressing policy.  This prevents cross-class
+    // combinations like "chief track while scan" (GroundCrew prefix +
+    // Jester radar phrase).
+    let recipient_count = context.recipients_on_frequency.len();
+    let mut all_grammar_phrases: Vec<String> = Vec::new();
 
-    // If sender prefix is forbidden, pass empty sender tokens to the grammar builder.
-    let effective_sender_prefixes = match policy.sender_prefix {
-        SenderPrefixRule::Allowed => grammar_sender_prefixes.as_slice(),
-        SenderPrefixRule::Forbidden => &[],
-    };
+    for class in &classes_to_resolve {
+        let class_phrases = parse_message_phrases(grammar_manager.get_grammar_json(*class));
 
-    let grammar_json = build_radio_session_grammar_json(
-        &message_phrases,
-        &grammar_recipient_prefixes,
-        effective_sender_prefixes,
-        &resolved_templates,
-    );
-    let grammar_phrases =
-        serde_json::from_str::<Vec<String>>(&grammar_json).unwrap_or_else(|_| Vec::new());
+        // Partition prefixes: only those whose base word resolves to this class.
+        let class_prefixes: Vec<String> = grammar_recipient_prefixes
+            .iter()
+            .filter(|token| {
+                resolve_prefix_class(token, &prefix_class_map, resolver)
+                    .is_some_and(|cls| cls == *class)
+            })
+            .cloned()
+            .collect();
 
-    let require_explicit_recipient = match policy.recipient_prefix {
-        PrefixRequirement::Required => true,
-        PrefixRequirement::Forbidden => false,
-        PrefixRequirement::OptionalWhenUnambiguous => {
-            context.recipients_on_frequency.len() > 1
+        let policy = AddressingPolicy::default_for(*class);
+        let templates = resolve_templates(&policy, recipient_count);
+
+        let effective_sender = match policy.sender_prefix {
+            SenderPrefixRule::Allowed => grammar_sender_prefixes.as_slice(),
+            SenderPrefixRule::Forbidden => &[],
+        };
+
+        all_grammar_phrases.extend(build_radio_session_grammar_phrases(
+            &class_phrases,
+            &class_prefixes,
+            effective_sender,
+            &templates,
+        ));
+    }
+    dedupe_preserve_order(&mut all_grammar_phrases);
+
+    // Ensure [unk] sentinel is always present.
+    if !all_grammar_phrases.iter().any(|p| p == "[unk]") {
+        all_grammar_phrases.push("[unk]".to_string());
+    }
+
+    let grammar_json = serde_json::to_string(&all_grammar_phrases)
+        .expect("failed to serialize radio session grammar JSON");
+    let grammar_phrases = all_grammar_phrases;
+
+    // Require explicit recipient if ANY class on the frequency demands it.
+    let require_explicit_recipient = classes_to_resolve.iter().any(|class| {
+        let policy = AddressingPolicy::default_for(*class);
+        match policy.recipient_prefix {
+            PrefixRequirement::Required => true,
+            PrefixRequirement::Forbidden => false,
+            PrefixRequirement::OptionalWhenUnambiguous => recipient_count > 1,
         }
-    };
+    });
 
     Some(RadioSessionStartConfig {
         fallback_class,
@@ -230,6 +247,59 @@ where
         }
     }
     *items = deduped;
+}
+
+/// Build a base_token → RecipientClass map from the on-frequency recipients.
+/// Used as the primary source for prefix→class resolution (instead of the
+/// static RecipientResolver).  GroundCrew entries are excluded because their
+/// callsign tokens ("ground crew") are not natural spoken prefixes — the
+/// resolver injects "chief"/"sarge" instead.
+fn build_prefix_class_map(
+    recipients: &[(String, String)],
+) -> HashMap<String, RecipientClass> {
+    let mut map = HashMap::new();
+    for (callsign, category) in recipients {
+        let Some(class) = RecipientClass::from_category(category) else {
+            continue;
+        };
+        // GroundCrew callsign tokens are not spoken prefixes.
+        if class == RecipientClass::GroundCrew {
+            continue;
+        }
+        let parts = normalize_callsign(callsign);
+        if !parts.base_token.is_empty() {
+            // last-writer-wins: if two recipients share the same base token
+            // (extremely rare in DCS), the second one's class takes precedence.
+            map.insert(parts.base_token.clone(), class);
+            // Also map the first word for multi-word callsigns so the
+            // first-word extraction in resolve_prefix_class can find it.
+            // Example: "batumi tower" → also insert "batumi" → ATC.
+            // or_insert: if a single-word callsign already occupies this
+            // key, do not overwrite it with this multi-word recipient's
+            // first-word shortcut.
+            if let Some(first_word) = parts.base_token.split_whitespace().next() {
+                if first_word != parts.base_token {
+                    map.entry(first_word.to_string()).or_insert(class);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Resolve the RecipientClass for a grammar prefix token.
+/// Primary: context-derived map from on-frequency recipients.
+/// Fallback: static resolver for injected tokens (e.g. "chief"/"sarge").
+fn resolve_prefix_class(
+    token: &str,
+    prefix_class_map: &HashMap<String, RecipientClass>,
+    resolver: &RecipientResolver,
+) -> Option<RecipientClass> {
+    let base = token.split_whitespace().next().unwrap_or(token);
+    if let Some(&cls) = prefix_class_map.get(base) {
+        return Some(cls);
+    }
+    resolver.resolve(base)
 }
 
 #[cfg(test)]
@@ -311,6 +381,128 @@ mod tests {
 
         assert!(has_jester, "ICS grammar must include Jester-prefixed phrases");
         assert!(has_chief, "ICS grammar must include GroundCrew-prefixed phrases");
+
+        // Verify correct prefix-phrase correlation: class-specific phrases must
+        // only appear with their own class's prefix.
+        let jester_only = ["track while scan", "tws", "phoenix", "sparrow", "break lock"];
+        let gc_only = ["place chock", "ground power on", "request rearming", "salute"];
+
+        for phrase in &config.grammar_phrases {
+            if phrase == "[unk]" {
+                continue;
+            }
+            for marker in &jester_only {
+                if phrase.ends_with(marker) {
+                    assert!(
+                        phrase.starts_with("jester "),
+                        "Jester phrase '{}' must have 'jester' prefix, found: '{}'",
+                        marker, phrase
+                    );
+                }
+            }
+            for marker in &gc_only {
+                if phrase.ends_with(marker) {
+                    assert!(
+                        phrase.starts_with("chief ") || phrase.starts_with("sarge "),
+                        "GroundCrew phrase '{}' must have 'chief'/'sarge' prefix, found: '{}'",
+                        marker, phrase
+                    );
+                }
+            }
+        }
+    }
+
+    /// Normalize a phrase the same way the grammar builder does: lowercase,
+    /// replace non-alphanumeric/non-whitespace with space, collapse whitespace.
+    /// Needed because raw catalog phrases contain hyphens (e.g. "aim-54")
+    /// which become spaces in the grammar output ("aim 54").
+    fn normalize_phrase(s: &str) -> String {
+        s.to_lowercase()
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch.is_whitespace() {
+                    ch
+                } else {
+                    ' '
+                }
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Verify zero cross-class contamination: every prefixed phrase body must
+    /// belong to the class that owns the prefix token.
+    #[test]
+    fn ics_grammar_no_cross_class_combinations() {
+        let gm = test_grammar_manager();
+        let resolver = test_resolver();
+        let context = ics_intercom_context();
+
+        let config = build_radio_session_start_config(&context, &gm, &[], &resolver)
+            .expect("should produce a config");
+
+        // Build per-class phrase sets, normalized the same way the grammar
+        // builder normalizes (hyphens → spaces, etc.).
+        let jester_phrases: HashSet<String> =
+            parse_message_phrases(gm.get_grammar_json(RecipientClass::Jester))
+                .into_iter()
+                .map(|p| normalize_phrase(&p))
+                .collect();
+        let gc_phrases: HashSet<String> =
+            parse_message_phrases(gm.get_grammar_json(RecipientClass::GroundCrew))
+                .into_iter()
+                .map(|p| normalize_phrase(&p))
+                .collect();
+
+        for phrase in &config.grammar_phrases {
+            if phrase == "[unk]" {
+                continue;
+            }
+            if let Some(body) = phrase.strip_prefix("jester ") {
+                assert!(
+                    jester_phrases.contains(body),
+                    "'jester {}' uses a non-Jester phrase body",
+                    body
+                );
+            } else if let Some(body) = phrase.strip_prefix("chief ") {
+                assert!(
+                    gc_phrases.contains(body),
+                    "'chief {}' uses a non-GroundCrew phrase body",
+                    body
+                );
+            } else if let Some(body) = phrase.strip_prefix("sarge ") {
+                assert!(
+                    gc_phrases.contains(body),
+                    "'sarge {}' uses a non-GroundCrew phrase body",
+                    body
+                );
+            }
+        }
+    }
+
+    /// Regression guard: ICS phrase count should be ~180 (not ~340 from
+    /// cross-class Cartesian product).
+    #[test]
+    fn ics_grammar_phrase_count_within_expected_range() {
+        let gm = test_grammar_manager();
+        let resolver = test_resolver();
+        let context = ics_intercom_context();
+
+        let config = build_radio_session_start_config(&context, &gm, &[], &resolver)
+            .expect("should produce a config");
+
+        assert!(
+            config.grammar_phrases.len() < 250,
+            "ICS grammar should have < 250 phrases (got {}), likely cross-class contamination",
+            config.grammar_phrases.len()
+        );
+        assert!(
+            config.grammar_phrases.len() > 50,
+            "ICS grammar should have > 50 phrases (got {}), too few — missing a class?",
+            config.grammar_phrases.len()
+        );
     }
 
     #[test]
@@ -437,5 +629,191 @@ mod tests {
 
         let has_overlord = config.grammar_phrases.iter().any(|p| p.starts_with("overlord "));
         assert!(has_overlord, "AWACS grammar should include 'overlord' prefixed phrases");
+    }
+
+    /// Flight wingman with dynamic callsign: "Dodge2-1" must survive as a
+    /// prefix — not be replaced by generic "wingman"/"lead" role tokens.
+    /// Two Flight recipients force explicit addressing so only prefixed phrases
+    /// are generated, making it unambiguous that "wingman"/"lead" are not injected
+    /// as prefix tokens.
+    #[test]
+    fn flight_dynamic_callsign_preserved_as_prefix() {
+        let gm = test_grammar_manager();
+        let resolver = test_resolver();
+        let context = RadioContext {
+            radio_index: 1,
+            radio_name: None,
+            frequency_mhz: Some(270.0),
+            player_callsign: Some("Colt 1-1".to_string()),
+            recipient: Some("Dodge2-1".to_string()),
+            recipient_category: Some("Flight".to_string()),
+            // Two recipients → OptionalWhenUnambiguous becomes Required → no bare phrases.
+            // This ensures every phrase has an explicit prefix, so forbidden-word checks
+            // are unambiguous: any "wingman "-prefixed phrase means injection happened.
+            recipients_on_frequency: vec![
+                ("Dodge2-1".to_string(), "Flight".to_string()),
+                ("Viper1-1".to_string(), "Flight".to_string()),
+            ],
+            is_intercom: false,
+        };
+
+        let config = build_radio_session_start_config(&context, &gm, &[], &resolver)
+            .expect("should produce a config for Flight");
+
+        assert_eq!(config.fallback_class, RecipientClass::Flight);
+
+        // Dynamic callsign "dodge" must appear as a prefix.
+        let has_dodge = config.grammar_phrases.iter().any(|p| p.starts_with("dodge "));
+        assert!(has_dodge, "Flight grammar must include dynamic callsign 'dodge' as prefix");
+
+        // Generic role tokens must NOT appear as prefixes (callsigns survived, no injection).
+        // With 2 recipients all phrases are prefixed, so starts_with checks are unambiguous.
+        let forbidden = ["wingman ", "lead ", "two ", "tree ", "fore ", "element "];
+        for phrase in &config.grammar_phrases {
+            if phrase == "[unk]" { continue; }
+            for bad in &forbidden {
+                assert!(
+                    !phrase.starts_with(bad),
+                    "Flight grammar should use 'dodge'/'viper' not generic '{}', found: '{}'",
+                    bad.trim(), phrase
+                );
+            }
+        }
+    }
+
+    /// JTAC with tactical callsign: "Axe" must survive as a prefix.
+    /// Two JTAC recipients force explicit addressing so only prefixed phrases
+    /// are generated, making forbidden-word checks unambiguous.
+    #[test]
+    fn jtac_tactical_callsign_preserved_as_prefix() {
+        let gm = test_grammar_manager();
+        let resolver = test_resolver();
+        let context = RadioContext {
+            radio_index: 1,
+            radio_name: None,
+            frequency_mhz: Some(119.0),
+            player_callsign: Some("Colt 1-1".to_string()),
+            recipient: Some("Axe".to_string()),
+            recipient_category: Some("JTAC".to_string()),
+            // Two recipients → OptionalWhenUnambiguous becomes Required → no bare phrases.
+            recipients_on_frequency: vec![
+                ("Axe".to_string(), "JTAC".to_string()),
+                ("Spartan".to_string(), "JTAC".to_string()),
+            ],
+            is_intercom: false,
+        };
+
+        let config = build_radio_session_start_config(&context, &gm, &[], &resolver)
+            .expect("should produce a config for JTAC");
+
+        assert_eq!(config.fallback_class, RecipientClass::JTAC);
+
+        let has_axe = config.grammar_phrases.iter().any(|p| p.starts_with("axe "));
+        assert!(has_axe, "JTAC grammar must include tactical callsign 'axe' as prefix");
+
+        // Generic role tokens must NOT appear as prefixes (callsigns survived, no injection).
+        let forbidden = ["jtac ", "fac ", "forward "];
+        for phrase in &config.grammar_phrases {
+            if phrase == "[unk]" { continue; }
+            for bad in &forbidden {
+                assert!(
+                    !phrase.starts_with(bad),
+                    "JTAC grammar should use 'axe'/'spartan' not generic '{}', found: '{}'",
+                    bad.trim(), phrase
+                );
+            }
+        }
+    }
+
+    /// Two classes on the same radio frequency: Tanker (Arco1-1) + Flight
+    /// (Dodge2-1).  Each callsign must appear as a prefix; no cross-class
+    /// injection of generic role tokens.
+    #[test]
+    fn multi_class_radio_tanker_and_flight_no_cross_class() {
+        let gm = test_grammar_manager();
+        let resolver = test_resolver();
+        let context = RadioContext {
+            radio_index: 1,
+            radio_name: None,
+            frequency_mhz: Some(251.0),
+            player_callsign: Some("Colt 1-1".to_string()),
+            recipient: None,
+            recipient_category: None,
+            recipients_on_frequency: vec![
+                ("Arco1-1".to_string(), "Tanker".to_string()),
+                ("Dodge2-1".to_string(), "Flight".to_string()),
+            ],
+            is_intercom: false,
+        };
+
+        let config = build_radio_session_start_config(&context, &gm, &[], &resolver)
+            .expect("should produce a config");
+
+        // Both callsign prefixes must be present.
+        let has_arco = config.grammar_phrases.iter().any(|p| p.starts_with("arco "));
+        let has_dodge = config.grammar_phrases.iter().any(|p| p.starts_with("dodge "));
+        assert!(has_arco, "must have arco-prefixed phrases (Tanker)");
+        assert!(has_dodge, "must have dodge-prefixed phrases (Flight)");
+
+        // Generic role tokens for Tanker and Flight must not appear as prefixes
+        // (callsigns survived, so injection should be skipped).
+        // With 2 recipients, recipient_count > 1 removes bare Message phrases,
+        // so any phrase starting with a forbidden word is definitely a bad injection.
+        let forbidden = ["shell ", "texaco ", "tanker ", "wingman ", "lead ", "element "];
+        for phrase in &config.grammar_phrases {
+            if phrase == "[unk]" { continue; }
+            for bad in &forbidden {
+                assert!(
+                    !phrase.starts_with(bad),
+                    "should use callsign prefixes not generic '{}', found: '{}'",
+                    bad.trim(), phrase
+                );
+            }
+        }
+    }
+
+    /// ATC with multi-word callsign: "Batumi Tower" → "batumi tower" prefix.
+    #[test]
+    fn atc_multi_word_callsign_works_with_context_map() {
+        let gm = test_grammar_manager();
+        let resolver = test_resolver();
+        let context = RadioContext {
+            radio_index: 0,
+            radio_name: None,
+            frequency_mhz: Some(132.55),
+            player_callsign: Some("Colt 1-1".to_string()),
+            recipient: Some("Batumi Tower".to_string()),
+            recipient_category: Some("ATC".to_string()),
+            recipients_on_frequency: vec![("Batumi Tower".to_string(), "ATC".to_string())],
+            is_intercom: false,
+        };
+
+        let config = build_radio_session_start_config(&context, &gm, &[], &resolver)
+            .expect("should produce a config for ATC");
+
+        assert_eq!(config.fallback_class, RecipientClass::ATC);
+
+        let has_batumi = config.grammar_phrases.iter().any(|p| p.starts_with("batumi tower "));
+        assert!(has_batumi, "ATC grammar must include 'batumi tower' prefix");
+    }
+
+    /// Verify "ground crew" callsign token never appears as a grammar prefix.
+    #[test]
+    fn ground_crew_callsign_never_used_as_prefix() {
+        let gm = test_grammar_manager();
+        let resolver = test_resolver();
+        let context = ics_intercom_context();
+
+        let config = build_radio_session_start_config(&context, &gm, &[], &resolver)
+            .expect("should produce a config");
+
+        for phrase in &config.grammar_phrases {
+            if phrase == "[unk]" { continue; }
+            assert!(
+                !phrase.starts_with("ground crew ") && !phrase.starts_with("ground "),
+                "GroundCrew callsign 'ground crew' must not be a prefix, found: '{}'",
+                phrase
+            );
+        }
     }
 }
