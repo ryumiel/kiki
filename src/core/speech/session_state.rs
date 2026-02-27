@@ -48,9 +48,12 @@ pub(super) struct ActiveSession {
     pub silent_chunks: u32,
     /// Total 16kHz chunks received in this session.
     pub total_chunks: u32,
+    /// Number of chunks where `push_audio` returned an error.
+    pub dropped_chunks: u32,
+    /// Number of times `partial_result` was polled during this session.
+    pub partial_poll_count: u32,
     /// Monotonic timestamp when this session was created.
     /// Used by metrics (R6) to compute session duration.
-    #[allow(dead_code)]
     pub started_at: Instant,
 }
 
@@ -79,6 +82,8 @@ impl ActiveSession {
             require_explicit_recipient,
             silent_chunks: 0,
             total_chunks: 0,
+            dropped_chunks: 0,
+            partial_poll_count: 0,
             started_at: Instant::now(),
         }
     }

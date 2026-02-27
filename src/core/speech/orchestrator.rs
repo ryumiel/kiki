@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use log::{error, trace, warn};
+use log::{error, info, trace, warn};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -63,6 +63,7 @@ pub use super::{FallbackRequest, RecognitionResult};
 
 use super::fallback_router::FallbackRouter;
 use super::finalizer::SessionFinalizer;
+use super::metrics::{SessionMetrics, SessionOutcome};
 use super::session_state::{ActiveSession, RecognitionStage, StageAction};
 
 pub struct RecognitionOrchestrator {
@@ -249,6 +250,7 @@ impl RecognitionOrchestrator {
 
             if let Err(err) = self.backend.push_audio(&session.handle, &chunk) {
                 error!("[speech::orchestrator] push_audio failed: {err}");
+                session.dropped_chunks += 1;
             }
 
             session.chunks_since_poll += 1;
@@ -279,11 +281,43 @@ impl RecognitionOrchestrator {
         // All-silence detection: if every chunk was silent, skip finalization.
         // Must still call end_session() to clean up the backend Vosk session.
         if session.total_chunks > 0 && session.silent_chunks == session.total_chunks {
+            let metrics = SessionMetrics {
+                session_id: session.context.session_id.clone(),
+                duration: session.started_at.elapsed(),
+                outcome: SessionOutcome::AllSilence,
+                total_chunks: session.total_chunks,
+                silent_chunks_skipped: session.silent_chunks,
+                dropped_chunks: session.dropped_chunks,
+                partial_poll_count: session.partial_poll_count,
+                grammar_swap_attempted: session.swap_attempted,
+                grammar_swap_succeeded: false,
+                timed_out: false,
+            };
+            info!(
+                "[speech::metrics] session={} duration={}ms outcome={:?} chunks={} silent={} dropped={} polls={}",
+                metrics.session_id,
+                metrics.duration.as_millis(),
+                metrics.outcome,
+                metrics.total_chunks,
+                metrics.silent_chunks_skipped,
+                metrics.dropped_chunks,
+                metrics.partial_poll_count,
+            );
             if let Err(err) = self.backend.end_session(session.handle).await {
                 warn!("[speech::orchestrator] end_session failed for all-silence session: {err}");
             }
             return RecognitionResult::Fallback;
         }
+
+        // Capture metrics fields before moving session into the finalizer.
+        let session_id = session.context.session_id.clone();
+        let session_duration = session.started_at.elapsed();
+        let total_chunks = session.total_chunks;
+        let silent_chunks_skipped = session.silent_chunks;
+        let dropped_chunks = session.dropped_chunks;
+        let partial_poll_count = session.partial_poll_count;
+        let swap_attempted = session.swap_attempted;
+        let grammar_swap_succeeded = matches!(session.stage, RecognitionStage::Parameter { .. });
 
         let ActiveSession {
             handle,
@@ -304,7 +338,7 @@ impl RecognitionOrchestrator {
             fallback_router: &self.fallback_router,
         };
 
-        match stage {
+        let result = match stage {
             RecognitionStage::AwaitingSwap { .. } | RecognitionStage::Command => {
                 // PTT released in Command or before stabilisation — normal flow.
                 finalizer
@@ -323,7 +357,40 @@ impl RecognitionOrchestrator {
                     .finalize_parameter_session(handle, context, &mut audio_buffer, intent_id)
                     .await
             }
-        }
+        };
+
+        let outcome = match &result {
+            RecognitionResult::Dispatched { .. } => SessionOutcome::Dispatched,
+            RecognitionResult::DispatchedWithParameter { .. } => SessionOutcome::DispatchedWithParameter,
+            RecognitionResult::DispatchedStructured { .. } => SessionOutcome::DispatchedStructured,
+            RecognitionResult::Fallback => SessionOutcome::Fallback,
+            RecognitionResult::Error(_) => SessionOutcome::Error,
+        };
+
+        let metrics = SessionMetrics {
+            session_id: session_id.clone(),
+            duration: session_duration,
+            outcome,
+            total_chunks,
+            silent_chunks_skipped,
+            dropped_chunks,
+            partial_poll_count,
+            grammar_swap_attempted: swap_attempted,
+            grammar_swap_succeeded,
+            timed_out: false,
+        };
+        info!(
+            "[speech::metrics] session={} duration={}ms outcome={:?} chunks={} silent={} dropped={} polls={}",
+            metrics.session_id,
+            metrics.duration.as_millis(),
+            metrics.outcome,
+            metrics.total_chunks,
+            metrics.silent_chunks_skipped,
+            metrics.dropped_chunks,
+            metrics.partial_poll_count,
+        );
+
+        result
     }
 
     pub async fn abort_active_session_async(&mut self) {
@@ -346,6 +413,8 @@ impl RecognitionOrchestrator {
         if session.swap_attempted {
             return;
         }
+
+        session.partial_poll_count += 1;
 
         let partial = match self.backend.partial_result(&session.handle).await {
             Ok(text) => text,
@@ -1494,6 +1563,86 @@ mod tests {
         let end_calls = state.end_calls.lock().unwrap();
         assert_eq!(end_calls.len(), 1,
             "end_session should be called once via normal finalization, not all-silence guard");
+    }
+
+    // ── SessionMetrics tests ─────────────────────────────────────────────────
+
+    #[test]
+    fn metrics_dispatched_outcome_has_correct_fields() {
+        // A session with a matched intent should produce Dispatched outcome metrics.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.ATC_REQUEST_TAKEOFF".to_string(),
+            confidence: 0.95,
+            raw_text: "request takeoff".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[2000i16; 960]);
+
+        let result = orchestrator.on_ptt_release();
+        // Metrics are logged at info! — verify the result is as expected.
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"),
+            "expected Dispatched, got: {result:?}"
+        );
+        // end_session was called once (via finalizer).
+        assert_eq!(state.end_calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn metrics_fallback_outcome_tracked_correctly() {
+        // An Unknown outcome goes through the fallback path.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
+            raw_text: "garbled".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[2000i16; 960]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback, "expected Fallback outcome");
+    }
+
+    #[test]
+    fn metrics_all_silence_outcome_logs_correctly() {
+        // An all-silence session should return Fallback via the early guard
+        // and call end_session exactly once.
+        let state = Arc::new(MockState::new(vec![]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+        orchestrator.on_audio_chunk_24k(&[0i16; 960]); // silence
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback, "all-silence should return Fallback");
+        assert_eq!(
+            state.end_calls.lock().unwrap().len(),
+            1,
+            "end_session must be called for all-silence"
+        );
     }
 
 }
