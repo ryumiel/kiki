@@ -86,6 +86,25 @@ pub fn build_radio_session_start_config(
     })
 }
 
+/// Build a [`RadioSessionStartConfig`] for the legacy per-class grammar path.
+///
+/// Used when the dynamic structured radio session cannot be built (e.g. no
+/// frequency data from the world model). Falls back to the class-level
+/// grammar from the [`GrammarManager`] with default parser config.
+pub fn build_legacy_radio_session_start_config(
+    class: RecipientClass,
+    grammar_manager: &GrammarManager,
+) -> RadioSessionStartConfig {
+    let grammar_json = grammar_manager.get_grammar_json(class).to_string();
+    RadioSessionStartConfig {
+        fallback_class: class,
+        grammar_json,
+        grammar_phrases: vec![],
+        parser_config: CommandParserConfig::default(),
+        require_explicit_recipient: false,
+    }
+}
+
 /// Build recipient prefix token lists from the on-frequency recipients.
 ///
 /// Returns `(parser_tokens, grammar_prefixes)` where:
@@ -855,6 +874,20 @@ mod tests {
 
         let has_batumi = config.grammar_phrases.iter().any(|p| p.starts_with("batumi tower "));
         assert!(has_batumi, "ATC grammar must include 'batumi tower' prefix");
+    }
+
+    #[test]
+    fn test_build_legacy_radio_session_start_config() {
+        let gm = test_grammar_manager();
+        let config = build_legacy_radio_session_start_config(RecipientClass::ATC, &gm);
+        assert_eq!(config.fallback_class, RecipientClass::ATC);
+        assert!(!config.grammar_json.is_empty(), "grammar JSON must be non-empty");
+        // Validate it's parseable JSON
+        let parsed: Vec<String> = serde_json::from_str(&config.grammar_json)
+            .expect("grammar JSON must be valid");
+        assert!(!parsed.is_empty(), "grammar must have phrases");
+        assert!(!config.require_explicit_recipient);
+        assert!(config.grammar_phrases.is_empty());
     }
 
     /// Verify "ground crew" callsign token never appears as a grammar prefix.

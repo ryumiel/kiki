@@ -8,12 +8,11 @@ use log::info;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::orchestrator::RecognitionOrchestrator;
 use crate::core::speech::RecognitionResult;
 use crate::core::speech::PttPressOutcome;
-use crate::core::speech::radio_session::{build_radio_session_start_config, RadioSessionStartConfig};
+use crate::core::speech::radio_session::{build_legacy_radio_session_start_config, build_radio_session_start_config, RadioSessionStartConfig};
 use crate::core::speech::RecipientClass;
 use crate::core::world_model::RadioContext;
 
@@ -274,16 +273,10 @@ async fn run_actor(
                         } else {
                             match context.recipient_class() {
                                 Some(recipient_class) => {
-                                    let grammar_json = grammar_manager
-                                        .get_grammar_json(recipient_class)
-                                        .to_string();
-                                    let radio_start = RadioSessionStartConfig {
-                                        fallback_class: recipient_class,
-                                        grammar_json,
-                                        grammar_phrases: vec![],
-                                        parser_config: CommandParserConfig::default(),
-                                        require_explicit_recipient: false,
-                                    };
+                                    let radio_start = build_legacy_radio_session_start_config(
+                                        recipient_class,
+                                        grammar_manager.as_ref(),
+                                    );
                                     start_structured_session(
                                         &mut orchestrator,
                                         &session_active,
