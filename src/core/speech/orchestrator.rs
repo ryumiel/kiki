@@ -6,15 +6,16 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::audio_buffer::AudioDualBuffer;
 use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::recipient_resolver::RecipientResolver;
-use crate::core::speech::universal_resolver::{UniversalResolveResult, UniversalResolver};
+use crate::core::speech::universal_resolver::UniversalResolver;
 use crate::core::speech::{
-    AudioChunk, FallbackContext, RecipientClass, RecognitionOutcome, RecognizerBackend,
-    SessionConfig, SessionHandle,
+    AudioChunk, RecipientClass, RecognizerBackend, SessionConfig,
 };
+// Re-imported for test visibility (tests use `super::*`).
+#[cfg(test)]
+use crate::core::speech::{RecognitionOutcome, SessionHandle};
 
 /// How many 16 kHz audio chunks to accumulate before polling for a partial result.
 const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
@@ -22,6 +23,7 @@ const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
 pub use super::{FallbackRequest, RecognitionResult};
 
 use super::fallback_router::FallbackRouter;
+use super::finalizer::SessionFinalizer;
 use super::session_state::{ActiveSession, RecognitionStage, StageAction};
 
 pub struct RecognitionOrchestrator {
@@ -240,22 +242,18 @@ impl RecognitionOrchestrator {
             ..
         } = session;
 
+        let finalizer = SessionFinalizer {
+            backend: self.backend.as_ref(),
+            catalog: &self.catalog,
+            grammar_manager: &self.grammar_manager,
+            universal_resolver: &self.universal_resolver,
+            fallback_router: &self.fallback_router,
+        };
+
         match stage {
-            RecognitionStage::AwaitingSwap { .. } => {
-                // PTT released before stabilisation — fall back to normal flow.
-                self
-                    .finalize_command_session(
-                        handle,
-                        context,
-                        &mut audio_buffer,
-                        universal_mode,
-                        parser_config,
-                        require_explicit_recipient,
-                    )
-                    .await
-            }
-            RecognitionStage::Command => {
-                self
+            RecognitionStage::AwaitingSwap { .. } | RecognitionStage::Command => {
+                // PTT released in Command or before stabilisation — normal flow.
+                finalizer
                     .finalize_command_session(
                         handle,
                         context,
@@ -267,7 +265,7 @@ impl RecognitionOrchestrator {
                     .await
             }
             RecognitionStage::Parameter { intent_id } => {
-                self
+                finalizer
                     .finalize_parameter_session(handle, context, &mut audio_buffer, intent_id)
                     .await
             }
@@ -335,167 +333,14 @@ impl RecognitionOrchestrator {
         }
     }
 
-    /// Finalise a normal (single-stage) command session.
-    ///
-    /// When `universal_mode` is `true` the raw transcript is parsed by
-    /// [`parse_command`] and the recipient token is resolved via
-    /// [`RecipientResolver`] before catalog lookup, enabling class-agnostic
-    /// structured commands ("awacs bogey dope", "texaco request fuel", etc.).
-    async fn finalize_command_session(
-        &mut self,
-        handle: SessionHandle,
-        context: FallbackContext,
-        audio_buffer: &mut AudioDualBuffer,
-        universal_mode: bool,
-        parser_config: Option<CommandParserConfig>,
-        require_explicit_recipient: bool,
-    ) -> RecognitionResult {
-        let outcome = match self.backend.end_session(handle).await {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                error!("[speech::orchestrator] end_session failed: {err}");
-                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
-                return RecognitionResult::Error(err);
-            }
-        };
-
-        match outcome {
-            RecognitionOutcome::Intent { id, raw_text, .. } => {
-                if universal_mode {
-                    // Universal mode: parse recipient from transcript, then
-                    // attempt a greedy-stem catalog match on the intent body.
-                    self.finalize_universal(
-                        raw_text.trim(),
-                        context.recipient_class,
-                        audio_buffer,
-                        context,
-                        parser_config,
-                        require_explicit_recipient,
-                    )
-                } else {
-                    // Standard per-class mode: direct phrase / id lookup.
-                    if let Some(intent_id) = self.resolve_per_class(raw_text.trim(), &id, context.recipient_class) {
-                        RecognitionResult::Dispatched {
-                            intent_id,
-                            raw_transcript: raw_text.to_string(),
-                        }
-                    } else {
-                        self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
-                        RecognitionResult::Fallback
-                    }
-                }
-            }
-            RecognitionOutcome::Unknown { .. }
-            | RecognitionOutcome::Timeout
-            | RecognitionOutcome::Overloaded => {
-                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
-                RecognitionResult::Fallback
-            }
-            RecognitionOutcome::Error(msg) => {
-                error!("[speech::orchestrator] recognizer error: {msg}");
-                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
-                RecognitionResult::Error(msg)
-            }
-        }
-    }
-
-    /// Resolve a per-class intent by trying the raw transcript text first,
-    /// then falling back to the Vosk grammar id.
-    ///
-    /// Returns `Some(intent_id)` if either lookup succeeds, `None` otherwise.
+    /// Resolve a per-class intent -- delegates to catalog lookup.
+    /// Kept on the orchestrator for backward compatibility with existing tests.
+    #[cfg(test)]
     fn resolve_per_class(&self, raw_text: &str, id: &str, class: RecipientClass) -> Option<String> {
         self.catalog
             .resolve_phrase(class, raw_text)
             .or_else(|| self.catalog.resolve_phrase(class, id))
             .map(|intent_id| intent_id.to_string())
-    }
-
-    /// Universal-mode finalisation: delegates to [`UniversalResolver::resolve`],
-    /// then maps the result to a [`RecognitionResult`], sending audio to the
-    /// fallback channel when the resolver returns `NoExplicitRecipient` or
-    /// `NoMatch`.
-    fn finalize_universal(
-        &self,
-        raw_text: &str,
-        fallback_class: RecipientClass,
-        audio_buffer: &mut AudioDualBuffer,
-        context: FallbackContext,
-        parser_config: Option<CommandParserConfig>,
-        require_explicit_recipient: bool,
-    ) -> RecognitionResult {
-        match self.universal_resolver.resolve(
-            raw_text,
-            fallback_class,
-            parser_config,
-            &self.grammar_manager,
-            require_explicit_recipient,
-        ) {
-            UniversalResolveResult::Resolved {
-                intent_id,
-                resolved_class,
-                command,
-            } => RecognitionResult::DispatchedStructured {
-                intent_id,
-                resolved_class,
-                command: *command,
-            },
-            UniversalResolveResult::NoExplicitRecipient | UniversalResolveResult::NoMatch => {
-                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
-                RecognitionResult::Fallback
-            }
-        }
-    }
-
-    /// Finalise a two-stage parameter session, combining stage-1 intent with
-    /// stage-2 recognised parameter text.
-    async fn finalize_parameter_session(
-        &mut self,
-        handle: SessionHandle,
-        context: FallbackContext,
-        audio_buffer: &mut AudioDualBuffer,
-        intent_id: String,
-    ) -> RecognitionResult {
-        let outcome = match self.backend.end_session(handle).await {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                error!("[speech::orchestrator] end_session (parameter stage) failed: {err}");
-                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
-                return RecognitionResult::Error(err);
-            }
-        };
-
-        match outcome {
-            RecognitionOutcome::Intent { raw_text, .. } => {
-                let parameter = raw_text.trim().to_string();
-                if parameter.is_empty() || parameter == "[unk]" {
-                    // No useful parameter captured — fall back to plain dispatch.
-                    RecognitionResult::Dispatched {
-                        intent_id,
-                        raw_transcript: String::new(),
-                    }
-                } else {
-                    RecognitionResult::DispatchedWithParameter {
-                        intent_id,
-                        parameter,
-                    }
-                }
-            }
-            RecognitionOutcome::Unknown { .. }
-            | RecognitionOutcome::Timeout
-            | RecognitionOutcome::Overloaded => {
-                // Parameter capture failed — still dispatch the intent without a
-                // parameter rather than sending to fallback (stage 1 was valid).
-                RecognitionResult::Dispatched {
-                    intent_id,
-                    raw_transcript: String::new(),
-                }
-            }
-            RecognitionOutcome::Error(msg) => {
-                error!("[speech::orchestrator] recognizer error (parameter stage): {msg}");
-                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
-                RecognitionResult::Error(msg)
-            }
-        }
     }
 
     async fn drop_active_session(&mut self) {

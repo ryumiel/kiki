@@ -12,6 +12,7 @@ pub mod callsign;
 pub mod command_parser;
 pub mod fallback;
 pub mod fallback_router;
+pub mod finalizer;
 pub mod grammar;
 pub mod ingest_worker;
 pub mod orchestrator;
