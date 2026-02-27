@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use log::{error, warn};
 use tokio::sync::mpsc;
@@ -55,6 +55,10 @@ pub struct RecognitionOrchestrator {
     backend: Box<dyn RecognizerBackend>,
     grammar_manager: Arc<GrammarManager>,
     active_session: Option<ActiveSession>,
+    /// Monotonic timestamp recorded when the current session started.
+    /// Used to compute elapsed time for partial-result polling and grammar
+    /// stabilisation. `None` when no session is active.
+    session_start_instant: Option<Instant>,
     /// Universal resolver used in universal-grammar mode.
     universal_resolver: UniversalResolver,
     fallback_router: FallbackRouter,
@@ -89,6 +93,7 @@ impl RecognitionOrchestrator {
             backend,
             grammar_manager,
             active_session: None,
+            session_start_instant: None,
             universal_resolver,
             fallback_router: FallbackRouter::new(fallback_tx),
             last_partial_text: None,
@@ -187,6 +192,7 @@ impl RecognitionOrchestrator {
             parser_config,
             require_explicit_recipient,
         ));
+        self.session_start_instant = Some(Instant::now());
 
         Ok(())
     }
@@ -200,6 +206,8 @@ impl RecognitionOrchestrator {
             return;
         }
 
+        let session_start = self.session_start_instant.unwrap_or_else(Instant::now);
+
         session.audio_buffer.push_chunk_24k(samples);
 
         for samples_16k in session.audio_buffer.take_16k_chunks() {
@@ -209,7 +217,7 @@ impl RecognitionOrchestrator {
 
             let chunk = AudioChunk {
                 samples: samples_16k,
-                timestamp_ms: now_ms(),
+                timestamp_ms: elapsed_ms(&session_start),
             };
 
             if let Err(err) = self.backend.push_audio(&session.handle, &chunk) {
@@ -235,6 +243,7 @@ impl RecognitionOrchestrator {
 
     pub async fn on_ptt_release_async(&mut self) -> RecognitionResult {
         self.last_partial_text = None;
+        self.session_start_instant = None;
 
         let Some(session) = self.active_session.take() else {
             return RecognitionResult::Error("no active recognition session".to_string());
@@ -292,6 +301,8 @@ impl RecognitionOrchestrator {
 
     /// Poll the backend for a partial result and advance the stage machine.
     async fn check_partial_result(&mut self) {
+        let session_start = self.session_start_instant.unwrap_or_else(Instant::now);
+
         let Some(session) = self.active_session.as_mut() else {
             return;
         };
@@ -315,14 +326,15 @@ impl RecognitionOrchestrator {
         self.last_partial_text = Some(partial.clone());
 
         let partial_lower = partial.to_lowercase();
-        let action = session.evaluate_partial(&partial_lower, &self.catalog, now_ms());
+        let now = elapsed_ms(&session_start);
+        let action = session.evaluate_partial(&partial_lower, &self.catalog, now);
 
         match action {
             StageAction::None => {}
             StageAction::EnterAwaitingSwap { intent_id } => {
                 session.stage = RecognitionStage::AwaitingSwap {
                     intent_id,
-                    detected_at_ms: now_ms(),
+                    detected_at_ms: now,
                 };
             }
             StageAction::SwapGrammar { intent_id } => {
@@ -343,6 +355,7 @@ impl RecognitionOrchestrator {
     }
 
     async fn drop_active_session(&mut self) {
+        self.session_start_instant = None;
         let Some(session) = self.active_session.take() else {
             return;
         };
@@ -353,11 +366,10 @@ impl RecognitionOrchestrator {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
+/// Returns elapsed milliseconds since `start` as a monotonic duration.
+/// Used for internal timing of partial-result polling and grammar stabilisation.
+fn elapsed_ms(start: &Instant) -> u64 {
+    start.elapsed().as_millis() as u64
 }
 
 #[cfg(test)]

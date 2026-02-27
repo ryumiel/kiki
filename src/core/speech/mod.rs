@@ -112,7 +112,8 @@ impl fmt::Display for FallbackContext {
 pub struct AudioChunk {
     /// PCM16 samples (mono, 16-bit signed integers)
     pub samples: Vec<i16>,
-    /// Timestamp in milliseconds (typically from system clock or DCS telemetry)
+    /// Elapsed milliseconds since session start (monotonic). Not wall-clock time.
+    /// Used internally for partial-result polling and grammar stabilisation timing.
     pub timestamp_ms: u64,
 }
 

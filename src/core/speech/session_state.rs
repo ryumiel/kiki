@@ -14,8 +14,9 @@ pub(super) enum RecognitionStage {
     /// Normal single-stage recognition (default).
     Command,
     /// A partial result matched a parameterized intent; waiting to stabilize
-    /// before swapping grammar. Stores the matched intent_id and the timestamp
-    /// (ms) when the match was first detected.
+    /// before swapping grammar. Stores the matched intent_id and elapsed
+    /// milliseconds since session start (monotonic) when the match was first
+    /// detected. All time comparisons are relative; this is NOT wall-clock time.
     AwaitingSwap {
         intent_id: String,
         detected_at_ms: u64,
@@ -91,6 +92,10 @@ impl ActiveSession {
     ///
     /// Pure logic — no I/O, no backend calls.  The orchestrator is responsible
     /// for calling `backend.partial_result()` first and passing the result here.
+    ///
+    /// `now_ms` is elapsed milliseconds since session start (monotonic), NOT
+    /// wall-clock epoch time. All internal time comparisons (e.g. 500 ms
+    /// stabilisation window) are relative to this value.
     pub(super) fn evaluate_partial(
         &self,
         partial_lower: &str,
