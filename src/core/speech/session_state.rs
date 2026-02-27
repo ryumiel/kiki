@@ -163,22 +163,64 @@ pub(super) enum StageAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::intents::catalog::IntentCatalog;
     use crate::core::speech::SessionHandle;
+    use std::sync::Arc;
 
     fn dummy_handle() -> SessionHandle {
         SessionHandle(0)
     }
 
-    #[test]
-    fn new_session_starts_in_command_stage() {
-        let session = ActiveSession::new(
+    fn make_session(class: RecipientClass) -> ActiveSession {
+        ActiveSession::new(
             dummy_handle(),
             "test-session".to_string(),
-            RecipientClass::ATC,
+            class,
             false,
             None,
             false,
-        );
+        )
+    }
+
+    /// Build a catalog with one plain intent and one parameterized intent for ATC.
+    fn load_test_catalog_with_parameter() -> Arc<IntentCatalog> {
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-session-state-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp intent dir");
+        std::fs::write(
+            dir.join("atc.json"),
+            r#"{
+  "recipient_class": "ATC",
+  "intents": [
+    {
+      "id": "COMMS.ATC_REQUEST_TAKEOFF",
+      "description": "request takeoff",
+      "phrases": ["request takeoff"],
+      "vaicom_slug": "wMsgLeaderRequestTakeOff"
+    },
+    {
+      "id": "COMMS.ATC_TUNE_RADIO",
+      "description": "tune radio to frequency",
+      "phrases": ["tune radio"],
+      "parameter_grammar": ["one", "two", "three", "[unk]"],
+      "vaicom_slug": null
+    }
+  ]
+}"#,
+        )
+        .expect("write temp intent definition");
+        let catalog = IntentCatalog::load(&dir).expect("load temp catalog");
+        let _ = std::fs::remove_dir_all(&dir);
+        Arc::new(catalog)
+    }
+
+    // ---- existing tests ----
+
+    #[test]
+    fn new_session_starts_in_command_stage() {
+        let session = make_session(RecipientClass::ATC);
         assert!(matches!(session.stage(), RecognitionStage::Command));
         assert!(!session.is_universal());
     }
@@ -198,18 +240,127 @@ mod tests {
 
     #[test]
     fn stage_mut_allows_transition() {
-        let mut session = ActiveSession::new(
-            dummy_handle(),
-            "test-session".to_string(),
-            RecipientClass::ATC,
-            false,
-            None,
-            false,
-        );
+        let mut session = make_session(RecipientClass::ATC);
         *session.stage_mut() = RecognitionStage::AwaitingSwap {
             intent_id: "COMMS.ATC_INBOUND".to_string(),
             detected_at_ms: 1000,
         };
         assert!(matches!(session.stage(), RecognitionStage::AwaitingSwap { .. }));
+    }
+
+    // ---- evaluate_partial tests ----
+
+    #[test]
+    fn evaluate_partial_command_stage_no_match_returns_none() {
+        let catalog = load_test_catalog_with_parameter();
+        let session = make_session(RecipientClass::ATC);
+        let action = session.evaluate_partial("hello world", &catalog, 1000);
+        assert!(matches!(action, StageAction::None));
+    }
+
+    #[test]
+    fn evaluate_partial_command_stage_match_returns_enter_awaiting_swap() {
+        let catalog = load_test_catalog_with_parameter();
+        let session = make_session(RecipientClass::ATC);
+        let action = session.evaluate_partial("tune radio", &catalog, 1000);
+        match action {
+            StageAction::EnterAwaitingSwap { intent_id } => {
+                assert_eq!(intent_id, "COMMS.ATC_TUNE_RADIO");
+            }
+            other => panic!("expected EnterAwaitingSwap, got {:?}", std::mem::discriminant(&other)),
+        }
+    }
+
+    #[test]
+    fn evaluate_partial_awaiting_swap_same_intent_before_500ms_returns_none() {
+        let catalog = load_test_catalog_with_parameter();
+        let mut session = make_session(RecipientClass::ATC);
+        session.stage = RecognitionStage::AwaitingSwap {
+            intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+            detected_at_ms: 1000,
+        };
+        // 200ms later -- still within stabilisation window
+        let action = session.evaluate_partial("tune radio", &catalog, 1200);
+        assert!(matches!(action, StageAction::None));
+    }
+
+    #[test]
+    fn evaluate_partial_awaiting_swap_same_intent_after_500ms_returns_swap_grammar() {
+        let catalog = load_test_catalog_with_parameter();
+        let mut session = make_session(RecipientClass::ATC);
+        session.stage = RecognitionStage::AwaitingSwap {
+            intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+            detected_at_ms: 1000,
+        };
+        // 500ms later -- stabilisation window elapsed
+        let action = session.evaluate_partial("tune radio", &catalog, 1500);
+        match action {
+            StageAction::SwapGrammar { intent_id } => {
+                assert_eq!(intent_id, "COMMS.ATC_TUNE_RADIO");
+            }
+            other => panic!("expected SwapGrammar, got {:?}", std::mem::discriminant(&other)),
+        }
+    }
+
+    #[test]
+    fn evaluate_partial_awaiting_swap_different_intent_resets() {
+        let catalog = load_test_catalog_with_parameter();
+        let mut session = make_session(RecipientClass::ATC);
+        // Initially awaiting swap for a different intent
+        session.stage = RecognitionStage::AwaitingSwap {
+            intent_id: "SOME.OTHER_INTENT".to_string(),
+            detected_at_ms: 1000,
+        };
+        // New partial matches tune radio -- should reset to EnterAwaitingSwap
+        let action = session.evaluate_partial("tune radio", &catalog, 1600);
+        match action {
+            StageAction::EnterAwaitingSwap { intent_id } => {
+                assert_eq!(intent_id, "COMMS.ATC_TUNE_RADIO");
+            }
+            other => panic!("expected EnterAwaitingSwap, got {:?}", std::mem::discriminant(&other)),
+        }
+    }
+
+    #[test]
+    fn evaluate_partial_parameter_stage_returns_none() {
+        let catalog = load_test_catalog_with_parameter();
+        let mut session = make_session(RecipientClass::ATC);
+        session.stage = RecognitionStage::Parameter {
+            intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+        };
+        let action = session.evaluate_partial("tune radio", &catalog, 2000);
+        assert!(matches!(action, StageAction::None));
+    }
+
+    // ---- apply_swap_result tests ----
+
+    #[test]
+    fn apply_swap_result_ok_transitions_to_parameter() {
+        let mut session = make_session(RecipientClass::ATC);
+        session.stage = RecognitionStage::AwaitingSwap {
+            intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+            detected_at_ms: 1000,
+        };
+        session.apply_swap_result("COMMS.ATC_TUNE_RADIO".to_string(), Ok(()));
+        assert!(matches!(
+            session.stage,
+            RecognitionStage::Parameter { ref intent_id } if intent_id == "COMMS.ATC_TUNE_RADIO"
+        ));
+        assert!(!session.swap_attempted);
+    }
+
+    #[test]
+    fn apply_swap_result_err_reverts_to_command() {
+        let mut session = make_session(RecipientClass::ATC);
+        session.stage = RecognitionStage::AwaitingSwap {
+            intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+            detected_at_ms: 1000,
+        };
+        session.apply_swap_result(
+            "COMMS.ATC_TUNE_RADIO".to_string(),
+            Err("swap failed".to_string()),
+        );
+        assert!(matches!(session.stage, RecognitionStage::Command));
+        assert!(session.swap_attempted);
     }
 }
