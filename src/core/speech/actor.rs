@@ -392,7 +392,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use super::{Dropped, SpeechHandle};
+    use super::Dropped;
     use crate::core::speech::PttPressOutcome;
     use crate::core::speech::{RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig};
     use crate::core::speech::RecognitionResult;
