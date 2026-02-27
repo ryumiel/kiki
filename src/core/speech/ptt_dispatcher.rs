@@ -69,9 +69,6 @@ impl PttDispatcher {
 
                 if dispatch_payload_result.skip_dispatch {
                     log::info!(
-                        "PttDispatcher: structured recipient ambiguous; routing to fallback"
-                    );
-                    log::info!(
                         "PttDispatcher: dispatch skipped due to ambiguous recipient"
                     );
                     return DispatchOutcome::AmbiguousRecipient {

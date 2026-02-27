@@ -53,10 +53,11 @@ Current backend control APIs (`start_session`, `swap_grammar`, `partial_result`,
 
 `ptt_dispatcher.rs` provides `PttDispatcher::dispatch()` which is the high-level dispatch orchestrator. It accepts a `RecognitionResult` + `RadioContext`, builds the dispatch payload, handles ambiguous recipients, and calls `dispatch_tool_request()` internally. Returns high-level `DispatchOutcome` enum: `Dispatched { intent_id }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
 
-`dispatch.rs` provides the low-level `dispatch_tool_request()` which encapsulates ToolRequest construction and execution:
+`dispatch.rs` provides the low-level `dispatch_tool_request()` which encapsulates ToolRequest construction and execution via the `IntentExecutor` trait:
 
+- Defines the `IntentExecutor` trait, decoupling the speech pipeline from the concrete `CoreRuntime`
 - Constructs `ToolRequest` with `CONTRACT_VERSION` and caller-supplied `context_id: &str`
-- Calls `CoreRuntime::process_tool_request()`
+- Calls `executor.execute()` through the `IntentExecutor` trait abstraction
 - Returns `ToolDispatchResult { intent_id, executed, blocked_reason }`
 
 This keeps business logic in `src/core/` while the UI layer handles only lock acquisition and logging.
@@ -110,7 +111,8 @@ For detailed design and examples, see [docs/design/structured-commands.md](../..
 - `RecognitionOrchestrator` — Session lifecycle, audio buffering, and Vosk integration
 - `RecognizerBackend` trait + `VoskInProcess` — Speech recognition engine abstraction
 - `PttDispatcher` — High-level dispatch orchestrator (in `ptt_dispatcher.rs`): `RecognitionResult` → payload → `dispatch_tool_request()`
-- `dispatch_tool_request()` — Low-level ToolRequest construction and dispatch helper (in `dispatch.rs`)
+- `dispatch_tool_request()` / `IntentExecutor` trait — Low-level ToolRequest construction and dispatch (in `dispatch.rs`); `IntentExecutor` decouples the pipeline from the concrete runtime
+- `session_state.rs` — Session lifecycle types extracted from the orchestrator; isolates session state from audio processing logic
 - `UniversalResolver` — Standalone transcript resolution: recipient + intent matching without full PTT pipeline (in `universal_resolver.rs`)
 
 **Audio Processing:**

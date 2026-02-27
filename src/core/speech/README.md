@@ -17,8 +17,8 @@ Local speech recognition engine for DCS communication intent detection. This mod
 - `new(core_runtime, world_model)` — Create dispatcher with runtime and world model handles
 - `dispatch(result, radio_context)` → `DispatchOutcome` — Dispatch a recognition result through the tool request pipeline
 
-**`dispatch_tool_request()`** (`dispatch.rs`) — ToolRequest construction and dispatch:
-- Takes `&mut CoreRuntime`, `&ToolValidationContext`, intent_id, payload, `context_id: &str`
+**`dispatch_tool_request()`** (`dispatch.rs`) — ToolRequest construction and dispatch via `IntentExecutor` trait:
+- Takes `&mut dyn IntentExecutor`, `&ToolValidationContext`, intent_id, payload, `context_id: &str`
 - Returns `ToolDispatchResult { intent_id, executed, blocked_reason }`
 
 **`RecognitionOrchestrator`** — Core orchestration layer for the speech pipeline:
@@ -67,10 +67,12 @@ For structured command design details, see [docs/design/structured-commands.md](
 
 - **`actor`** — `SpeechHandle` / `run_actor()`, production PTT entry point
 - **`ptt_dispatcher`** — `PttDispatcher`, high-level dispatch orchestrator (RecognitionResult → DispatchOutcome)
-- **`dispatch`** — `dispatch_tool_request()` and `ToolDispatchResult`, ToolRequest construction
+- **`dispatch`** — `dispatch_tool_request()`, `IntentExecutor` trait, and `ToolDispatchResult`, ToolRequest construction
+- **`session_state`** — session lifecycle types extracted from orchestrator
 - **`universal_resolver`** — `UniversalResolver`, standalone transcript resolution (recipient + intent matching)
 - **`radio_session`** — `build_radio_session_start_config()`, dynamic structured grammar session setup
 - **`orchestrator`** — `RecognitionOrchestrator`, session and audio lifecycle management
+- **`structured_payload`** — `build_dispatch_payload()`, constructs dispatch payload from recognition result and radio context
 - **`command_parser`** — `CommandParser` and `StructuredCommand`, syntactic command decomposition
 - **`recipient_resolver`** — `RecipientResolver`, semantic token-to-class resolution
 - **`grammar`** — Grammar management and JSON generation

@@ -102,11 +102,11 @@ mod tests {
         let _ = result.blocked_reason;
     }
 
-    /// Dispatch a known intent and verify the result reflects the runtime response.
-    /// Since the test runtime has no real tool handlers, the bridge will block
-    /// the request (executed == false).
+    /// Dispatch a known intent and verify the executed field is forwarded from
+    /// the runtime response. The field must be present and intent_id must be
+    /// echoed back correctly regardless of whether the runtime handled it.
     #[test]
-    fn dispatch_returns_executed_true_on_success() {
+    fn dispatch_forwards_executed_field() {
         let mut runtime = test_runtime();
         let ctx = test_validation_ctx();
         let result = dispatch_tool_request(
@@ -116,11 +116,16 @@ mod tests {
             None,
             "cli",
         );
-        // The test runtime has no matching handler registered, so the bridge
-        // returns executed == false. This test verifies the field is forwarded.
-        assert!(!result.executed || result.executed); // always true — field exists
-        // More importantly, intent_id is echoed back correctly
+        // intent_id must always be echoed back from the request.
         assert_eq!(result.intent_id, "COMMS.TANKER_REQUEST_REFUEL");
+        // executed is forwarded directly from the runtime response; either value is valid.
+        // blocked_reason is Some iff executed is false.
+        if !result.executed {
+            assert!(
+                result.blocked_reason.is_some(),
+                "blocked_reason must be set when executed is false"
+            );
+        }
     }
 
     /// Dispatch an unknown intent and verify blocked_reason is set.
@@ -140,6 +145,56 @@ mod tests {
             result.blocked_reason.is_some(),
             "unknown intent must have a blocked_reason, got None"
         );
+    }
+
+    /// Mock executor that captures the ToolRequest for inspection.
+    struct CapturingExecutor {
+        captured_request: Option<ToolRequest>,
+    }
+
+    impl CapturingExecutor {
+        fn new() -> Self {
+            Self { captured_request: None }
+        }
+    }
+
+    impl IntentExecutor for CapturingExecutor {
+        fn execute(
+            &mut self,
+            _validation_ctx: &ToolValidationContext,
+            request: ToolRequest,
+        ) -> ToolResponse {
+            self.captured_request = Some(request);
+            ToolResponse {
+                version: CONTRACT_VERSION.to_string(),
+                executed: true,
+                blocked_reason: None,
+                trace_id: None,
+                timestamp: None,
+            }
+        }
+    }
+
+    /// Verify that dispatch_tool_request builds a ToolRequest with the correct
+    /// CONTRACT_VERSION, intent, context_id, payload, and optional fields.
+    #[test]
+    fn dispatch_builds_request_with_contract_version() {
+        let mut executor = CapturingExecutor::new();
+        let ctx = test_validation_ctx();
+        let _ = dispatch_tool_request(
+            &mut executor,
+            &ctx,
+            "TEST.INTENT".to_string(),
+            Some(serde_json::json!({"key": "value"})),
+            "test-ctx",
+        );
+        let req = executor.captured_request.expect("executor should capture request");
+        assert_eq!(req.version, CONTRACT_VERSION, "version must equal CONTRACT_VERSION");
+        assert_eq!(req.intent, "TEST.INTENT");
+        assert_eq!(req.context_id, "test-ctx");
+        assert!(req.payload.is_some());
+        assert!(req.trace_id.is_none());
+        assert!(req.timestamp.is_none());
     }
 
     /// Verify that a None payload is accepted without panic and passed through.
