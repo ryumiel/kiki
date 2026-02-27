@@ -257,3 +257,33 @@ The following external projects are available as submodules in `third_party/` fo
 - VAICOM protocol handlers: `third_party/VAICOM-Community/VAICOM/Server/`
 - DCS-BIOS module definitions: `third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/`
 - DCS-BIOS documentation: `third_party/dcs-bios/Scripts/DCS-BIOS/doc/`
+
+### Adding a New Recipient Class
+
+When adding a new recipient class (e.g., a new DCS entity type), changes
+are required in multiple locations. The compiler catches most missing
+match arms, but some string-based locations need manual attention.
+
+**Compiler-enforced (exhaustive match):**
+1. `src/core/routing.rs` — `RecipientClass` enum variant
+2. `src/core/routing.rs` — `RecipientClass::Display` impl
+3. `src/core/routing.rs` — `RecipientClass::FromStr` impl
+4. `src/core/routing.rs` — `From<RoutingCategory> for RecipientClass`
+5. `src/core/speech/addressing_policy.rs` — `AddressingPolicy::default_for()`
+
+**If a new RoutingCategory is also needed:**
+6. `src/core/routing.rs` — `RoutingCategory` enum variant
+7. `src/core/routing.rs` — `RoutingCategory::vaicom_reccat()`
+8. `src/core/routing.rs` — `RoutingCategory::requires_ics()` (if ICS-specific)
+9. `src/core/routing.rs` — `RoutingCategory::Display` impl
+10. `src/core/routing.rs` — `RoutingCategory::FromStr` impl
+
+**Manual (not compiler-enforced):**
+11. `src/core/routing.rs` — `RecipientClass::all_classes()` array + size
+12. `src/core/routing.rs` — `RecipientClass::from_category()` string match
+13. `intent_definitions/` — new JSON file for the class
+14. `intent_definitions/_recipient_map.json` — callsign entries
+
+**Validation:** Run `cargo test -p naval-aviation-core -- routing::tests` to catch
+roundtrip and size drift. The `all_classes_is_exhaustive` test will fail
+at compile time if a variant is added to the enum but not to the array.

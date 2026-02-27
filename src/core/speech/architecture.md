@@ -149,3 +149,29 @@ The Vosk library path can be customized via the `VOSK_LIB_DIR` environment varia
 - **Build integration**: `build.rs` reads `VOSK_LIB_DIR` and configures the linker accordingly
 
 This allows flexible deployment across different environments without modifying source code.
+
+## Extension Points
+
+### Adding a New Execution Adapter
+
+The `IntentExecutor` trait (`dispatch.rs`) decouples the speech pipeline
+from execution. Currently, `CoreRuntime` is the sole implementor, routing
+intents by prefix:
+
+- `COMMS.*` → DCS Lua command via `command_tx`
+- `JESTER.*` → Jester keystroke sequence
+- `SYS.*` / `CHK.*` → ToolBridge internal handlers
+
+To add a second execution backend (e.g., SRS radio, test harness):
+
+1. **Simple approach:** Implement `IntentExecutor` for your adapter type.
+   Change the `Arc<RwLock<dyn IntentExecutor>>` in `PttDispatcher` to
+   point to your implementation instead of CoreRuntime.
+
+2. **Multi-adapter approach:** Extract the prefix-routing switch from
+   `CoreRuntime::process_tool_request()` into a dispatch table:
+   `HashMap<&str, Box<dyn IntentHandler>>`. CoreRuntime becomes a thin
+   multiplexer that routes by intent prefix.
+
+The current single-adapter design is intentional — YAGNI until a second
+adapter is needed. The trait boundary is the correct extension point.

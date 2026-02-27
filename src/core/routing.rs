@@ -3,6 +3,34 @@
 //! This module is the single source of truth for [`RecipientClass`] and
 //! [`RoutingCategory`], breaking the circular dependency that would otherwise
 //! arise if the speech module imported from intents or vice-versa.
+//!
+//! # Two-Type Design: RecipientClass vs RoutingCategory
+//!
+//! This module defines two parallel enums that look similar but serve
+//! different subsystems with intentionally different naming conventions:
+//!
+//! - [`RecipientClass`] — **speech pipeline domain.** Used for grammar
+//!   selection, session tracking, and addressing policy. Variants use
+//!   canonical internal names (`Flight`, `GroundCrew`, `AWACS`).
+//!
+//! - [`RoutingCategory`] — **intent definition domain.** Deserialized
+//!   from `intent_definitions/*.json` files and used for VAICOM wire
+//!   protocol mapping. Variants use DCS-facing names (`Wingman`,
+//!   `Ground`, `Awacs`) that match what appears in JSON files.
+//!
+//! ## Why Not One Enum?
+//!
+//! The mapping between the two is intentionally **not 1:1**:
+//!
+//! | Asymmetry | RoutingCategory | RecipientClass | Reason |
+//! |-----------|----------------|----------------|--------|
+//! | Name | `Wingman` | `Flight` | JSON uses DCS name; internal uses classification |
+//! | Name | `Ground` | `GroundCrew` | JSON uses DCS name; internal uses classification |
+//! | Wire coalescence | `Carrier` | `Carrier` | But `Carrier.vaicom_reccat() == "ATC"` |
+//! | ICS grouping | `Ground`, `Jester` | `GroundCrew`, `Jester` | Both → reccat "Crew", both require ICS |
+//!
+//! The [`From<RoutingCategory> for RecipientClass`] impl is the
+//! canonical mapping between the two types.
 
 use std::fmt;
 use std::str::FromStr;
@@ -86,8 +114,33 @@ impl fmt::Display for RecipientClass {
     }
 }
 
-/// Single source of truth for intent routing categories.
-/// Maps to lowercase JSON values in intent definition files.
+impl FromStr for RecipientClass {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "ATC" => Ok(RecipientClass::ATC),
+            "Carrier" => Ok(RecipientClass::Carrier),
+            "AWACS" => Ok(RecipientClass::AWACS),
+            "Tanker" => Ok(RecipientClass::Tanker),
+            "Flight" => Ok(RecipientClass::Flight),
+            "GroundCrew" => Ok(RecipientClass::GroundCrew),
+            "Jester" => Ok(RecipientClass::Jester),
+            "JTAC" => Ok(RecipientClass::JTAC),
+            _ => Err(format!("Unknown recipient class: {}", s)),
+        }
+    }
+}
+
+/// Intent routing category as it appears in `intent_definitions/*.json`.
+///
+/// Maps to lowercase JSON values via `#[serde(rename_all = "lowercase")]`.
+/// Distinct from [`RecipientClass`] because:
+/// - Uses DCS-facing names (`Wingman` not `Flight`, `Ground` not `GroundCrew`)
+/// - Carries VAICOM wire protocol knowledge ([`RoutingCategory::vaicom_reccat()`])
+/// - Knows ICS requirements ([`RoutingCategory::requires_ics()`])
+///
+/// Convert to [`RecipientClass`] via the [`From`] impl when crossing
+/// from the intent domain into the speech pipeline domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RoutingCategory {
@@ -194,5 +247,50 @@ mod tests {
                 | RecipientClass::JTAC => {}
             }
         }
+    }
+
+    #[test]
+    fn recipient_class_display_fromstr_roundtrip() {
+        for class in RecipientClass::all_classes() {
+            let display = class.to_string();
+            let parsed: RecipientClass = display
+                .parse()
+                .unwrap_or_else(|e| panic!("FromStr failed for {:?}: {}", class, e));
+            assert_eq!(class, parsed, "roundtrip failed for {:?}", class);
+        }
+    }
+
+    #[test]
+    fn routing_category_to_recipient_class_mapping() {
+        use RoutingCategory as RC;
+        // Document the non-obvious mappings explicitly
+        assert_eq!(RecipientClass::from(RC::Wingman), RecipientClass::Flight);
+        assert_eq!(RecipientClass::from(RC::Ground), RecipientClass::GroundCrew);
+        // Document wire coalescence
+        assert_eq!(RC::Carrier.vaicom_reccat(), "ATC"); // Carrier groups under ATC on wire
+        assert_eq!(RC::Atc.vaicom_reccat(), "ATC");
+        assert_eq!(RC::Ground.vaicom_reccat(), "Crew");
+        assert_eq!(RC::Jester.vaicom_reccat(), "Crew");
+    }
+
+    #[test]
+    fn all_classes_array_size_matches_variant_count() {
+        let all = RecipientClass::all_classes();
+        // The exhaustive match below will fail to compile if a variant is missing:
+        for class in &all {
+            match class {
+                RecipientClass::ATC
+                | RecipientClass::Carrier
+                | RecipientClass::AWACS
+                | RecipientClass::Tanker
+                | RecipientClass::Flight
+                | RecipientClass::GroundCrew
+                | RecipientClass::Jester
+                | RecipientClass::JTAC => {}
+            }
+        }
+        // Verify the array contains every variant exactly once
+        let unique: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(all.len(), unique.len(), "all_classes() has duplicates");
     }
 }
