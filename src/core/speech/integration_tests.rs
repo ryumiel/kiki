@@ -13,8 +13,11 @@ mod vosk_integration {
         build_radio_session_grammar_json, GrammarManager,
     };
     use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResult};
+    use crate::core::speech::ptt_dispatcher::{DispatchOutcome, PttDispatcher};
     use crate::core::speech::worker::VoskInProcess;
     use crate::core::speech::RecipientClass;
+    use crate::world_model::{RadioContext, WorldModel};
+    use crate::CoreRuntime;
 
     fn run_async<F>(future: F) -> F::Output
     where
@@ -919,6 +922,92 @@ mod vosk_integration {
                     if resolved_class == &RecipientClass::Flight
             ) || matches!(result, RecognitionResult::Fallback),
             "expected DispatchedStructured(Flight/...) or Fallback for cue-word command, got: {result:?}"
+        );
+    }
+
+    // ── End-to-end WAV → Vosk → RecognitionResult → PttDispatcher tests ─────
+    //
+    // These tests exercise the full pipeline from WAV audio through speech
+    // recognition into PttDispatcher::dispatch(). The outcome may be
+    // Dispatched, Error (blocked without DCS), or NoMatch — all are valid
+    // because we have no live DCS connection. The purpose is to prove the
+    // full pipeline connects without panics.
+
+    fn build_dispatcher() -> (PttDispatcher, RadioContext) {
+        let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::channel(8);
+        let (overlay_tx, _) = tokio::sync::broadcast::channel(8);
+        let runtime = Arc::new(tokio::sync::RwLock::new(CoreRuntime::new(
+            cmd_tx, false, overlay_tx,
+        )));
+        let (world_model_inner, _tx) = WorldModel::new_with_active_tx_sender();
+        let world_model = Arc::new(tokio::sync::RwLock::new(world_model_inner));
+        let radio_ctx = RadioContext {
+            radio_index: 0,
+            radio_name: Some("UHF".to_string()),
+            frequency_mhz: Some(251.0),
+            player_callsign: Some("Colt 1".to_string()),
+            recipient: Some("Kutaisi Tower".to_string()),
+            recipient_category: Some("ATC".to_string()),
+            recipients_on_frequency: vec![("Kutaisi Tower".to_string(), "ATC".to_string())],
+            is_intercom: false,
+        };
+        (PttDispatcher::new(runtime, world_model), radio_ctx)
+    }
+
+    #[test]
+    fn vosk_e2e_wav_to_dispatch_atc() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::ATC,
+            "atc_request_takeoff_24k",
+        );
+        let (dispatcher, radio_ctx) = build_dispatcher();
+        let outcome = run_async(dispatcher.dispatch(result, &radio_ctx));
+        // Without a live DCS connection the request will be blocked, but the
+        // pipeline must not panic and must return a terminal outcome.
+        assert!(
+            matches!(
+                outcome,
+                DispatchOutcome::Dispatched { .. }
+                    | DispatchOutcome::Error(_)
+                    | DispatchOutcome::NoMatch
+            ),
+            "expected Dispatched, Error, or NoMatch from e2e ATC pipeline, got: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn vosk_e2e_wav_to_dispatch_carrier() {
+        let Some(model_path) = model_path_if_available() else {
+            return;
+        };
+        let (mut orch, gm) = build_orchestrator(&model_path);
+        let result = recognize_wav(
+            &mut orch,
+            &gm,
+            RecipientClass::Carrier,
+            "carrier_request_inbound_24k",
+        );
+        let (dispatcher, mut radio_ctx) = build_dispatcher();
+        radio_ctx.frequency_mhz = Some(127.5);
+        radio_ctx.recipient = Some("Stennis".to_string());
+        radio_ctx.recipient_category = Some("Carrier".to_string());
+        radio_ctx.recipients_on_frequency =
+            vec![("Stennis".to_string(), "Carrier".to_string())];
+        let outcome = run_async(dispatcher.dispatch(result, &radio_ctx));
+        assert!(
+            matches!(
+                outcome,
+                DispatchOutcome::Dispatched { .. }
+                    | DispatchOutcome::Error(_)
+                    | DispatchOutcome::NoMatch
+            ),
+            "expected Dispatched, Error, or NoMatch from e2e Carrier pipeline, got: {outcome:?}"
         );
     }
 }

@@ -81,6 +81,7 @@
 - What is the architecture of the speech pipeline? → [src/core/speech/architecture.md](src/core/speech/architecture.md)
 - Where is the speech actor (PTT entry point)? → [src/core/speech/actor.rs](src/core/speech/actor.rs)
 - Where is the ToolRequest dispatch helper? → [src/core/speech/dispatch.rs](src/core/speech/dispatch.rs)
+- Where is the PTT dispatch orchestrator? → [src/core/speech/ptt_dispatcher.rs](src/core/speech/ptt_dispatcher.rs) (PttDispatcher, high-level RecognitionResult → DispatchOutcome)
 - Where is the RadioContext / resolve_radio_context? → [src/core/world_model/mod.rs](src/core/world_model/mod.rs) (RadioContext struct + resolve method)
 - Where is the structured command parser? → [src/core/speech/command_parser.rs](src/core/speech/command_parser.rs)
 - Where is numbered callsign normalization implemented? → [src/core/speech/callsign.rs](src/core/speech/callsign.rs)

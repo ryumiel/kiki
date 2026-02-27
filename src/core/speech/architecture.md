@@ -21,12 +21,12 @@ PTT Release → SpeechHandle.release()
      ↓
 RecognitionOrchestrator.on_ptt_release() → end_session() → RecognitionResult
      ↓
-Outcome? (dispatched in UI layer via dispatch_tool_request from speech::dispatch)
+Outcome? (dispatched in core via PttDispatcher::dispatch from speech::ptt_dispatcher)
      ├→ Intent/Parameter/Structured → CommandParser → StructuredCommand
      │    ↓
      │    RecipientResolver.resolve(token) → RecipientClass
      │    ↓
-     │    dispatch_tool_request() → ToolRequest → VAICOM Intent Execution
+     │    PttDispatcher::dispatch() → dispatch_tool_request() → ToolRequest → VAICOM Intent Execution
      └→ Unknown/Timeout/Error → send_fallback(audio_24k, FallbackContext) → Agent Service
 ```
 
@@ -47,11 +47,13 @@ Current backend control APIs (`start_session`, `swap_grammar`, `partial_result`,
 
 - **press(radio_ctx)**: Extracts `RecipientClass` from radio context, builds dynamic session config via `radio_session::build_radio_session_start_config()`, initializes a new orchestrator session. Returns `PttPressOutcome::SessionStarted` or error.
 - **push_audio_chunk_24k(samples)**: Bounded `try_send` enqueue for callback-rate audio ingestion.
-- **release()**: Finalizes orchestrator session, returns `RecognitionResult`. The caller (UI layer) handles dispatch via `speech::dispatch::dispatch_tool_request()`.
+- **release()**: Finalizes orchestrator session, returns `RecognitionResult`. The caller (UI layer) handles dispatch via speech::ptt_dispatcher::PttDispatcher.
 
 ## Dispatch Layer
 
-`dispatch.rs` provides `dispatch_tool_request()` which encapsulates ToolRequest construction and execution:
+`ptt_dispatcher.rs` provides `PttDispatcher::dispatch()` which is the high-level dispatch orchestrator. It accepts a `RecognitionResult` + `RadioContext`, builds the dispatch payload, handles ambiguous recipients, and calls `dispatch_tool_request()` internally. Returns high-level `DispatchOutcome` enum: `Dispatched { intent_id }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
+
+`dispatch.rs` provides the low-level `dispatch_tool_request()` which encapsulates ToolRequest construction and execution:
 
 - Constructs `ToolRequest` with `CONTRACT_VERSION`
 - Calls `CoreRuntime::process_tool_request()`
@@ -97,7 +99,7 @@ When an intent is recognized (especially for parameterized or structured command
    - Primary role: post-recognition token resolution in CommandParser
    - Fallback role: grammar prefix classification when primary context-derived map does not match
 
-3. **Dispatch** — `dispatch_tool_request()` (in `speech/dispatch.rs`) constructs a `ToolRequest` payload with all parsed fields and dispatches via the core runtime.
+3. **Dispatch** — `PttDispatcher::dispatch()` (in `speech/ptt_dispatcher.rs`) constructs the dispatch payload and calls `dispatch_tool_request()` internally to execute via the core runtime.
 
 For detailed design and examples, see [docs/design/structured-commands.md](../../../docs/design/structured-commands.md).
 
@@ -107,7 +109,8 @@ For detailed design and examples, see [docs/design/structured-commands.md](../..
 - `SpeechHandle` / `run_actor()` — Production PTT entry point; owns orchestrator directly on a dedicated actor task
 - `RecognitionOrchestrator` — Session lifecycle, audio buffering, and Vosk integration
 - `RecognizerBackend` trait + `VoskInProcess` — Speech recognition engine abstraction
-- `dispatch_tool_request()` — ToolRequest construction and dispatch helper (in `dispatch.rs`)
+- `PttDispatcher` — High-level dispatch orchestrator (in `ptt_dispatcher.rs`): `RecognitionResult` → payload → `dispatch_tool_request()`
+- `dispatch_tool_request()` — Low-level ToolRequest construction and dispatch helper (in `dispatch.rs`)
 
 **Audio Processing:**
 - `AudioDualBuffer` — Ring buffer (24 kHz) + processing buffer (16 kHz resampled)
@@ -126,7 +129,8 @@ For detailed design and examples, see [docs/design/structured-commands.md](../..
 **Outcome Types:**
 - `PttPressOutcome::SessionStarted { recipient_class }` — Session successfully started (defined in `speech::mod`)
 - `PttPressOutcome::UnmappedCategory { category }` — Radio context category not recognized
-- `DispatchOutcome { intent_id, executed, blocked_reason }` — Result of ToolRequest dispatch (defined in `speech::dispatch`)
+- `ptt_dispatcher::DispatchOutcome` enum — High-level dispatch result: `Dispatched { intent_id }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)` (defined in `speech::ptt_dispatcher`)
+- `DispatchOutcome { intent_id, executed, blocked_reason }` — Result of low-level ToolRequest dispatch (defined in `speech::dispatch`)
 - `RecognitionResult` enum: `Dispatched(intent_id)`, `DispatchedWithParameter { intent_id, parameter }`, `DispatchedStructured { intent_id, resolved_class, command }`, `Fallback`, `Error(String)`
 
 ## Separability Boundary

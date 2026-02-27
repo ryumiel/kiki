@@ -13,6 +13,10 @@ Local speech recognition engine for DCS communication intent detection. This mod
 - `push_audio_chunk_24k(samples)` — Feed audio into the active session (bounded `try_send`)
 - `is_session_active()` → `bool` — Check if a recognition session is running
 
+**`PttDispatcher`** (`ptt_dispatcher.rs`) — High-level dispatch orchestrator:
+- `new(core_runtime, world_model)` — Create dispatcher with runtime and world model handles
+- `dispatch(result, radio_context)` → `DispatchOutcome` — Dispatch a recognition result through the tool request pipeline
+
 **`dispatch_tool_request()`** (`dispatch.rs`) — ToolRequest construction and dispatch:
 - Takes `&mut CoreRuntime`, `&ToolValidationContext`, intent_id, payload
 - Returns `DispatchOutcome { intent_id, executed, blocked_reason }`
@@ -29,7 +33,8 @@ Local speech recognition engine for DCS communication intent detection. This mod
 ## Key Types
 
 - **`PttPressOutcome`** — Result of PTT press: `SessionStarted { recipient_class }`, `UnmappedCategory { category }`, `Error(String)`. Defined in `speech::mod`.
-- **`DispatchOutcome`** — Result of ToolRequest dispatch: `{ intent_id, executed, blocked_reason }`. Defined in `speech::dispatch`.
+- **`ptt_dispatcher::DispatchOutcome`** — High-level dispatch result: `Dispatched { intent_id }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
+- **`DispatchOutcome`** — Result of low-level ToolRequest dispatch: `{ intent_id, executed, blocked_reason }`. Defined in `speech::dispatch`.
 - **`RadioContext`** — Radio state and context from `world_model.rs`, used for recipient resolution.
 - **`RecipientClass`** — Classification for grammar selection: ATC, Carrier, AWACS, Tanker, Flight, GroundCrew, JTAC, Jester.
 - **`ParsedCommand`** — Output of `CommandParser` with recipient, sender, cue, command phrase, and appendices.
@@ -45,7 +50,7 @@ The module implements a layered architecture:
 **Actor Layer** (`SpeechHandle` / `run_actor()`) — Production PTT coordination:
 - Translates PTT press/release events into session lifecycle management
 - Resolves `RadioContext` to `RecipientClass` for grammar selection via `radio_session.rs`
-- Returns `RecognitionResult` to caller; dispatch handled by `speech::dispatch`
+- Returns `RecognitionResult` to caller; dispatch handled by speech::ptt_dispatcher (PttDispatcher)
 
 **Orchestration Layer** (`RecognitionOrchestrator`) — Audio processing:
 1. **Ingress**: Raw 24 kHz audio is captured and stored in a ring buffer for potential fallback.
@@ -61,6 +66,7 @@ For structured command design details, see [docs/design/structured-commands.md](
 ## Sub-modules
 
 - **`actor`** — `SpeechHandle` / `run_actor()`, production PTT entry point
+- **`ptt_dispatcher`** — `PttDispatcher`, high-level dispatch orchestrator (RecognitionResult → DispatchOutcome)
 - **`dispatch`** — `dispatch_tool_request()` and `DispatchOutcome`, ToolRequest construction
 - **`radio_session`** — `build_radio_session_start_config()`, dynamic structured grammar session setup
 - **`orchestrator`** — `RecognitionOrchestrator`, session and audio lifecycle management

@@ -12,16 +12,13 @@ use crate::SessionOwner;
 use naval_aviation_core::{
     speech::{
         actor::SpeechHandle,
-        dispatch::dispatch_tool_request,
-        orchestrator::RecognitionResult,
+        ptt_dispatcher::PttDispatcher,
         PttPressOutcome,
-        structured_payload::build_structured_payload,
     },
     world_model::{ActiveTx, WorldModel},
     CoreRuntime,
 };
 use parking_lot::Mutex;
-use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
 use super::channel::{PttChannelContext, RecipientType};
@@ -49,6 +46,7 @@ pub(crate) struct PttEventLoopContext {
 /// listener.
 pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
     let ptt_events = ctx.ptt_handler.get_event_rx();
+    let dispatcher = PttDispatcher::new(ctx.core_runtime.clone(), ctx.world_model.clone());
 
     loop {
         let (event, drained_count, recv_wait) = {
@@ -91,7 +89,7 @@ pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
                 handle_ptt_pressed(&ctx, channel).await;
             }
             PttEvent::Released(channel) => {
-                handle_ptt_released(&ctx, channel).await;
+                handle_ptt_released(&ctx, &dispatcher, channel).await;
             }
         }
     }
@@ -365,7 +363,7 @@ async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot) {
 
 // ── Release handling ────────────────────────────────────────────────────────
 
-async fn handle_ptt_released(ctx: &PttEventLoopContext, channel: PttTxSlot) {
+async fn handle_ptt_released(ctx: &PttEventLoopContext, dispatcher: &PttDispatcher, channel: PttTxSlot) {
     log::info!(
         "[{}] PTT Released: begin channel={:?}",
         utc_timestamp_ms(),
@@ -395,9 +393,8 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, channel: PttTxSlot) {
             let model: tokio::sync::RwLockReadGuard<'_, WorldModel> =
                 ctx.world_model.read().await;
             let rctx = model.resolve_radio_context(radio_index);
-            let vctx = model.validation_context();
             drop(model);
-            Some((rctx, vctx))
+            Some(rctx)
         }
         PttTxSlot::TX4 => {
             // SystemAgent: skip Vosk recognition
@@ -405,7 +402,7 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, channel: PttTxSlot) {
         }
     };
 
-    if let Some((ref rctx, _)) = release_ctx {
+    if let Some(ref rctx) = release_ctx {
         log::info!(
             "[{}] PTT Released: context resolved channel={:?} freq={}",
             utc_timestamp_ms(),
@@ -416,86 +413,14 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, channel: PttTxSlot) {
         );
     }
 
-    if let Some((radio_ctx, validation_ctx)) = release_ctx {
+    if let Some(radio_ctx) = release_ctx {
         let result = ctx.speech_handle.release().await;
-        match &result {
-            RecognitionResult::Dispatched { intent_id, .. }
-            | RecognitionResult::DispatchedWithParameter { intent_id, .. }
-            | RecognitionResult::DispatchedStructured { intent_id, .. } => {
-                let mut payload = serde_json::Map::new();
-                let mut skip_dispatch = false;
-                if let Some(recipient) = radio_ctx.recipient.as_ref() {
-                    payload.insert("recipient".to_string(), json!(recipient));
-                }
-
-                match &result {
-                    RecognitionResult::DispatchedWithParameter { parameter, .. } => {
-                        payload.insert("parameter".to_string(), json!(parameter));
-                    }
-                    RecognitionResult::DispatchedStructured {
-                        resolved_class,
-                        command,
-                        ..
-                    } => {
-                        let structured_payload =
-                            build_structured_payload(&radio_ctx, *resolved_class, command);
-                        if structured_payload.recipient_ambiguous
-                            && radio_ctx.recipients_on_frequency.len() > 1
-                        {
-                            log::info!(
-                                "[{}] Vosk structured recipient ambiguous; routing to fallback",
-                                utc_timestamp_ms()
-                            );
-                            skip_dispatch = true;
-                        }
-                        payload.extend(structured_payload.payload);
-                    }
-                    _ => {}
-                }
-
-                if !skip_dispatch {
-                    let dispatch_payload = if payload.is_empty() {
-                        None
-                    } else {
-                        Some(serde_json::Value::Object(payload))
-                    };
-
-                    let mut runtime: tokio::sync::RwLockWriteGuard<'_, CoreRuntime> =
-                        ctx.core_runtime.write().await;
-                    let outcome = dispatch_tool_request(
-                        &mut runtime,
-                        &validation_ctx,
-                        intent_id.clone(),
-                        dispatch_payload,
-                    );
-                    drop(runtime);
-
-                    if outcome.executed {
-                        log::info!(
-                            "[{}] Vosk dispatched: {intent_id}",
-                            utc_timestamp_ms()
-                        );
-                    } else {
-                        log::warn!(
-                            "[{}] Vosk blocked: {intent_id} ({:?})",
-                            utc_timestamp_ms(),
-                            outcome.blocked_reason
-                        );
-                    }
-                } else {
-                    log::info!(
-                        "[{}] Vosk structured dispatch skipped due to ambiguous recipient",
-                        utc_timestamp_ms()
-                    );
-                }
-            }
-            RecognitionResult::Fallback => {
-                log::info!("[{}] Vosk fallback triggered", utc_timestamp_ms());
-            }
-            RecognitionResult::Error(msg) => {
-                log::warn!("[{}] Vosk error: {msg}", utc_timestamp_ms());
-            }
-        }
+        let outcome = dispatcher.dispatch(result, &radio_ctx).await;
+        log::info!(
+            "[{}] PTT dispatch outcome: {:?}",
+            utc_timestamp_ms(),
+            outcome
+        );
     }
 
     let previous_active_tx = *ctx.active_tx_tx.borrow();
