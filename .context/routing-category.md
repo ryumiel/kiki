@@ -13,7 +13,7 @@ The system uses `RoutingCategory` as the single source of truth for intent routi
 
 ## Definition
 
-Located in: `src/core/intents/catalog.rs`
+Located in: `src/core/routing.rs`
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,7 +46,7 @@ pub enum RoutingCategory {
 
 ## Where It Lives
 
-- **Definition**: `src/core/intents/catalog.rs`
+- **Definition**: `src/core/routing.rs`
 - **Intent entries**: `IntentEntry.routing_category` field (type `Option<RoutingCategory>`)
 - **Intent definitions**: JSON files in `intent_definitions/` directory use the `category` field (normalized to `RoutingCategory` at runtime)
 
@@ -133,7 +133,7 @@ pub fn is_compatible_with_reccat(&self, reccat: &str) -> bool {
 
 **Do not confuse `RoutingCategory` with `RecipientClass`.**
 
-- **`RoutingCategory`** (in `src/core/intents/catalog.rs`): Determines which recipients can execute an intent. Used for radio validation, VAICOM routing, and intent gating.
+- **`RoutingCategory`** (in `src/core/routing.rs`): Determines which recipients can execute an intent. Used for radio validation, VAICOM routing, and intent gating.
 - **`RecipientClass`** (in `src/core/speech/mod.rs`): Determines which recipient tokens appear in speech grammar. Pure grammar generation concern, unrelated to validation.
 
 A single `RoutingCategory` may map to multiple `RecipientClass` variants (e.g., `RoutingCategory::Wingman` → `RecipientClass::Flight`), or vice versa. They serve different purposes.

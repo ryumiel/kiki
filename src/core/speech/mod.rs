@@ -19,6 +19,7 @@ pub mod radio_session;
 pub mod recipient_resolver;
 pub mod resampler;
 pub mod structured_payload;
+pub mod universal_resolver;
 pub mod worker;
 
 #[cfg(test)]
@@ -435,8 +436,18 @@ mod tests {
     fn test_from_category_unknown_returns_none() {
         assert_eq!(RecipientClass::from_category("Unknown"), None);
         assert_eq!(RecipientClass::from_category(""), None);
-        assert_eq!(RecipientClass::from_category("atc"), None);
-        assert_eq!(RecipientClass::from_category("FLIGHT"), None);
+    }
+
+    #[test]
+    fn test_from_category_case_insensitive() {
+        assert_eq!(RecipientClass::from_category("atc"), Some(RecipientClass::ATC));
+        assert_eq!(RecipientClass::from_category("ATC"), Some(RecipientClass::ATC));
+        assert_eq!(RecipientClass::from_category("Atc"), Some(RecipientClass::ATC));
+        assert_eq!(RecipientClass::from_category("FLIGHT"), Some(RecipientClass::Flight));
+        assert_eq!(RecipientClass::from_category("flight"), Some(RecipientClass::Flight));
+        assert_eq!(RecipientClass::from_category("jtac"), Some(RecipientClass::JTAC));
+        assert_eq!(RecipientClass::from_category("Jtac"), Some(RecipientClass::JTAC));
+        assert_eq!(RecipientClass::from_category("JTAC"), Some(RecipientClass::JTAC));
     }
 
     #[test]

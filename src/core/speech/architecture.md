@@ -55,9 +55,9 @@ Current backend control APIs (`start_session`, `swap_grammar`, `partial_result`,
 
 `dispatch.rs` provides the low-level `dispatch_tool_request()` which encapsulates ToolRequest construction and execution:
 
-- Constructs `ToolRequest` with `CONTRACT_VERSION`
+- Constructs `ToolRequest` with `CONTRACT_VERSION` and caller-supplied `context_id: &str`
 - Calls `CoreRuntime::process_tool_request()`
-- Returns `DispatchOutcome { intent_id, executed, blocked_reason }`
+- Returns `ToolDispatchResult { intent_id, executed, blocked_reason }`
 
 This keeps business logic in `src/core/` while the UI layer handles only lock acquisition and logging.
 
@@ -111,6 +111,7 @@ For detailed design and examples, see [docs/design/structured-commands.md](../..
 - `RecognizerBackend` trait + `VoskInProcess` — Speech recognition engine abstraction
 - `PttDispatcher` — High-level dispatch orchestrator (in `ptt_dispatcher.rs`): `RecognitionResult` → payload → `dispatch_tool_request()`
 - `dispatch_tool_request()` — Low-level ToolRequest construction and dispatch helper (in `dispatch.rs`)
+- `UniversalResolver` — Standalone transcript resolution: recipient + intent matching without full PTT pipeline (in `universal_resolver.rs`)
 
 **Audio Processing:**
 - `AudioDualBuffer` — Ring buffer (24 kHz) + processing buffer (16 kHz resampled)
@@ -130,7 +131,7 @@ For detailed design and examples, see [docs/design/structured-commands.md](../..
 - `PttPressOutcome::SessionStarted { recipient_class }` — Session successfully started (defined in `speech::mod`)
 - `PttPressOutcome::UnmappedCategory { category }` — Radio context category not recognized
 - `ptt_dispatcher::DispatchOutcome` enum — High-level dispatch result: `Dispatched { intent_id }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)` (defined in `speech::ptt_dispatcher`)
-- `DispatchOutcome { intent_id, executed, blocked_reason }` — Result of low-level ToolRequest dispatch (defined in `speech::dispatch`)
+- `ToolDispatchResult { intent_id, executed, blocked_reason }` — Result of low-level ToolRequest dispatch (defined in `speech::dispatch`)
 - `RecognitionResult` enum: `Dispatched(intent_id)`, `DispatchedWithParameter { intent_id, parameter }`, `DispatchedStructured { intent_id, resolved_class, command }`, `Fallback`, `Error(String)`
 
 ## Separability Boundary

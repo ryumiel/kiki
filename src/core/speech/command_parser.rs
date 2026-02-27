@@ -718,3 +718,117 @@ mod tests {
         assert!(cfg.slot_introducers.iter().any(|w| w == "with"));
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn arb_config() -> impl Strategy<Value = CommandParserConfig> {
+        let known_words = prop::collection::vec("[a-z]{2,8}", 0..=5);
+        let cue_words = prop::collection::vec("[a-z]{3,8}", 0..=4);
+        let slot_introducers = prop::collection::vec("[a-z]{2,8}", 0..=4);
+        (known_words, cue_words, slot_introducers, any::<bool>()).prop_map(
+            |(known, cues, slots, vspx)| CommandParserConfig {
+                known_recipients: known.clone(),
+                known_senders: known,
+                callsign_number_words: vec![
+                    "zero".to_string(),
+                    "one".to_string(),
+                    "two".to_string(),
+                    "three".to_string(),
+                    "four".to_string(),
+                    "five".to_string(),
+                    "six".to_string(),
+                    "seven".to_string(),
+                    "eight".to_string(),
+                    "nine".to_string(),
+                ],
+                vspx_mode: vspx,
+                cue_words: cues,
+                slot_introducers: slots,
+            },
+        )
+    }
+
+    proptest! {
+        /// parse_command never panics on arbitrary text input.
+        #[test]
+        fn parse_command_never_panics(text in "\\PC*", config in arb_config()) {
+            let _ = parse_command(&text, &config);
+        }
+
+        /// raw_text is always the lowercased, whitespace-collapsed form of input.
+        #[test]
+        fn raw_text_is_normalised_input(
+            text in "[a-zA-Z0-9 ]{0,50}",
+            config in arb_config(),
+        ) {
+            let cmd = parse_command(&text, &config);
+            let expected: String = text
+                .to_lowercase()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            prop_assert_eq!(&cmd.raw_text, &expected);
+        }
+
+        /// With no known recipients, recipient_token is always None.
+        #[test]
+        fn no_known_recipients_means_no_recipient_token(text in "[a-z ]{0,40}") {
+            let config = CommandParserConfig {
+                known_recipients: vec![],
+                known_senders: vec![],
+                callsign_number_words: vec![],
+                vspx_mode: true,
+                cue_words: vec![],
+                slot_introducers: vec![],
+            };
+            let cmd = parse_command(&text, &config);
+            prop_assert!(cmd.recipient_token.is_none());
+        }
+
+        /// command_phrase is a suffix of raw_text (possibly empty).
+        #[test]
+        fn command_phrase_is_suffix_of_raw_text(
+            text in "[a-z ]{0,50}",
+            config in arb_config(),
+        ) {
+            let cmd = parse_command(&text, &config);
+            let raw = &cmd.raw_text;
+            let phrase = &cmd.command_phrase;
+            prop_assert!(
+                raw.ends_with(phrase.as_str()) || phrase.is_empty(),
+                "raw_text={:?} does not end with command_phrase={:?}",
+                raw,
+                phrase
+            );
+        }
+
+        /// parse_appendices never panics on arbitrary text and introducers.
+        #[test]
+        fn parse_appendices_never_panics(
+            text in "\\PC*",
+            introducers in prop::collection::vec("[a-z]{2,8}", 0..=5),
+        ) {
+            let _ = parse_appendices(&text, &introducers);
+        }
+
+        /// Appendix introducers are always drawn from the supplied list.
+        #[test]
+        fn appendix_introducers_from_allowed_set(
+            text in "[a-z ]{0,60}",
+            introducers in prop::collection::vec("[a-z]{2,8}", 0..=5),
+        ) {
+            let apps = parse_appendices(&text, &introducers);
+            for app in &apps {
+                prop_assert!(
+                    introducers.contains(&app.introducer),
+                    "introducer {:?} not in allowed set {:?}",
+                    app.introducer,
+                    introducers
+                );
+            }
+        }
+    }
+}

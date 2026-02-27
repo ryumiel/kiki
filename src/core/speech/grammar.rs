@@ -9,16 +9,6 @@ use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::addressing_policy::UtteranceTemplate;
 use crate::core::speech::RecipientClass;
 
-const RECIPIENT_CLASSES: [RecipientClass; 8] = [
-    RecipientClass::ATC,
-    RecipientClass::Carrier,
-    RecipientClass::AWACS,
-    RecipientClass::Tanker,
-    RecipientClass::Flight,
-    RecipientClass::GroundCrew,
-    RecipientClass::Jester,
-    RecipientClass::JTAC,
-];
 
 /// Grammar token lists loaded from `_grammar_tokens.json`.
 ///
@@ -173,9 +163,9 @@ impl GrammarManager {
     ///
     /// Useful for tests or when the tokens are loaded from a non-default path.
     pub fn from_catalog_with_tokens(catalog: &IntentCatalog, tokens: GrammarTokens) -> Self {
-        let mut grammar_by_class = HashMap::with_capacity(RECIPIENT_CLASSES.len());
+        let mut grammar_by_class = HashMap::with_capacity(RecipientClass::all_classes().len());
 
-        for class in RECIPIENT_CLASSES {
+        for class in RecipientClass::all_classes() {
             let mut phrases_with_unk: Vec<String> = catalog
                 .get_grammar_phrases(class)
                 .iter()
@@ -189,7 +179,7 @@ impl GrammarManager {
         }
 
         let mut parameter_grammars = HashMap::new();
-        for class in RECIPIENT_CLASSES {
+        for class in RecipientClass::all_classes() {
             for entry in catalog.intents_for_class(class) {
                 if let Some(ref phrases) = entry.parameter_grammar {
                     let grammar_json = serde_json::to_string(phrases)
@@ -201,7 +191,7 @@ impl GrammarManager {
 
         // Cache the per-class phrase lists for later universal grammar builds.
         let mut catalog_phrases = HashMap::new();
-        for class in RECIPIENT_CLASSES {
+        for class in RecipientClass::all_classes() {
             let phrases = catalog
                 .get_grammar_phrases(class)
                 .iter()
@@ -247,7 +237,7 @@ impl GrammarManager {
         };
 
         // All per-class intent phrases
-        for class in RECIPIENT_CLASSES {
+        for class in RecipientClass::all_classes() {
             if let Some(class_phrases) = catalog_phrases.get(&class) {
                 for phrase in class_phrases {
                     add(phrase);
@@ -388,7 +378,7 @@ mod tests {
     fn grammar_for_every_class_contains_unk_token() {
         let manager = create_manager();
 
-        for class in RECIPIENT_CLASSES {
+        for class in RecipientClass::all_classes() {
             let phrases = parse_grammar(&manager, class);
             assert!(
                 phrases.iter().any(|phrase| phrase == "[unk]"),
@@ -402,7 +392,7 @@ mod tests {
     fn grammar_phrases_are_all_lowercase() {
         let manager = create_manager();
 
-        for class in RECIPIENT_CLASSES {
+        for class in RecipientClass::all_classes() {
             let phrases = parse_grammar(&manager, class);
             for phrase in phrases {
                 assert_eq!(
@@ -464,7 +454,7 @@ mod tests {
     fn grammar_json_parses_as_vec_string_for_all_classes() {
         let manager = create_manager();
 
-        for class in RECIPIENT_CLASSES {
+        for class in RecipientClass::all_classes() {
             let parsed: Vec<String> = serde_json::from_str(manager.get_grammar_json(class))
                 .expect("grammar_json should parse");
             assert!(
@@ -650,7 +640,7 @@ mod tests {
         let universal_set: std::collections::HashSet<&str> =
             parsed.iter().map(String::as_str).collect();
 
-        for class in RECIPIENT_CLASSES {
+        for class in RecipientClass::all_classes() {
             let class_phrases = parse_grammar(&manager, class);
             for phrase in &class_phrases {
                 if phrase == "[unk]" {
@@ -687,7 +677,7 @@ mod tests {
             .into_iter()
             .collect();
 
-        for class in RECIPIENT_CLASSES {
+        for class in RecipientClass::all_classes() {
             let class_phrases = parse_grammar(&manager, class);
             for phrase in class_phrases {
                 assert!(
@@ -705,7 +695,7 @@ mod tests {
         let manager = create_manager();
         let universal_len = parse_universal(&manager).len();
 
-        for class in RECIPIENT_CLASSES {
+        for class in RecipientClass::all_classes() {
             let class_len = parse_grammar(&manager, class).len();
             assert!(
                 universal_len >= class_len,

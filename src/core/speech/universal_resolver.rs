@@ -1,0 +1,293 @@
+//! Universal-grammar recipient and intent resolver.
+//!
+//! [`UniversalResolver`] encapsulates the logic for parsing a raw transcript
+//! into a structured command, resolving the recipient class, and performing a
+//! greedy-stem catalog match.  It is extracted from
+//! [`RecognitionOrchestrator`](super::orchestrator::RecognitionOrchestrator)
+//! so that the resolution logic can be tested independently of the full
+//! session lifecycle.
+
+use std::sync::Arc;
+
+use crate::core::intents::catalog::IntentCatalog;
+use crate::core::speech::command_parser::{parse_command, CommandParserConfig, StructuredCommand};
+use crate::core::speech::grammar::GrammarManager;
+use crate::core::speech::recipient_resolver::RecipientResolver;
+use crate::core::speech::RecipientClass;
+
+/// The outcome of a [`UniversalResolver::resolve`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UniversalResolveResult {
+    /// An intent was matched and the recipient class was determined.
+    Resolved {
+        intent_id: String,
+        resolved_class: RecipientClass,
+        command: Box<StructuredCommand>,
+    },
+    /// The transcript had no explicit recipient token and
+    /// `require_explicit_recipient` was `true`.
+    NoExplicitRecipient,
+    /// No catalog intent matched the transcript.
+    NoMatch,
+}
+
+/// Resolves universal-grammar transcripts into intents.
+///
+/// Holds a [`RecipientResolver`] for token→class lookups and an
+/// [`Arc<IntentCatalog>`] for catalog phrase matching.  Both are cheap to
+/// clone because the catalog is reference-counted.
+pub struct UniversalResolver {
+    recipient_resolver: RecipientResolver,
+    catalog: Arc<IntentCatalog>,
+}
+
+impl UniversalResolver {
+    /// Create a new resolver from a pre-loaded [`RecipientResolver`] and catalog.
+    pub fn new(recipient_resolver: RecipientResolver, catalog: Arc<IntentCatalog>) -> Self {
+        Self {
+            recipient_resolver,
+            catalog,
+        }
+    }
+
+    /// Access the underlying recipient resolver for token lookups.
+    pub fn recipient_resolver(&self) -> &RecipientResolver {
+        &self.recipient_resolver
+    }
+
+    /// Parse `raw_text`, resolve the recipient class, and find the best
+    /// matching catalog intent.
+    ///
+    /// When `parser_config` is `None` a default config is built from
+    /// `recipient_resolver` and `grammar_manager` (mirrors the behaviour
+    /// previously inlined in `orchestrator::finalize_universal`).
+    ///
+    /// Returns [`UniversalResolveResult::NoExplicitRecipient`] when
+    /// `require_explicit_recipient` is `true` and the parser found no
+    /// recipient token.  Returns [`UniversalResolveResult::NoMatch`] when no
+    /// catalog intent matches.
+    pub fn resolve(
+        &self,
+        raw_text: &str,
+        fallback_class: RecipientClass,
+        parser_config: Option<CommandParserConfig>,
+        grammar_manager: &GrammarManager,
+        require_explicit_recipient: bool,
+    ) -> UniversalResolveResult {
+        let cfg = parser_config.unwrap_or_else(|| CommandParserConfig {
+            known_recipients: self.recipient_resolver.all_tokens(),
+            known_senders: Vec::new(),
+            callsign_number_words: grammar_manager.tokens().number_words.clone(),
+            vspx_mode: true,
+            cue_words: grammar_manager.tokens().cue_words.clone(),
+            slot_introducers: grammar_manager.tokens().slot_introducers.clone(),
+        });
+
+        let cmd = parse_command(raw_text, &cfg);
+
+        if require_explicit_recipient && cmd.recipient_token.is_none() {
+            return UniversalResolveResult::NoExplicitRecipient;
+        }
+
+        // Determine recipient class: try parsed token, fall back to session class.
+        let resolved_class = cmd
+            .recipient_token
+            .as_deref()
+            .and_then(|tok| self.recipient_resolver.resolve(tok))
+            .unwrap_or(fallback_class);
+
+        // Greedy-stem matching on the command_phrase.
+        if let Some(intent_id) = self.greedy_stem_match(resolved_class, &cmd.command_phrase) {
+            return UniversalResolveResult::Resolved {
+                intent_id,
+                resolved_class,
+                command: Box::new(cmd),
+            };
+        }
+
+        // Also try the raw_text directly against the resolved class catalog.
+        if let Some(intent_id) = self.catalog.resolve_phrase(resolved_class, raw_text) {
+            return UniversalResolveResult::Resolved {
+                intent_id: intent_id.to_string(),
+                resolved_class,
+                command: Box::new(cmd),
+            };
+        }
+
+        UniversalResolveResult::NoMatch
+    }
+
+    /// Greedy-stem intent matching.
+    ///
+    /// Tries the full `phrase` against the catalog, then removes the last word
+    /// one at a time until either a match is found or the minimum word count is
+    /// reached.  Returns the first matching intent ID.
+    ///
+    /// A minimum of 2 words is required when the phrase contains multiple words,
+    /// preventing single-word false positives caused by greedy truncation.
+    /// Single-word phrases are still tried as-is (exact match only).
+    pub fn greedy_stem_match(&self, class: RecipientClass, phrase: &str) -> Option<String> {
+        let words: Vec<&str> = phrase.split_whitespace().collect();
+        let n = words.len();
+        let min_words = 2.min(n);
+        for end in (min_words..=n).rev() {
+            let candidate = words[..end].join(" ");
+            if let Some(id) = self.catalog.resolve_phrase(class, &candidate) {
+                return Some(id.to_string());
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+    use crate::core::intents::catalog::IntentCatalog;
+    use crate::core::speech::grammar::{GrammarManager, GrammarTokens};
+    use crate::core::speech::recipient_resolver::RecipientResolver;
+    use crate::core::speech::RecipientClass;
+
+    static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn unique_test_dir() -> PathBuf {
+        let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::SeqCst);
+        std::env::temp_dir().join(format!("universal_resolver_test_{id}"))
+    }
+
+    fn make_test_catalog() -> Arc<IntentCatalog> {
+        let dir = unique_test_dir();
+        fs::create_dir_all(&dir).expect("create temp intent dir");
+
+        fs::write(
+            dir.join("atc.json"),
+            r#"{
+  "recipient_class": "ATC",
+  "intents": [
+    {
+      "id": "COMMS.ATC_REQUEST_TAKEOFF",
+      "description": "request takeoff",
+      "phrases": ["request takeoff"],
+      "vaicom_slug": "wMsgLeaderRequestTakeOff"
+    }
+  ]
+}"#,
+        )
+        .expect("write atc.json");
+
+        let catalog = Arc::new(IntentCatalog::load(&dir).expect("load catalog"));
+        let _ = fs::remove_dir_all(&dir);
+        catalog
+    }
+
+    fn make_atc_resolver() -> RecipientResolver {
+        let mut role_tokens = HashMap::new();
+        role_tokens.insert("tower".to_string(), RecipientClass::ATC);
+        let mut class_keywords = HashMap::new();
+        class_keywords.insert("atc".to_string(), RecipientClass::ATC);
+        RecipientResolver::from_maps(
+            HashMap::new(),
+            role_tokens,
+            HashMap::new(),
+            class_keywords,
+        )
+    }
+
+    fn make_minimal_grammar_manager(catalog: &Arc<IntentCatalog>) -> GrammarManager {
+        let tokens = GrammarTokens {
+            // "request" must NOT be a cue word here — cue words are consumed
+            // before the command phrase, which would strip "request" from
+            // "request takeoff" and prevent catalog matching.
+            cue_words: vec!["engage".to_string(), "attack".to_string()],
+            slot_introducers: vec!["with".to_string(), "from".to_string()],
+            number_words: vec!["one".to_string(), "two".to_string()],
+            recipient_role_tokens: vec!["tower".to_string()],
+            recipient_nickname_tokens: vec![],
+            known_callsigns: vec![],
+        };
+        GrammarManager::from_catalog_with_tokens(catalog, tokens)
+    }
+
+    #[test]
+    fn resolve_with_explicit_recipient_returns_resolved() {
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let gm = make_minimal_grammar_manager(&catalog);
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        let result = ur.resolve("tower request takeoff", RecipientClass::ATC, None, &gm, false);
+        match result {
+            UniversalResolveResult::Resolved { intent_id, resolved_class, .. } => {
+                assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
+                assert_eq!(resolved_class, RecipientClass::ATC);
+            }
+            other => panic!("Expected Resolved, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn resolve_no_explicit_recipient_uses_fallback_class() {
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let gm = make_minimal_grammar_manager(&catalog);
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        let result = ur.resolve("request takeoff", RecipientClass::ATC, None, &gm, false);
+        match result {
+            UniversalResolveResult::Resolved { intent_id, resolved_class, .. } => {
+                assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
+                assert_eq!(resolved_class, RecipientClass::ATC);
+            }
+            other => panic!("Expected Resolved, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn resolve_require_explicit_recipient_returns_no_explicit_recipient() {
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let gm = make_minimal_grammar_manager(&catalog);
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        let result = ur.resolve("request takeoff", RecipientClass::ATC, None, &gm, true);
+        assert_eq!(result, UniversalResolveResult::NoExplicitRecipient);
+    }
+
+    #[test]
+    fn resolve_unknown_phrase_returns_no_match() {
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let gm = make_minimal_grammar_manager(&catalog);
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        let result = ur.resolve("tower xyzzy frobnicate", RecipientClass::ATC, None, &gm, false);
+        assert_eq!(result, UniversalResolveResult::NoMatch);
+    }
+
+    #[test]
+    fn greedy_stem_match_finds_prefix() {
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        // "request takeoff extra words" — should still find "request takeoff"
+        let result = ur.greedy_stem_match(RecipientClass::ATC, "request takeoff extra words");
+        assert_eq!(result, Some("COMMS.ATC_REQUEST_TAKEOFF".to_string()));
+    }
+
+    #[test]
+    fn greedy_stem_match_no_match_returns_none() {
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        let result = ur.greedy_stem_match(RecipientClass::ATC, "completely unknown phrase");
+        assert!(result.is_none());
+    }
+}

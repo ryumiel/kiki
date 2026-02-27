@@ -7,9 +7,10 @@ use uuid::Uuid;
 
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::audio_buffer::AudioDualBuffer;
-use crate::core::speech::command_parser::{parse_command, CommandParserConfig, StructuredCommand};
+use crate::core::speech::command_parser::{CommandParserConfig, StructuredCommand};
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::recipient_resolver::RecipientResolver;
+use crate::core::speech::universal_resolver::{UniversalResolveResult, UniversalResolver};
 use crate::core::speech::{
     AudioChunk, FallbackContext, RecipientClass, RecognitionOutcome, RecognizerBackend,
     SessionConfig, SessionHandle,
@@ -89,8 +90,8 @@ pub struct RecognitionOrchestrator {
     fallback_tx: mpsc::Sender<FallbackRequest>,
     grammar_manager: Arc<GrammarManager>,
     active_session: Option<ActiveSession>,
-    /// Semantic resolver used in universal-grammar mode.
-    recipient_resolver: RecipientResolver,
+    /// Universal resolver used in universal-grammar mode.
+    universal_resolver: UniversalResolver,
     agent_fallback_enabled: bool,
     last_partial_text: Option<String>,
 }
@@ -102,13 +103,15 @@ impl RecognitionOrchestrator {
         fallback_tx: mpsc::Sender<FallbackRequest>,
         grammar_manager: Arc<GrammarManager>,
     ) -> Self {
+        let recipient_resolver = RecipientResolver::new();
+        let universal_resolver = UniversalResolver::new(recipient_resolver, Arc::clone(&catalog));
         Self {
             catalog,
             backend,
             fallback_tx,
             grammar_manager,
             active_session: None,
-            recipient_resolver: RecipientResolver::new(),
+            universal_resolver,
             agent_fallback_enabled: true,
             last_partial_text: None,
         }
@@ -125,13 +128,14 @@ impl RecognitionOrchestrator {
         grammar_manager: Arc<GrammarManager>,
         recipient_resolver: RecipientResolver,
     ) -> Self {
+        let universal_resolver = UniversalResolver::new(recipient_resolver, Arc::clone(&catalog));
         Self {
             catalog,
             backend,
             fallback_tx,
             grammar_manager,
             active_session: None,
-            recipient_resolver,
+            universal_resolver,
             agent_fallback_enabled: true,
             last_partial_text: None,
         }
@@ -151,12 +155,12 @@ impl RecognitionOrchestrator {
 
     /// Returns all known recipient tokens from the semantic resolver.
     pub fn recipient_tokens(&self) -> Vec<String> {
-        self.recipient_resolver.all_tokens()
+        self.universal_resolver.recipient_resolver().all_tokens()
     }
 
     /// Access the underlying recipient resolver for class-specific token lookups.
     pub fn resolver(&self) -> &RecipientResolver {
-        &self.recipient_resolver
+        self.universal_resolver.recipient_resolver()
     }
 
     pub async fn on_ptt_start_async(
@@ -535,12 +539,10 @@ impl RecognitionOrchestrator {
         }
     }
 
-    /// Universal-mode finalisation: parse the recipient from `raw_text`,
-    /// resolve to a [`RecipientClass`], then use greedy-stem matching to find
-    /// the best catalog intent for the intent body.
-    ///
-    /// Falls back to `fallback_class` when the recipient token cannot be
-    /// resolved, and sends audio to the fallback channel when no intent matches.
+    /// Universal-mode finalisation: delegates to [`UniversalResolver::resolve`],
+    /// then maps the result to a [`RecognitionResult`], sending audio to the
+    /// fallback channel when the resolver returns `NoExplicitRecipient` or
+    /// `NoMatch`.
     fn finalize_universal(
         &self,
         raw_text: &str,
@@ -550,79 +552,29 @@ impl RecognitionOrchestrator {
         parser_config: Option<CommandParserConfig>,
         require_explicit_recipient: bool,
     ) -> RecognitionResult {
-        let cfg = parser_config.unwrap_or_else(|| CommandParserConfig {
-            known_recipients: self.recipient_resolver.all_tokens(),
-            known_senders: Vec::new(),
-            callsign_number_words: self.grammar_manager.tokens().number_words.clone(),
-            vspx_mode: true,
-            cue_words: self.grammar_manager.tokens().cue_words.clone(),
-            slot_introducers: self.grammar_manager.tokens().slot_introducers.clone(),
-        });
-
-        let cmd = parse_command(raw_text, &cfg);
-
-        if require_explicit_recipient && cmd.recipient_token.is_none() {
-            if self.agent_fallback_enabled {
-                self.send_fallback(audio_buffer.drain_24k_buffer(), context);
-            }
-            return RecognitionResult::Fallback;
-        }
-
-        // Determine recipient class: try the parsed token, fall back to session class.
-        let resolved_class = cmd
-            .recipient_token
-            .as_deref()
-            .and_then(|tok| self.recipient_resolver.resolve(tok))
-            .unwrap_or(fallback_class);
-
-        // Greedy-stem matching on the command_phrase: try full phrase then
-        // progressively shorter prefixes until a catalog match is found.
-        if let Some(intent_id) = self.greedy_stem_match(resolved_class, &cmd.command_phrase) {
-            return RecognitionResult::DispatchedStructured {
+        match self.universal_resolver.resolve(
+            raw_text,
+            fallback_class,
+            parser_config,
+            &self.grammar_manager,
+            require_explicit_recipient,
+        ) {
+            UniversalResolveResult::Resolved {
                 intent_id,
                 resolved_class,
-                command: cmd,
-            };
-        }
-
-        // Also try the raw_text directly against the resolved class catalog
-        // (handles cases where there is no explicit recipient prefix).
-        if let Some(intent_id) = self.catalog.resolve_phrase(resolved_class, raw_text) {
-            return RecognitionResult::DispatchedStructured {
-                intent_id: intent_id.to_string(),
+                command,
+            } => RecognitionResult::DispatchedStructured {
+                intent_id,
                 resolved_class,
-                command: cmd,
-            };
-        }
-
-        // No match — send to fallback.
-        if self.agent_fallback_enabled {
-            self.send_fallback(audio_buffer.drain_24k_buffer(), context);
-        }
-        RecognitionResult::Fallback
-    }
-
-    /// Greedy-stem intent matching.
-    ///
-    /// Tries the full `phrase` against the catalog, then removes the last word
-    /// one at a time until either a match is found or the minimum word count is
-    /// reached. Returns the first matching intent ID.
-    ///
-    /// A minimum of 2 words is required when the phrase contains multiple words,
-    /// preventing single-word false positives caused by greedy truncation.
-    /// Single-word phrases are still tried as-is (exact match only).
-    fn greedy_stem_match(&self, class: RecipientClass, phrase: &str) -> Option<String> {
-        let words: Vec<&str> = phrase.split_whitespace().collect();
-        let n = words.len();
-        // Minimum 2 words to avoid single-word false positives from truncation
-        let min_words = 2.min(n);
-        for end in (min_words..=n).rev() {
-            let candidate = words[..end].join(" ");
-            if let Some(id) = self.catalog.resolve_phrase(class, &candidate) {
-                return Some(id.to_string());
+                command: *command,
+            },
+            UniversalResolveResult::NoExplicitRecipient | UniversalResolveResult::NoMatch => {
+                if self.agent_fallback_enabled {
+                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
+                }
+                RecognitionResult::Fallback
             }
         }
-        None
     }
 
     /// Finalise a two-stage parameter session, combining stage-1 intent with

@@ -37,6 +37,7 @@ impl RecipientResolver {
     ///
     /// Panics if the file is missing or malformed. Prefer [`try_new`](Self::try_new)
     /// when graceful error handling is needed.
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self::try_new().expect("failed to load recipient map from _recipient_map.json")
     }
@@ -124,12 +125,6 @@ impl RecipientResolver {
         tokens.sort_unstable();
         tokens.dedup();
         tokens
-    }
-}
-
-impl Default for RecipientResolver {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

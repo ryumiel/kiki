@@ -1,6 +1,6 @@
 use serde_json::{json, Map, Value};
 
-use crate::core::speech::callsign::{normalize_callsign, normalize_suffix_digits};
+use crate::core::speech::callsign::resolve_exact_recipient_callsign;
 use crate::core::speech::command_parser::StructuredCommand;
 use crate::core::speech::RecipientClass;
 use crate::core::world_model::RadioContext;
@@ -67,84 +67,6 @@ pub fn build_structured_payload(
     StructuredPayloadBuildResult {
         payload,
         recipient_ambiguous,
-    }
-}
-
-struct RecipientResolution {
-    callsign: Option<String>,
-    is_ambiguous: bool,
-}
-
-fn resolve_exact_recipient_callsign(
-    context: &RadioContext,
-    recipient_token: Option<&str>,
-    recipient_suffix: Option<&str>,
-) -> RecipientResolution {
-    let Some(token) = recipient_token else {
-        return RecipientResolution {
-            callsign: None,
-            is_ambiguous: false,
-        };
-    };
-
-    let token = token.trim().to_lowercase();
-    if token.is_empty() {
-        return RecipientResolution {
-            callsign: None,
-            is_ambiguous: false,
-        };
-    }
-
-    let mut base_matches = Vec::new();
-    let mut exact_suffix_matches = Vec::new();
-
-    let requested_suffix_digits = recipient_suffix
-        .map(normalize_suffix_digits)
-        .filter(|digits| !digits.is_empty());
-
-    for (callsign, _) in &context.recipients_on_frequency {
-        let normalized = normalize_callsign(callsign);
-        if normalized.base_token != token {
-            continue;
-        }
-
-        base_matches.push(callsign.clone());
-
-        if let Some(requested_digits) = requested_suffix_digits.as_deref() {
-            let candidate_digits = normalized
-                .suffix
-                .as_deref()
-                .map(normalize_suffix_digits)
-                .unwrap_or_default();
-            if candidate_digits == requested_digits {
-                exact_suffix_matches.push(callsign.clone());
-            }
-        }
-    }
-
-    if recipient_suffix.is_some() {
-        if exact_suffix_matches.len() == 1 {
-            return RecipientResolution {
-                callsign: exact_suffix_matches.into_iter().next(),
-                is_ambiguous: false,
-            };
-        }
-        return RecipientResolution {
-            callsign: None,
-            is_ambiguous: false,
-        };
-    }
-
-    if base_matches.len() == 1 {
-        RecipientResolution {
-            callsign: base_matches.into_iter().next(),
-            is_ambiguous: false,
-        }
-    } else {
-        RecipientResolution {
-            callsign: None,
-            is_ambiguous: base_matches.len() > 1,
-        }
     }
 }
 

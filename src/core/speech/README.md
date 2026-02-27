@@ -18,8 +18,8 @@ Local speech recognition engine for DCS communication intent detection. This mod
 - `dispatch(result, radio_context)` → `DispatchOutcome` — Dispatch a recognition result through the tool request pipeline
 
 **`dispatch_tool_request()`** (`dispatch.rs`) — ToolRequest construction and dispatch:
-- Takes `&mut CoreRuntime`, `&ToolValidationContext`, intent_id, payload
-- Returns `DispatchOutcome { intent_id, executed, blocked_reason }`
+- Takes `&mut CoreRuntime`, `&ToolValidationContext`, intent_id, payload, `context_id: &str`
+- Returns `ToolDispatchResult { intent_id, executed, blocked_reason }`
 
 **`RecognitionOrchestrator`** — Core orchestration layer for the speech pipeline:
 - `new()` — Create orchestrator with intent catalog and backend
@@ -34,7 +34,7 @@ Local speech recognition engine for DCS communication intent detection. This mod
 
 - **`PttPressOutcome`** — Result of PTT press: `SessionStarted { recipient_class }`, `UnmappedCategory { category }`, `Error(String)`. Defined in `speech::mod`.
 - **`ptt_dispatcher::DispatchOutcome`** — High-level dispatch result: `Dispatched { intent_id }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
-- **`DispatchOutcome`** — Result of low-level ToolRequest dispatch: `{ intent_id, executed, blocked_reason }`. Defined in `speech::dispatch`.
+- **`ToolDispatchResult`** — Result of low-level ToolRequest dispatch: `{ intent_id, executed, blocked_reason }`. Defined in `speech::dispatch`.
 - **`RadioContext`** — Radio state and context from `world_model.rs`, used for recipient resolution.
 - **`RecipientClass`** — Classification for grammar selection: ATC, Carrier, AWACS, Tanker, Flight, GroundCrew, JTAC, Jester.
 - **`ParsedCommand`** — Output of `CommandParser` with recipient, sender, cue, command phrase, and appendices.
@@ -67,7 +67,8 @@ For structured command design details, see [docs/design/structured-commands.md](
 
 - **`actor`** — `SpeechHandle` / `run_actor()`, production PTT entry point
 - **`ptt_dispatcher`** — `PttDispatcher`, high-level dispatch orchestrator (RecognitionResult → DispatchOutcome)
-- **`dispatch`** — `dispatch_tool_request()` and `DispatchOutcome`, ToolRequest construction
+- **`dispatch`** — `dispatch_tool_request()` and `ToolDispatchResult`, ToolRequest construction
+- **`universal_resolver`** — `UniversalResolver`, standalone transcript resolution (recipient + intent matching)
 - **`radio_session`** — `build_radio_session_start_config()`, dynamic structured grammar session setup
 - **`orchestrator`** — `RecognitionOrchestrator`, session and audio lifecycle management
 - **`command_parser`** — `CommandParser` and `StructuredCommand`, syntactic command decomposition

@@ -473,7 +473,8 @@ mod tests {
     #[test]
     fn test_parse_recipient_class_invalid() {
         assert!(parse_recipient_class("Unknown").is_err());
-        assert!(parse_recipient_class("atc").is_err());
+        // "atc" is now valid (from_category is case-insensitive since Task 1.3)
+        assert!(parse_recipient_class("atc").is_ok());
         assert!(parse_recipient_class("").is_err());
     }
 

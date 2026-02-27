@@ -51,6 +51,7 @@ winapi = { version = "0.3", features = ["winuser"] }
 [dev-dependencies]
 serde_yaml = "0.9"
 serial_test = "3.1"
+proptest = "1"
 
 [features]
 default = ["vosk-recognition"]

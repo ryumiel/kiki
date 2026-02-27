@@ -11,7 +11,7 @@ use crate::world_model::ToolValidationContext;
 
 /// Outcome of a dispatched tool request.
 #[derive(Debug)]
-pub struct DispatchOutcome {
+pub struct ToolDispatchResult {
     /// The intent id that was dispatched.
     pub intent_id: String,
     /// Whether the tool bridge executed the intent.
@@ -30,19 +30,20 @@ pub fn dispatch_tool_request(
     validation_ctx: &ToolValidationContext,
     intent_id: String,
     payload: Option<serde_json::Value>,
-) -> DispatchOutcome {
+    context_id: &str,
+) -> ToolDispatchResult {
     let request = ToolRequest {
         version: CONTRACT_VERSION.to_string(),
         intent: intent_id.clone(),
         payload,
-        context_id: "cli".to_string(),
+        context_id: context_id.to_string(),
         trace_id: None,
         timestamp: None,
     };
 
     let response = runtime.process_tool_request(validation_ctx, request);
 
-    DispatchOutcome {
+    ToolDispatchResult {
         intent_id,
         executed: response.executed,
         blocked_reason: response.blocked_reason,

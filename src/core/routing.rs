@@ -34,17 +34,38 @@ pub enum RecipientClass {
 }
 
 impl RecipientClass {
+    /// Returns all 8 recipient classes in canonical order.
+    ///
+    /// Used to replace magic arrays like `RECIPIENT_CLASSES` so that adding
+    /// a new variant only requires updating this one method and the exhaustive
+    /// match in `all_classes_is_exhaustive`.
+    pub const fn all_classes() -> [RecipientClass; 8] {
+        [
+            RecipientClass::ATC,
+            RecipientClass::Carrier,
+            RecipientClass::AWACS,
+            RecipientClass::Tanker,
+            RecipientClass::Flight,
+            RecipientClass::GroundCrew,
+            RecipientClass::Jester,
+            RecipientClass::JTAC,
+        ]
+    }
+
     /// Map a VAICOM category string to a RecipientClass for grammar selection.
+    ///
+    /// Matching is case-insensitive so callers do not need to normalise the
+    /// input (e.g. "atc", "ATC", and "Atc" all resolve to [`RecipientClass::ATC`]).
     pub fn from_category(category: &str) -> Option<RecipientClass> {
-        match category {
-            "ATC" => Some(RecipientClass::ATC),
-            "Carrier" => Some(RecipientClass::Carrier),
-            "AWACS" => Some(RecipientClass::AWACS),
-            "Tanker" => Some(RecipientClass::Tanker),
-            "Wingman" | "Flight" => Some(RecipientClass::Flight),
-            "Ground" | "Crew" | "GroundCrew" => Some(RecipientClass::GroundCrew),
-            "Jester" => Some(RecipientClass::Jester),
-            "JTAC" | "Jtac" => Some(RecipientClass::JTAC),
+        match category.to_lowercase().as_str() {
+            "atc" => Some(RecipientClass::ATC),
+            "carrier" => Some(RecipientClass::Carrier),
+            "awacs" => Some(RecipientClass::AWACS),
+            "tanker" => Some(RecipientClass::Tanker),
+            "wingman" | "flight" => Some(RecipientClass::Flight),
+            "ground" | "crew" | "groundcrew" => Some(RecipientClass::GroundCrew),
+            "jester" => Some(RecipientClass::Jester),
+            "jtac" => Some(RecipientClass::JTAC),
             _ => None,
         }
     }
@@ -151,6 +172,27 @@ impl From<RoutingCategory> for RecipientClass {
             RoutingCategory::Ground  => RecipientClass::GroundCrew,
             RoutingCategory::Jester  => RecipientClass::Jester,
             RoutingCategory::Jtac    => RecipientClass::JTAC,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_classes_is_exhaustive() {
+        for class in RecipientClass::all_classes() {
+            match class {
+                RecipientClass::ATC
+                | RecipientClass::Carrier
+                | RecipientClass::AWACS
+                | RecipientClass::Tanker
+                | RecipientClass::Flight
+                | RecipientClass::GroundCrew
+                | RecipientClass::Jester
+                | RecipientClass::JTAC => {}
+            }
         }
     }
 }
