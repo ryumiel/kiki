@@ -148,6 +148,8 @@ mod tests {
     use crate::CoreRuntime;
     use std::sync::Arc;
     use tokio::sync::{broadcast, mpsc, RwLock};
+    use std::sync::Mutex;
+    use crate::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
 
     /// Build a minimal CoreRuntime for testing (intent catalog may not match
     /// real intents, so dispatches will be "blocked" — that is expected).
@@ -327,6 +329,234 @@ mod tests {
                 DispatchOutcome::Dispatched { .. } | DispatchOutcome::Error(_) => {}
                 other => panic!("unexpected outcome with custom context_id: {:?}", other),
             }
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // CapturingExecutor — mock that stores the ToolRequest for E2E inspection.
+    // -------------------------------------------------------------------------
+
+    /// Mock executor that captures the ToolRequest for inspection in E2E tests.
+    struct CapturingExecutor {
+        last_request: Arc<Mutex<Option<ToolRequest>>>,
+    }
+
+    impl CapturingExecutor {
+        fn new(store: Arc<Mutex<Option<ToolRequest>>>) -> Self {
+            Self { last_request: store }
+        }
+    }
+
+    impl super::super::dispatch::IntentExecutor for CapturingExecutor {
+        fn execute(
+            &mut self,
+            _validation_ctx: &crate::world_model::ToolValidationContext,
+            request: ToolRequest,
+        ) -> ToolResponse {
+            *self.last_request.lock().unwrap() = Some(request);
+            ToolResponse {
+                version: CONTRACT_VERSION.to_string(),
+                executed: true,
+                blocked_reason: None,
+                trace_id: None,
+                timestamp: None,
+            }
+        }
+    }
+
+    fn capturing_dispatcher() -> (PttDispatcher, Arc<Mutex<Option<ToolRequest>>>) {
+        let store: Arc<Mutex<Option<ToolRequest>>> = Arc::new(Mutex::new(None));
+        let executor = CapturingExecutor::new(store.clone());
+        let executor = Arc::new(RwLock::new(executor));
+        let (model, _tx) = WorldModel::new_with_active_tx_sender();
+        let world_model = Arc::new(RwLock::new(model));
+        let dispatcher = PttDispatcher::new(executor, world_model, "e2e-test");
+        (dispatcher, store)
+    }
+
+    // -------------------------------------------------------------------------
+    // E2E tests using CapturingExecutor
+    // -------------------------------------------------------------------------
+
+    #[test]
+    fn e2e_dispatched_simple_produces_correct_tool_request() {
+        run_async(async {
+            let (dispatcher, store) = capturing_dispatcher();
+            let radio_ctx = RadioContext {
+                radio_index: 0,
+                radio_name: Some("UHF".to_string()),
+                frequency_mhz: Some(251.0),
+                player_callsign: None,
+                recipient: Some("Arco 1-1".to_string()),
+                recipient_category: Some("Tanker".to_string()),
+                recipients_on_frequency: vec![("Arco 1-1".to_string(), "Tanker".to_string())],
+                is_intercom: false,
+            };
+
+            let outcome = dispatcher
+                .dispatch(
+                    RecognitionResult::Dispatched {
+                        intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
+                        raw_transcript: "request refuel".to_string(),
+                    },
+                    &radio_ctx,
+                )
+                .await;
+
+            assert_eq!(
+                outcome,
+                DispatchOutcome::Dispatched {
+                    intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string()
+                }
+            );
+
+            let captured = store.lock().unwrap().take().expect("executor must be called");
+            assert_eq!(captured.version, CONTRACT_VERSION);
+            assert_eq!(captured.intent, "COMMS.TANKER_REQUEST_REFUEL");
+            assert_eq!(captured.context_id, "e2e-test");
+            let payload = captured.payload.expect("recipient present => payload must exist");
+            assert_eq!(
+                payload.get("recipient").and_then(|v| v.as_str()),
+                Some("Arco 1-1")
+            );
+        });
+    }
+
+    #[test]
+    fn e2e_dispatched_with_parameter_includes_parameter() {
+        run_async(async {
+            let (dispatcher, store) = capturing_dispatcher();
+
+            let outcome = dispatcher
+                .dispatch(
+                    RecognitionResult::DispatchedWithParameter {
+                        intent_id: "COMMS.SET_FREQUENCY".to_string(),
+                        parameter: "251.0".to_string(),
+                    },
+                    &empty_radio_context(),
+                )
+                .await;
+
+            assert_eq!(
+                outcome,
+                DispatchOutcome::Dispatched {
+                    intent_id: "COMMS.SET_FREQUENCY".to_string()
+                }
+            );
+
+            let captured = store.lock().unwrap().take().expect("executor must be called");
+            let payload = captured.payload.expect("parameter present => payload must exist");
+            assert_eq!(
+                payload.get("parameter").and_then(|v| v.as_str()),
+                Some("251.0")
+            );
+        });
+    }
+
+    #[test]
+    fn e2e_dispatched_structured_includes_all_fields() {
+        run_async(async {
+            let (dispatcher, store) = capturing_dispatcher();
+            let radio_ctx = RadioContext {
+                radio_index: 0,
+                radio_name: Some("UHF".to_string()),
+                frequency_mhz: Some(251.0),
+                player_callsign: Some("Colt 1".to_string()),
+                recipient: Some("Arco 1-1".to_string()),
+                recipient_category: Some("Tanker".to_string()),
+                recipients_on_frequency: vec![("Arco 1-1".to_string(), "Tanker".to_string())],
+                is_intercom: false,
+            };
+
+            let command = StructuredCommand {
+                recipient_token: Some("arco".to_string()),
+                recipient_suffix: Some("11".to_string()),
+                sender_token: Some("colt".to_string()),
+                sender_suffix: Some("1".to_string()),
+                cue: None,
+                command_phrase: "approaching for refuel".to_string(),
+                appendices: vec![],
+                raw_text: "arco one one colt one approaching for refuel".to_string(),
+            };
+
+            let outcome = dispatcher
+                .dispatch(
+                    RecognitionResult::DispatchedStructured {
+                        intent_id: "COMMS.TANKER_INTENT_TO_REFUEL".to_string(),
+                        resolved_class: RecipientClass::Tanker,
+                        command,
+                    },
+                    &radio_ctx,
+                )
+                .await;
+
+            assert_eq!(
+                outcome,
+                DispatchOutcome::Dispatched {
+                    intent_id: "COMMS.TANKER_INTENT_TO_REFUEL".to_string()
+                }
+            );
+
+            let captured = store.lock().unwrap().take().expect("executor must be called");
+            let payload = captured.payload.expect("structured dispatch must have payload");
+            assert_eq!(
+                payload.get("recipient_class").and_then(|v| v.as_str()),
+                Some("Tanker")
+            );
+            assert_eq!(
+                payload.get("recipient_token").and_then(|v| v.as_str()),
+                Some("arco")
+            );
+            assert_eq!(
+                payload.get("sender_token").and_then(|v| v.as_str()),
+                Some("colt")
+            );
+            assert_eq!(
+                payload.get("command_phrase").and_then(|v| v.as_str()),
+                Some("approaching for refuel")
+            );
+            assert_eq!(
+                payload.get("recipient_suffix").and_then(|v| v.as_str()),
+                Some("11")
+            );
+            assert!(payload.get("raw_text").is_some(), "raw_text must be present");
+        });
+    }
+
+    #[test]
+    fn e2e_fallback_does_not_invoke_executor() {
+        run_async(async {
+            let (dispatcher, store) = capturing_dispatcher();
+
+            let outcome = dispatcher
+                .dispatch(RecognitionResult::Fallback, &empty_radio_context())
+                .await;
+
+            assert_eq!(outcome, DispatchOutcome::NoMatch);
+            assert!(
+                store.lock().unwrap().is_none(),
+                "executor must not be called for Fallback"
+            );
+        });
+    }
+
+    #[test]
+    fn e2e_error_does_not_invoke_executor() {
+        run_async(async {
+            let (dispatcher, store) = capturing_dispatcher();
+
+            let outcome = dispatcher
+                .dispatch(
+                    RecognitionResult::Error("mic failure".to_string()),
+                    &empty_radio_context(),
+                )
+                .await;
+
+            assert_eq!(outcome, DispatchOutcome::Error("mic failure".to_string()));
+            assert!(
+                store.lock().unwrap().is_none(),
+                "executor must not be called for Error"
+            );
         });
     }
 }
