@@ -230,6 +230,16 @@ pub trait RecognizerBackend: Send + Sync + 'static {
 
     /// Push an audio chunk to an active session.
     ///
+    /// # Non-Blocking Contract
+    ///
+    /// Implementations **must** be non-blocking. This method is called from the
+    /// speech actor's single-threaded tokio runtime — any blocking (I/O, locks,
+    /// heavy computation) stalls the entire recognition pipeline including
+    /// partial-result polling and PTT release handling.
+    ///
+    /// If the implementation needs to perform blocking work, it must offload to
+    /// a dedicated thread (e.g., via `std::sync::mpsc` or a ring buffer).
+    ///
     /// # Arguments
     /// * `session` - Handle from `start_session()`
     /// * `chunk` - Audio data (mono PCM16 @ 16 kHz)
