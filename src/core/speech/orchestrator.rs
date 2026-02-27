@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use log::{error, info, trace, warn};
+use log::{error, trace, warn};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -44,22 +44,9 @@ pub enum SessionMode {
 /// How many 16 kHz audio chunks to accumulate before polling for a partial result.
 const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
 
-/// RMS energy threshold below which a chunk is considered silence.
-/// ~-47 dBFS for 16-bit audio. Tuned to ignore mic self-noise while
-/// passing normal speech (2000-10000 RMS). May need recalibration
-/// after R2 resampler upgrade.
-const SILENCE_RMS_THRESHOLD: f64 = 150.0;
-
-/// Compute the RMS energy of a 16-bit PCM audio chunk.
-fn rms_energy(samples: &[i16]) -> f64 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let sum_sq: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
-    (sum_sq / samples.len() as f64).sqrt()
-}
-
 pub use super::{FallbackRequest, RecognitionResult};
+
+use super::vad;
 
 use super::fallback_router::FallbackRouter;
 use super::finalizer::SessionFinalizer;
@@ -233,9 +220,8 @@ impl RecognitionOrchestrator {
             }
 
             session.total_chunks += 1;
-            let energy = rms_energy(&samples_16k);
-            if energy < SILENCE_RMS_THRESHOLD {
-                trace!("[speech::vad] chunk skipped: rms={:.1}", energy);
+            if vad::is_silence(&samples_16k) {
+                trace!("[speech::vad] chunk skipped: rms={:.1}", vad::rms_energy(&samples_16k));
                 session.silent_chunks += 1;
                 // Skip push_audio AND chunks_since_poll increment for silent chunks.
                 continue;
@@ -281,28 +267,8 @@ impl RecognitionOrchestrator {
         // All-silence detection: if every chunk was silent, skip finalization.
         // Must still call end_session() to clean up the backend Vosk session.
         if session.total_chunks > 0 && session.silent_chunks == session.total_chunks {
-            let metrics = SessionMetrics {
-                session_id: session.context.session_id.clone(),
-                duration: session.started_at.elapsed(),
-                outcome: SessionOutcome::AllSilence,
-                total_chunks: session.total_chunks,
-                silent_chunks_skipped: session.silent_chunks,
-                dropped_chunks: session.dropped_chunks,
-                partial_poll_count: session.partial_poll_count,
-                grammar_swap_attempted: session.swap_attempted,
-                grammar_swap_succeeded: false,
-                timed_out: false,
-            };
-            info!(
-                "[speech::metrics] session={} duration={}ms outcome={:?} chunks={} silent={} dropped={} polls={}",
-                metrics.session_id,
-                metrics.duration.as_millis(),
-                metrics.outcome,
-                metrics.total_chunks,
-                metrics.silent_chunks_skipped,
-                metrics.dropped_chunks,
-                metrics.partial_poll_count,
-            );
+            let metrics = SessionMetrics::from_session(&session, SessionOutcome::AllSilence, false);
+            metrics.log();
             if let Err(err) = self.backend.end_session(session.handle).await {
                 warn!("[speech::orchestrator] end_session failed for all-silence session: {err}");
             }
@@ -379,16 +345,7 @@ impl RecognitionOrchestrator {
             grammar_swap_succeeded,
             timed_out: false,
         };
-        info!(
-            "[speech::metrics] session={} duration={}ms outcome={:?} chunks={} silent={} dropped={} polls={}",
-            metrics.session_id,
-            metrics.duration.as_millis(),
-            metrics.outcome,
-            metrics.total_chunks,
-            metrics.silent_chunks_skipped,
-            metrics.dropped_chunks,
-            metrics.partial_poll_count,
-        );
+        metrics.log();
 
         result
     }
@@ -1399,50 +1356,6 @@ mod tests {
             "expected COMMS.ATC_REQUEST (single-word exact match), got: {result:?}"
         );
         assert!(fallback_rx.try_recv().is_err());
-    }
-
-    // ── VAD pre-filter tests ─────────────────────────────────────────────────
-
-    #[test]
-    fn rms_energy_silence_returns_zero() {
-        let silence = vec![0i16; 640];
-        assert_eq!(rms_energy(&silence), 0.0);
-    }
-
-    #[test]
-    fn rms_energy_empty_returns_zero() {
-        assert_eq!(rms_energy(&[]), 0.0);
-    }
-
-    #[test]
-    fn rms_energy_constant_signal_returns_amplitude() {
-        // All samples = 1000: RMS should be exactly 1000.0
-        let samples = vec![1000i16; 640];
-        let rms = rms_energy(&samples);
-        assert!((rms - 1000.0).abs() < 0.001, "expected ~1000.0, got {rms}");
-    }
-
-    #[test]
-    fn rms_energy_known_waveform() {
-        // [3, 4] -> sqrt((9 + 16) / 2) = sqrt(12.5) ≈ 3.535
-        let samples = vec![3i16, 4i16];
-        let rms = rms_energy(&samples);
-        let expected = (12.5f64).sqrt();
-        assert!((rms - expected).abs() < 0.001, "expected {expected}, got {rms}");
-    }
-
-    #[test]
-    fn rms_energy_above_threshold_for_speech_level_signal() {
-        // A 1000 RMS signal is well above the SILENCE_RMS_THRESHOLD of 150.
-        let samples = vec![1000i16; 640];
-        assert!(rms_energy(&samples) >= SILENCE_RMS_THRESHOLD);
-    }
-
-    #[test]
-    fn rms_energy_below_threshold_for_silence() {
-        // All-zero samples produce 0.0 RMS, well below threshold.
-        let silence = vec![0i16; 640];
-        assert!(rms_energy(&silence) < SILENCE_RMS_THRESHOLD);
     }
 
     #[test]

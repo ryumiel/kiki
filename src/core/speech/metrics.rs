@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+use super::session_state::{ActiveSession, RecognitionStage};
+
 /// Metrics collected during a single recognition session.
 ///
 /// Populated by the orchestrator at the end of `on_ptt_release_async()` and
@@ -51,4 +53,40 @@ pub enum SessionOutcome {
     Timeout,
     /// Every audio chunk was below the VAD silence threshold.
     AllSilence,
+}
+
+impl SessionMetrics {
+    /// Build metrics from a live session and its outcome classification.
+    pub(super) fn from_session(
+        session: &ActiveSession,
+        outcome: SessionOutcome,
+        timed_out: bool,
+    ) -> Self {
+        Self {
+            session_id: session.context.session_id.clone(),
+            duration: session.started_at.elapsed(),
+            outcome,
+            total_chunks: session.total_chunks,
+            silent_chunks_skipped: session.silent_chunks,
+            dropped_chunks: session.dropped_chunks,
+            partial_poll_count: session.partial_poll_count,
+            grammar_swap_attempted: session.swap_attempted,
+            grammar_swap_succeeded: matches!(session.stage, RecognitionStage::Parameter { .. }),
+            timed_out,
+        }
+    }
+
+    /// Log this metrics snapshot at `info!` level.
+    pub(super) fn log(&self) {
+        log::info!(
+            "[speech::metrics] session={} duration={}ms outcome={:?} chunks={} silent={} dropped={} polls={}",
+            self.session_id,
+            self.duration.as_millis(),
+            self.outcome,
+            self.total_chunks,
+            self.silent_chunks_skipped,
+            self.dropped_chunks,
+            self.partial_poll_count,
+        );
+    }
 }

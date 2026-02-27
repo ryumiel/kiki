@@ -22,6 +22,7 @@ pub mod radio_session;
 pub mod recipient_resolver;
 pub mod resampler;
 pub mod session_state;
+pub mod vad;
 pub mod structured_payload;
 pub mod universal_resolver;
 pub mod worker;
