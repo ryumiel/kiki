@@ -370,6 +370,12 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, dispatcher: &PttDispatch
         channel
     );
 
+    if let Some(sfx) = ctx.sfx_bank.lock().get(SfxId::PttReleased) {
+        ctx.audio_mixer
+            .lock()
+            .play_oneshot(AudioLane::Sfx, sfx);
+    }
+
     let remaining_samples = {
         let mut client = ctx.bridge_client.lock().await;
         let samples = client.stop_capture();

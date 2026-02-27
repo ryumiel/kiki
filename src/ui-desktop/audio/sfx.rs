@@ -12,6 +12,7 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SfxId {
     PttPushed,
+    PttReleased,
     Error,
     Confirmed,
 }
@@ -36,6 +37,14 @@ impl SfxBank {
         let ptt_pcm16 = decode_ogg_opus_pcm16_mono_48khz(ptt_file)?;
         let ptt_f32 = resample_to_device_rate(&ptt_pcm16, 48_000, device_sample_rate);
         buffers.insert(SfxId::PttPushed, ptt_f32);
+
+        // Load ptt_released.opus
+        let ptt_rel_path = sfx_dir.join("ptt_released.opus");
+        let ptt_rel_file = File::open(&ptt_rel_path)
+            .map_err(|e| format!("Failed to open ptt_released.opus: {}", e))?;
+        let ptt_rel_pcm16 = decode_ogg_opus_pcm16_mono_48khz(ptt_rel_file)?;
+        let ptt_rel_f32 = resample_to_device_rate(&ptt_rel_pcm16, 48_000, device_sample_rate);
+        buffers.insert(SfxId::PttReleased, ptt_rel_f32);
 
         // Load error.opus
         let error_path = sfx_dir.join("error.opus");
@@ -221,6 +230,14 @@ mod tests {
     fn sfx_bank_get_ptt_pushed_returns_buffer() {
         let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
         let buf = bank.get(SfxId::PttPushed);
+        assert!(buf.is_some());
+        assert!(buf.unwrap().len() > 0);
+    }
+
+    #[test]
+    fn sfx_bank_get_ptt_released_returns_buffer() {
+        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
+        let buf = bank.get(SfxId::PttReleased);
         assert!(buf.is_some());
         assert!(buf.unwrap().len() > 0);
     }
