@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use log::{error, warn};
+use log::{error, trace, warn};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -43,6 +43,21 @@ pub enum SessionMode {
 
 /// How many 16 kHz audio chunks to accumulate before polling for a partial result.
 const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
+
+/// RMS energy threshold below which a chunk is considered silence.
+/// ~-47 dBFS for 16-bit audio. Tuned to ignore mic self-noise while
+/// passing normal speech (2000-10000 RMS). May need recalibration
+/// after R2 resampler upgrade.
+const SILENCE_RMS_THRESHOLD: f64 = 150.0;
+
+/// Compute the RMS energy of a 16-bit PCM audio chunk.
+fn rms_energy(samples: &[i16]) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
+    (sum_sq / samples.len() as f64).sqrt()
+}
 
 pub use super::{FallbackRequest, RecognitionResult};
 
@@ -208,12 +223,24 @@ impl RecognitionOrchestrator {
 
         let session_start = self.session_start_instant.unwrap_or_else(Instant::now);
 
+        // push_chunk_24k ALWAYS runs — preserves full audio for fallback.
         session.audio_buffer.push_chunk_24k(samples);
 
         for samples_16k in session.audio_buffer.take_16k_chunks() {
             if samples_16k.is_empty() {
                 continue;
             }
+
+            session.total_chunks += 1;
+            let energy = rms_energy(&samples_16k);
+            if energy < SILENCE_RMS_THRESHOLD {
+                trace!("[speech::vad] chunk skipped: rms={:.1}", energy);
+                session.silent_chunks += 1;
+                // Skip push_audio AND chunks_since_poll increment for silent chunks.
+                continue;
+            }
+            // Reset consecutive silence counter on voiced chunk.
+            session.silent_chunks = 0;
 
             let chunk = AudioChunk {
                 samples: samples_16k,
@@ -248,6 +275,15 @@ impl RecognitionOrchestrator {
         let Some(session) = self.active_session.take() else {
             return RecognitionResult::Error("no active recognition session".to_string());
         };
+
+        // All-silence detection: if every chunk was silent, skip finalization.
+        // Must still call end_session() to clean up the backend Vosk session.
+        if session.total_chunks > 0 && session.silent_chunks == session.total_chunks {
+            if let Err(err) = self.backend.end_session(session.handle).await {
+                warn!("[speech::orchestrator] end_session failed for all-silence session: {err}");
+            }
+            return RecognitionResult::Fallback;
+        }
 
         let ActiveSession {
             handle,
@@ -443,7 +479,7 @@ mod tests {
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
 
         let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
-        let audio_samples = vec![11, 22, -33, 44, -55, 66, 77, -88];
+        let audio_samples = vec![1100i16, 2200, -3300, 4400, -5500, 6600, 7700, -8800];
         orchestrator
             .on_ptt_start(
                 RecipientClass::ATC,
@@ -483,7 +519,7 @@ mod tests {
         orchestrator
             .on_ptt_start(RecipientClass::Tanker, "[]".to_string())
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[1, 2, 3, 4]);
+        orchestrator.on_audio_chunk_24k(&[1000i16, 2000, 3000, 4000]);
 
         let result = orchestrator.on_ptt_release();
         assert_eq!(result, RecognitionResult::Fallback);
@@ -507,7 +543,7 @@ mod tests {
         orchestrator
             .on_ptt_start(RecipientClass::AWACS, "[]".to_string())
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[10, 20, 30, 40]);
+        orchestrator.on_audio_chunk_24k(&[1000i16, 2000, 3000, 4000]);
 
         let result = orchestrator.on_ptt_release();
         assert_eq!(result, RecognitionResult::Fallback);
@@ -538,7 +574,7 @@ mod tests {
                 "[\"request takeoff\",\"[unk]\"]".to_string(),
             )
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[3, 6, 9, 12]);
+        orchestrator.on_audio_chunk_24k(&[300i16, 600, 900, 1200]);
 
         let result = orchestrator.on_ptt_release();
         assert!(
@@ -703,7 +739,7 @@ mod tests {
         // Each call to on_audio_chunk_24k with >= 1 sample contributes to chunks.
         // We need 4 resampled 16k chunks. AudioDualBuffer resamples 24k -> 16k.
         // Push a large block to ensure resampling produces chunks.
-        orchestrator.on_audio_chunk_24k(&[0i16; 960]); // enough for multiple 16k chunks
+        orchestrator.on_audio_chunk_24k(&[2000i16; 960]); // voiced audio above VAD threshold
 
         // At this point stage should be AwaitingSwap (partial matched "tune radio").
         // Release PTT while in AwaitingSwap — should fall back to normal flow.
@@ -759,7 +795,7 @@ mod tests {
         orchestrator
             .on_ptt_start(RecipientClass::ATC, "[\"tune radio\",\"[unk]\"]".to_string())
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+        orchestrator.on_audio_chunk_24k(&[2000i16; 960]);
 
         // swap_grammar failed so we stay in Command stage; end_session uses the
         // remaining outcome from MockState (the Intent above).
@@ -826,9 +862,9 @@ mod tests {
 
         // Each on_audio_chunk_24k call with non-empty samples produces one resampled
         // 16kHz chunk, incrementing chunks_since_poll by 1. After 4 calls, the poll
-        // fires. Use 960 samples (40ms at 24kHz) per chunk.
+        // fires. Use 960 samples (40ms at 24kHz) per chunk with voiced audio above VAD threshold.
         for _ in 0..4 {
-            orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+            orchestrator.on_audio_chunk_24k(&[2000i16; 960]);
         }
         // After 4 chunks, the partial poll has fired and stage is now AwaitingSwap.
 
@@ -838,7 +874,7 @@ mod tests {
         // Feed 4 more chunks to trigger the second partial poll.
         // This poll sees AwaitingSwap + 500ms elapsed + same intent_id -> fires swap.
         for _ in 0..4 {
-            orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+            orchestrator.on_audio_chunk_24k(&[2000i16; 960]);
         }
         // Stage is now Parameter.
 
@@ -883,7 +919,7 @@ mod tests {
         orchestrator
             .on_ptt_start_universal(RecipientClass::ATC)
             .expect("universal session should start");
-        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+        orchestrator.on_audio_chunk_24k(&[2000i16; 48]);
 
         let result = orchestrator.on_ptt_release();
         assert!(matches!(
@@ -919,7 +955,7 @@ mod tests {
         orchestrator
             .on_ptt_start_universal(RecipientClass::ATC)
             .expect("universal session should start");
-        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+        orchestrator.on_audio_chunk_24k(&[2000i16; 48]);
 
         let result = orchestrator.on_ptt_release();
         assert!(matches!(
@@ -951,7 +987,7 @@ mod tests {
         orchestrator
             .on_ptt_start_universal(RecipientClass::AWACS)
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[1i16; 48]);
+        orchestrator.on_audio_chunk_24k(&[2000i16; 48]);
 
         let result = orchestrator.on_ptt_release();
         assert_eq!(result, RecognitionResult::Fallback);
@@ -979,7 +1015,7 @@ mod tests {
         orchestrator
             .on_ptt_start_universal(RecipientClass::ATC)
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+        orchestrator.on_audio_chunk_24k(&[2000i16; 48]);
 
         let result = orchestrator.on_ptt_release();
         // "request takeoff" with no recipient prefix — resolves as ATC via fallback class.
@@ -1015,7 +1051,7 @@ mod tests {
                 "[\"request takeoff\",\"[unk]\"]".to_string(),
             )
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+        orchestrator.on_audio_chunk_24k(&[2000i16; 48]);
 
         let result = orchestrator.on_ptt_release();
         assert!(
@@ -1050,7 +1086,7 @@ mod tests {
         orchestrator
             .on_ptt_start_universal(RecipientClass::ATC)
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+        orchestrator.on_audio_chunk_24k(&[2000i16; 48]);
 
         let result = orchestrator.on_ptt_release();
         assert!(matches!(
@@ -1093,7 +1129,7 @@ mod tests {
         // Push enough audio to trigger a partial poll (4 resampled chunks).
         // Each call produces one 16kHz chunk; need >= 4 to trigger check_partial_result().
         for _ in 0..4 {
-            orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+            orchestrator.on_audio_chunk_24k(&[2000i16; 960]);
         }
 
         assert_eq!(
@@ -1133,7 +1169,7 @@ mod tests {
             .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
             .expect("session should start");
         for _ in 0..4 {
-            orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+            orchestrator.on_audio_chunk_24k(&[2000i16; 960]);
         }
         assert!(orchestrator.last_partial_text().is_some());
 
@@ -1168,7 +1204,7 @@ mod tests {
             })
             .await
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k_async(&[0_i16; 960]).await;
+        orchestrator.on_audio_chunk_24k_async(&[2000_i16; 960]).await;
 
         let result = orchestrator.on_ptt_release_async().await;
         assert!(
@@ -1244,7 +1280,7 @@ mod tests {
         orchestrator
             .on_ptt_start_universal(RecipientClass::ATC)
             .expect("universal session should start");
-        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+        orchestrator.on_audio_chunk_24k(&[2000i16; 48]);
 
         let result = orchestrator.on_ptt_release();
         // Should resolve to the two-word phrase, not the single-word "request".
@@ -1280,7 +1316,7 @@ mod tests {
         orchestrator
             .on_ptt_start_universal(RecipientClass::ATC)
             .expect("universal session should start");
-        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
+        orchestrator.on_audio_chunk_24k(&[2000i16; 48]);
 
         let result = orchestrator.on_ptt_release();
         // The command body after stripping the "atc" recipient token is "request"
@@ -1294,6 +1330,170 @@ mod tests {
             "expected COMMS.ATC_REQUEST (single-word exact match), got: {result:?}"
         );
         assert!(fallback_rx.try_recv().is_err());
+    }
+
+    // ── VAD pre-filter tests ─────────────────────────────────────────────────
+
+    #[test]
+    fn rms_energy_silence_returns_zero() {
+        let silence = vec![0i16; 640];
+        assert_eq!(rms_energy(&silence), 0.0);
+    }
+
+    #[test]
+    fn rms_energy_empty_returns_zero() {
+        assert_eq!(rms_energy(&[]), 0.0);
+    }
+
+    #[test]
+    fn rms_energy_constant_signal_returns_amplitude() {
+        // All samples = 1000: RMS should be exactly 1000.0
+        let samples = vec![1000i16; 640];
+        let rms = rms_energy(&samples);
+        assert!((rms - 1000.0).abs() < 0.001, "expected ~1000.0, got {rms}");
+    }
+
+    #[test]
+    fn rms_energy_known_waveform() {
+        // [3, 4] -> sqrt((9 + 16) / 2) = sqrt(12.5) ≈ 3.535
+        let samples = vec![3i16, 4i16];
+        let rms = rms_energy(&samples);
+        let expected = (12.5f64).sqrt();
+        assert!((rms - expected).abs() < 0.001, "expected {expected}, got {rms}");
+    }
+
+    #[test]
+    fn rms_energy_above_threshold_for_speech_level_signal() {
+        // A 1000 RMS signal is well above the SILENCE_RMS_THRESHOLD of 150.
+        let samples = vec![1000i16; 640];
+        assert!(rms_energy(&samples) >= SILENCE_RMS_THRESHOLD);
+    }
+
+    #[test]
+    fn rms_energy_below_threshold_for_silence() {
+        // All-zero samples produce 0.0 RMS, well below threshold.
+        let silence = vec![0i16; 640];
+        assert!(rms_energy(&silence) < SILENCE_RMS_THRESHOLD);
+    }
+
+    #[test]
+    fn all_silence_ptt_returns_fallback_and_calls_end_session() {
+        // When every 16kHz chunk is below the VAD threshold (all zeros),
+        // on_ptt_release should return Fallback without going through the
+        // normal finalizer, but MUST still call end_session() to clean up.
+        let state = Arc::new(MockState::new(vec![]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+
+        // Push silent audio: 960 samples at 24kHz = 1 chunk of 640 samples at 16kHz.
+        orchestrator.on_audio_chunk_24k(&[0i16; 960]);
+
+        let result = orchestrator.on_ptt_release();
+        assert_eq!(result, RecognitionResult::Fallback, "all-silence should return Fallback");
+
+        // end_session MUST have been called to clean up the Vosk session.
+        let end_calls = state.end_calls.lock().unwrap();
+        assert_eq!(end_calls.len(), 1, "end_session must be called for all-silence session");
+    }
+
+    #[test]
+    fn voiced_chunks_are_pushed_to_backend_and_session_proceeds() {
+        // When chunks are above the VAD threshold (voiced), the session should
+        // proceed to normal finalization (not short-circuit to Fallback).
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.ATC_REQUEST_TAKEOFF".to_string(),
+            confidence: 0.95,
+            raw_text: "request takeoff".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+
+        // Push voiced audio: amplitude 2000 is well above the 150 RMS threshold.
+        orchestrator.on_audio_chunk_24k(&[2000i16; 960]);
+
+        let result = orchestrator.on_ptt_release();
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"),
+            "voiced chunk should proceed to normal finalization, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn mixed_silence_and_speech_session_proceeds_normally() {
+        // A session with some silent chunks and some voiced chunks should NOT
+        // short-circuit to Fallback — it should proceed through normal finalization.
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
+            id: "COMMS.ATC_REQUEST_TAKEOFF".to_string(),
+            confidence: 0.90,
+            raw_text: "request takeoff".to_string(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+
+        // Push some silent chunks followed by voiced chunks.
+        orchestrator.on_audio_chunk_24k(&[0i16; 960]);   // silent
+        orchestrator.on_audio_chunk_24k(&[0i16; 960]);   // silent
+        orchestrator.on_audio_chunk_24k(&[2000i16; 960]); // voiced
+        orchestrator.on_audio_chunk_24k(&[2000i16; 960]); // voiced
+
+        let result = orchestrator.on_ptt_release();
+        assert!(
+            matches!(&result, RecognitionResult::Dispatched { intent_id, .. } if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"),
+            "mixed silence/speech should proceed to finalization, got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn no_audio_chunks_session_bypasses_all_silence_guard() {
+        // If PTT is released without any audio chunks at all (total_chunks == 0),
+        // the all-silence guard does NOT fire. Normal finalization runs, which
+        // calls end_session() exactly once via the standard finalizer path
+        // (not the early-return all-silence path).
+        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
+            raw_text: String::new(),
+        })]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
+            state: state.clone(),
+        });
+        let catalog = load_test_catalog();
+        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
+        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
+
+        orchestrator
+            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .expect("session should start");
+        // No audio chunks pushed — total_chunks stays 0.
+        let _result = orchestrator.on_ptt_release();
+
+        // Normal finalization must have run: end_session is called once via
+        // the finalizer (not via the all-silence early-return guard).
+        let end_calls = state.end_calls.lock().unwrap();
+        assert_eq!(end_calls.len(), 1,
+            "end_session should be called once via normal finalization, not all-silence guard");
     }
 
 }

@@ -42,6 +42,10 @@ pub(super) struct ActiveSession {
     pub parser_config: Option<CommandParserConfig>,
     /// When true, universal finalization requires an explicit parsed recipient token.
     pub require_explicit_recipient: bool,
+    /// Count of consecutive silent 16kHz chunks (RMS below threshold).
+    pub silent_chunks: u32,
+    /// Total 16kHz chunks received in this session.
+    pub total_chunks: u32,
 }
 
 impl ActiveSession {
@@ -67,6 +71,8 @@ impl ActiveSession {
             universal_mode,
             parser_config,
             require_explicit_recipient,
+            silent_chunks: 0,
+            total_chunks: 0,
         }
     }
 
