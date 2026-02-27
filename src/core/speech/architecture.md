@@ -47,7 +47,7 @@ Audio chunks arriving from the microphone pass through an energy-based Voice Act
 
 **Placement:** After `AudioDualBuffer::push_chunk_24k()` (so the 24 kHz fallback ring buffer receives all audio) but before `RecognizerBackend::push_audio()` (so Vosk only processes voiced chunks).
 
-**Threshold:** `SILENCE_RMS_THRESHOLD = 150.0` (~−47 dBFS for 16-bit audio). Chunks with RMS energy below this value are counted as silent and skipped. `chunks_since_poll` is not incremented for skipped chunks, so partial result polling stays aligned with actual voice activity.
+**Threshold:** `SILENCE_RMS_THRESHOLD = 150.0` (~−47 dBFS for 16-bit audio), defined in `vad.rs`. Chunks with RMS energy below this value are counted as silent and skipped. `chunks_since_poll` is not incremented for skipped chunks, so partial result polling stays aligned with actual voice activity.
 
 **All-silence short-circuit:** When every 16 kHz chunk in a session was silent (`total_chunks > 0 && silent_chunks == total_chunks`), the orchestrator calls `backend.end_session()` and returns `RecognitionResult::Fallback` without invoking the finalizer.
 

@@ -71,6 +71,7 @@ For structured command design details, see [docs/design/structured-commands.md](
 - **`session_state`** — session lifecycle types extracted from orchestrator
 - **`finalizer`** — `SessionFinalizer`, session finalization logic extracted from orchestrator
 - **`fallback_router`** — `FallbackRouter`, fallback audio routing guard
+- **`vad`** — Energy-based Voice Activity Detection pre-filter (`rms_energy`, `is_silence`, `SILENCE_RMS_THRESHOLD`)
 - **`metrics`** — `SessionMetrics` and `SessionOutcome` for session observability
 - **`test_helpers`** — shared test infrastructure (MockBackend, SlowBackend, CapturingBackend, ConfigurableBackend, catalog factories) — `#[cfg(test)]` only
 - **`universal_resolver`** — `UniversalResolver`, standalone transcript resolution (recipient + intent matching)

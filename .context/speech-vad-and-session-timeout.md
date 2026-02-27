@@ -1,6 +1,6 @@
 # Speech VAD Pre-Filter and Session Timeout — Deep Dive
 
-> **Source files:** `src/core/speech/orchestrator.rs`, `src/core/speech/session_state.rs`, `src/core/speech/actor.rs`
+> **Source files:** `src/core/speech/vad.rs`, `src/core/speech/metrics.rs`, `src/core/speech/orchestrator.rs`, `src/core/speech/session_state.rs`, `src/core/speech/actor.rs`
 > **Related docs:** `src/core/speech/architecture.md`, `.context/audio-pipeline-flow.md`
 
 ---
@@ -38,7 +38,7 @@ This placement is intentional:
 
 ### RMS Threshold Derivation
 
-The threshold is `SILENCE_RMS_THRESHOLD = 150.0` (constant in `orchestrator.rs`).
+The threshold is `SILENCE_RMS_THRESHOLD = 150.0` (constant in `vad.rs`).
 
 **What RMS 150 means for 16-bit audio:**
 
