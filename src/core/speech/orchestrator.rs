@@ -45,16 +45,7 @@ impl RecognitionOrchestrator {
         grammar_manager: Arc<GrammarManager>,
     ) -> Self {
         let recipient_resolver = RecipientResolver::new();
-        let universal_resolver = UniversalResolver::new(recipient_resolver, Arc::clone(&catalog));
-        Self {
-            catalog,
-            backend,
-            grammar_manager,
-            active_session: None,
-            universal_resolver,
-            fallback_router: FallbackRouter::new(fallback_tx),
-            last_partial_text: None,
-        }
+        Self::with_resolver(catalog, backend, fallback_tx, grammar_manager, recipient_resolver)
     }
 
     /// Create an orchestrator with an explicitly-constructed
@@ -333,8 +324,6 @@ impl RecognitionOrchestrator {
         }
     }
 
-    /// Resolve a per-class intent -- delegates to catalog lookup.
-    /// Kept on the orchestrator for backward compatibility with existing tests.
     #[cfg(test)]
     fn resolve_per_class(&self, raw_text: &str, id: &str, class: RecipientClass) -> Option<String> {
         self.catalog
@@ -352,7 +341,6 @@ impl RecognitionOrchestrator {
             warn!("[speech::orchestrator] failed to drop stale session: {err}");
         }
     }
-
 }
 
 fn now_ms() -> u64 {
