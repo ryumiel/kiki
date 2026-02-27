@@ -358,149 +358,18 @@ async fn run_actor(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::thread;
     use std::time::Duration;
-
-    use async_trait::async_trait;
-    use tokio::sync::mpsc;
 
     use super::{Dropped, SpeechHandle};
     use crate::core::speech::PttPressOutcome;
-    use crate::core::intents::catalog::IntentCatalog;
-    use crate::core::speech::grammar::GrammarManager;
-    use crate::core::speech::orchestrator::RecognitionOrchestrator;
-    use crate::core::speech::{FallbackRequest, RecognitionResult};
-    use crate::core::speech::recipient_resolver::RecipientResolver;
-    use crate::core::speech::{
-        AudioChunk, RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig,
-        SessionHandle,
+    use crate::core::speech::{RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig};
+    use crate::core::speech::RecognitionResult;
+    use crate::core::speech::test_helpers::{
+        CapturingBackend, ConfigurableBackend,
+        make_speech_handle, make_speech_handle_with_backend,
     };
     use crate::core::world_model::RadioContext;
-
-    struct SlowBackend {
-        next_handle: AtomicU64,
-        push_delay: Duration,
-    }
-
-    struct CapturingBackend {
-        next_handle: AtomicU64,
-        sessions: Arc<Mutex<Vec<SessionConfig>>>,
-    }
-
-    impl SlowBackend {
-        fn new(push_delay: Duration) -> Self {
-            Self {
-                next_handle: AtomicU64::new(1),
-                push_delay,
-            }
-        }
-    }
-
-    impl CapturingBackend {
-        fn new(sessions: Arc<Mutex<Vec<SessionConfig>>>) -> Self {
-            Self {
-                next_handle: AtomicU64::new(1),
-                sessions,
-            }
-        }
-    }
-
-    #[async_trait]
-    impl RecognizerBackend for SlowBackend {
-        async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
-            Ok(SessionHandle::new(
-                self.next_handle.fetch_add(1, Ordering::SeqCst),
-            ))
-        }
-
-        fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
-            if !self.push_delay.is_zero() {
-                thread::sleep(self.push_delay);
-            }
-            Ok(())
-        }
-
-        async fn swap_grammar(
-            &self,
-            _session: &SessionHandle,
-            _grammar_json: &str,
-        ) -> Result<(), String> {
-            Ok(())
-        }
-
-        async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
-            Ok(String::new())
-        }
-
-        async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
-            Ok(RecognitionOutcome::Unknown {
-                raw_text: String::new(),
-            })
-        }
-    }
-
-    #[async_trait]
-    impl RecognizerBackend for CapturingBackend {
-        async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String> {
-            self.sessions
-                .lock()
-                .expect("sessions mutex poisoned")
-                .push(config);
-            Ok(SessionHandle::new(
-                self.next_handle.fetch_add(1, Ordering::SeqCst),
-            ))
-        }
-
-        fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
-            Ok(())
-        }
-
-        async fn swap_grammar(
-            &self,
-            _session: &SessionHandle,
-            _grammar_json: &str,
-        ) -> Result<(), String> {
-            Ok(())
-        }
-
-        async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
-            Ok(String::new())
-        }
-
-        async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
-            Ok(RecognitionOutcome::Unknown {
-                raw_text: String::new(),
-            })
-        }
-    }
-
-    fn make_speech_handle(push_delay: Duration) -> SpeechHandle {
-        let backend: Box<dyn RecognizerBackend> = Box::new(SlowBackend::new(push_delay));
-        make_speech_handle_with_backend(backend)
-    }
-
-    fn make_speech_handle_with_backend(backend: Box<dyn RecognizerBackend>) -> SpeechHandle {
-        let catalog = Arc::new(
-            IntentCatalog::load(Path::new("intent_definitions"))
-                .expect("intent catalog should load in repository tests"),
-        );
-        let grammar_manager = Arc::new(GrammarManager::new(catalog.clone()));
-        let resolver = RecipientResolver::load(Path::new("intent_definitions"))
-            .expect("recipient resolver should load in repository tests");
-        let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(8);
-        let orchestrator = RecognitionOrchestrator::with_resolver(
-            catalog,
-            backend,
-            fallback_tx,
-            grammar_manager.clone(),
-            resolver,
-        );
-
-        SpeechHandle::new(orchestrator, grammar_manager)
-    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn push_audio_without_session_returns_no_session() {
@@ -606,51 +475,6 @@ mod tests {
         drop(captured);
         let _ = speech.release().await;
         speech.shutdown().await;
-    }
-
-    // ── Configurable backend for outcome-driven tests ────────────────────────
-
-    struct ConfigurableBackend {
-        next_handle: AtomicU64,
-        outcome: RecognitionOutcome,
-    }
-
-    impl ConfigurableBackend {
-        fn new(outcome: RecognitionOutcome) -> Self {
-            Self {
-                next_handle: AtomicU64::new(1),
-                outcome,
-            }
-        }
-    }
-
-    #[async_trait]
-    impl RecognizerBackend for ConfigurableBackend {
-        async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
-            Ok(SessionHandle::new(
-                self.next_handle.fetch_add(1, Ordering::SeqCst),
-            ))
-        }
-
-        fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
-            Ok(())
-        }
-
-        async fn swap_grammar(
-            &self,
-            _session: &SessionHandle,
-            _grammar_json: &str,
-        ) -> Result<(), String> {
-            Ok(())
-        }
-
-        async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
-            Ok(String::new())
-        }
-
-        async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
-            Ok(self.outcome.clone())
-        }
     }
 
     // ── Behavioral tests ─────────────────────────────────────────────────────

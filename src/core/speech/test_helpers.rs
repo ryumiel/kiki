@@ -1,22 +1,38 @@
 //! Shared test infrastructure for the speech recognition module.
 //!
-//! Contains [`MockBackend`], [`MockState`], catalog factories, and utility
-//! functions used across `orchestrator`, `finalizer`, and `fallback_router` tests.
+//! Contains [`MockBackend`], [`MockState`], [`SlowBackend`], [`CapturingBackend`],
+//! [`ConfigurableBackend`], catalog factories, and utility functions used across
+//! `actor`, `orchestrator`, `finalizer`, and `fallback_router` tests.
+//!
+//! # Working Directory Requirement
+//!
+//! [`make_speech_handle`] and [`make_speech_handle_with_backend`] call
+//! `IntentCatalog::load(Path::new("intent_definitions"))` and
+//! `RecipientResolver::load(Path::new("intent_definitions"))`.
+//! These helpers require tests to run from the repository root (i.e.,
+//! `cargo test` invoked from `D:/workspace/jarvis`). They will panic with a
+//! descriptive message if the working directory is incorrect.
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 use std::{fs, io};
 
 use async_trait::async_trait;
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::core::intents::catalog::IntentCatalog;
+use crate::core::speech::actor::SpeechHandle;
 use crate::core::speech::grammar::GrammarManager;
+use crate::core::speech::orchestrator::RecognitionOrchestrator;
+use crate::core::speech::recipient_resolver::RecipientResolver;
 use crate::core::speech::{
-    AudioChunk, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle,
+    AudioChunk, FallbackRequest, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle,
 };
 
 /// Build and block on a one-shot tokio current-thread runtime.
@@ -258,4 +274,192 @@ pub fn load_greedy_stem_guard_catalog() -> Arc<IntentCatalog> {
 /// Build a [`GrammarManager`] from a catalog.
 pub fn make_grammar_manager(catalog: Arc<IntentCatalog>) -> Arc<GrammarManager> {
     Arc::new(GrammarManager::new(catalog))
+}
+
+// ── Shared mock backends for actor and orchestrator tests ────────────────────
+
+/// A backend whose [`RecognizerBackend::push_audio`] blocks for a configurable
+/// duration, simulating a slow (e.g., CPU-bound) backend implementation.
+///
+/// **Note:** The sleep is intentionally blocking (`std::thread::sleep`) to
+/// mimic a backend that violates the non-blocking contract and to drive
+/// overload tests in [`SpeechHandle::push_audio_chunk_24k`].
+pub struct SlowBackend {
+    pub next_handle: AtomicU64,
+    pub push_delay: Duration,
+}
+
+impl SlowBackend {
+    pub fn new(push_delay: Duration) -> Self {
+        Self {
+            next_handle: AtomicU64::new(1),
+            push_delay,
+        }
+    }
+}
+
+#[async_trait]
+impl RecognizerBackend for SlowBackend {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+        Ok(SessionHandle::new(
+            self.next_handle.fetch_add(1, Ordering::SeqCst),
+        ))
+    }
+
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+        if !self.push_delay.is_zero() {
+            thread::sleep(self.push_delay);
+        }
+        Ok(())
+    }
+
+    async fn swap_grammar(
+        &self,
+        _session: &SessionHandle,
+        _grammar_json: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+        Ok(RecognitionOutcome::Unknown {
+            raw_text: String::new(),
+        })
+    }
+}
+
+/// A backend that records every [`SessionConfig`] passed to
+/// [`RecognizerBackend::start_session`], allowing tests to inspect what grammar
+/// and configuration was used.
+pub struct CapturingBackend {
+    pub next_handle: AtomicU64,
+    pub sessions: Arc<Mutex<Vec<SessionConfig>>>,
+}
+
+impl CapturingBackend {
+    pub fn new(sessions: Arc<Mutex<Vec<SessionConfig>>>) -> Self {
+        Self {
+            next_handle: AtomicU64::new(1),
+            sessions,
+        }
+    }
+}
+
+#[async_trait]
+impl RecognizerBackend for CapturingBackend {
+    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String> {
+        self.sessions
+            .lock()
+            .expect("sessions mutex poisoned")
+            .push(config);
+        Ok(SessionHandle::new(
+            self.next_handle.fetch_add(1, Ordering::SeqCst),
+        ))
+    }
+
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn swap_grammar(
+        &self,
+        _session: &SessionHandle,
+        _grammar_json: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+        Ok(RecognitionOutcome::Unknown {
+            raw_text: String::new(),
+        })
+    }
+}
+
+/// A backend that returns a pre-configured [`RecognitionOutcome`] from
+/// [`RecognizerBackend::end_session`], allowing tests to drive specific
+/// finalization paths without a real recognizer.
+pub struct ConfigurableBackend {
+    pub next_handle: AtomicU64,
+    pub outcome: RecognitionOutcome,
+}
+
+impl ConfigurableBackend {
+    pub fn new(outcome: RecognitionOutcome) -> Self {
+        Self {
+            next_handle: AtomicU64::new(1),
+            outcome,
+        }
+    }
+}
+
+#[async_trait]
+impl RecognizerBackend for ConfigurableBackend {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+        Ok(SessionHandle::new(
+            self.next_handle.fetch_add(1, Ordering::SeqCst),
+        ))
+    }
+
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn swap_grammar(
+        &self,
+        _session: &SessionHandle,
+        _grammar_json: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+        Ok(self.outcome.clone())
+    }
+}
+
+/// Build a [`SpeechHandle`] backed by a [`SlowBackend`] with the given push delay.
+///
+/// Requires the test to run from the repository root — see module-level doc.
+pub fn make_speech_handle(push_delay: Duration) -> SpeechHandle {
+    let backend: Box<dyn RecognizerBackend> = Box::new(SlowBackend::new(push_delay));
+    make_speech_handle_with_backend(backend)
+}
+
+/// Build a [`SpeechHandle`] backed by an arbitrary [`RecognizerBackend`].
+///
+/// Loads `IntentCatalog` and `RecipientResolver` from `intent_definitions/`
+/// relative to the current working directory.
+///
+/// Requires the test to run from the repository root — see module-level doc.
+pub fn make_speech_handle_with_backend(backend: Box<dyn RecognizerBackend>) -> SpeechHandle {
+    let catalog = Arc::new(
+        IntentCatalog::load(Path::new("intent_definitions"))
+            .expect("intent catalog should load — run tests from the repository root"),
+    );
+    let grammar_manager = Arc::new(GrammarManager::new(catalog.clone()));
+    let resolver = RecipientResolver::load(Path::new("intent_definitions"))
+        .expect("recipient resolver should load — run tests from the repository root");
+    let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(8);
+    let orchestrator = RecognitionOrchestrator::with_resolver(
+        catalog,
+        backend,
+        fallback_tx,
+        grammar_manager.clone(),
+        resolver,
+    );
+
+    SpeechHandle::new(orchestrator, grammar_manager)
 }
