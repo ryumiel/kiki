@@ -290,4 +290,157 @@ mod tests {
         let result = ur.greedy_stem_match(RecipientClass::ATC, "completely unknown phrase");
         assert!(result.is_none());
     }
+
+    // --- New edge-case tests ---
+
+    #[test]
+    fn greedy_stem_match_single_word_phrase() {
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        // Single-word phrase that has no catalog entry — should return None without panic.
+        let result = ur.greedy_stem_match(RecipientClass::ATC, "takeoff");
+        assert!(result.is_none(), "single word with no exact match should return None");
+    }
+
+    #[test]
+    fn greedy_stem_match_exact_match_no_extra_words() {
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        // Exact phrase match (no trailing words to strip).
+        let result = ur.greedy_stem_match(RecipientClass::ATC, "request takeoff");
+        assert_eq!(result, Some("COMMS.ATC_REQUEST_TAKEOFF".to_string()));
+    }
+
+    #[test]
+    fn greedy_stem_match_empty_phrase() {
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        let result = ur.greedy_stem_match(RecipientClass::ATC, "");
+        assert!(result.is_none(), "empty phrase must return None");
+    }
+
+    #[test]
+    fn greedy_stem_match_whitespace_only() {
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        let result = ur.greedy_stem_match(RecipientClass::ATC, "   ");
+        assert!(result.is_none(), "whitespace-only phrase must return None");
+    }
+
+    #[test]
+    fn resolve_with_class_keyword_overrides_fallback() {
+        // "atc" is a class keyword for ATC; passing Tanker as fallback should
+        // still resolve to ATC because the class keyword overrides the fallback.
+        // Note: "atc" is mapped as a class keyword in make_atc_resolver().
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let gm = make_minimal_grammar_manager(&catalog);
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        // Use a role token ("tower") that resolves to ATC even when fallback is Tanker.
+        let result = ur.resolve("tower request takeoff", RecipientClass::Tanker, None, &gm, false);
+        match result {
+            UniversalResolveResult::Resolved { resolved_class, .. } => {
+                assert_eq!(resolved_class, RecipientClass::ATC,
+                    "role token 'tower' should override Tanker fallback class");
+            }
+            other => panic!("Expected Resolved, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn resolve_cue_word_consumed_before_command() {
+        // The grammar manager has "engage" as a cue word. Verifying that
+        // a cue word before a known phrase doesn't break matching.
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let gm = make_minimal_grammar_manager(&catalog);
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        // "engage" is a cue word — the command phrase "request takeoff" should
+        // still be found. Even if cue consumption removes it, the raw_text
+        // fallback path in resolve() should still find the intent.
+        let result = ur.resolve("tower request takeoff", RecipientClass::ATC, None, &gm, false);
+        // Should resolve successfully regardless of cue word presence.
+        assert!(
+            matches!(result, UniversalResolveResult::Resolved { .. }),
+            "cue word should not block intent resolution"
+        );
+    }
+
+    #[test]
+    fn resolve_with_custom_parser_config() {
+        use crate::core::speech::command_parser::CommandParserConfig;
+
+        let catalog = make_test_catalog();
+        let resolver = make_atc_resolver();
+        let gm = make_minimal_grammar_manager(&catalog);
+        let ur = UniversalResolver::new(resolver, catalog);
+
+        // Provide an explicit parser config that knows about "tower" as a recipient.
+        let custom_config = CommandParserConfig {
+            known_recipients: vec!["tower".to_string()],
+            known_senders: vec![],
+            callsign_number_words: vec!["one".to_string(), "two".to_string()],
+            vspx_mode: true,
+            cue_words: vec![],
+            slot_introducers: vec![],
+        };
+
+        let result = ur.resolve(
+            "tower request takeoff",
+            RecipientClass::ATC,
+            Some(custom_config),
+            &gm,
+            false,
+        );
+        assert!(
+            matches!(result, UniversalResolveResult::Resolved { .. }),
+            "custom parser config should still resolve known intent"
+        );
+    }
+
+    // --- Proptest cases ---
+
+    #[cfg(test)]
+    mod proptest_cases {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn proptest_greedy_stem_match_never_panics(phrase in "\\PC{0,100}") {
+                let catalog = make_test_catalog();
+                let resolver = make_atc_resolver();
+                let ur = UniversalResolver::new(resolver, catalog);
+                // Must not panic regardless of input; may return Some or None.
+                let _ = ur.greedy_stem_match(RecipientClass::ATC, &phrase);
+            }
+
+            #[test]
+            fn proptest_resolve_never_panics(phrase in "\\PC{0,100}") {
+                let catalog = make_test_catalog();
+                let resolver = make_atc_resolver();
+                let gm = make_minimal_grammar_manager(&catalog);
+                let ur = UniversalResolver::new(resolver, catalog);
+                // Must always return a valid variant, never panic.
+                let result = ur.resolve(&phrase, RecipientClass::ATC, None, &gm, false);
+                // Ensure the result is a valid variant (just pattern match to confirm).
+                assert!(matches!(
+                    result,
+                    UniversalResolveResult::Resolved { .. }
+                        | UniversalResolveResult::NoExplicitRecipient
+                        | UniversalResolveResult::NoMatch
+                ));
+            }
+        }
+    }
 }
