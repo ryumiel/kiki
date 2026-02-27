@@ -10,7 +10,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::grammar::GrammarManager;
-use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResult};
+use crate::core::speech::orchestrator::RecognitionOrchestrator;
+use crate::core::speech::RecognitionResult;
 use crate::core::speech::PttPressOutcome;
 use crate::core::speech::radio_session::{build_radio_session_start_config, RadioSessionStartConfig};
 use crate::core::speech::RecipientClass;
@@ -372,7 +373,8 @@ mod tests {
     use crate::core::speech::PttPressOutcome;
     use crate::core::intents::catalog::IntentCatalog;
     use crate::core::speech::grammar::GrammarManager;
-    use crate::core::speech::orchestrator::{FallbackRequest, RecognitionOrchestrator, RecognitionResult};
+    use crate::core::speech::orchestrator::RecognitionOrchestrator;
+    use crate::core::speech::{FallbackRequest, RecognitionResult};
     use crate::core::speech::recipient_resolver::RecipientResolver;
     use crate::core::speech::{
         AudioChunk, RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig,

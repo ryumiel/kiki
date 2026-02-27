@@ -11,7 +11,7 @@ use tokio::sync::RwLock;
 
 use crate::world_model::{RadioContext, WorldModel};
 use super::dispatch::{dispatch_tool_request, IntentExecutor};
-use super::orchestrator::RecognitionResult;
+use super::RecognitionResult;
 use super::structured_payload::build_dispatch_payload;
 
 /// Encapsulates the "recognition result -> tool request -> dispatch" pipeline.

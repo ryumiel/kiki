@@ -31,6 +31,39 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 pub use crate::core::routing::RecipientClass;
+use crate::core::speech::command_parser::StructuredCommand;
+
+/// Result of the recognition pipeline, indicating what action to take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecognitionResult {
+    Dispatched {
+        intent_id: String,
+        raw_transcript: String,
+    },
+    DispatchedWithParameter {
+        intent_id: String,
+        parameter: String,
+    },
+    /// Result from universal-grammar recognition: recipient class was parsed
+    /// from the transcript and the intent was resolved via the command parser.
+    DispatchedStructured {
+        intent_id: String,
+        /// The resolved recipient class (from class keyword or callsign lookup).
+        resolved_class: RecipientClass,
+        /// The fully parsed structured command (recipient token, sender, cue,
+        /// command phrase, and any slot appendices).
+        command: StructuredCommand,
+    },
+    Fallback,
+    Error(String),
+}
+
+/// Request to send audio to the Agent Service for fallback recognition.
+#[derive(Debug, Clone)]
+pub struct FallbackRequest {
+    pub audio_samples: Vec<i16>,
+    pub context: FallbackContext,
+}
 
 /// Outcome of starting a recognition session on PTT press.
 #[derive(Debug)]

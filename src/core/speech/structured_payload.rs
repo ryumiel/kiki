@@ -2,7 +2,7 @@ use serde_json::{json, Map, Value};
 
 use crate::core::speech::callsign::resolve_exact_recipient_callsign;
 use crate::core::speech::command_parser::StructuredCommand;
-use crate::core::speech::orchestrator::RecognitionResult;
+use crate::core::speech::RecognitionResult;
 use crate::core::speech::RecipientClass;
 use crate::core::world_model::RadioContext;
 

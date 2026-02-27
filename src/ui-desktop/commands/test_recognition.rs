@@ -3,7 +3,7 @@ use crate::SessionOwner;
 use naval_aviation_core::{
     intents::catalog::IntentEntry,
     speech::{
-        orchestrator::RecognitionResult,
+        RecognitionResult,
         RecipientClass,
     },
 };

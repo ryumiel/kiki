@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::audio_buffer::AudioDualBuffer;
-use crate::core::speech::command_parser::{CommandParserConfig, StructuredCommand};
+use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::recipient_resolver::RecipientResolver;
 use crate::core::speech::universal_resolver::{UniversalResolveResult, UniversalResolver};
@@ -19,35 +19,7 @@ use crate::core::speech::{
 /// How many 16 kHz audio chunks to accumulate before polling for a partial result.
 const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RecognitionResult {
-    Dispatched {
-        intent_id: String,
-        raw_transcript: String,
-    },
-    DispatchedWithParameter {
-        intent_id: String,
-        parameter: String,
-    },
-    /// Result from universal-grammar recognition: recipient class was parsed
-    /// from the transcript and the intent was resolved via the command parser.
-    DispatchedStructured {
-        intent_id: String,
-        /// The resolved recipient class (from class keyword or callsign lookup).
-        resolved_class: RecipientClass,
-        /// The fully parsed structured command (recipient token, sender, cue,
-        /// command phrase, and any slot appendices).
-        command: StructuredCommand,
-    },
-    Fallback,
-    Error(String),
-}
-
-#[derive(Debug, Clone)]
-pub struct FallbackRequest {
-    pub audio_samples: Vec<i16>,
-    pub context: FallbackContext,
-}
+pub use super::{FallbackRequest, RecognitionResult};
 
 use super::session_state::{ActiveSession, RecognitionStage};
 
