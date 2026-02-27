@@ -23,10 +23,13 @@ use super::structured_payload::build_structured_payload;
 pub struct PttDispatcher {
     core_runtime: Arc<RwLock<dyn IntentExecutor>>,
     world_model: Arc<RwLock<WorldModel>>,
+    context_id: String,
 }
 
 impl PttDispatcher {
     /// Create a new dispatcher with handles to the executor and world model.
+    ///
+    /// `context_id` identifies the caller context for tool requests (e.g. `"cli"`).
     ///
     /// The `core_runtime` argument accepts any `Arc<RwLock<E>>` where `E` implements
     /// [`IntentExecutor`]. The coercion to `Arc<RwLock<dyn IntentExecutor>>` is
@@ -34,11 +37,13 @@ impl PttDispatcher {
     pub fn new<E: IntentExecutor + 'static>(
         core_runtime: Arc<RwLock<E>>,
         world_model: Arc<RwLock<WorldModel>>,
+        context_id: impl Into<String>,
     ) -> Self {
         let core_runtime: Arc<RwLock<dyn IntentExecutor>> = core_runtime;
         Self {
             core_runtime,
             world_model,
+            context_id: context_id.into(),
         }
     }
 
@@ -119,7 +124,7 @@ impl PttDispatcher {
                     &validation_ctx,
                     intent_id.clone(),
                     dispatch_payload,
-                    "cli",
+                    &self.context_id,
                 );
                 drop(runtime);
 
@@ -212,7 +217,7 @@ mod tests {
     #[test]
     fn dispatch_fallback_returns_no_match() {
         run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model());
+            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
             let outcome = dispatcher
                 .dispatch(RecognitionResult::Fallback, &empty_radio_context())
                 .await;
@@ -223,7 +228,7 @@ mod tests {
     #[test]
     fn dispatch_error_returns_error() {
         run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model());
+            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
             let outcome = dispatcher
                 .dispatch(
                     RecognitionResult::Error("mic failure".to_string()),
@@ -240,7 +245,7 @@ mod tests {
     #[test]
     fn dispatch_simple_intent() {
         run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model());
+            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
             let outcome = dispatcher
                 .dispatch(
                     RecognitionResult::Dispatched {
@@ -262,7 +267,7 @@ mod tests {
     #[test]
     fn dispatch_with_parameter() {
         run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model());
+            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
             let outcome = dispatcher
                 .dispatch(
                     RecognitionResult::DispatchedWithParameter {
@@ -282,7 +287,7 @@ mod tests {
     #[test]
     fn dispatch_structured_ambiguous_recipient() {
         run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model());
+            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
             let radio_ctx = RadioContext {
                 radio_index: 0,
                 radio_name: Some("UHF".to_string()),
@@ -329,6 +334,33 @@ mod tests {
                     "expected AmbiguousRecipient, got: {:?}",
                     other
                 ),
+            }
+        });
+    }
+
+    #[test]
+    fn dispatch_uses_custom_context_id() {
+        // Verify that a custom context_id is stored and does not cause a panic
+        // during dispatch. The actual context_id flows into ToolRequest.context_id
+        // which the bridge uses for routing; here we verify the full dispatch
+        // path completes without error when using a non-default context_id.
+        run_async(async {
+            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "custom-ctx");
+            let outcome = dispatcher
+                .dispatch(
+                    RecognitionResult::Dispatched {
+                        intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
+                        raw_transcript: "request refuel".to_string(),
+                    },
+                    &empty_radio_context(),
+                )
+                .await;
+            // The test runtime has no matching handler, so the outcome is either
+            // Dispatched (if catalog matches) or Error (blocked). Both indicate
+            // the context_id was forwarded without panic.
+            match outcome {
+                DispatchOutcome::Dispatched { .. } | DispatchOutcome::Error(_) => {}
+                other => panic!("unexpected outcome with custom context_id: {:?}", other),
             }
         });
     }

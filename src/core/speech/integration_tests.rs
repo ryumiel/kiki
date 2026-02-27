@@ -951,7 +951,7 @@ mod vosk_integration {
             recipients_on_frequency: vec![("Kutaisi Tower".to_string(), "ATC".to_string())],
             is_intercom: false,
         };
-        (PttDispatcher::new(runtime, world_model), radio_ctx)
+        (PttDispatcher::new(runtime, world_model, "cli"), radio_ctx)
     }
 
     #[test]

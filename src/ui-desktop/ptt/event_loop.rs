@@ -46,7 +46,7 @@ pub(crate) struct PttEventLoopContext {
 /// listener.
 pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
     let ptt_events = ctx.ptt_handler.get_event_rx();
-    let dispatcher = PttDispatcher::new(ctx.core_runtime.clone(), ctx.world_model.clone());
+    let dispatcher = PttDispatcher::new(ctx.core_runtime.clone(), ctx.world_model.clone(), "cli");
 
     loop {
         let (event, drained_count, recv_wait) = {
