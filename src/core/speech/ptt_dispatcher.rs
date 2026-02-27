@@ -8,12 +8,11 @@
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use serde_json::{json, Map, Value};
 
 use crate::world_model::{RadioContext, WorldModel};
 use super::dispatch::{dispatch_tool_request, IntentExecutor};
 use super::orchestrator::RecognitionResult;
-use super::structured_payload::build_structured_payload;
+use super::structured_payload::build_dispatch_payload;
 
 /// Encapsulates the "recognition result -> tool request -> dispatch" pipeline.
 ///
@@ -65,55 +64,24 @@ impl PttDispatcher {
             RecognitionResult::Dispatched { intent_id, .. }
             | RecognitionResult::DispatchedWithParameter { intent_id, .. }
             | RecognitionResult::DispatchedStructured { intent_id, .. } => {
-                let mut payload = Map::new();
-                let mut skip_dispatch = false;
+                let dispatch_payload_result = build_dispatch_payload(&result, radio_context)
+                    .expect("dispatch variant must produce a payload result");
 
-                if let Some(recipient) = radio_context.recipient.as_ref() {
-                    payload.insert("recipient".to_string(), json!(recipient));
-                }
-
-                match &result {
-                    RecognitionResult::DispatchedWithParameter { parameter, .. } => {
-                        payload.insert("parameter".to_string(), json!(parameter));
-                    }
-                    RecognitionResult::DispatchedStructured {
-                        resolved_class,
-                        command,
-                        ..
-                    } => {
-                        let structured_payload =
-                            build_structured_payload(radio_context, *resolved_class, command);
-                        if structured_payload.recipient_ambiguous
-                            && radio_context.recipients_on_frequency.len() > 1
-                        {
-                            log::info!(
-                                "PttDispatcher: structured recipient ambiguous; routing to fallback"
-                            );
-                            skip_dispatch = true;
-                        }
-                        payload.extend(structured_payload.payload);
-                    }
-                    _ => {}
-                }
-
-                if skip_dispatch {
+                if dispatch_payload_result.skip_dispatch {
+                    log::info!(
+                        "PttDispatcher: structured recipient ambiguous; routing to fallback"
+                    );
                     log::info!(
                         "PttDispatcher: dispatch skipped due to ambiguous recipient"
                     );
                     return DispatchOutcome::AmbiguousRecipient {
-                        candidates: radio_context
-                            .recipients_on_frequency
-                            .iter()
-                            .map(|(name, _)| name.clone())
-                            .collect(),
+                        candidates: dispatch_payload_result
+                            .ambiguous_candidates
+                            .unwrap_or_default(),
                     };
                 }
 
-                let dispatch_payload = if payload.is_empty() {
-                    None
-                } else {
-                    Some(Value::Object(payload))
-                };
+                let dispatch_payload = dispatch_payload_result.payload;
 
                 // LOCK ORDERING: never hold both world_model and core_runtime locks simultaneously
                 let validation_ctx = self.world_model.read().await.validation_context();

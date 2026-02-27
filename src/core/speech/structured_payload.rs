@@ -2,6 +2,7 @@ use serde_json::{json, Map, Value};
 
 use crate::core::speech::callsign::resolve_exact_recipient_callsign;
 use crate::core::speech::command_parser::StructuredCommand;
+use crate::core::speech::orchestrator::RecognitionResult;
 use crate::core::speech::RecipientClass;
 use crate::core::world_model::RadioContext;
 
@@ -68,6 +69,79 @@ pub fn build_structured_payload(
         payload,
         recipient_ambiguous,
     }
+}
+
+/// Result of building a dispatch payload from a [`RecognitionResult`] variant.
+pub struct DispatchPayloadResult {
+    /// The JSON payload to send with the tool request, or `None` if empty.
+    pub payload: Option<Value>,
+    /// When `true`, dispatch should be skipped (ambiguous recipient).
+    pub skip_dispatch: bool,
+    /// The list of ambiguous candidates when `skip_dispatch` is `true`.
+    pub ambiguous_candidates: Option<Vec<String>>,
+}
+
+/// Build the dispatch payload from a dispatched recognition result variant.
+///
+/// Handles `Dispatched` (no extra fields), `DispatchedWithParameter` (adds parameter),
+/// and `DispatchedStructured` (delegates to `build_structured_payload` and checks ambiguity).
+///
+/// Returns `None` for non-dispatch variants (`Fallback`, `Error`).
+pub fn build_dispatch_payload(
+    result: &RecognitionResult,
+    radio_context: &RadioContext,
+) -> Option<DispatchPayloadResult> {
+    match result {
+        RecognitionResult::Dispatched { .. }
+        | RecognitionResult::DispatchedWithParameter { .. }
+        | RecognitionResult::DispatchedStructured { .. } => {}
+        _ => return None,
+    }
+
+    let mut payload = Map::new();
+    let mut skip_dispatch = false;
+    let mut ambiguous_candidates = None;
+
+    if let Some(recipient) = radio_context.recipient.as_ref() {
+        payload.insert("recipient".to_string(), json!(recipient));
+    }
+
+    match result {
+        RecognitionResult::DispatchedWithParameter { parameter, .. } => {
+            payload.insert("parameter".to_string(), json!(parameter));
+        }
+        RecognitionResult::DispatchedStructured {
+            resolved_class,
+            command,
+            ..
+        } => {
+            let structured = build_structured_payload(radio_context, *resolved_class, command);
+            if structured.recipient_ambiguous && radio_context.recipients_on_frequency.len() > 1 {
+                skip_dispatch = true;
+                ambiguous_candidates = Some(
+                    radio_context
+                        .recipients_on_frequency
+                        .iter()
+                        .map(|(name, _)| name.clone())
+                        .collect(),
+                );
+            }
+            payload.extend(structured.payload);
+        }
+        _ => {}
+    }
+
+    let final_payload = if payload.is_empty() {
+        None
+    } else {
+        Some(Value::Object(payload))
+    };
+
+    Some(DispatchPayloadResult {
+        payload: final_payload,
+        skip_dispatch,
+        ambiguous_candidates,
+    })
 }
 
 #[cfg(test)]
@@ -141,6 +215,86 @@ mod tests {
         let result = build_structured_payload(&radio_context(), RecipientClass::Tanker, &command);
         assert!(result.recipient_ambiguous);
         assert!(result.payload.get("recipient").is_none());
+    }
+
+    // --- Tests for build_dispatch_payload ---
+
+    fn dispatched_result() -> RecognitionResult {
+        RecognitionResult::Dispatched {
+            intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
+            raw_transcript: "request refuel".to_string(),
+        }
+    }
+
+    fn empty_radio_ctx() -> RadioContext {
+        RadioContext {
+            radio_index: 0,
+            radio_name: None,
+            frequency_mhz: None,
+            player_callsign: None,
+            recipient: None,
+            recipient_category: None,
+            recipients_on_frequency: vec![],
+            is_intercom: false,
+        }
+    }
+
+    #[test]
+    fn build_dispatch_payload_dispatched_no_recipient_returns_none_payload() {
+        let result = dispatched_result();
+        let ctx = empty_radio_ctx();
+        let out = build_dispatch_payload(&result, &ctx).expect("dispatch variant must return Some");
+        assert!(!out.skip_dispatch);
+        assert!(out.payload.is_none(), "no recipient => empty payload => None");
+    }
+
+    #[test]
+    fn build_dispatch_payload_dispatched_with_recipient_includes_it() {
+        let result = dispatched_result();
+        let mut ctx = empty_radio_ctx();
+        ctx.recipient = Some("Arco 1-1".to_string());
+        let out = build_dispatch_payload(&result, &ctx).expect("dispatch variant must return Some");
+        assert!(!out.skip_dispatch);
+        let payload = out.payload.expect("recipient present => non-empty payload");
+        assert_eq!(
+            payload.get("recipient").and_then(|v| v.as_str()),
+            Some("Arco 1-1")
+        );
+    }
+
+    #[test]
+    fn build_dispatch_payload_fallback_returns_none() {
+        let result = RecognitionResult::Fallback;
+        let ctx = empty_radio_ctx();
+        assert!(
+            build_dispatch_payload(&result, &ctx).is_none(),
+            "Fallback variant must return None"
+        );
+    }
+
+    #[test]
+    fn build_dispatch_payload_error_returns_none() {
+        let result = RecognitionResult::Error("mic failure".to_string());
+        let ctx = empty_radio_ctx();
+        assert!(
+            build_dispatch_payload(&result, &ctx).is_none(),
+            "Error variant must return None"
+        );
+    }
+
+    #[test]
+    fn build_dispatch_payload_with_parameter_includes_parameter() {
+        let result = RecognitionResult::DispatchedWithParameter {
+            intent_id: "COMMS.SET_FREQUENCY".to_string(),
+            parameter: "251.0".to_string(),
+        };
+        let ctx = empty_radio_ctx();
+        let out = build_dispatch_payload(&result, &ctx).expect("dispatch variant must return Some");
+        let payload = out.payload.expect("parameter present => non-empty payload");
+        assert_eq!(
+            payload.get("parameter").and_then(|v| v.as_str()),
+            Some("251.0")
+        );
     }
 
     #[test]
