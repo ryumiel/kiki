@@ -11,27 +11,31 @@ use tokio::sync::RwLock;
 use serde_json::{json, Map, Value};
 
 use crate::world_model::{RadioContext, WorldModel};
-use crate::CoreRuntime;
-use super::dispatch::dispatch_tool_request;
+use super::dispatch::{dispatch_tool_request, IntentExecutor};
 use super::orchestrator::RecognitionResult;
 use super::structured_payload::build_structured_payload;
 
 /// Encapsulates the "recognition result -> tool request -> dispatch" pipeline.
 ///
 /// Constructed by the PTT event loop, owned by the core layer. Holds
-/// references to the runtime (for executing tool requests) and the world model
+/// references to the executor (for executing tool requests) and the world model
 /// (for validation context).
 pub struct PttDispatcher {
-    core_runtime: Arc<RwLock<CoreRuntime>>,
+    core_runtime: Arc<RwLock<dyn IntentExecutor>>,
     world_model: Arc<RwLock<WorldModel>>,
 }
 
 impl PttDispatcher {
-    /// Create a new dispatcher with handles to the runtime and world model.
-    pub fn new(
-        core_runtime: Arc<RwLock<CoreRuntime>>,
+    /// Create a new dispatcher with handles to the executor and world model.
+    ///
+    /// The `core_runtime` argument accepts any `Arc<RwLock<E>>` where `E` implements
+    /// [`IntentExecutor`]. The coercion to `Arc<RwLock<dyn IntentExecutor>>` is
+    /// performed once inside this constructor so call sites need no explicit casts.
+    pub fn new<E: IntentExecutor + 'static>(
+        core_runtime: Arc<RwLock<E>>,
         world_model: Arc<RwLock<WorldModel>>,
     ) -> Self {
+        let core_runtime: Arc<RwLock<dyn IntentExecutor>> = core_runtime;
         Self {
             core_runtime,
             world_model,
@@ -111,7 +115,7 @@ impl PttDispatcher {
 
                 let mut runtime = self.core_runtime.write().await;
                 let outcome = dispatch_tool_request(
-                    &mut runtime,
+                    &mut *runtime,
                     &validation_ctx,
                     intent_id.clone(),
                     dispatch_payload,
@@ -171,6 +175,7 @@ mod tests {
     use super::*;
     use super::super::command_parser::StructuredCommand;
     use crate::speech::RecipientClass;
+    use crate::CoreRuntime;
     use std::sync::Arc;
     use tokio::sync::{broadcast, mpsc, RwLock};
 

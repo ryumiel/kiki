@@ -1,13 +1,25 @@
 //! ToolRequest construction and dispatch, extracted from the UI layer.
 //!
-//! Centralises the logic of building a [`ToolRequest`] and calling
-//! [`CoreRuntime::process_tool_request`] so that the PTT event loop and any
-//! other callers do not need to know about `CONTRACT_VERSION` or the request
-//! struct fields.
+//! Centralises the logic of building a [`ToolRequest`] and calling the
+//! [`IntentExecutor`] trait, decoupling the speech pipeline from the concrete
+//! [`CoreRuntime`] implementation.
+//!
+//! [`CoreRuntime`] implements [`IntentExecutor`] so that existing call sites
+//! require no changes.
 
-use crate::contracts::{ToolRequest, CONTRACT_VERSION};
-use crate::runtime::CoreRuntime;
+use crate::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
 use crate::world_model::ToolValidationContext;
+
+/// Abstraction over intent execution, decoupling the speech pipeline from
+/// the concrete `CoreRuntime` implementation.
+pub trait IntentExecutor: Send + Sync {
+    /// Execute a tool request and return the response.
+    fn execute(
+        &mut self,
+        validation_ctx: &ToolValidationContext,
+        request: ToolRequest,
+    ) -> ToolResponse;
+}
 
 /// Outcome of a dispatched tool request.
 #[derive(Debug)]
@@ -20,13 +32,13 @@ pub struct ToolDispatchResult {
     pub blocked_reason: Option<String>,
 }
 
-/// Build a [`ToolRequest`] and dispatch it through the given [`CoreRuntime`].
+/// Build a [`ToolRequest`] and dispatch it through the given [`IntentExecutor`].
 ///
 /// This is the single place that couples the speech pipeline to the tool bridge.
 /// Callers (e.g. the PTT event loop) are responsible for acquiring the write
-/// lock on the runtime before calling this function.
+/// lock on the executor before calling this function.
 pub fn dispatch_tool_request(
-    runtime: &mut CoreRuntime,
+    executor: &mut dyn IntentExecutor,
     validation_ctx: &ToolValidationContext,
     intent_id: String,
     payload: Option<serde_json::Value>,
@@ -41,7 +53,7 @@ pub fn dispatch_tool_request(
         timestamp: None,
     };
 
-    let response = runtime.process_tool_request(validation_ctx, request);
+    let response = executor.execute(validation_ctx, request);
 
     ToolDispatchResult {
         intent_id,
@@ -53,7 +65,7 @@ pub fn dispatch_tool_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::CONTRACT_VERSION;
+    use crate::runtime::CoreRuntime;
     use crate::world_model::{ToolValidationContext, WorldModel};
     use tokio::sync::{broadcast, mpsc};
 
@@ -78,7 +90,7 @@ mod tests {
         let mut runtime = test_runtime();
         let ctx = test_validation_ctx();
         let result = dispatch_tool_request(
-            &mut runtime,
+            &mut runtime as &mut dyn IntentExecutor,
             &ctx,
             "COMMS.TANKER_REQUEST_REFUEL".to_string(),
             None,
@@ -98,7 +110,7 @@ mod tests {
         let mut runtime = test_runtime();
         let ctx = test_validation_ctx();
         let result = dispatch_tool_request(
-            &mut runtime,
+            &mut runtime as &mut dyn IntentExecutor,
             &ctx,
             "COMMS.TANKER_REQUEST_REFUEL".to_string(),
             None,
@@ -117,7 +129,7 @@ mod tests {
         let mut runtime = test_runtime();
         let ctx = test_validation_ctx();
         let result = dispatch_tool_request(
-            &mut runtime,
+            &mut runtime as &mut dyn IntentExecutor,
             &ctx,
             "UNKNOWN.DOES_NOT_EXIST".to_string(),
             None,
@@ -136,7 +148,7 @@ mod tests {
         let mut runtime = test_runtime();
         let ctx = test_validation_ctx();
         let result = dispatch_tool_request(
-            &mut runtime,
+            &mut runtime as &mut dyn IntentExecutor,
             &ctx,
             "COMMS.ATC_INBOUND".to_string(),
             None,
@@ -152,7 +164,7 @@ mod tests {
         let ctx = test_validation_ctx();
         let payload = Some(serde_json::json!({ "recipient": "Arco 1-1", "freq": 251.0 }));
         let result = dispatch_tool_request(
-            &mut runtime,
+            &mut runtime as &mut dyn IntentExecutor,
             &ctx,
             "COMMS.TANKER_REQUEST_REFUEL".to_string(),
             payload,

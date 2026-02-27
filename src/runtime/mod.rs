@@ -519,6 +519,16 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+impl crate::core::speech::dispatch::IntentExecutor for CoreRuntime {
+    fn execute(
+        &mut self,
+        validation_ctx: &crate::world_model::ToolValidationContext,
+        request: crate::contracts::ToolRequest,
+    ) -> crate::contracts::ToolResponse {
+        self.process_tool_request(validation_ctx, request)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
