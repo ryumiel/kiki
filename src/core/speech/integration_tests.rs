@@ -12,7 +12,7 @@ mod vosk_integration {
     use crate::core::speech::grammar::{
         build_radio_session_grammar_json, GrammarManager,
     };
-    use crate::core::speech::orchestrator::RecognitionOrchestrator;
+    use crate::core::speech::orchestrator::{RecognitionOrchestrator, SessionMode};
     use crate::core::speech::RecognitionResult;
     use crate::core::speech::ptt_dispatcher::{DispatchOutcome, PttDispatcher};
     use crate::core::speech::worker::VoskInProcess;
@@ -56,14 +56,17 @@ mod vosk_integration {
             recipient_class: RecipientClass,
             grammar_json: String,
         ) -> Result<(), String> {
-            run_async(self.on_ptt_start_async(recipient_class, grammar_json))
+            run_async(self.on_ptt_start_async(SessionMode::PerClass {
+                recipient_class,
+                grammar_json,
+            }))
         }
 
         fn on_ptt_start_universal(
             &mut self,
             fallback_class: RecipientClass,
         ) -> Result<(), String> {
-            run_async(self.on_ptt_start_universal_async(fallback_class))
+            run_async(self.on_ptt_start_async(SessionMode::Universal { fallback_class }))
         }
 
         fn on_ptt_start_structured(
@@ -73,12 +76,12 @@ mod vosk_integration {
             parser_config: CommandParserConfig,
             require_explicit_recipient: bool,
         ) -> Result<(), String> {
-            run_async(self.on_ptt_start_structured_async(
+            run_async(self.on_ptt_start_async(SessionMode::Structured {
                 fallback_class,
                 grammar_json,
                 parser_config,
                 require_explicit_recipient,
-            ))
+            }))
         }
 
         fn on_audio_chunk_24k(&mut self, samples: &[i16]) {

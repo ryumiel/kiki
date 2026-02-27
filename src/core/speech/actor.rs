@@ -9,7 +9,7 @@ use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::core::speech::grammar::GrammarManager;
-use crate::core::speech::orchestrator::RecognitionOrchestrator;
+use crate::core::speech::orchestrator::{RecognitionOrchestrator, SessionMode};
 use crate::core::speech::RecognitionResult;
 use crate::core::speech::PttPressOutcome;
 use crate::core::speech::radio_session::{build_legacy_radio_session_start_config, build_radio_session_start_config, RadioSessionStartConfig};
@@ -215,12 +215,12 @@ async fn start_structured_session(
 ) -> PttPressOutcome {
     let recipient_class = radio_start.fallback_class;
     match orchestrator
-        .on_ptt_start_structured_async(
-            radio_start.fallback_class,
-            radio_start.grammar_json,
-            radio_start.parser_config,
-            radio_start.require_explicit_recipient,
-        )
+        .on_ptt_start_async(SessionMode::Structured {
+            fallback_class: radio_start.fallback_class,
+            grammar_json: radio_start.grammar_json,
+            parser_config: radio_start.parser_config,
+            require_explicit_recipient: radio_start.require_explicit_recipient,
+        })
         .await
     {
         Ok(()) => {
@@ -307,7 +307,12 @@ async fn run_actor(
                     ControlCommand::StartTest { class, reply } => {
                         orchestrator.set_agent_fallback_enabled(false);
                         let grammar_json = grammar_manager.get_grammar_json(class).to_string();
-                        let outcome = orchestrator.on_ptt_start_async(class, grammar_json).await;
+                        let outcome = orchestrator
+                            .on_ptt_start_async(SessionMode::PerClass {
+                                recipient_class: class,
+                                grammar_json,
+                            })
+                            .await;
                         if outcome.is_ok() {
                             session_active.store(true, Ordering::SeqCst);
                             let _ = partial_tx.send(None);

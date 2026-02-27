@@ -37,49 +37,68 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-/// Recipient classification for grammar selection and intent routing.
+/// Generates the `RecipientClass` enum and its `all_classes()` method from a
+/// single variant list, keeping both in sync automatically.
 ///
-/// These 8 categories map to distinct communication contexts in DCS World.
-/// Used to select the appropriate grammar/intent set during speech recognition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum RecipientClass {
-    /// Air Traffic Control (ATC) — ground-based air traffic services
-    ATC,
-    /// Carrier — ship-based air operations (LSO, Paddles)
-    Carrier,
-    /// AWACS — airborne warning and control system
-    AWACS,
-    /// Tanker — aerial refueling aircraft
-    Tanker,
-    /// Flight — wingman/flight lead communication
-    Flight,
-    /// GroundCrew — ground crew and support personnel
-    GroundCrew,
-    /// Jester — AI RIO/WSO backseat crew (F-14 Jester, etc.)
-    Jester,
-    /// JTAC — Joint Terminal Attack Controller
-    JTAC,
+/// The array size is derived at compile time via `[…].len()` so adding a new
+/// variant to the macro invocation is the only change required — no manual
+/// count update is needed.
+///
+/// All other `impl` blocks (Display, FromStr, from_category,
+/// From<RoutingCategory>) are defined outside the macro so their exhaustive
+/// match arms continue to act as compiler-enforced checklists.
+macro_rules! define_recipient_classes {
+    (
+        $(#[$enum_attr:meta])*
+        $vis:vis enum $name:ident {
+            $( $(#[doc = $doc:literal])* $variant:ident ),+ $(,)?
+        }
+    ) => {
+        $(#[$enum_attr])*
+        $vis enum $name {
+            $( $(#[doc = $doc])* $variant ),+
+        }
+
+        impl $name {
+            /// Returns all recipient classes in canonical order.
+            ///
+            /// The array size is computed at compile time from the variant list
+            /// defined in the `define_recipient_classes!` macro invocation, so
+            /// it stays in sync with the enum automatically.
+            pub const fn all_classes() -> [$name; [$( $name::$variant ),+].len()] {
+                [$( $name::$variant ),+]
+            }
+        }
+    };
+}
+
+define_recipient_classes! {
+    /// Recipient classification for grammar selection and intent routing.
+    ///
+    /// These 8 categories map to distinct communication contexts in DCS World.
+    /// Used to select the appropriate grammar/intent set during speech recognition.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    pub enum RecipientClass {
+        /// Air Traffic Control (ATC) — ground-based air traffic services
+        ATC,
+        /// Carrier — ship-based air operations (LSO, Paddles)
+        Carrier,
+        /// AWACS — airborne warning and control system
+        AWACS,
+        /// Tanker — aerial refueling aircraft
+        Tanker,
+        /// Flight — wingman/flight lead communication
+        Flight,
+        /// GroundCrew — ground crew and support personnel
+        GroundCrew,
+        /// Jester — AI RIO/WSO backseat crew (F-14 Jester, etc.)
+        Jester,
+        /// JTAC — Joint Terminal Attack Controller
+        JTAC,
+    }
 }
 
 impl RecipientClass {
-    /// Returns all 8 recipient classes in canonical order.
-    ///
-    /// Used to replace magic arrays like `RECIPIENT_CLASSES` so that adding
-    /// a new variant only requires updating this one method and the exhaustive
-    /// match in `all_classes_is_exhaustive`.
-    pub const fn all_classes() -> [RecipientClass; 8] {
-        [
-            RecipientClass::ATC,
-            RecipientClass::Carrier,
-            RecipientClass::AWACS,
-            RecipientClass::Tanker,
-            RecipientClass::Flight,
-            RecipientClass::GroundCrew,
-            RecipientClass::Jester,
-            RecipientClass::JTAC,
-        ]
-    }
-
     /// Map a VAICOM category string to a RecipientClass for grammar selection.
     ///
     /// Matching is case-insensitive so callers do not need to normalise the
@@ -274,22 +293,10 @@ mod tests {
     }
 
     #[test]
-    fn all_classes_array_size_matches_variant_count() {
+    fn all_classes_no_duplicates() {
+        // The macro guarantees all_classes() size == variant count at compile
+        // time. This test only checks that no variant appears more than once.
         let all = RecipientClass::all_classes();
-        // The exhaustive match below will fail to compile if a variant is missing:
-        for class in &all {
-            match class {
-                RecipientClass::ATC
-                | RecipientClass::Carrier
-                | RecipientClass::AWACS
-                | RecipientClass::Tanker
-                | RecipientClass::Flight
-                | RecipientClass::GroundCrew
-                | RecipientClass::Jester
-                | RecipientClass::JTAC => {}
-            }
-        }
-        // Verify the array contains every variant exactly once
         let unique: std::collections::HashSet<_> = all.iter().collect();
         assert_eq!(all.len(), unique.len(), "all_classes() has duplicates");
     }

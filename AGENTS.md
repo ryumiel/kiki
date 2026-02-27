@@ -279,7 +279,7 @@ match arms, but some string-based locations need manual attention.
 10. `src/core/routing.rs` — `RoutingCategory::FromStr` impl
 
 **Manual (not compiler-enforced):**
-11. `src/core/routing.rs` — `RecipientClass::all_classes()` array + size
+11. `src/core/routing.rs` — `define_recipient_classes!` macro invocation (add the new variant; `all_classes()` size is auto-derived)
 12. `src/core/routing.rs` — `RecipientClass::from_category()` string match
 13. `intent_definitions/` — new JSON file for the class
 14. `intent_definitions/_recipient_map.json` — callsign entries

@@ -17,6 +17,30 @@ use crate::core::speech::{
 #[cfg(test)]
 use crate::core::speech::{RecognitionOutcome, SessionHandle};
 
+/// Selects which recognition strategy to use when starting a PTT session.
+#[derive(Debug, Clone)]
+pub enum SessionMode {
+    /// Per-class grammar: use the provided grammar JSON and match against the
+    /// catalog for `recipient_class` only.
+    PerClass {
+        recipient_class: RecipientClass,
+        grammar_json: String,
+    },
+    /// Universal grammar: use the universal grammar and resolve the recipient
+    /// class from the transcript via [`RecipientResolver`].
+    Universal {
+        fallback_class: RecipientClass,
+    },
+    /// Structured (dynamic) grammar: caller supplies grammar JSON and a
+    /// [`CommandParserConfig`] for recipient/sender prefix resolution.
+    Structured {
+        fallback_class: RecipientClass,
+        grammar_json: String,
+        parser_config: CommandParserConfig,
+        require_explicit_recipient: bool,
+    },
+}
+
 /// How many 16 kHz audio chunks to accumulate before polling for a partial result.
 const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
 
@@ -93,54 +117,48 @@ impl RecognitionOrchestrator {
         self.universal_resolver.recipient_resolver()
     }
 
-    pub async fn on_ptt_start_async(
-        &mut self,
-        recipient_class: RecipientClass,
-        grammar_json: String,
-    ) -> Result<(), String> {
-        self.start_session_internal(recipient_class, grammar_json, false, None, false)
-            .await
-    }
-
-    /// Start a recognition session using the universal grammar.
+    /// Start a PTT recognition session in the given mode.
     ///
-    /// In universal mode the raw transcript is parsed by [`parse_command`] and
-    /// the recipient is resolved by the [`RecipientResolver`], so any class
-    /// keyword or known callsign can be addressed regardless of the
-    /// `recipient_class` supplied here (which acts as a fallback when
-    /// resolution fails).
-    pub async fn on_ptt_start_universal_async(
-        &mut self,
-        fallback_class: RecipientClass,
-    ) -> Result<(), String> {
-        let grammar_json = self.grammar_manager.get_universal_grammar_json().to_string();
-        self.start_session_internal(fallback_class, grammar_json, true, None, false)
-            .await
-    }
-
-    /// Start a universal-mode session with a caller-supplied grammar and parser config.
-    pub async fn on_ptt_start_structured_async(
-        &mut self,
-        fallback_class: RecipientClass,
-        grammar_json: String,
-        parser_config: CommandParserConfig,
-        require_explicit_recipient: bool,
-    ) -> Result<(), String> {
-        if require_explicit_recipient && parser_config.known_recipients.is_empty() {
-            return Err(
-                "structured recognition requires known recipients when explicit recipient is required"
-                    .to_string(),
-            );
+    /// - [`SessionMode::PerClass`] – per-class grammar, no recipient resolution.
+    /// - [`SessionMode::Universal`] – universal grammar; recipient resolved from transcript.
+    /// - [`SessionMode::Structured`] – caller-supplied dynamic grammar with a
+    ///   [`CommandParserConfig`] for recipient/sender prefix resolution.
+    pub async fn on_ptt_start_async(&mut self, mode: SessionMode) -> Result<(), String> {
+        match mode {
+            SessionMode::PerClass {
+                recipient_class,
+                grammar_json,
+            } => {
+                self.start_session_internal(recipient_class, grammar_json, false, None, false)
+                    .await
+            }
+            SessionMode::Universal { fallback_class } => {
+                let grammar_json = self.grammar_manager.get_universal_grammar_json().to_string();
+                self.start_session_internal(fallback_class, grammar_json, true, None, false)
+                    .await
+            }
+            SessionMode::Structured {
+                fallback_class,
+                grammar_json,
+                parser_config,
+                require_explicit_recipient,
+            } => {
+                if require_explicit_recipient && parser_config.known_recipients.is_empty() {
+                    return Err(
+                        "structured recognition requires known recipients when explicit recipient is required"
+                            .to_string(),
+                    );
+                }
+                self.start_session_internal(
+                    fallback_class,
+                    grammar_json,
+                    true,
+                    Some(parser_config),
+                    require_explicit_recipient,
+                )
+                .await
+            }
         }
-
-        self.start_session_internal(
-            fallback_class,
-            grammar_json,
-            true,
-            Some(parser_config),
-            require_explicit_recipient,
-        )
-            .await
     }
 
     async fn start_session_internal(
@@ -370,14 +388,17 @@ mod tests {
             recipient_class: RecipientClass,
             grammar_json: String,
         ) -> Result<(), String> {
-            run_async(self.on_ptt_start_async(recipient_class, grammar_json))
+            run_async(self.on_ptt_start_async(SessionMode::PerClass {
+                recipient_class,
+                grammar_json,
+            }))
         }
 
         fn on_ptt_start_universal(
             &mut self,
             fallback_class: RecipientClass,
         ) -> Result<(), String> {
-            run_async(self.on_ptt_start_universal_async(fallback_class))
+            run_async(self.on_ptt_start_async(SessionMode::Universal { fallback_class }))
         }
 
         fn on_audio_chunk_24k(&mut self, samples: &[i16]) {
@@ -1129,10 +1150,10 @@ mod tests {
 
         let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
         orchestrator
-            .on_ptt_start_async(
-                RecipientClass::ATC,
-                "[\"request takeoff\",\"[unk]\"]".to_string(),
-            )
+            .on_ptt_start_async(SessionMode::PerClass {
+                recipient_class: RecipientClass::ATC,
+                grammar_json: "[\"request takeoff\",\"[unk]\"]".to_string(),
+            })
             .await
             .expect("session should start");
         orchestrator.on_audio_chunk_24k_async(&[0_i16; 960]).await;
@@ -1168,11 +1189,17 @@ mod tests {
         let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
 
         orchestrator
-            .on_ptt_start_async(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .on_ptt_start_async(SessionMode::PerClass {
+                recipient_class: RecipientClass::ATC,
+                grammar_json: "[\"request takeoff\",\"[unk]\"]".to_string(),
+            })
             .await
             .expect("first session should start");
         orchestrator
-            .on_ptt_start_async(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
+            .on_ptt_start_async(SessionMode::PerClass {
+                recipient_class: RecipientClass::ATC,
+                grammar_json: "[\"request takeoff\",\"[unk]\"]".to_string(),
+            })
             .await
             .expect("second session should start");
 

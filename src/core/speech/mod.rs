@@ -36,6 +36,7 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 pub use crate::core::routing::RecipientClass;
+pub use orchestrator::SessionMode;
 use crate::core::speech::command_parser::StructuredCommand;
 
 /// Result of the recognition pipeline, indicating what action to take.
