@@ -26,6 +26,9 @@ pub mod universal_resolver;
 pub mod worker;
 
 #[cfg(test)]
+pub(super) mod test_helpers;
+
+#[cfg(test)]
 pub mod integration_tests;
 
 use std::fmt;

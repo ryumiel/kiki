@@ -50,3 +50,60 @@ impl FallbackRouter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::routing::RecipientClass;
+
+    fn make_context() -> FallbackContext {
+        FallbackContext {
+            session_id: "test-session".to_string(),
+            recipient_class: RecipientClass::ATC,
+        }
+    }
+
+    #[test]
+    fn default_enabled() {
+        let (tx, _rx) = mpsc::channel(8);
+        let router = FallbackRouter::new(tx);
+        assert!(router.is_enabled());
+    }
+
+    #[test]
+    fn send_when_enabled_delivers() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let router = FallbackRouter::new(tx);
+        router.send_if_enabled(vec![1, 2, 3], make_context());
+
+        let req = rx.try_recv().expect("should receive request");
+        assert_eq!(req.audio_samples, vec![1, 2, 3]);
+        assert_eq!(req.context.recipient_class, RecipientClass::ATC);
+    }
+
+    #[test]
+    fn send_when_disabled_is_noop() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut router = FallbackRouter::new(tx);
+        router.set_enabled(false);
+        router.send_if_enabled(vec![1, 2, 3], make_context());
+
+        assert!(
+            rx.try_recv().is_err(),
+            "disabled router should not deliver"
+        );
+    }
+
+    #[test]
+    fn set_enabled_toggles() {
+        let (tx, _rx) = mpsc::channel(8);
+        let mut router = FallbackRouter::new(tx);
+        assert!(router.is_enabled());
+
+        router.set_enabled(false);
+        assert!(!router.is_enabled());
+
+        router.set_enabled(true);
+        assert!(router.is_enabled());
+    }
+}

@@ -324,14 +324,6 @@ impl RecognitionOrchestrator {
         }
     }
 
-    #[cfg(test)]
-    fn resolve_per_class(&self, raw_text: &str, id: &str, class: RecipientClass) -> Option<String> {
-        self.catalog
-            .resolve_phrase(class, raw_text)
-            .or_else(|| self.catalog.resolve_phrase(class, id))
-            .map(|intent_id| intent_id.to_string())
-    }
-
     async fn drop_active_session(&mut self) {
         let Some(session) = self.active_session.take() else {
             return;
@@ -352,26 +344,13 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::future::Future;
-    use std::collections::VecDeque;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use super::*;
-    use async_trait::async_trait;
-
-    fn run_async<F>(future: F) -> F::Output
-    where
-        F: Future,
-    {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("failed to build test runtime")
-            .block_on(future)
-    }
+    use crate::core::speech::test_helpers::{
+        load_greedy_stem_guard_catalog, load_test_catalog, load_test_catalog_with_parameter,
+        load_universal_test_catalog, make_grammar_manager, run_async, MockBackend, MockState,
+    };
 
     trait OrchestratorTestExt {
         fn on_ptt_start(
@@ -408,145 +387,6 @@ mod tests {
         fn on_ptt_release(&mut self) -> RecognitionResult {
             run_async(self.on_ptt_release_async())
         }
-    }
-
-    struct MockState {
-        next_handle: AtomicU64,
-        end_calls: Mutex<Vec<SessionHandle>>,
-        outcomes: Mutex<VecDeque<Result<RecognitionOutcome, String>>>,
-        partial_results: Mutex<VecDeque<String>>,
-        swap_results: Mutex<VecDeque<Result<(), String>>>,
-    }
-
-    impl MockState {
-        fn new(outcomes: Vec<Result<RecognitionOutcome, String>>) -> Self {
-            Self {
-                next_handle: AtomicU64::new(1),
-                end_calls: Mutex::new(Vec::new()),
-                outcomes: Mutex::new(outcomes.into()),
-                partial_results: Mutex::new(VecDeque::new()),
-                swap_results: Mutex::new(VecDeque::new()),
-            }
-        }
-    }
-
-    struct MockBackend {
-        state: Arc<MockState>,
-    }
-
-    #[async_trait]
-    impl RecognizerBackend for MockBackend {
-        async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
-            Ok(SessionHandle::new(
-                self.state.next_handle.fetch_add(1, Ordering::SeqCst),
-            ))
-        }
-
-        fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
-            Ok(())
-        }
-
-        async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String> {
-            self.state.end_calls.lock().unwrap().push(session);
-            self.state
-                .outcomes
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| {
-                    Ok(RecognitionOutcome::Unknown {
-                        raw_text: "default".to_string(),
-                    })
-                })
-        }
-
-        async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
-            Ok(self
-                .state
-                .partial_results
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_default())
-        }
-
-        async fn swap_grammar(
-            &self,
-            _session: &SessionHandle,
-            _grammar_json: &str,
-        ) -> Result<(), String> {
-            self.state
-                .swap_results
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(Ok(()))
-        }
-    }
-
-    fn load_test_catalog() -> Arc<IntentCatalog> {
-        let dir = unique_test_dir();
-        fs::create_dir_all(&dir).expect("create temp intent dir");
-        let file = dir.join("atc.json");
-        fs::write(
-            &file,
-            r#"{
-  "recipient_class": "ATC",
-  "intents": [
-    {
-      "id": "COMMS.ATC_REQUEST_TAKEOFF",
-      "description": "request takeoff",
-      "phrases": ["request takeoff"],
-      "vaicom_slug": "wMsgLeaderRequestTakeOff"
-    }
-  ]
-}"#,
-        )
-        .expect("write temp intent definition");
-
-        let catalog = IntentCatalog::load(&dir).expect("load temp catalog");
-        let _ = fs::remove_dir_all(&dir);
-        Arc::new(catalog)
-    }
-
-    fn load_test_catalog_with_parameter() -> Arc<IntentCatalog> {
-        let dir = unique_test_dir();
-        fs::create_dir_all(&dir).expect("create temp intent dir");
-        let file = dir.join("atc.json");
-        fs::write(
-            &file,
-            r#"{
-  "recipient_class": "ATC",
-  "intents": [
-    {
-      "id": "COMMS.ATC_REQUEST_TAKEOFF",
-      "description": "request takeoff",
-      "phrases": ["request takeoff"],
-      "vaicom_slug": "wMsgLeaderRequestTakeOff"
-    },
-    {
-      "id": "COMMS.ATC_TUNE_RADIO",
-      "description": "tune radio to frequency",
-      "phrases": ["tune radio"],
-      "parameter_grammar": ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "zero", "niner", "point", "[unk]"],
-      "vaicom_slug": null
-    }
-  ]
-}"#,
-        )
-        .expect("write temp intent definition");
-
-        let catalog = IntentCatalog::load(&dir).expect("load temp catalog");
-        let _ = fs::remove_dir_all(&dir);
-        Arc::new(catalog)
-    }
-
-    fn make_grammar_manager(catalog: Arc<IntentCatalog>) -> Arc<GrammarManager> {
-        Arc::new(GrammarManager::new(catalog))
-    }
-
-    fn unique_test_dir() -> PathBuf {
-        std::env::temp_dir().join(format!("jarvis-orchestrator-test-{}", Uuid::new_v4()))
     }
 
     fn make_orchestrator(
@@ -683,70 +523,6 @@ mod tests {
     }
 
     #[test]
-    fn intent_outcome_dispatches_resolved_id() {
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
-            id: "ignored-by-orchestrator".to_string(),
-            confidence: 0.9,
-            raw_text: "request takeoff".to_string(),
-        })]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog();
-        let (fallback_tx, _fallback_rx) = mpsc::channel(4);
-
-        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
-        orchestrator
-            .on_ptt_start(
-                RecipientClass::ATC,
-                "[\"request takeoff\",\"[unk]\"]".to_string(),
-            )
-            .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[0i16; 24]);
-
-        let result = orchestrator.on_ptt_release();
-
-        assert!(
-            matches!(
-                &result,
-                RecognitionResult::Dispatched { intent_id, .. }
-                    if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"
-            ),
-            "expected Dispatched(COMMS.ATC_REQUEST_TAKEOFF), got: {result:?}"
-        );
-    }
-
-    #[test]
-    fn unknown_outcome_triggers_fallback_enqueue() {
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
-            raw_text: "garbled text".to_string(),
-        })]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog();
-        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
-
-        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
-        orchestrator
-            .on_ptt_start(
-                RecipientClass::ATC,
-                "[\"request takeoff\",\"[unk]\"]".to_string(),
-            )
-            .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[1, 2, 3, 4, 5, 6]);
-
-        let result = orchestrator.on_ptt_release();
-        assert_eq!(result, RecognitionResult::Fallback);
-
-        let fallback = fallback_rx
-            .try_recv()
-            .expect("fallback request should be enqueued");
-        assert_eq!(fallback.context.recipient_class, RecipientClass::ATC);
-        assert_eq!(fallback.audio_samples, vec![1, 2, 3, 4, 5, 6]);
-    }
-
-    #[test]
     fn second_ptt_start_drops_previous_session() {
         let state = Arc::new(MockState::new(vec![
             Ok(RecognitionOutcome::Unknown {
@@ -780,77 +556,6 @@ mod tests {
         );
         assert_eq!(end_calls[0], SessionHandle::new(1));
         assert_eq!(end_calls[1], SessionHandle::new(2));
-    }
-
-    #[test]
-    fn timeout_outcome_triggers_fallback() {
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Timeout)]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog();
-        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
-
-        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
-        orchestrator
-            .on_ptt_start(
-                RecipientClass::ATC,
-                "[\"request takeoff\",\"[unk]\"]".to_string(),
-            )
-            .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[10, 20, 30]);
-
-        let result = orchestrator.on_ptt_release();
-        assert_eq!(result, RecognitionResult::Fallback);
-
-        let fallback = fallback_rx.try_recv().expect("fallback should be enqueued");
-        assert_eq!(fallback.context.recipient_class, RecipientClass::ATC);
-    }
-
-    #[test]
-    fn overloaded_outcome_triggers_fallback() {
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Overloaded)]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog();
-        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
-
-        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
-        orchestrator
-            .on_ptt_start(RecipientClass::Tanker, "[]".to_string())
-            .expect("session should start");
-
-        let result = orchestrator.on_ptt_release();
-        assert_eq!(result, RecognitionResult::Fallback);
-        assert!(fallback_rx.try_recv().is_ok());
-    }
-
-    #[test]
-    fn error_outcome_returns_error_result() {
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Error(
-            "model crashed".to_string(),
-        ))]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog();
-        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
-
-        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
-        orchestrator
-            .on_ptt_start(RecipientClass::AWACS, "[]".to_string())
-            .expect("session should start");
-
-        let result = orchestrator.on_ptt_release();
-        assert_eq!(
-            result,
-            RecognitionResult::Error("model crashed".to_string())
-        );
-        assert!(
-            fallback_rx.try_recv().is_ok(),
-            "error outcome should still enqueue fallback"
-        );
     }
 
     #[test]
@@ -929,32 +634,6 @@ mod tests {
             orchestrator.on_audio_chunk_24k(&[0; 48]);
             let _ = orchestrator.on_ptt_release();
         }
-    }
-
-    #[test]
-    fn backend_end_session_error_sends_fallback_and_returns_error() {
-        let state = Arc::new(MockState::new(vec![Err("backend exploded".to_string())]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog();
-        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
-
-        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
-        orchestrator
-            .on_ptt_start(RecipientClass::JTAC, "[]".to_string())
-            .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[5, 10, 15]);
-
-        let result = orchestrator.on_ptt_release();
-        assert_eq!(
-            result,
-            RecognitionResult::Error("backend exploded".to_string())
-        );
-        assert!(
-            fallback_rx.try_recv().is_ok(),
-            "backend error should still enqueue fallback"
-        );
     }
 
     // ------------------------------------------------------------------
@@ -1059,141 +738,6 @@ mod tests {
     }
 
     #[test]
-    fn parameter_stage_timeout_dispatches_intent_without_parameter() {
-        // When in Parameter stage and end_session returns Timeout, the orchestrator
-        // should dispatch the stage-1 intent without a parameter (not fallback).
-        //
-        // We simulate this by getting into Parameter stage. Since we can't
-        // easily control timing, we directly verify the finalize_parameter_session
-        // logic through a public path. The easiest way is to ensure the
-        // AwaitingSwap -> Parameter transition works end-to-end with a
-        // successful swap.
-        //
-        // This test is intentionally conservative: it verifies that a Timeout
-        // outcome on parameter stage doesn't send to fallback.
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Timeout)]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog_with_parameter();
-        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
-        let grammar_manager = make_grammar_manager(catalog.clone());
-
-        let mut orchestrator =
-            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
-
-        orchestrator
-            .on_ptt_start(RecipientClass::ATC, "[\"tune radio\",\"[unk]\"]".to_string())
-            .expect("session should start");
-
-        // Manually drive the session into Parameter stage by injecting state.
-        // We do this by taking and replacing active_session.
-        if let Some(ref mut session) = orchestrator.active_session {
-            session.stage = RecognitionStage::Parameter {
-                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
-            };
-        }
-
-        let result = orchestrator.on_ptt_release();
-        // Timeout in parameter stage -> Dispatched without parameter
-        assert!(
-            matches!(
-                &result,
-                RecognitionResult::Dispatched { intent_id, .. }
-                    if intent_id == "COMMS.ATC_TUNE_RADIO"
-            ),
-            "expected Dispatched(COMMS.ATC_TUNE_RADIO), got: {result:?}"
-        );
-        // No fallback should be enqueued
-        assert!(
-            fallback_rx.try_recv().is_err(),
-            "parameter stage timeout should not trigger fallback"
-        );
-    }
-
-    #[test]
-    fn parameter_stage_intent_with_text_produces_dispatched_with_parameter() {
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
-            id: "freq".to_string(),
-            confidence: 0.9,
-            raw_text: "one two seven point five".to_string(),
-        })]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog_with_parameter();
-        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
-        let grammar_manager = make_grammar_manager(catalog.clone());
-
-        let mut orchestrator =
-            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
-
-        orchestrator
-            .on_ptt_start(RecipientClass::ATC, "[\"tune radio\",\"[unk]\"]".to_string())
-            .expect("session should start");
-
-        // Drive into Parameter stage directly.
-        if let Some(ref mut session) = orchestrator.active_session {
-            session.stage = RecognitionStage::Parameter {
-                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
-            };
-        }
-
-        let result = orchestrator.on_ptt_release();
-        assert_eq!(
-            result,
-            RecognitionResult::DispatchedWithParameter {
-                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
-                parameter: "one two seven point five".to_string(),
-            }
-        );
-        assert!(
-            fallback_rx.try_recv().is_err(),
-            "successful parameter dispatch should not trigger fallback"
-        );
-    }
-
-    #[test]
-    fn parameter_stage_unk_result_dispatches_without_parameter() {
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
-            id: "freq".to_string(),
-            confidence: 0.5,
-            raw_text: "[unk]".to_string(),
-        })]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog_with_parameter();
-        let (fallback_tx, mut fallback_rx) = mpsc::channel(4);
-        let grammar_manager = make_grammar_manager(catalog.clone());
-
-        let mut orchestrator =
-            RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager);
-
-        orchestrator
-            .on_ptt_start(RecipientClass::ATC, "[\"tune radio\",\"[unk]\"]".to_string())
-            .expect("session should start");
-
-        if let Some(ref mut session) = orchestrator.active_session {
-            session.stage = RecognitionStage::Parameter {
-                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
-            };
-        }
-
-        let result = orchestrator.on_ptt_release();
-        // [unk] parameter -> fall back to plain Dispatched
-        assert!(
-            matches!(
-                &result,
-                RecognitionResult::Dispatched { intent_id, .. }
-                    if intent_id == "COMMS.ATC_TUNE_RADIO"
-            ),
-            "expected Dispatched(COMMS.ATC_TUNE_RADIO), got: {result:?}"
-        );
-        assert!(fallback_rx.try_recv().is_err());
-    }
-
-    #[test]
     fn two_stage_flow_end_to_end_via_audio_chunks() {
         // Verifies Command -> AwaitingSwap -> Parameter flow through normal
         // on_audio_chunk_24k polling without manually setting session stage.
@@ -1284,54 +828,6 @@ mod tests {
     // ------------------------------------------------------------------
     // Universal grammar mode tests
     // ------------------------------------------------------------------
-
-    /// Helper: load a multi-class catalog with ATC and AWACS intents.
-    fn load_universal_test_catalog() -> Arc<IntentCatalog> {
-        let dir = unique_test_dir();
-        fs::create_dir_all(&dir).expect("create temp intent dir");
-
-        fs::write(
-            dir.join("atc.json"),
-            r#"{
-  "recipient_class": "ATC",
-  "intents": [
-    {
-      "id": "COMMS.ATC_REQUEST_TAKEOFF",
-      "description": "request takeoff",
-      "phrases": ["request takeoff"],
-      "vaicom_slug": "wMsgLeaderRequestTakeOff"
-    }
-  ]
-}"#,
-        )
-        .expect("write atc.json");
-
-        fs::write(
-            dir.join("awacs.json"),
-            r#"{
-  "recipient_class": "AWACS",
-  "intents": [
-    {
-      "id": "COMMS.AWACS_PICTURE",
-      "description": "request picture",
-      "phrases": ["request picture"],
-      "vaicom_slug": null
-    },
-    {
-      "id": "COMMS.AWACS_BOGEY_DOPE",
-      "description": "bogey dope",
-      "phrases": ["bogey dope"],
-      "vaicom_slug": null
-    }
-  ]
-}"#,
-        )
-        .expect("write awacs.json");
-
-        let catalog = IntentCatalog::load(&dir).expect("load universal test catalog");
-        let _ = fs::remove_dir_all(&dir);
-        Arc::new(catalog)
-    }
 
     #[test]
     fn universal_mode_class_keyword_resolves_intent() {
@@ -1538,62 +1034,6 @@ mod tests {
     // ------------------------------------------------------------------
 
     #[test]
-    fn test_agent_fallback_enabled_default() {
-        // A new orchestrator should have agent_fallback_enabled = true by default.
-        // When Unknown outcome occurs, fallback IS sent.
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
-            raw_text: "garbled".to_string(),
-        })]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog();
-        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
-
-        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
-        orchestrator
-            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
-            .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[1, 2, 3, 4]);
-
-        let result = orchestrator.on_ptt_release();
-        assert_eq!(result, RecognitionResult::Fallback);
-        assert!(
-            fallback_rx.try_recv().is_ok(),
-            "fallback should be sent when agent_fallback_enabled defaults to true"
-        );
-    }
-
-    #[test]
-    fn test_agent_fallback_disabled_suppresses_fallback() {
-        // When agent_fallback_enabled is set to false, Unknown outcome
-        // should NOT enqueue a fallback request.
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Unknown {
-            raw_text: "garbled".to_string(),
-        })]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog();
-        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(4);
-
-        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
-        orchestrator.set_agent_fallback_enabled(false);
-
-        orchestrator
-            .on_ptt_start(RecipientClass::ATC, "[\"request takeoff\",\"[unk]\"]".to_string())
-            .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[1, 2, 3, 4]);
-
-        let result = orchestrator.on_ptt_release();
-        assert_eq!(result, RecognitionResult::Fallback);
-        assert!(
-            fallback_rx.try_recv().is_err(),
-            "fallback channel should be EMPTY when agent_fallback_enabled is false"
-        );
-    }
-
-    #[test]
     fn test_last_partial_text_stored() {
         // When the backend returns a partial result, last_partial_text()
         // should return that text.
@@ -1674,44 +1114,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_dispatched_includes_raw_transcript() {
-        // RecognitionResult::Dispatched should include both intent_id and raw_transcript.
-        let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
-            id: "COMMS.ATC_REQUEST_TAKEOFF".to_string(),
-            confidence: 0.95,
-            raw_text: "request takeoff".to_string(),
-        })]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend {
-            state: state.clone(),
-        });
-        let catalog = load_test_catalog();
-        let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(4);
-
-        let mut orchestrator = make_orchestrator(catalog, backend, fallback_tx);
-        orchestrator
-            .on_ptt_start(
-                RecipientClass::ATC,
-                "[\"request takeoff\",\"[unk]\"]".to_string(),
-            )
-            .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[0i16; 48]);
-
-        let result = orchestrator.on_ptt_release();
-        match result {
-            RecognitionResult::Dispatched {
-                intent_id,
-                raw_transcript,
-            } => {
-                assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
-                assert_eq!(raw_transcript, "request takeoff");
-            }
-            other => panic!(
-                "expected RecognitionResult::Dispatched with intent_id and raw_transcript, got: {other:?}"
-            ),
-        }
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn async_api_dispatches_resolved_intent() {
         let state = Arc::new(MockState::new(vec![Ok(RecognitionOutcome::Intent {
@@ -1781,37 +1183,6 @@ mod tests {
     // ------------------------------------------------------------------
     // greedy_stem_match guard tests
     // ------------------------------------------------------------------
-
-    /// Catalog with a single-word phrase "request" and a two-word phrase
-    /// "request takeoff" for ATC, to probe the min-word guard.
-    fn load_greedy_stem_guard_catalog() -> Arc<IntentCatalog> {
-        let dir = unique_test_dir();
-        fs::create_dir_all(&dir).expect("create temp intent dir");
-        fs::write(
-            dir.join("atc.json"),
-            r#"{
-  "recipient_class": "ATC",
-  "intents": [
-    {
-      "id": "COMMS.ATC_REQUEST",
-      "description": "request (single word)",
-      "phrases": ["request"],
-      "vaicom_slug": null
-    },
-    {
-      "id": "COMMS.ATC_REQUEST_TAKEOFF",
-      "description": "request takeoff",
-      "phrases": ["request takeoff"],
-      "vaicom_slug": "wMsgLeaderRequestTakeOff"
-    }
-  ]
-}"#,
-        )
-        .expect("write atc.json");
-        let catalog = IntentCatalog::load(&dir).expect("load greedy stem guard catalog");
-        let _ = fs::remove_dir_all(&dir);
-        Arc::new(catalog)
-    }
 
     #[test]
     fn greedy_stem_multi_word_phrase_matches_stem_not_single_word() {
@@ -1886,28 +1257,4 @@ mod tests {
         assert!(fallback_rx.try_recv().is_err());
     }
 
-    fn build_orchestrator() -> RecognitionOrchestrator {
-        let catalog = load_test_catalog();
-        let grammar_manager = make_grammar_manager(catalog.clone());
-        let state = Arc::new(MockState::new(vec![]));
-        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend { state });
-        let (fallback_tx, _fallback_rx) = mpsc::channel(8);
-        RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager)
-    }
-
-    #[test]
-    fn test_resolve_per_class_phrase_match() {
-        let orch = build_orchestrator();
-        // "request takeoff" is a known ATC phrase in the catalog
-        let result = orch.resolve_per_class("request takeoff", "request takeoff", RecipientClass::ATC);
-        assert!(result.is_some(), "known phrase 'request takeoff' should resolve for ATC");
-        assert_eq!(result.unwrap(), "COMMS.ATC_REQUEST_TAKEOFF");
-    }
-
-    #[test]
-    fn test_resolve_per_class_no_match() {
-        let orch = build_orchestrator();
-        let result = orch.resolve_per_class("unknown gibberish phrase", "unknown gibberish phrase", RecipientClass::ATC);
-        assert!(result.is_none(), "unknown phrase should not resolve");
-    }
 }

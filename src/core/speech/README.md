@@ -69,6 +69,9 @@ For structured command design details, see [docs/design/structured-commands.md](
 - **`ptt_dispatcher`** — `PttDispatcher`, high-level dispatch orchestrator (RecognitionResult → DispatchOutcome)
 - **`dispatch`** — `dispatch_tool_request()`, `IntentExecutor` trait, and `ToolDispatchResult`, ToolRequest construction
 - **`session_state`** — session lifecycle types extracted from orchestrator
+- **`finalizer`** — `SessionFinalizer`, session finalization logic extracted from orchestrator
+- **`fallback_router`** — `FallbackRouter`, fallback audio routing guard
+- **`test_helpers`** — shared test infrastructure (MockBackend, catalog factories) — `#[cfg(test)]` only
 - **`universal_resolver`** — `UniversalResolver`, standalone transcript resolution (recipient + intent matching)
 - **`radio_session`** — `build_radio_session_start_config()`, dynamic structured grammar session setup
 - **`orchestrator`** — `RecognitionOrchestrator`, session and audio lifecycle management

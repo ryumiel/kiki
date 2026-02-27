@@ -196,3 +196,379 @@ impl<'a> SessionFinalizer<'a> {
             .map(|intent_id| intent_id.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::core::speech::recipient_resolver::RecipientResolver;
+    use crate::core::speech::test_helpers::{
+        load_test_catalog, load_test_catalog_with_parameter, make_grammar_manager, run_async,
+        MockBackend, MockState,
+    };
+    use crate::core::speech::FallbackRequest;
+
+    /// Build a `SessionFinalizer` and its supporting infrastructure for tests.
+    struct FinalizerHarness {
+        backend: Box<dyn RecognizerBackend>,
+        catalog: Arc<IntentCatalog>,
+        grammar_manager: Arc<GrammarManager>,
+        universal_resolver: UniversalResolver,
+        fallback_router: FallbackRouter,
+        fallback_rx: mpsc::Receiver<FallbackRequest>,
+    }
+
+    impl FinalizerHarness {
+        fn new(
+            catalog: Arc<IntentCatalog>,
+            outcomes: Vec<Result<RecognitionOutcome, String>>,
+        ) -> Self {
+            let state = Arc::new(MockState::new(outcomes));
+            let backend: Box<dyn RecognizerBackend> =
+                Box::new(MockBackend { state });
+            let grammar_manager = make_grammar_manager(catalog.clone());
+            let recipient_resolver = RecipientResolver::new();
+            let universal_resolver =
+                UniversalResolver::new(recipient_resolver, catalog.clone());
+            let (fallback_tx, fallback_rx) = mpsc::channel::<FallbackRequest>(4);
+            let fallback_router = FallbackRouter::new(fallback_tx);
+            Self {
+                backend,
+                catalog,
+                grammar_manager,
+                universal_resolver,
+                fallback_router,
+                fallback_rx,
+            }
+        }
+
+        fn finalizer(&self) -> SessionFinalizer<'_> {
+            SessionFinalizer {
+                backend: self.backend.as_ref(),
+                catalog: &self.catalog,
+                grammar_manager: &self.grammar_manager,
+                universal_resolver: &self.universal_resolver,
+                fallback_router: &self.fallback_router,
+            }
+        }
+
+        fn make_context(&self) -> FallbackContext {
+            FallbackContext {
+                session_id: "test-session".to_string(),
+                recipient_class: RecipientClass::ATC,
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Command session outcome tests
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn command_session_intent_dispatches_resolved_id() {
+        let catalog = load_test_catalog();
+        let h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Intent {
+                id: "ignored-by-orchestrator".to_string(),
+                confidence: 0.9,
+                raw_text: "request takeoff".to_string(),
+            })],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let mut buf = AudioDualBuffer::new();
+
+        let result = run_async(h.finalizer().finalize_command_session(
+            handle, ctx, &mut buf, false, None, false,
+        ));
+
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::Dispatched { intent_id, .. }
+                    if intent_id == "COMMS.ATC_REQUEST_TAKEOFF"
+            ),
+            "expected Dispatched(COMMS.ATC_REQUEST_TAKEOFF), got: {result:?}"
+        );
+    }
+
+    #[test]
+    fn command_session_unknown_returns_fallback() {
+        let catalog = load_test_catalog();
+        let mut h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Unknown {
+                raw_text: "garbled".to_string(),
+            })],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let mut buf = AudioDualBuffer::new();
+
+        let result = run_async(h.finalizer().finalize_command_session(
+            handle, ctx, &mut buf, false, None, false,
+        ));
+        assert_eq!(result, RecognitionResult::Fallback);
+        assert!(h.fallback_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn command_session_timeout_returns_fallback() {
+        let catalog = load_test_catalog();
+        let mut h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Timeout)],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let mut buf = AudioDualBuffer::new();
+
+        let result = run_async(h.finalizer().finalize_command_session(
+            handle, ctx, &mut buf, false, None, false,
+        ));
+        assert_eq!(result, RecognitionResult::Fallback);
+        assert!(h.fallback_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn command_session_overloaded_returns_fallback() {
+        let catalog = load_test_catalog();
+        let mut h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Overloaded)],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let mut buf = AudioDualBuffer::new();
+
+        let result = run_async(h.finalizer().finalize_command_session(
+            handle, ctx, &mut buf, false, None, false,
+        ));
+        assert_eq!(result, RecognitionResult::Fallback);
+        assert!(h.fallback_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn command_session_error_returns_error() {
+        let catalog = load_test_catalog();
+        let mut h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Error("model crashed".to_string()))],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let mut buf = AudioDualBuffer::new();
+
+        let result = run_async(h.finalizer().finalize_command_session(
+            handle, ctx, &mut buf, false, None, false,
+        ));
+        assert_eq!(result, RecognitionResult::Error("model crashed".to_string()));
+        assert!(h.fallback_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn command_session_backend_err_sends_fallback() {
+        let catalog = load_test_catalog();
+        let mut h = FinalizerHarness::new(
+            catalog,
+            vec![Err("backend exploded".to_string())],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let mut buf = AudioDualBuffer::new();
+
+        let result = run_async(h.finalizer().finalize_command_session(
+            handle, ctx, &mut buf, false, None, false,
+        ));
+        assert_eq!(result, RecognitionResult::Error("backend exploded".to_string()));
+        assert!(h.fallback_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn command_session_dispatched_includes_raw_transcript() {
+        let catalog = load_test_catalog();
+        let h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Intent {
+                id: "COMMS.ATC_REQUEST_TAKEOFF".to_string(),
+                confidence: 0.95,
+                raw_text: "request takeoff".to_string(),
+            })],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let mut buf = AudioDualBuffer::new();
+
+        let result = run_async(h.finalizer().finalize_command_session(
+            handle, ctx, &mut buf, false, None, false,
+        ));
+        match result {
+            RecognitionResult::Dispatched { intent_id, raw_transcript } => {
+                assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
+                assert_eq!(raw_transcript, "request takeoff");
+            }
+            other => panic!("expected Dispatched, got: {other:?}"),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Parameter session outcome tests
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn parameter_session_timeout_dispatches_without_parameter() {
+        let catalog = load_test_catalog_with_parameter();
+        let mut h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Timeout)],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let mut buf = AudioDualBuffer::new();
+
+        let result = run_async(h.finalizer().finalize_parameter_session(
+            handle,
+            ctx,
+            &mut buf,
+            "COMMS.ATC_TUNE_RADIO".to_string(),
+        ));
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::Dispatched { intent_id, .. }
+                    if intent_id == "COMMS.ATC_TUNE_RADIO"
+            ),
+            "expected Dispatched(COMMS.ATC_TUNE_RADIO), got: {result:?}"
+        );
+        assert!(h.fallback_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn parameter_session_text_produces_dispatched_with_parameter() {
+        let catalog = load_test_catalog_with_parameter();
+        let mut h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Intent {
+                id: "freq".to_string(),
+                confidence: 0.9,
+                raw_text: "one two seven point five".to_string(),
+            })],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let mut buf = AudioDualBuffer::new();
+
+        let result = run_async(h.finalizer().finalize_parameter_session(
+            handle,
+            ctx,
+            &mut buf,
+            "COMMS.ATC_TUNE_RADIO".to_string(),
+        ));
+        assert_eq!(
+            result,
+            RecognitionResult::DispatchedWithParameter {
+                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
+                parameter: "one two seven point five".to_string(),
+            }
+        );
+        assert!(h.fallback_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn parameter_session_unk_dispatches_without_parameter() {
+        let catalog = load_test_catalog_with_parameter();
+        let mut h = FinalizerHarness::new(
+            catalog,
+            vec![Ok(RecognitionOutcome::Intent {
+                id: "freq".to_string(),
+                confidence: 0.5,
+                raw_text: "[unk]".to_string(),
+            })],
+        );
+        let handle = SessionHandle::new(1);
+        let ctx = h.make_context();
+        let mut buf = AudioDualBuffer::new();
+
+        let result = run_async(h.finalizer().finalize_parameter_session(
+            handle,
+            ctx,
+            &mut buf,
+            "COMMS.ATC_TUNE_RADIO".to_string(),
+        ));
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::Dispatched { intent_id, .. }
+                    if intent_id == "COMMS.ATC_TUNE_RADIO"
+            ),
+            "expected Dispatched(COMMS.ATC_TUNE_RADIO), got: {result:?}"
+        );
+        assert!(h.fallback_rx.try_recv().is_err());
+    }
+
+    // ------------------------------------------------------------------
+    // resolve_per_class tests
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn resolve_per_class_phrase_match() {
+        let catalog = load_test_catalog();
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let recipient_resolver = RecipientResolver::new();
+        let universal_resolver =
+            UniversalResolver::new(recipient_resolver, catalog.clone());
+        let (fallback_tx, _rx) = mpsc::channel::<FallbackRequest>(1);
+        let fallback_router = FallbackRouter::new(fallback_tx);
+        let state = Arc::new(MockState::new(vec![]));
+        let backend: Box<dyn RecognizerBackend> =
+            Box::new(MockBackend { state });
+
+        let finalizer = SessionFinalizer {
+            backend: backend.as_ref(),
+            catalog: &catalog,
+            grammar_manager: &grammar_manager,
+            universal_resolver: &universal_resolver,
+            fallback_router: &fallback_router,
+        };
+
+        let result = finalizer.resolve_per_class(
+            "request takeoff",
+            "request takeoff",
+            RecipientClass::ATC,
+        );
+        assert_eq!(result, Some("COMMS.ATC_REQUEST_TAKEOFF".to_string()));
+    }
+
+    #[test]
+    fn resolve_per_class_no_match() {
+        let catalog = load_test_catalog();
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let recipient_resolver = RecipientResolver::new();
+        let universal_resolver =
+            UniversalResolver::new(recipient_resolver, catalog.clone());
+        let (fallback_tx, _rx) = mpsc::channel::<FallbackRequest>(1);
+        let fallback_router = FallbackRouter::new(fallback_tx);
+        let state = Arc::new(MockState::new(vec![]));
+        let backend: Box<dyn RecognizerBackend> =
+            Box::new(MockBackend { state });
+
+        let finalizer = SessionFinalizer {
+            backend: backend.as_ref(),
+            catalog: &catalog,
+            grammar_manager: &grammar_manager,
+            universal_resolver: &universal_resolver,
+            fallback_router: &fallback_router,
+        };
+
+        let result = finalizer.resolve_per_class(
+            "unknown gibberish phrase",
+            "unknown gibberish phrase",
+            RecipientClass::ATC,
+        );
+        assert!(result.is_none());
+    }
+}
