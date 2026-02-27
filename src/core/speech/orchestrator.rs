@@ -49,40 +49,7 @@ pub struct FallbackRequest {
     pub context: FallbackContext,
 }
 
-/// Tracks which stage of the two-stage recognition flow we are in.
-#[derive(Debug)]
-enum RecognitionStage {
-    /// Normal single-stage recognition (default).
-    Command,
-    /// A partial result matched a parameterized intent; waiting to stabilize
-    /// before swapping grammar. Stores the matched intent_id and the timestamp
-    /// (ms) when the match was first detected.
-    AwaitingSwap {
-        intent_id: String,
-        detected_at_ms: u64,
-    },
-    /// Grammar has been swapped to the parameter grammar; collecting parameter
-    /// audio. Stores the stage-1 intent_id that triggered the swap.
-    Parameter { intent_id: String },
-}
-
-struct ActiveSession {
-    handle: SessionHandle,
-    context: FallbackContext,
-    audio_buffer: AudioDualBuffer,
-    stage: RecognitionStage,
-    /// Counter of 16 kHz chunks pushed since last partial poll.
-    chunks_since_poll: u32,
-    /// Set to true after a swap_grammar failure to prevent repeated swap attempts.
-    swap_attempted: bool,
-    /// When true, recognition was started with the universal grammar and the
-    /// raw transcript will be parsed via CommandParser + RecipientResolver.
-    universal_mode: bool,
-    /// Optional parser config to use in universal mode.
-    parser_config: Option<CommandParserConfig>,
-    /// When true, universal finalization requires an explicit parsed recipient token.
-    require_explicit_recipient: bool,
-}
+use super::session_state::{ActiveSession, RecognitionStage};
 
 pub struct RecognitionOrchestrator {
     catalog: Arc<IntentCatalog>,
@@ -231,20 +198,14 @@ impl RecognitionOrchestrator {
             grammar_json,
         }).await?;
 
-        self.active_session = Some(ActiveSession {
+        self.active_session = Some(ActiveSession::new(
             handle,
-            context: FallbackContext {
-                session_id,
-                recipient_class,
-            },
-            audio_buffer: AudioDualBuffer::new(),
-            stage: RecognitionStage::Command,
-            chunks_since_poll: 0,
-            swap_attempted: false,
+            session_id,
+            recipient_class,
             universal_mode,
             parser_config,
             require_explicit_recipient,
-        });
+        ));
 
         Ok(())
     }
