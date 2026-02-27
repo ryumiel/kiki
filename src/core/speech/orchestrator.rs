@@ -431,19 +431,9 @@ impl RecognitionOrchestrator {
                     )
                 } else {
                     // Standard per-class mode: direct phrase / id lookup.
-                    if let Some(intent_id) = self
-                        .catalog
-                        .resolve_phrase(context.recipient_class, raw_text.trim())
-                    {
+                    if let Some(intent_id) = self.resolve_per_class(raw_text.trim(), &id, context.recipient_class) {
                         RecognitionResult::Dispatched {
-                            intent_id: intent_id.to_string(),
-                            raw_transcript: raw_text.to_string(),
-                        }
-                    } else if let Some(intent_id) =
-                        self.catalog.resolve_phrase(context.recipient_class, &id)
-                    {
-                        RecognitionResult::Dispatched {
-                            intent_id: intent_id.to_string(),
+                            intent_id,
                             raw_transcript: raw_text.to_string(),
                         }
                     } else {
@@ -470,6 +460,17 @@ impl RecognitionOrchestrator {
                 RecognitionResult::Error(msg)
             }
         }
+    }
+
+    /// Resolve a per-class intent by trying the raw transcript text first,
+    /// then falling back to the Vosk grammar id.
+    ///
+    /// Returns `Some(intent_id)` if either lookup succeeds, `None` otherwise.
+    fn resolve_per_class(&self, raw_text: &str, id: &str, class: RecipientClass) -> Option<String> {
+        self.catalog
+            .resolve_phrase(class, raw_text)
+            .or_else(|| self.catalog.resolve_phrase(class, id))
+            .map(|intent_id| intent_id.to_string())
     }
 
     /// Universal-mode finalisation: delegates to [`UniversalResolver::resolve`],
@@ -2128,5 +2129,30 @@ mod tests {
             "expected COMMS.ATC_REQUEST (single-word exact match), got: {result:?}"
         );
         assert!(fallback_rx.try_recv().is_err());
+    }
+
+    fn build_orchestrator() -> RecognitionOrchestrator {
+        let catalog = load_test_catalog();
+        let grammar_manager = make_grammar_manager(catalog.clone());
+        let state = Arc::new(MockState::new(vec![]));
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend { state });
+        let (fallback_tx, _fallback_rx) = mpsc::channel(8);
+        RecognitionOrchestrator::new(catalog, backend, fallback_tx, grammar_manager)
+    }
+
+    #[test]
+    fn test_resolve_per_class_phrase_match() {
+        let orch = build_orchestrator();
+        // "request takeoff" is a known ATC phrase in the catalog
+        let result = orch.resolve_per_class("request takeoff", "request takeoff", RecipientClass::ATC);
+        assert!(result.is_some(), "known phrase 'request takeoff' should resolve for ATC");
+        assert_eq!(result.unwrap(), "COMMS.ATC_REQUEST_TAKEOFF");
+    }
+
+    #[test]
+    fn test_resolve_per_class_no_match() {
+        let orch = build_orchestrator();
+        let result = orch.resolve_per_class("unknown gibberish phrase", "unknown gibberish phrase", RecipientClass::ATC);
+        assert!(result.is_none(), "unknown phrase should not resolve");
     }
 }
