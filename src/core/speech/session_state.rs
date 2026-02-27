@@ -3,6 +3,7 @@
 //! Extracts [`RecognitionStage`] and [`ActiveSession`] from `orchestrator.rs`
 //! into a focused module for session lifecycle logic.
 
+use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::audio_buffer::AudioDualBuffer;
 use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::{FallbackContext, RecipientClass, SessionHandle};
@@ -85,6 +86,78 @@ impl ActiveSession {
     pub fn stage_mut(&mut self) -> &mut RecognitionStage {
         &mut self.stage
     }
+
+    /// Given a partial transcript, determine what stage transition (if any) is needed.
+    ///
+    /// Pure logic — no I/O, no backend calls.  The orchestrator is responsible
+    /// for calling `backend.partial_result()` first and passing the result here.
+    pub(super) fn evaluate_partial(
+        &self,
+        partial_lower: &str,
+        catalog: &IntentCatalog,
+        now_ms: u64,
+    ) -> StageAction {
+        // Find a parameterized intent whose trigger phrase appears in the partial.
+        let matched_intent = catalog
+            .intents_for_class(self.context.recipient_class)
+            .iter()
+            .find(|entry| {
+                entry.parameter_grammar.is_some()
+                    && entry
+                        .phrases
+                        .iter()
+                        .any(|p| partial_lower.contains(p.as_str()))
+            })
+            .map(|entry| entry.id.clone());
+
+        let Some(intent_id) = matched_intent else {
+            return StageAction::None;
+        };
+
+        match &self.stage {
+            RecognitionStage::Command => StageAction::EnterAwaitingSwap { intent_id },
+            RecognitionStage::AwaitingSwap {
+                intent_id: existing_id,
+                detected_at_ms,
+            } => {
+                if existing_id != &intent_id {
+                    // Different intent — reset the stabilisation window.
+                    StageAction::EnterAwaitingSwap { intent_id }
+                } else if now_ms.saturating_sub(*detected_at_ms) >= 500 {
+                    StageAction::SwapGrammar { intent_id }
+                } else {
+                    StageAction::None
+                }
+            }
+            RecognitionStage::Parameter { .. } => StageAction::None,
+        }
+    }
+
+    /// Apply the result of a grammar swap attempt, transitioning the stage accordingly.
+    pub(super) fn apply_swap_result(&mut self, intent_id: String, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.stage = RecognitionStage::Parameter {
+                    intent_id,
+                };
+            }
+            Err(_) => {
+                self.stage = RecognitionStage::Command;
+                self.swap_attempted = true;
+            }
+        }
+    }
+}
+
+/// Action returned by [`ActiveSession::evaluate_partial`] describing what the
+/// orchestrator should do next.
+pub(super) enum StageAction {
+    /// No stage transition needed.
+    None,
+    /// Transition to `AwaitingSwap` with this intent_id (resets stabilisation timer).
+    EnterAwaitingSwap { intent_id: String },
+    /// The stabilisation window has elapsed; attempt grammar swap for this intent.
+    SwapGrammar { intent_id: String },
 }
 
 #[cfg(test)]

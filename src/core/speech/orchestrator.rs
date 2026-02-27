@@ -21,17 +21,17 @@ const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
 
 pub use super::{FallbackRequest, RecognitionResult};
 
-use super::session_state::{ActiveSession, RecognitionStage};
+use super::fallback_router::FallbackRouter;
+use super::session_state::{ActiveSession, RecognitionStage, StageAction};
 
 pub struct RecognitionOrchestrator {
     catalog: Arc<IntentCatalog>,
     backend: Box<dyn RecognizerBackend>,
-    fallback_tx: mpsc::Sender<FallbackRequest>,
     grammar_manager: Arc<GrammarManager>,
     active_session: Option<ActiveSession>,
     /// Universal resolver used in universal-grammar mode.
     universal_resolver: UniversalResolver,
-    agent_fallback_enabled: bool,
+    fallback_router: FallbackRouter,
     last_partial_text: Option<String>,
 }
 
@@ -47,11 +47,10 @@ impl RecognitionOrchestrator {
         Self {
             catalog,
             backend,
-            fallback_tx,
             grammar_manager,
             active_session: None,
             universal_resolver,
-            agent_fallback_enabled: true,
+            fallback_router: FallbackRouter::new(fallback_tx),
             last_partial_text: None,
         }
     }
@@ -71,11 +70,10 @@ impl RecognitionOrchestrator {
         Self {
             catalog,
             backend,
-            fallback_tx,
             grammar_manager,
             active_session: None,
             universal_resolver,
-            agent_fallback_enabled: true,
+            fallback_router: FallbackRouter::new(fallback_tx),
             last_partial_text: None,
         }
     }
@@ -84,7 +82,7 @@ impl RecognitionOrchestrator {
     /// recognition fails (Unknown/Timeout/Error). Defaults to `true`.
     /// Set to `false` for test sessions to prevent audio leaking to Agent Service.
     pub fn set_agent_fallback_enabled(&mut self, enabled: bool) {
-        self.agent_fallback_enabled = enabled;
+        self.fallback_router.set_enabled(enabled);
     }
 
     /// Returns the last partial transcript text from the current session.
@@ -285,14 +283,12 @@ impl RecognitionOrchestrator {
     // Private helpers
     // ------------------------------------------------------------------
 
-    /// Poll the backend for a partial result and, if it matches a parameterized
-    /// intent, advance the stage machine toward AwaitingSwap / Parameter.
+    /// Poll the backend for a partial result and advance the stage machine.
     async fn check_partial_result(&mut self) {
         let Some(session) = self.active_session.as_mut() else {
             return;
         };
 
-        // Do not attempt another swap after a previous failure.
         if session.swap_attempted {
             return;
         }
@@ -311,81 +307,30 @@ impl RecognitionOrchestrator {
 
         self.last_partial_text = Some(partial.clone());
 
-        let recipient_class = session.context.recipient_class;
         let partial_lower = partial.to_lowercase();
+        let action = session.evaluate_partial(&partial_lower, &self.catalog, now_ms());
 
-        // Check whether the partial text matches a parameterized intent.
-        let param_grammar = self
-            .catalog
-            .intents_for_class(recipient_class)
-            .iter()
-            .find(|entry| {
-                entry.parameter_grammar.is_some()
-                    && entry
-                        .phrases
-                        .iter()
-                        .any(|p| partial_lower.contains(p.as_str()))
-            })
-            .map(|entry| entry.id.clone());
-
-        let Some(intent_id) = param_grammar else {
-            return;
-        };
-
-        // Advance to AwaitingSwap (500 ms stabilisation window).
-        let now = now_ms();
-        match &session.stage {
-            RecognitionStage::AwaitingSwap {
-                intent_id: existing_id,
-                detected_at_ms,
-            } => {
-                if existing_id != &intent_id {
-                    // Different intent detected — reset the stabilisation window.
-                    session.stage = RecognitionStage::AwaitingSwap {
-                        intent_id,
-                        detected_at_ms: now,
-                    };
-                    return;
-                }
-                // Already waiting — check if 500 ms have passed.
-                if now.saturating_sub(*detected_at_ms) >= 500 {
-                    let grammar_json = self
-                        .grammar_manager
-                        .get_parameter_grammar_json(&intent_id);
-
-                    match grammar_json {
-                        Some(json) => {
-                            // Swap the grammar on the backend.
-                            match self.backend.swap_grammar(&session.handle, json).await {
-                                Ok(()) => {
-                                    session.stage = RecognitionStage::Parameter {
-                                        intent_id: intent_id.clone(),
-                                    };
-                                }
-                                Err(err) => {
-                                    warn!("[speech::orchestrator] swap_grammar failed: {err}; continuing with normal flow");
-                                    session.stage = RecognitionStage::Command;
-                                    session.swap_attempted = true;
-                                }
-                            }
-                        }
-                        None => {
-                            warn!("[speech::orchestrator] no parameter grammar for intent {intent_id}; continuing with normal flow");
-                            session.stage = RecognitionStage::Command;
-                            session.swap_attempted = true;
-                        }
-                    }
-                }
-                // else: still within stabilisation window — do nothing
-            }
-            RecognitionStage::Command => {
+        match action {
+            StageAction::None => {}
+            StageAction::EnterAwaitingSwap { intent_id } => {
                 session.stage = RecognitionStage::AwaitingSwap {
                     intent_id,
-                    detected_at_ms: now,
+                    detected_at_ms: now_ms(),
                 };
             }
-            RecognitionStage::Parameter { .. } => {
-                // Already in parameter stage — nothing to do.
+            StageAction::SwapGrammar { intent_id } => {
+                let swap_result = match self.grammar_manager.get_parameter_grammar_json(&intent_id) {
+                    Some(json) => self.backend.swap_grammar(&session.handle, json).await
+                        .map_err(|e| {
+                            warn!("[speech::orchestrator] swap_grammar failed: {e}; continuing with normal flow");
+                            e
+                        }),
+                    None => {
+                        warn!("[speech::orchestrator] no parameter grammar for intent {intent_id}; continuing with normal flow");
+                        Err(format!("no parameter grammar for {intent_id}"))
+                    }
+                };
+                session.apply_swap_result(intent_id, swap_result);
             }
         }
     }
@@ -409,9 +354,7 @@ impl RecognitionOrchestrator {
             Ok(outcome) => outcome,
             Err(err) => {
                 error!("[speech::orchestrator] end_session failed: {err}");
-                if self.agent_fallback_enabled {
-                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
-                }
+                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
                 return RecognitionResult::Error(err);
             }
         };
@@ -437,9 +380,7 @@ impl RecognitionOrchestrator {
                             raw_transcript: raw_text.to_string(),
                         }
                     } else {
-                        if self.agent_fallback_enabled {
-                            self.send_fallback(audio_buffer.drain_24k_buffer(), context);
-                        }
+                        self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
                         RecognitionResult::Fallback
                     }
                 }
@@ -447,16 +388,12 @@ impl RecognitionOrchestrator {
             RecognitionOutcome::Unknown { .. }
             | RecognitionOutcome::Timeout
             | RecognitionOutcome::Overloaded => {
-                if self.agent_fallback_enabled {
-                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
-                }
+                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
                 RecognitionResult::Fallback
             }
             RecognitionOutcome::Error(msg) => {
                 error!("[speech::orchestrator] recognizer error: {msg}");
-                if self.agent_fallback_enabled {
-                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
-                }
+                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
                 RecognitionResult::Error(msg)
             }
         }
@@ -503,9 +440,7 @@ impl RecognitionOrchestrator {
                 command: *command,
             },
             UniversalResolveResult::NoExplicitRecipient | UniversalResolveResult::NoMatch => {
-                if self.agent_fallback_enabled {
-                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
-                }
+                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
                 RecognitionResult::Fallback
             }
         }
@@ -524,9 +459,7 @@ impl RecognitionOrchestrator {
             Ok(outcome) => outcome,
             Err(err) => {
                 error!("[speech::orchestrator] end_session (parameter stage) failed: {err}");
-                if self.agent_fallback_enabled {
-                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
-                }
+                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
                 return RecognitionResult::Error(err);
             }
         };
@@ -559,9 +492,7 @@ impl RecognitionOrchestrator {
             }
             RecognitionOutcome::Error(msg) => {
                 error!("[speech::orchestrator] recognizer error (parameter stage): {msg}");
-                if self.agent_fallback_enabled {
-                    self.send_fallback(audio_buffer.drain_24k_buffer(), context);
-                }
+                self.fallback_router.send_if_enabled(audio_buffer.drain_24k_buffer(), context);
                 RecognitionResult::Error(msg)
             }
         }
@@ -577,15 +508,6 @@ impl RecognitionOrchestrator {
         }
     }
 
-    fn send_fallback(&self, audio_samples: Vec<i16>, context: FallbackContext) {
-        let request = FallbackRequest {
-            audio_samples,
-            context,
-        };
-        if let Err(err) = self.fallback_tx.try_send(request) {
-            warn!("[speech::orchestrator] fallback enqueue failed: {err}");
-        }
-    }
 }
 
 fn now_ms() -> u64 {
