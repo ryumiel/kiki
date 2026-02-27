@@ -352,4 +352,53 @@ mod tests {
         assert!(callsigns_equivalent("uzi21", "uzi 2-1"));
         assert!(callsigns_equivalent("uzi 2-1", "uzi 21"));
     }
+
+    mod proptest_cases {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn proptest_normalize_callsign_never_panics(s in "\\PC{0,200}") {
+                // normalize_callsign must never panic for any input.
+                let parts = normalize_callsign(&s);
+                // base_token must be a valid (possibly empty) string.
+                let _ = parts.base_token.len();
+            }
+
+            #[test]
+            fn proptest_consume_spoken_suffix_never_panics(text in "\\PC{0,200}") {
+                let words = number_words();
+                // Must never panic; result must be (Option<String>, &str).
+                let (suffix, remaining) = consume_spoken_suffix(&text, &words);
+                // remaining must be a suffix of text (or equal to it).
+                assert!(
+                    text.ends_with(remaining),
+                    "remaining '{remaining}' is not a suffix of '{text}'"
+                );
+                let _ = suffix;
+            }
+
+            #[test]
+            fn proptest_normalize_callsign_idempotent_base_token(s in "\\PC{0,200}") {
+                // Normalizing the base_token of a normalized callsign should yield
+                // the same base_token (idempotency of the base).
+                let first = normalize_callsign(&s);
+                let second = normalize_callsign(&first.base_token);
+                assert_eq!(
+                    first.base_token, second.base_token,
+                    "base_token normalization must be idempotent"
+                );
+            }
+
+            #[test]
+            fn proptest_callsigns_equivalent_reflexive(s in "\\PC{0,200}") {
+                // Any callsign must be equivalent to itself.
+                assert!(
+                    callsigns_equivalent(&s, &s),
+                    "callsigns_equivalent must be reflexive for '{s}'"
+                );
+            }
+        }
+    }
 }
