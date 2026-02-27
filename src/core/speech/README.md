@@ -71,7 +71,8 @@ For structured command design details, see [docs/design/structured-commands.md](
 - **`session_state`** — session lifecycle types extracted from orchestrator
 - **`finalizer`** — `SessionFinalizer`, session finalization logic extracted from orchestrator
 - **`fallback_router`** — `FallbackRouter`, fallback audio routing guard
-- **`test_helpers`** — shared test infrastructure (MockBackend, catalog factories) — `#[cfg(test)]` only
+- **`metrics`** — `SessionMetrics` and `SessionOutcome` for session observability
+- **`test_helpers`** — shared test infrastructure (MockBackend, SlowBackend, CapturingBackend, ConfigurableBackend, catalog factories) — `#[cfg(test)]` only
 - **`universal_resolver`** — `UniversalResolver`, standalone transcript resolution (recipient + intent matching)
 - **`radio_session`** — `build_radio_session_start_config()`, dynamic structured grammar session setup
 - **`orchestrator`** — `RecognitionOrchestrator`, session and audio lifecycle management
@@ -80,7 +81,7 @@ For structured command design details, see [docs/design/structured-commands.md](
 - **`recipient_resolver`** — `RecipientResolver`, semantic token-to-class resolution
 - **`grammar`** — Grammar management and JSON generation
 - **`audio_buffer`** — Dual-buffered audio storage (24 kHz ring buffer + 16 kHz processing)
-- **`resampler`** — 24 kHz → 16 kHz resampling
+- **`resampler`** — 24 kHz → 16 kHz polyphase FIR decimation (anti-aliased, 18-tap Kaiser-windowed sinc)
 - **`worker`** — Vosk worker thread and `RecognizerBackend` trait implementation
 - **`fallback`** — Agent Service fallback audio transmission
 

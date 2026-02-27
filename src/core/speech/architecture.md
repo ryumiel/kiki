@@ -41,6 +41,18 @@ The speech module uses a hybrid concurrency model to balance async responsivenes
 
 Current backend control APIs (`start_session`, `swap_grammar`, `partial_result`, `end_session`) use blocking channel operations internally. The `SpeechHandle` actor owns the orchestrator on a dedicated task, avoiding Tokio runtime panics under load.
 
+## VAD Pre-Filter
+
+Audio chunks arriving from the microphone pass through an energy-based Voice Activity Detection (VAD) pre-filter before reaching Vosk. This prevents silent chunks (microphone self-noise, ambient hiss) from consuming recognition CPU cycles and potentially causing spurious partial matches.
+
+**Placement:** After `AudioDualBuffer::push_chunk_24k()` (so the 24 kHz fallback ring buffer receives all audio) but before `RecognizerBackend::push_audio()` (so Vosk only processes voiced chunks).
+
+**Threshold:** `SILENCE_RMS_THRESHOLD = 150.0` (~−47 dBFS for 16-bit audio). Chunks with RMS energy below this value are counted as silent and skipped. `chunks_since_poll` is not incremented for skipped chunks, so partial result polling stays aligned with actual voice activity.
+
+**All-silence short-circuit:** When every 16 kHz chunk in a session was silent (`total_chunks > 0 && silent_chunks == total_chunks`), the orchestrator calls `backend.end_session()` and returns `RecognitionResult::Fallback` without invoking the finalizer.
+
+See [`.context/speech-vad-and-session-timeout.md`](../../../.context/speech-vad-and-session-timeout.md) for threshold derivation and tuning methodology.
+
 ## Actor Layer
 
 `SpeechHandle` (in `actor.rs`) is the production PTT entry point. It owns `RecognitionOrchestrator` directly (no `Arc<Mutex<>>`) and runs on a dedicated actor task via `run_actor()`:
@@ -48,6 +60,44 @@ Current backend control APIs (`start_session`, `swap_grammar`, `partial_result`,
 - **press(radio_ctx)**: Extracts `RecipientClass` from radio context, builds dynamic session config via `radio_session::build_radio_session_start_config()`, initializes a new orchestrator session. Returns `PttPressOutcome::SessionStarted` or error.
 - **push_audio_chunk_24k(samples)**: Bounded `try_send` enqueue for callback-rate audio ingestion.
 - **release()**: Finalizes orchestrator session, returns `RecognitionResult`. The caller (UI layer) handles dispatch via speech::ptt_dispatcher::PttDispatcher.
+
+## Session Timeout
+
+The speech actor auto-finalizes any recognition session that exceeds `SESSION_TIMEOUT = 20` seconds. This prevents stuck sessions when a PTT release event is missed (driver crash, USB disconnect, software bug).
+
+**Mechanism:** The actor maintains a `timeout_deadline: Option<tokio::time::Instant>` set on each successful PTT press. The actor's `select!` loop includes a `sleep_until` arm that fires when the deadline elapses and calls `on_ptt_release_async()`.
+
+**Race guard:** A `session_active: Arc<AtomicBool>` is shared between the PTT release path and the timeout arm. `swap(false, Ordering::SeqCst)` ensures exactly one of the two concurrent paths proceeds with finalization — the other finds `false` and skips.
+
+**UI notification:** On timeout, the actor clears the partial transcript channel (`partial_tx.send(None)`) and logs a warning. A `session-timeout` Tauri event emission for UI feedback is planned as a follow-up.
+
+See [`.context/speech-vad-and-session-timeout.md`](../../../.context/speech-vad-and-session-timeout.md) for race condition analysis and timeout value rationale.
+
+## Observability
+
+Each recognition session produces a `SessionMetrics` record (defined in `src/core/speech/metrics.rs`) logged at `info!` level when the session ends.
+
+**Fields captured:**
+
+| Field | Description |
+|---|---|
+| `session_id` | UUID identifying the session |
+| `duration` | Wall-clock duration from session start to end |
+| `outcome` | `SessionOutcome` enum: `Dispatched`, `DispatchedWithParameter`, `DispatchedStructured`, `Fallback`, `Error`, `Timeout`, `AllSilence` |
+| `total_chunks` | Total 16 kHz chunks produced by the resampler |
+| `silent_chunks_skipped` | Chunks rejected by the VAD pre-filter |
+| `dropped_chunks` | Chunks where `push_audio` returned an error |
+| `partial_poll_count` | Number of times partial results were polled |
+| `grammar_swap_attempted` | Whether a grammar swap to parameter mode was attempted |
+| `grammar_swap_succeeded` | Whether the swap succeeded |
+| `timed_out` | Whether session ended due to timeout |
+
+**Log format:**
+```
+INFO [speech::metrics] session=<uuid> duration=<N>ms outcome=<variant> chunks=<N> silent=<N> dropped=<N> polls=<N>
+```
+
+Future work: surface metrics as Tauri events for real-time UI display.
 
 ## Dispatch Layer
 
@@ -117,7 +167,7 @@ For detailed design and examples, see [docs/design/structured-commands.md](../..
 
 **Audio Processing:**
 - `AudioDualBuffer` — Ring buffer (24 kHz) + processing buffer (16 kHz resampled)
-- `Resampler` — 24 kHz → 16 kHz conversion via `src` crate
+- `Resampler` — 24 kHz → 16 kHz polyphase FIR decimation (3:2 ratio, 18-tap Kaiser-windowed sinc, β=5, ~−40 dB stopband). See [`.context/polyphase-resampler.md`](../../../.context/polyphase-resampler.md).
 
 **Grammar & Intent Catalog:**
 - `GrammarManager` — JSON grammar generation from intent definitions
