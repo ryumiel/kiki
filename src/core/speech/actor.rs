@@ -8,10 +8,11 @@ use log::info;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::orchestrator::{RecognitionOrchestrator, RecognitionResult};
 use crate::core::speech::PttPressOutcome;
-use crate::core::speech::radio_session::build_radio_session_start_config;
+use crate::core::speech::radio_session::{build_radio_session_start_config, RadioSessionStartConfig};
 use crate::core::speech::RecipientClass;
 use crate::core::world_model::RadioContext;
 
@@ -200,6 +201,40 @@ impl SpeechHandle {
     }
 }
 
+/// Start a recognition session from a [`RadioSessionStartConfig`], storing the
+/// session-active flag and clearing the partial transcript.
+///
+/// Shared by both the dynamic (structured) and legacy (grammar-only) Press paths
+/// to eliminate duplicated `session_active.store` / `partial_tx.send` /
+/// [`PttPressOutcome::SessionStarted`] handling.
+async fn start_structured_session(
+    orchestrator: &mut RecognitionOrchestrator,
+    session_active: &Arc<AtomicBool>,
+    partial_tx: &watch::Sender<Option<String>>,
+    radio_start: RadioSessionStartConfig,
+) -> PttPressOutcome {
+    let recipient_class = radio_start.fallback_class;
+    match orchestrator
+        .on_ptt_start_structured_async(
+            radio_start.fallback_class,
+            radio_start.grammar_json,
+            radio_start.parser_config,
+            radio_start.require_explicit_recipient,
+        )
+        .await
+    {
+        Ok(()) => {
+            session_active.store(true, Ordering::SeqCst);
+            let _ = partial_tx.send(None);
+            PttPressOutcome::SessionStarted { recipient_class }
+        }
+        Err(error) => {
+            session_active.store(false, Ordering::SeqCst);
+            PttPressOutcome::Error(error)
+        }
+    }
+}
+
 async fn run_actor(
     mut orchestrator: RecognitionOrchestrator,
     grammar_manager: Arc<GrammarManager>,
@@ -228,45 +263,33 @@ async fn run_actor(
                                 context.recipients_on_frequency.len(),
                                 preview,
                             );
-
-                            match orchestrator
-                                .on_ptt_start_structured_async(
-                                    radio_start.fallback_class,
-                                    radio_start.grammar_json,
-                                    radio_start.parser_config,
-                                    radio_start.require_explicit_recipient,
-                                )
-                                .await
-                            {
-                                    Ok(()) => {
-                                        session_active.store(true, Ordering::SeqCst);
-                                        let _ = partial_tx.send(None);
-                                        PttPressOutcome::SessionStarted {
-                                            recipient_class: radio_start.fallback_class,
-                                        }
-                                    }
-                                    Err(error) => {
-                                        session_active.store(false, Ordering::SeqCst);
-                                        PttPressOutcome::Error(error)
-                                    }
-                                }
+                            start_structured_session(
+                                &mut orchestrator,
+                                &session_active,
+                                &partial_tx,
+                                radio_start,
+                            )
+                            .await
                         } else {
                             match context.recipient_class() {
                                 Some(recipient_class) => {
                                     let grammar_json = grammar_manager
                                         .get_grammar_json(recipient_class)
                                         .to_string();
-                                    match orchestrator.on_ptt_start_async(recipient_class, grammar_json).await {
-                                        Ok(()) => {
-                                            session_active.store(true, Ordering::SeqCst);
-                                            let _ = partial_tx.send(None);
-                                            PttPressOutcome::SessionStarted { recipient_class }
-                                        }
-                                        Err(error) => {
-                                            session_active.store(false, Ordering::SeqCst);
-                                            PttPressOutcome::Error(error)
-                                        }
-                                    }
+                                    let radio_start = RadioSessionStartConfig {
+                                        fallback_class: recipient_class,
+                                        grammar_json,
+                                        grammar_phrases: vec![],
+                                        parser_config: CommandParserConfig::default(),
+                                        require_explicit_recipient: false,
+                                    };
+                                    start_structured_session(
+                                        &mut orchestrator,
+                                        &session_active,
+                                        &partial_tx,
+                                        radio_start,
+                                    )
+                                    .await
                                 }
                                 None => {
                                     PttPressOutcome::UnmappedCategory {
