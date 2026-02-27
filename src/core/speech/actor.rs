@@ -3,10 +3,16 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
-use log::info;
+use log::{info, warn};
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::sleep_until;
+
+/// Maximum duration for a recognition session before auto-finalization.
+/// Covers typical DCS radio (1-5 s) and parameter captures (up to 10 s) with margin.
+const SESSION_TIMEOUT: Duration = Duration::from_secs(20);
 
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::orchestrator::{RecognitionOrchestrator, SessionMode};
@@ -243,7 +249,14 @@ async fn run_actor(
     partial_tx: watch::Sender<Option<String>>,
     session_active: Arc<AtomicBool>,
 ) {
+    // Actor-local timeout deadline. Set when a session starts, cleared on release/stop/shutdown.
+    let mut timeout_deadline: Option<tokio::time::Instant> = None;
+
     while !control_rx.is_closed() || !audio_rx.is_closed() {
+        // Build a sleep future from the deadline (or a far-future instant if no deadline).
+        let timeout_instant = timeout_deadline
+            .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86400));
+
         tokio::select! {
             Some(command) = control_rx.recv() => {
                 match command {
@@ -292,9 +305,14 @@ async fn run_actor(
                                 }
                             }
                         };
+                        // Set timeout deadline on successful session start.
+                        if matches!(outcome, PttPressOutcome::SessionStarted { .. }) {
+                            timeout_deadline = Some(tokio::time::Instant::now() + SESSION_TIMEOUT);
+                        }
                         let _ = reply.send(outcome);
                     }
                     ControlCommand::Release { reply } => {
+                        timeout_deadline = None;
                         let outcome = if !session_active.swap(false, Ordering::SeqCst) {
                             RecognitionResult::Error("no active recognition session".to_string())
                         } else {
@@ -316,6 +334,7 @@ async fn run_actor(
                         if outcome.is_ok() {
                             session_active.store(true, Ordering::SeqCst);
                             let _ = partial_tx.send(None);
+                            timeout_deadline = Some(tokio::time::Instant::now() + SESSION_TIMEOUT);
                         } else {
                             orchestrator.set_agent_fallback_enabled(true);
                             session_active.store(false, Ordering::SeqCst);
@@ -323,6 +342,7 @@ async fn run_actor(
                         let _ = reply.send(outcome);
                     }
                     ControlCommand::StopTest { reply } => {
+                        timeout_deadline = None;
                         let result = if session_active.swap(false, Ordering::SeqCst) {
                             let result = orchestrator.on_ptt_release_async().await;
                             orchestrator.set_agent_fallback_enabled(true);
@@ -350,6 +370,17 @@ async fn run_actor(
                 orchestrator.on_audio_chunk_24k_async(&samples).await;
                 let latest_partial = orchestrator.last_partial_text().map(ToString::to_string);
                 let _ = partial_tx.send(latest_partial);
+            }
+            _ = sleep_until(timeout_instant), if timeout_deadline.is_some() => {
+                // Race guard: only finalize if the session is still active.
+                // If Release already arrived and set session_active=false,
+                // swap returns false and we skip finalization (no double-finalize).
+                if session_active.swap(false, Ordering::SeqCst) {
+                    warn!("[speech::actor] session timeout after {:?} — auto-finalizing", SESSION_TIMEOUT);
+                    let _result = orchestrator.on_ptt_release_async().await;
+                    let _ = partial_tx.send(None);
+                }
+                timeout_deadline = None;
             }
             else => break,
         }

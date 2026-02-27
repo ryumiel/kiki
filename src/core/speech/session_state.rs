@@ -3,6 +3,8 @@
 //! Extracts [`RecognitionStage`] and [`ActiveSession`] from `orchestrator.rs`
 //! into a focused module for session lifecycle logic.
 
+use std::time::Instant;
+
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::audio_buffer::AudioDualBuffer;
 use crate::core::speech::command_parser::CommandParserConfig;
@@ -46,6 +48,10 @@ pub(super) struct ActiveSession {
     pub silent_chunks: u32,
     /// Total 16kHz chunks received in this session.
     pub total_chunks: u32,
+    /// Monotonic timestamp when this session was created.
+    /// Used by metrics (R6) to compute session duration.
+    #[allow(dead_code)]
+    pub started_at: Instant,
 }
 
 impl ActiveSession {
@@ -73,6 +79,7 @@ impl ActiveSession {
             require_explicit_recipient,
             silent_chunks: 0,
             total_chunks: 0,
+            started_at: Instant::now(),
         }
     }
 
