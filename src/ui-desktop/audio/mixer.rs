@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 const BUFFER_SAMPLES: usize = 48_000;
+/// Hard ceiling on per-lane buffer length (3 s at 48 kHz).  Prevents
+/// unbounded memory growth when audio is written faster than consumed
+/// (e.g. output device offline during a long TTS response).
+const MAX_BUFFER_SAMPLES: usize = 144_000;
 const DEFAULT_SOURCE_RATE: u32 = 24_000;
 const DEFAULT_PLAYBACK_CHUNK: usize = 480;
 
@@ -151,6 +155,7 @@ impl AudioMixer {
                 .extend(samples_i16.iter().map(|&s| s as f32 / 32768.0));
         }
 
+        lane_ref.cap_buffer();
         Ok(())
     }
 
@@ -159,10 +164,9 @@ impl AudioMixer {
             return;
         }
 
-        self.lane(lane)
-            .buffer
-            .lock()
-            .extend(samples.iter().copied());
+        let lane_ref = self.lane(lane);
+        lane_ref.buffer.lock().extend(samples.iter().copied());
+        lane_ref.cap_buffer();
     }
 
     pub fn play_oneshot(&self, lane: AudioLane, samples: &[f32]) {
@@ -311,6 +315,15 @@ impl Lane {
             leftover: Mutex::new(Vec::new()),
             source_rate: None,
             playback_chunk: None,
+        }
+    }
+
+    /// Cap the buffer at `MAX_BUFFER_SAMPLES`, discarding the oldest samples.
+    fn cap_buffer(&self) {
+        let mut buf = self.buffer.lock();
+        let len = buf.len();
+        if len > MAX_BUFFER_SAMPLES {
+            buf.drain(..len - MAX_BUFFER_SAMPLES);
         }
     }
 }
