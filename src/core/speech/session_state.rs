@@ -8,7 +8,7 @@ use std::time::Instant;
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::audio_buffer::AgentAudioBuffer;
 use crate::core::speech::command_parser::CommandParserConfig;
-use crate::core::speech::vad::VadState;
+use crate::core::speech::vad::{VadConfig, VadState};
 use crate::core::speech::{AudioChunk, FallbackContext, RecipientClass, SessionHandle};
 
 /// How many 16 kHz audio chunks to accumulate before polling for a partial result.
@@ -96,6 +96,7 @@ impl ActiveSession {
         universal_mode: bool,
         parser_config: Option<CommandParserConfig>,
         require_explicit_recipient: bool,
+        vad_config: VadConfig,
     ) -> Self {
         Self {
             handle,
@@ -110,7 +111,7 @@ impl ActiveSession {
             universal_mode,
             parser_config,
             require_explicit_recipient,
-            vad_state: VadState::new(4.0, 3),
+            vad_state: VadState::from_config(vad_config),
             consecutive_silent_chunks: 0,
             total_silent_chunks: 0,
             total_chunks: 0,
@@ -301,6 +302,7 @@ mod tests {
             false,
             None,
             false,
+            VadConfig::default(),
         )
     }
 
@@ -356,6 +358,7 @@ mod tests {
             true,
             None,
             false,
+            VadConfig::default(),
         );
         assert!(session.is_universal());
     }

@@ -7,6 +7,24 @@ use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
+/// Abstraction for emitting UX events, enabling unit testing without Tauri AppHandle.
+pub(crate) trait UxEventSink: Send + Sync {
+    fn emit_ux_event(&self, channel: &str, payload: serde_json::Value);
+    fn emit_overlay(&self, message: &str, duration_ms: Option<u64>);
+}
+
+impl UxEventSink for AppHandle {
+    fn emit_ux_event(&self, channel: &str, payload: serde_json::Value) {
+        if let Err(err) = self.emit(channel, payload) {
+            log::warn!("[UX] Failed to emit '{channel}': {err}");
+        }
+    }
+
+    fn emit_overlay(&self, message: &str, duration_ms: Option<u64>) {
+        crate::overlay_bridge::emit_overlay(self, message, duration_ms);
+    }
+}
+
 /// Returns the current UTC time in RFC 3339 format (e.g. `2024-01-15T12:34:56Z`).
 pub(crate) fn utc_now_rfc3339() -> String {
     let secs = SystemTime::now()
@@ -34,16 +52,6 @@ pub(crate) fn utc_now_rfc3339() -> String {
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
         year, month, d, h, m, s
     )
-}
-
-/// Emit a UX event to the frontend via Tauri IPC.
-///
-/// Fire-and-forget: logs a warning on failure but never panics.
-/// Safe to call when no frontend window is attached.
-pub(crate) fn emit_ux_event(app: &AppHandle, channel: &str, payload: &impl Serialize) {
-    if let Err(err) = app.emit(channel, payload) {
-        log::warn!("[UX] Failed to emit '{channel}': {err}");
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -297,6 +305,28 @@ impl ToolCompletedPayload {
 }
 
 // ---------------------------------------------------------------------------
+// Payload struct — audio capture failure
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct AudioCaptureFailedPayload {
+    pub kind: &'static str,
+    #[serde(rename = "observedAt")]
+    pub observed_at: String,
+    pub error: String,
+}
+
+impl AudioCaptureFailedPayload {
+    pub fn new(error: impl Into<String>) -> Self {
+        Self {
+            kind: "audio_capture_failed",
+            observed_at: utc_now_rfc3339(),
+            error: error.into(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // High-level emission helper — maps RecognitionResult + DispatchOutcome to UX
 // events emitted via Tauri IPC.
 // ---------------------------------------------------------------------------
@@ -311,7 +341,7 @@ impl ToolCompletedPayload {
 /// - `Error`       → fallback_engaged (reason = error message)
 /// - `AmbiguousRecipient` → fallback_engaged (reason = ambiguous)
 pub(crate) fn emit_recognition_ux_events(
-    app: &AppHandle,
+    sink: &dyn UxEventSink,
     result: &naval_aviation_core::speech::RecognitionResult,
     outcome: &naval_aviation_core::speech::ptt_dispatcher::DispatchOutcome,
     radio_ctx: &naval_aviation_core::world_model::RadioContext,
@@ -343,75 +373,106 @@ pub(crate) fn emit_recognition_ux_events(
     match outcome {
         DispatchOutcome::Dispatched { intent_id } => {
             let trace_id = session_id.clone();
-            emit_ux_event(
-                app,
+            sink.emit_ux_event(
                 "ux-event",
-                &RecognitionFinalPayload::new(
+                serde_json::to_value(RecognitionFinalPayload::new(
                     &session_id,
                     &raw_transcript,
                     &recipient_class,
                     Some(intent_id.clone()),
-                ),
+                )).unwrap(),
             );
-            emit_ux_event(
-                app,
+            sink.emit_ux_event(
                 "ux-event",
-                &ToolDispatchedPayload::new(&trace_id, intent_id),
+                serde_json::to_value(ToolDispatchedPayload::new(&trace_id, intent_id)).unwrap(),
             );
-            emit_ux_event(
-                app,
+            sink.emit_ux_event(
                 "ux-event",
-                &ToolCompletedPayload::new(&trace_id, intent_id),
+                serde_json::to_value(ToolCompletedPayload::new(&trace_id, intent_id)).unwrap(),
             );
         }
         DispatchOutcome::Blocked { intent_id, blocked_reason } => {
             let trace_id = session_id.clone();
-            emit_ux_event(
-                app,
+            sink.emit_ux_event(
                 "ux-event",
-                &RecognitionFinalPayload::new(
+                serde_json::to_value(RecognitionFinalPayload::new(
                     &session_id,
                     &raw_transcript,
                     &recipient_class,
                     Some(intent_id.clone()),
-                ),
+                )).unwrap(),
             );
-            emit_ux_event(
-                app,
+            sink.emit_ux_event(
                 "ux-event",
-                &ToolDispatchedPayload::new(&trace_id, intent_id),
+                serde_json::to_value(ToolDispatchedPayload::new(&trace_id, intent_id)).unwrap(),
             );
-            emit_ux_event(
-                app,
+            sink.emit_ux_event(
                 "ux-event",
-                &ToolBlockedPayload::new(&trace_id, intent_id, blocked_reason),
+                serde_json::to_value(ToolBlockedPayload::new(&trace_id, intent_id, blocked_reason)).unwrap(),
             );
         }
         DispatchOutcome::NoMatch => {
-            emit_ux_event(
-                app,
+            sink.emit_ux_event(
                 "ux-event",
-                &FallbackEngagedPayload::new(&session_id, &recipient_class, "no_match"),
+                serde_json::to_value(FallbackEngagedPayload::new(&session_id, &recipient_class, "no_match")).unwrap(),
             );
         }
         DispatchOutcome::AmbiguousRecipient { .. } => {
-            emit_ux_event(
-                app,
+            sink.emit_ux_event(
                 "ux-event",
-                &FallbackEngagedPayload::new(
+                serde_json::to_value(FallbackEngagedPayload::new(
                     &session_id,
                     &recipient_class,
                     "ambiguous_recipient",
-                ),
+                )).unwrap(),
             );
         }
         DispatchOutcome::Error(msg) => {
-            emit_ux_event(
-                app,
+            sink.emit_ux_event(
                 "ux-event",
-                &FallbackEngagedPayload::new(&session_id, &recipient_class, msg.as_str()),
+                serde_json::to_value(FallbackEngagedPayload::new(&session_id, &recipient_class, msg.as_str())).unwrap(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct CollectingEventSink {
+    pub events: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+#[cfg(test)]
+impl CollectingEventSink {
+    pub fn new() -> Self {
+        Self {
+            events: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn events(&self) -> Vec<(String, serde_json::Value)> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+#[cfg(test)]
+impl UxEventSink for CollectingEventSink {
+    fn emit_ux_event(&self, channel: &str, payload: serde_json::Value) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((channel.to_string(), payload));
+    }
+
+    fn emit_overlay(&self, message: &str, duration_ms: Option<u64>) {
+        let payload = serde_json::json!({
+            "kind": "overlay",
+            "message": message,
+            "duration_ms": duration_ms,
+        });
+        self.events
+            .lock()
+            .unwrap()
+            .push(("overlay-trigger".to_string(), payload));
     }
 }
 

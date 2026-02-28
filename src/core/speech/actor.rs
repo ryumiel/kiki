@@ -260,6 +260,18 @@ async fn start_structured_session(
     }
 }
 
+/// # Safety
+///
+/// This function **must** run on a single-threaded tokio runtime
+/// (`Builder::new_current_thread()`).  The `tokio::select!` loop inside
+/// relies on the guarantee that at most one arm executes per iteration.
+/// On a multi-threaded runtime, multiple arms could fire concurrently,
+/// leading to double-finalization of the recognition session.
+///
+/// The [`AtomicBool`] swap on `session_active` acts as a serialization
+/// guard (see the safety comment block inside the timeout arm), but this
+/// guard is only sound because the single-threaded runtime ensures
+/// mutual exclusion between `select!` arms.
 #[allow(clippy::too_many_arguments)]
 async fn run_actor(
     mut orchestrator: RecognitionOrchestrator,
@@ -271,6 +283,12 @@ async fn run_actor(
     session_active: Arc<AtomicBool>,
     session_timeout: Duration,
 ) {
+    debug_assert!(
+        tokio::runtime::Handle::current().runtime_flavor()
+            == tokio::runtime::RuntimeFlavor::CurrentThread,
+        "speech actor must run on a current_thread runtime"
+    );
+
     // Actor-local timeout deadline. Set when a session starts, cleared on release/stop/shutdown.
     let mut timeout_deadline: Option<tokio::time::Instant> = None;
     // Stores the recognition result when a session is auto-finalized by timeout.

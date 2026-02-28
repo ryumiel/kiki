@@ -1,4 +1,4 @@
-use crate::audio::capture::AudioCapture;
+use crate::audio::AudioSource;
 use crate::ptt::channel::PttChannelContext;
 use futures_util::{Sink, SinkExt, StreamExt};
 use naval_aviation_core::transport::binary_audio::{
@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -68,11 +69,12 @@ pub struct BridgeClient {
     ws_audio_tx: Arc<StdMutex<Option<mpsc::Sender<AudioChunk>>>>,
     writer_handle: Option<JoinHandle<()>>,
     producer_handle: Option<JoinHandle<()>>,
-    pub audio_capture: Arc<AudioCapture>,
+    pub audio_capture: Arc<dyn AudioSource>,
     pub streaming: Arc<AtomicBool>,
     chunk_observer: ChunkObserver,
     session_counter: u64,
     channel_context: Option<PttChannelContext>,
+    cancel_producer: Arc<Notify>,
 }
 
 fn encode_capture_frame(data: Vec<u8>, is_final: bool) -> Vec<u8> {
@@ -307,7 +309,7 @@ where
 }
 
 impl BridgeClient {
-    pub fn new(audio_capture: Arc<AudioCapture>) -> Self {
+    pub fn new(audio_capture: Arc<dyn AudioSource>) -> Self {
         Self {
             control_tx: None,
             ws_audio_tx: Arc::new(StdMutex::new(None)),
@@ -318,6 +320,7 @@ impl BridgeClient {
             chunk_observer: None,
             session_counter: 0,
             channel_context: None,
+            cancel_producer: Arc::new(Notify::new()),
         }
     }
 
@@ -383,44 +386,56 @@ impl BridgeClient {
     #[allow(dead_code)]
     fn spawn_audio_producer(
         streaming: Arc<AtomicBool>,
-        audio_capture: Arc<AudioCapture>,
+        audio_capture: Arc<dyn AudioSource>,
         ws_audio_tx: Arc<StdMutex<Option<mpsc::Sender<AudioChunk>>>>,
         session_id: u64,
         chunk_observer: ChunkObserver,
+        cancel: Arc<Notify>,
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
             log::info!("[Bridge:sid={session_id}] Audio producer started");
-            let mut chunk_rx = audio_capture.take_chunk_receiver()
-                .expect("chunk receiver already taken");
-            while streaming.load(Ordering::SeqCst) {
-                let chunk = chunk_rx.recv().await;
-
-                let Some(audio_chunk) = chunk else {
+            let chunk_rx_opt = audio_capture.take_chunk_receiver();
+            let Some(mut chunk_rx) = chunk_rx_opt else {
+                log::warn!("[Bridge:sid={session_id}] chunk receiver unavailable \u{2014} skipping audio producer");
+                return;
+            };
+            loop {
+                if !streaming.load(Ordering::SeqCst) {
                     break;
-                };
-
-                // Always call observer first (local Vosk path)
-                if let Some(observer) = chunk_observer.as_ref() {
-                    observer(&audio_chunk);
                 }
+                let notified = cancel.notified();
+                tokio::select! {
+                    chunk = chunk_rx.recv() => {
+                        let Some(audio_chunk) = chunk else { break; };
 
-                // Optionally forward to WebSocket (non-blocking)
-                let data = pcm16_to_bytes(&audio_chunk);
-                if let Ok(guard) = ws_audio_tx.try_lock() {
-                    if let Some(ref tx) = *guard {
-                        match tx.try_send(AudioChunk { session_id, data }) {
-                            Ok(()) => {}
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                log::debug!(
-                                    "[Bridge] Dropping audio chunk: writer channel full for session {session_id}"
-                                );
-                            }
-                            Err(mpsc::error::TrySendError::Closed(_)) => {
-                                log::debug!(
-                                    "[Bridge] WS channel closed for session {session_id}, continuing local-only"
-                                );
+                        // Always call observer first (local Vosk path)
+                        if let Some(observer) = chunk_observer.as_ref() {
+                            observer(&audio_chunk);
+                        }
+
+                        // Optionally forward to WebSocket (non-blocking)
+                        let data = pcm16_to_bytes(&audio_chunk);
+                        if let Ok(guard) = ws_audio_tx.try_lock() {
+                            if let Some(ref tx) = *guard {
+                                match tx.try_send(AudioChunk { session_id, data }) {
+                                    Ok(()) => {}
+                                    Err(mpsc::error::TrySendError::Full(_)) => {
+                                        log::debug!(
+                                            "[Bridge] Dropping audio chunk: writer channel full for session {session_id}"
+                                        );
+                                    }
+                                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                                        log::debug!(
+                                            "[Bridge] WS channel closed for session {session_id}, continuing local-only"
+                                        );
+                                    }
+                                }
                             }
                         }
+                    }
+                    _ = notified => {
+                        log::info!("[Bridge:sid={session_id}] Producer cancelled via Notify");
+                        break;
                     }
                 }
             }
@@ -431,9 +446,14 @@ impl BridgeClient {
 
     #[allow(dead_code)]
     pub(crate) fn start_capture(&mut self) {
+        // Signal any existing producer to stop cooperatively
+        self.streaming.store(false, Ordering::SeqCst);
+        self.cancel_producer.notify_one();
         if let Some(handle) = self.producer_handle.take() {
-            handle.abort();
+            drop(handle);
         }
+        // Create a fresh cancel signal for the new producer
+        self.cancel_producer = Arc::new(Notify::new());
         self.streaming.store(true, Ordering::SeqCst);
         self.session_counter = self.session_counter.wrapping_add(1);
         self.producer_handle = Some(Self::spawn_audio_producer(
@@ -442,6 +462,7 @@ impl BridgeClient {
             self.ws_audio_tx.clone(),
             self.session_counter,
             self.chunk_observer.clone(),
+            self.cancel_producer.clone(),
         ));
     }
 
@@ -471,8 +492,12 @@ impl BridgeClient {
 
     pub(crate) fn stop_capture(&mut self) -> Vec<i16> {
         self.streaming.store(false, Ordering::SeqCst);
+        self.cancel_producer.notify_one();
         if let Some(handle) = self.producer_handle.take() {
-            handle.abort();
+            // The producer exits cooperatively via Notify + streaming=false.
+            // Dropping the handle detaches the task; it will return the
+            // chunk_rx on its own.
+            drop(handle);
         }
         self.channel_context = None;
 
@@ -513,17 +538,19 @@ impl BridgeClient {
         if let Some(writer_handle) = self.writer_handle.take() {
             writer_handle.abort();
         }
+        self.streaming.store(false, Ordering::SeqCst);
+        self.cancel_producer.notify_one();
         if let Some(handle) = self.producer_handle.take() {
-            handle.abort();
+            drop(handle);
         }
         self.channel_context = None;
-        self.streaming.store(false, Ordering::SeqCst);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::capture::AudioCapture;
     use futures_util::task::{Context, Poll};
     use naval_aviation_core::transport::binary_audio::{decode, MSG_TYPE_AUDIO_CAPTURE};
     use std::pin::Pin;
@@ -884,7 +911,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_stop_audio_streaming_completes_instantly() {
-        let audio_capture = Arc::new(AudioCapture::new());
+        let audio_capture = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
         let mut client = BridgeClient::new(audio_capture);
 
         timeout(Duration::from_millis(10), async {
@@ -896,7 +923,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_rapid_ptt_toggle_100_cycles() {
-        let audio_capture = Arc::new(AudioCapture::new());
+        let audio_capture = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
         let mut client = BridgeClient::new(audio_capture);
 
         let (control_tx, audio_tx, _capture_rx, writer_handle) =

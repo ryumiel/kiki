@@ -1,11 +1,14 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::core::speech::addressing_policy::{
     AddressingPolicy, PrefixRequirement, SenderPrefixRule, UtteranceTemplate,
 };
-use crate::core::speech::callsign::{normalize_callsign, suffix_to_spoken_tokens};
 use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::grammar::{build_radio_session_grammar_phrases, GrammarManager};
+use crate::core::speech::prefix_resolver::{
+    build_prefix_class_map, build_recipient_prefixes, build_sender_prefixes,
+    dedupe_preserve_order, resolve_prefix_class,
+};
 use crate::core::speech::recipient_resolver::RecipientResolver;
 use crate::core::speech::RecipientClass;
 use crate::core::world_model::RadioContext;
@@ -103,101 +106,6 @@ pub fn build_legacy_radio_session_start_config(
         parser_config: CommandParserConfig::default(),
         require_explicit_recipient: false,
     }
-}
-
-/// Build recipient prefix token lists from the on-frequency recipients.
-///
-/// Returns `(parser_tokens, grammar_prefixes)` where:
-/// - `parser_tokens` are the base callsign tokens for the command parser.
-/// - `grammar_prefixes` are the expanded spoken prefixes for grammar generation,
-///   filtered and augmented with class-appropriate role tokens.
-fn build_recipient_prefixes(
-    context: &RadioContext,
-    classes_to_resolve: &[RecipientClass],
-    prefix_class_map: &HashMap<String, RecipientClass>,
-    resolver: &RecipientResolver,
-) -> (Vec<String>, Vec<String>) {
-    let mut parser_tokens: Vec<String> = context
-        .recipients_on_frequency
-        .iter()
-        .map(|(callsign, _)| normalize_callsign(callsign).base_token)
-        .filter(|token| !token.is_empty())
-        .collect();
-    dedupe_preserve_order(&mut parser_tokens);
-
-    // Start with base tokens, then add suffix variants (e.g. "arco one one").
-    let mut grammar_prefixes = parser_tokens.clone();
-    for (callsign, _) in &context.recipients_on_frequency {
-        let parts = normalize_callsign(callsign);
-        if parts.base_token.is_empty() {
-            continue;
-        }
-        if let Some(suffix) = parts.suffix {
-            let spoken_suffix = suffix_to_spoken_tokens(&suffix).join(" ");
-            if !spoken_suffix.is_empty() {
-                grammar_prefixes.push(format!("{} {}", parts.base_token, spoken_suffix));
-            }
-        }
-    }
-
-    // Filter: keep only prefixes whose base word resolves to a candidate class.
-    // Replace callsign-based prefix tokens with class-appropriate role/nickname
-    // tokens from the resolver.  On ICS the world model provides "Jester" as
-    // the recipient callsign, but GroundCrew commands must be addressed as
-    // "chief"/"sarge".  We filter out any callsign token whose *base word* does
-    // not resolve to one of the candidate classes, then inject role/nickname
-    // tokens only for classes that have no surviving callsign-derived prefixes.
-    grammar_prefixes.retain(|token| {
-        resolve_prefix_class(token, prefix_class_map, resolver)
-            .is_some_and(|cls| classes_to_resolve.contains(&cls))
-    });
-
-    // Inject class-appropriate tokens only for classes that have NO surviving
-    // callsign-derived prefixes.  For example, on an ICS GroundCrew session the
-    // callsign "Jester" is filtered out above (resolves to Jester, not
-    // GroundCrew), so we inject "chief"/"sarge".  But for a Tanker session with
-    // "Arco1-1", "arco" survives the filter, so we do NOT inject
-    // "shell"/"texaco"/"tanker".
-    for class in classes_to_resolve {
-        let has_surviving_prefix = grammar_prefixes.iter().any(|token| {
-            resolve_prefix_class(token, prefix_class_map, resolver)
-                .is_some_and(|cls| cls == *class)
-        });
-        if !has_surviving_prefix {
-            grammar_prefixes.extend(resolver.tokens_for_class(*class));
-        }
-    }
-    dedupe_preserve_order(&mut grammar_prefixes);
-
-    (parser_tokens, grammar_prefixes)
-}
-
-/// Build sender prefix token lists from the player callsign.
-///
-/// Returns `(parser_tokens, grammar_prefixes)` where:
-/// - `parser_tokens` are the base callsign tokens for the command parser.
-/// - `grammar_prefixes` include suffix variants (e.g. "colt one one").
-fn build_sender_prefixes(context: &RadioContext) -> (Vec<String>, Vec<String>) {
-    let player_callsign_parts = context.player_callsign.as_deref().map(normalize_callsign);
-    let mut parser_tokens = Vec::new();
-    if let Some(parts) = &player_callsign_parts {
-        if !parts.base_token.is_empty() {
-            parser_tokens.push(parts.base_token.clone());
-        }
-    }
-
-    let mut grammar_prefixes = parser_tokens.clone();
-    if let Some(parts) = player_callsign_parts {
-        if let Some(suffix) = parts.suffix {
-            let spoken_suffix = suffix_to_spoken_tokens(&suffix).join(" ");
-            if !parts.base_token.is_empty() && !spoken_suffix.is_empty() {
-                grammar_prefixes.push(format!("{} {}", parts.base_token, spoken_suffix));
-            }
-        }
-    }
-    dedupe_preserve_order(&mut grammar_prefixes);
-
-    (parser_tokens, grammar_prefixes)
 }
 
 /// Build the combined grammar phrase list across all classes on the frequency.
@@ -314,75 +222,9 @@ fn resolve_templates(policy: &AddressingPolicy, recipient_count: usize) -> Vec<U
     templates
 }
 
-fn dedupe_preserve_order<T>(items: &mut Vec<T>)
-where
-    T: Clone + Eq + std::hash::Hash,
-{
-    let mut seen = HashSet::new();
-    let mut deduped = Vec::with_capacity(items.len());
-    for item in items.iter() {
-        if seen.insert(item.clone()) {
-            deduped.push(item.clone());
-        }
-    }
-    *items = deduped;
-}
-
-/// Build a base_token → RecipientClass map from the on-frequency recipients.
-/// Used as the primary source for prefix→class resolution (instead of the
-/// static RecipientResolver).  GroundCrew entries are excluded because their
-/// callsign tokens ("ground crew") are not natural spoken prefixes — the
-/// resolver injects "chief"/"sarge" instead.
-fn build_prefix_class_map(
-    recipients: &[(String, String)],
-) -> HashMap<String, RecipientClass> {
-    let mut map = HashMap::new();
-    for (callsign, category) in recipients {
-        let Some(class) = RecipientClass::from_category(category) else {
-            continue;
-        };
-        // GroundCrew callsign tokens are not spoken prefixes.
-        if class == RecipientClass::GroundCrew {
-            continue;
-        }
-        let parts = normalize_callsign(callsign);
-        if !parts.base_token.is_empty() {
-            // last-writer-wins: if two recipients share the same base token
-            // (extremely rare in DCS), the second one's class takes precedence.
-            map.insert(parts.base_token.clone(), class);
-            // Also map the first word for multi-word callsigns so the
-            // first-word extraction in resolve_prefix_class can find it.
-            // Example: "batumi tower" → also insert "batumi" → ATC.
-            // or_insert: if a single-word callsign already occupies this
-            // key, do not overwrite it with this multi-word recipient's
-            // first-word shortcut.
-            if let Some(first_word) = parts.base_token.split_whitespace().next() {
-                if first_word != parts.base_token {
-                    map.entry(first_word.to_string()).or_insert(class);
-                }
-            }
-        }
-    }
-    map
-}
-
-/// Resolve the RecipientClass for a grammar prefix token.
-/// Primary: context-derived map from on-frequency recipients.
-/// Fallback: static resolver for injected tokens (e.g. "chief"/"sarge").
-fn resolve_prefix_class(
-    token: &str,
-    prefix_class_map: &HashMap<String, RecipientClass>,
-    resolver: &RecipientResolver,
-) -> Option<RecipientClass> {
-    let base = token.split_whitespace().next().unwrap_or(token);
-    if let Some(&cls) = prefix_class_map.get(base) {
-        return Some(cls);
-    }
-    resolver.resolve(base)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::path::Path;
     use std::sync::Arc;
 

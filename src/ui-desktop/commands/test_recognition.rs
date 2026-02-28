@@ -96,8 +96,11 @@ pub async fn start_test_recognition(
     let speech_handle_for_audio = state.speech_handle.clone();
     tauri::async_runtime::spawn(async move {
             log::info!("[TestRecognition:gen={generation}] Audio producer started");
-            let mut chunk_rx = audio_capture_for_test.take_chunk_receiver()
-                .expect("chunk receiver already taken");
+            let chunk_rx_opt = audio_capture_for_test.take_chunk_receiver();
+            let Some(mut chunk_rx) = chunk_rx_opt else {
+                log::warn!("[TestRecognition:gen={generation}] chunk receiver unavailable \u{2014} skipping audio producer");
+                return;
+            };
             let mut chunk_count: u64 = 0;
             loop {
                 if generation_ref.load(Ordering::SeqCst) != generation {

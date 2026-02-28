@@ -71,6 +71,17 @@ impl SfxBank {
     pub fn get(&self, id: SfxId) -> Option<&[f32]> {
         self.buffers.get(&id).map(|v| v.as_slice())
     }
+
+    /// Create an empty SfxBank with no loaded sound effects.
+    /// All `get()` calls will return `None`, which is safe — the event loop
+    /// guards every SFX play with `if let Some(...)`.  Test-only.
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        Self {
+            buffers: HashMap::new(),
+            device_sample_rate: 0,
+        }
+    }
 }
 
 /// Resample PCM16 mono audio to target sample rate

@@ -161,7 +161,7 @@ impl RuntimeWiring {
             audio_rx_16k,
         ));
 
-        let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));
+        let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone() as Arc<dyn crate::audio::AudioSource>)));
 
         // Wire chunk observer so bridge audio is forwarded to speech actor
         {
@@ -294,10 +294,10 @@ impl RuntimeWiring {
         let ptt_ctx = ptt::event_loop::PttEventLoopContext {
             ptt_handler: self.ptt_handler.clone(),
             bridge_client: self.bridge_client.clone(),
-            audio_capture: self.audio_capture.clone(),
+            audio_capture: self.audio_capture.clone() as Arc<dyn crate::audio::AudioSource>,
             audio_mixer: self.audio_mixer.clone(),
             sfx_bank: self.sfx_bank.clone(),
-            app_handle: app.handle().clone(),
+            event_sink: Arc::new(app.handle().clone()) as Arc<dyn crate::ux_events::UxEventSink>,
             world_model: self.world_model.clone(),
             core_runtime: self.core_runtime.clone(),
             active_tx_tx: self.active_tx_tx,
@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn smoke_bridge_client_constructs() {
         let capture = Arc::new(AudioCapture::new());
-        let client = BridgeClient::new(capture);
+        let client = BridgeClient::new(capture as Arc<dyn crate::audio::AudioSource>);
         // Client starts disconnected
         assert!(
             !client.is_connected_and_alive(),

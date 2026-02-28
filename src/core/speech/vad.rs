@@ -24,6 +24,33 @@ pub(super) const SILENCE_RMS_THRESHOLD: f64 = 150.0;
 /// DC offset / quantisation noise for a 16-bit mic at rest.
 const INITIAL_NOISE_FLOOR: f64 = 50.0;
 
+/// Configuration parameters for the adaptive VAD state.
+///
+/// Use `VadConfig::default()` for production defaults. All fields are public
+/// to allow override in tests and future per-aircraft profile injection.
+#[derive(Debug, Clone)]
+pub struct VadConfig {
+    /// Threshold multiplier: voiced when RMS > ema_factor × noise_floor.
+    pub ema_factor: f64,
+    /// Number of consecutive silent chunks to treat as voiced after last voiced chunk.
+    pub hangover_chunks: u32,
+    /// EMA adaptation rate. Lower = more stable threshold.
+    pub alpha: f64,
+    /// Absolute minimum silence threshold (RMS units).
+    pub min_threshold: f64,
+}
+
+impl Default for VadConfig {
+    fn default() -> Self {
+        Self {
+            ema_factor: 4.0,
+            hangover_chunks: 3,
+            alpha: 0.05,
+            min_threshold: 100.0,
+        }
+    }
+}
+
 /// Compute the RMS energy of a 16-bit PCM audio chunk.
 pub(super) fn rms_energy(samples: &[i16]) -> f64 {
     if samples.is_empty() {
@@ -95,6 +122,23 @@ impl VadState {
             hangover_chunks,
             alpha: 0.05,
             min_threshold: 100.0,
+        }
+    }
+
+    /// Create a `VadState` from a [`VadConfig`], validating all parameters.
+    pub fn from_config(config: VadConfig) -> Self {
+        debug_assert!(config.ema_factor > 0.0, "ema_factor must be positive");
+        debug_assert!(
+            config.alpha > 0.0 && config.alpha <= 1.0,
+            "alpha must be in (0.0, 1.0]"
+        );
+        Self {
+            noise_floor: INITIAL_NOISE_FLOOR,
+            ema_factor: config.ema_factor,
+            hangover_remaining: 0,
+            hangover_chunks: config.hangover_chunks,
+            alpha: config.alpha.clamp(f64::MIN_POSITIVE, 1.0),
+            min_threshold: config.min_threshold,
         }
     }
 
@@ -253,6 +297,25 @@ mod tests {
     }
 
     // ---- rms_energy tests ----
+
+    #[test]
+    fn vad_config_default_matches_hardcoded_values() {
+        let config = VadConfig::default();
+        assert_eq!(config.ema_factor, 4.0);
+        assert_eq!(config.hangover_chunks, 3);
+        assert_eq!(config.alpha, 0.05);
+        assert_eq!(config.min_threshold, 100.0);
+    }
+
+    #[test]
+    fn vad_state_from_config_uses_custom_min_threshold() {
+        let config = VadConfig {
+            min_threshold: 200.0,
+            ..VadConfig::default()
+        };
+        let vad = VadState::from_config(config);
+        assert_eq!(vad.current_threshold(), 200.0);
+    }
 
     #[test]
     fn rms_energy_silence_returns_zero() {

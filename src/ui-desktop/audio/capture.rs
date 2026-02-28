@@ -362,7 +362,7 @@ impl AudioCapture {
         }
     }
 
-    pub fn start(&self, device_name: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn start(&self, device_name: Option<String>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.stop();
 
         let host = cpal::default_host();
@@ -729,6 +729,68 @@ impl AudioCapture {
             error_flag: self.error_flag.load(Ordering::Relaxed),
             last_error: self.last_error.lock().clone(),
         }
+    }
+}
+
+impl super::AudioSource for AudioCapture {
+    fn start(&self, device: Option<String>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        AudioCapture::start(self, device)
+    }
+
+    fn stop(&self) {
+        AudioCapture::stop(self);
+    }
+
+    fn is_running(&self) -> bool {
+        AudioCapture::is_running(self)
+    }
+
+    fn is_active(&self) -> bool {
+        AudioCapture::is_active(self)
+    }
+
+    fn on_ptt_press(&self) -> Vec<i16> {
+        AudioCapture::on_ptt_press(self)
+    }
+
+    fn on_ptt_release(&self) -> Vec<i16> {
+        AudioCapture::on_ptt_release(self)
+    }
+
+    fn drain_pending_chunks(&self) {
+        AudioCapture::drain_pending_chunks(self);
+    }
+
+    fn take_chunk_receiver(&self) -> Option<mpsc::Receiver<Vec<i16>>> {
+        AudioCapture::take_chunk_receiver(self)
+    }
+
+    fn return_chunk_receiver(&self, rx: mpsc::Receiver<Vec<i16>>) {
+        AudioCapture::return_chunk_receiver(self, rx);
+    }
+
+    fn take_chunk_receiver_16k(&self) -> Option<mpsc::Receiver<Vec<i16>>> {
+        AudioCapture::take_chunk_receiver_16k(self)
+    }
+
+    fn dropped_drain_chunks(&self) -> u32 {
+        AudioCapture::dropped_drain_chunks(self)
+    }
+
+    fn dropped_drain_chunks_16k(&self) -> u32 {
+        AudioCapture::dropped_drain_chunks_16k(self)
+    }
+
+    fn get_rms_level(&self) -> f32 {
+        AudioCapture::get_rms_level(self)
+    }
+
+    fn get_status(&self) -> AudioCaptureStatus {
+        AudioCapture::get_status(self)
+    }
+
+    fn health_snapshot(&self) -> naval_aviation_core::speech::AudioHealthSnapshot {
+        AudioCapture::health_snapshot(self)
     }
 }
 

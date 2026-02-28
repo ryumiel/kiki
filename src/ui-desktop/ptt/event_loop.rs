@@ -4,12 +4,12 @@
 //! Extracted from `main.rs` setup() to keep the application entry point focused
 //! on Tauri wiring.
 
-use crate::audio::{AudioCapture, AudioLane, AudioMixer, SfxBank, SfxId};
+use crate::audio::{AudioLane, AudioMixer, AudioSource, SfxBank, SfxId};
 use crate::bridge::stream::BridgeClient;
-use crate::overlay_bridge;
 use crate::ux_events::{
-    emit_recognition_ux_events, emit_ux_event, PttSessionBeginPayload, PttSessionEndPayload,
-    PttSessionState, RecognitionPartialPayload,
+    emit_recognition_ux_events, AudioCaptureFailedPayload,
+    PttSessionBeginPayload, PttSessionEndPayload, PttSessionState, RecognitionPartialPayload,
+    UxEventSink,
 };
 use crate::SessionOwner;
 
@@ -28,7 +28,6 @@ use std::sync::Arc;
 use std::time::Instant;
 use super::channel::{PttChannelContext, RecipientType};
 use super::{PttEvent, PttHandler, PttTxSlot};
-use tauri::AppHandle;
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
 use tokio::task::JoinHandle;
 
@@ -36,10 +35,10 @@ use tokio::task::JoinHandle;
 pub(crate) struct PttEventLoopContext {
     pub ptt_handler: Arc<PttHandler>,
     pub bridge_client: Arc<TokioMutex<BridgeClient>>,
-    pub audio_capture: Arc<AudioCapture>,
+    pub audio_capture: Arc<dyn AudioSource>,
     pub audio_mixer: Arc<Mutex<AudioMixer>>,
     pub sfx_bank: Arc<Mutex<SfxBank>>,
-    pub app_handle: AppHandle,
+    pub event_sink: Arc<dyn UxEventSink>,
     pub world_model: Arc<RwLock<WorldModel>>,
     pub core_runtime: Arc<RwLock<CoreRuntime>>,
     pub active_tx_tx: watch::Sender<ActiveTx>,
@@ -155,6 +154,11 @@ async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, parti
                     utc_timestamp_ms(),
                     error
                 );
+                ctx.event_sink.emit_ux_event(
+                    "ux-event",
+                    serde_json::to_value(AudioCaptureFailedPayload::new(error.to_string())).unwrap(),
+                );
+                return;
             }
         }
     }
@@ -263,8 +267,7 @@ async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, parti
     );
 
     if !has_listener {
-        overlay_bridge::emit_overlay(
-            &ctx.app_handle,
+        ctx.event_sink.emit_overlay(
             "No listener on this frequency",
             Some(3000),
         );
@@ -293,10 +296,9 @@ async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, parti
                     .radio_name
                     .clone()
                     .unwrap_or_else(|| format!("{channel:?}"));
-                emit_ux_event(
-                    &ctx.app_handle,
+                ctx.event_sink.emit_ux_event(
                     "ptt-session",
-                    &PttSessionBeginPayload::new(&session_id, &channel_name, ptt_start_ms),
+                    serde_json::to_value(PttSessionBeginPayload::new(&session_id, &channel_name, ptt_start_ms)).unwrap(),
                 );
                 *ptt_session_state = Some(PttSessionState::new(
                     session_id.clone(),
@@ -304,7 +306,7 @@ async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, parti
                 ));
                 // Spawn background task that forwards partial transcripts to the frontend.
                 let mut partial_rx = ctx.speech_handle.subscribe_partials();
-                let app_handle = ctx.app_handle.clone();
+                let event_sink = ctx.event_sink.clone();
                 let session_id_for_task = session_id.clone();
                 let overlay_tx_for_partials = ctx.overlay_tx.clone();
                 *partials_task = Some(tokio::spawn(async move {
@@ -315,7 +317,7 @@ async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, parti
                                 session_id_for_task.clone(),
                                 text.clone(),
                             );
-                            emit_ux_event(&app_handle, "recognition-partial", &payload);
+                            event_sink.emit_ux_event("recognition-partial", serde_json::to_value(&payload).unwrap());
                             let _ = overlay_tx_for_partials.send(OverlayPayload::Subtitle {
                                 version: CONTRACT_VERSION.to_string(),
                                 text: format!("[Recognizing] {}", text),
@@ -451,6 +453,34 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, dispatcher: &PttDispatch
         let _ = ctx.speech_handle.push_audio_chunk_24k(&remaining_samples);
     }
 
+    // Guard: if no session was started (e.g. audio capture failed on press),
+    // skip recognition/dispatch but still clear ActiveTx.
+    if ptt_session_state.is_none() {
+        log::warn!(
+            "[{}] PTT Released: no active session — skipping release/dispatch",
+            utc_timestamp_ms()
+        );
+        // Clear ActiveTx so the UI returns to idle state.
+        let previous_active_tx = *ctx.active_tx_tx.borrow();
+        if let Err(error) = ctx.active_tx_tx.send(ActiveTx::None) {
+            log::warn!(
+                "[{}] ActiveTx update failed {:?} -> {:?}: {}",
+                utc_timestamp_ms(),
+                previous_active_tx,
+                ActiveTx::None,
+                error
+            );
+        } else {
+            log::info!(
+                "[{}] ActiveTx: {:?} -> {:?}",
+                utc_timestamp_ms(),
+                previous_active_tx,
+                ActiveTx::None
+            );
+        }
+        return;
+    }
+
     // Resolve release context for all TX slots
     let release_ctx = match channel {
         PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
@@ -498,7 +528,7 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, dispatcher: &PttDispatch
             outcome
         );
 
-        emit_recognition_ux_events(&ctx.app_handle, &result, &outcome, &radio_ctx);
+        emit_recognition_ux_events(ctx.event_sink.as_ref(), &result, &outcome, &radio_ctx);
 
         // Emit session-end Subtitle overlay for VR display.
         use naval_aviation_core::speech::RecognitionResult;
@@ -522,10 +552,9 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, dispatcher: &PttDispatch
     // Emit ptt_session_end AFTER recognition/dispatch events so frontend
     // sees the correct ordering (session-end is the final event).
     if let Some(state) = ptt_session_state.take() {
-        emit_ux_event(
-            &ctx.app_handle,
+        ctx.event_sink.emit_ux_event(
             "ptt-session",
-            &PttSessionEndPayload::new(&state.session_id, &state.channel, ptt_end_ms, false),
+            serde_json::to_value(PttSessionEndPayload::new(&state.session_id, &state.channel, ptt_end_ms, false)).unwrap(),
         );
     }
 
@@ -629,6 +658,10 @@ fn active_tx_for_slot(channel: PttTxSlot) -> ActiveTx {
         PttTxSlot::TX4 => ActiveTx::None,
     }
 }
+
+#[cfg(test)]
+#[path = "event_loop_tests.rs"]
+mod event_loop_tests;
 
 #[cfg(test)]
 mod tests {

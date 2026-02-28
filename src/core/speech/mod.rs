@@ -16,6 +16,7 @@ pub mod finalizer;
 pub mod grammar;
 pub mod metrics;
 pub mod orchestrator;
+pub mod prefix_resolver;
 pub mod ptt_dispatcher;
 pub mod radio_session;
 pub mod recipient_resolver;
