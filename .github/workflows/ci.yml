@@ -84,6 +84,19 @@ jobs:
       - name: Simulate transcripts
         run: npm run simulate:transcripts
 
+  launcher-lint:
+    name: Launcher Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check invoke() usage
+        run: node scripts/check-invoke.mjs
+
   ipc-smoke:
     name: IPC Smoke Test
     runs-on: windows-latest
