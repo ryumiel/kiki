@@ -1,9 +1,7 @@
 #![allow(dead_code)]
-//! Channel resolution: maps PTT TX slot → VAICOM radio freq → recipient.
+//! Channel resolution: maps PTT TX slot -> VAICOM radio freq -> recipient.
 //!
-//! Given a [`PttTxSlot`], looks up the corresponding radio frequency from
-//! [`VaicomRadioState`] and scans the [`RecipientRegistry`] for a matching
-//! recipient. TX4 (SystemAgent) skips frequency lookup.
+//! Normative rules: [ADR: Channel Assignment Rules](../../../../docs/design/adr-channel-assignment-rules.md)
 
 use naval_aviation_core::vaicom::radio::VaicomRadioState;
 use naval_aviation_core::vaicom::recipients::RecipientRegistry;

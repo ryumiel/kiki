@@ -1,29 +1,8 @@
 #include "overlay_renderer.h"
+#include "quad_math.h"
 
 #include <algorithm>
 #include <cmath>
-
-namespace {
-float clamp01(float value) {
-  if (value < 0.0f) {
-    return 0.0f;
-  }
-  if (value > 1.0f) {
-    return 1.0f;
-  }
-  return value;
-}
-
-int32_t clampPixelCoord(int32_t value, int32_t limit) {
-  if (value < 0) {
-    return 0;
-  }
-  if (value > limit) {
-    return limit;
-  }
-  return value;
-}
-}
 
 OverlayRenderer::OverlayRenderer(
     ID3D11Device* device,
@@ -169,89 +148,33 @@ void OverlayRenderer::rebuild_quad_layers(
     return;
   }
 
-  const uint32_t widgetCount = std::min<uint32_t>(layout->widget_count, MAX_WIDGETS);
-  const float cylinderRadius = (layout->cylinder_radius_m > 0.001f) ? layout->cylinder_radius_m : 1.5f;
-  uint32_t quadWriteIndex = 0;
+  const uint32_t maxQuads = static_cast<uint32_t>(m_quadLayers.size());
+  const std::vector<QuadGeometry> geoms =
+      compute_quad_layers(layout, atlasWidth, atlasHeight, maxQuads);
 
-  for (uint32_t widgetIndex = 0; widgetIndex < widgetCount; ++widgetIndex) {
-    const WidgetEntry& widget = layout->widgets[widgetIndex];
-    if (widget.visibility == 0) {
-      continue;
-    }
-
-    const uint32_t sliceCount = std::max<uint32_t>(widget.slice_count, 1u);
-    const float yaw_rad = widget.cylinder_placement[0];
-    const float height_m = widget.cylinder_placement[1];
-    const float width_m = widget.cylinder_placement[2];
-    const float depth_m = widget.cylinder_placement[3];
-
-    const float u0 = clamp01(widget.uv_rect[0]);
-    const float v0 = clamp01(widget.uv_rect[1]);
-    const float u1 = clamp01(widget.uv_rect[2]);
-    const float v1 = clamp01(widget.uv_rect[3]);
-    const float uSpan = std::max(0.0f, u1 - u0);
-    const float vSpan = std::max(0.0f, v1 - v0);
-
-    const float arcRadians = (cylinderRadius > 0.001f) ? (width_m / cylinderRadius) : 0.0f;
-    const float sliceArcRadians = (sliceCount > 0) ? (arcRadians / static_cast<float>(sliceCount)) : 0.0f;
-    const float startOffset = -0.5f * arcRadians;
-
-    for (uint32_t slice = 0; slice < sliceCount; ++slice) {
-      if (quadWriteIndex >= m_quadLayers.size()) {
-        m_quadCount = quadWriteIndex;
-        return;
-      }
-
-      const float sliceStart = static_cast<float>(slice) / static_cast<float>(sliceCount);
-      const float sliceEnd = static_cast<float>(slice + 1) / static_cast<float>(sliceCount);
-      const float sliceU0 = u0 + uSpan * sliceStart;
-      const float sliceU1 = u0 + uSpan * sliceEnd;
-
-      const float centerOffset = startOffset + (static_cast<float>(slice) + 0.5f) * sliceArcRadians;
-      const float yaw = yaw_rad + centerOffset;
-      const float halfYaw = yaw * 0.5f;
-
-      const int32_t atlasW = static_cast<int32_t>(atlasWidth);
-      const int32_t atlasH = static_cast<int32_t>(atlasHeight);
-      const int32_t pixelX0 =
-          clampPixelCoord(static_cast<int32_t>(std::floor(sliceU0 * static_cast<float>(atlasW))), atlasW);
-      const int32_t pixelX1 =
-          clampPixelCoord(static_cast<int32_t>(std::ceil(sliceU1 * static_cast<float>(atlasW))), atlasW);
-      const int32_t pixelY0 =
-          clampPixelCoord(static_cast<int32_t>(std::floor(v0 * static_cast<float>(atlasH))), atlasH);
-      const int32_t pixelY1 =
-          clampPixelCoord(static_cast<int32_t>(std::ceil(v1 * static_cast<float>(atlasH))), atlasH);
-
-      XrCompositionLayerQuad& quad = m_quadLayers[quadWriteIndex];
-      quad = {XR_TYPE_COMPOSITION_LAYER_QUAD};
-      quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-      quad.space = m_viewSpace;
-      quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-      quad.subImage.swapchain = m_overlaySwapchain;
-      quad.subImage.imageArrayIndex = 0;
-      quad.subImage.imageRect.offset.x = pixelX0;
-      quad.subImage.imageRect.offset.y = pixelY0;
-      quad.subImage.imageRect.extent.width = std::max(1, pixelX1 - pixelX0);
-      quad.subImage.imageRect.extent.height = std::max(1, pixelY1 - pixelY0);
-
-      quad.pose.orientation.x = 0.0f;
-      quad.pose.orientation.y = std::sin(halfYaw);
-      quad.pose.orientation.z = 0.0f;
-      quad.pose.orientation.w = std::cos(halfYaw);
-
-      quad.pose.position.x = std::sin(yaw) * cylinderRadius;
-      quad.pose.position.y = height_m;
-      quad.pose.position.z = -std::cos(yaw) * cylinderRadius;
-
-      const float sliceWidthMeters = width_m / static_cast<float>(sliceCount);
-      quad.size.width = sliceWidthMeters;
-
-      const float sliceUSpan = std::max(0.00001f, sliceU1 - sliceU0);
-      quad.size.height = sliceWidthMeters * (vSpan / sliceUSpan);
-
-      ++quadWriteIndex;
-    }
+  for (uint32_t i = 0; i < static_cast<uint32_t>(geoms.size()); ++i) {
+    const QuadGeometry& g = geoms[i];
+    XrCompositionLayerQuad& quad = m_quadLayers[i];
+    quad = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+    quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    quad.space = m_viewSpace;
+    quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    quad.subImage.swapchain = m_overlaySwapchain;
+    quad.subImage.imageArrayIndex = 0;
+    quad.subImage.imageRect.offset.x = g.imageRect[0];
+    quad.subImage.imageRect.offset.y = g.imageRect[1];
+    quad.subImage.imageRect.extent.width = g.imageRect[2];
+    quad.subImage.imageRect.extent.height = g.imageRect[3];
+    quad.pose.orientation.x = g.orientation[0];
+    quad.pose.orientation.y = g.orientation[1];
+    quad.pose.orientation.z = g.orientation[2];
+    quad.pose.orientation.w = g.orientation[3];
+    quad.pose.position.x = g.position[0];
+    quad.pose.position.y = g.position[1];
+    quad.pose.position.z = g.position[2];
+    quad.size.width = g.size[0];
+    quad.size.height = g.size[1];
   }
 
-  m_quadCount = quadWriteIndex;
+  m_quadCount = static_cast<uint32_t>(geoms.size());
 }

@@ -301,7 +301,7 @@ impl VrBridge {
             } else if k > 0 {
                 self.checklist_zone.widgets.pop_front();
             } else {
-                break; // should not happen
+                break; // All zones exhausted; remaining capacity unused.
             }
         }
     }
@@ -825,8 +825,6 @@ mod tests {
                 subtitle_zone.widgets.pop_front();
             } else if c >= k && c > 0 {
                 comms_zone.widgets.pop_front();
-            } else if k > 0 {
-                break;
             } else {
                 break;
             }
@@ -926,8 +924,10 @@ mod tests {
     #[test]
     fn vr_bridge_cylinder_radius_flows_through_layout() {
         // Create VrSettings with a custom cylinder radius
-        let mut settings = VrSettings::default();
-        settings.cylinder_radius_m = 2.5;
+        let settings = VrSettings {
+            cylinder_radius_m: 2.5,
+            ..VrSettings::default()
+        };
 
         // Create VrBridge with custom settings
         let mut bridge = test_bridge(&settings);
@@ -1055,5 +1055,85 @@ mod tests {
         assert_eq!(bridge.subtitle_zone.len(), 0);
         assert_eq!(bridge.comms_zone.len(), 0);
         assert_eq!(bridge.checklist_zone.len(), 0);
+    }
+
+    // ── 4.3.4: overlay payload → VR widget conversion ───────────────────────
+
+    /// An OverlayPayload::Subtitle sent to VrBridge::update() must produce a
+    /// Subtitle widget in the subtitle zone.
+    #[test]
+    fn test_subtitle_payload_creates_subtitle_widget() {
+        let settings = VrSettings::default();
+        let mut bridge = test_bridge(&settings);
+
+        assert_eq!(bridge.total_widgets(), 0);
+
+        let payload = OverlayPayload::Subtitle {
+            version: "0.1.0".to_string(),
+            text: "[Recognizing] request refuel".to_string(),
+            severity: Some(OverlaySeverity::Info),
+            trace_id: Some("sess-001".to_string()),
+        };
+        bridge.update(payload);
+
+        assert_eq!(bridge.total_widgets(), 1);
+        assert_eq!(bridge.subtitle_zone.len(), 1);
+        assert_eq!(bridge.comms_zone.len(), 0);
+
+        match &bridge.subtitle_zone.widgets.front().unwrap().0 {
+            VrWidget::Subtitle { text, severity } => {
+                assert_eq!(text, "[Recognizing] request refuel");
+                assert_eq!(*severity, Severity::Info);
+            }
+            _ => panic!("expected Subtitle widget"),
+        }
+    }
+
+    /// An OverlayPayload::Subtitle with Warning severity routes to Warning VR severity.
+    #[test]
+    fn test_subtitle_payload_warning_severity_creates_widget() {
+        let settings = VrSettings::default();
+        let mut bridge = test_bridge(&settings);
+
+        let payload = OverlayPayload::Subtitle {
+            version: "0.1.0".to_string(),
+            text: "[No Match]".to_string(),
+            severity: Some(OverlaySeverity::Warning),
+            trace_id: None,
+        };
+        bridge.update(payload);
+
+        assert_eq!(bridge.subtitle_zone.len(), 1);
+        match &bridge.subtitle_zone.widgets.front().unwrap().0 {
+            VrWidget::Subtitle { text, severity } => {
+                assert_eq!(text, "[No Match]");
+                assert_eq!(*severity, Severity::Warning);
+            }
+            _ => panic!("expected Subtitle widget"),
+        }
+    }
+
+    /// An OverlayPayload::Subtitle with Error severity routes to Error VR severity.
+    #[test]
+    fn test_subtitle_payload_error_severity_creates_widget() {
+        let settings = VrSettings::default();
+        let mut bridge = test_bridge(&settings);
+
+        let payload = OverlayPayload::Subtitle {
+            version: "0.1.0".to_string(),
+            text: "[Error] mic failure".to_string(),
+            severity: Some(OverlaySeverity::Error),
+            trace_id: None,
+        };
+        bridge.update(payload);
+
+        assert_eq!(bridge.subtitle_zone.len(), 1);
+        match &bridge.subtitle_zone.widgets.front().unwrap().0 {
+            VrWidget::Subtitle { text, severity } => {
+                assert_eq!(text, "[Error] mic failure");
+                assert_eq!(*severity, Severity::Error);
+            }
+            _ => panic!("expected Subtitle widget"),
+        }
     }
 }

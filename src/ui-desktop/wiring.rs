@@ -303,6 +303,7 @@ impl RuntimeWiring {
             active_tx_tx: self.active_tx_tx,
             speech_handle: self.speech_handle.clone(),
             session_owner: self.session_owner.clone(),
+            overlay_tx: self.overlay_tx.clone(),
         };
         tauri::async_runtime::spawn(ptt::event_loop::run_ptt_event_loop(ptt_ctx));
 

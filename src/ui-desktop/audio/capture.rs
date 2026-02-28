@@ -703,6 +703,33 @@ impl AudioCapture {
     pub fn dropped_drain_chunks_16k(&self) -> u32 {
         self.dropped_drain_chunks_16k.load(Ordering::Relaxed)
     }
+
+    /// Snapshot the current audio capture health state for UI / debug surfaces.
+    ///
+    /// All atomic loads here use `Relaxed` ordering intentionally: this is a
+    /// point-in-time diagnostic snapshot with no ordering dependency on any
+    /// prior store.  Stale-by-one-iteration values are acceptable for a health
+    /// display; acquiring full sequential consistency would add cost with no
+    /// observable benefit.
+    pub fn health_snapshot(&self) -> naval_aviation_core::speech::AudioHealthSnapshot {
+        naval_aviation_core::speech::AudioHealthSnapshot {
+            capture_active: self.stream.lock().is_some(),
+            device_name: self.current_device.lock().clone(),
+            // Relaxed ordering: point-in-time diagnostic snapshot, no ordering dependency
+            rms_level: f32::from_bits(self.rms_level.load(Ordering::Relaxed)),
+            // Relaxed ordering: point-in-time diagnostic snapshot, no ordering dependency
+            ptt_active: self.ptt_active.load(Ordering::Relaxed),
+            // Relaxed ordering: point-in-time diagnostic snapshot, no ordering dependency
+            dropped_spsc_samples: self.dropped_spsc_samples.load(Ordering::Relaxed) as u64,
+            // Relaxed ordering: point-in-time diagnostic snapshot, no ordering dependency
+            dropped_drain_chunks: self.dropped_drain_chunks.load(Ordering::Relaxed) as u64,
+            // Relaxed ordering: point-in-time diagnostic snapshot, no ordering dependency
+            dropped_drain_chunks_16k: self.dropped_drain_chunks_16k.load(Ordering::Relaxed) as u64,
+            // Relaxed ordering: point-in-time diagnostic snapshot, no ordering dependency
+            error_flag: self.error_flag.load(Ordering::Relaxed),
+            last_error: self.last_error.lock().clone(),
+        }
+    }
 }
 
 fn compute_rms(samples: &[f32]) -> f32 {

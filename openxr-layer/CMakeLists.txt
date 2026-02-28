@@ -18,6 +18,7 @@ add_library(JarvisVROverlay SHARED
   src/app_filter.cpp
   src/layer.cpp
   src/overlay_renderer.cpp
+  src/quad_math.cpp
   src/shmem_reader.cpp
   src/version.rc
 )
@@ -73,3 +74,13 @@ set_target_properties(shmem_smoke PROPERTIES
 )
 
 add_test(NAME shmem_smoke COMMAND shmem_smoke)
+
+add_executable(quad_math_test tests/quad_math_test.cpp src/quad_math.cpp)
+target_include_directories(quad_math_test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/../vr-compositor/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_features(quad_math_test PRIVATE cxx_std_20)
+target_compile_definitions(quad_math_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+add_test(NAME quad_math_test COMMAND quad_math_test)

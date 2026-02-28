@@ -101,20 +101,26 @@ Three bugs discovered during live DCS testing, all fixed:
 
 ## In Progress
 
-### UI Pipeline — Phase 4: Health & Polish
+_No active work items._
 
-Phases 1–3 complete. Phase 4 remaining: audio health signals, normative channel rules ADR,
-VR recognition/dispatch overlays, OpenXR layer test extraction, VR pipeline integration validation.
+---
+
+## Recently Completed
+
+### UI Pipeline (Phases 1–4) — Complete
+
+Full observability and testability pipeline from Rust backend through React frontend to VR overlays.
 
 See [`ui-pipeline/implementation-plan.md`](ui-pipeline/implementation-plan.md) for the
 full plan, with reference documents:
 - [`ui-pipeline/arch-review.md`](ui-pipeline/arch-review.md) — architecture assessment
 - [`ui-pipeline/signal-catalog.md`](ui-pipeline/signal-catalog.md) — signal inventory and transport rules
 
-**Completed phases:**
+**Phase summary:**
 - **Phase 1 — Foundations**: `RuntimeWiring` extraction, dead overlay removal, session correlation (`trace_id` end-to-end)
 - **Phase 2 — UX Signals**: Event `kind` discriminator, PTT lifecycle emits, per-action UX events, recognition partials, transcript extensibility
 - **Phase 3 — Frontend & Testability**: Typed SDK (33 commands migrated), 4 pilot-facing Views (Voice HUD, Radio Panel, Action Feedback, System Health), VR trait-gate (cross-platform `AtlasRenderer`/`OverlayPublisher` traits)
+- **Phase 4 — Health & Polish**: `AudioHealthSnapshot` observability, Channel Rules ADR, VR recognition/dispatch overlays (`overlay_tx` in PTT event loop), OpenXR `quad_math` C++ extraction (6 tests), VR pipeline integration validation (15 tests, `CapturingPublisher`)
 
 ---
 

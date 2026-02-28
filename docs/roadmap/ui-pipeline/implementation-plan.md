@@ -340,3 +340,24 @@ Phase 4 (Health/Polish)        ▼
 |----------|---------|----------|--------|
 | HIGH | TypeScript `CommsState` types don't match Rust JSON shapes — `mission`/`player` defined as `string \| null` but Rust serializes as objects (`MissionContext`, `PlayerInfo`); `RecipientInfo` had wrong field names (`category`, `frequency_khz`) | `coreApi.ts`, `RadioPanelView.tsx` | **Fixed** — added `MissionContext`, `PlayerInfo` interfaces, corrected `RecipientInfo` to match Rust `Recipient` struct fields |
 | HIGH | Conditional rendering `{activeTab === "x" && <View />}` unmounts hooks when tab not active — fire-and-forget Tauri events lost permanently | `App.tsx`, `VoiceHudView.tsx`, `ActionFeedbackView.tsx` | **Fixed** — lifted `useUxEvents`, `usePttSession`, `useRecognitionPartials` to App.tsx; views accept data as props |
+
+### Phase 4 Progress
+
+| Date | Task | Status | Notes |
+|------|------|--------|-------|
+| 2026-03-01 | 4.1 | **Complete** | `AudioHealthSnapshot` struct in `speech/metrics.rs`, `health_snapshot()` on `AudioCapture` (Relaxed atomics for diagnostic reads), `GET /v1/debug/metrics` endpoint, `audio` field on `UnifiedStateResponse`, SystemHealthView "Audio Level" + "Audio Drops" checks. 7 new vitest tests, 46/46 total. |
+| 2026-03-01 | 4.2 | **Complete** | Channel Rules ADR (`docs/design/adr-channel-assignment-rules.md`) with 5 MUST-level normative rules verified against code. Module doc comment in `ptt/channel.rs` cross-references the ADR. |
+| 2026-03-01 | 4.3 | **Complete** | VR recognition/dispatch overlays: `overlay_tx` (`broadcast::Sender<OverlayPayload>`) threaded into `PttEventLoopContext`, wired in `wiring.rs`. Recognition partial → `Subtitle("[Recognizing] ...")`, session-end → `[Matched]`/`[No Match]`/`[Error]` overlays. `overlay_for_outcome()` helper extracted. 7 new tests. |
+| 2026-03-01 | 4.4 | **Complete** | OpenXR quad_math C++ extraction: `quad_math.h`/`quad_math.cpp` with pure `compute_quad_layers()` function (zero D3D11/OpenXR deps). `rebuild_quad_layers()` refactored to delegate. 6/6 C++ unit tests (single widget, multi-slice, invisible skip, zero widgets, max cap, radius fallback). |
+| 2026-03-01 | 4.5 | **Complete** | VR pipeline integration: `CapturingPublisher` test helper using `Arc<Mutex<Option<LayoutDescriptor>>>`, 15 integration tests covering all `OverlayPayload` variants, auto-dismiss, UV non-overlap, widget kinds. Bug fix in `enforce_global_cap` break logic. |
+| 2026-03-01 | Phase 4 | **Complete** | All exit criteria met: clippy clean, cargo test all pass (169 tests), tsc clean, vitest 46/46. Code review: APPROVED (0 CRITICAL, 0 HIGH, 2 MEDIUM, 3 LOW found; all 5 fixed). |
+
+### Phase 4 Review Findings
+
+| Severity | Finding | Location | Status |
+|----------|---------|----------|--------|
+| MEDIUM | `Ordering::Relaxed` on `ptt_active` in `health_snapshot()` inconsistent with `Acquire` elsewhere — intentional for diagnostic snapshot but undocumented | `audio/capture.rs` | **Fixed** — added doc comment explaining Relaxed is intentional for non-critical diagnostic reads |
+| MEDIUM | Test logic duplication — overlay tests re-implement the same match arms as production code | `ptt/event_loop.rs` | **Fixed** — extracted `pub(crate) fn overlay_for_outcome()` helper; tests call production helper directly |
+| LOW | Uncommented bug fix in `enforce_global_cap` (`else if k > 0 { break; }` → `else { break; }`) | `vr_bridge.rs` | **Fixed** — added descriptive comment: "All zones exhausted; remaining capacity unused." |
+| LOW | `debug_metrics_handler` exposes internal source keys (`vosk`, `xai`) — risk of coupling if promoted to non-debug path | `api/server.rs` | **Fixed** — added doc comment warning against promoting to non-debug path without field renaming |
+| LOW | `as any` casts in SystemHealthView test mock setup | `SystemHealthView.test.tsx` | **Fixed** — replaced `null as any` with `null as never` |

@@ -37,6 +37,7 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 pub use crate::core::routing::RecipientClass;
+pub use metrics::AudioHealthSnapshot;
 pub use orchestrator::SessionMode;
 use crate::core::speech::command_parser::StructuredCommand;
 

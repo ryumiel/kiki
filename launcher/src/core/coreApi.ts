@@ -60,6 +60,18 @@ export interface CommsState {
   transcripts?: unknown;
 }
 
+export interface AudioHealthSnapshot {
+  capture_active: boolean;
+  device_name?: string | null;
+  rms_level: number;
+  ptt_active: boolean;
+  dropped_spsc_samples: number;
+  dropped_drain_chunks: number;
+  dropped_drain_chunks_16k: number;
+  error_flag: boolean;
+  last_error?: string | null;
+}
+
 export interface UnifiedState {
   version: string;
   revision: number;
@@ -76,6 +88,7 @@ export interface UnifiedState {
     phase_confidence: number;
   };
   comms?: CommsState;
+  audio?: AudioHealthSnapshot;
   engine: unknown;
   fuel: unknown;
   controls: unknown;

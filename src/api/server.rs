@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
@@ -22,6 +22,7 @@ use super::stream::{
 };
 use crate::context::FlightPhase;
 use crate::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
+use crate::core::speech::AudioHealthSnapshot;
 use crate::core::subscriptions::SubscriptionError;
 use crate::core::world_model::{SourceStatus, WorldModel};
 use crate::runtime::CoreRuntime;
@@ -34,6 +35,7 @@ struct HttpServerState {
     world_model: Arc<RwLock<WorldModel>>,
     stream_broadcaster: Arc<StreamBroadcaster>,
     agent_connected: Arc<AtomicBool>,
+    started_at: Arc<Instant>,
 }
 
 #[derive(Debug, Serialize)]
@@ -88,6 +90,8 @@ struct UnifiedStateResponse {
     snapshot: SnapshotResponse,
     #[serde(skip_serializing_if = "Option::is_none")]
     comms: Option<CommsResponseData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio: Option<AudioHealthSnapshot>,
     engine: serde_json::Value,
     fuel: serde_json::Value,
     controls: serde_json::Value,
@@ -144,6 +148,7 @@ pub async fn run_http_server(
         world_model,
         stream_broadcaster,
         agent_connected,
+        started_at: Arc::new(Instant::now()),
     };
 
     let app = Router::new()
@@ -154,6 +159,7 @@ pub async fn run_http_server(
         .route("/v1/command", post(command_handler))
         .route("/v1/transcripts", get(transcripts_handler))
         .route("/v1/briefing", get(briefing_handler))
+        .route("/v1/debug/metrics", get(debug_metrics_handler))
         .with_state(state);
     println!("[HTTP] Server listening on http://{}", addr);
 
@@ -177,13 +183,16 @@ async fn health_handler() -> Json<Value> {
 async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {
     let world_model = state.world_model.read().await;
     let agent_connected = state.agent_connected.load(Ordering::SeqCst);
-    Json(build_unified_state(&world_model, agent_connected))
+    Json(build_unified_state(&world_model, agent_connected, None))
 }
 
 /// Build the full unified state response as a JSON value.
 ///
 /// Shared by both the HTTP `/v1/state` handler and the Tauri IPC command.
-pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool) -> Value {
+/// Pass `Some(snapshot)` from the Tauri command side where `AudioCapture` is
+/// accessible; the HTTP handler passes `None` (audio capture runs in the
+/// desktop process, not the core HTTP server process).
+pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool, audio: Option<AudioHealthSnapshot>) -> Value {
     let snapshot = &world_model.snapshot_v2;
     let revision = world_model.revision;
 
@@ -228,6 +237,7 @@ pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool) -> V
         status,
         snapshot: snapshot_response,
         comms,
+        audio,
         engine: serde_json::to_value(&snapshot.engine).unwrap_or_default(),
         fuel: serde_json::to_value(&snapshot.fuel).unwrap_or_default(),
         controls: serde_json::to_value(&snapshot.controls).unwrap_or_default(),
@@ -567,6 +577,22 @@ async fn briefing_handler(State(state): State<HttpServerState>) -> Json<Briefing
     }
 }
 
+/// Debug-only endpoint. Exposes internal source identifiers.
+/// Do not promote to a public (non-debug) API path without review.
+async fn debug_metrics_handler(State(state): State<HttpServerState>) -> Json<Value> {
+    let wm = state.world_model.read().await;
+    let uptime_seconds = state.started_at.elapsed().as_secs();
+    let agent_connected = state.agent_connected.load(Ordering::SeqCst);
+    let stream_clients = state.stream_broadcaster.client_count();
+    Json(json!({
+        "uptime_seconds": uptime_seconds,
+        "world_model_revision": wm.revision,
+        "sources": wm.sources.keys().collect::<Vec<_>>(),
+        "agent_connected": agent_connected,
+        "stream_clients": stream_clients,
+    }))
+}
+
 fn phase_label(phase: FlightPhase) -> &'static str {
     match phase {
         FlightPhase::Startup => "startup",
@@ -590,7 +616,7 @@ mod tests {
     #[test]
     fn test_build_unified_state_has_all_keys() {
         let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
-        let value = build_unified_state(&world_model, false);
+        let value = build_unified_state(&world_model, false, None);
 
         assert!(value["version"].is_string());
         assert!(value["revision"].is_number());
@@ -607,6 +633,27 @@ mod tests {
     }
 
     #[test]
+    fn test_build_unified_state_audio_none_omits_field() {
+        let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
+        let value = build_unified_state(&world_model, false, None);
+        assert!(value.get("audio").is_none() || value["audio"].is_null());
+    }
+
+    #[test]
+    fn test_build_unified_state_audio_some_includes_field() {
+        use crate::core::speech::AudioHealthSnapshot;
+        let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
+        let snapshot = AudioHealthSnapshot {
+            capture_active: true,
+            rms_level: 0.5,
+            ..Default::default()
+        };
+        let value = build_unified_state(&world_model, false, Some(snapshot));
+        assert!(value["audio"].is_object());
+        assert_eq!(value["audio"]["capture_active"], true);
+    }
+
+    #[test]
     fn test_dcs_lua_status_reads_from_world_model() {
         let (mut world_model, _tx) = WorldModel::new_with_active_tx_sender();
         world_model.sources.insert(
@@ -618,7 +665,7 @@ mod tests {
                 last_seen_at: None,
             },
         );
-        let value = build_unified_state(&world_model, false);
+        let value = build_unified_state(&world_model, false, None);
         assert_eq!(value["status"]["dcsLua"]["connected"], true);
     }
 

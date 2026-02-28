@@ -80,6 +80,30 @@ export const SystemHealthView: React.FC = () => {
             : "Not running",
         });
 
+        // Audio level — ok if RMS > 0 while capture is active
+        const audioHealth = coreState?.audio;
+        const captureActive = audioHealth?.capture_active ?? false;
+        const rmsOk = !captureActive || (audioHealth?.rms_level ?? 0) > 0;
+        items.push({
+          label: "Audio Level",
+          ok: rmsOk,
+          detail: captureActive
+            ? rmsOk
+              ? `RMS ${((audioHealth?.rms_level ?? 0) * 100).toFixed(1)}%`
+              : "No signal detected"
+            : "Capture inactive",
+        });
+
+        // Audio drops — ok if no drain chunks dropped
+        const dropsOk = (audioHealth?.dropped_drain_chunks ?? 0) === 0;
+        items.push({
+          label: "Audio Drops",
+          ok: dropsOk,
+          detail: dropsOk
+            ? "No drops"
+            : `${audioHealth?.dropped_drain_chunks} chunk(s) dropped`,
+        });
+
         // PTT bindings
         const hasAnyBinding = pttState
           ? Object.values(pttState.bindings).some((b) => b != null)

@@ -180,6 +180,11 @@ impl StreamBroadcaster {
         self.tx.subscribe()
     }
 
+    /// Returns the current number of active SSE clients.
+    pub fn client_count(&self) -> usize {
+        self.active_clients.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn replay_since(&self, last_event_id: Option<u64>) -> ReplayPlan {
         let Some(last_seq) = last_event_id else {
             return ReplayPlan::Replay(Vec::new());
