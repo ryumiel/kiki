@@ -1,0 +1,67 @@
+# OpenXR Layer (`openxr-layer`)
+
+OpenXR implicit API layer for Jarvis VR overlays.
+
+## What this module does
+
+`openxr-layer` is a Windows C++/CMake DLL that:
+
+- Reads overlay atlas + layout data from shared memory (`Local\\JarvisVROverlay`)
+- Injects overlay quads into `xrEndFrame`
+- Applies app filtering so overlay rendering is limited to target XR applications
+
+This module is the shared-memory consumer in the VR pipeline:
+
+`Core/Launcher -> jarvis-vr -> vr-compositor (producer) -> openxr-layer (consumer)`
+
+## Build
+
+From this directory:
+
+```powershell
+cmake --preset default
+cmake --build --preset release
+```
+
+Output DLL:
+
+- `build/Release/JarvisVROverlay.dll`
+
+## Test
+
+The module includes a CTest smoke test target (`shmem_smoke`):
+
+```powershell
+cmake --build --preset release --target shmem_smoke
+ctest --preset release --output-on-failure
+```
+
+## Install / Toggle / Uninstall (Windows, admin)
+
+Run these commands from the `openxr-layer` directory.
+
+PowerShell scripts are provided in [scripts/](scripts/):
+
+- Install and register layer: `./scripts/install.ps1`
+- Enable/disable registration: `./scripts/toggle.ps1 -Enable` or `-Disable`
+- Unregister (and optionally remove files): `./scripts/uninstall.ps1 [-RemoveFiles]`
+
+```powershell
+./scripts/install.ps1
+./scripts/toggle.ps1 -Enable
+./scripts/toggle.ps1 -Disable
+./scripts/uninstall.ps1
+./scripts/uninstall.ps1 -RemoveFiles
+```
+
+Registry location used by the scripts:
+
+- `HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit`
+
+## Related docs
+
+- SHM protocol contract: [../contracts/vr-overlay-shmem.schema.json](../contracts/vr-overlay-shmem.schema.json)
+- SHM IPC prose: [../docs/ipc/vr-overlay-shmem.md](../docs/ipc/vr-overlay-shmem.md)
+- VR compositor producer: [../vr-compositor/README.md](../vr-compositor/README.md)
+- VR runtime wrapper (`jarvis-vr`): [../jarvis-vr/README.md](../jarvis-vr/README.md)
+- System architecture overview: [../docs/arch/overview.md](../docs/arch/overview.md)

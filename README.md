@@ -19,6 +19,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
 | [Getting Started](docs/getting-started.md) | Detailed setup and prerequisites |
 | [Repository Map](MAP.md) | "Where is X?" canonical index |
 | [IPC Overview](docs/ipc/README.md) | IPC entry points and contract links |
+| [OpenXR Layer](openxr-layer/README.md) | OpenXR layer module build/test/install entry point |
 | [Comms & Checklists](docs/specs/comms-intents.md) | Intent specifications and rubrics |
 | [Roadmap](docs/roadmap/README.md) | Post-MVP development plans |
 
