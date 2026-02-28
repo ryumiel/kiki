@@ -1,5 +1,4 @@
-use ogg::PacketReader;
-use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate};
+use super::codec::decode_ogg_opus_pcm16_mono_48khz;
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
@@ -72,89 +71,6 @@ impl SfxBank {
     pub fn get(&self, id: SfxId) -> Option<&[f32]> {
         self.buffers.get(&id).map(|v| v.as_slice())
     }
-}
-
-/// Decode Ogg Opus file to PCM16 bytes at 48kHz mono
-fn decode_ogg_opus_pcm16_mono_48khz<R>(reader: R) -> Result<Vec<u8>, Box<dyn Error>>
-where
-    R: std::io::Read + std::io::Seek,
-{
-    let mut packet_reader = PacketReader::new(reader);
-    let opus_head_packet = packet_reader
-        .read_packet()
-        .map_err(|error| format!("Failed to read OGG OpusHead packet: {error}"))?
-        .ok_or_else(|| "Missing OpusHead packet".to_string())?;
-
-    let opus_head = &opus_head_packet.data;
-    if opus_head.len() < 19 {
-        return Err("Invalid OpusHead packet: header too short".into());
-    }
-
-    if &opus_head[0..8] != b"OpusHead" {
-        return Err("Invalid Opus stream: missing OpusHead magic".into());
-    }
-
-    if opus_head[8] != 1 {
-        return Err(format!(
-            "Unsupported OpusHead version: expected 1, got {}",
-            opus_head[8]
-        )
-        .into());
-    }
-
-    if opus_head[9] != 1 {
-        return Err(format!(
-            "Invalid Opus channel count: expected mono (1), got {}",
-            opus_head[9]
-        )
-        .into());
-    }
-
-    let pre_skip = u16::from_le_bytes([opus_head[10], opus_head[11]]) as usize;
-
-    let opus_tags_packet = packet_reader
-        .read_packet()
-        .map_err(|error| format!("Failed to read OGG OpusTags packet: {error}"))?
-        .ok_or_else(|| "Missing OpusTags packet".to_string())?;
-    if opus_tags_packet.data.len() < 8 || &opus_tags_packet.data[0..8] != b"OpusTags" {
-        return Err("Invalid Opus stream: missing OpusTags packet".into());
-    }
-
-    let mut decoder = OpusDecoder::new(Channels::Mono, SampleRate::Hz48000)
-        .map_err(|error| format!("Failed to create Opus decoder: {error:?}"))?;
-
-    let mut decoded_samples = Vec::<i16>::new();
-    let mut remaining_pre_skip = pre_skip;
-
-    while let Some(packet) = packet_reader
-        .read_packet()
-        .map_err(|error| format!("Failed to read OGG Opus packet: {error}"))?
-    {
-        if packet.data.is_empty() {
-            continue;
-        }
-
-        let mut packet_samples = [0u16; 5760];
-        let decoded_count = decoder
-            .decode_to_slice(&packet.data, &mut packet_samples, false)
-            .map_err(|error| format!("Failed to decode Opus packet: {error:?}"))?;
-
-        for raw_sample in packet_samples.iter().take(decoded_count) {
-            if remaining_pre_skip > 0 {
-                remaining_pre_skip -= 1;
-                continue;
-            }
-
-            decoded_samples.push(*raw_sample as i16);
-        }
-    }
-
-    let mut bytes = Vec::with_capacity(decoded_samples.len() * 2);
-    for sample in decoded_samples {
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
-
-    Ok(bytes)
 }
 
 /// Resample PCM16 mono audio to target sample rate
