@@ -5,32 +5,24 @@ mod audio;
 mod bridge;
 mod commands;
 mod env_config;
-mod overlay;
 mod overlay_bridge;
 mod platform;
 mod ptt;
 mod settings;
 mod supervisor;
+mod wiring;
 
 use audio::{AudioCapture, AudioLane, AudioMixer, SfxBank};
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{
     intents::catalog::IntentCatalog,
     runtime::AudioPlaybackSink,
-    speech::{
-        actor::{Dropped as SpeechDropped, SpeechHandle},
-        agent_audio_sender::{AgentAudioSender, DEFAULT_AGENT_URL},
-        grammar::{GrammarManager, GrammarTokens},
-        recipient_resolver::RecipientResolver,
-        orchestrator::{FallbackRequest, RecognitionOrchestrator},
-        RecipientClass,
-    },
-    world_model::{ActiveTx, WorldModel},
+    speech::{actor::SpeechHandle, RecipientClass},
+    world_model::WorldModel,
     CoreRuntime,
-    CoreRuntimeConfig,
 };
 use parking_lot::Mutex;
-use ptt::{start_joystick_listener, PttBinding, PttHandler, PttTxSlot};
+use ptt::{PttBinding, PttHandler, PttTxSlot};
 use settings::PttBindingConfig;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -40,9 +32,9 @@ use supervisor::ProcessManager;
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, RunEvent,
+    AppHandle, Manager, RunEvent,
 };
-use tokio::sync::{broadcast, mpsc, watch, Mutex as TokioMutex, RwLock};
+use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionOwner {
@@ -80,6 +72,9 @@ pub(crate) struct AppState {
     pub(crate) audio_mixer: Arc<Mutex<AudioMixer>>,
     pub(crate) sfx_bank: Arc<Mutex<SfxBank>>,
     pub(crate) ptt_handler: Arc<PttHandler>,
+    // Ownership anchor — the bridge client Arc is shared into the PTT event
+    // loop; keeping it here ensures the allocation lives for the app lifetime.
+    #[allow(dead_code)]
     pub(crate) bridge_client: Arc<TokioMutex<BridgeClient>>,
     // Ownership anchors — closures hold their own Arc clones; these keep the
     // original allocations alive for the lifetime of the app.
@@ -244,273 +239,12 @@ fn main() {
             ensure_tcp_port_available(7201)
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
 
-            let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-            let runtime_handles = tauri::async_runtime::block_on(async {
-                CoreRuntime::start_with_runtime(
-                    CoreRuntimeConfig { vaicom_mode: true },
-                    shutdown_rx,
-                )
-                .await
-            });
-            let core_runtime = runtime_handles.core_runtime;
-            let world_model = runtime_handles.world_model;
-            #[allow(unused_variables)]
-            let agent_connected = runtime_handles.agent_connected;
-            let overlay_tx = runtime_handles.overlay_tx;
-            let transcript_tx = runtime_handles.transcript_tx;
-            let agent_status_tx = runtime_handles.agent_status_tx;
-
-            // Walk up from cwd to find the workspace root (directory containing agent-service/).
-            let workspace_path = {
-                let cwd = std::env::current_dir()
-                    .unwrap_or_else(|_| std::path::PathBuf::from("."));
-                let mut candidate = cwd.as_path();
-                loop {
-                    if candidate.join("agent-service").is_dir() {
-                        break candidate.to_path_buf();
-                    }
-                    match candidate.parent() {
-                        Some(parent) => candidate = parent,
-                        None => {
-                            log::warn!(
-                                "Could not find workspace root (no agent-service/ dir). Falling back to {:?}",
-                                cwd.parent().unwrap_or(&cwd)
-                            );
-                            break cwd.parent().unwrap_or(&cwd).to_path_buf();
-                        }
-                    }
-                }
-            };
-
-            let (active_tx_tx, active_tx_rx) = watch::channel(ActiveTx::None);
-            tauri::async_runtime::block_on(async {
-                let mut model: tokio::sync::RwLockWriteGuard<'_, WorldModel> = world_model.write().await;
-                model.set_active_tx_receiver(active_tx_rx);
-            });
-
-            let intent_dir = workspace_path.join("intent_definitions");
-            let workspace_path_for_state = workspace_path.clone();
-            let process_manager = Arc::new(ProcessManager::new(workspace_path)?);
-            let audio_capture = Arc::new(AudioCapture::new());
-            let initial_mixer =
-                AudioMixer::new(None).expect("Failed to create lane-based audio mixer");
-            let initial_sfx_bank = SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
-                .expect("Failed to load sound effect bank");
-            let audio_mixer = Arc::new(Mutex::new(initial_mixer));
-            let sfx_bank = Arc::new(Mutex::new(initial_sfx_bank));
-            let ptt_handler = Arc::new(PttHandler::new());
-            let catalog = Arc::new(IntentCatalog::load(&intent_dir).map_err(|error| {
-                std::io::Error::other(format!("Failed to load intent catalog: {error}"))
-            })?);
-            let catalog_for_state = Arc::clone(&catalog);
-            let tokens = GrammarTokens::load(&intent_dir).map_err(|error| {
-                std::io::Error::other(format!("Failed to load grammar tokens: {error}"))
-            })?;
-            let recipient_resolver = RecipientResolver::load(&intent_dir).map_err(|error| {
-                std::io::Error::other(format!("Failed to load recipient resolver: {error}"))
-            })?;
-            let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
-            let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
-            let fallback_sender = AgentAudioSender::new(DEFAULT_AGENT_URL.to_string());
-
-            tauri::async_runtime::spawn(async move {
-                while let Some(request) = fallback_rx.recv().await {
-                    if let Err(error) =
-                        fallback_sender.send_audio_for_recognition(request.audio_samples, request.context)
-                    {
-                        log::warn!("[speech] fallback send failed: {error}");
-                    }
-                }
-            });
-
-            let orchestrator = RecognitionOrchestrator::with_resolver(
-                catalog,
-                naval_aviation_core::speech::create_default_backend(&workspace_path_for_state),
-                fallback_tx,
-                Arc::clone(&grammar_manager),
-                recipient_resolver,
-            );
-            let audio_rx_16k = audio_capture.take_chunk_receiver_16k()
-                .expect("AudioCapture must provide a 16 kHz chunk receiver");
-            let speech_handle = Arc::new(SpeechHandle::new(orchestrator, grammar_manager, std::time::Duration::from_secs(20), audio_rx_16k));
-
-            match settings::get_settings() {
-                Ok(saved_settings) => {
-                    load_saved_ptt_bindings_into_handler(&ptt_handler, &saved_settings);
-
-                    {
-                        let mixer = audio_mixer.lock();
-                        mixer.set_volume(AudioLane::Agent, saved_settings.audio.agent_volume);
-                        mixer.set_volume(AudioLane::Sfx, saved_settings.audio.sfx_volume);
-                        mixer.set_volume(AudioLane::System, saved_settings.audio.system_volume);
-                    }
-                }
-                Err(error) => {
-                    eprintln!("[PTT] Failed to load persisted PTT bindings: {}", error);
-                }
-            }
-
-            // Wire VR overlay: VrOverlayHandle manages dedicated thread
-            #[cfg(windows)]
-            {
-                let vr_settings = settings::get_settings()
-                    .map(|s| s.vr.clone())
-                    .unwrap_or_default();
-
-                let vr_handle = Arc::new(jarvis_vr::VrOverlayHandle::new(&vr_settings));
-                app.manage(VrHandleState(vr_handle.clone()));
-
-                let mut overlay_rx = overlay_tx.subscribe();
-                tauri::async_runtime::spawn(async move {
-                    loop {
-                        match overlay_rx.recv().await {
-                            Ok(payload) => {
-                                let _ = vr_handle.send(jarvis_vr::handle::VrCommand::Payload(payload));
-                            }
-                            Err(broadcast::error::RecvError::Lagged(n)) => {
-                                eprintln!(
-                                    "[VrOverlay] Lagged by {} messages",
-                                    n
-                                );
-                            }
-                            Err(broadcast::error::RecvError::Closed) => break,
-                        }
-                    }
-                });
-            }
-
-            let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));
-
-            {
-                let speech_handle_for_observer = speech_handle.clone();
-                tauri::async_runtime::block_on(async {
-                    let mut client = bridge_client.lock().await;
-                    client.set_chunk_observer(Some(Arc::new(move |samples: &[i16]| {
-                        match speech_handle_for_observer.push_audio_chunk_24k(samples) {
-                            Ok(()) => {}
-                            Err(SpeechDropped::NoSession) => {}
-                            Err(SpeechDropped::Overloaded) => {
-                                log::warn!("[speech] actor audio queue overloaded; dropping chunk");
-                            }
-                            Err(SpeechDropped::Closed) => {
-                                log::warn!("[speech] actor offline; dropping chunk");
-                            }
-                        }
-                    })));
-                });
-            }
-
-            let playback_handle = Arc::new(MixerHandle {
-                mixer: audio_mixer.clone(),
-            });
-            tauri::async_runtime::block_on(async {
-                let mut rt: tokio::sync::RwLockWriteGuard<'_, CoreRuntime> = core_runtime.write().await;
-                rt.set_audio_playback(Some(playback_handle));
-            });
-
-            let bridge_connect = bridge_client.clone();
-            tauri::async_runtime::spawn(async move {
-                match BridgeClient::connect_ws("ws://localhost:8080/audio").await {
-                    Ok((control_tx, audio_tx, writer_handle)) => {
-                        let mut client = bridge_connect.lock().await;
-                        if client.is_connected_and_alive() {
-                            writer_handle.abort();
-                        } else {
-                            client.install_writer(control_tx, audio_tx, writer_handle);
-                        }
-                    }
-                    Err(_) => {
-                        println!("[Bridge] Agent Service not running at ws://localhost:8080 — audio bridge will connect on PTT press");
-                    }
-                }
-            });
-
-            let session_owner: Arc<Mutex<SessionOwner>> =
-                Arc::new(Mutex::new(SessionOwner::Idle));
-
-            let ptt_ctx = ptt::event_loop::PttEventLoopContext {
-                ptt_handler: ptt_handler.clone(),
-                bridge_client: bridge_client.clone(),
-                audio_capture: audio_capture.clone(),
-                audio_mixer: audio_mixer.clone(),
-                sfx_bank: sfx_bank.clone(),
-                app_handle: app.handle().clone(),
-                world_model: world_model.clone(),
-                core_runtime: core_runtime.clone(),
-                active_tx_tx: active_tx_tx.clone(),
-                speech_handle: speech_handle.clone(),
-                session_owner: session_owner.clone(),
-            };
-            tauri::async_runtime::spawn(ptt::event_loop::run_ptt_event_loop(ptt_ctx));
-
-            let joystick_stop = Arc::new(AtomicBool::new(false));
-            start_joystick_listener(ptt_handler.clone(), joystick_stop);
-
-            // Subscribe to transcript events and emit to Tauri frontend
-            let mut transcript_rx = transcript_tx.subscribe();
-            let app_for_transcript = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                while let Ok(event) = transcript_rx.recv().await {
-                    #[derive(Clone, serde::Serialize)]
-                    struct TranscriptPayload {
-                        text: String,
-                        speaker: String,
-                        is_final: bool,
-                        timestamp: u64,
-                    }
-
-                    let payload = TranscriptPayload {
-                        text: event.text,
-                        speaker: event.speaker.unwrap_or_else(|| "Unknown".to_string()),
-                        is_final: event.is_final.unwrap_or(false),
-                        timestamp: event.timestamp,
-                    };
-
-                    if let Err(e) = app_for_transcript.emit("transcript-event", payload) {
-                        eprintln!("[Tauri] Failed to emit transcript event: {}", e);
-                    }
-                }
-            });
-
-            // Subscribe to agent status events and emit to Tauri frontend
-            let mut agent_status_rx = agent_status_tx.subscribe();
-            let app_for_status = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                while let Ok(state) = agent_status_rx.recv().await {
-                    #[derive(Clone, serde::Serialize)]
-                    struct AgentStatusPayload {
-                        state: String,
-                    }
-
-                    let payload = AgentStatusPayload { state };
-
-                    if let Err(e) = app_for_status.emit("agent-status", payload) {
-                        eprintln!("[Tauri] Failed to emit agent-status event: {}", e);
-                    }
-                }
-            });
-
-            app.manage(AppState {
-                process_manager,
-                shutdown_tx,
-                audio_capture,
-                audio_mixer,
-                sfx_bank,
-                ptt_handler,
-                bridge_client,
-                _core_runtime: core_runtime,
-                world_model,
-                agent_connected,
-                speech_handle,
-                intent_catalog: catalog_for_state,
-                session_owner: session_owner.clone(),
-                test_session_generation: Arc::new(AtomicU64::new(0)),
-                workspace_path: workspace_path_for_state,
-            });
-            app.manage(PreviewProcess(Mutex::new(None)));
-
-            let state = app.state::<AppState>();
-            let _ = state.bridge_client.clone();
+            let rt = tokio::runtime::Handle::current();
+            let wiring = wiring::RuntimeWiring::new(rt)
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            wiring
+                .wire_tauri(app)
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
 
             // On Linux: handle tray setup with fallback for environments without system tray
             #[cfg(target_os = "linux")]
@@ -518,16 +252,11 @@ fn main() {
                 let force_visible = platform::is_wsl();
 
                 let tray_functional = if force_visible {
-                    // WSL: D-Bus env var may exist but the socket is often
-                    // non-functional, so the system tray never renders.
-                    // Always show the window instead.
-                    let _ = setup_tray(app.handle()); // best-effort, ignore result
+                    let _ = setup_tray(app.handle());
                     false
                 } else {
                     match setup_tray(app.handle()) {
                         Ok(()) => {
-                            // Tray object created, but check if D-Bus is available
-                            // (tray won't be visible without a D-Bus session bus)
                             platform::is_tray_functional(
                                 std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref()
                             )
@@ -547,7 +276,6 @@ fn main() {
                 }
             }
 
-            // On Windows: tray always works, keep existing behavior
             #[cfg(windows)]
             setup_tray(app.handle())?;
             Ok(())

@@ -223,6 +223,7 @@ mod tests {
         RecognitionResult::Dispatched {
             intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
             raw_transcript: "request refuel".to_string(),
+            session_id: None,
         }
     }
 
@@ -287,6 +288,7 @@ mod tests {
         let result = RecognitionResult::DispatchedWithParameter {
             intent_id: "COMMS.SET_FREQUENCY".to_string(),
             parameter: "251.0".to_string(),
+            session_id: None,
         };
         let ctx = empty_radio_ctx();
         let out = build_dispatch_payload(&result, &ctx).expect("dispatch variant must return Some");

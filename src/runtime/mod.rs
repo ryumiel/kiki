@@ -124,6 +124,7 @@ impl CoreRuntime {
                     overlay.render_subtitle(
                         "Intent catalog failed to load; COMMS intents unavailable",
                         OverlaySeverity::Error,
+                        None,
                     );
                     Arc::new(
                         IntentCatalog::load(std::path::Path::new("nonexistent"))
@@ -205,7 +206,7 @@ impl CoreRuntime {
 
         if response.executed {
             self.overlay
-                .render_card(OverlayCard::executed("Agent", &intent));
+                .render_card(OverlayCard::executed("Agent", &intent).with_trace_id(trace_id.as_deref()));
 
             if intent.starts_with("COMMS.") {
                 let cmd =
@@ -269,7 +270,7 @@ impl CoreRuntime {
             }
         } else if let Some(reason) = response.blocked_reason.as_deref() {
             self.overlay
-                .render_card(OverlayCard::blocked("Agent", &intent, reason));
+                .render_card(OverlayCard::blocked("Agent", &intent, reason).with_trace_id(trace_id.as_deref()));
         }
 
         self.logger.record_tool(crate::logging::ToolLog {
@@ -331,6 +332,7 @@ impl CoreRuntime {
                 radio_overlay.render_subtitle(
                     &format!("[{}] {}", msg.sender, msg.text),
                     OverlaySeverity::Info,
+                    None,
                 );
             }
         }));

@@ -3,7 +3,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::overlay::events::{emit_event, OverlayEvent};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::sleep;
@@ -262,10 +261,6 @@ impl ProcessManager {
                 .lock()
                 .map_err(|_| "Agent state lock poisoned".to_string())?;
             *state = ProcessState::Running;
-            emit_event(OverlayEvent::Update {
-                text: "Agent started".to_string(),
-                duration: Some(3),
-            });
         }
 
         println!("Started agent-service with PID {} (assigned to job)", pid);
@@ -309,10 +304,6 @@ impl ProcessManager {
                 .lock()
                 .map_err(|_| "Agent state lock poisoned".to_string())?;
             *state = ProcessState::Stopped;
-            emit_event(OverlayEvent::Update {
-                text: "Agent stopped".to_string(),
-                duration: Some(3),
-            });
             println!("Stopped agent-service");
         }
 

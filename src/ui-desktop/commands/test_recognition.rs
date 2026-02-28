@@ -179,6 +179,7 @@ fn recognition_result_to_dto(
         RecognitionResult::Dispatched {
             intent_id,
             raw_transcript,
+            session_id: _,
         } => TestRecognitionResult {
             status: "matched".to_string(),
             intent_id: Some(intent_id),
@@ -188,6 +189,7 @@ fn recognition_result_to_dto(
         RecognitionResult::DispatchedWithParameter {
             intent_id,
             parameter,
+            session_id: _,
         } => TestRecognitionResult {
             status: "matched".to_string(),
             intent_id: Some(format!("{intent_id} ({parameter})")),
@@ -198,6 +200,7 @@ fn recognition_result_to_dto(
             intent_id,
             resolved_class,
             command,
+            session_id: _,
         } => TestRecognitionResult {
             status: "matched".to_string(),
             intent_id: Some(intent_id),

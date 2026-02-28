@@ -13,6 +13,7 @@ pub struct OverlayCard {
     status: OverlayStatus,
     corrected_line: Option<String>,
     blocked_reason: Option<String>,
+    trace_id: Option<String>,
 }
 
 impl Default for Overlay {
@@ -34,12 +35,12 @@ impl Overlay {
         self.emit(card.into_payload());
     }
 
-    pub fn render_subtitle(&self, text: &str, severity: OverlaySeverity) {
+    pub fn render_subtitle(&self, text: &str, severity: OverlaySeverity, trace_id: Option<&str>) {
         self.emit(OverlayPayload::Subtitle {
             version: CONTRACT_VERSION.to_string(),
             text: text.to_string(),
             severity: Some(severity),
-            trace_id: None,
+            trace_id: trace_id.map(str::to_string),
         });
     }
 
@@ -49,6 +50,7 @@ impl Overlay {
         status: ChecklistStatus,
         current_step: &str,
         next_step: Option<&str>,
+        trace_id: Option<&str>,
     ) {
         self.emit(OverlayPayload::Checklist {
             version: CONTRACT_VERSION.to_string(),
@@ -56,7 +58,7 @@ impl Overlay {
             status,
             current_step: current_step.to_string(),
             next_step: next_step.map(str::to_string),
-            trace_id: None,
+            trace_id: trace_id.map(str::to_string),
         });
     }
 
@@ -75,6 +77,7 @@ impl OverlayCard {
             status: OverlayStatus::Executed,
             corrected_line: None,
             blocked_reason: None,
+            trace_id: None,
         }
     }
 
@@ -85,6 +88,7 @@ impl OverlayCard {
             status: OverlayStatus::Blocked,
             corrected_line: None,
             blocked_reason: Some(reason.to_string()),
+            trace_id: None,
         }
     }
 
@@ -106,11 +110,17 @@ impl OverlayCard {
             status: OverlayStatus::Blocked,
             corrected_line: None,
             blocked_reason: Some(blocked_reason),
+            trace_id: None,
         }
     }
 
     pub fn with_corrected_line(mut self, line: &str) -> Self {
         self.corrected_line = Some(line.to_string());
+        self
+    }
+
+    pub fn with_trace_id(mut self, trace_id: Option<&str>) -> Self {
+        self.trace_id = trace_id.map(str::to_string);
         self
     }
 
@@ -122,7 +132,7 @@ impl OverlayCard {
             status: self.status,
             corrected_line: self.corrected_line,
             blocked_reason: self.blocked_reason,
-            trace_id: None,
+            trace_id: self.trace_id,
         }
     }
 }

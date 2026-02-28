@@ -46,10 +46,12 @@ pub enum RecognitionResult {
     Dispatched {
         intent_id: String,
         raw_transcript: String,
+        session_id: Option<String>,
     },
     DispatchedWithParameter {
         intent_id: String,
         parameter: String,
+        session_id: Option<String>,
     },
     /// Result from universal-grammar recognition: recipient class was parsed
     /// from the transcript and the intent was resolved via the command parser.
@@ -60,6 +62,7 @@ pub enum RecognitionResult {
         /// The fully parsed structured command (recipient token, sender, cue,
         /// command phrase, and any slot appendices).
         command: StructuredCommand,
+        session_id: Option<String>,
     },
     Fallback,
     Error(String),

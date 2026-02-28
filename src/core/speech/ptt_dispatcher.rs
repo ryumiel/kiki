@@ -61,9 +61,10 @@ impl PttDispatcher {
         radio_context: &RadioContext,
     ) -> DispatchOutcome {
         match &result {
-            RecognitionResult::Dispatched { intent_id, .. }
-            | RecognitionResult::DispatchedWithParameter { intent_id, .. }
-            | RecognitionResult::DispatchedStructured { intent_id, .. } => {
+            RecognitionResult::Dispatched { intent_id, session_id, .. }
+            | RecognitionResult::DispatchedWithParameter { intent_id, session_id, .. }
+            | RecognitionResult::DispatchedStructured { intent_id, session_id, .. } => {
+                let trace_id = session_id.clone();
                 let dispatch_payload_result = build_dispatch_payload(&result, radio_context)
                     .expect("dispatch variant must produce a payload result");
 
@@ -90,6 +91,7 @@ impl PttDispatcher {
                     intent_id.clone(),
                     dispatch_payload,
                     &self.context_id,
+                    trace_id,
                 );
                 drop(runtime);
 
@@ -218,6 +220,7 @@ mod tests {
                     RecognitionResult::Dispatched {
                         intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
                         raw_transcript: "request refuel".to_string(),
+                        session_id: None,
                     },
                     &empty_radio_context(),
                 )
@@ -240,6 +243,7 @@ mod tests {
                     RecognitionResult::DispatchedWithParameter {
                         intent_id: "COMMS.SET_FREQUENCY".to_string(),
                         parameter: "251.0".to_string(),
+                        session_id: None,
                     },
                     &empty_radio_context(),
                 )
@@ -286,6 +290,7 @@ mod tests {
                         intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
                         resolved_class: RecipientClass::Tanker,
                         command,
+                        session_id: None,
                     },
                     &radio_ctx,
                 )
@@ -318,6 +323,7 @@ mod tests {
                     RecognitionResult::Dispatched {
                         intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
                         raw_transcript: "request refuel".to_string(),
+                        session_id: None,
                     },
                     &empty_radio_context(),
                 )
@@ -398,6 +404,7 @@ mod tests {
                     RecognitionResult::Dispatched {
                         intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
                         raw_transcript: "request refuel".to_string(),
+                        session_id: Some("test-session-id".to_string()),
                     },
                     &radio_ctx,
                 )
@@ -414,6 +421,7 @@ mod tests {
             assert_eq!(captured.version, CONTRACT_VERSION);
             assert_eq!(captured.intent, "COMMS.TANKER_REQUEST_REFUEL");
             assert_eq!(captured.context_id, "e2e-test");
+            assert_eq!(captured.trace_id.as_deref(), Some("test-session-id"));
             let payload = captured.payload.expect("recipient present => payload must exist");
             assert_eq!(
                 payload.get("recipient").and_then(|v| v.as_str()),
@@ -432,6 +440,7 @@ mod tests {
                     RecognitionResult::DispatchedWithParameter {
                         intent_id: "COMMS.SET_FREQUENCY".to_string(),
                         parameter: "251.0".to_string(),
+                        session_id: None,
                     },
                     &empty_radio_context(),
                 )
@@ -485,6 +494,7 @@ mod tests {
                         intent_id: "COMMS.TANKER_INTENT_TO_REFUEL".to_string(),
                         resolved_class: RecipientClass::Tanker,
                         command,
+                        session_id: None,
                     },
                     &radio_ctx,
                 )

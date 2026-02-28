@@ -269,6 +269,8 @@ impl RecognitionOrchestrator {
             ..
         } = session;
 
+        let session_id = Some(context.session_id.clone());
+
         let finalizer = SessionFinalizer {
             backend: self.backend.as_ref(),
             catalog: &self.catalog,
@@ -288,12 +290,13 @@ impl RecognitionOrchestrator {
                         universal_mode,
                         parser_config,
                         require_explicit_recipient,
+                        session_id,
                     )
                     .await
             }
             RecognitionStage::Parameter { intent_id } => {
                 finalizer
-                    .finalize_parameter_session(handle, context, &mut audio_buffer, intent_id)
+                    .finalize_parameter_session(handle, context, &mut audio_buffer, intent_id, session_id)
                     .await
             }
         };
@@ -915,12 +918,14 @@ mod tests {
         // Release PTT to finalise the parameter session.
         let result = orchestrator.on_ptt_release();
 
-        assert_eq!(
-            result,
-            RecognitionResult::DispatchedWithParameter {
-                intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
-                parameter: "one two seven point five".to_string(),
-            }
+        assert!(
+            matches!(
+                &result,
+                RecognitionResult::DispatchedWithParameter { intent_id, parameter, .. }
+                    if intent_id == "COMMS.ATC_TUNE_RADIO"
+                    && parameter == "one two seven point five"
+            ),
+            "expected DispatchedWithParameter(COMMS.ATC_TUNE_RADIO, 'one two seven point five'), got: {result:?}"
         );
         assert!(
             fallback_rx.try_recv().is_err(),

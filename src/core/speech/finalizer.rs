@@ -38,6 +38,7 @@ impl<'a> SessionFinalizer<'a> {
     /// When `universal_mode` is `true` the raw transcript is parsed by the
     /// universal resolver and the recipient token is resolved via
     /// [`RecipientResolver`], enabling class-agnostic structured commands.
+    #[allow(clippy::too_many_arguments)]
     pub async fn finalize_command_session(
         &self,
         handle: SessionHandle,
@@ -46,6 +47,7 @@ impl<'a> SessionFinalizer<'a> {
         universal_mode: bool,
         parser_config: Option<CommandParserConfig>,
         require_explicit_recipient: bool,
+        session_id: Option<String>,
     ) -> RecognitionResult {
         let outcome = match self.backend.end_session(handle).await {
             Ok(outcome) => outcome,
@@ -67,6 +69,7 @@ impl<'a> SessionFinalizer<'a> {
                         context,
                         parser_config,
                         require_explicit_recipient,
+                        session_id,
                     )
                 } else if let Some(intent_id) =
                     self.resolve_per_class(raw_text.trim(), &id, context.recipient_class)
@@ -74,6 +77,7 @@ impl<'a> SessionFinalizer<'a> {
                     RecognitionResult::Dispatched {
                         intent_id,
                         raw_transcript: raw_text.to_string(),
+                        session_id,
                     }
                 } else {
                     self.fallback_router
@@ -105,6 +109,7 @@ impl<'a> SessionFinalizer<'a> {
         context: FallbackContext,
         audio_buffer: &mut AgentAudioBuffer,
         intent_id: String,
+        session_id: Option<String>,
     ) -> RecognitionResult {
         let outcome = match self.backend.end_session(handle).await {
             Ok(outcome) => outcome,
@@ -123,9 +128,10 @@ impl<'a> SessionFinalizer<'a> {
                     RecognitionResult::Dispatched {
                         intent_id,
                         raw_transcript: String::new(),
+                        session_id,
                     }
                 } else {
-                    RecognitionResult::DispatchedWithParameter { intent_id, parameter }
+                    RecognitionResult::DispatchedWithParameter { intent_id, parameter, session_id }
                 }
             }
             RecognitionOutcome::Unknown { .. }
@@ -136,6 +142,7 @@ impl<'a> SessionFinalizer<'a> {
                 RecognitionResult::Dispatched {
                     intent_id,
                     raw_transcript: String::new(),
+                    session_id,
                 }
             }
             RecognitionOutcome::Error(msg) => {
@@ -149,6 +156,7 @@ impl<'a> SessionFinalizer<'a> {
 
     /// Universal-mode finalisation: delegates to [`UniversalResolver::resolve`],
     /// then maps the result to a [`RecognitionResult`].
+    #[allow(clippy::too_many_arguments)]
     fn finalize_universal(
         &self,
         raw_text: &str,
@@ -157,6 +165,7 @@ impl<'a> SessionFinalizer<'a> {
         context: FallbackContext,
         parser_config: Option<CommandParserConfig>,
         require_explicit_recipient: bool,
+        session_id: Option<String>,
     ) -> RecognitionResult {
         match self.universal_resolver.resolve(
             raw_text,
@@ -173,6 +182,7 @@ impl<'a> SessionFinalizer<'a> {
                 intent_id,
                 resolved_class,
                 command: *command,
+                session_id,
             },
             UniversalResolveResult::NoExplicitRecipient | UniversalResolveResult::NoMatch => {
                 self.fallback_router
@@ -283,7 +293,7 @@ mod tests {
         let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
-            handle, ctx, &mut buf, false, None, false,
+            handle, ctx, &mut buf, false, None, false, None,
         ));
 
         assert!(
@@ -310,7 +320,7 @@ mod tests {
         let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
-            handle, ctx, &mut buf, false, None, false,
+            handle, ctx, &mut buf, false, None, false, None,
         ));
         assert_eq!(result, RecognitionResult::Fallback);
         assert!(h.fallback_rx.try_recv().is_ok());
@@ -328,7 +338,7 @@ mod tests {
         let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
-            handle, ctx, &mut buf, false, None, false,
+            handle, ctx, &mut buf, false, None, false, None,
         ));
         assert_eq!(result, RecognitionResult::Fallback);
         assert!(h.fallback_rx.try_recv().is_ok());
@@ -346,7 +356,7 @@ mod tests {
         let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
-            handle, ctx, &mut buf, false, None, false,
+            handle, ctx, &mut buf, false, None, false, None,
         ));
         assert_eq!(result, RecognitionResult::Fallback);
         assert!(h.fallback_rx.try_recv().is_ok());
@@ -364,7 +374,7 @@ mod tests {
         let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
-            handle, ctx, &mut buf, false, None, false,
+            handle, ctx, &mut buf, false, None, false, None,
         ));
         assert_eq!(result, RecognitionResult::Error("model crashed".to_string()));
         assert!(h.fallback_rx.try_recv().is_ok());
@@ -382,7 +392,7 @@ mod tests {
         let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
-            handle, ctx, &mut buf, false, None, false,
+            handle, ctx, &mut buf, false, None, false, None,
         ));
         assert_eq!(result, RecognitionResult::Error("backend exploded".to_string()));
         assert!(h.fallback_rx.try_recv().is_ok());
@@ -404,10 +414,10 @@ mod tests {
         let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
-            handle, ctx, &mut buf, false, None, false,
+            handle, ctx, &mut buf, false, None, false, None,
         ));
         match result {
-            RecognitionResult::Dispatched { intent_id, raw_transcript } => {
+            RecognitionResult::Dispatched { intent_id, raw_transcript, .. } => {
                 assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
                 assert_eq!(raw_transcript, "request takeoff");
             }
@@ -435,6 +445,7 @@ mod tests {
             ctx,
             &mut buf,
             "COMMS.ATC_TUNE_RADIO".to_string(),
+            None,
         ));
         assert!(
             matches!(
@@ -467,12 +478,14 @@ mod tests {
             ctx,
             &mut buf,
             "COMMS.ATC_TUNE_RADIO".to_string(),
+            None,
         ));
         assert_eq!(
             result,
             RecognitionResult::DispatchedWithParameter {
                 intent_id: "COMMS.ATC_TUNE_RADIO".to_string(),
                 parameter: "one two seven point five".to_string(),
+                session_id: None,
             }
         );
         assert!(h.fallback_rx.try_recv().is_err());
@@ -498,6 +511,7 @@ mod tests {
             ctx,
             &mut buf,
             "COMMS.ATC_TUNE_RADIO".to_string(),
+            None,
         ));
         assert!(
             matches!(

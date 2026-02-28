@@ -43,13 +43,14 @@ pub fn dispatch_tool_request(
     intent_id: String,
     payload: Option<serde_json::Value>,
     context_id: &str,
+    trace_id: Option<String>,
 ) -> ToolDispatchResult {
     let request = ToolRequest {
         version: CONTRACT_VERSION.to_string(),
         intent: intent_id.clone(),
         payload,
         context_id: context_id.to_string(),
-        trace_id: None,
+        trace_id,
         timestamp: None,
     };
 
@@ -95,6 +96,7 @@ mod tests {
             "COMMS.TANKER_REQUEST_REFUEL".to_string(),
             None,
             "test-ctx",
+            None,
         );
         assert_eq!(result.intent_id, "COMMS.TANKER_REQUEST_REFUEL");
         // executed and blocked_reason are set by the bridge — just verify no panic
@@ -115,6 +117,7 @@ mod tests {
             "COMMS.TANKER_REQUEST_REFUEL".to_string(),
             None,
             "cli",
+            None,
         );
         // intent_id must always be echoed back from the request.
         assert_eq!(result.intent_id, "COMMS.TANKER_REQUEST_REFUEL");
@@ -139,6 +142,7 @@ mod tests {
             "UNKNOWN.DOES_NOT_EXIST".to_string(),
             None,
             "cli",
+            None,
         );
         assert!(!result.executed, "unknown intent must not execute");
         assert!(
@@ -187,6 +191,7 @@ mod tests {
             "TEST.INTENT".to_string(),
             Some(serde_json::json!({"key": "value"})),
             "test-ctx",
+            None,
         );
         let req = executor.captured_request.expect("executor should capture request");
         assert_eq!(req.version, CONTRACT_VERSION, "version must equal CONTRACT_VERSION");
@@ -208,8 +213,26 @@ mod tests {
             "COMMS.ATC_INBOUND".to_string(),
             None,
             "cli",
+            None,
         );
         assert_eq!(result.intent_id, "COMMS.ATC_INBOUND");
+    }
+
+    /// Verify that dispatch_tool_request sets ToolRequest.trace_id when param is Some.
+    #[test]
+    fn dispatch_sets_trace_id_when_provided() {
+        let mut executor = CapturingExecutor::new();
+        let ctx = test_validation_ctx();
+        let _ = dispatch_tool_request(
+            &mut executor,
+            &ctx,
+            "TEST.INTENT".to_string(),
+            None,
+            "test-ctx",
+            Some("test-trace-id".to_string()),
+        );
+        let req = executor.captured_request.expect("executor should capture request");
+        assert_eq!(req.trace_id.as_deref(), Some("test-trace-id"));
     }
 
     /// Verify that a Some(json) payload is accepted without panic and passed through.
@@ -224,6 +247,7 @@ mod tests {
             "COMMS.TANKER_REQUEST_REFUEL".to_string(),
             payload,
             "cli",
+            None,
         );
         assert_eq!(result.intent_id, "COMMS.TANKER_REQUEST_REFUEL");
     }
