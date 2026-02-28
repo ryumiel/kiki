@@ -46,7 +46,6 @@ To minimize ASR clipping (e.g., "Chief..." becoming "...ief"), we reordered the 
 This ensures the preroll buffer starts filling the moment the button is touched, regardless of async contention.
 
 ## Pointers
-- Deadlock Analysis: [.sisyphus/reports/ptt-audio-bridge-bugs.md](../.sisyphus/reports/ptt-audio-bridge-bugs.md)
 - Writer Actor: `src/ui-desktop/bridge/stream.rs`
 - Event Loop: `src/ui-desktop/main.rs`
 - IPC Protocol: [docs/ipc/launcher-agent-audio.md](../docs/ipc/launcher-agent-audio.md)
