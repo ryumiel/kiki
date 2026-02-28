@@ -99,6 +99,21 @@ Three bugs discovered during live DCS testing, all fixed:
 
 ---
 
+## In Progress
+
+### UI Pipeline (Observability + Architecture Hardening)
+
+Phased plan to deliver pilot-facing UX Views (Voice HUD, Radio Panel, Action Feedback,
+System Health), end-to-end session tracing, and architecture improvements across the
+`ui-desktop`, `jarvis-vr`, `vr-compositor`, `openxr-layer`, and `launcher` layers.
+
+See [`ui-pipeline/implementation-plan.md`](ui-pipeline/implementation-plan.md) for the
+full plan, with reference documents:
+- [`ui-pipeline/arch-review.md`](ui-pipeline/arch-review.md) — architecture assessment
+- [`ui-pipeline/signal-catalog.md`](ui-pipeline/signal-catalog.md) — signal inventory and transport rules
+
+---
+
 ## Planned
 
 ### Flight Phase Filtering
