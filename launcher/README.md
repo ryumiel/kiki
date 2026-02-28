@@ -8,7 +8,10 @@ Lightweight VR-ready native desktop application for Jarvis. It handles audio cap
 
 ## Documentation
 
-Full documentation is available in [docs/jarvis-launcher.md](../docs/jarvis-launcher.md).
+- Entry page: [docs/jarvis-launcher.md](../docs/jarvis-launcher.md)
+- Launcher overview: [docs/launcher/README.md](../docs/launcher/README.md)
+- Development workflow: [docs/launcher/development.md](../docs/launcher/development.md)
+- Operations and troubleshooting: [docs/launcher/operations.md](../docs/launcher/operations.md)
 
 ## Quick Start
 
@@ -38,4 +41,4 @@ Notes:
 - If setup started Tauri, teardown kills the spawned process tree after tests finish.
 
 ---
-For more details on architecture, audio engine, or PTT implementation, see the [main documentation](../docs/jarvis-launcher.md).
+For more details on architecture, audio engine, or PTT implementation, see [docs/launcher/README.md](../docs/launcher/README.md).

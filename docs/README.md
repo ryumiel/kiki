@@ -11,13 +11,13 @@ For canonical index, see [MAP.md](../MAP.md).
 | [Getting Started](getting-started.md) | Prerequisites, installation, and first run |
 | [Architecture Overview](arch/overview.md) | System design, modules, and data flow |
 | [Agent Service Boundary](arch/agent-service-boundary.md) | Core vs Agent responsibility split |
-| [Jarvis Launcher](jarvis-launcher.md) | Tauri 2.0 desktop application |
+| [Jarvis Launcher](jarvis-launcher.md) | Launcher entry page (overview/dev/ops split) |
 
 ## Reference
 
 | Document | Description |
 |----------|-------------|
-| [Comms & Checklists](specs/comms-intents.md) | Comm intent specs, slots, rubrics, checklists |
+| [Comms & Checklists](specs/comms-intents.md) | Comms/checklist spec index with family split |
 | [DCS Control API](dcs-references/Sim_ControlAPI.md) | Simulation Control User Scripts API |
 | [Core-Agent IPC](ipc/core-agent.md) | WebSocket JSON protocol for tool execution |
 | [Launcher-Agent Audio](ipc/launcher-agent-audio.md) | PTT-gated audio streaming with channel context |
@@ -73,9 +73,9 @@ Feature design docs with implementation status:
 | [Audio Mixer](design/AudioMixer.md) | Implemented | Lane-based mixer for concurrent playback |
 | [DCS-BIOS Catalog & Subscriptions](design/DcsBiosCatalogAndSubscriptions.md) | Implemented | Catalog, subscriptions, and change sets |
 | [DCS Data Source Implementation](design/DcsDataSourceImplementation.md) | Implemented | Multi-source reconciliation strategy |
-| [DCS Data Source Investigation](design/DcsDataSourceInvestigation.md) | Implemented | Field-level source analysis (reference) |
+| [DCS Data Source Decisions](design/DcsDataSourceInvestigation.md) | Implemented | Durable source-selection decisions |
 | [E2E Comm Flow](design/E2ECommFlow.md) | Implemented | xAI -> Agent -> Core pipeline |
-| [Intent Routing & Radio Gating](design/IntentRoutingAndRadioGating.md) | Implemented | Unified radio selection and frequency gating |
+| [Intent Routing & Radio Gating](design/IntentRoutingAndRadioGating.md) | Implemented | Decision summary + appendix |
 | [LiveKit Voice Agent](design/LiveKitVoiceAgent.md) | Implemented | xAI Grok Realtime integration |
 | [Persistent Core Loop](design/PersistentCoreLoop.md) | Implemented | Async tokio runtime |
 | [System Actions](design/SystemActions.md) | Implemented | Seat reset, overlay toggle, cooldowns |
@@ -125,7 +125,8 @@ Historical documents preserved for reference:
 docs/
 ├── README.md                  # This file
 ├── getting-started.md         # Setup guide
-├── jarvis-launcher.md         # Tauri 2.0 launcher docs
+├── jarvis-launcher.md         # Launcher entry page
+├── launcher/                  # Launcher overview/dev/ops split docs
 ├── arch/
 │   ├── overview.md            # System architecture (living doc)
 │   └── agent-service-boundary.md  # Core vs Agent boundary
@@ -140,8 +141,10 @@ docs/
 │   ├── DcsBiosCatalogAndSubscriptions.md
 │   ├── DcsDataSourceImplementation.md
 │   ├── DcsDataSourceInvestigation.md
+│   ├── DcsDataSourceInvestigation.appendix.md
 │   ├── E2ECommFlow.md
 │   ├── IntentRoutingAndRadioGating.md
+│   ├── IntentRoutingAndRadioGating.appendix.md
 │   ├── LiveKitVoiceAgent.md
 │   ├── PersistentCoreLoop.md
 │   ├── SystemActions.md
@@ -150,7 +153,8 @@ docs/
 │   ├── VoskIntentRecognizer.md
 │   └── VrWidgetZoneLayout.md
 ├── specs/
-│   └── comms-intents.md       # Intent specifications
+│   ├── comms-intents.md       # Intent/index entry point
+│   └── comms-intents/         # Family split pages
 ├── tools/
 │   └── dcs-backup-cli.md     # DCS backup CLI docs
 ├── knowledge/                 # Battle-tested learnings
