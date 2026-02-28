@@ -86,7 +86,7 @@ For structured command design details, see [docs/design/structured-commands.md](
 - **`audio_buffer`** — 24 kHz ring buffer for fallback audio (pure storage, no resampling)
 - **`resampler`** — 24 kHz → 16 kHz polyphase FIR decimation (anti-aliased, 18-tap Kaiser-windowed sinc)
 - **`worker`** — Vosk worker thread and `RecognizerBackend` trait implementation
-- **`fallback`** — Agent Service fallback audio transmission
+- **`agent_audio_sender`** — Agent Service audio transmission (WebSocket fire-and-forget)
 
 ## Vosk Vocabulary & Grammar
 

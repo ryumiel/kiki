@@ -19,7 +19,7 @@ use naval_aviation_core::{
     runtime::AudioPlaybackSink,
     speech::{
         actor::{Dropped as SpeechDropped, SpeechHandle},
-        fallback::{AgentAudioSender, DEFAULT_AGENT_URL},
+        agent_audio_sender::{AgentAudioSender, DEFAULT_AGENT_URL},
         grammar::{GrammarManager, GrammarTokens},
         recipient_resolver::RecipientResolver,
         orchestrator::{FallbackRequest, RecognitionOrchestrator},
