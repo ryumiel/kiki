@@ -9,7 +9,7 @@
 use log::error;
 
 use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::audio_buffer::AudioDualBuffer;
+use crate::core::speech::audio_buffer::AgentAudioBuffer;
 use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::universal_resolver::{UniversalResolveResult, UniversalResolver};
@@ -17,7 +17,7 @@ use crate::core::speech::{
     FallbackContext, RecipientClass, RecognitionOutcome, RecognizerBackend, SessionHandle,
 };
 
-use super::fallback_router::FallbackRouter;
+use super::agent_audio_router::AgentAudioRouter;
 use super::orchestrator::RecognitionResult;
 
 /// Short-lived borrowed context for finalizing a recognition session.
@@ -29,7 +29,7 @@ pub(super) struct SessionFinalizer<'a> {
     pub catalog: &'a IntentCatalog,
     pub grammar_manager: &'a GrammarManager,
     pub universal_resolver: &'a UniversalResolver,
-    pub fallback_router: &'a FallbackRouter,
+    pub fallback_router: &'a AgentAudioRouter,
 }
 
 impl<'a> SessionFinalizer<'a> {
@@ -42,7 +42,7 @@ impl<'a> SessionFinalizer<'a> {
         &self,
         handle: SessionHandle,
         context: FallbackContext,
-        audio_buffer: &mut AudioDualBuffer,
+        audio_buffer: &mut AgentAudioBuffer,
         universal_mode: bool,
         parser_config: Option<CommandParserConfig>,
         require_explicit_recipient: bool,
@@ -103,7 +103,7 @@ impl<'a> SessionFinalizer<'a> {
         &self,
         handle: SessionHandle,
         context: FallbackContext,
-        audio_buffer: &mut AudioDualBuffer,
+        audio_buffer: &mut AgentAudioBuffer,
         intent_id: String,
     ) -> RecognitionResult {
         let outcome = match self.backend.end_session(handle).await {
@@ -153,7 +153,7 @@ impl<'a> SessionFinalizer<'a> {
         &self,
         raw_text: &str,
         fallback_class: RecipientClass,
-        audio_buffer: &mut AudioDualBuffer,
+        audio_buffer: &mut AgentAudioBuffer,
         context: FallbackContext,
         parser_config: Option<CommandParserConfig>,
         require_explicit_recipient: bool,
@@ -217,7 +217,7 @@ mod tests {
         catalog: Arc<IntentCatalog>,
         grammar_manager: Arc<GrammarManager>,
         universal_resolver: UniversalResolver,
-        fallback_router: FallbackRouter,
+        fallback_router: AgentAudioRouter,
         fallback_rx: mpsc::Receiver<FallbackRequest>,
     }
 
@@ -234,7 +234,7 @@ mod tests {
             let universal_resolver =
                 UniversalResolver::new(recipient_resolver, catalog.clone());
             let (fallback_tx, fallback_rx) = mpsc::channel::<FallbackRequest>(4);
-            let fallback_router = FallbackRouter::new(fallback_tx);
+            let fallback_router = AgentAudioRouter::new(fallback_tx);
             Self {
                 backend,
                 catalog,
@@ -280,7 +280,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
             handle, ctx, &mut buf, false, None, false,
@@ -307,7 +307,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
             handle, ctx, &mut buf, false, None, false,
@@ -325,7 +325,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
             handle, ctx, &mut buf, false, None, false,
@@ -343,7 +343,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
             handle, ctx, &mut buf, false, None, false,
@@ -361,7 +361,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
             handle, ctx, &mut buf, false, None, false,
@@ -379,7 +379,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
             handle, ctx, &mut buf, false, None, false,
@@ -401,7 +401,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_command_session(
             handle, ctx, &mut buf, false, None, false,
@@ -428,7 +428,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_parameter_session(
             handle,
@@ -460,7 +460,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_parameter_session(
             handle,
@@ -491,7 +491,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_parameter_session(
             handle,
@@ -522,7 +522,7 @@ mod tests {
         let universal_resolver =
             UniversalResolver::new(recipient_resolver, catalog.clone());
         let (fallback_tx, _rx) = mpsc::channel::<FallbackRequest>(1);
-        let fallback_router = FallbackRouter::new(fallback_tx);
+        let fallback_router = AgentAudioRouter::new(fallback_tx);
         let state = Arc::new(MockState::new(vec![]));
         let backend: Box<dyn RecognizerBackend> =
             Box::new(MockBackend { state });
@@ -551,7 +551,7 @@ mod tests {
         let universal_resolver =
             UniversalResolver::new(recipient_resolver, catalog.clone());
         let (fallback_tx, _rx) = mpsc::channel::<FallbackRequest>(1);
-        let fallback_router = FallbackRouter::new(fallback_tx);
+        let fallback_router = AgentAudioRouter::new(fallback_tx);
         let state = Arc::new(MockState::new(vec![]));
         let backend: Box<dyn RecognizerBackend> =
             Box::new(MockBackend { state });

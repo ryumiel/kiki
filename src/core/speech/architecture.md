@@ -36,7 +36,7 @@ Outcome? (dispatched in core via PttDispatcher::dispatch from speech::ptt_dispat
 
 The audio pipeline uses two independent paths from the drain thread to the speech actor:
 
-1. **24 kHz path** (`audio_rx` channel): Samples are stored in the `AudioDualBuffer` ring buffer for fallback audio retrieval. This path does not feed recognition.
+1. **24 kHz path** (`audio_rx` channel): Samples are stored in the `AgentAudioBuffer` ring buffer for fallback audio retrieval. This path does not feed recognition.
 2. **16 kHz path** (`audio_rx_16k` channel): Pre-resampled samples go through VAD pre-filtering and directly into the Vosk recognizer via `push_audio()`.
 
 Both channels are mandatory. The drain thread resamples from the CPAL device rate (typically 48 kHz) to each target rate independently, avoiding a cascaded resample (48k→24k→16k) that would accumulate filter artifacts.
@@ -141,9 +141,9 @@ Grammars are dynamic and context-sensitive:
 When local recognition is insufficient, the system leverages cloud-based AI:
 
 1. **Trigger**: `RecognitionOutcome` is `Unknown`, `Timeout`, `Overloaded`, or `Error`.
-2. **Buffering**: `AudioDualBuffer` drains its 24 kHz ring buffer containing the full utterance (all audio is stored unconditionally, independent of VAD).
+2. **Buffering**: `AgentAudioBuffer` drains its 24 kHz ring buffer containing the full utterance (all audio is stored unconditionally, independent of VAD).
 3. **Context**: `FallbackContext` (defined in `src/core/speech/mod.rs`) captures session ID and recipient class for the Agent Service.
-4. **Dispatch**: `AgentFallbackSender` spawns a fire-and-forget task.
+4. **Dispatch**: `AgentAudioSender` spawns a fire-and-forget task.
 5. **Transmission**: Audio + `FallbackContext` sent to Agent Service via WebSocket.
 6. **Resolution**: Agent Service performs cloud recognition and sends a `tool_request` back to the Core's command port.
 
@@ -180,7 +180,7 @@ For detailed design and examples, see [docs/design/structured-commands.md](../..
 - `UniversalResolver` — Standalone transcript resolution: recipient + intent matching without full PTT pipeline (in `universal_resolver.rs`)
 
 **Audio Processing:**
-- `AudioDualBuffer` — Pure 24 kHz ring buffer (~10 s retention) for fallback audio. 16 kHz audio is received on a separate channel and does not pass through this buffer.
+- `AgentAudioBuffer` — Pure 24 kHz ring buffer (~10 s retention) for fallback audio. 16 kHz audio is received on a separate channel and does not pass through this buffer.
 - `Resampler` — 24 kHz → 16 kHz polyphase FIR decimation (3:2 ratio, 18-tap Kaiser-windowed sinc, β=5, ~−40 dB stopband). Retained as a library utility; production resampling now occurs in the drain thread before audio reaches the speech actor. See [`.context/polyphase-resampler.md`](../../../.context/polyphase-resampler.md).
 
 **Grammar & Intent Catalog:**

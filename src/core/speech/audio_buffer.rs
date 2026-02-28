@@ -12,26 +12,26 @@ use std::collections::VecDeque;
 /// 24,000 samples/sec × 10 sec = 240,000 samples (mono i16).
 const DEFAULT_MAX_SAMPLES_24K: usize = 240_000;
 
-/// Audio buffer for the speech pipeline's 24 kHz fallback path.
+/// Audio buffer for the speech pipeline's 24 kHz agent path.
 ///
 /// - **24 kHz ring buffer**: Retains the most recent ~10 seconds of raw audio
 ///   so the Agent Service can retrieve it as a fallback when Vosk is uncertain.
 ///
 /// All audio is mono PCM16. No compression or encoding is applied.
-pub struct AudioDualBuffer {
+pub struct AgentAudioBuffer {
     /// Ring buffer holding raw 24 kHz samples (oldest dropped when over cap).
     buffer_24k: VecDeque<i16>,
     /// Maximum number of samples retained in `buffer_24k`.
     max_samples_24k: usize,
 }
 
-impl Default for AudioDualBuffer {
+impl Default for AgentAudioBuffer {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl AudioDualBuffer {
+impl AgentAudioBuffer {
     /// Creates an empty buffer with a 10-second cap at 24 kHz.
     pub fn new() -> Self {
         Self {
@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn test_push_chunk_24k_only_does_not_resample() {
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
         let input = vec![0i16; 2400];
         buf.push_chunk_24k_only(&input);
 
@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn test_push_chunk_24k_only_stores_samples() {
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
         buf.push_chunk_24k_only(&[1i16, 2, 3, 4, 5]);
         assert_eq!(buf.sample_count_24k(), 5);
         let drained = buf.drain_24k_buffer();
@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn test_push_chunk_24k_only_ring_buffer_caps_at_max() {
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
         let chunk_size = 24_000;
         for _ in 0..15 {
             buf.push_chunk_24k_only(&vec![0i16; chunk_size]);
@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn test_push_chunk_24k_only_drops_oldest() {
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
         buf.push_chunk_24k_only(&vec![1i16; DEFAULT_MAX_SAMPLES_24K]);
         buf.push_chunk_24k_only(&vec![2i16; 24_000]);
 
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn test_push_chunk_24k_only_drain_returns_all() {
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
         let input = vec![42i16; 72_000];
         buf.push_chunk_24k_only(&input);
 
@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn test_push_chunk_24k_only_clear_empties() {
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
         buf.push_chunk_24k_only(&vec![0i16; 24_000]);
         assert!(buf.sample_count_24k() > 0);
 
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn test_push_chunk_24k_only_empty_is_noop() {
-        let mut buf = AudioDualBuffer::new();
+        let mut buf = AgentAudioBuffer::new();
         buf.push_chunk_24k_only(&[]);
         assert_eq!(buf.sample_count_24k(), 0);
     }

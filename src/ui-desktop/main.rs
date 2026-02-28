@@ -19,7 +19,7 @@ use naval_aviation_core::{
     runtime::AudioPlaybackSink,
     speech::{
         actor::{Dropped as SpeechDropped, SpeechHandle},
-        fallback::{AgentFallbackSender, DEFAULT_AGENT_URL},
+        fallback::{AgentAudioSender, DEFAULT_AGENT_URL},
         grammar::{GrammarManager, GrammarTokens},
         recipient_resolver::RecipientResolver,
         orchestrator::{FallbackRequest, RecognitionOrchestrator},
@@ -311,7 +311,7 @@ fn main() {
             })?;
             let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
             let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
-            let fallback_sender = AgentFallbackSender::new(DEFAULT_AGENT_URL.to_string());
+            let fallback_sender = AgentAudioSender::new(DEFAULT_AGENT_URL.to_string());
 
             tauri::async_runtime::spawn(async move {
                 while let Some(request) = fallback_rx.recv().await {

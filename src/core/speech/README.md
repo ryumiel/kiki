@@ -72,7 +72,7 @@ For structured command design details, see [docs/design/structured-commands.md](
 - **`dispatch`** — `dispatch_tool_request()`, `IntentExecutor` trait, and `ToolDispatchResult`, ToolRequest construction
 - **`session_state`** — session lifecycle types extracted from orchestrator
 - **`finalizer`** — `SessionFinalizer`, session finalization logic extracted from orchestrator
-- **`fallback_router`** — `FallbackRouter`, fallback audio routing guard
+- **`agent_audio_router`** — `AgentAudioRouter`, fallback audio routing guard
 - **`vad`** — Adaptive Voice Activity Detection pre-filter (`VadState` with EMA noise tracking, `rms_energy`)
 - **`metrics`** — `SessionMetrics` and `SessionOutcome` for session observability
 - **`test_helpers`** — shared test infrastructure (MockBackend, SlowBackend, CapturingBackend, ConfigurableBackend, catalog factories) — `#[cfg(test)]` only

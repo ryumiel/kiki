@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::audio_buffer::AudioDualBuffer;
+use crate::core::speech::audio_buffer::AgentAudioBuffer;
 use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::vad::VadState;
 use crate::core::speech::{AudioChunk, FallbackContext, RecipientClass, SessionHandle};
@@ -49,7 +49,7 @@ pub(super) enum RecognitionStage {
 pub(super) struct ActiveSession {
     pub handle: SessionHandle,
     pub context: FallbackContext,
-    pub audio_buffer: AudioDualBuffer,
+    pub audio_buffer: AgentAudioBuffer,
     pub stage: RecognitionStage,
     /// Counter of 16 kHz chunks pushed since last partial poll.
     pub chunks_since_poll: u32,
@@ -103,7 +103,7 @@ impl ActiveSession {
                 session_id,
                 recipient_class,
             },
-            audio_buffer: AudioDualBuffer::new(),
+            audio_buffer: AgentAudioBuffer::new(),
             stage: RecognitionStage::Command,
             chunks_since_poll: 0,
             swap_attempted: false,

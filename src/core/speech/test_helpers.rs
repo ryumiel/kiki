@@ -2,7 +2,7 @@
 //!
 //! Contains [`MockBackend`], [`MockState`], [`SlowBackend`], [`CapturingBackend`],
 //! [`ConfigurableBackend`], catalog factories, and utility functions used across
-//! `actor`, `orchestrator`, `finalizer`, and `fallback_router` tests.
+//! `actor`, `orchestrator`, `finalizer`, and `agent_audio_router` tests.
 //!
 //! # Working Directory Requirement
 //!
