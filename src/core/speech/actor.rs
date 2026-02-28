@@ -36,6 +36,7 @@ enum ControlCommand {
     },
     SetCaptureDrops {
         count: u32,
+        count_16k: u32,
     },
     StartTest {
         class: RecipientClass,
@@ -58,7 +59,12 @@ pub struct SpeechHandle {
 }
 
 impl SpeechHandle {
-    pub fn new(orchestrator: RecognitionOrchestrator, grammar_manager: Arc<GrammarManager>, session_timeout: Duration) -> Self {
+    pub fn new(
+        orchestrator: RecognitionOrchestrator,
+        grammar_manager: Arc<GrammarManager>,
+        session_timeout: Duration,
+        audio_rx_16k: Option<mpsc::Receiver<Vec<i16>>>,
+    ) -> Self {
         let (control_tx, control_rx) = mpsc::channel(32);
         let (audio_tx, audio_rx) = mpsc::channel(256);
         let (partial_tx, partial_rx) = watch::channel::<Option<String>>(None);
@@ -77,6 +83,7 @@ impl SpeechHandle {
                     grammar_manager,
                     control_rx,
                     audio_rx,
+                    audio_rx_16k,
                     partial_tx,
                     session_active_for_actor,
                     session_timeout,
@@ -148,10 +155,10 @@ impl SpeechHandle {
     /// is available when `SessionMetrics` is constructed.
     ///
     /// Fire-and-forget: if the actor is offline the count is silently dropped.
-    pub fn set_capture_drops(&self, count: u32) {
+    pub fn set_capture_drops(&self, count: u32, count_16k: u32) {
         let _ = self
             .control_tx
-            .try_send(ControlCommand::SetCaptureDrops { count });
+            .try_send(ControlCommand::SetCaptureDrops { count, count_16k });
     }
 
     pub async fn start_test(&self, class: RecipientClass) -> Result<(), String> {
@@ -253,11 +260,22 @@ async fn start_structured_session(
     }
 }
 
+/// Receive from an optional channel. Returns `pending` (never resolves) when None,
+/// so the select! arm is effectively disabled.
+async fn maybe_recv_16k(rx: &mut Option<mpsc::Receiver<Vec<i16>>>) -> Option<Vec<i16>> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_actor(
     mut orchestrator: RecognitionOrchestrator,
     grammar_manager: Arc<GrammarManager>,
     mut control_rx: mpsc::Receiver<ControlCommand>,
     mut audio_rx: mpsc::Receiver<Vec<i16>>,
+    mut audio_rx_16k: Option<mpsc::Receiver<Vec<i16>>>,
     partial_tx: watch::Sender<Option<String>>,
     session_active: Arc<AtomicBool>,
     session_timeout: Duration,
@@ -344,8 +362,9 @@ async fn run_actor(
                         };
                         let _ = reply.send(outcome);
                     }
-                    ControlCommand::SetCaptureDrops { count } => {
+                    ControlCommand::SetCaptureDrops { count, count_16k } => {
                         orchestrator.set_active_session_capture_drops(count);
+                        orchestrator.set_active_session_16k_capture_drops(count_16k);
                     }
                     ControlCommand::StartTest { class, reply } => {
                         orchestrator.set_agent_fallback_enabled(false);
@@ -392,7 +411,21 @@ async fn run_actor(
                 if !session_active.load(Ordering::SeqCst) {
                     continue;
                 }
-                orchestrator.on_audio_chunk_24k_async(&samples).await;
+                if audio_rx_16k.is_some() {
+                    // Dual-path mode: 24kHz goes to ring buffer only (no polyphase FIR)
+                    orchestrator.on_audio_chunk_24k_only(&samples).await;
+                } else {
+                    // Legacy mode: 24kHz does full pipeline (ring buffer + resample + VAD + Vosk)
+                    orchestrator.on_audio_chunk_24k_async(&samples).await;
+                }
+                let latest_partial = orchestrator.last_partial_text().map(ToString::to_string);
+                let _ = partial_tx.send(latest_partial);
+            }
+            Some(samples) = maybe_recv_16k(&mut audio_rx_16k) => {
+                if !session_active.load(Ordering::SeqCst) {
+                    continue;
+                }
+                orchestrator.on_audio_chunk_16k_async(samples).await;
                 let latest_partial = orchestrator.last_partial_text().map(ToString::to_string);
                 let _ = partial_tx.send(latest_partial);
             }

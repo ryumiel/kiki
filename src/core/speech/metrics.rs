@@ -44,6 +44,9 @@ pub struct SessionMetrics {
     /// Number of 24 kHz chunks lost at the drain thread `try_send` boundary
     /// (drain thread → speech actor mpsc channel backpressure).
     pub dropped_capture_chunks: u32,
+    /// Number of 16 kHz chunks lost at the drain thread 16 kHz `try_send` boundary
+    /// (direct device→16kHz path for Vosk).
+    pub dropped_16k_capture_chunks: u32,
     /// Number of times `partial_result` was polled during this session.
     pub partial_poll_count: u32,
     /// Whether a grammar swap was attempted during the session.
@@ -88,6 +91,7 @@ impl SessionMetrics {
             silent_chunks_skipped: session.total_silent_chunks,
             dropped_chunks: session.dropped_chunks,
             dropped_capture_chunks: session.dropped_capture_chunks,
+            dropped_16k_capture_chunks: session.dropped_16k_capture_chunks,
             partial_poll_count: session.partial_poll_count,
             grammar_swap_attempted: session.swap_attempted,
             grammar_swap_succeeded: matches!(session.stage, RecognitionStage::Parameter { .. }),
@@ -98,7 +102,7 @@ impl SessionMetrics {
     /// Log this metrics snapshot at `info!` level.
     pub(super) fn log(&self) {
         log::info!(
-            "[speech::metrics] session={} duration={}ms outcome={:?} chunks={} silent={} dropped={} capture_drops={} polls={}",
+            "[speech::metrics] session={} duration={}ms outcome={:?} chunks={} silent={} dropped={} capture_drops={} capture_drops_16k={} polls={}",
             self.session_id,
             self.duration.as_millis(),
             self.outcome,
@@ -106,6 +110,7 @@ impl SessionMetrics {
             self.silent_chunks_skipped,
             self.dropped_chunks,
             self.dropped_capture_chunks,
+            self.dropped_16k_capture_chunks,
             self.partial_poll_count,
         );
     }

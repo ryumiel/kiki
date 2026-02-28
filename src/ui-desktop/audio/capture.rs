@@ -16,11 +16,15 @@ use tokio::sync::mpsc;
 pub const CHUNK_SAMPLES: usize = 480;
 pub const TARGET_SAMPLE_RATE: u32 = 24000;
 pub const PREROLL_SAMPLES: usize = 12000;
+/// Chunk size for 16 kHz output: 320 samples = 20 ms, matching the 24 kHz
+/// chunk timing (480 samples / 24 kHz = 20 ms).
+pub const CHUNK_SAMPLES_16K: usize = 320;
 
 pub struct AudioResampler {
     resampler: Option<SincFixedIn<f64>>,
     source_channels: u16,
     source_rate: u32,
+    target_rate: u32,
 }
 
 impl AudioResampler {
@@ -34,6 +38,7 @@ impl AudioResampler {
                 resampler: None,
                 source_channels,
                 source_rate,
+                target_rate,
             });
         }
 
@@ -57,6 +62,7 @@ impl AudioResampler {
             resampler: Some(resampler),
             source_channels,
             source_rate,
+            target_rate,
         })
     }
 
@@ -91,7 +97,7 @@ impl AudioResampler {
                     .unwrap_or_else(|_| vec![Vec::new()]);
                 if let Some(channel) = resampled.first_mut() {
                     let expected_out = ((CHUNK_SAMPLES as f64)
-                        * (TARGET_SAMPLE_RATE as f64 / self.source_rate as f64))
+                        * (self.target_rate as f64 / self.source_rate as f64))
                         .round() as usize;
                     if channel.len() < expected_out {
                         channel.resize(expected_out, 0.0);
@@ -317,6 +323,15 @@ pub struct AudioCapture {
     ///
     /// Feeds `SessionMetrics.dropped_capture_chunks` via the PTT event loop.
     dropped_drain_chunks: Arc<AtomicU32>,
+    /// Sender for 16 kHz audio chunks (direct device→16kHz path for Vosk).
+    chunk_tx_16k: mpsc::Sender<Vec<i16>>,
+    /// Receiver for 16 kHz audio chunks (taken by the PTT event loop).
+    #[allow(dead_code)]
+    chunk_rx_16k: std::sync::Mutex<Option<mpsc::Receiver<Vec<i16>>>>,
+    /// Accumulator for building 16 kHz chunks from resampled output.
+    chunk_accumulator_16k: Arc<Mutex<Vec<i16>>>,
+    /// Chunks lost at the drain thread 16 kHz `try_send` boundary.
+    dropped_drain_chunks_16k: Arc<AtomicU32>,
     drain_stop: Arc<AtomicBool>,
     drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -324,6 +339,7 @@ pub struct AudioCapture {
 impl AudioCapture {
     pub fn new() -> Self {
         let (chunk_tx, chunk_rx) = mpsc::channel(100);
+        let (chunk_tx_16k, chunk_rx_16k) = mpsc::channel(100);
         Self {
             stream: Mutex::new(None),
             ring_buffer: Arc::new(Mutex::new(HeapRb::new(PREROLL_SAMPLES))),
@@ -337,6 +353,10 @@ impl AudioCapture {
             last_error: Arc::new(Mutex::new(None)),
             dropped_spsc_samples: Arc::new(AtomicU32::new(0)),
             dropped_drain_chunks: Arc::new(AtomicU32::new(0)),
+            chunk_tx_16k,
+            chunk_rx_16k: std::sync::Mutex::new(Some(chunk_rx_16k)),
+            chunk_accumulator_16k: Arc::new(Mutex::new(Vec::with_capacity(CHUNK_SAMPLES_16K))),
+            dropped_drain_chunks_16k: Arc::new(AtomicU32::new(0)),
             drain_stop: Arc::new(AtomicBool::new(false)),
             drain_thread: Mutex::new(None),
         }
@@ -367,6 +387,8 @@ impl AudioCapture {
 
         let resampler = AudioResampler::new(device_rate, device_channels, TARGET_SAMPLE_RATE)?;
         let resampler_arc = Arc::new(Mutex::new(resampler));
+        let resampler_16k = AudioResampler::new(device_rate, device_channels, 16000)?;
+        let resampler_16k_arc = Arc::new(Mutex::new(resampler_16k));
 
         let config: cpal::StreamConfig = supported_config.clone().into();
 
@@ -394,18 +416,26 @@ impl AudioCapture {
         // Reset per-session drop counters.
         self.dropped_spsc_samples.store(0, Ordering::Relaxed);
         self.dropped_drain_chunks.store(0, Ordering::Relaxed);
+        self.dropped_drain_chunks_16k.store(0, Ordering::Relaxed);
 
         // sync_channel(0) rendezvous: the drain thread sends its handle exactly
         // once at startup, then this channel is dropped.
         let (drain_thread_tx, drain_thread_rx) =
             std::sync::mpsc::sync_channel::<std::thread::Thread>(0);
 
+        let chunk_tx_16k = self.chunk_tx_16k.clone();
+        let chunk_accumulator_16k = self.chunk_accumulator_16k.clone();
+        let drain_drop_counter_16k = self.dropped_drain_chunks_16k.clone();
+
         let drain_handle = {
             let drain_resampler = resampler_arc.clone();
+            let drain_resampler_16k = resampler_16k_arc.clone();
             let drain_rb = ring_buffer.clone();
             let drain_acc = chunk_accumulator.clone();
+            let drain_acc_16k = chunk_accumulator_16k.clone();
             let drain_ptt = ptt_active.clone();
             let drain_tx = chunk_tx.clone();
+            let drain_tx_16k = chunk_tx_16k;
             let drain_drop_counter = self.dropped_drain_chunks.clone();
             let stop_flag = self.drain_stop.clone();
             let mut consumer = raw_consumer;
@@ -463,6 +493,28 @@ impl AudioCapture {
                                 acc.clear();
                             }
                         }
+
+                        // 16 kHz path: resample raw device audio directly to 16 kHz.
+                        let resampled_16k = drain_resampler_16k.lock().process_samples(&raw_buf);
+
+                        if drain_ptt.load(Ordering::Acquire) {
+                            let mut acc16 = drain_acc_16k.lock();
+                            for &sample in &resampled_16k {
+                                acc16.push(sample);
+                                if acc16.len() >= CHUNK_SAMPLES_16K {
+                                    let chunk = acc16.clone();
+                                    acc16.clear();
+                                    if drain_tx_16k.try_send(chunk).is_err() {
+                                        drain_drop_counter_16k.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
+                            }
+                        } else {
+                            let mut acc16 = drain_acc_16k.lock();
+                            if !acc16.is_empty() {
+                                acc16.clear();
+                            }
+                        }
                     }
                 })
                 .expect("failed to spawn audio drain thread")
@@ -517,6 +569,7 @@ impl AudioCapture {
         *self.current_device.lock() = None;
         self.ptt_active.store(false, Ordering::Release);
         self.chunk_accumulator.lock().clear();
+        self.chunk_accumulator_16k.lock().clear();
         {
             let mut rb = self.ring_buffer.lock();
             rb.clear();
@@ -570,6 +623,7 @@ impl AudioCapture {
 
     pub fn on_ptt_release(&self) -> Vec<i16> {
         self.ptt_active.store(false, Ordering::Release);
+        self.chunk_accumulator_16k.lock().clear();
         self.chunk_accumulator.lock().drain(..).collect()
     }
 
@@ -610,6 +664,24 @@ impl AudioCapture {
     /// `SessionMetrics.dropped_capture_chunks`.  Reset on each `start()` call.
     pub fn dropped_drain_chunks(&self) -> u32 {
         self.dropped_drain_chunks.load(Ordering::Relaxed)
+    }
+
+    /// Take ownership of the 16 kHz audio chunk receiver.
+    /// Caller must return it via `return_chunk_receiver_16k` when done.
+    pub fn take_chunk_receiver_16k(&self) -> Option<mpsc::Receiver<Vec<i16>>> {
+        self.chunk_rx_16k.lock().unwrap().take()
+    }
+
+    /// Return the 16 kHz audio chunk receiver after use.
+    #[allow(dead_code)]
+    pub fn return_chunk_receiver_16k(&self, rx: mpsc::Receiver<Vec<i16>>) {
+        *self.chunk_rx_16k.lock().unwrap() = Some(rx);
+    }
+
+    /// Returns the number of 16 kHz chunks lost at the drain thread `try_send`
+    /// boundary. Reset on each `start()` call.
+    pub fn dropped_drain_chunks_16k(&self) -> u32 {
+        self.dropped_drain_chunks_16k.load(Ordering::Relaxed)
     }
 }
 

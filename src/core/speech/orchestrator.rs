@@ -223,6 +223,47 @@ impl RecognitionOrchestrator {
         }
     }
 
+    /// Handle 24 kHz audio in dual-path mode: store in fallback ring buffer only.
+    /// In dual-path mode, 16 kHz audio arrives separately via [`on_audio_chunk_16k_async`].
+    pub async fn on_audio_chunk_24k_only(&mut self, samples: &[i16]) {
+        let Some(session) = self.active_session.as_mut() else {
+            return;
+        };
+        if samples.is_empty() {
+            return;
+        }
+        session.store_24k_fallback(samples);
+    }
+
+    /// Handle pre-resampled 16 kHz audio: VAD + Vosk push (no polyphase FIR).
+    /// Used in dual-path mode where the drain thread provides direct 16 kHz audio.
+    pub async fn on_audio_chunk_16k_async(&mut self, samples: Vec<i16>) {
+        let Some(session) = self.active_session.as_mut() else {
+            return;
+        };
+        if samples.is_empty() {
+            return;
+        }
+
+        let session_start = self.session_start_instant.unwrap_or_else(Instant::now);
+        let ingest = session.ingest_16k_audio(samples, session_start);
+
+        // Forward voiced chunks to the recognizer backend.
+        for chunk in &ingest.chunks_to_push {
+            if let Err(err) = self.backend.push_audio(
+                &self.active_session.as_ref().unwrap().handle,
+                chunk,
+            ) {
+                error!("[speech::orchestrator] push_audio failed: {err}");
+                self.active_session.as_mut().unwrap().dropped_chunks += 1;
+            }
+        }
+
+        if ingest.should_poll_partial {
+            self.check_partial_result().await;
+        }
+    }
+
     pub async fn on_ptt_release_async(&mut self, timed_out: bool) -> RecognitionResult {
         self.last_partial_text = None;
         self.session_start_instant = None;
@@ -249,6 +290,7 @@ impl RecognitionOrchestrator {
         let silent_chunks_skipped = session.total_silent_chunks;
         let dropped_chunks = session.dropped_chunks;
         let dropped_capture_chunks = session.dropped_capture_chunks;
+        let dropped_16k_capture_chunks = session.dropped_16k_capture_chunks;
         let partial_poll_count = session.partial_poll_count;
         let swap_attempted = session.swap_attempted;
         let grammar_swap_succeeded = matches!(session.stage, RecognitionStage::Parameter { .. });
@@ -309,6 +351,7 @@ impl RecognitionOrchestrator {
             silent_chunks_skipped,
             dropped_chunks,
             dropped_capture_chunks,
+            dropped_16k_capture_chunks,
             partial_poll_count,
             grammar_swap_attempted: swap_attempted,
             grammar_swap_succeeded,
@@ -333,6 +376,13 @@ impl RecognitionOrchestrator {
     pub fn set_active_session_capture_drops(&mut self, count: u32) {
         if let Some(session) = self.active_session.as_mut() {
             session.dropped_capture_chunks = count;
+        }
+    }
+
+    /// Store the 16 kHz drain-thread chunk drop count for the active session.
+    pub fn set_active_session_16k_capture_drops(&mut self, count: u32) {
+        if let Some(session) = self.active_session.as_mut() {
+            session.dropped_16k_capture_chunks = count;
         }
     }
 

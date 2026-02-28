@@ -80,6 +80,8 @@ pub(super) struct ActiveSession {
     pub dropped_chunks: u32,
     /// Number of 16 kHz chunks lost at the cpal drain thread `try_send` boundary.
     pub dropped_capture_chunks: u32,
+    /// Number of 16 kHz chunks lost at the cpal drain thread 16 kHz `try_send` boundary.
+    pub dropped_16k_capture_chunks: u32,
     /// Number of times `partial_result` was polled during this session.
     pub partial_poll_count: u32,
     /// Monotonic timestamp when this session was created.
@@ -116,6 +118,7 @@ impl ActiveSession {
             total_chunks: 0,
             dropped_chunks: 0,
             dropped_capture_chunks: 0,
+            dropped_16k_capture_chunks: 0,
             partial_poll_count: 0,
             started_at: Instant::now(),
         }
@@ -137,6 +140,58 @@ impl ActiveSession {
     #[allow(dead_code)]
     pub fn stage_mut(&mut self) -> &mut RecognitionStage {
         &mut self.stage
+    }
+
+    /// Store 24 kHz audio in the fallback ring buffer without resampling.
+    /// Used in dual-path mode where 16 kHz audio arrives via `ingest_16k_audio`.
+    pub fn store_24k_fallback(&mut self, samples: &[i16]) {
+        self.audio_buffer.push_chunk_24k_only(samples);
+    }
+
+    /// Ingest a pre-resampled 16 kHz audio chunk directly: run VAD, collect
+    /// voiced chunk. Used in dual-path mode (no polyphase FIR resampling).
+    pub fn ingest_16k_audio(
+        &mut self,
+        samples_16k: Vec<i16>,
+        session_start: Instant,
+    ) -> IngestResult {
+        if samples_16k.is_empty() {
+            return IngestResult {
+                chunks_to_push: Vec::new(),
+                should_poll_partial: false,
+            };
+        }
+
+        self.total_chunks += 1;
+        let vad_decision = self.vad_state.process(&samples_16k);
+
+        let mut chunks_to_push = Vec::new();
+        if vad_decision.is_silence {
+            self.consecutive_silent_chunks += 1;
+            self.total_silent_chunks += 1;
+        } else {
+            self.consecutive_silent_chunks = 0;
+            let chunk = AudioChunk {
+                samples: samples_16k,
+                timestamp_ms: elapsed_ms(&session_start),
+            };
+            chunks_to_push.push(chunk);
+            self.chunks_since_poll += 1;
+        }
+
+        let should_poll = self.chunks_since_poll >= PARTIAL_POLL_INTERVAL_CHUNKS
+            && matches!(
+                self.stage,
+                RecognitionStage::Command | RecognitionStage::AwaitingSwap { .. }
+            );
+        if should_poll {
+            self.chunks_since_poll = 0;
+        }
+
+        IngestResult {
+            chunks_to_push,
+            should_poll_partial: should_poll,
+        }
     }
 
     /// Ingest a 24 kHz audio chunk: buffer, downsample, run VAD, and collect

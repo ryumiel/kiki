@@ -91,6 +91,27 @@ impl AudioDualBuffer {
         self.resampler_state.reset();
     }
 
+    /// Push 24 kHz samples to the ring buffer ONLY (no resampling to 16 kHz).
+    /// Used in dual-path mode where 16 kHz audio arrives separately.
+    pub fn push_chunk_24k_only(&mut self, samples: &[i16]) {
+        if samples.is_empty() {
+            return;
+        }
+        self.buffer_24k.extend(samples.iter().copied());
+        let overflow = self.buffer_24k.len().saturating_sub(self.max_samples_24k);
+        if overflow > 0 {
+            self.buffer_24k.drain(..overflow);
+        }
+    }
+
+    /// Push pre-resampled 16 kHz samples directly into the chunk list.
+    /// Used in dual-path mode where the drain thread provides 16 kHz audio.
+    pub fn push_chunk_16k_direct(&mut self, samples: Vec<i16>) {
+        if !samples.is_empty() {
+            self.chunks_16k.push(samples);
+        }
+    }
+
     /// Returns the current number of samples in the 24 kHz buffer.
     pub fn sample_count_24k(&self) -> usize {
         self.buffer_24k.len()
@@ -247,6 +268,64 @@ mod tests {
             second.is_empty(),
             "second take should return empty after chunks were taken"
         );
+    }
+
+    #[test]
+    fn test_push_chunk_24k_only_does_not_resample() {
+        let mut buf = AudioDualBuffer::new();
+        let input = vec![0i16; 2400];
+        buf.push_chunk_24k_only(&input);
+
+        // 16 kHz chunks should be empty — no resampling was performed.
+        let chunks = buf.take_16k_chunks();
+        assert!(
+            chunks.is_empty(),
+            "push_chunk_24k_only must not produce 16k chunks, got {}",
+            chunks.len()
+        );
+
+        // 24 kHz ring buffer should contain all samples.
+        assert_eq!(
+            buf.sample_count_24k(),
+            2400,
+            "24k buffer should have exactly 2400 samples"
+        );
+    }
+
+    #[test]
+    fn test_push_chunk_16k_direct() {
+        let mut buf = AudioDualBuffer::new();
+        let input: Vec<i16> = (0..320).map(|i| i as i16).collect();
+        buf.push_chunk_16k_direct(input.clone());
+
+        let chunks = buf.take_16k_chunks();
+        assert_eq!(chunks.len(), 1, "should have exactly one 16k chunk");
+        assert_eq!(chunks[0], input, "16k chunk should match the input vec");
+    }
+
+    #[test]
+    fn test_dual_path_24k_only_plus_16k_direct() {
+        let mut buf = AudioDualBuffer::new();
+
+        // Push 24k-only (no resampling).
+        let samples_24k = vec![42i16; 2400];
+        buf.push_chunk_24k_only(&samples_24k);
+
+        // Push 16k directly.
+        let samples_16k: Vec<i16> = (0..320).map(|i| i as i16).collect();
+        buf.push_chunk_16k_direct(samples_16k.clone());
+
+        // Verify 24k ring buffer has the 24k samples.
+        assert_eq!(
+            buf.sample_count_24k(),
+            2400,
+            "24k buffer should have 2400 samples from push_chunk_24k_only"
+        );
+
+        // Verify 16k chunks contain the direct samples (not resampled from 24k).
+        let chunks = buf.take_16k_chunks();
+        assert_eq!(chunks.len(), 1, "should have exactly one 16k chunk from direct push");
+        assert_eq!(chunks[0], samples_16k, "16k chunk should match the directly pushed vec");
     }
 
     /// `push_chunk_24k` uses the stateful resampler: two consecutive chunks

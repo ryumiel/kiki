@@ -423,7 +423,8 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, dispatcher: &PttDispatch
         // Report drain-thread chunk drops to the speech actor before release
         // so it is included in SessionMetrics.dropped_capture_chunks.
         let capture_drops = ctx.audio_capture.dropped_drain_chunks();
-        ctx.speech_handle.set_capture_drops(capture_drops);
+        let capture_drops_16k = ctx.audio_capture.dropped_drain_chunks_16k();
+        ctx.speech_handle.set_capture_drops(capture_drops, capture_drops_16k);
 
         let result = ctx.speech_handle.release().await;
         let outcome = dispatcher.dispatch(result, &radio_ctx).await;

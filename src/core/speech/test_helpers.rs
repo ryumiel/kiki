@@ -475,5 +475,5 @@ pub fn make_speech_handle_with_backend_and_timeout(
         resolver,
     );
 
-    SpeechHandle::new(orchestrator, grammar_manager, session_timeout)
+    SpeechHandle::new(orchestrator, grammar_manager, session_timeout, None)
 }
