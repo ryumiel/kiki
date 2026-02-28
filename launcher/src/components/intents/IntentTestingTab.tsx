@@ -1,38 +1,19 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import * as testRecognitionApi from "../../core/testRecognitionApi";
+import type {
+  RecipientClass,
+  IntentEntry,
+  TestRecognitionResult,
+  WavFixture,
+} from "../../core/testRecognitionApi";
 import "./IntentTestingTab.css";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
-type RecipientClass = "ATC" | "AWACS" | "Carrier" | "Crew" | "Flight" | "JTAC" | "Tanker";
-
-interface IntentEntry {
-  id: string;
-  description: string;
-  phrases: string[];
-  category: string | null;
-  vaicom_slug: string | null;
-  triggers: string[] | null;
-  cooldown_seconds: number | null;
-  recipient_type: string | null;
-  parameter_grammar: string[] | null;
-}
-
-interface TestRecognitionResult {
-  status: "matched" | "no_match" | "fallback" | "error";
-  intent_id: string | null;
-  raw_transcript: string | null;
-  recipient_class: string;
-}
-
 interface HistoryEntry extends TestRecognitionResult {
   timestamp: number;
   source: "mic" | "wav";
-}
-
-interface WavFixture {
-  name: string;
 }
 
 const MAX_HISTORY = 10;
@@ -69,7 +50,7 @@ export function IntentTestingTab() {
 
   useEffect(() => {
     let cancelled = false;
-    invoke<RecipientClass[]>("list_recipient_classes")
+    testRecognitionApi.listRecipientClasses()
       .then((data) => {
         if (!cancelled) {
           setClasses(data);
@@ -104,8 +85,8 @@ export function IntentTestingTab() {
       setWavFixturesLoading(true);
       try {
         const [intentData, fixtureData] = await Promise.all([
-          invoke<IntentEntry[]>("list_intents_for_class", { class: cls }),
-          invoke<WavFixture[]>("list_wav_fixtures", { class: cls }),
+          testRecognitionApi.listIntentsForClass(cls),
+          testRecognitionApi.listWavFixtures(cls),
         ]);
         setIntents(intentData);
         setWavFixtures(fixtureData);
@@ -127,7 +108,7 @@ export function IntentTestingTab() {
     setTestError(null);
     setPartialTranscript("");
     try {
-      await invoke("start_test_recognition", { class: selectedClass });
+      await testRecognitionApi.startTestRecognition(selectedClass);
       setIsListening(true);
 
       // Subscribe to partial transcript events
@@ -138,7 +119,7 @@ export function IntentTestingTab() {
         unlistenRef.current = unlisten;
       } catch (listenErr) {
         // listen() failed after backend session started — clean up the orphaned session
-        await invoke("stop_test_recognition").catch(() => {});
+        await testRecognitionApi.stopTestRecognition().catch(() => {});
         setIsListening(false);
         throw listenErr;
       }
@@ -155,7 +136,7 @@ export function IntentTestingTab() {
     }
 
     try {
-      const result = await invoke<TestRecognitionResult>("stop_test_recognition");
+      const result = await testRecognitionApi.stopTestRecognition();
       setResultHistory((prev) => {
         const entry: HistoryEntry = { ...result, timestamp: Date.now(), source: "mic" };
         const updated = [entry, ...prev];
@@ -177,10 +158,10 @@ export function IntentTestingTab() {
       setTestError(null);
       setWavTestingFixture(fixtureName);
       try {
-        const result = await invoke<TestRecognitionResult>("test_recognition_with_wav", {
-          class: selectedClass,
+        const result = await testRecognitionApi.testRecognitionWithWav(
+          selectedClass,
           fixtureName,
-        });
+        );
         setResultHistory((prev) => {
           const entry: HistoryEntry = { ...result, timestamp: Date.now(), source: "wav" };
           const updated = [entry, ...prev];
@@ -204,7 +185,7 @@ export function IntentTestingTab() {
         unlistenRef.current = null;
       }
       // Stop any active test session to prevent orphaned audio/recognition
-      invoke("stop_test_recognition").catch(() => {});
+      testRecognitionApi.stopTestRecognition().catch(() => {});
     };
   }, []);
 

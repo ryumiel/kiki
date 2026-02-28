@@ -1,0 +1,168 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import type { PttSessionState } from "../../hooks/usePttSession";
+import type { RecognitionFinalEvent, FallbackEngagedEvent, UxEvent } from "../../types/ux-events";
+
+interface VoiceHudViewProps {
+  uxEvents: UxEvent[];
+  pttSession: PttSessionState;
+  partialText: string;
+}
+
+/**
+ * View A: Voice HUD — real-time PTT feedback, live partial transcripts,
+ * recognition results, and fallback indicators.
+ */
+export const VoiceHudView: React.FC<VoiceHudViewProps> = ({ uxEvents, pttSession, partialText }) => {
+  const ptt = pttSession;
+
+  // PTT elapsed timer
+  const [elapsed, setElapsed] = useState(0);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!ptt.active || ptt.startMs == null) {
+      setElapsed(0);
+      if (rafRef.current != null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      return;
+    }
+
+    const tick = () => {
+      setElapsed(Date.now() - ptt.startMs!);
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      if (rafRef.current != null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [ptt.active, ptt.startMs]);
+
+  // Filter recognition finals and fallbacks from ux events
+  const recognitionFinals = useMemo(
+    () => uxEvents.filter((e): e is RecognitionFinalEvent => e.kind === "recognition_final"),
+    [uxEvents]
+  );
+  const fallbacks = useMemo(
+    () => uxEvents.filter((e): e is FallbackEngagedEvent => e.kind === "fallback_engaged"),
+    [uxEvents]
+  );
+
+  const lastFinal = recognitionFinals[recognitionFinals.length - 1] ?? null;
+  const lastFallback = fallbacks[fallbacks.length - 1] ?? null;
+
+  const formatMs = (ms: number) => {
+    const secs = Math.floor(ms / 1000);
+    const tenths = Math.floor((ms % 1000) / 100);
+    return `${secs}.${tenths}s`;
+  };
+
+  return (
+    <div className="tab-content voice-hud-tab">
+      {/* PTT Status Banner */}
+      <div className="panel">
+        <h2>PTT Status</h2>
+        <div className="status-grid">
+          <div className="status-item">
+            <span className="label">State</span>
+            <span className={`value ${ptt.active ? "ok" : ""}`}>
+              {ptt.active ? "TRANSMITTING" : "Idle"}
+            </span>
+          </div>
+          {ptt.active && (
+            <>
+              <div className="status-item">
+                <span className="label">Channel</span>
+                <span className="value">{ptt.channel ?? "—"}</span>
+              </div>
+              <div className="status-item">
+                <span className="label">Duration</span>
+                <span className="value">{formatMs(elapsed)}</span>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Live Partial Transcript */}
+      <div className="panel">
+        <h2>Live Transcript</h2>
+        <div className="voice-hud-transcript">
+          {partialText ? (
+            <p className="voice-hud-partial">{partialText}</p>
+          ) : (
+            <p className="voice-hud-empty">
+              {ptt.active ? "Listening..." : "No active recognition"}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Last Recognition Result */}
+      <div className="panel">
+        <h2>Last Recognition</h2>
+        {lastFinal ? (
+          <div className="status-grid">
+            <div className="status-item">
+              <span className="label">Transcript</span>
+              <span className="value">{lastFinal.rawTranscript}</span>
+            </div>
+            <div className="status-item">
+              <span className="label">Recipient</span>
+              <span className="value">{lastFinal.recipientClass}</span>
+            </div>
+            <div className="status-item">
+              <span className="label">Intent</span>
+              <span className={`value ${lastFinal.intentId ? "ok" : "warning"}`}>
+                {lastFinal.intentId ?? "None matched"}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <p className="voice-hud-empty">No recognition results yet</p>
+        )}
+      </div>
+
+      {/* Fallback Indicator */}
+      {lastFallback && (
+        <div className="panel">
+          <h2>Last Fallback</h2>
+          <div className="status-grid">
+            <div className="status-item">
+              <span className="label">Recipient</span>
+              <span className="value">{lastFallback.recipientClass}</span>
+            </div>
+            <div className="status-item">
+              <span className="label">Reason</span>
+              <span className="value warning">{lastFallback.reason}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Recognition History */}
+      <div className="panel">
+        <h2>Recognition History</h2>
+        {recognitionFinals.length === 0 ? (
+          <p className="voice-hud-empty">No recognition events yet</p>
+        ) : (
+          <div className="voice-hud-history">
+            {[...recognitionFinals].reverse().slice(0, 20).map((evt, i) => (
+              <div key={`${evt.sessionId}-${i}`} className="voice-hud-history-item">
+                <span className="voice-hud-history-text">{evt.rawTranscript}</span>
+                <span className={`voice-hud-history-intent ${evt.intentId ? "ok" : "warning"}`}>
+                  {evt.intentId ?? "no match"}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

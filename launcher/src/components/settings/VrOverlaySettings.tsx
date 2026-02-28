@@ -1,38 +1,8 @@
 import { useState, useEffect, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { useDebouncedCallback } from "../../hooks/useDebounce";
-
-interface ZoneConfig {
-  enabled: boolean;
-  anchor: string;
-  max_stack: number;
-  dismiss_ms: number;
-  width_m: number;
-  depth_m: number;
-  slice_count: number;
-}
-
-interface StyleOverridesConfig {
-  subtitle_font_size: number | null;
-  comms_font_size: number | null;
-  checklist_font_size: number | null;
-  padding_px: number | null;
-  bg_color: string | null;
-  text_color: string | null;
-  border_color: string | null;
-  opacity: number | null;
-}
-
-interface VrSettings {
-  safe_zone_deg: number;
-  cylinder_radius_m: number;
-  cylinder_vertical_offset_m: number;
-  theme_preset: string;
-  style_overrides: StyleOverridesConfig;
-  subtitle: ZoneConfig;
-  comms_card: ZoneConfig;
-  checklist: ZoneConfig;
-}
+import * as settingsApi from "../../core/settingsApi";
+import * as vrApi from "../../core/vrApi";
+import type { VrSettings, ZoneConfig, StyleOverridesConfig } from "../../core/vrApi";
 
 interface FullSettings {
   vr?: VrSettings;
@@ -74,7 +44,7 @@ export function VrOverlaySettings() {
   useEffect(() => {
     return () => {
       if (isLivePreviewRef.current && savedSettingsRef.current) {
-        invoke("update_vr_preview", { settings: savedSettingsRef.current }).catch(
+        vrApi.updateVrPreview(savedSettingsRef.current).catch(
           (e) => console.error("[LivePreview] revert on unmount failed:", e)
         );
       }
@@ -83,7 +53,7 @@ export function VrOverlaySettings() {
 
   const loadSettings = async () => {
     try {
-      const s = await invoke<FullSettings>("get_settings");
+      const s = await settingsApi.getSettings<FullSettings>();
       setFullSettings(s);
       if (s.vr) {
         setSettings(s.vr);
@@ -118,7 +88,7 @@ export function VrOverlaySettings() {
     setSaving(true);
     try {
       const updated = { ...fullSettings, vr: settings };
-      await invoke("save_settings", { settings: updated });
+      await settingsApi.saveSettings(updated);
       setFullSettings(updated);
       savedSettingsRef.current = settings;
     } catch (e) {
@@ -135,7 +105,7 @@ export function VrOverlaySettings() {
       setIsLivePreview(true);
       // Send current settings immediately
       if (settings) {
-        invoke("update_vr_preview", { settings }).catch(
+        vrApi.updateVrPreview(settings).catch(
           (e) => console.error("[LivePreview] initial update failed:", e)
         );
       }
@@ -143,7 +113,7 @@ export function VrOverlaySettings() {
       if (!isLivePreviewRef.current) {
         // Note: isLivePreviewRef is synced via effect, but we set it here optimisticly to avoid race
         isLivePreviewRef.current = true;
-        invoke("launch_preview").catch((e) => {
+        vrApi.launchPreview().catch((e) => {
           console.error("[LivePreview] launch_preview failed:", e);
           isLivePreviewRef.current = false;
         });
@@ -152,7 +122,7 @@ export function VrOverlaySettings() {
       // Turning OFF
       setIsLivePreview(false);
       // isLivePreviewRef will be updated by effect, but we can stop immediately
-      invoke("stop_preview").catch(
+      vrApi.stopPreview().catch(
         (e) => console.error("[LivePreview] stop_preview failed:", e)
       );
     }
@@ -160,7 +130,7 @@ export function VrOverlaySettings() {
 
   const launchPreview = async () => {
     try {
-      await invoke("launch_preview");
+      await vrApi.launchPreview();
     } catch (e) {
       console.error("Failed to launch preview", e);
     }
@@ -168,7 +138,7 @@ export function VrOverlaySettings() {
 
   const launchPreviewConfig = async () => {
     try {
-      await invoke("launch_preview_config");
+      await vrApi.launchPreviewConfig();
     } catch (e) {
       console.error("Failed to launch config preview", e);
     }
@@ -176,7 +146,7 @@ export function VrOverlaySettings() {
 
   const debouncedPreviewUpdate = useDebouncedCallback(
     (currentSettings: VrSettings) => {
-      invoke("update_vr_preview", { settings: currentSettings }).catch(
+      vrApi.updateVrPreview(currentSettings).catch(
         (e) => console.error("[LivePreview] update_vr_preview failed:", e)
       );
     },

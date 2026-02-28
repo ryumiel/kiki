@@ -14,6 +14,7 @@ use windows::Win32::System::Memory::{
 };
 
 use crate::protocol::{AtlasHeader, AtlasSlot, LayoutDescriptor, ShmBlock, SHM_MAGIC, SHM_VERSION};
+use crate::publisher::OverlayPublisher;
 
 pub const DEFAULT_SHM_NAME: &str = "Local\\JarvisVROverlay";
 
@@ -97,6 +98,20 @@ impl ShmProducer {
             let current = std::ptr::read_volatile(hb);
             std::ptr::write_volatile(hb, current.wrapping_add(1));
         }
+    }
+}
+
+impl OverlayPublisher for ShmProducer {
+    fn write_atlas(&self, pixels: &[u8], header: &AtlasHeader) {
+        self.write_atlas(pixels, header);
+    }
+
+    fn write_layout(&self, layout: &LayoutDescriptor) {
+        self.write_layout(layout);
+    }
+
+    fn update_heartbeat(&self) {
+        self.update_heartbeat();
     }
 }
 

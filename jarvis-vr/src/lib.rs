@@ -3,7 +3,6 @@ pub mod vr_settings;
 
 #[cfg(windows)]
 pub mod handle;
-#[cfg(windows)]
 pub mod vr_bridge;
 #[cfg(windows)]
 pub mod vr_overlay;

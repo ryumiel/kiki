@@ -1,7 +1,8 @@
 import React from 'react';
 import { SettingsTab } from '../settings/SettingsTab';
 import { AudioPttTab } from '../audio/AudioPttTab';
-import { AudioDevice, AudioCaptureStatus, PttState, PttTxSlot } from '../../App';
+import type { AudioDevice, AudioCaptureStatus } from '../../core/audioApi';
+import type { PttState, PttTxSlot } from '../../core/pttApi';
 
 interface SettingsViewProps {
   onAgentRestart: () => Promise<void>;

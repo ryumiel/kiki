@@ -1,5 +1,5 @@
 import React from 'react';
-import { PttState } from '../../App';
+import type { PttState } from '../../core/pttApi';
 
 interface GlobalStatusBarProps {
   pttState: PttState | null;

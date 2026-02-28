@@ -91,30 +91,170 @@ impl From<windows::core::Error> for AtlasError {
     }
 }
 
+// ── AtlasRenderer trait ─────────────────────────────────────────────
+
+/// Rendering backend for atlas widget bitmaps.
+///
+/// `Atlas` calls this to produce pixel data; `Atlas` handles packing + blitting.
+#[allow(clippy::too_many_arguments)]
+pub trait AtlasRenderer: Send {
+    fn render_subtitle_styled(
+        &self,
+        width: u32,
+        height: u32,
+        text: &str,
+        severity: Severity,
+        config: &StyleConfig,
+    ) -> Result<Vec<u8>, AtlasError>;
+
+    fn render_comms_card_styled(
+        &self,
+        width: u32,
+        height: u32,
+        recipient: &str,
+        intent: &str,
+        status: CommsStatus,
+        corrected_line: Option<&str>,
+        blocked_reason: Option<&str>,
+        config: &StyleConfig,
+    ) -> Result<Vec<u8>, AtlasError>;
+
+    fn render_checklist_styled(
+        &self,
+        width: u32,
+        height: u32,
+        title: &str,
+        status: ChecklistStatus,
+        current_step: &str,
+        next_step: Option<&str>,
+        config: &StyleConfig,
+    ) -> Result<Vec<u8>, AtlasError>;
+}
+
+// ── HeadlessAtlasRenderer ───────────────────────────────────────────
+
+/// Headless renderer that fills widget rectangles with solid colors.
+///
+/// Always available on all platforms. Used for tests and non-Windows builds.
+pub struct HeadlessAtlasRenderer;
+
+impl AtlasRenderer for HeadlessAtlasRenderer {
+    fn render_subtitle_styled(
+        &self,
+        width: u32,
+        height: u32,
+        _text: &str,
+        severity: Severity,
+        config: &StyleConfig,
+    ) -> Result<Vec<u8>, AtlasError> {
+        Ok(fill_solid_bgra(width, height, severity_color(severity, config)))
+    }
+
+    fn render_comms_card_styled(
+        &self,
+        width: u32,
+        height: u32,
+        _recipient: &str,
+        _intent: &str,
+        status: CommsStatus,
+        _corrected_line: Option<&str>,
+        _blocked_reason: Option<&str>,
+        config: &StyleConfig,
+    ) -> Result<Vec<u8>, AtlasError> {
+        Ok(fill_solid_bgra(width, height, status_color(status, config)))
+    }
+
+    fn render_checklist_styled(
+        &self,
+        width: u32,
+        height: u32,
+        _title: &str,
+        status: ChecklistStatus,
+        _current_step: &str,
+        _next_step: Option<&str>,
+        config: &StyleConfig,
+    ) -> Result<Vec<u8>, AtlasError> {
+        Ok(fill_solid_bgra(width, height, checklist_color(status, config)))
+    }
+}
+
+fn severity_color(severity: Severity, config: &StyleConfig) -> [f32; 4] {
+    match severity {
+        Severity::Info => config.text_info,
+        Severity::Warning => config.text_warning,
+        Severity::Error => config.text_error,
+    }
+}
+
+fn status_color(status: CommsStatus, config: &StyleConfig) -> [f32; 4] {
+    match status {
+        CommsStatus::Executed => config.text_executed,
+        CommsStatus::Blocked => config.text_blocked,
+    }
+}
+
+fn checklist_color(status: ChecklistStatus, config: &StyleConfig) -> [f32; 4] {
+    match status {
+        ChecklistStatus::Active => config.text_info,
+        ChecklistStatus::Completed => config.text_executed,
+        ChecklistStatus::Aborted => config.text_error,
+    }
+}
+
+/// Produce a BGRA pixel buffer filled with a single color.
+fn fill_solid_bgra(width: u32, height: u32, color: [f32; 4]) -> Vec<u8> {
+    let b = (color[2] * 255.0) as u8;
+    let g = (color[1] * 255.0) as u8;
+    let r = (color[0] * 255.0) as u8;
+    let a = (color[3] * 255.0) as u8;
+    let pixel_count = width as usize * height as usize;
+    let mut buf = vec![0u8; pixel_count * 4];
+    for pixel in buf.chunks_exact_mut(4) {
+        pixel[0] = b;
+        pixel[1] = g;
+        pixel[2] = r;
+        pixel[3] = a;
+    }
+    buf
+}
+
+// ── Atlas ───────────────────────────────────────────────────────────
+
 pub struct Atlas {
     width: u32,
     height: u32,
     pixels: Vec<u8>,
     packer: ShelfPacker,
-    #[cfg(windows)]
-    renderer: windows_impl::WindowsAtlasRenderer,
+    renderer: Box<dyn AtlasRenderer>,
 }
 
 impl Atlas {
+    /// Create an Atlas with the platform-default renderer.
+    ///
+    /// On Windows this uses Direct2D/DirectWrite; on other platforms it
+    /// uses the headless solid-color renderer.
     pub fn new() -> Result<Self, AtlasError> {
+        #[cfg(windows)]
+        {
+            Self::with_renderer(Box::new(windows_impl::WindowsAtlasRenderer::new()?))
+        }
+        #[cfg(not(windows))]
+        {
+            Self::with_renderer(Box::new(HeadlessAtlasRenderer))
+        }
+    }
+
+    /// Create an Atlas with an injected renderer.
+    pub fn with_renderer(renderer: Box<dyn AtlasRenderer>) -> Result<Self, AtlasError> {
         let width = ATLAS_WIDTH as u32;
         let height = ATLAS_HEIGHT as u32;
         let len = width as usize * height as usize * ATLAS_BYTES_PER_PIXEL;
-
-        #[cfg(windows)]
-        let renderer = windows_impl::WindowsAtlasRenderer::new()?;
 
         Ok(Self {
             width,
             height,
             pixels: vec![0; len],
             packer: ShelfPacker::new(12),
-            #[cfg(windows)]
             renderer,
         })
     }
@@ -157,18 +297,12 @@ impl Atlas {
             None => return AtlasRect::default(),
         };
 
-        #[cfg(windows)]
+        if let Ok(bitmap) = self
+            .renderer
+            .render_subtitle_styled(width, height, text, severity, config)
         {
-            if let Ok(bitmap) = self
-                .renderer
-                .render_subtitle_styled(width, height, text, severity, config)
-            {
-                self.blit_bgra_to_rgba(&rect, &bitmap);
-            }
+            self.blit_bgra_to_rgba(&rect, &bitmap);
         }
-
-        #[cfg(not(windows))]
-        self.fill_fallback_rect(rect, severity_color_cfg(severity, config));
 
         rect
     }
@@ -200,24 +334,18 @@ impl Atlas {
             None => return AtlasRect::default(),
         };
 
-        #[cfg(windows)]
-        {
-            if let Ok(bitmap) = self.renderer.render_comms_card_styled(
-                width,
-                height,
-                recipient,
-                intent,
-                status,
-                corrected_line,
-                blocked_reason,
-                config,
-            ) {
-                self.blit_bgra_to_rgba(&rect, &bitmap);
-            }
+        if let Ok(bitmap) = self.renderer.render_comms_card_styled(
+            width,
+            height,
+            recipient,
+            intent,
+            status,
+            corrected_line,
+            blocked_reason,
+            config,
+        ) {
+            self.blit_bgra_to_rgba(&rect, &bitmap);
         }
-
-        #[cfg(not(windows))]
-        self.fill_fallback_rect(rect, status_color_cfg(status, config));
 
         rect
     }
@@ -244,23 +372,17 @@ impl Atlas {
             None => return AtlasRect::default(),
         };
 
-        #[cfg(windows)]
-        {
-            if let Ok(bitmap) = self.renderer.render_checklist_styled(
-                width,
-                height,
-                title,
-                status,
-                current_step,
-                next_step,
-                config,
-            ) {
-                self.blit_bgra_to_rgba(&rect, &bitmap);
-            }
+        if let Ok(bitmap) = self.renderer.render_checklist_styled(
+            width,
+            height,
+            title,
+            status,
+            current_step,
+            next_step,
+            config,
+        ) {
+            self.blit_bgra_to_rgba(&rect, &bitmap);
         }
-
-        #[cfg(not(windows))]
-        self.fill_fallback_rect(rect, checklist_status_color_cfg(status, config));
 
         rect
     }
@@ -324,7 +446,8 @@ impl Atlas {
 
     #[cfg(windows)]
     pub fn write_png<P: AsRef<std::path::Path>>(&self, path: P) -> Result<(), AtlasError> {
-        self.renderer
+        let writer = windows_impl::WindowsAtlasRenderer::new()?;
+        writer
             .write_rgba_to_png(path.as_ref(), self.width, self.height, &self.pixels)
             .map_err(Into::into)
     }
@@ -360,55 +483,6 @@ impl Atlas {
         }
     }
 
-    #[cfg(not(windows))]
-    fn fill_fallback_rect(&mut self, rect: AtlasRect, color: [f32; 4]) {
-        if rect.is_empty() {
-            return;
-        }
-
-        let r = (color[0] * 255.0) as u8;
-        let g = (color[1] * 255.0) as u8;
-        let b = (color[2] * 255.0) as u8;
-        let a = (color[3] * 255.0) as u8;
-
-        let atlas_stride = self.width as usize * 4;
-        for row in rect.y..(rect.y + rect.height) {
-            let row_start = row as usize * atlas_stride + rect.x as usize * 4;
-            for col in 0..rect.width as usize {
-                let idx = row_start + col * 4;
-                self.pixels[idx] = r;
-                self.pixels[idx + 1] = g;
-                self.pixels[idx + 2] = b;
-                self.pixels[idx + 3] = a;
-            }
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn severity_color_cfg(severity: Severity, config: &StyleConfig) -> [f32; 4] {
-    match severity {
-        Severity::Info => config.text_info,
-        Severity::Warning => config.text_warning,
-        Severity::Error => config.text_error,
-    }
-}
-
-#[cfg(not(windows))]
-fn status_color_cfg(status: CommsStatus, config: &StyleConfig) -> [f32; 4] {
-    match status {
-        CommsStatus::Executed => config.text_executed,
-        CommsStatus::Blocked => config.text_blocked,
-    }
-}
-
-#[cfg(not(windows))]
-fn checklist_status_color_cfg(status: ChecklistStatus, config: &StyleConfig) -> [f32; 4] {
-    match status {
-        ChecklistStatus::Active => config.text_info,
-        ChecklistStatus::Completed => config.text_executed,
-        ChecklistStatus::Aborted => config.text_error,
-    }
 }
 
 #[cfg(windows)]
@@ -783,6 +857,64 @@ mod windows_impl {
             }
         }
     }
+
+    impl super::AtlasRenderer for WindowsAtlasRenderer {
+        fn render_subtitle_styled(
+            &self,
+            width: u32,
+            height: u32,
+            text: &str,
+            severity: Severity,
+            config: &StyleConfig,
+        ) -> std::result::Result<Vec<u8>, super::AtlasError> {
+            self.render_subtitle_styled(width, height, text, severity, config)
+                .map_err(super::AtlasError::Windows)
+        }
+
+        fn render_comms_card_styled(
+            &self,
+            width: u32,
+            height: u32,
+            recipient: &str,
+            intent: &str,
+            status: CommsStatus,
+            corrected_line: Option<&str>,
+            blocked_reason: Option<&str>,
+            config: &StyleConfig,
+        ) -> std::result::Result<Vec<u8>, super::AtlasError> {
+            self.render_comms_card_styled(
+                width,
+                height,
+                recipient,
+                intent,
+                status,
+                corrected_line,
+                blocked_reason,
+                config,
+            )
+            .map_err(super::AtlasError::Windows)
+        }
+
+        fn render_checklist_styled(
+            &self,
+            width: u32,
+            height: u32,
+            title: &str,
+            status: ChecklistStatus,
+            current_step: &str,
+            next_step: Option<&str>,
+            config: &StyleConfig,
+        ) -> std::result::Result<Vec<u8>, super::AtlasError> {
+            self.render_checklist_styled(width, height, title, status, current_step, next_step, config)
+                .map_err(super::AtlasError::Windows)
+        }
+    }
+
+    // SAFETY: WindowsAtlasRenderer is constructed once and used exclusively
+    // from the VrBridge owner thread. COM (STA) objects are never accessed
+    // from a different thread — Send is needed only to satisfy the trait
+    // object bound during VrBridge construction.
+    unsafe impl Send for WindowsAtlasRenderer {}
 
     struct WidgetDrawContext<'a> {
         rt: ID2D1RenderTarget,

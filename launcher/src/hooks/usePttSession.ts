@@ -1,0 +1,57 @@
+import { useState, useEffect } from "react";
+import { listen } from "@tauri-apps/api/event";
+import type { PttSessionEvent } from "../types/ux-events";
+import { PTT_SESSION_CHANNEL } from "../types/ux-events";
+
+export interface PttSessionState {
+  active: boolean;
+  sessionId: string | null;
+  channel: string | null;
+  startMs: number | null;
+}
+
+const INITIAL: PttSessionState = {
+  active: false,
+  sessionId: null,
+  channel: null,
+  startMs: null,
+};
+
+/**
+ * Subscribes to the "ptt-session" Tauri channel and maintains
+ * the current PTT session state (active/inactive).
+ */
+export function usePttSession(): PttSessionState {
+  const [state, setState] = useState<PttSessionState>(INITIAL);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const unlisten = listen<PttSessionEvent>(PTT_SESSION_CHANNEL, (event) => {
+      if (cancelled) return;
+      const payload = event.payload;
+      if (payload.kind === "ptt_session_begin") {
+        setState({
+          active: true,
+          sessionId: payload.sessionId,
+          channel: payload.channel,
+          startMs: payload.pttStartMs,
+        });
+      } else if (payload.kind === "ptt_session_end") {
+        setState({
+          active: false,
+          sessionId: payload.sessionId,
+          channel: payload.channel,
+          startMs: null,
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  return state;
+}

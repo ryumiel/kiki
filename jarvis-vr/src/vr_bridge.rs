@@ -27,7 +27,7 @@ use vr_compositor::{
     atlas::{Atlas, AtlasError, AtlasRect},
     layout::CylinderConfig,
     protocol::{LayoutDescriptor, WidgetEntry},
-    shmem::{ShmProducer, DEFAULT_SHM_NAME},
+    publisher::OverlayPublisher,
     theme::{StyleConfig, ThemePreset},
     widgets::{
         ChecklistStatus as VrChecklistStatus, CommsStatus, Severity, VrWidget,
@@ -35,6 +35,9 @@ use vr_compositor::{
     },
     zone_layout::{compute_zone_placements, AnchorZone},
 };
+
+#[cfg(windows)]
+use vr_compositor::shmem::{ShmProducer, DEFAULT_SHM_NAME};
 
 use crate::vr_settings::{VrSettings, ZoneConfig};
 
@@ -103,7 +106,7 @@ impl ZoneState {
 
 /// VR bridge that translates OverlayPayload to VR widgets.
 pub struct VrBridge {
-    producer: ShmProducer,
+    publisher: Box<dyn OverlayPublisher>,
     atlas: Atlas,
     cylinder_config: CylinderConfig,
     style: StyleConfig,
@@ -120,15 +123,27 @@ impl VrBridge {
     ///
     /// # Errors
     /// Returns an error if shared memory creation or atlas initialization fails.
+    #[cfg(windows)]
     pub fn new() -> Result<Self, VrBridgeError> {
         Self::with_settings(&VrSettings::default())
     }
 
     /// Initialize with explicit [`VrSettings`].
+    #[cfg(windows)]
     pub fn with_settings(settings: &VrSettings) -> Result<Self, VrBridgeError> {
-        let producer = ShmProducer::new(DEFAULT_SHM_NAME).map_err(VrBridgeError::SharedMemory)?;
+        let publisher = Box::new(
+            ShmProducer::new(DEFAULT_SHM_NAME).map_err(VrBridgeError::SharedMemory)?,
+        );
         let atlas = Atlas::new().map_err(VrBridgeError::Atlas)?;
+        Self::with_components(publisher, atlas, settings)
+    }
 
+    /// Platform-independent constructor for tests and non-Windows use.
+    pub fn with_components(
+        publisher: Box<dyn OverlayPublisher>,
+        atlas: Atlas,
+        settings: &VrSettings,
+    ) -> Result<Self, VrBridgeError> {
         let cylinder_config = CylinderConfig {
             radius_m: settings.cylinder_radius_m,
             center_yaw: 0.0,
@@ -139,7 +154,7 @@ impl VrBridge {
         let style = preset.base_config();
 
         Ok(Self {
-            producer,
+            publisher,
             atlas,
             cylinder_config,
             style,
@@ -337,10 +352,10 @@ impl VrBridge {
 
         if rendered.is_empty() {
             let atlas_header = self.atlas.header();
-            self.producer
+            self.publisher
                 .write_atlas(self.atlas.pixels(), &atlas_header);
-            self.producer.write_layout(&LayoutDescriptor::default());
-            self.producer.update_heartbeat();
+            self.publisher.write_layout(&LayoutDescriptor::default());
+            self.publisher.update_heartbeat();
             return;
         }
 
@@ -394,10 +409,10 @@ impl VrBridge {
             };
         }
 
-        self.producer
+        self.publisher
             .write_atlas(self.atlas.pixels(), &atlas_header);
-        self.producer.write_layout(&layout);
-        self.producer.update_heartbeat();
+        self.publisher.write_layout(&layout);
+        self.publisher.update_heartbeat();
     }
 }
 
@@ -522,6 +537,16 @@ fn widget_kind(widget: &VrWidget) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vr_compositor::atlas::HeadlessAtlasRenderer;
+    use vr_compositor::publisher::NullPublisher;
+
+    /// Create a headless VrBridge for testing (works on all platforms).
+    fn test_bridge(settings: &VrSettings) -> VrBridge {
+        let atlas = Atlas::with_renderer(Box::new(HeadlessAtlasRenderer))
+            .expect("headless atlas should initialize");
+        VrBridge::with_components(Box::new(NullPublisher), atlas, settings)
+            .expect("test VrBridge creation failed")
+    }
 
     // ── payload → widget conversion ─────────────────────────────────
 
@@ -905,7 +930,7 @@ mod tests {
         settings.cylinder_radius_m = 2.5;
 
         // Create VrBridge with custom settings
-        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+        let mut bridge = test_bridge(&settings);
 
         // Add a subtitle widget to trigger full_render
         let payload = OverlayPayload::Subtitle {
@@ -925,7 +950,7 @@ mod tests {
     #[test]
     fn vr_bridge_default_cylinder_radius() {
         // Create VrBridge with default settings
-        let bridge = VrBridge::new().expect("VrBridge creation failed");
+        let bridge = test_bridge(&VrSettings::default());
 
         // Verify default radius is 1.5 (from CylinderConfig::default())
         assert_eq!(bridge.cylinder_config.radius_m, 1.5);
@@ -936,7 +961,7 @@ mod tests {
     #[test]
     fn update_settings_injects_mock_when_dcs_offline() {
         let settings = VrSettings::default();
-        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+        let mut bridge = test_bridge(&settings);
 
         // No update() called → last_payload_time is None → DCS offline
         assert!(bridge.is_dcs_offline());
@@ -952,9 +977,9 @@ mod tests {
     }
 
     #[test]
-    fn update_settings_preserves_shm_producer() {
+    fn update_settings_preserves_publisher() {
         let settings = VrSettings::default();
-        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+        let mut bridge = test_bridge(&settings);
 
         bridge.update(make_subtitle_payload("mark-online"));
         assert!(!bridge.is_dcs_offline());
@@ -962,7 +987,7 @@ mod tests {
         bridge.update_settings(&settings);
         assert_eq!(bridge.total_widgets(), 0);
 
-        // Panics if ShmProducer was dropped by update_settings()
+        // Panics if publisher was dropped by update_settings()
         bridge.update(make_subtitle_payload("post-update"));
         assert_eq!(bridge.total_widgets(), 1);
     }
@@ -970,7 +995,7 @@ mod tests {
     #[test]
     fn update_settings_changes_cylinder_radius() {
         let mut settings = VrSettings::default();
-        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+        let mut bridge = test_bridge(&settings);
         assert_eq!(bridge.cylinder_config.radius_m, 1.5);
 
         bridge.update(make_subtitle_payload("mark-online"));
@@ -986,14 +1011,14 @@ mod tests {
     #[test]
     fn is_dcs_offline_true_when_no_payloads() {
         let settings = VrSettings::default();
-        let bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+        let bridge = test_bridge(&settings);
         assert!(bridge.is_dcs_offline());
     }
 
     #[test]
     fn is_dcs_offline_false_after_payload() {
         let settings = VrSettings::default();
-        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+        let mut bridge = test_bridge(&settings);
         assert!(bridge.is_dcs_offline());
 
         let payload = OverlayPayload::Subtitle {
@@ -1009,7 +1034,7 @@ mod tests {
     #[test]
     fn update_settings_preserves_real_data_when_dcs_online() {
         let settings = VrSettings::default();
-        let mut bridge = VrBridge::with_settings(&settings).expect("VrBridge creation failed");
+        let mut bridge = test_bridge(&settings);
 
         // Send a real payload → marks DCS as online
         let real_payload = OverlayPayload::Subtitle {

@@ -1,14 +1,19 @@
 import { useState, useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { Overlay } from "./components/overlay";
 import { IntentTestingTab } from "./components/intents/IntentTestingTab";
 import { StateViewerModal } from "./components/StateViewerModal";
 import * as coreApi from "./core/coreApi";
+import * as audioApi from "./core/audioApi";
+import * as pttApi from "./core/pttApi";
+import * as processApi from "./core/processApi";
 import { getNextMsgId, updateTranscriptMessages } from "./lib/transcript-dedup";
 import type { LogMessage, TranscriptPayload } from "./lib/transcript-dedup";
 import type { UnifiedState } from "./core/coreApi";
+import type { AudioDevice, AudioCaptureStatus } from "./core/audioApi";
+import type { PttTxSlot, PttState } from "./core/pttApi";
+import type { ProcessStatus } from "./core/processApi";
 import { GlobalHeader } from "./components/layout/GlobalHeader";
 import { Sidebar, ViewTab } from "./components/layout/Sidebar";
 import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
@@ -17,60 +22,22 @@ import { DashboardView } from "./components/views/DashboardView";
 import { TranscriptView } from "./components/views/TranscriptView";
 import { TelemetryView } from "./components/views/TelemetryView";
 import { SettingsView } from "./components/views/SettingsView";
+import { VoiceHudView } from "./components/views/VoiceHudView";
+import { RadioPanelView } from "./components/views/RadioPanelView";
+import { ActionFeedbackView } from "./components/views/ActionFeedbackView";
+import { SystemHealthView } from "./components/views/SystemHealthView";
+import { useUxEvents } from "./hooks/useUxEvents";
+import { usePttSession } from "./hooks/usePttSession";
+import { useRecognitionPartials } from "./hooks/useRecognitionPartials";
 import "./App.css";
-
-export interface AudioDevice {
-  id: string;
-  name: string;
-  is_default: boolean;
-}
-
-export interface AudioCaptureStatus {
-  is_running: boolean;
-  is_ptt_active: boolean;
-  device_name: string | null;
-}
-
-// ── PTT Types ──
-
-export type PttTxSlot =
-  | "TX1"
-  | "TX2"
-  | "TX3"
-  | "TX4";
-
-export interface JoystickButton {
-  device_uuid: string | null;
-  device_name: string;
-  button_code: number;
-}
-
-export interface PttBinding {
-  button: JoystickButton;
-  display_name: string;
-}
-
-export interface PttState {
-  active_channel: PttTxSlot | null;
-  bindings: Record<PttTxSlot, PttBinding>;
-  is_listening: boolean;
-  listening_channel: PttTxSlot | null;
-}
-
-export interface CapturedBinding {
-  channel: PttTxSlot;
-  binding: PttBinding;
-}
-
-export interface ProcessStatus {
-  name: string;
-  state: "Stopped" | "Starting" | "Running" | "Stopping" | { Failed: string };
-  pid: number | null;
-  uptime_seconds: number | null;
-}
 
 function App() {
   const [activeTab, setActiveTab] = useState<ViewTab>("dashboard");
+
+  // UX event hooks — lifted to App level so subscriptions survive tab switches
+  const uxEvents = useUxEvents();
+  const pttSession = usePttSession();
+  const partialText = useRecognitionPartials();
   const [overlayState, setOverlayState] = useState<{message: string, timestamp: number, duration?: number} | null>(null);
   const [messages, setMessages] = useState<LogMessage[]>([]);
   const [agentStatus, setAgentStatus] = useState<"idle" | "listening" | "processing" | "responding">("idle");
@@ -203,7 +170,7 @@ function App() {
   useEffect(() => {
     const interval = setInterval(async () => {
       try {
-        const status = await invoke<ProcessStatus[]>("get_process_status");
+        const status = await processApi.getProcessStatus();
         setProcessStatus(status);
       } catch (e) {
         console.error("Failed to get process status:", e);
@@ -244,8 +211,8 @@ function App() {
     async function loadData() {
       try {
         const [devices, outDevices] = await Promise.all([
-          invoke<AudioDevice[]>("get_input_devices"),
-          invoke<AudioDevice[]>("get_output_devices"),
+          audioApi.getInputDevices(),
+          audioApi.getOutputDevices(),
         ]);
         setInputDevices(devices);
         const defaultDevice = devices.find((d: AudioDevice) => d.is_default);
@@ -273,16 +240,16 @@ function App() {
     const interval = setInterval(async () => {
       try {
         const [captureStatus, ptt] = await Promise.all([
-          invoke<AudioCaptureStatus>("get_audio_capture_status"),
-          invoke<PttState>("get_ptt_state"),
+          audioApi.getAudioCaptureStatus(),
+          pttApi.getPttState(),
         ]);
         setAudioCaptureStatus(captureStatus);
         setPttState(ptt);
-        
-        const captured = await invoke<CapturedBinding | null>("poll_captured_binding");
+
+        const captured = await pttApi.pollCapturedBinding();
         if (captured) {
-          await invoke("set_ptt_binding", { channel: captured.channel, binding: captured.binding });
-          const updatedPtt = await invoke<PttState>("get_ptt_state");
+          await pttApi.setPttBinding(captured.channel, captured.binding);
+          const updatedPtt = await pttApi.getPttState();
           setPttState(updatedPtt);
         }
       } catch (e) {
@@ -303,7 +270,7 @@ function App() {
       }
 
       try {
-        const mode = await invoke<string>("get_app_mode");
+        const mode = await processApi.getAppMode();
         setAppMode(mode);
       } catch (e) {
         console.error("Failed to get app mode:", e);
@@ -338,7 +305,7 @@ function App() {
       [channel]: newState
     }));
     try {
-      await invoke("simulate_ptt", { channel, pressed: newState });
+      await pttApi.simulatePtt(channel, newState);
     } catch (e) {
       console.error("Failed to simulate PTT:", e);
     }
@@ -374,7 +341,7 @@ function App() {
         <SettingsView
           onAgentRestart={async () => { 
             try {
-              await invoke("restart_agent");
+              await processApi.restartAgent();
             } catch (e) {
               console.error("Failed to restart agent:", e);
             }
@@ -410,6 +377,12 @@ function App() {
           copyFeedback={copyFeedback}
         />
       )}
+      {activeTab === "voice-hud" && (
+        <VoiceHudView uxEvents={uxEvents} pttSession={pttSession} partialText={partialText} />
+      )}
+      {activeTab === "radio-panel" && <RadioPanelView coreState={coreState} />}
+      {activeTab === "action-feedback" && <ActionFeedbackView uxEvents={uxEvents} />}
+      {activeTab === "system-health" && <SystemHealthView />}
       {activeTab === "intents" && <IntentTestingTab />}
 
       {overlayState && (

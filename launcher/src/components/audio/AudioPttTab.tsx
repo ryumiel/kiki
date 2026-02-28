@@ -1,41 +1,9 @@
 import React, { useState, useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
-
-export type PttTxSlot =
-  | "TX1"
-  | "TX2"
-  | "TX3"
-  | "TX4";
-
-export interface JoystickButton {
-  device_uuid: string | null;
-  device_name: string;
-  button_code: number;
-}
-
-export interface PttBinding {
-  button: JoystickButton;
-  display_name: string;
-}
-
-export interface PttState {
-  active_channel: PttTxSlot | null;
-  bindings: Record<PttTxSlot, PttBinding>;
-  is_listening: boolean;
-  listening_channel: PttTxSlot | null;
-}
-
-export interface AudioDevice {
-  id: string;
-  name: string;
-  is_default: boolean;
-}
-
-export interface AudioCaptureStatus {
-  is_running: boolean;
-  is_ptt_active: boolean;
-  device_name: string | null;
-}
+import * as audioApi from "../../core/audioApi";
+import * as pttApi from "../../core/pttApi";
+import * as settingsApi from "../../core/settingsApi";
+import type { AudioDevice, AudioCaptureStatus } from "../../core/audioApi";
+import type { PttTxSlot, PttState } from "../../core/pttApi";
 
 interface AudioPttTabProps {
   inputDevices: AudioDevice[];
@@ -86,7 +54,7 @@ export function AudioPttTab({
   const [sampleError, setSampleError] = useState<string | null>(null);
 
   useEffect(() => {
-    invoke<Settings>("get_settings").then(settings => {
+    settingsApi.getSettings<Settings>().then(settings => {
       if (settings.audio) {
         // Migration guard: if value > 1.0, it was saved from buggy UI in 0-100 scale
         const rawIn = settings.audio.input_volume ?? 0.7;
@@ -106,7 +74,7 @@ export function AudioPttTab({
     
     const interval = setInterval(async () => {
       try {
-        const level = await invoke<number>("get_audio_input_level");
+        const level = await audioApi.getAudioInputLevel();
         setAudioLevel(level);
       } catch (e) {
       }
@@ -118,12 +86,9 @@ export function AudioPttTab({
   const handlePlaySample = async () => {
     setSampleError(null);
     try {
-      const settings = await invoke<Settings>("get_settings");
+      const settings = await settingsApi.getSettings<Settings>();
       const voiceId = settings.xai?.voice ?? "Sal";
-      await invoke("play_voice_sample", {
-        voiceId,
-        deviceName: selectedOutputDevice
-      });
+      await audioApi.playVoiceSample(voiceId, selectedOutputDevice);
     } catch (e) {
       const errorMsg = String(e);
       setSampleError(errorMsg);
@@ -133,7 +98,7 @@ export function AudioPttTab({
 
   const handleSaveAudioSettings = async () => {
     try {
-      const settings = await invoke<Settings>("get_settings");
+      const settings = await settingsApi.getSettings<Settings>();
       if (!settings.audio) {
         settings.audio = {
             input_device: selectedDevice,
@@ -153,7 +118,7 @@ export function AudioPttTab({
         settings.audio.sfx_volume = sfxVolume / 100;
         settings.audio.system_volume = systemVolume / 100;
       }
-      await invoke("save_settings", { settings });
+      await settingsApi.saveSettings(settings);
     } catch (e) {
       console.error("Failed to save settings:", e);
     }
@@ -161,7 +126,7 @@ export function AudioPttTab({
 
   const handleStartCapture = async () => {
     try {
-      await invoke("start_audio_capture", { deviceName: selectedDevice });
+      await audioApi.startAudioCapture(selectedDevice);
     } catch (e) {
       console.error("Failed to start audio capture:", e);
     }
@@ -169,7 +134,7 @@ export function AudioPttTab({
 
   const handleStopCapture = async () => {
     try {
-      await invoke("stop_audio_capture");
+      await audioApi.stopAudioCapture();
     } catch (e) {
       console.error("Failed to stop audio capture:", e);
     }
@@ -177,7 +142,7 @@ export function AudioPttTab({
 
   const handleStartListening = async (channel: PttTxSlot) => {
     try {
-      await invoke("start_ptt_listening", { channel });
+      await pttApi.startPttListening(channel);
     } catch (e) {
       console.error("Failed to start PTT listening:", e);
     }
@@ -185,8 +150,8 @@ export function AudioPttTab({
 
   const handleClearBinding = async (channel: PttTxSlot) => {
     try {
-      await invoke("set_ptt_binding", { channel, binding: null });
-      const updatedPtt = await invoke<PttState>("get_ptt_state");
+      await pttApi.setPttBinding(channel, null);
+      const updatedPtt = await pttApi.getPttState();
       setPttState(updatedPtt);
     } catch (e) {
       console.error("Failed to clear PTT binding:", e);
@@ -196,7 +161,7 @@ export function AudioPttTab({
   const handleOutputDeviceChange = async (deviceId: string) => {
     setSelectedOutputDevice(deviceId);
     try {
-      await invoke("set_output_device", { deviceName: deviceId });
+      await audioApi.setOutputDevice(deviceId);
     } catch (e) {
       console.error("Failed to set output device:", e);
     }
@@ -208,7 +173,7 @@ export function AudioPttTab({
     if (lane === "system") setSystemVolume(value);
 
     try {
-      await invoke("set_lane_volume", { lane, volume: value / 100.0 });
+      await audioApi.setLaneVolume(lane, value / 100.0);
     } catch (e) {
       console.error(`Failed to set ${lane} volume:`, e);
     }

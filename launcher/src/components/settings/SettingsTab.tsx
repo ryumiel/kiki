@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import * as settingsApi from "../../core/settingsApi";
 import { VrOverlaySettings } from "./VrOverlaySettings";
 
 interface SettingsTabProps {
@@ -32,15 +32,7 @@ interface Settings {
   ptt: any;
 }
 
-interface ConfigKeyInfo {
-  key: string;
-  value_type: string;
-  file: string;
-  secret: boolean;
-  description: string;
-  current_value: string | null;
-  default_value: string | null;
-}
+import type { ConfigKeyInfo } from "../../core/settingsApi";
 
 type GroupedKeys = Record<string, ConfigKeyInfo[]>;
 
@@ -59,10 +51,7 @@ function DcsPathEditor({
 
   const detectPaths = async () => {
     try {
-      const result = await invoke<{
-        install_path: string | null;
-        saved_games_path: string | null;
-      }>("detect_dcs_paths");
+      const result = await settingsApi.detectDcsPaths();
       if (configKey.key === "dcs.install-path") {
         setDetectedPath(result.install_path);
       } else {
@@ -131,8 +120,8 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
   const loadConfig = useCallback(async () => {
     try {
       const [allKeys, settings] = await Promise.all([
-        invoke<ConfigKeyInfo[]>("get_all_config_keys"),
-        invoke<Settings>("get_settings"),
+        settingsApi.getAllConfigKeys(),
+        settingsApi.getSettings<Settings>(),
       ]);
 
        // Merge settings values into config keys
@@ -225,11 +214,11 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
   const handleSave = async (key: ConfigKeyInfo) => {
     try {
       if (key.file === "env") {
-        await invoke("set_env_value", { key: key.key, value: editValue });
+        await settingsApi.setEnvValue(key.key, editValue);
         if (key.key === "xai.api-key") onAgentRestart();
       } else {
         // Settings file keys — read current, update specific field, save back
-        const current = await invoke<Settings>("get_settings");
+        const current = await settingsApi.getSettings<Settings>();
         const updated = { ...current };
 
         switch (key.key) {
@@ -313,7 +302,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
             break;
         }
 
-        await invoke("save_settings", { settings: updated });
+        await settingsApi.saveSettings(updated);
       }
 
       setEditingKey(null);

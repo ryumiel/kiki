@@ -5,6 +5,7 @@ pub mod config;
 pub mod layout;
 pub mod preview;
 pub mod protocol;
+pub mod publisher;
 #[cfg(windows)]
 pub mod shmem;
 pub mod theme;

@@ -1,9 +1,9 @@
 import React from 'react';
-import { invoke } from "@tauri-apps/api/core";
 import { UnifiedState } from '../../core/coreApi';
 import { asRecord } from '../../lib/state-viewer-utils';
 import { LogMessage } from '../../lib/transcript-dedup';
-import { ProcessStatus } from '../../App';
+import type { ProcessStatus } from '../../core/processApi';
+import * as processApi from '../../core/processApi';
 
 interface DashboardViewProps {
   coreState: UnifiedState | null;
@@ -164,7 +164,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="control-btn start" 
                 onClick={async () => {
                   try {
-                    await invoke("start_agent");
+                    await processApi.startAgent();
                   } catch (e) {
                     console.error("Failed to start agent:", e);
                     setMessages(prev => {
@@ -188,7 +188,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="control-btn stop" 
                 onClick={async () => {
                   try {
-                    await invoke("stop_agent");
+                    await processApi.stopAgent();
                   } catch (e) {
                     console.error("Failed to stop agent:", e);
                   }

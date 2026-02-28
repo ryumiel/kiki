@@ -1,20 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { LogMessage } from '../../lib/transcript-dedup';
-import { PttTxSlot } from '../../App';
-
-interface SlotRecipient {
-  callsign: string;
-  category: string;
-}
-
-interface PttSlotInfo {
-  slot: PttTxSlot;
-  label: string;
-  radio_name: string | null;
-  frequency_mhz: number | null;
-  recipients: SlotRecipient[];
-}
+import type { PttTxSlot, PttSlotInfo } from '../../core/pttApi';
+import * as pttApi from '../../core/pttApi';
 
 interface TranscriptViewProps {
   messages: LogMessage[];
@@ -41,7 +28,7 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({
     let cancelled = false;
     const poll = async () => {
       try {
-        const infos = await invoke<PttSlotInfo[]>('get_ptt_slot_info');
+        const infos = await pttApi.getPttSlotInfo();
         if (!cancelled) setSlotInfos(infos);
       } catch (e) { console.error('get_ptt_slot_info failed:', e); }
     };
