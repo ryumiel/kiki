@@ -1,8 +1,0 @@
-=== No legacy fields in response ===
-grep -n "config"/"radio" in server.rs: (no matches - 0 results)
-grep -c json! for v2 sections (kinematics/config/engine): 0
-serde_json::to_value count: 13 (>= 5 requirement met)
-build_unified_state signature: pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool) -> Value
-Exported in api/mod.rs: pub use server::{build_unified_state, run_http_server};
-SnapshotResponse fields: kinematics, phase, phase_confidence (no config, no radio)
-UnifiedStateResponse v2 fields: engine, fuel, controls, systems, warnings, armament, identity, power_state
