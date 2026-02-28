@@ -167,6 +167,7 @@
 - Where is the VR Overlay settings UI? → [launcher/src/components/settings/VrOverlaySettings.tsx](launcher/src/components/settings/VrOverlaySettings.tsx)
 - Where is the audio bridge module? → [src/ui-desktop/bridge/README.md](src/ui-desktop/bridge/README.md)
 - Where is the PTT handler module? → [src/ui-desktop/ptt/README.md](src/ui-desktop/ptt/README.md)
+- Where is the runtime wiring / subsystem initialization? → [src/ui-desktop/wiring.rs](src/ui-desktop/wiring.rs)
 - How does PTT audio concurrency work? → [.context/ptt-audio-concurrency.md](.context/ptt-audio-concurrency.md)
 - What are the audio streaming failure modes? → [docs/ipc/launcher-agent-audio.md#failure-modes](docs/ipc/launcher-agent-audio.md#failure-modes)
 

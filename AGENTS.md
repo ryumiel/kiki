@@ -44,6 +44,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
   - `commands/`: Tauri command handlers extracted by domain (audio, ptt, status, vr, process, test_recognition).
   - `audio/`: Audio subsystem (capture, codec, devices, mixer, sfx).
   - `ptt/`: PTT subsystem (event_loop, handler, joystick, channel). Intent dispatch delegates to src/core/speech/ptt_dispatcher::PttDispatcher (no business logic in UI layer).
+  - `wiring.rs`: `RuntimeWiring` struct — Tauri-independent subsystem initialization (CoreRuntime, Speech, Audio, PTT, Bridge). `new(Handle)` is testable without Tauri; `wire_tauri()` handles AppHandle-dependent wiring.
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
     - `components/intents/`: Intent Testing UI for browsing recipient classes and testing speech recognition end-to-end.

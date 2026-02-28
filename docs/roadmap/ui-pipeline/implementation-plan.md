@@ -284,3 +284,15 @@ Phase 4 (Health/Polish)        ▼
 |------|-------|--------|-------|
 | 2026-02-28 | -- | Plan created | Synthesized from arch-review + signal-catalog |
 | 2026-02-28 | -- | Plan reviewed | Architect + critic review applied; estimates adjusted, corrections incorporated |
+| 2026-02-28 | 1.2 | **Complete** | Dead `overlay/events.rs` removed — deleted overlay/ directory, cleaned 2 `emit_event` calls from `process.rs`, removed `mod overlay` from `main.rs`. Zero references remain. |
+| 2026-02-28 | 1.3 | **Complete** | `session_id` threaded as `trace_id` end-to-end: `RecognitionResult` → `dispatch_tool_request()` → `ToolRequest.trace_id` → `ToolResponse.trace_id` → `OverlayCard.trace_id` → `OverlayPayload.trace_id`. 8 files modified, 3 new tests added. All 1,245 workspace tests pass. |
+| 2026-02-28 | 1.1 | **Complete** | `RuntimeWiring` extracted to `src/ui-desktop/wiring.rs` (509 lines). `main.rs` reduced from 625→427 lines (setup from ~310→~45 lines). `new(Handle)` is Tauri-independent; `wire_tauri()` handles `AppHandle`-dependent wiring. 9 smoke tests added. 160 launcher tests pass. |
+| 2026-02-28 | Phase 1 | **Complete** | All exit criteria met. Commit `dc360be`. Code review: APPROVED with 3 minor issues (see below). |
+
+### Phase 1 Review Findings
+
+| Severity | Finding | Location | Recommendation |
+|----------|---------|----------|----------------|
+| MEDIUM | `#[allow(clippy::too_many_arguments)]` added to `finalize_command_session` and `finalize_universal` (7 params each) | `src/core/speech/finalizer.rs:41, 159` | Introduce a `FinalizationContext` struct in a Phase 2 cleanup pass |
+| LOW | Missing overlay unit test from plan's suggested test strategy (render_subtitle with trace_id) | `src/core/overlay.rs` | Add in follow-up; trace_id flow is covered by dispatch + ptt_dispatcher tests |
+| LOW | `expect()` calls on AudioMixer/SfxBank init in RuntimeWiring::new() | `src/ui-desktop/wiring.rs:115, 118` | Convert to `map_err()` + `?` for consistency; not a regression (moved from original main.rs) |
