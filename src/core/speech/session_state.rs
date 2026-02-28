@@ -61,8 +61,6 @@ pub(super) struct ActiveSession {
     pub dropped_chunks: u32,
     /// Number of 16 kHz chunks lost at the cpal drain thread `try_send` boundary.
     pub dropped_capture_chunks: u32,
-    /// Number of 16 kHz chunks lost at the `AudioIngestWorker` queue overflow boundary.
-    pub dropped_ingest_chunks: u32,
     /// Number of times `partial_result` was polled during this session.
     pub partial_poll_count: u32,
     /// Monotonic timestamp when this session was created.
@@ -99,7 +97,6 @@ impl ActiveSession {
             total_chunks: 0,
             dropped_chunks: 0,
             dropped_capture_chunks: 0,
-            dropped_ingest_chunks: 0,
             partial_poll_count: 0,
             started_at: Instant::now(),
         }

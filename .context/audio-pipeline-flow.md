@@ -63,7 +63,6 @@ The `Δ` value in Agent Service logs represents the time elapsed since the physi
 | Producer failures | `[Bridge:sid=X] Audio producer exited` before session end |
 | Need detailed per-frame logs | Enable debug mode: `JARVIS_DEBUG=1 npm run dev` (re-enables `console.debug` logs like `[Audio:sid=X] onAudio: buf=...`) |
 | Chunks lost before recognition | Check `capture_drops=<N>` in `[speech::metrics]` log — non-zero means the cpal drain thread's `try_send` was backpressured |
-| Recognition backend starved | Check `ingest_drops=<N>` in `[speech::metrics]` log — non-zero means `AudioIngestWorker` queue was full (oldest chunks evicted) |
 | Vosk push errors | Check `dropped=<N>` in `[speech::metrics]` log — non-zero means `push_audio()` returned errors |
 
 ## Pointers

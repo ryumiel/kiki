@@ -88,7 +88,6 @@ Each recognition session produces a `SessionMetrics` record (defined in `src/cor
 | `silent_chunks_skipped` | Chunks rejected by the VAD pre-filter |
 | `dropped_chunks` | Chunks where `push_audio` returned an error (Vosk backend) |
 | `dropped_capture_chunks` | Chunks lost at the cpal callback `try_send` boundary |
-| `dropped_ingest_chunks` | Chunks dropped at `AudioIngestWorker` queue overflow |
 | `partial_poll_count` | Number of times partial results were polled |
 | `grammar_swap_attempted` | Whether a grammar swap to parameter mode was attempted |
 | `grammar_swap_succeeded` | Whether the swap succeeded |
@@ -96,7 +95,7 @@ Each recognition session produces a `SessionMetrics` record (defined in `src/cor
 
 **Log format:**
 ```
-INFO [speech::metrics] session=<uuid> duration=<N>ms outcome=<variant> chunks=<N> silent=<N> dropped=<N> capture_drops=<N> ingest_drops=<N> polls=<N>
+INFO [speech::metrics] session=<uuid> duration=<N>ms outcome=<variant> chunks=<N> silent=<N> dropped=<N> capture_drops=<N> polls=<N>
 ```
 
 Future work: surface metrics as Tauri events for real-time UI display.

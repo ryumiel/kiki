@@ -287,7 +287,6 @@ impl RecognitionOrchestrator {
         let silent_chunks_skipped = session.total_silent_chunks;
         let dropped_chunks = session.dropped_chunks;
         let dropped_capture_chunks = session.dropped_capture_chunks;
-        let dropped_ingest_chunks = session.dropped_ingest_chunks;
         let partial_poll_count = session.partial_poll_count;
         let swap_attempted = session.swap_attempted;
         let grammar_swap_succeeded = matches!(session.stage, RecognitionStage::Parameter { .. });
@@ -348,7 +347,6 @@ impl RecognitionOrchestrator {
             silent_chunks_skipped,
             dropped_chunks,
             dropped_capture_chunks,
-            dropped_ingest_chunks,
             partial_poll_count,
             grammar_swap_attempted: swap_attempted,
             grammar_swap_succeeded,

@@ -14,7 +14,6 @@ pub mod fallback;
 pub mod fallback_router;
 pub mod finalizer;
 pub mod grammar;
-pub mod ingest_worker;
 pub mod metrics;
 pub mod orchestrator;
 pub mod ptt_dispatcher;

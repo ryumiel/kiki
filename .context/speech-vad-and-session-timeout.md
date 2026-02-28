@@ -97,12 +97,11 @@ Key design decisions:
 - `silent_chunks_skipped` — chunks rejected by the adaptive VAD (`total_silent_chunks`)
 - `dropped_chunks` — chunks where `push_audio` returned an error (Vosk backend)
 - `dropped_capture_chunks` — chunks lost at the cpal callback `try_send` boundary
-- `dropped_ingest_chunks` — chunks dropped at `AudioIngestWorker` queue overflow
 - `outcome: SessionOutcome::AllSilence` — set when the all-silence short-circuit fires
 
 Log line format (at `info!`):
 ```
-[speech::metrics] session=<uuid> duration=<N>ms outcome=AllSilence chunks=<N> silent=<N> dropped=0 capture_drops=0 ingest_drops=0 polls=0
+[speech::metrics] session=<uuid> duration=<N>ms outcome=AllSilence chunks=<N> silent=<N> dropped=0 capture_drops=0 polls=0
 ```
 
 ---
