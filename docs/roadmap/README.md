@@ -101,16 +101,20 @@ Three bugs discovered during live DCS testing, all fixed:
 
 ## In Progress
 
-### UI Pipeline (Observability + Architecture Hardening)
+### UI Pipeline — Phase 4: Health & Polish
 
-Phased plan to deliver pilot-facing UX Views (Voice HUD, Radio Panel, Action Feedback,
-System Health), end-to-end session tracing, and architecture improvements across the
-`ui-desktop`, `jarvis-vr`, `vr-compositor`, `openxr-layer`, and `launcher` layers.
+Phases 1–3 complete. Phase 4 remaining: audio health signals, normative channel rules ADR,
+VR recognition/dispatch overlays, OpenXR layer test extraction, VR pipeline integration validation.
 
 See [`ui-pipeline/implementation-plan.md`](ui-pipeline/implementation-plan.md) for the
 full plan, with reference documents:
 - [`ui-pipeline/arch-review.md`](ui-pipeline/arch-review.md) — architecture assessment
 - [`ui-pipeline/signal-catalog.md`](ui-pipeline/signal-catalog.md) — signal inventory and transport rules
+
+**Completed phases:**
+- **Phase 1 — Foundations**: `RuntimeWiring` extraction, dead overlay removal, session correlation (`trace_id` end-to-end)
+- **Phase 2 — UX Signals**: Event `kind` discriminator, PTT lifecycle emits, per-action UX events, recognition partials, transcript extensibility
+- **Phase 3 — Frontend & Testability**: Typed SDK (33 commands migrated), 4 pilot-facing Views (Voice HUD, Radio Panel, Action Feedback, System Health), VR trait-gate (cross-platform `AtlasRenderer`/`OverlayPublisher` traits)
 
 ---
 

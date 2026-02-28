@@ -298,6 +298,12 @@ Phase 4 (Health/Polish)        ▼
 | 2026-02-28 | P1 cleanup | **Complete** | `FinalizationContext` struct replaces 7-param functions. Overlay `trace_id` test added. `wiring.rs` expect→? cleanup. |
 | 2026-02-28 | Phase 2 | **Complete** | All exit criteria met. Code review: APPROVED (1 HIGH, 3 MEDIUM fixed). Runtime panic fix (tokio context in Tauri setup). |
 | 2026-02-28 | Bugfix | **Complete** | Pre-existing runtime panic fixed: added tokio `Runtime` + `enter()` guard in `main()` so `Handle::current()` works in Tauri `setup` callback. |
+| 2026-02-28 | 3.1a | **Complete** | Migration strategy decided: incremental with typed SDK modules per domain. Audit of ~33 `invoke()` call sites across components. |
+| 2026-02-28 | 3.1b | **Complete** | All 33 `invoke()` calls migrated to typed SDK modules: `audioApi.ts` (9), `pttApi.ts` (6), `processApi.ts` (5), `settingsApi.ts` (5), `testRecognitionApi.ts` (6), `vrApi.ts` (4). Barrel export via `core/index.ts`. Zero `invoke()` outside `core/`. tsc clean, vitest 39/39. |
+| 2026-02-28 | 3.2 | **Complete** | Four pilot-facing views built: VoiceHudView (PTT status, live partials, recognition history), RadioPanelView (radio grid, contact roster, mission info), ActionFeedbackView (tool dispatch/complete/blocked correlation by traceId), SystemHealthView (process/audio/PTT/core polling). Three hooks: `useUxEvents`, `usePttSession`, `useRecognitionPartials`. |
+| 2026-02-28 | 3.3 | **Complete** | VR trait-gate: `AtlasRenderer` trait + `HeadlessAtlasRenderer` stub, `OverlayPublisher` trait + `NullPublisher` stub. `VrBridge` uses `Box<dyn Trait>` with `with_components()` constructor. `#[cfg(windows)]` removed from module declarations. 38/38 jarvis-vr tests, 73/73 + 10 integration vr-compositor tests pass cross-platform. |
+| 2026-02-28 | Phase 3 | **Complete** | All exit criteria met. Code review: APPROVED (1 HIGH, 5 MEDIUM, 2 LOW found; 5 fixed). |
+| 2026-02-28 | 3.x Bugfix | **Complete** | Two runtime bugs fixed after live DCS testing: (1) `CommsState` TypeScript types didn't match Rust JSON shapes — `mission`/`player` are objects not strings, `Recipient` fields corrected. (2) Conditional rendering unmounted event hooks when tabs switched — lifted `useUxEvents`, `usePttSession`, `useRecognitionPartials` to App.tsx level so subscriptions survive tab switches. Verified: tsc clean, vitest 39/39, clippy clean. |
 
 ### Phase 1 Review Findings
 
@@ -316,3 +322,21 @@ Phase 4 (Health/Polish)        ▼
 | MEDIUM | `ptt_session_end` emitted before recognition events | `event_loop.rs` | **Fixed** — deferred after `emit_recognition_ux_events()` |
 | MEDIUM | `eprintln!` instead of `log::warn!` in `emit_ux_event` | `ux_events.rs` | **Fixed** — uses `log::warn!` |
 | LOW | Unnecessary `#[allow(dead_code)]` on `mod ux_events` and `create_stub_channel_context` | `main.rs`, `event_loop.rs` | **Fixed** — annotations removed |
+
+### Phase 3 Review Findings
+
+| Severity | Finding | Location | Status |
+|----------|---------|----------|--------|
+| HIGH | Ring buffer index drift — `processedCount` monotonically increases but array capped at 100 via shift(), causing events to stop processing after 100 entries | `ActionFeedbackView.tsx` | **Fixed** — replaced with `lastObservedAt` timestamp tracking |
+| MEDIUM | `useUxEvents` creates new array on every event via `[...prev, event.payload]` + `shift()` | `useUxEvents.ts` | **Fixed** — uses `prev.length >= MAX_EVENTS ? [...prev.slice(1), event.payload] : [...prev, event.payload]` |
+| MEDIUM | `unsafe impl Send` safety comment was misleading for `WindowsAtlasRenderer` | `atlas.rs` | **Fixed** — updated safety comment |
+| MEDIUM | No test coverage for new hooks and views | Various | Acknowledged — hooks are thin wrappers over Tauri `listen()`; views tested via live integration |
+| LOW | Duplicate `import type` from same module in TranscriptView | `TranscriptView.tsx` | **Fixed** — merged into single import |
+| LOW | Missing `useMemo` for filtered arrays derived from `uxEvents` | `VoiceHudView.tsx` | **Fixed** — wrapped `recognitionFinals` and `fallbacks` in `useMemo` |
+
+### Phase 3 Runtime Bugfix Findings
+
+| Severity | Finding | Location | Status |
+|----------|---------|----------|--------|
+| HIGH | TypeScript `CommsState` types don't match Rust JSON shapes — `mission`/`player` defined as `string \| null` but Rust serializes as objects (`MissionContext`, `PlayerInfo`); `RecipientInfo` had wrong field names (`category`, `frequency_khz`) | `coreApi.ts`, `RadioPanelView.tsx` | **Fixed** — added `MissionContext`, `PlayerInfo` interfaces, corrected `RecipientInfo` to match Rust `Recipient` struct fields |
+| HIGH | Conditional rendering `{activeTab === "x" && <View />}` unmounts hooks when tab not active — fire-and-forget Tauri events lost permanently | `App.tsx`, `VoiceHudView.tsx`, `ActionFeedbackView.tsx` | **Fixed** — lifted `useUxEvents`, `usePttSession`, `useRecognitionPartials` to App.tsx; views accept data as props |

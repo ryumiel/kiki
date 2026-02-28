@@ -48,6 +48,10 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
   - `ux_events.rs`: UX event payload types and fire-and-forget emission helpers for Tauri IPC. Payload structs mirror `contracts/ui-event-*.schema.json`.
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
+    - `core/`: Typed SDK modules wrapping all Tauri `invoke()` calls — `coreApi.ts`, `audioApi.ts`, `pttApi.ts`, `processApi.ts`, `settingsApi.ts`, `testRecognitionApi.ts`, `vrApi.ts`. No raw `invoke()` outside this directory.
+    - `hooks/`: React hooks for Tauri event subscriptions — `useUxEvents.ts` (ux-event channel), `usePttSession.ts` (ptt-session channel), `useRecognitionPartials.ts` (recognition-partial channel). Hooks are called at App.tsx level so subscriptions survive tab switches.
+    - `types/ux-events.ts`: Discriminated union types for UX events matching `contracts/ui-event-*.schema.json`.
+    - `components/views/`: Pilot-facing dashboard views — `VoiceHudView` (PTT + live transcript + recognition), `RadioPanelView` (radio grid + contact roster), `ActionFeedbackView` (tool dispatch correlation by traceId), `SystemHealthView` (process/audio/PTT polling).
     - `components/intents/`: Intent Testing UI for browsing recipient classes and testing speech recognition end-to-end.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing). VAICOM types are re-exported from `naval-aviation-core` — no local copies.
 - `jarvis-vr/`: VR runtime wrapper (VrOverlayHandle, VrOverlay, VrBridge, VrSettings).
