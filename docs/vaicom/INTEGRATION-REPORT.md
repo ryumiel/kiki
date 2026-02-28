@@ -65,7 +65,7 @@ Internal DCS relay:
 src/adapters/vaicom/
 ├── mod.rs              # Public API exports
 ├── protocol.rs         # VaicomCommand enum, StateChunk struct
-├── chunks.rs           # Typed payloads for chunks 1-11
+├── chunks.rs           # Typed payloads for chunks 1-12 (chunk 12 reserved; state assembly uses 1-11)
 ├── state.rs            # VaicomState, StateBuffer, VaicomStateListener
 ├── client.rs           # VaicomClient for sending commands
 ├── radio.rs            # VaicomRadioState, frequency handling

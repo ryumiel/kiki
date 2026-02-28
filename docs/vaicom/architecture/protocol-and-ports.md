@@ -5,7 +5,7 @@
 | Port | Protocol | Direction | Purpose |
 |------|----------|-----------|---------|
 | 33491 | UDP | Client → DCS | Commands (aicomms, RequestUpdate) |
-| 33492 | UDP | DCS → Client | State broadcast (chunks 1-12) |
+| 33492 | UDP | DCS → Client | State broadcast (chunks 1-11; chunk 12 reserved) |
 | 44111 | UDP | DCS → Client | Radio events |
 
 ## Port Ownership
@@ -30,7 +30,7 @@
          │                            │   (33334)                 │
          │                            │                           │
          │                            │  ◄─── sendupdateall() ────│
-         │                            │        (chunks 1-12)      │
+         │                            │        (chunks 1-11)      │
          │  ◄──── State Chunks ───────│                           │
          │         (33492)            │                           │
 ```
@@ -46,7 +46,7 @@ When naval-aviation-core replaces VAICOM Pro App, the flow simplifies:
          │ RequestUpdate (33491) ──────────────────────────────► │
          │                                                        │
          │ ◄──────────────────────── State Chunks (33492) ────────│
-         │                              (chunks 1-12)             │
+         │                              (chunks 1-11)             │
          │                                                        │
          │ ◄──────────────────────── Radio Events (44111) ────────│
 ```

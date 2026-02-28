@@ -41,7 +41,7 @@ On Windows, the `jarvis-vr` crate provides a Send+Sync `VrOverlayHandle` that ma
 │     Agent Service           │               │        DCS World            │
 │     (AI/Voice)              │               │        (DCS-BIOS)           │
 │                             │               │        (VAICOM Lua)         │
-│                             │               │        (DCS Lua TCP:44100)  │
+│                             │               │        (DCS Lua TCP:44100*) │
 └──────────────┬──────────────┘               └─────────────────────────────┘
                │
                ▼
@@ -55,6 +55,8 @@ Audio Streaming: WS:8080 (PTT-gated audio from Launcher to Agent)
 VR Overlay (Windows): Core → Launcher → jarvis-vr → SHM Local\\JarvisVROverlay → openxr-layer
 Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md).
 ```
+
+*`44100` is an optional DCS Lua export channel. The Core connects as a TCP client to a DCS-hosted server; comm/Jester command control over this channel is legacy and not used in current `vaicom_mode`.
 
 ---
 
@@ -112,7 +114,9 @@ DCS World                                     Jarvis App (Core Library)
 ```
 
 **Additional Data Paths:**
-- **DCS Lua TCP (port 44100)**: Bidirectional channel for mission events, comm commands, and Jester AIRIO control. See `src/adapters/dcs_lua/`.
+- **DCS Lua TCP (port 44100)**: Optional high-fidelity telemetry/events feed from a DCS export script.
+    - The Core connects as a TCP **client** to `127.0.0.1:44100` (DCS hosts the TCP server).
+    - **Legacy note**: Older iterations used this channel for comm/Jester command control; current `vaicom_mode` uses VAICOM UDP for comm automation and Jester execution.
 - **Lua Telemetry Data Flow**: 
   - **Source**: DCS Lua TCP adapter → `TelemetryPayload` (`src/adapters/dcs_lua/protocol.rs`).
   - **Path**: `WorldModel::update_from_lua_telemetry()` → `update_lua_sections()` → `ContextSnapshotV2` fields.

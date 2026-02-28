@@ -23,7 +23,7 @@ learnings, common pitfalls, and stable patterns confirmed across multiple sessio
 | 7201 | Core HTTP REST API | Client → Core |
 | 7210 | Agent Service WebSocket | Core → Agent |
 | 8080 | Agent Service Audio WebSocket | Launcher → Agent |
-| 44100 | DCS Lua TCP | Core ↔ DCS |
+| 44100 | DCS Lua TCP | Core ↔ DCS (Core connects as TCP client) |
 | 5010 | DCS-BIOS UDP multicast (239.255.50.10) | DCS → Core |
 | 33491 | VAICOM commands | Core → VAICOM |
 | 33492 | VAICOM state | VAICOM → Core |
@@ -89,10 +89,13 @@ Check Core logs first when debugging "tool not found" or silent IPC failures.
 
 ### Port Conflict Detection on Startup
 
-Core checks all required UDP/TCP ports (7200, 7201, 5010, 33491, 33492, 44100, 44111) at
-startup. If any port is unavailable, the service fails immediately with a diagnostic message
-identifying which port is blocked. Use `netstat -ano | findstr :<port>` on Windows to identify
-the conflicting process.
+- The Launcher preflights **TCP 7200** (Core WebSocket) and **TCP 7201** (Core HTTP) and fails fast if either is already bound.
+- Other ports are owned by integrations and may fail independently:
+	- DCS-BIOS binds UDP 5010 (telemetry is disabled if bind fails).
+	- VAICOM listens on UDP 33492/44111 when VAICOM mode is enabled.
+	- DCS Lua uses TCP 44100 as an outbound connection (Core is a client), so conflicts manifest as connection failures rather than bind errors.
+
+Use `netstat -ano | findstr :<port>` on Windows to identify which process is bound to a port.
 
 ## Related Docs
 

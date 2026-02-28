@@ -1,13 +1,14 @@
 > **ARCHIVED**: This document describes the original TCP-based Lua integration approach (port 44100).
-> This was superseded by VAICOM PRO UDP integration in January 2026.
+> This was superseded for comm/Jester command execution by VAICOM PRO UDP integration in January 2026.
 > See `src/adapters/vaicom/` for current implementation.
+> Note: The runtime may still use TCP `44100` as an optional telemetry/events feed (Core connects as a client); see `src/adapters/dcs_lua/`.
 > Preserved for historical context and design rationale.
 
 ---
 
 # Phase 21: DCS Lua Integration
 
-> **Status Update (January 2026)**: This custom TCP approach was superseded by VAICOM PRO UDP integration. See `src/adapters/vaicom/` for current implementation. The design below is preserved for historical context.
+> **Status Update (January 2026)**: This custom TCP command/control approach was superseded by VAICOM PRO UDP integration. See `src/adapters/vaicom/` for current implementation. The design below is preserved for historical context.
 
 > **Status:** Implemented  
 > **Priority:** Critical (foundation for all post-MVP features)  

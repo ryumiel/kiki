@@ -17,8 +17,9 @@ Historical documentation preserved for reference.
 - [Phase 24: Mission Context](phase-24-mission-context.md) - Mission state awareness
 - [Phase 25: Message Interception](phase-25-message-interception.md) - Radio message handling
 
-**Note**: These documents describe the superseded TCP-based Lua integration (port 44100).
-VAICOM PRO UDP integration (ports 33491/33492/44111) replaced this approach in January 2026.
+**Note**: These documents describe the original TCP-based Lua integration approach (port 44100) that included command/control.
+VAICOM PRO UDP integration (ports 33491/33492/44111) superseded TCP for comm/Jester command execution in January 2026.
+The runtime may still use TCP `44100` as an optional telemetry/events feed (Core connects as a client); see `src/adapters/dcs_lua/`.
 
 ## Superseded Design Documents
 

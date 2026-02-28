@@ -3,7 +3,7 @@
 Living architecture document for Jester (F-14 AI RIO) voice control integration via VAICOM PRO.
 
 **Last updated**: 2026-02-26
-**Status**: Phases 1-5 complete. Next: Phase 4 direct command expansion (discover command_defs.lua IDs).
+**Status**: Catalog-driven Jester voice control is implemented end-to-end. Next: expand direct-command coverage (discover `command_defs.lua` IDs) and refresh this document to match current code.
 
 ---
 
@@ -13,7 +13,7 @@ Living architecture document for Jester (F-14 AI RIO) voice control integration 
 
 Jester voice control is functional end-to-end: voice input flows through Vosk recognition to the Core runtime, which dispatches commands to DCS via VAICOM UDP. The system supports 22 commands covering radar, weapons, navigation, datalink, countermeasures, crew, and system categories.
 
-An architecture analysis revealed **sextuple data duplication** across six independent sources with no compile-time consistency enforcement, confirmed bugs from intent shadowing and phrase mismatches, and significant untapped capability from `command_defs.lua` direct commands. Phases 1-4 have consolidated these into `intent_definitions/Jester.json` as the single source of truth (22 intents with full execution metadata).
+An architecture analysis revealed **sextuple data duplication** across multiple independent sources with no compile-time consistency enforcement, confirmed bugs from intent shadowing and phrase mismatches, and significant untapped capability from `command_defs.lua` direct commands. The current implementation consolidates intent definitions into `intent_definitions/Jester.json` as the primary source of truth (22 intents with execution metadata).
 
 ### Target State
 
