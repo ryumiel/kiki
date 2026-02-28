@@ -76,7 +76,7 @@ pub(super) struct ActiveSession {
     pub total_chunks: u32,
     /// Number of chunks where `push_audio` returned an error.
     pub dropped_chunks: u32,
-    /// Number of 16 kHz chunks lost at the cpal drain thread `try_send` boundary.
+    /// Number of 24 kHz chunks lost at the drain thread `try_send` boundary.
     pub dropped_capture_chunks: u32,
     /// Number of 16 kHz chunks lost at the cpal drain thread 16 kHz `try_send` boundary.
     pub dropped_16k_capture_chunks: u32,
