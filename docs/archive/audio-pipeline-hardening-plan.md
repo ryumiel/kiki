@@ -1,7 +1,7 @@
 
 # Audio Pipeline Hardening Plan
 
-> **Source:** [Intent Recognition & Audio Pipeline — Final Review](../design/intent-audio-pipeline-review.md), §6 Action Items
+> **Source:** [Intent Recognition & Audio Pipeline — Final Review](intent-audio-pipeline-review.md), §6 Action Items
 > **Created:** 2026-02-28
 > **Last reviewed:** 2026-03-01 (architect + critic, R2)
 
@@ -23,7 +23,7 @@ documentation, prefix extraction, VAD parameterization).
 
 ### 1.1 Handle `AudioCapture::start()` failure in event_loop.rs
 
-**Source:** [Review §5.2, Item #4](../design/intent-audio-pipeline-review.md#52-error-recovery-gaps)
+**Source:** [Review §5.2, Item #4](intent-audio-pipeline-review.md#52-error-recovery-gaps)
 
 In [event_loop.rs L148–164](../../src/ui-desktop/ptt/event_loop.rs#L148-L164),
 when `ctx.audio_capture.start(None)` returns `Err`, the function logs a warning
@@ -67,7 +67,7 @@ feedback; the session times out with garbage results.
 
 ### 1.2 Fix `BridgeClient` chunk receiver abort panic
 
-**Source:** [Review §5.2.1](../design/intent-audio-pipeline-review.md#521-confirmed-crash-chunk-receiver-already-taken-streamrs394)
+**Source:** [Review §5.2.1](intent-audio-pipeline-review.md#521-confirmed-crash-chunk-receiver-already-taken-streamrs394)
 
 **Root cause:** `stop_capture()` at [stream.rs L472](../../src/ui-desktop/bridge/stream.rs#L472)
 calls `handle.abort()` on the producer task. This kills the task before
@@ -168,7 +168,7 @@ without recreating the signal.
 
 ### 2.1 Extract `AudioSource` trait from `AudioCapture`
 
-**Source:** [Review §6, Item #2](../design/intent-audio-pipeline-review.md#tier-1--high-impact-address-now)
+**Source:** [Review §6, Item #2](intent-audio-pipeline-review.md#tier-1--high-impact-address-now)
 
 `AudioCapture` in [capture.rs](../../src/ui-desktop/audio/capture.rs) directly
 creates CPAL streams, SPSC rings, and drain threads. There is no abstraction
@@ -368,7 +368,7 @@ This replaces the "manual test" verification from Phase 1.
 
 ### 4.1 Extract orchestrator tests into `orchestrator_tests.rs`
 
-**Source:** [Review §6, Item #5](../design/intent-audio-pipeline-review.md#tier-2--valuable-schedule-soon)
+**Source:** [Review §6, Item #5](intent-audio-pipeline-review.md#tier-2--valuable-schedule-soon)
 
 Move the `#[cfg(test)] mod tests` block (lines ~429–1514, ~1,085 lines, 33
 test functions) from [orchestrator.rs](../../src/core/speech/orchestrator.rs#L429)
@@ -392,7 +392,7 @@ tests pass.
 
 ### 4.2 Document single-threaded runtime invariant
 
-**Source:** [Review §5.6](../design/intent-audio-pipeline-review.md#56-single-threaded-runtime-invariant)
+**Source:** [Review §5.6](intent-audio-pipeline-review.md#56-single-threaded-runtime-invariant)
 
 The `tokio::select!` correctness in `run_actor()` at
 [actor.rs L286](../../src/core/speech/actor.rs#L286) depends on
@@ -431,7 +431,7 @@ check is unnecessary.
 
 ### 4.3 Extract prefix resolution into `prefix_resolver.rs`
 
-**Source:** [Review §6, Item #7](../design/intent-audio-pipeline-review.md#tier-2--valuable-schedule-soon)
+**Source:** [Review §6, Item #7](intent-audio-pipeline-review.md#tier-2--valuable-schedule-soon)
 
 Extract the most edge-case-prone helpers from
 [radio_session.rs](../../src/core/speech/radio_session.rs) into a new
@@ -466,7 +466,7 @@ moving.
 
 ### 4.4 Parameterize VAD thresholds
 
-**Source:** [Review §5.4](../design/intent-audio-pipeline-review.md#54-vad-robustness)
+**Source:** [Review §5.4](intent-audio-pipeline-review.md#54-vad-robustness)
 
 `VadState` in [vad.rs](../../src/core/speech/vad.rs) has hardcoded defaults:
 `ema_factor=4.0`, `hangover_chunks=3`, `alpha=0.05`, `min_threshold=100.0`.

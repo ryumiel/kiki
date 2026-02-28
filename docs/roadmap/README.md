@@ -107,6 +107,19 @@ _No active work items._
 
 ## Recently Completed
 
+### Audio Pipeline Hardening — Complete
+
+Four-phase hardening of the intent recognition and audio pipeline based on a consolidated
+architect + critic review. Fixed two confirmed production bugs (BridgeClient chunk receiver
+abort panic, silent audio capture failure), extracted `AudioSource` trait for deterministic
+integration testing, added automated PTT event loop test coverage (13 test cases), and applied
+housekeeping (orchestrator test extraction, single-threaded runtime invariant documentation,
+prefix resolver extraction, VAD config parameterisation).
+
+Archived documents:
+- [Audio Pipeline Hardening Plan](../archive/audio-pipeline-hardening-plan.md) — implementation plan
+- [Intent Recognition & Audio Pipeline Review](../archive/intent-audio-pipeline-review.md) — original review
+
 ### UI Pipeline (Phases 1–4) — Complete
 
 Full observability and testability pipeline from Rust backend through React frontend to VR overlays.
