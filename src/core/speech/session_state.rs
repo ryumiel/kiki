@@ -5,11 +5,30 @@
 
 use std::time::Instant;
 
+use log::trace;
+
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::audio_buffer::AudioDualBuffer;
 use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::vad::VadState;
-use crate::core::speech::{FallbackContext, RecipientClass, SessionHandle};
+use crate::core::speech::{AudioChunk, FallbackContext, RecipientClass, SessionHandle};
+
+/// How many 16 kHz audio chunks to accumulate before polling for a partial result.
+pub(super) const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
+
+/// Result of ingesting audio into an active session.
+pub(super) struct IngestResult {
+    /// Voiced 16 kHz chunks that should be forwarded to the recognizer backend.
+    pub chunks_to_push: Vec<AudioChunk>,
+    /// Whether the partial-result poll interval has been reached.
+    pub should_poll_partial: bool,
+}
+
+/// Returns elapsed milliseconds since `start` as a monotonic duration.
+/// Used for internal timing of partial-result polling and grammar stabilisation.
+pub(super) fn elapsed_ms(start: &Instant) -> u64 {
+    start.elapsed().as_millis() as u64
+}
 
 /// Tracks which stage of the two-stage recognition flow we are in.
 #[derive(Debug)]
@@ -118,6 +137,84 @@ impl ActiveSession {
     #[allow(dead_code)]
     pub fn stage_mut(&mut self) -> &mut RecognitionStage {
         &mut self.stage
+    }
+
+    /// Ingest a 24 kHz audio chunk: buffer, downsample, run VAD, and collect
+    /// voiced 16 kHz chunks for the recognizer backend.
+    ///
+    /// Returns an [`IngestResult`] describing which chunks should be forwarded
+    /// to the backend and whether the partial-poll interval has been reached.
+    pub(super) fn ingest_audio(
+        &mut self,
+        samples: &[i16],
+        session_start: Instant,
+    ) -> IngestResult {
+        // push_chunk_24k ALWAYS runs — preserves full audio for fallback.
+        self.audio_buffer.push_chunk_24k(samples);
+
+        let mut chunks_to_push = Vec::new();
+
+        for samples_16k in self.audio_buffer.take_16k_chunks() {
+            if samples_16k.is_empty() {
+                continue;
+            }
+
+            self.total_chunks += 1;
+            let vad_decision = self.vad_state.process(&samples_16k);
+            if vad_decision.is_silence {
+                trace!(
+                    "[speech::vad] chunk skipped: rms={:.1} threshold={:.1}",
+                    vad_decision.rms,
+                    self.vad_state.current_threshold(),
+                );
+                self.consecutive_silent_chunks += 1;
+                self.total_silent_chunks += 1;
+                // Skip push_audio AND chunks_since_poll increment for silent chunks.
+                continue;
+            }
+            // Reset consecutive silence counter on voiced chunk.
+            self.consecutive_silent_chunks = 0;
+
+            chunks_to_push.push(AudioChunk {
+                samples: samples_16k,
+                timestamp_ms: elapsed_ms(&session_start),
+            });
+
+            self.chunks_since_poll += 1;
+        }
+
+        // Poll for partial results every PARTIAL_POLL_INTERVAL_CHUNKS chunks,
+        // but only in Command or AwaitingSwap stage (not after grammar swap).
+        let should_poll = self.chunks_since_poll >= PARTIAL_POLL_INTERVAL_CHUNKS;
+        let should_check_partial = matches!(
+            self.stage,
+            RecognitionStage::Command | RecognitionStage::AwaitingSwap { .. }
+        );
+
+        let should_poll_partial = if should_poll && should_check_partial {
+            self.chunks_since_poll = 0;
+            true
+        } else {
+            false
+        };
+
+        IngestResult {
+            chunks_to_push,
+            should_poll_partial,
+        }
+    }
+
+    /// Increment the partial-poll counter and evaluate the partial transcript
+    /// for a stage transition. Combines the poll-count bookkeeping with the
+    /// pure `evaluate_partial` logic.
+    pub(super) fn evaluate_and_advance(
+        &mut self,
+        partial_text: &str,
+        catalog: &IntentCatalog,
+        now_ms: u64,
+    ) -> StageAction {
+        self.partial_poll_count += 1;
+        self.evaluate_partial(partial_text, catalog, now_ms)
     }
 
     /// Given a partial transcript, determine what stage transition (if any) is needed.

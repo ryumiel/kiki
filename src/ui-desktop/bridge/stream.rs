@@ -390,8 +390,10 @@ impl BridgeClient {
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
             log::info!("[Bridge:sid={session_id}] Audio producer started");
+            let mut chunk_rx = audio_capture.take_chunk_receiver()
+                .expect("chunk receiver already taken");
             while streaming.load(Ordering::SeqCst) {
-                let chunk = audio_capture.recv_chunk().await;
+                let chunk = chunk_rx.recv().await;
 
                 let Some(audio_chunk) = chunk else {
                     break;
@@ -422,6 +424,7 @@ impl BridgeClient {
                     }
                 }
             }
+            audio_capture.return_chunk_receiver(chunk_rx);
             log::info!("[Bridge:sid={session_id}] Audio producer exited");
         })
     }

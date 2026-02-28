@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use log::{error, trace, warn};
+use log::{error, warn};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -10,9 +10,7 @@ use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::recipient_resolver::RecipientResolver;
 use crate::core::speech::universal_resolver::UniversalResolver;
-use crate::core::speech::{
-    AudioChunk, RecipientClass, RecognizerBackend, SessionConfig,
-};
+use crate::core::speech::{RecipientClass, RecognizerBackend, SessionConfig};
 // Re-imported for test visibility (tests use `super::*`).
 #[cfg(test)]
 use crate::core::speech::{RecognitionOutcome, SessionHandle};
@@ -41,16 +39,13 @@ pub enum SessionMode {
     },
 }
 
-/// How many 16 kHz audio chunks to accumulate before polling for a partial result.
-const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
-
 pub use super::{FallbackRequest, RecognitionResult};
 
 
 use super::fallback_router::FallbackRouter;
 use super::finalizer::SessionFinalizer;
 use super::metrics::{SessionMetrics, SessionOutcome};
-use super::session_state::{ActiveSession, RecognitionStage, StageAction};
+use super::session_state::{elapsed_ms, ActiveSession, RecognitionStage, StageAction};
 
 pub struct RecognitionOrchestrator {
     catalog: Arc<IntentCatalog>,
@@ -203,60 +198,27 @@ impl RecognitionOrchestrator {
         let Some(session) = self.active_session.as_mut() else {
             return;
         };
-
         if samples.is_empty() {
             return;
         }
 
         let session_start = self.session_start_instant.unwrap_or_else(Instant::now);
+        let ingest = session.ingest_audio(samples, session_start);
 
-        // push_chunk_24k ALWAYS runs — preserves full audio for fallback.
-        session.audio_buffer.push_chunk_24k(samples);
-
-        for samples_16k in session.audio_buffer.take_16k_chunks() {
-            if samples_16k.is_empty() {
-                continue;
-            }
-
-            session.total_chunks += 1;
-            let vad_decision = session.vad_state.process(&samples_16k);
-            if vad_decision.is_silence {
-                trace!(
-                    "[speech::vad] chunk skipped: rms={:.1} threshold={:.1}",
-                    vad_decision.rms,
-                    session.vad_state.current_threshold(),
-                );
-                session.consecutive_silent_chunks += 1;
-                session.total_silent_chunks += 1;
-                // Skip push_audio AND chunks_since_poll increment for silent chunks.
-                continue;
-            }
-            // Reset consecutive silence counter on voiced chunk.
-            session.consecutive_silent_chunks = 0;
-
-            let chunk = AudioChunk {
-                samples: samples_16k,
-                timestamp_ms: elapsed_ms(&session_start),
-            };
-
-            if let Err(err) = self.backend.push_audio(&session.handle, &chunk) {
+        // Forward voiced chunks to the recognizer backend.
+        // The mutable borrow of active_session from ingest_audio is released;
+        // re-borrow active_session and backend separately for push_audio.
+        for chunk in &ingest.chunks_to_push {
+            if let Err(err) = self.backend.push_audio(
+                &self.active_session.as_ref().unwrap().handle,
+                chunk,
+            ) {
                 error!("[speech::orchestrator] push_audio failed: {err}");
-                session.dropped_chunks += 1;
+                self.active_session.as_mut().unwrap().dropped_chunks += 1;
             }
-
-            session.chunks_since_poll += 1;
         }
 
-        // Poll for partial results every PARTIAL_POLL_INTERVAL_CHUNKS chunks,
-        // but only in Command or AwaitingSwap stage (not after grammar has already been swapped).
-        let should_poll = session.chunks_since_poll >= PARTIAL_POLL_INTERVAL_CHUNKS;
-        let should_check_partial = matches!(
-            session.stage,
-            RecognitionStage::Command | RecognitionStage::AwaitingSwap { .. }
-        );
-
-        if should_poll && should_check_partial {
-            session.chunks_since_poll = 0;
+        if ingest.should_poll_partial {
             self.check_partial_result().await;
         }
     }
@@ -382,17 +344,18 @@ impl RecognitionOrchestrator {
     async fn check_partial_result(&mut self) {
         let session_start = self.session_start_instant.unwrap_or_else(Instant::now);
 
-        let Some(session) = self.active_session.as_mut() else {
-            return;
-        };
-
-        if session.swap_attempted {
+        // Guard: no session or swap already attempted.
+        let swap_attempted = self
+            .active_session
+            .as_ref()
+            .is_none_or(|s| s.swap_attempted);
+        if swap_attempted {
             return;
         }
 
-        session.partial_poll_count += 1;
-
-        let partial = match self.backend.partial_result(&session.handle).await {
+        // Borrow backend + session handle to get the partial result.
+        let handle = self.active_session.as_ref().unwrap().handle;
+        let partial = match self.backend.partial_result(&handle).await {
             Ok(text) => text,
             Err(err) => {
                 warn!("[speech::orchestrator] partial_result failed: {err}");
@@ -408,29 +371,43 @@ impl RecognitionOrchestrator {
 
         let partial_lower = partial.to_lowercase();
         let now = elapsed_ms(&session_start);
-        let action = session.evaluate_partial(&partial_lower, &self.catalog, now);
+
+        // Evaluate and advance — borrows active_session mutably.
+        let action = {
+            let session = self.active_session.as_mut().unwrap();
+            session.evaluate_and_advance(&partial_lower, &self.catalog, now)
+        };
 
         match action {
             StageAction::None => {}
             StageAction::EnterAwaitingSwap { intent_id } => {
+                let session = self.active_session.as_mut().unwrap();
                 session.stage = RecognitionStage::AwaitingSwap {
                     intent_id,
                     detected_at_ms: now,
                 };
             }
             StageAction::SwapGrammar { intent_id } => {
-                let swap_result = match self.grammar_manager.get_parameter_grammar_json(&intent_id) {
-                    Some(json) => self.backend.swap_grammar(&session.handle, json).await
-                        .map_err(|e| {
-                            warn!("[speech::orchestrator] swap_grammar failed: {e}; continuing with normal flow");
-                            e
-                        }),
-                    None => {
-                        warn!("[speech::orchestrator] no parameter grammar for intent {intent_id}; continuing with normal flow");
-                        Err(format!("no parameter grammar for {intent_id}"))
-                    }
-                };
-                session.apply_swap_result(intent_id, swap_result);
+                let handle = self.active_session.as_ref().unwrap().handle;
+                let swap_result =
+                    match self.grammar_manager.get_parameter_grammar_json(&intent_id) {
+                        Some(json) => self
+                            .backend
+                            .swap_grammar(&handle, json)
+                            .await
+                            .map_err(|e| {
+                                warn!("[speech::orchestrator] swap_grammar failed: {e}; continuing with normal flow");
+                                e
+                            }),
+                        None => {
+                            warn!("[speech::orchestrator] no parameter grammar for intent {intent_id}; continuing with normal flow");
+                            Err(format!("no parameter grammar for {intent_id}"))
+                        }
+                    };
+                self.active_session
+                    .as_mut()
+                    .unwrap()
+                    .apply_swap_result(intent_id, swap_result);
             }
         }
     }
@@ -445,12 +422,6 @@ impl RecognitionOrchestrator {
             warn!("[speech::orchestrator] failed to drop stale session: {err}");
         }
     }
-}
-
-/// Returns elapsed milliseconds since `start` as a monotonic duration.
-/// Used for internal timing of partial-result polling and grammar stabilisation.
-fn elapsed_ms(start: &Instant) -> u64 {
-    start.elapsed().as_millis() as u64
 }
 
 #[cfg(test)]

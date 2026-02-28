@@ -11,7 +11,7 @@ use rubato::{
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex as TokioMutex};
+use tokio::sync::mpsc;
 
 pub const CHUNK_SAMPLES: usize = 480;
 pub const TARGET_SAMPLE_RATE: u32 = 24000;
@@ -302,7 +302,7 @@ pub struct AudioCapture {
     ptt_active: Arc<AtomicBool>,
     rms_level: Arc<AtomicU32>,
     chunk_tx: mpsc::Sender<Vec<i16>>,
-    chunk_rx: TokioMutex<mpsc::Receiver<Vec<i16>>>,
+    chunk_rx: std::sync::Mutex<Option<mpsc::Receiver<Vec<i16>>>>,
     chunk_accumulator: Arc<Mutex<Vec<i16>>>,
     current_device: Mutex<Option<String>>,
     error_flag: Arc<AtomicBool>,
@@ -330,7 +330,7 @@ impl AudioCapture {
             ptt_active: Arc::new(AtomicBool::new(false)),
             rms_level: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             chunk_tx,
-            chunk_rx: TokioMutex::new(chunk_rx),
+            chunk_rx: std::sync::Mutex::new(Some(chunk_rx)),
             chunk_accumulator: Arc::new(Mutex::new(Vec::with_capacity(CHUNK_SAMPLES))),
             current_device: Mutex::new(None),
             error_flag: Arc::new(AtomicBool::new(false)),
@@ -384,6 +384,96 @@ impl AudioCapture {
         let raw_rb = HeapRb::<f32>::new(12000);
         let (mut raw_producer, raw_consumer) = raw_rb.split();
 
+        // Drain thread: resamples raw f32 frames from the SPSC buffer, feeds the
+        // preroll ring buffer, and accumulates recognition chunks while PTT is active.
+        // The stop flag allows clean shutdown from stop().
+        //
+        // Spawned before build_input_stream so we can capture its Thread handle
+        // into the CPAL callback for zero-cost unpark wakeups.
+        self.drain_stop.store(false, Ordering::Release);
+        // Reset per-session drop counters.
+        self.dropped_spsc_samples.store(0, Ordering::Relaxed);
+        self.dropped_drain_chunks.store(0, Ordering::Relaxed);
+
+        // sync_channel(0) rendezvous: the drain thread sends its handle exactly
+        // once at startup, then this channel is dropped.
+        let (drain_thread_tx, drain_thread_rx) =
+            std::sync::mpsc::sync_channel::<std::thread::Thread>(0);
+
+        let drain_handle = {
+            let drain_resampler = resampler_arc.clone();
+            let drain_rb = ring_buffer.clone();
+            let drain_acc = chunk_accumulator.clone();
+            let drain_ptt = ptt_active.clone();
+            let drain_tx = chunk_tx.clone();
+            let drain_drop_counter = self.dropped_drain_chunks.clone();
+            let stop_flag = self.drain_stop.clone();
+            let mut consumer = raw_consumer;
+
+            thread::Builder::new()
+                .name("audio-drain".to_string())
+                .spawn(move || {
+                    // Publish our thread handle so the CPAL callback can unpark us.
+                    let _ = drain_thread_tx.send(thread::current());
+
+                    let mut raw_buf: Vec<f32> = Vec::with_capacity(4096);
+                    loop {
+                        if stop_flag.load(Ordering::Acquire) {
+                            break;
+                        }
+
+                        raw_buf.clear();
+                        while let Some(sample) = consumer.try_pop() {
+                            raw_buf.push(sample);
+                        }
+
+                        if raw_buf.is_empty() {
+                            // Park with a timeout so we still wake periodically even
+                            // if an unpark is missed.  The CPAL callback calls unpark()
+                            // after pushing samples, giving sub-millisecond wake latency
+                            // under normal conditions.
+                            thread::park_timeout(Duration::from_millis(5));
+                            continue;
+                        }
+
+                        let resampled = drain_resampler.lock().process_samples(&raw_buf);
+
+                        {
+                            let mut rb = drain_rb.lock();
+                            for &sample in &resampled {
+                                let _ = rb.push_overwrite(sample);
+                            }
+                        }
+
+                        if drain_ptt.load(Ordering::Acquire) {
+                            let mut acc = drain_acc.lock();
+                            for &sample in &resampled {
+                                acc.push(sample);
+                                if acc.len() >= CHUNK_SAMPLES {
+                                    let chunk = acc.clone();
+                                    acc.clear();
+                                    if drain_tx.try_send(chunk).is_err() {
+                                        drain_drop_counter.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
+                            }
+                        } else {
+                            let mut acc = drain_acc.lock();
+                            if !acc.is_empty() {
+                                acc.clear();
+                            }
+                        }
+                    }
+                })
+                .expect("failed to spawn audio drain thread")
+        };
+
+        // Block until the drain thread publishes its handle (rendezvous channel).
+        let drain_thread_handle =
+            Arc::new(drain_thread_rx.recv().expect("drain thread handle"));
+
+        *self.drain_thread.lock() = Some(drain_handle);
+
         let stream = device.build_input_stream(
             &config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
@@ -396,6 +486,11 @@ impl AudioCapture {
                         spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
                     }
                 }
+
+                // Wake the drain thread immediately so it processes the new
+                // samples without waiting for the park_timeout to expire.
+                // Thread::unpark() is lock-free and a no-op if not parked.
+                drain_thread_handle.unpark();
             },
             move |err| {
                 eprintln!("Audio input stream error: {}", err);
@@ -404,72 +499,6 @@ impl AudioCapture {
             },
             None,
         )?;
-
-        // Drain thread: resamples raw f32 frames from the SPSC buffer, feeds the
-        // preroll ring buffer, and accumulates recognition chunks while PTT is active.
-        // The stop flag allows clean shutdown from stop().
-        self.drain_stop.store(false, Ordering::Release);
-        // Reset per-session drop counters.
-        self.dropped_spsc_samples.store(0, Ordering::Relaxed);
-        self.dropped_drain_chunks.store(0, Ordering::Relaxed);
-        let drain_handle = {
-            let drain_resampler = resampler_arc.clone();
-            let drain_rb = ring_buffer.clone();
-            let drain_acc = chunk_accumulator.clone();
-            let drain_ptt = ptt_active.clone();
-            let drain_tx = chunk_tx.clone();
-            let drain_drop_counter = self.dropped_drain_chunks.clone();
-            let stop_flag = self.drain_stop.clone();
-            let mut consumer = raw_consumer;
-
-            thread::spawn(move || {
-                let mut raw_buf: Vec<f32> = Vec::with_capacity(4096);
-                loop {
-                    if stop_flag.load(Ordering::Acquire) {
-                        break;
-                    }
-
-                    raw_buf.clear();
-                    while let Some(sample) = consumer.try_pop() {
-                        raw_buf.push(sample);
-                    }
-
-                    if raw_buf.is_empty() {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-
-                    let resampled = drain_resampler.lock().process_samples(&raw_buf);
-
-                    {
-                        let mut rb = drain_rb.lock();
-                        for &sample in &resampled {
-                            let _ = rb.push_overwrite(sample);
-                        }
-                    }
-
-                    if drain_ptt.load(Ordering::Acquire) {
-                        let mut acc = drain_acc.lock();
-                        for &sample in &resampled {
-                            acc.push(sample);
-                            if acc.len() >= CHUNK_SAMPLES {
-                                let chunk = acc.clone();
-                                acc.clear();
-                                if drain_tx.try_send(chunk).is_err() {
-                                    drain_drop_counter.fetch_add(1, Ordering::Relaxed);
-                                }
-                            }
-                        }
-                    } else {
-                        let mut acc = drain_acc.lock();
-                        if !acc.is_empty() {
-                            acc.clear();
-                        }
-                    }
-                }
-            })
-        };
-        *self.drain_thread.lock() = Some(drain_handle);
 
         stream.play()?;
         *self.stream.lock() = Some(stream);
@@ -514,15 +543,22 @@ impl AudioCapture {
         self.ptt_active.clone()
     }
 
-    pub async fn recv_chunk(&self) -> Option<Vec<i16>> {
-        self.chunk_rx.lock().await.recv().await
+    /// Take ownership of the audio chunk receiver. Returns `None` if already taken.
+    /// Caller must return it via `return_chunk_receiver` when done.
+    pub fn take_chunk_receiver(&self) -> Option<mpsc::Receiver<Vec<i16>>> {
+        self.chunk_rx.lock().unwrap().take()
+    }
+
+    /// Return the audio chunk receiver after use.
+    pub fn return_chunk_receiver(&self, rx: mpsc::Receiver<Vec<i16>>) {
+        *self.chunk_rx.lock().unwrap() = Some(rx);
     }
 
     /// Drain any pending audio chunks from the channel without processing.
-    #[allow(dead_code)]
-    pub async fn drain_pending_chunks(&self) {
-        let mut rx = self.chunk_rx.lock().await;
-        while rx.try_recv().is_ok() {}
+    pub fn drain_pending_chunks(&self) {
+        if let Some(ref mut rx) = *self.chunk_rx.lock().unwrap() {
+            while rx.try_recv().is_ok() {}
+        }
     }
 
     pub fn on_ptt_press(&self) -> Vec<i16> {

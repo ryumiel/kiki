@@ -96,13 +96,15 @@ pub async fn start_test_recognition(
     let speech_handle_for_audio = state.speech_handle.clone();
     tauri::async_runtime::spawn(async move {
             log::info!("[TestRecognition:gen={generation}] Audio producer started");
+            let mut chunk_rx = audio_capture_for_test.take_chunk_receiver()
+                .expect("chunk receiver already taken");
             let mut chunk_count: u64 = 0;
             loop {
                 if generation_ref.load(Ordering::SeqCst) != generation {
                     log::info!("[TestRecognition:gen={generation}] Superseded by newer session, exiting after {chunk_count} chunks");
                     break;
                 }
-                let chunk = audio_capture_for_test.recv_chunk().await;
+                let chunk = chunk_rx.recv().await;
                 let Some(audio_chunk) = chunk else {
                     log::info!("[TestRecognition:gen={generation}] Channel closed after {chunk_count} chunks");
                     break;
@@ -116,6 +118,7 @@ pub async fn start_test_recognition(
                 }
                 let _ = speech_handle_for_audio.push_audio_chunk_24k(&audio_chunk);
             }
+            audio_capture_for_test.return_chunk_receiver(chunk_rx);
             log::info!("[TestRecognition:gen={generation}] Audio producer exited (total chunks: {chunk_count})");
     });
 

@@ -146,7 +146,7 @@ async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot) {
         "[{}] PTT Pressed: draining pending chunks...",
         utc_timestamp_ms()
     );
-    ctx.audio_capture.drain_pending_chunks().await;
+    ctx.audio_capture.drain_pending_chunks();
     log::debug!(
         "[{}] PTT Pressed: drain complete, capturing preroll",
         utc_timestamp_ms()
