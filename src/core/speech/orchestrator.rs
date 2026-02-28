@@ -125,7 +125,7 @@ impl RecognitionOrchestrator {
     /// - [`SessionMode::Universal`] – universal grammar; recipient resolved from transcript.
     /// - [`SessionMode::Structured`] – caller-supplied dynamic grammar with a
     ///   [`CommandParserConfig`] for recipient/sender prefix resolution.
-    pub async fn on_ptt_start_async(&mut self, mode: SessionMode) -> Result<(), String> {
+    pub async fn on_ptt_start_async(&mut self, mode: SessionMode) -> Result<String, String> {
         match mode {
             SessionMode::PerClass {
                 recipient_class,
@@ -170,7 +170,7 @@ impl RecognitionOrchestrator {
         universal_mode: bool,
         parser_config: Option<CommandParserConfig>,
         require_explicit_recipient: bool,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         self.last_partial_text = None;
         self.drop_active_session().await;
 
@@ -183,7 +183,7 @@ impl RecognitionOrchestrator {
 
         self.active_session = Some(ActiveSession::new(
             handle,
-            session_id,
+            session_id.clone(),
             recipient_class,
             universal_mode,
             parser_config,
@@ -191,7 +191,7 @@ impl RecognitionOrchestrator {
         ));
         self.session_start_instant = Some(Instant::now());
 
-        Ok(())
+        Ok(session_id)
     }
 
     /// Handle 24 kHz audio in dual-path mode: store in fallback ring buffer only.
@@ -282,16 +282,15 @@ impl RecognitionOrchestrator {
         let result = match stage {
             RecognitionStage::AwaitingSwap { .. } | RecognitionStage::Command => {
                 // PTT released in Command or before stabilisation — normal flow.
+                let mut fin = crate::core::speech::finalizer::FinalizationContext {
+                    audio_buffer,
+                    universal_mode,
+                    parser_config,
+                    require_explicit_recipient,
+                    session_id,
+                };
                 finalizer
-                    .finalize_command_session(
-                        handle,
-                        context,
-                        &mut audio_buffer,
-                        universal_mode,
-                        parser_config,
-                        require_explicit_recipient,
-                        session_id,
-                    )
+                    .finalize_command_session(handle, context, &mut fin)
                     .await
             }
             RecognitionStage::Parameter { intent_id } => {
@@ -460,6 +459,7 @@ mod tests {
                 recipient_class,
                 grammar_json,
             }))
+            .map(|_| ())
         }
 
         fn on_ptt_start_universal(
@@ -467,6 +467,7 @@ mod tests {
             fallback_class: RecipientClass,
         ) -> Result<(), String> {
             run_async(self.on_ptt_start_async(SessionMode::Universal { fallback_class }))
+                .map(|_| ())
         }
 
         fn on_audio_24k_only(&mut self, samples: &[i16]) {

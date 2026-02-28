@@ -490,12 +490,13 @@ async fn transcripts_handler(
             let category_filter = match query.category.as_deref() {
                 Some("in_game" | "ingame") => Some(TranscriptCategory::InGame),
                 Some("agent") => Some(TranscriptCategory::Agent),
+                Some("local_recognition") => Some(TranscriptCategory::LocalRecognition),
                 Some("all") | None => None,
                 Some(unknown) => {
                     return error_response(
                         StatusCode::BAD_REQUEST,
                         "INVALID_CATEGORY",
-                        "Valid categories: in_game, agent, all",
+                        "Valid categories: in_game, agent, local_recognition, all",
                         Value::String(unknown.to_string()),
                     );
                 }
@@ -523,6 +524,7 @@ async fn transcripts_handler(
             let cat = match e.category {
                 TranscriptCategory::InGame => "in_game",
                 TranscriptCategory::Agent => "agent",
+                TranscriptCategory::LocalRecognition => "local_recognition",
             };
             TranscriptEntryResponse {
                 text: e.text,

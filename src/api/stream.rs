@@ -392,9 +392,11 @@ impl StreamBroadcaster {
         }
     }
 
-    pub fn emit_event(&self, event_type: &str, event_data: Value, world_model: &WorldModel) {
+    pub fn emit_event(&self, kind: &str, event_data: Value, world_model: &WorldModel) {
         let mut payload = event_data;
-        payload["eventType"] = Value::String(event_type.to_string());
+        payload["kind"] = Value::String(kind.to_string());
+        // Backward compatibility: keep eventType alongside kind
+        payload["eventType"] = Value::String(kind.to_string());
         if payload.get("observedAt").is_none() {
             payload["observedAt"] = Value::String(utc_now_iso8601());
         }
@@ -925,6 +927,32 @@ mod tests {
         drop(registrations.pop());
 
         assert!(broadcaster.try_register_client(None, Vec::new()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn emit_event_injects_kind_into_payload() {
+        let broadcaster = StreamBroadcaster::new();
+        let world_model = WorldModel::default();
+        let mut rx = broadcaster.subscribe();
+
+        broadcaster.emit_event(
+            "test_kind",
+            serde_json::json!({ "extra": "data" }),
+            &world_model,
+        );
+
+        let frame = rx.try_recv().expect("frame should be broadcast");
+        assert_eq!(
+            frame.payload["kind"],
+            serde_json::Value::String("test_kind".to_string()),
+            "payload.kind must match the passed kind"
+        );
+        assert_eq!(
+            frame.payload["eventType"],
+            serde_json::Value::String("test_kind".to_string()),
+            "payload.eventType must be preserved for backward compat"
+        );
+        assert_eq!(frame.lane_type, "event");
     }
 
     #[test]

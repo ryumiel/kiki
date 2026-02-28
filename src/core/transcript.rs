@@ -1,25 +1,35 @@
 use std::collections::VecDeque;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TRANSCRIPT_CAPACITY: usize = 500;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptCategory {
     /// In-game radio message from VAICOM RadioEvent
     InGame,
     /// Agent voice orchestration transcript
     Agent,
+    /// Local Vosk speech recognition result
+    LocalRecognition,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranscriptEntry {
     pub text: String,
     pub speaker: Option<String>,
     pub category: TranscriptCategory,
     pub timestamp: u64,
     pub is_final: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient_class: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intent_id: Option<String>,
 }
 
 /// Ring buffer with bounded capacity. Evicts oldest entry on push when full.
@@ -81,6 +91,10 @@ mod tests {
             category,
             timestamp,
             is_final: Some(true),
+            confidence: None,
+            recipient_class: None,
+            session_id: None,
+            intent_id: None,
         }
     }
 
@@ -193,6 +207,10 @@ mod tests {
             category: TranscriptCategory::InGame,
             timestamp: 1700000000,
             is_final: None,
+            confidence: None,
+            recipient_class: None,
+            session_id: None,
+            intent_id: None,
         });
 
         let json = serde_json::to_value(&buf).unwrap();
@@ -201,5 +219,94 @@ mod tests {
         assert_eq!(entries[0]["category"], "in_game");
         assert_eq!(entries[0]["text"], "Check in");
         assert_eq!(entries[0]["speaker"], "Viper 1-1");
+    }
+
+    #[test]
+    fn local_recognition_category_serializes_correctly() {
+        let entry = TranscriptEntry {
+            text: "gear down".to_string(),
+            speaker: None,
+            category: TranscriptCategory::LocalRecognition,
+            timestamp: 1700000001,
+            is_final: Some(true),
+            confidence: None,
+            recipient_class: None,
+            session_id: None,
+            intent_id: None,
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["category"], "local_recognition");
+    }
+
+    #[test]
+    fn optional_fields_absent_from_json_when_none() {
+        let entry = TranscriptEntry {
+            text: "gear down".to_string(),
+            speaker: None,
+            category: TranscriptCategory::LocalRecognition,
+            timestamp: 1700000002,
+            is_final: Some(true),
+            confidence: None,
+            recipient_class: None,
+            session_id: None,
+            intent_id: None,
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert!(!json.as_object().unwrap().contains_key("confidence"));
+        assert!(!json.as_object().unwrap().contains_key("recipient_class"));
+        assert!(!json.as_object().unwrap().contains_key("session_id"));
+        assert!(!json.as_object().unwrap().contains_key("intent_id"));
+    }
+
+    #[test]
+    fn optional_fields_present_in_json_when_set() {
+        let entry = TranscriptEntry {
+            text: "gear down".to_string(),
+            speaker: None,
+            category: TranscriptCategory::LocalRecognition,
+            timestamp: 1700000003,
+            is_final: Some(true),
+            confidence: Some(0.95),
+            recipient_class: Some("gear".to_string()),
+            session_id: Some("sess-abc".to_string()),
+            intent_id: Some("gear_down".to_string()),
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert!((json["confidence"].as_f64().unwrap() - 0.95_f64).abs() < 1e-5);
+        assert_eq!(json["recipient_class"], "gear");
+        assert_eq!(json["session_id"], "sess-abc");
+        assert_eq!(json["intent_id"], "gear_down");
+    }
+
+    #[test]
+    fn filter_by_category_local_recognition() {
+        let mut buf = TranscriptBuffer::new(10);
+        buf.push(make_entry("radio", TranscriptCategory::InGame, 1));
+        buf.push(make_entry("recognized", TranscriptCategory::LocalRecognition, 2));
+        buf.push(make_entry("another", TranscriptCategory::LocalRecognition, 3));
+
+        let local = buf.filter_by_category(&TranscriptCategory::LocalRecognition);
+        assert_eq!(local.len(), 2);
+        assert_eq!(local[0].text, "recognized");
+        assert_eq!(local[1].text, "another");
+    }
+
+    #[test]
+    fn backward_compat_existing_entries_deserialize() {
+        // Entries without the new optional fields should still deserialize fine.
+        let json = r#"{
+            "text": "legacy entry",
+            "speaker": null,
+            "category": "in_game",
+            "timestamp": 1700000000,
+            "is_final": null
+        }"#;
+        let entry: TranscriptEntry = serde_json::from_str(json).unwrap();
+        assert_eq!(entry.text, "legacy entry");
+        assert_eq!(entry.category, TranscriptCategory::InGame);
+        assert!(entry.confidence.is_none());
+        assert!(entry.recipient_class.is_none());
+        assert!(entry.session_id.is_none());
+        assert!(entry.intent_id.is_none());
     }
 }

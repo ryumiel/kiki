@@ -57,15 +57,15 @@ impl PttDispatcher {
     /// `core_runtime` (write). Never hold both locks simultaneously.
     pub async fn dispatch(
         &self,
-        result: RecognitionResult,
+        result: &RecognitionResult,
         radio_context: &RadioContext,
     ) -> DispatchOutcome {
-        match &result {
+        match result {
             RecognitionResult::Dispatched { intent_id, session_id, .. }
             | RecognitionResult::DispatchedWithParameter { intent_id, session_id, .. }
             | RecognitionResult::DispatchedStructured { intent_id, session_id, .. } => {
                 let trace_id = session_id.clone();
-                let dispatch_payload_result = build_dispatch_payload(&result, radio_context)
+                let dispatch_payload_result = build_dispatch_payload(result, radio_context)
                     .expect("dispatch variant must produce a payload result");
 
                 if dispatch_payload_result.skip_dispatch {
@@ -101,18 +101,18 @@ impl PttDispatcher {
                         intent_id: intent_id.clone(),
                     }
                 } else {
+                    let blocked_reason = outcome
+                        .blocked_reason
+                        .unwrap_or_else(|| "unknown".to_string());
                     log::warn!(
-                        "PttDispatcher: blocked {} ({:?})",
+                        "PttDispatcher: blocked {} ({})",
                         intent_id,
-                        outcome.blocked_reason
+                        blocked_reason
                     );
-                    DispatchOutcome::Error(format!(
-                        "blocked: {} ({})",
-                        intent_id,
-                        outcome
-                            .blocked_reason
-                            .unwrap_or_else(|| "unknown".to_string())
-                    ))
+                    DispatchOutcome::Blocked {
+                        intent_id: intent_id.clone(),
+                        blocked_reason,
+                    }
                 }
             }
             RecognitionResult::Fallback => {
@@ -133,6 +133,9 @@ impl PttDispatcher {
 pub enum DispatchOutcome {
     /// Tool request was successfully dispatched and executed.
     Dispatched { intent_id: String },
+    /// Recognition matched an intent but execution was blocked (e.g. validation
+    /// rejected the request). Carries the intent and the blocking reason.
+    Blocked { intent_id: String, blocked_reason: String },
     /// Recognition matched an intent but multiple recipients are on the
     /// frequency, making routing ambiguous.
     AmbiguousRecipient { candidates: Vec<String> },
@@ -188,7 +191,7 @@ mod tests {
         run_async(async {
             let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
             let outcome = dispatcher
-                .dispatch(RecognitionResult::Fallback, &empty_radio_context())
+                .dispatch(&RecognitionResult::Fallback, &empty_radio_context())
                 .await;
             assert_eq!(outcome, DispatchOutcome::NoMatch);
         });
@@ -200,7 +203,7 @@ mod tests {
             let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
             let outcome = dispatcher
                 .dispatch(
-                    RecognitionResult::Error("mic failure".to_string()),
+                    &RecognitionResult::Error("mic failure".to_string()),
                     &empty_radio_context(),
                 )
                 .await;
@@ -217,7 +220,7 @@ mod tests {
             let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
             let outcome = dispatcher
                 .dispatch(
-                    RecognitionResult::Dispatched {
+                    &RecognitionResult::Dispatched {
                         intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
                         raw_transcript: "request refuel".to_string(),
                         session_id: None,
@@ -228,7 +231,9 @@ mod tests {
             // The test runtime has no matching tool bridge handler, so
             // dispatch will be "blocked" — that still exercises the full path.
             match outcome {
-                DispatchOutcome::Dispatched { .. } | DispatchOutcome::Error(_) => {}
+                DispatchOutcome::Dispatched { .. }
+                | DispatchOutcome::Blocked { .. }
+                | DispatchOutcome::Error(_) => {}
                 other => panic!("unexpected outcome: {:?}", other),
             }
         });
@@ -240,7 +245,7 @@ mod tests {
             let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
             let outcome = dispatcher
                 .dispatch(
-                    RecognitionResult::DispatchedWithParameter {
+                    &RecognitionResult::DispatchedWithParameter {
                         intent_id: "COMMS.SET_FREQUENCY".to_string(),
                         parameter: "251.0".to_string(),
                         session_id: None,
@@ -249,7 +254,9 @@ mod tests {
                 )
                 .await;
             match outcome {
-                DispatchOutcome::Dispatched { .. } | DispatchOutcome::Error(_) => {}
+                DispatchOutcome::Dispatched { .. }
+                | DispatchOutcome::Blocked { .. }
+                | DispatchOutcome::Error(_) => {}
                 other => panic!("unexpected outcome: {:?}", other),
             }
         });
@@ -286,7 +293,7 @@ mod tests {
 
             let outcome = dispatcher
                 .dispatch(
-                    RecognitionResult::DispatchedStructured {
+                    &RecognitionResult::DispatchedStructured {
                         intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
                         resolved_class: RecipientClass::Tanker,
                         command,
@@ -320,7 +327,7 @@ mod tests {
             let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "custom-ctx");
             let outcome = dispatcher
                 .dispatch(
-                    RecognitionResult::Dispatched {
+                    &RecognitionResult::Dispatched {
                         intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
                         raw_transcript: "request refuel".to_string(),
                         session_id: None,
@@ -329,10 +336,12 @@ mod tests {
                 )
                 .await;
             // The test runtime has no matching handler, so the outcome is either
-            // Dispatched (if catalog matches) or Error (blocked). Both indicate
+            // Dispatched (if catalog matches) or Blocked. Both indicate
             // the context_id was forwarded without panic.
             match outcome {
-                DispatchOutcome::Dispatched { .. } | DispatchOutcome::Error(_) => {}
+                DispatchOutcome::Dispatched { .. }
+                | DispatchOutcome::Blocked { .. }
+                | DispatchOutcome::Error(_) => {}
                 other => panic!("unexpected outcome with custom context_id: {:?}", other),
             }
         });
@@ -401,7 +410,7 @@ mod tests {
 
             let outcome = dispatcher
                 .dispatch(
-                    RecognitionResult::Dispatched {
+                    &RecognitionResult::Dispatched {
                         intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
                         raw_transcript: "request refuel".to_string(),
                         session_id: Some("test-session-id".to_string()),
@@ -437,7 +446,7 @@ mod tests {
 
             let outcome = dispatcher
                 .dispatch(
-                    RecognitionResult::DispatchedWithParameter {
+                    &RecognitionResult::DispatchedWithParameter {
                         intent_id: "COMMS.SET_FREQUENCY".to_string(),
                         parameter: "251.0".to_string(),
                         session_id: None,
@@ -490,7 +499,7 @@ mod tests {
 
             let outcome = dispatcher
                 .dispatch(
-                    RecognitionResult::DispatchedStructured {
+                    &RecognitionResult::DispatchedStructured {
                         intent_id: "COMMS.TANKER_INTENT_TO_REFUEL".to_string(),
                         resolved_class: RecipientClass::Tanker,
                         command,
@@ -539,7 +548,7 @@ mod tests {
             let (dispatcher, store) = capturing_dispatcher();
 
             let outcome = dispatcher
-                .dispatch(RecognitionResult::Fallback, &empty_radio_context())
+                .dispatch(&RecognitionResult::Fallback, &empty_radio_context())
                 .await;
 
             assert_eq!(outcome, DispatchOutcome::NoMatch);
@@ -557,7 +566,7 @@ mod tests {
 
             let outcome = dispatcher
                 .dispatch(
-                    RecognitionResult::Error("mic failure".to_string()),
+                    &RecognitionResult::Error("mic failure".to_string()),
                     &empty_radio_context(),
                 )
                 .await;

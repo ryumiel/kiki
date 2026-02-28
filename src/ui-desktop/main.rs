@@ -10,6 +10,7 @@ mod platform;
 mod ptt;
 mod settings;
 mod supervisor;
+mod ux_events;
 mod wiring;
 
 use audio::{AudioCapture, AudioLane, AudioMixer, SfxBank};
@@ -222,6 +223,12 @@ fn coordinate_shutdown(app: &AppHandle) {
 fn main() {
     naval_aviation_core::logging::init_logging();
     let speech_shutdown_started = Arc::new(AtomicBool::new(false));
+
+    // Create a tokio runtime context so `Handle::current()` works inside
+    // Tauri's `setup` callback, which runs on the main thread outside any
+    // async executor.  The guard keeps the context active for the app lifetime.
+    let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
+    let _rt_guard = rt.enter();
 
     #[cfg(all(debug_assertions, windows))]
     unsafe {

@@ -178,6 +178,10 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                          category: TranscriptCategory::InGame,
                          timestamp: ts,
                          is_final: Some(true),
+                         confidence: None,
+                         recipient_class: None,
+                         session_id: None,
+                         intent_id: None,
                      });
                  }
 

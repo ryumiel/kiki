@@ -248,10 +248,10 @@ async fn start_structured_session(
         })
         .await
     {
-        Ok(()) => {
+        Ok(session_id) => {
             session_active.store(true, Ordering::SeqCst);
             let _ = partial_tx.send(None);
-            PttPressOutcome::SessionStarted { recipient_class }
+            PttPressOutcome::SessionStarted { recipient_class, session_id }
         }
         Err(error) => {
             session_active.store(false, Ordering::SeqCst);
@@ -374,7 +374,7 @@ async fn run_actor(
                             orchestrator.set_agent_fallback_enabled(true);
                             session_active.store(false, Ordering::SeqCst);
                         }
-                        let _ = reply.send(outcome);
+                        let _ = reply.send(outcome.map(|_| ()));
                     }
                     ControlCommand::StopTest { reply } => {
                         timeout_deadline = None;
@@ -524,7 +524,7 @@ mod tests {
 
         let outcome = speech.press(context).await;
         assert!(
-            matches!(outcome, PttPressOutcome::SessionStarted { recipient_class: RecipientClass::Tanker }),
+            matches!(outcome, PttPressOutcome::SessionStarted { recipient_class: RecipientClass::Tanker, .. }),
             "expected tanker session to start, got: {outcome:?}"
         );
 
@@ -581,7 +581,8 @@ mod tests {
             matches!(
                 outcome,
                 PttPressOutcome::SessionStarted {
-                    recipient_class: RecipientClass::Tanker
+                    recipient_class: RecipientClass::Tanker,
+                    ..
                 }
             ),
             "expected SessionStarted(Tanker) via structured path, got: {outcome:?}"
@@ -612,7 +613,8 @@ mod tests {
             matches!(
                 outcome,
                 PttPressOutcome::SessionStarted {
-                    recipient_class: RecipientClass::ATC
+                    recipient_class: RecipientClass::ATC,
+                    ..
                 }
             ),
             "expected SessionStarted(ATC) via legacy path, got: {outcome:?}"

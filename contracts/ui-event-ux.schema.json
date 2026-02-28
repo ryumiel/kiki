@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UiEventUx",
+  "description": "UX action events: recognition final, fallback, tool lifecycle",
+  "oneOf": [
+    { "$ref": "#/$defs/recognitionFinal" },
+    { "$ref": "#/$defs/fallbackEngaged" },
+    { "$ref": "#/$defs/toolDispatched" },
+    { "$ref": "#/$defs/toolBlocked" },
+    { "$ref": "#/$defs/toolCompleted" }
+  ],
+  "$defs": {
+    "recognitionFinal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "recognition_final" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "sessionId": { "type": "string" },
+        "rawTranscript": { "type": "string" },
+        "recipientClass": { "type": "string" },
+        "intentId": { "type": ["string", "null"] }
+      },
+      "required": ["kind", "observedAt", "sessionId", "rawTranscript", "recipientClass"]
+    },
+    "fallbackEngaged": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "fallback_engaged" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "sessionId": { "type": "string" },
+        "recipientClass": { "type": "string" },
+        "reason": { "type": "string" }
+      },
+      "required": ["kind", "observedAt", "sessionId", "recipientClass", "reason"]
+    },
+    "toolDispatched": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "tool_dispatched" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "traceId": { "type": "string" },
+        "intentId": { "type": "string" }
+      },
+      "required": ["kind", "observedAt", "traceId", "intentId"]
+    },
+    "toolBlocked": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "tool_blocked" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "traceId": { "type": "string" },
+        "intentId": { "type": "string" },
+        "blockedReason": { "type": "string" }
+      },
+      "required": ["kind", "observedAt", "traceId", "intentId", "blockedReason"]
+    },
+    "toolCompleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "tool_completed" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "traceId": { "type": "string" },
+        "intentId": { "type": "string" }
+      },
+      "required": ["kind", "observedAt", "traceId", "intentId"]
+    }
+  }
+}

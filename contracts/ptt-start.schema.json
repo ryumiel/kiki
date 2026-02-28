@@ -8,11 +8,21 @@
       "type": "string",
       "const": "ptt_start"
     },
+    "session_id": {
+      "type": ["string", "null"]
+    },
+    "ptt_start_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
     "ptt_channel": {
-      "$ref": "#/$defs/PttChannelContext"
+      "oneOf": [
+        { "$ref": "#/$defs/PttChannelContext" },
+        { "type": "null" }
+      ]
     }
   },
-  "required": ["type", "ptt_channel"],
+  "required": ["type", "ptt_start_ms"],
   "$defs": {
     "PttTxSlot": {
       "type": "string",

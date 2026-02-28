@@ -136,3 +136,43 @@ impl OverlayCard {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::broadcast;
+
+    use super::*;
+
+    #[test]
+    fn render_subtitle_includes_trace_id() {
+        let (tx, mut rx) = broadcast::channel::<OverlayPayload>(4);
+        let overlay = Overlay::with_sender(tx);
+
+        overlay.render_subtitle("test subtitle", OverlaySeverity::Info, Some("abc"));
+
+        let payload = rx.try_recv().expect("payload should have been emitted");
+        match payload {
+            OverlayPayload::Subtitle { trace_id, text, .. } => {
+                assert_eq!(trace_id.as_deref(), Some("abc"));
+                assert_eq!(text, "test subtitle");
+            }
+            other => panic!("expected Subtitle payload, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn render_subtitle_none_trace_id_is_absent() {
+        let (tx, mut rx) = broadcast::channel::<OverlayPayload>(4);
+        let overlay = Overlay::with_sender(tx);
+
+        overlay.render_subtitle("hello", OverlaySeverity::Warning, None);
+
+        let payload = rx.try_recv().expect("payload should have been emitted");
+        match payload {
+            OverlayPayload::Subtitle { trace_id, .. } => {
+                assert!(trace_id.is_none());
+            }
+            other => panic!("expected Subtitle payload, got: {other:?}"),
+        }
+    }
+}

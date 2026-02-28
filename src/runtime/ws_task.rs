@@ -225,6 +225,10 @@ async fn handle_agent_connection(
                                                     category: TranscriptCategory::Agent,
                                                     timestamp: ts,
                                                     is_final,
+                                                    confidence: None,
+                                                    recipient_class: None,
+                                                    session_id: None,
+                                                    intent_id: None,
                                                 });
                                             }
                                         }

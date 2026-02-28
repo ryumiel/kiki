@@ -288,11 +288,31 @@ Phase 4 (Health/Polish)        ▼
 | 2026-02-28 | 1.3 | **Complete** | `session_id` threaded as `trace_id` end-to-end: `RecognitionResult` → `dispatch_tool_request()` → `ToolRequest.trace_id` → `ToolResponse.trace_id` → `OverlayCard.trace_id` → `OverlayPayload.trace_id`. 8 files modified, 3 new tests added. All 1,245 workspace tests pass. |
 | 2026-02-28 | 1.1 | **Complete** | `RuntimeWiring` extracted to `src/ui-desktop/wiring.rs` (509 lines). `main.rs` reduced from 625→427 lines (setup from ~310→~45 lines). `new(Handle)` is Tauri-independent; `wire_tauri()` handles `AppHandle`-dependent wiring. 9 smoke tests added. 160 launcher tests pass. |
 | 2026-02-28 | Phase 1 | **Complete** | All exit criteria met. Commit `dc360be`. Code review: APPROVED with 3 minor issues (see below). |
+| 2026-02-28 | 2.0 | **Complete** | `session_id` threaded through `PttPressOutcome::SessionStarted` → PTT event loop. `on_ptt_start_async()` returns `Result<String, String>`. 4 files modified. |
+| 2026-02-28 | 2.1+2.1b | **Complete** | Event `kind` discriminator added to `emit_event()` with backward-compatible `eventType`. PTT start schema reconciled with `session_id`, `ptt_start_ms`, nullable `ptt_channel`. |
+| 2026-02-28 | 2.2 | **Complete** | Partials wired: `SpeechHandle::subscribe_partials()` → Tauri event `recognition-partial` in PTT event loop. `ux_events.rs` module created with fire-and-forget `emit_ux_event()`. |
+| 2026-02-28 | 2.3 | **Complete** | 3 JSON schemas created (`ui-event-recognition-partial`, `ui-event-ptt-session`, `ui-event-ux`). TypeScript discriminated union types in `launcher/src/types/ux-events.ts`. |
+| 2026-02-28 | 2.4 | **Complete** | Per-action UX events: `recognition_final`, `fallback_engaged`, `tool_dispatched`, `tool_blocked`, `tool_completed` emitted via aggregate `ux-event` channel. `DispatchOutcome::Blocked` variant added. |
+| 2026-02-28 | 2.5 | **Complete** | PTT lifecycle: `ptt_session_begin` on press, `ptt_session_end` after recognition events on release. `PttSessionState` tracks session between press/release. |
+| 2026-02-28 | 2.6 | **Complete** | `TranscriptCategory::LocalRecognition` added. Optional fields (`confidence`, `recipient_class`, `session_id`, `intent_id`) with `skip_serializing_if`. Schema updated. |
+| 2026-02-28 | P1 cleanup | **Complete** | `FinalizationContext` struct replaces 7-param functions. Overlay `trace_id` test added. `wiring.rs` expect→? cleanup. |
+| 2026-02-28 | Phase 2 | **Complete** | All exit criteria met. Code review: APPROVED (1 HIGH, 3 MEDIUM fixed). Runtime panic fix (tokio context in Tauri setup). |
+| 2026-02-28 | Bugfix | **Complete** | Pre-existing runtime panic fixed: added tokio `Runtime` + `enter()` guard in `main()` so `Handle::current()` works in Tauri `setup` callback. |
 
 ### Phase 1 Review Findings
 
-| Severity | Finding | Location | Recommendation |
-|----------|---------|----------|----------------|
-| MEDIUM | `#[allow(clippy::too_many_arguments)]` added to `finalize_command_session` and `finalize_universal` (7 params each) | `src/core/speech/finalizer.rs:41, 159` | Introduce a `FinalizationContext` struct in a Phase 2 cleanup pass |
-| LOW | Missing overlay unit test from plan's suggested test strategy (render_subtitle with trace_id) | `src/core/overlay.rs` | Add in follow-up; trace_id flow is covered by dispatch + ptt_dispatcher tests |
-| LOW | `expect()` calls on AudioMixer/SfxBank init in RuntimeWiring::new() | `src/ui-desktop/wiring.rs:115, 118` | Convert to `map_err()` + `?` for consistency; not a regression (moved from original main.rs) |
+| Severity | Finding | Location | Status |
+|----------|---------|----------|--------|
+| MEDIUM | `#[allow(clippy::too_many_arguments)]` added to `finalize_command_session` and `finalize_universal` (7 params each) | `src/core/speech/finalizer.rs:41, 159` | **Resolved** — `FinalizationContext` struct introduced in Phase 2 P1 cleanup task |
+| LOW | Missing overlay unit test from plan's suggested test strategy (render_subtitle with trace_id) | `src/core/overlay.rs` | **Resolved** — overlay `trace_id` test added in Phase 2 P1 cleanup task |
+| LOW | `expect()` calls on AudioMixer/SfxBank init in RuntimeWiring::new() | `src/ui-desktop/wiring.rs:115, 118` | **Resolved** — converted to `map_err()` + `?` in Phase 2 P1 cleanup task |
+
+### Phase 2 Review Findings
+
+| Severity | Finding | Location | Status |
+|----------|---------|----------|--------|
+| HIGH | Tauri event channels used per-event names instead of aggregate channels from plan | `ux_events.rs`, `event_loop.rs` | **Fixed** — aligned to `ux-event` and `ptt-session` aggregate channels |
+| MEDIUM | `DispatchedWithParameter` produced empty `raw_transcript` | `ux_events.rs` | **Fixed** — uses `parameter` value |
+| MEDIUM | `ptt_session_end` emitted before recognition events | `event_loop.rs` | **Fixed** — deferred after `emit_recognition_ux_events()` |
+| MEDIUM | `eprintln!` instead of `log::warn!` in `emit_ux_event` | `ux_events.rs` | **Fixed** — uses `log::warn!` |
+| LOW | Unnecessary `#[allow(dead_code)]` on `mod ux_events` and `create_stub_channel_context` | `main.rs`, `event_loop.rs` | **Fixed** — annotations removed |

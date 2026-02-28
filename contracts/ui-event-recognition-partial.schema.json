@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UiEventRecognitionPartial",
+  "description": "High-frequency partial transcript during active recognition",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "kind": { "const": "recognition_partial" },
+    "observedAt": { "type": "string", "format": "date-time" },
+    "sessionId": { "type": "string" },
+    "text": { "type": "string" }
+  },
+  "required": ["kind", "observedAt", "sessionId", "text"]
+}

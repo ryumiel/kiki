@@ -111,11 +111,11 @@ impl RuntimeWiring {
         let intent_dir = workspace_path.join("intent_definitions");
         let process_manager = Arc::new(ProcessManager::new(workspace_path.clone())?);
         let audio_capture = Arc::new(AudioCapture::new());
-        let initial_mixer =
-            AudioMixer::new(None).expect("Failed to create lane-based audio mixer");
+        let initial_mixer = AudioMixer::new(None)
+            .map_err(|e| std::io::Error::other(format!("Failed to create lane-based audio mixer: {e}")))?;
         let initial_sfx_bank =
             SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
-                .expect("Failed to load sound effect bank");
+                .map_err(|e| std::io::Error::other(format!("Failed to load sound effect bank: {e}")))?;
         let audio_mixer = Arc::new(Mutex::new(initial_mixer));
         let sfx_bank = Arc::new(Mutex::new(initial_sfx_bank));
         let ptt_handler = Arc::new(PttHandler::new());

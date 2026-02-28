@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UiEventPttSession",
+  "description": "PTT session begin or end event",
+  "oneOf": [
+    { "$ref": "#/$defs/pttSessionBegin" },
+    { "$ref": "#/$defs/pttSessionEnd" }
+  ],
+  "$defs": {
+    "pttSessionBegin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "ptt_session_begin" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "sessionId": { "type": "string" },
+        "channel": { "type": "string" },
+        "pttStartMs": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "observedAt", "sessionId", "channel", "pttStartMs"]
+    },
+    "pttSessionEnd": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "ptt_session_end" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "sessionId": { "type": "string" },
+        "channel": { "type": "string" },
+        "pttEndMs": { "type": "integer", "minimum": 0 },
+        "timedOut": { "type": "boolean" }
+      },
+      "required": ["kind", "observedAt", "sessionId", "channel", "pttEndMs", "timedOut"]
+    }
+  }
+}

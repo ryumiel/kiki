@@ -89,7 +89,12 @@
           },
           "required": ["dcsBios", "vaicom", "dcsLua"]
         },
-        "payload": { "type": "object", "additionalProperties": true }
+        "payload": {
+          "type": "object",
+          "properties": { "kind": { "type": "string" } },
+          "required": ["kind"],
+          "additionalProperties": true
+        }
       },
       "required": [
         "type",

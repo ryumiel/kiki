@@ -16,6 +16,7 @@ const verbose = process.argv.includes("--verbose");
 // Well-known external / third-party ports that appear in docs but are not
 // defined in our source code. Each entry has a brief reason for allowlisting.
 const EXTERNAL_PORTS = new Map([
+  [7778, "DCS-BIOS TCP server port (BIOSConfig.lua default)"],
   [9222, "Chrome DevTools Protocol (CDP) — used by Playwright E2E tests"],
   [33334, "VAICOM internal DCS-side port (RadioCommandDialogsPanel forwarding)"],
 ]);

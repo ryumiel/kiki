@@ -62,6 +62,7 @@ mod vosk_integration {
                 recipient_class,
                 grammar_json,
             }))
+            .map(|_| ())
         }
 
         fn on_ptt_start_universal(
@@ -69,6 +70,7 @@ mod vosk_integration {
             fallback_class: RecipientClass,
         ) -> Result<(), String> {
             run_async(self.on_ptt_start_async(SessionMode::Universal { fallback_class }))
+                .map(|_| ())
         }
 
         fn on_ptt_start_structured(
@@ -84,6 +86,7 @@ mod vosk_integration {
                 parser_config,
                 require_explicit_recipient,
             }))
+            .map(|_| ())
         }
 
         fn on_audio_24k_only(&mut self, samples: &[i16]) {
@@ -999,7 +1002,7 @@ mod vosk_integration {
             "atc_request_takeoff_24k",
         );
         let (dispatcher, radio_ctx) = build_dispatcher();
-        let outcome = run_async(dispatcher.dispatch(result, &radio_ctx));
+        let outcome = run_async(dispatcher.dispatch(&result, &radio_ctx));
         // Without a live DCS connection the request will be blocked, but the
         // pipeline must not panic and must return a terminal outcome.
         assert!(
@@ -1031,7 +1034,7 @@ mod vosk_integration {
         radio_ctx.recipient_category = Some("Carrier".to_string());
         radio_ctx.recipients_on_frequency =
             vec![("Stennis".to_string(), "Carrier".to_string())];
-        let outcome = run_async(dispatcher.dispatch(result, &radio_ctx));
+        let outcome = run_async(dispatcher.dispatch(&result, &radio_ctx));
         assert!(
             matches!(
                 outcome,

@@ -79,7 +79,7 @@ pub struct FallbackRequest {
 #[derive(Debug)]
 pub enum PttPressOutcome {
     /// Vosk session started for this recipient class.
-    SessionStarted { recipient_class: RecipientClass },
+    SessionStarted { recipient_class: RecipientClass, session_id: String },
     /// Category couldn't be mapped to a RecipientClass.
     UnmappedCategory { category: Option<String> },
     /// Session start failed.
