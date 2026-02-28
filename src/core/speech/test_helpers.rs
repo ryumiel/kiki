@@ -1,8 +1,9 @@
 //! Shared test infrastructure for the speech recognition module.
 //!
 //! Contains [`MockBackend`], [`MockState`], [`SlowBackend`], [`CapturingBackend`],
-//! [`ConfigurableBackend`], catalog factories, and utility functions used across
-//! `actor`, `orchestrator`, `finalizer`, and `agent_audio_router` tests.
+//! [`ConfigurableBackend`], catalog factories, and utility functions used
+//! across `actor`, `orchestrator`, `finalizer`, `agent_audio_router`, and
+//! PTT event loop tests.
 //!
 //! # Working Directory Requirement
 //!

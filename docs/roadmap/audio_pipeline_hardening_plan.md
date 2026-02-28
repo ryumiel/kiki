@@ -706,42 +706,47 @@ corrections applied:
 
 ## Test Coverage Reconciliation
 
-Phase 3.3 planned 13 test cases. Implementation delivered 14 tests, but the
-specific test IDs diverged: 6 planned tests were deprioritized (blocked by
-test infrastructure scope) and 7 substitute tests were added (covering
-regression paths discovered during implementation).
+Phase 3.3 planned 13 test cases. Implementation delivered 14 tests initially,
+with 6 planned tests deprioritized (blocked by test infrastructure scope) and
+7 substitute tests added (covering regression paths discovered during
+implementation). A follow-up pass unblocked 5 of the 6 deprioritized tests
+by adding three new test backends (`FailableStubBackend`,
+`IntentReturningBackend`, `PartialEmittingBackend`) and a parameterised
+`TestContextConfig` factory. The test suite now has **19 tests**.
 
-### Planned tests — implemented (7 of 13)
+### Planned tests — implemented (12 of 13)
 
 | Plan # | Implemented test | Notes |
 |--------|-----------------|-------|
 | 1 | `test_tx1_press_release_round_trip` | Full press → release with Jester comms |
 | 2 | `test_ptt_press_audio_start_fails` | Phase 3.4 verification |
+| 3 | `test_timeout_auto_finalization` | Short timeout via `TestContextConfig.session_timeout` (was incorrectly marked as blocked — `SpeechHandle::new()` already accepts `session_timeout: Duration`) |
 | 4 | `test_rapid_press_release_press` | Double-cycle clean restart |
 | 5 | `test_bridge_ws_not_connected` | Vosk path works without WS |
+| 6 | `test_ptt_press_outcome_error` | `FailableStubBackend` with configurable `start_session()` failure |
 | 7 | `test_no_listener_on_frequency` | Empty WorldModel → overlay warning |
+| 8 | `test_blocked_dispatch` | `IntentReturningBackend` returns real Jester intent → `CoreRuntime` has no tool handler → `DispatchOutcome::Blocked` |
 | 9 | `test_ptt_release_without_prior_press` | No-op guard on release |
 | 10 | `test_tx4_system_agent_press` | TX4 routes to agent, no Vosk session |
+| 12 | `test_event_coalescing_no_duplicate_begin` | Loop-level test via `run_ptt_event_loop` with rapid `PttEvent::Pressed` injection |
+| 13 | `test_partials_stop_after_session_end` | `PartialEmittingBackend` emits partials; test verifies partials task is cleaned up after release |
 
-### Planned tests — deprioritized (6 of 13)
+### Planned tests — deprioritized (1 of 13)
 
 | Plan # | Test | Blocker | Unblocking work |
 |--------|------|---------|-----------------|
-| 3 | Timeout auto-finalization | Real `SpeechHandle` with 20s timeout; no `MockSpeechHandle` and timeout is not injectable | Add timeout parameter to `SpeechHandle::new()` or build `MockSpeechHandle` |
-| 6 | `PttPressOutcome::Error` | `StubRecognizerBackend` always returns `Ok`; no configurable failure mode to force `Error` through real `SpeechHandle` | Add `FailableStubBackend` (~20 lines) with configurable `start_session()` result |
-| 8 | `Blocked` dispatch | Real `PttDispatcher` + `CoreRuntime` without VAICOM state; `Blocked` requires VAICOM command blocking | Mock `PttDispatcher` or inject VAICOM blocking state into `CoreRuntime` |
 | 11 | TX4 release path (agent UX events) | TX4 release sets `release_ctx = None`, skipping Vosk dispatch; agent UX events require agent service connection | Partial coverage via `test_active_tx_lifecycle` + `test_overlay_broadcast_receives_payloads` |
-| 12 | Event coalescing | Tests call `handle_ptt_pressed`/`handle_ptt_released` directly; coalescing happens in `run_ptt_event_loop` main loop | Build loop-level test driver that injects rapid `PttEvent`s via the channel |
-| 13 | Partials leak guard | `StubRecognizerBackend` produces no partials; nothing to observe leaking | Add `DelayedPartialBackend` that emits partials on a timer; indirect coverage via `test_press_clears_stale_partials_task` |
 
-**Root cause:** The test harness uses **real implementations** for
-`SpeechHandle`, `PttDispatcher`, and `CoreRuntime` (per plan Step 3.2:
-"most can use real implementations, not mocks"). This made the 7 substitute
-tests easy to write but made the 6 deprioritized tests structurally
-impossible without additional mock/trait extraction.
+**Test infrastructure additions (follow-up pass):**
 
-**Lowest-effort next step:** Add `FailableStubBackend` to unblock test #6
-(`PttPressOutcome::Error`). Estimated effort: ~20 lines of code.
+- `FailableStubBackend`: `RecognizerBackend` whose `start_session()` can be
+  toggled to fail via `AtomicBool`, forcing `PttPressOutcome::Error`.
+- `IntentReturningBackend`: Returns a pre-configured `RecognitionOutcome`
+  from `end_session()`, exercising the dispatch path with real intents.
+- `PartialEmittingBackend`: Returns queued partial texts from
+  `partial_result()`, verifying the partials task lifecycle.
+- `TestContextConfig`: Parameterises `make_test_context()` with injectable
+  `backend` and `session_timeout`, replacing the hardcoded defaults.
 
 ### Substitute tests — added (7 new)
 
@@ -757,6 +762,6 @@ impossible without additional mock/trait extraction.
 
 ### Exit criteria assessment
 
-- **≥12 test cases passing:** ✅ 14 tests
-- **`cargo test -p naval-aviation-launcher -- event_loop` green:** ✅
+- **≥12 test cases passing:** ✅ 19 tests (14 original + 5 follow-up)
+- **`cargo test -p launcher -- event_loop` green:** ✅
 - **Phase 1.1 automated coverage:** ✅ `test_ptt_press_audio_start_fails` + `test_audio_capture_failed_has_correct_payload`

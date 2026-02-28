@@ -211,6 +211,160 @@ impl RecognizerBackend for StubRecognizerBackend {
     }
 }
 
+// ─── FailableStubBackend ────────────────────────────────────────────────────
+
+/// Recognizer backend whose `start_session()` can be configured to fail,
+/// allowing tests to exercise the `PttPressOutcome::Error` path.
+struct FailableStubBackend {
+    should_fail: AtomicBool,
+    next_handle: std::sync::atomic::AtomicU64,
+}
+
+impl FailableStubBackend {
+    fn new(should_fail: bool) -> Self {
+        Self {
+            should_fail: AtomicBool::new(should_fail),
+            next_handle: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+}
+
+#[async_trait]
+impl RecognizerBackend for FailableStubBackend {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+        if self.should_fail.load(Ordering::SeqCst) {
+            return Err("injected session start failure".to_string());
+        }
+        Ok(SessionHandle::new(
+            self.next_handle.fetch_add(1, Ordering::SeqCst),
+        ))
+    }
+
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn swap_grammar(
+        &self,
+        _session: &SessionHandle,
+        _grammar_json: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+        Ok(RecognitionOutcome::Unknown {
+            raw_text: String::new(),
+        })
+    }
+}
+
+// ─── IntentReturningBackend ─────────────────────────────────────────────────
+
+/// Recognizer backend that returns a pre-configured [`RecognitionOutcome::Intent`]
+/// from `end_session`, allowing tests to exercise the dispatch path (including
+/// `DispatchOutcome::Blocked` when the real `CoreRuntime` cannot match the intent).
+struct IntentReturningBackend {
+    next_handle: std::sync::atomic::AtomicU64,
+    outcome: std::sync::Mutex<RecognitionOutcome>,
+}
+
+impl IntentReturningBackend {
+    fn new(outcome: RecognitionOutcome) -> Self {
+        Self {
+            next_handle: std::sync::atomic::AtomicU64::new(1),
+            outcome: std::sync::Mutex::new(outcome),
+        }
+    }
+}
+
+#[async_trait]
+impl RecognizerBackend for IntentReturningBackend {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+        Ok(SessionHandle::new(
+            self.next_handle.fetch_add(1, Ordering::SeqCst),
+        ))
+    }
+
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn swap_grammar(
+        &self,
+        _session: &SessionHandle,
+        _grammar_json: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+        Ok(self.outcome.lock().unwrap().clone())
+    }
+}
+
+// ─── PartialEmittingBackend ─────────────────────────────────────────────────
+
+/// Recognizer backend that emits configurable partial results, allowing tests
+/// to verify that partials stop after session end (leak guard).
+struct PartialEmittingBackend {
+    next_handle: std::sync::atomic::AtomicU64,
+    partial_texts: std::sync::Mutex<std::collections::VecDeque<String>>,
+}
+
+impl PartialEmittingBackend {
+    fn new(partials: Vec<String>) -> Self {
+        Self {
+            next_handle: std::sync::atomic::AtomicU64::new(1),
+            partial_texts: std::sync::Mutex::new(partials.into()),
+        }
+    }
+}
+
+#[async_trait]
+impl RecognizerBackend for PartialEmittingBackend {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+        Ok(SessionHandle::new(
+            self.next_handle.fetch_add(1, Ordering::SeqCst),
+        ))
+    }
+
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn swap_grammar(
+        &self,
+        _session: &SessionHandle,
+        _grammar_json: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+        Ok(self
+            .partial_texts
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_default())
+    }
+
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+        Ok(RecognitionOutcome::Unknown {
+            raw_text: String::new(),
+        })
+    }
+}
+
 // ─── Test context factory ───────────────────────────────────────────────────
 
 /// Extra handles exposed for test assertions (channels/receivers that the
@@ -230,6 +384,24 @@ struct TestHandles {
     dcs_cmd_rx: mpsc::Receiver<DcsCommand>,
 }
 
+/// Configuration for [`make_test_context_with_config`], allowing tests to
+/// inject custom recognizer backends or timeouts.
+struct TestContextConfig {
+    /// Recognizer backend to use (default: `StubRecognizerBackend`).
+    backend: Box<dyn RecognizerBackend>,
+    /// Speech actor session timeout (default: 20 s).
+    session_timeout: Duration,
+}
+
+impl Default for TestContextConfig {
+    fn default() -> Self {
+        Self {
+            backend: Box::new(StubRecognizerBackend),
+            session_timeout: Duration::from_secs(20),
+        }
+    }
+}
+
 /// Build a fully-wired `PttEventLoopContext` suitable for deterministic tests.
 ///
 /// All heavy dependencies (Vosk DLL, real audio devices, VAICOM, DCS-BIOS) are
@@ -237,6 +409,13 @@ struct TestHandles {
 /// assertion surfaces — overlay receiver, event sink, and the raw mock audio
 /// source.
 fn make_test_context() -> (PttEventLoopContext, TestHandles) {
+    make_test_context_with_config(TestContextConfig::default())
+}
+
+/// Build a test context with custom configuration.
+///
+/// See [`TestContextConfig`] for available customization points.
+fn make_test_context_with_config(config: TestContextConfig) -> (PttEventLoopContext, TestHandles) {
     // -- Audio --
     let (audio_source, audio_chunk_tx) = MockAudioSource::new();
     let audio_capture: Arc<dyn AudioSource> = audio_source.clone();
@@ -266,19 +445,19 @@ fn make_test_context() -> (PttEventLoopContext, TestHandles) {
         overlay_tx.clone(),
     )));
 
-    // -- SpeechHandle (stub backend — no Vosk DLL) --
+    // -- SpeechHandle (configurable backend — no Vosk DLL) --
     let catalog = Arc::new(
         IntentCatalog::load_default().expect("IntentCatalog::load_default failed in test"),
     );
     let grammar_manager = Arc::new(GrammarManager::new(catalog.clone()));
     let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(8);
     let orchestrator =
-        RecognitionOrchestrator::new(catalog, Box::new(StubRecognizerBackend), fallback_tx, grammar_manager.clone());
+        RecognitionOrchestrator::new(catalog, config.backend, fallback_tx, grammar_manager.clone());
     let (_audio_tx_16k, audio_rx_16k) = mpsc::channel::<Vec<i16>>(256);
     let speech_handle = Arc::new(SpeechHandle::new(
         orchestrator,
         grammar_manager,
-        Duration::from_secs(20),
+        config.session_timeout,
         audio_rx_16k,
     ));
 
@@ -885,4 +1064,348 @@ async fn test_overlay_broadcast_receives_payloads() {
     // But the CoreRuntime overlay_tx is still active.
     // Even if no overlay was dispatched from the event loop itself, the test
     // verifies the channel is wired correctly without panics.
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Previously-deprioritized test cases (unblocked by FailableStubBackend,
+//  IntentReturningBackend, PartialEmittingBackend, and make_test_context_with_config)
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ── Plan #3: Timeout auto-finalization ──────────────────────────────────
+
+/// When the speech actor's session timeout fires before the user releases
+/// PTT, the actor auto-finalizes recognition internally.  A subsequent PTT
+/// release should still complete cleanly, emitting `ptt_session_end` with
+/// the timeout-stored result rather than calling `on_ptt_release_async` twice.
+#[tokio::test(flavor = "current_thread")]
+async fn test_timeout_auto_finalization() {
+    let config = TestContextConfig {
+        session_timeout: Duration::from_millis(200),
+        ..Default::default()
+    };
+    let (ctx, handles) = make_test_context_with_config(config);
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut partials_task = None;
+    let mut ptt_session_state = None;
+
+    // Press — starts Vosk session with 200ms timeout
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    assert!(
+        ptt_session_state.is_some(),
+        "session should be active after press"
+    );
+
+    // Wait for the actor's timeout to fire (200ms + buffer)
+    tokio::time::sleep(Duration::from_millis(350)).await;
+
+    // Release — actor should return the stored timeout result
+    handle_ptt_released(
+        &ctx,
+        &dispatcher,
+        PttTxSlot::TX1,
+        &mut partials_task,
+        &mut ptt_session_state,
+    )
+    .await;
+
+    // Session state should be consumed
+    assert!(
+        ptt_session_state.is_none(),
+        "ptt_session_state should be consumed after release"
+    );
+
+    // Verify session begin + end events were emitted
+    let events = handles.event_sink.events();
+    let session_events: Vec<_> = events
+        .iter()
+        .filter(|(ch, _)| ch == "ptt-session")
+        .collect();
+    assert!(
+        session_events.len() >= 2,
+        "expected ptt_session_begin + ptt_session_end, got {} events",
+        session_events.len()
+    );
+    assert_eq!(
+        session_events[0]
+            .1
+            .get("kind")
+            .and_then(|v| v.as_str()),
+        Some("ptt_session_begin")
+    );
+    assert_eq!(
+        session_events
+            .last()
+            .unwrap()
+            .1
+            .get("kind")
+            .and_then(|v| v.as_str()),
+        Some("ptt_session_end")
+    );
+
+    // ActiveTx should be cleared
+    assert_eq!(*ctx.active_tx_tx.borrow(), ActiveTx::None);
+}
+
+// ── Plan #6: PttPressOutcome::Error ─────────────────────────────────────
+
+/// When the recognizer backend's `start_session()` fails, `SpeechHandle.press()`
+/// returns `PttPressOutcome::Error`.  The event loop should log the error and
+/// NOT start a Vosk session or partials task.
+#[tokio::test(flavor = "current_thread")]
+async fn test_ptt_press_outcome_error() {
+    let config = TestContextConfig {
+        backend: Box::new(FailableStubBackend::new(true)),
+        ..Default::default()
+    };
+    let (ctx, handles) = make_test_context_with_config(config);
+    setup_comms_for_jester(&ctx).await;
+    let mut partials_task = None;
+    let mut ptt_session_state = None;
+
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+
+    // The speech actor's press() returned PttPressOutcome::Error, so no session
+    // should be started and no partials task spawned.
+    assert!(
+        ptt_session_state.is_none(),
+        "no session should be started when backend start_session fails"
+    );
+    assert!(
+        partials_task.is_none(),
+        "no partials task should be spawned when backend start_session fails"
+    );
+
+    // No ptt_session_begin event should be emitted
+    let events = handles.event_sink.events();
+    let session_begin_events: Vec<_> = events
+        .iter()
+        .filter(|(ch, p)| {
+            ch == "ptt-session"
+                && p.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_begin")
+        })
+        .collect();
+    assert!(
+        session_begin_events.is_empty(),
+        "ptt_session_begin should NOT be emitted on PttPressOutcome::Error"
+    );
+
+    // Release should be a no-op since no session was started
+    let dispatcher = make_dispatcher(&ctx);
+    handle_ptt_released(
+        &ctx,
+        &dispatcher,
+        PttTxSlot::TX1,
+        &mut partials_task,
+        &mut ptt_session_state,
+    )
+    .await;
+
+    // No session-end event either (no session to end)
+    let events_after_release = handles.event_sink.events();
+    let session_end_events: Vec<_> = events_after_release
+        .iter()
+        .filter(|(ch, p)| {
+            ch == "ptt-session"
+                && p.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
+        })
+        .collect();
+    assert!(
+        session_end_events.is_empty(),
+        "ptt_session_end should NOT be emitted when no session was started"
+    );
+}
+
+// ── Plan #8: Blocked dispatch ───────────────────────────────────────────
+
+/// When the recognizer returns a `RecognitionOutcome::Intent` but the
+/// `CoreRuntime` cannot execute it (no matching tool handler), the dispatcher
+/// returns `DispatchOutcome::Blocked`.  The event loop should emit
+/// `tool_blocked` UX events.
+#[tokio::test(flavor = "current_thread")]
+async fn test_blocked_dispatch() {
+    // Use a backend that returns an Intent outcome matching a real Jester intent
+    // so the finalizer's resolve_per_class() succeeds.  The real CoreRuntime has
+    // no tool bridge handler, so dispatch_tool_request() returns executed=false
+    // → DispatchOutcome::Blocked.
+    let config = TestContextConfig {
+        backend: Box::new(IntentReturningBackend::new(RecognitionOutcome::Intent {
+            id: "JESTER.RADAR_TWS".to_string(),
+            confidence: 1.0,
+            raw_text: "track while scan".to_string(),
+        })),
+        ..Default::default()
+    };
+    let (ctx, handles) = make_test_context_with_config(config);
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut partials_task = None;
+    let mut ptt_session_state = None;
+
+    // Press — starts Vosk session
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    assert!(ptt_session_state.is_some(), "session should start");
+
+    // Release — triggers dispatch with Intent outcome
+    handle_ptt_released(
+        &ctx,
+        &dispatcher,
+        PttTxSlot::TX1,
+        &mut partials_task,
+        &mut ptt_session_state,
+    )
+    .await;
+
+    // Verify UX events include tool_dispatched (the intent was recognized)
+    let events = handles.event_sink.events();
+    let dispatch_events: Vec<_> = events
+        .iter()
+        .filter(|(ch, p)| {
+            ch == "ux-event"
+                && p.get("kind").and_then(|v| v.as_str()) == Some("tool_dispatched")
+        })
+        .collect();
+    assert!(
+        !dispatch_events.is_empty(),
+        "tool_dispatched UX event should be emitted for a recognized intent, got events: {:?}",
+        events.iter().map(|(ch, p)| (ch.as_str(), p.get("kind"))).collect::<Vec<_>>()
+    );
+
+    // Verify tool_blocked UX event was emitted (CoreRuntime has no handler)
+    let blocked_events: Vec<_> = events
+        .iter()
+        .filter(|(ch, p)| {
+            ch == "ux-event"
+                && p.get("kind").and_then(|v| v.as_str()) == Some("tool_blocked")
+        })
+        .collect();
+    assert!(
+        !blocked_events.is_empty(),
+        "tool_blocked UX event should be emitted when CoreRuntime blocks the intent, got events: {:?}",
+        events.iter().map(|(ch, p)| (ch.as_str(), p.get("kind"))).collect::<Vec<_>>()
+    );
+
+    // The blocked event should contain a blockedReason
+    let (_, blocked_payload) = &blocked_events[0];
+    assert!(
+        blocked_payload.get("blockedReason").is_some(),
+        "tool_blocked payload should contain blockedReason"
+    );
+}
+
+// ── Plan #13: Partials don't leak after session end ─────────────────────
+
+/// After PTT release and `ptt_session_end`, no further `recognition-partial`
+/// events should be emitted.  The partials task should be aborted on release.
+#[tokio::test(flavor = "current_thread")]
+async fn test_partials_stop_after_session_end() {
+    let config = TestContextConfig {
+        backend: Box::new(PartialEmittingBackend::new(vec![
+            "hello".to_string(),
+            "hello world".to_string(),
+        ])),
+        ..Default::default()
+    };
+    let (ctx, handles) = make_test_context_with_config(config);
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut partials_task = None;
+    let mut ptt_session_state = None;
+
+    // Press — starts session + partials task
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    assert!(ptt_session_state.is_some(), "session should start");
+    assert!(partials_task.is_some(), "partials task should be spawned");
+
+    // Release — aborts partials task and emits session end
+    handle_ptt_released(
+        &ctx,
+        &dispatcher,
+        PttTxSlot::TX1,
+        &mut partials_task,
+        &mut ptt_session_state,
+    )
+    .await;
+
+    // The partials task should have been taken and aborted
+    assert!(
+        partials_task.is_none(),
+        "partials task should be consumed (aborted) on release"
+    );
+
+    // Record the event count at session end
+    let events_at_end = handles.event_sink.events().len();
+
+    // Give any leaked partials task time to emit (should NOT happen)
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // No new events should have been emitted after session end
+    let events_after_wait = handles.event_sink.events().len();
+    let leaked_events = events_after_wait - events_at_end;
+    assert_eq!(
+        leaked_events, 0,
+        "expected 0 leaked events after session end, got {leaked_events}"
+    );
+}
+
+// ── Plan #12: Event coalescing in the main loop ─────────────────────────
+
+/// The `run_ptt_event_loop` main loop coalesces rapid events: if multiple
+/// press/release events arrive while the loop is busy, it drains the channel
+/// and processes only the final event.  This test injects rapid events via the
+/// `PttHandler.get_event_tx()` channel and verifies no duplicate session begin
+/// events or panics.
+#[tokio::test(flavor = "current_thread")]
+async fn test_event_coalescing_no_duplicate_begin() {
+    let (ctx, handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+
+    let event_tx = ctx.ptt_handler.get_event_tx();
+
+    // Spawn the event loop as a background task
+    let loop_handle = tokio::spawn(run_ptt_event_loop(ctx));
+
+    // Inject rapid press/release/press — the loop may coalesce some events
+    let _ = event_tx.send(PttEvent::Pressed(PttTxSlot::TX1)).await;
+    let _ = event_tx.send(PttEvent::Released(PttTxSlot::TX1)).await;
+    let _ = event_tx.send(PttEvent::Pressed(PttTxSlot::TX1)).await;
+    let _ = event_tx.send(PttEvent::Released(PttTxSlot::TX1)).await;
+
+    // Give the loop time to process
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Drop the sender to close the channel, which will cause the loop to exit
+    drop(event_tx);
+    // Wait for the loop to finish (with timeout)
+    let _ = tokio::time::timeout(Duration::from_secs(2), loop_handle).await;
+
+    // Verify: count session begin events — should not have duplicates
+    // (exact count depends on coalescing, but must be >= 1)
+    let events = handles.event_sink.events();
+    let begin_count = events
+        .iter()
+        .filter(|(ch, p)| {
+            ch == "ptt-session"
+                && p.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_begin")
+        })
+        .count();
+    let end_count = events
+        .iter()
+        .filter(|(ch, p)| {
+            ch == "ptt-session"
+                && p.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
+        })
+        .count();
+
+    // The key invariant: begin count must be <= 2 (one per cycle) and
+    // begin count must be >= end count (can't end without beginning).
+    // With coalescing, some events may be skipped entirely.
+    assert!(
+        begin_count <= 2,
+        "expected at most 2 ptt_session_begin events (one per press/release cycle), got {begin_count}"
+    );
+    assert!(
+        begin_count >= end_count,
+        "begin_count ({begin_count}) must be >= end_count ({end_count})"
+    );
 }
