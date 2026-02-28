@@ -386,9 +386,7 @@ impl AudioCapture {
         let device_channels = supported_config.channels();
 
         let resampler = AudioResampler::new(device_rate, device_channels, TARGET_SAMPLE_RATE)?;
-        let resampler_arc = Arc::new(Mutex::new(resampler));
         let resampler_16k = AudioResampler::new(device_rate, device_channels, 16000)?;
-        let resampler_16k_arc = Arc::new(Mutex::new(resampler_16k));
 
         let config: cpal::StreamConfig = supported_config.clone().into();
 
@@ -402,7 +400,7 @@ impl AudioCapture {
         let spsc_drop_counter = self.dropped_spsc_samples.clone();
 
         // Lock-free SPSC ring buffer between the cpal callback and the drain thread.
-        // ~250 ms of headroom at 48 kHz.
+        // ~125 ms at 48 kHz stereo, ~250 ms mono.
         let raw_rb = HeapRb::<f32>::new(12000);
         let (mut raw_producer, raw_consumer) = raw_rb.split();
 
@@ -428,8 +426,6 @@ impl AudioCapture {
         let drain_drop_counter_16k = self.dropped_drain_chunks_16k.clone();
 
         let drain_handle = {
-            let drain_resampler = resampler_arc.clone();
-            let drain_resampler_16k = resampler_16k_arc.clone();
             let drain_rb = ring_buffer.clone();
             let drain_acc = chunk_accumulator.clone();
             let drain_acc_16k = chunk_accumulator_16k.clone();
@@ -439,6 +435,11 @@ impl AudioCapture {
             let drain_drop_counter = self.dropped_drain_chunks.clone();
             let stop_flag = self.drain_stop.clone();
             let mut consumer = raw_consumer;
+            // Move resamplers as owned values — they are only ever accessed
+            // inside this closure, so Arc<Mutex<>> was unnecessary overhead.
+            let mut drain_resampler = resampler;
+            let mut drain_resampler_16k = resampler_16k;
+            let channels = device_channels as usize;
 
             thread::Builder::new()
                 .name("audio-drain".to_string())
@@ -447,6 +448,13 @@ impl AudioCapture {
                     let _ = drain_thread_tx.send(thread::current());
 
                     let mut raw_buf: Vec<f32> = Vec::with_capacity(4096);
+                    // Carry-over buffers for tail frames that don't fill a
+                    // complete CHUNK_SAMPLES block.  Without these, 1–479
+                    // frames would be silently dropped every drain iteration
+                    // whose sample count isn't a multiple of
+                    // channels * CHUNK_SAMPLES.
+                    let mut leftover_24k: Vec<f32> = Vec::new();
+                    let mut leftover_16k: Vec<f32> = Vec::new();
                     loop {
                         if stop_flag.load(Ordering::Acquire) {
                             break;
@@ -466,7 +474,14 @@ impl AudioCapture {
                             continue;
                         }
 
-                        let resampled = drain_resampler.lock().process_samples(&raw_buf);
+                        // 24 kHz path — prepend leftover samples from the
+                        // previous iteration so tail frames are not lost.
+                        leftover_24k.extend_from_slice(&raw_buf);
+                        let resampled = drain_resampler.process_samples(&leftover_24k);
+                        let consumed_frames_24k =
+                            (leftover_24k.len() / channels) / CHUNK_SAMPLES * CHUNK_SAMPLES;
+                        let consumed_samples_24k = consumed_frames_24k * channels;
+                        leftover_24k.drain(..consumed_samples_24k);
 
                         {
                             let mut rb = drain_rb.lock();
@@ -494,8 +509,13 @@ impl AudioCapture {
                             }
                         }
 
-                        // 16 kHz path: resample raw device audio directly to 16 kHz.
-                        let resampled_16k = drain_resampler_16k.lock().process_samples(&raw_buf);
+                        // 16 kHz path — same carry-over treatment.
+                        leftover_16k.extend_from_slice(&raw_buf);
+                        let resampled_16k = drain_resampler_16k.process_samples(&leftover_16k);
+                        let consumed_frames_16k =
+                            (leftover_16k.len() / channels) / CHUNK_SAMPLES * CHUNK_SAMPLES;
+                        let consumed_samples_16k = consumed_frames_16k * channels;
+                        leftover_16k.drain(..consumed_samples_16k);
 
                         if drain_ptt.load(Ordering::Acquire) {
                             let mut acc16 = drain_acc_16k.lock();
@@ -986,5 +1006,70 @@ mod tests {
         let mut resampler = AudioResampler::new(48_000, 1, TARGET_SAMPLE_RATE).unwrap();
         let output = resampler.process_samples(&[]);
         assert!(output.is_empty());
+    }
+
+    /// Verify that `process_samples` only processes full CHUNK_SAMPLES blocks
+    /// and that the caller can carry over the unconsumed tail.
+    #[test]
+    fn test_resamp_tail_frames_not_processed() {
+        let mut resampler = AudioResampler::new(48_000, 1, TARGET_SAMPLE_RATE).unwrap();
+
+        // 500 mono frames → only 480 should be consumed (1 chunk @ 48→24 kHz = 240 out).
+        let input = vec![0.5f32; 500];
+        let output = resampler.process_samples(&input);
+        assert_eq!(output.len(), 240, "should produce exactly one chunk of output");
+
+        // Simulate caller carrying over the tail 20 frames + new 460 = 480.
+        let mut leftover = input[480..].to_vec(); // 20 frames
+        leftover.extend_from_slice(&vec![0.5f32; 460]);
+        let output2 = resampler.process_samples(&leftover);
+        assert_eq!(output2.len(), 240, "carried-over tail should form a full chunk");
+    }
+
+    /// Stereo carry-over: verify frame alignment with interleaved channels.
+    #[test]
+    fn test_resamp_tail_frames_stereo_carry() {
+        let mut resampler = AudioResampler::new(48_000, 2, TARGET_SAMPLE_RATE).unwrap();
+
+        // 1000 interleaved stereo samples = 500 frames.
+        // Only 480 frames consumed → 20 frames (40 samples) left over.
+        let input = vec![0.5f32; 1000];
+        let output = resampler.process_samples(&input);
+        assert_eq!(output.len(), 240);
+
+        let channels: usize = 2;
+        let consumed_frames = (input.len() / channels) / CHUNK_SAMPLES * CHUNK_SAMPLES;
+        let leftover_samples = input.len() - consumed_frames * channels;
+        assert_eq!(leftover_samples, 40, "20 tail frames * 2 channels");
+
+        // Feed leftover + enough to complete a chunk.
+        let mut carry = input[consumed_frames * channels..].to_vec();
+        carry.extend_from_slice(&vec![0.5f32; (CHUNK_SAMPLES - 20) * channels]);
+        let output2 = resampler.process_samples(&carry);
+        assert_eq!(output2.len(), 240);
+    }
+
+    /// Sub-chunk inputs that accumulate via external carry should eventually
+    /// produce output once a full chunk is assembled.
+    #[test]
+    fn test_resamp_sub_chunk_accumulation() {
+        let mut resampler = AudioResampler::new(48_000, 1, TARGET_SAMPLE_RATE).unwrap();
+
+        let mut carry: Vec<f32> = Vec::new();
+        // Feed 100-frame batches; none individually reach CHUNK_SAMPLES.
+        for _ in 0..4 {
+            carry.extend_from_slice(&vec![0.5f32; 100]);
+            let out = resampler.process_samples(&carry);
+            assert!(out.is_empty());
+            // Drain consumed (0 full chunks consumed, all carried)
+            let consumed = (carry.len() / CHUNK_SAMPLES) * CHUNK_SAMPLES;
+            carry.drain(..consumed);
+        }
+        assert_eq!(carry.len(), 400);
+
+        // Feed 80 more → 480 total, exactly one chunk.
+        carry.extend_from_slice(&vec![0.5f32; 80]);
+        let out = resampler.process_samples(&carry);
+        assert_eq!(out.len(), 240);
     }
 }
