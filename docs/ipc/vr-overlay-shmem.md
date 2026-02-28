@@ -7,10 +7,12 @@ Provide a low-latency, lock-free IPC path for VR overlays by publishing the late
 ## Contract(s)
 
 Authoritative contract artifacts:
-- `contracts/vr-overlay-shmem.schema.json`
+- [contracts/vr-overlay-shmem.schema.json](../../contracts/vr-overlay-shmem.schema.json)
 
 Generated consumer header (for C/C++):
-- `vr-compositor/include/protocol.h`
+- [vr-compositor/include/protocol.h](../../vr-compositor/include/protocol.h)
+
+Schema/header definitions are authoritative. Prose in this document is behavioral guidance.
 
 ## Protocol Version 2
 
@@ -18,10 +20,10 @@ This document describes **Protocol Version 2** (active from Phase 21+).
 
 ### Key Changes from v1
 
-- **Version bump**: `SHM_VERSION` is now `2`.
-- **New Field**: `LayoutDescriptor` includes `cylinder_radius_m: f32` after `widget_count`.
-- **Placement Semantics**: `cylinder_placement` array is now defined as `[yaw_rad, height_m, width_m, depth_m]`.
-- **Radius Sentinel**: A `cylinder_radius_m` of `0.0` is treated as a sentinel; consumers (Preview, OpenXR layer) should fall back to a default of 1.5m.
+- **Version bump**: protocol version is `2`.
+- **Layout radius support**: layout includes cylinder radius semantics.
+- **Placement semantics**: placement tuple semantics were updated for cylinder layout.
+- **Radius sentinel**: `0.0` radius is treated as fallback/default behavior by consumers.
 
 ### Atomic Upgrade Policy
 

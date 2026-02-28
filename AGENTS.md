@@ -11,51 +11,19 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 5. **Overlay Feedback**: The Core broadcasts `overlay` updates to the desktop UI; on Windows the launcher can also publish the latest overlay state to VR shared memory for the OpenXR layer.
 
 ## How to run
-- **Prerequisites**: DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (Linux or Windows), **cmake**.
-- **Setup**:
-    - `npm install` in `agent-service/` and `launcher/`.
-- **Run**:
-     - **App (GUI + Core)**: `npm run tauri dev` in `launcher/` (starts unified runtime).
-       - **Intent Testing Tab**: Open the launcher app and navigate to the "Intent Testing" tab to browse intents by recipient class and test speech recognition end-to-end using the real Vosk pipeline.
-     - **Agent Service**: `npm run dev` in `agent-service/`.
-     - **Headless Core**: `cargo run --bin naval-aviation-core` (for development/testing).
-     - **Run with Vosk recognition** (enabled by default, requires libvosk.dll in PATH):
-       ```cmd
-       set PATH=%PATH%;third_party\vosk-win64-0.3.45
-       cargo run --bin naval-aviation-core
-       ```
-     - **OpenXR Layer**: `cmake --preset default && cmake --build --preset release` (from `openxr-layer/`).
-- **Vosk Setup**: Run `powershell scripts/download-vosk.ps1` to download the Vosk library and model, or download manually to `third_party/`. The model path defaults to `third_party/vosk-model-small-en-us-0.15` and can be overridden via `VOSK_MODEL_PATH` env var or `speech.vosk-model-path` config key.
-- **Custom Vosk library path**: Set `VOSK_LIB_DIR` env var to override the default `third_party/vosk-win64-0.3.45` path (useful for custom installations or Linux builds).
-- **Configuration**: Use the CLI to manage settings and API keys:
-     - **List all config keys**: `cargo run --bin naval-aviation-core -- config list`
-     - **Set xAI API key**: `cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key`
-     - **Get a value**: `cargo run --bin naval-aviation-core -- config get audio.input-volume`
-     - Config files are stored in `<app-data>/config/` (`.env` for API keys, `settings.json` for preferences)
-- **Core-Client CLI**: Query the running Core via HTTP (default: 127.0.0.1:7201). Use `--host` and `--port` for custom address:
-     - **View unified state**: `cargo run --bin naval-aviation-core -- status` (pretty-prints sources, flight data, comms)
-     - **JSON output**: `cargo run --bin naval-aviation-core -- status --json`
-     - **List recipients**: `cargo run --bin naval-aviation-core -- recipients` (with `--category ATC` filter option)
-     - **List intents**: `cargo run --bin naval-aviation-core -- intents` (with `--recipient "Batumi Tower"` filter option)
-     - **Show radio state**: `cargo run --bin naval-aviation-core -- radio`
-     - **Send intent**: `cargo run --bin naval-aviation-core -- send COMMS.ATC_INBOUND` (with `--recipient` option)
-     - **View transcripts**: `cargo run --bin naval-aviation-core -- transcript` (with `--category ingame|agent|all` filter)
-     - **View briefing**: `cargo run --bin naval-aviation-core -- briefing`
-     - **Monitor telemetry**: `cargo run --bin naval-aviation-core -- monitor` (live SSE stream)
-- **VAICOM CLI (Debug Tools)**: Standalone tools that interact directly with VAICOM/DCS without requiring the Core to be running:
-     - **List library intents**: `cargo run --bin naval-aviation-core -- vaicom list-intents`
-     - **Check VAICOM status**: `cargo run --bin naval-aviation-core -- vaicom status`
-     - **List recipients (direct)**: `cargo run --bin naval-aviation-core -- vaicom recipients` (with `--category ATC` filter and `--raw` debug dump)
-     - **Send intent (direct)**: `cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.GROUND_POWER_ON`
-     - **Tune radio (Jester)**: `cargo run --bin naval-aviation-core -- vaicom jester tune-radio 5`
-     - **Show presets**: `cargo run --bin naval-aviation-core -- vaicom presets`
+- Canonical setup/run/config/troubleshooting runbook: [docs/getting-started.md](docs/getting-started.md).
+- Mode chooser:
+  - **GUI + Core runtime:** [Running the System](docs/getting-started.md#running-the-system)
+  - **Headless Core / CLI workflows:** [Running the System](docs/getting-started.md#running-the-system)
+  - **Verification and smoke tests:** [Verification](docs/getting-started.md#verification)
+- **Intent Testing Tab** (launcher-only): open the app and navigate to "Intent Testing" to browse recipient classes and test recognition with the live Vosk pipeline.
 - **Intent Testing (Tauri Commands)**: Available via the Intent Testing tab in the launcher GUI:
      - `list_recipient_classes` — Returns a sorted list of all recipient classes with loaded intents.
      - `list_intents_for_class(class)` — Returns all intents for a given recipient class.
      - `start_test_recognition(class)` — Starts a test recognition session with the real Vosk pipeline for a recipient class.
      - `stop_test_recognition()` — Stops the test session and returns the matched intent (if any).
      - **Event**: `test-recognition-partial` — Emitted during test recognition with partial transcript text (approximately every 200ms).
-- **Environment**: API keys can be set via CLI (recommended) or by manually editing `.env`. Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed. See [App Data Directories](docs/getting-started.md#app-data-directories) for `JARVIS_DATA_DIR` and `JARVIS_DEV` configuration.
+- **Environment**: Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed. See [App Data Directories](docs/getting-started.md#app-data-directories) for `JARVIS_DATA_DIR` and `JARVIS_DEV`.
 
 ## How to test
 - **Core Tests**: `cargo test --workspace` (works on both Linux and Windows).

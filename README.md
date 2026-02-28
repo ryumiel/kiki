@@ -7,16 +7,9 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
 **MVP Complete** — Voice-controlled comm automation, real-time DCS telemetry, checklists, and desktop overlay.
 
 ## Quick Start
-
-```bash
-# Terminal 1: Agent Service (AI/Voice Orchestration)
-cd agent-service && npm install && npm run dev
-
-# Terminal 2: Jarvis App (GUI with integrated Core)
-cd launcher && npm install && npm run tauri dev
-```
-
-**Prerequisites:** DCS World + DCS-BIOS, Node.js 18+, Rust toolchain (Linux or Windows). Native Linux builds are supported for all core components.
+- **GUI mode (recommended):** follow [Getting Started → Running the System](docs/getting-started.md#running-the-system).
+- **Headless core mode:** follow [Getting Started → Running the System](docs/getting-started.md#running-the-system).
+- **Prerequisites and troubleshooting:** [Getting Started](docs/getting-started.md).
 
 ## Documentation
 
@@ -24,6 +17,8 @@ cd launcher && npm install && npm run tauri dev
 |----------|-------------|
 | [Architecture Overview](docs/arch/overview.md) | System design, modules, data flow |
 | [Getting Started](docs/getting-started.md) | Detailed setup and prerequisites |
+| [Repository Map](MAP.md) | "Where is X?" canonical index |
+| [IPC Overview](docs/ipc/README.md) | IPC entry points and contract links |
 | [Comms & Checklists](docs/specs/comms-intents.md) | Intent specifications and rubrics |
 | [Roadmap](docs/roadmap/README.md) | Post-MVP development plans |
 
@@ -50,11 +45,10 @@ cd launcher && npm install && npm run tauri dev
 └───────────────────────────┘                       └─────────────────────┘
 ```
 
-**Data paths / ports (high level):**
-- Core ↔ Agent: WebSocket `7200` (IPC), plus audio streaming `8080` (Launcher → Agent)
-- DCS → Core: DCS-BIOS UDP multicast `239.255.50.10:5010`
-- DCS ↔ Core (optional): DCS Lua TCP `44100` (Core connects as TCP client; command control over this channel is legacy in current `vaicom_mode`)
-- DCS ↔ Core (current comm/Jester): VAICOM PRO UDP `33491/33492/44111`
+**Contracts and ports:**
+- IPC and transport overview: [docs/ipc/README.md](docs/ipc/README.md)
+- Authoritative message/data contracts: [contracts/](contracts/)
+- Current architecture and transport role (current vs legacy): [docs/arch/overview.md](docs/arch/overview.md)
 
 ## Development
 

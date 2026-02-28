@@ -8,27 +8,27 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 - [Tool Request](../../contracts/tool-request.schema.json)
 - [Tool Response](../../contracts/tool-response.schema.json)
 - [Overlay Payload](../../contracts/overlay-payload.schema.json)
+- [Transcripts Response](../../contracts/transcripts-response.schema.json)
 - [Unified State](../../contracts/unified-state.schema.json)
 - [Stream Frame](../../contracts/stream-frame.schema.json)
 - [Audio Response (DEPRECATED FOR IPC)](../../contracts/audio-response.schema.json)
 
 ## Message Types
-- **handshake**: Sent by both Core and Agent Service at connection start to negotiate protocol version and identify role. Contains `version` (contract version) and `role` ("core" or "agent").
-- **tool_request**: Sent by the Agent Service to request a system action (e.g., "Reset Seat", "Toggle Overlay"). Payload: [ToolRequest](../../contracts/tool-request.schema.json).
-- **tool_response**: Sent by the Core to acknowledge or return results of a tool execution. Payload: [ToolResponse](../../contracts/tool-response.schema.json).
-- **overlay**: Sent by the Core to update the desktop/VR overlay state (e.g., comm cards, checklist progress). Payload: [OverlayPayload](../../contracts/overlay-payload.schema.json).
-- **transcript**: Sent by the Agent Service to relay voice transcription. Includes optional `speaker` (e.g., "pilot", "rio") and `isFinal` (boolean) fields to indicate speaker role and whether transcription is complete.
-- **audio_data**: Sent by the Agent Service to stream synthesized voice audio to the Core. Uses binary WebSocket frames. See [Audio Response Streaming](#audio-response-streaming) for the binary frame specification. **Note**: Legacy JSON `audio_response` is deprecated in favor of binary frames.
-- **health**: Sent by the Agent Service to the Core as a periodic keepalive probe. Contains `timestamp` field.
-- **health_ack**: Sent by the Core in response to a `health` message. Contains matching `timestamp` field.
-- **agent_status**: Sent by the Agent Service to report its operational state (e.g., "ready", "processing", "error"). Contains `state` field with status string.
+- `handshake` — version/role negotiation at connection start.
+- `tool_request` / `tool_response` — command execution path; see request/response schemas.
+- `overlay` — Core-to-UI state updates.
+- `transcript` — Agent-to-Core transcript streaming.
+- `audio_data` — Agent-to-Core binary audio frames.
+- `health` / `health_ack` / `agent_status` — liveness and status signaling.
+
+Examples in this document are illustrative and non-authoritative; schema files in `contracts/` define canonical fields.
 
 ## Sequences
 
 ### Handshake Sequence
-1. Core sends `handshake` with `version` and `role: "core"`.
-2. Agent Service receives and validates version; sends `handshake` with `role: "agent"`.
-3. Core validates Agent version and role; connection is established. If version mismatch, connection is terminated.
+1. Core and Agent exchange `handshake` envelopes.
+2. Both sides validate supported version and role.
+3. On mismatch, connection is rejected.
 
 ### Tool Execution
 1. Agent Service sends a `tool_request` with a unique `traceId`.
@@ -91,14 +91,8 @@ The Core broadcasts `overlay` messages to update the UI state based on system ev
 ```
 
 ### Transcript Streaming
-The Agent Service sends `transcript` messages to relay voice transcription with optional speaker and finality information.
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `type` | `"transcript"` | yes | Message type discriminator |
-| `text` | `string` | no | Transcript content. May be omitted on final done events (xAI sends `response.output_audio_transcript.done` without text). Core defaults to `""`. |
-| `speaker` | `string` | no | Speaker role: `"pilot"` or `"jarvis"` |
-| `is_final` | `boolean` | no | Whether transcription is complete for this turn |
+The Agent Service sends `transcript` messages to relay voice transcription.
+For canonical shape and downstream query payloads, use [transcripts-response.schema.json](../../contracts/transcripts-response.schema.json).
 
 **Example (delta):**
 ```json
@@ -126,20 +120,22 @@ The Agent Service sends `transcript` messages to relay voice transcription with 
 ### Audio Response Streaming
 The Agent Service sends synthesized voice audio to the Core using **binary WebSocket frames** (`Message::Binary`). Non-audio messages continue using JSON text frames.
 
-#### Binary Frame Layout
+#### Binary Frame Notes (non-authoritative)
 
-Audio frames consist of a 6-byte fixed header followed by raw PCM16 payload.
+Audio frames use a fixed header followed by PCM16 payload. Implementation details are maintained in code and may evolve independently from prose docs:
+- Core receiver path: `src/api/websocket.rs`
+- Agent sender path: `agent-service/src/`
 
-| Offset | Size | Field       | Type | Description |
-|--------|------|-------------|------|-------------|
-| 0      | 1    | msg_type    | u8   | `0x01` = audio_data |
-| 1      | 4    | sample_rate | u32  | Audio sample rate in Hz (always `24000`), little-endian |
-| 5      | 1    | flags       | u8   | bit 0: `is_final`, bits 1-7: reserved (0) |
-| 6      | N    | payload     | [u8] | Raw PCM16 little-endian mono samples |
+Quick reference (non-authoritative):
 
-- **msg_type**: Always `0x01` for Agent -> Core audio.
-- **is_final**: Bit 0 of the flags byte. When set to `1`, it signals the end of the response and triggers the Core to drain the remaining resampler buffer.
-- **Payload**: Raw bytes. An empty payload is valid when `is_final` is set.
+| Offset | Size | Meaning |
+|--------|------|---------|
+| 0 | 1 byte | Message type (`0x01` for `audio_data`) |
+| 1 | 4 bytes | Sample rate (`u32`, little-endian; currently `24000`) |
+| 5 | 1 byte | Flags (bit 0 = `is_final`, bits 1-7 reserved) |
+| 6.. | N bytes | PCM16 mono payload (little-endian) |
+
+Treat this table as a convenience only; code and contracts are authoritative.
 
 **Example Frame (Hex):**
 ```
@@ -203,3 +199,5 @@ The Core maintains a small ring buffer of recent frames. Clients can reconnect w
 - **Trace Correlation**: All request-response pairs MUST share the same `traceId`.
 - **Reconnect Behavior**: The Agent Service should implement exponential backoff if the connection to the Core is dropped.
 - **Port Conflicts**: If port `7200` is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.
+
+For field-level validation, always defer to schemas in [contracts/](../../contracts/).
