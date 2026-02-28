@@ -13,10 +13,12 @@ RadioContext.recipient_class() → RecipientClass
      ↓
 RecognitionOrchestrator.on_ptt_start() → Create Session (UUID) → Load Grammar JSON
      ↓
-Audio chunk (24k) → SpeechHandle.push_audio_chunk_24k(samples)
-     ├→ Store in Ring Buffer (24k, ~10s retention)
-     └→ Resample to 16k → push_audio() → Vosk worker
-                                ↓
+CPAL Callback → Drain Thread (48 kHz stereo → mono)
+     ├→ 24 kHz path: on_audio_chunk_24k_only(samples)
+     │    └→ Store in Ring Buffer (24k, ~10s retention for fallback)
+     └→ 16 kHz path: on_audio_chunk_16k_async(samples)
+          └→ VAD pre-filter → push_audio() → Vosk worker
+                                   ↓
 PTT Release → SpeechHandle.release()
      ↓
 RecognitionOrchestrator.on_ptt_release() → end_session() → RecognitionResult
@@ -29,6 +31,15 @@ Outcome? (dispatched in core via PttDispatcher::dispatch from speech::ptt_dispat
      │    PttDispatcher::dispatch() → dispatch_tool_request() → ToolRequest → VAICOM Intent Execution
      └→ Unknown/Timeout/Error → send_fallback(audio_24k, FallbackContext) → Agent Service
 ```
+
+### Dual-Path Audio Architecture
+
+The audio pipeline uses two independent paths from the drain thread to the speech actor:
+
+1. **24 kHz path** (`audio_rx` channel): Samples are stored in the `AudioDualBuffer` ring buffer for fallback audio retrieval. This path does not feed recognition.
+2. **16 kHz path** (`audio_rx_16k` channel): Pre-resampled samples go through VAD pre-filtering and directly into the Vosk recognizer via `push_audio()`.
+
+Both channels are mandatory. The drain thread resamples from the CPAL device rate (typically 48 kHz) to each target rate independently, avoiding a cascaded resample (48k→24k→16k) that would accumulate filter artifacts.
 
 ## Thread Model
 
@@ -45,7 +56,7 @@ Current backend control APIs (`start_session`, `swap_grammar`, `partial_result`,
 
 Audio chunks arriving from the microphone pass through an energy-based Voice Activity Detection (VAD) pre-filter before reaching Vosk. This prevents silent chunks (microphone self-noise, ambient hiss) from consuming recognition CPU cycles and potentially causing spurious partial matches.
 
-**Placement:** After `AudioDualBuffer::push_chunk_24k()` (so the 24 kHz fallback ring buffer receives all audio) but before `RecognizerBackend::push_audio()` (so Vosk only processes voiced chunks).
+**Placement:** On the 16 kHz path, after `on_audio_chunk_16k_async()` receives samples but before `RecognizerBackend::push_audio()`. The 24 kHz fallback ring buffer receives all audio unconditionally (no VAD gating), so fallback audio is always complete.
 
 **Adaptive threshold:** `VadState` (in `vad.rs`) tracks background noise via an Exponential Moving Average (EMA) of the per-chunk RMS. The speech threshold is `noise_floor × ema_factor` (default 4.0×, minimum 100 RMS). The EMA is only updated during silent chunks so speech energy does not inflate the noise estimate. A hangover timer (default 3 chunks ≈ 60 ms) keeps speech active after the RMS drops below threshold, preventing trailing-consonant clipping. `chunks_since_poll` is not incremented for silent chunks, so partial result polling stays aligned with actual voice activity.
 
@@ -58,7 +69,8 @@ See [`.context/speech-vad-and-session-timeout.md`](../../../.context/speech-vad-
 `SpeechHandle` (in `actor.rs`) is the production PTT entry point. It owns `RecognitionOrchestrator` directly (no `Arc<Mutex<>>`) and runs on a dedicated actor task via `run_actor()`:
 
 - **press(radio_ctx)**: Extracts `RecipientClass` from radio context, builds dynamic session config via `radio_session::build_radio_session_start_config()`, initializes a new orchestrator session. Returns `PttPressOutcome::SessionStarted` or error.
-- **push_audio_chunk_24k(samples)**: Bounded `try_send` enqueue for callback-rate audio ingestion.
+- **24 kHz audio arm** (`audio_rx`): Receives 24 kHz chunks via bounded `try_send`, forwards to `on_audio_chunk_24k_only()` (ring buffer storage only).
+- **16 kHz audio arm** (`audio_rx_16k`): Receives pre-resampled 16 kHz chunks, forwards to `on_audio_chunk_16k_async()` (VAD + Vosk recognition). This channel is mandatory.
 - **release()**: Finalizes orchestrator session, returns `RecognitionResult`. The caller (UI layer) handles dispatch via speech::ptt_dispatcher::PttDispatcher.
 
 ## Session Timeout
@@ -84,10 +96,11 @@ Each recognition session produces a `SessionMetrics` record (defined in `src/cor
 | `session_id` | UUID identifying the session |
 | `duration` | Wall-clock duration from session start to end |
 | `outcome` | `SessionOutcome` enum: `Dispatched`, `DispatchedWithParameter`, `DispatchedStructured`, `Fallback`, `Error`, `Timeout`, `AllSilence` |
-| `total_chunks` | Total 16 kHz chunks produced by the resampler |
+| `total_chunks` | Total 16 kHz chunks received (voiced + silent) |
 | `silent_chunks_skipped` | Chunks rejected by the VAD pre-filter |
 | `dropped_chunks` | Chunks where `push_audio` returned an error (Vosk backend) |
 | `dropped_capture_chunks` | 24 kHz chunks lost at the drain thread `try_send` boundary (from `AudioCapture::dropped_drain_chunks()`) |
+| `dropped_16k_capture_chunks` | 16 kHz chunks lost at the drain thread 16 kHz `try_send` boundary (direct device→16 kHz path) |
 | `partial_poll_count` | Number of times partial results were polled |
 | `grammar_swap_attempted` | Whether a grammar swap to parameter mode was attempted |
 | `grammar_swap_succeeded` | Whether the swap succeeded |
@@ -95,7 +108,7 @@ Each recognition session produces a `SessionMetrics` record (defined in `src/cor
 
 **Log format:**
 ```
-INFO [speech::metrics] session=<uuid> duration=<N>ms outcome=<variant> chunks=<N> silent=<N> dropped=<N> capture_drops=<N> polls=<N>
+INFO [speech::metrics] session=<uuid> duration=<N>ms outcome=<variant> chunks=<N> silent=<N> dropped=<N> capture_drops=<N> capture_drops_16k=<N> polls=<N>
 ```
 
 Future work: surface metrics as Tauri events for real-time UI display.
@@ -128,7 +141,7 @@ Grammars are dynamic and context-sensitive:
 When local recognition is insufficient, the system leverages cloud-based AI:
 
 1. **Trigger**: `RecognitionOutcome` is `Unknown`, `Timeout`, `Overloaded`, or `Error`.
-2. **Buffering**: `AudioDualBuffer` drains its 24 kHz ring buffer containing the full utterance.
+2. **Buffering**: `AudioDualBuffer` drains its 24 kHz ring buffer containing the full utterance (all audio is stored unconditionally, independent of VAD).
 3. **Context**: `FallbackContext` (defined in `src/core/speech/mod.rs`) captures session ID and recipient class for the Agent Service.
 4. **Dispatch**: `AgentFallbackSender` spawns a fire-and-forget task.
 5. **Transmission**: Audio + `FallbackContext` sent to Agent Service via WebSocket.
@@ -163,12 +176,12 @@ For detailed design and examples, see [docs/design/structured-commands.md](../..
 - `RecognizerBackend` trait + `VoskInProcess` — Speech recognition engine abstraction
 - `PttDispatcher` — High-level dispatch orchestrator (in `ptt_dispatcher.rs`): `RecognitionResult` → payload → `dispatch_tool_request()`
 - `dispatch_tool_request()` / `IntentExecutor` trait — Low-level ToolRequest construction and dispatch (in `dispatch.rs`); `IntentExecutor` decouples the pipeline from the concrete runtime
-- `session_state.rs` — Session lifecycle types extracted from the orchestrator; isolates session state from audio processing logic
+- `session_state.rs` — Session lifecycle types extracted from the orchestrator; isolates session state from audio processing logic. Provides `ingest_16k_audio()` for VAD-filtered chunk ingestion into Vosk.
 - `UniversalResolver` — Standalone transcript resolution: recipient + intent matching without full PTT pipeline (in `universal_resolver.rs`)
 
 **Audio Processing:**
-- `AudioDualBuffer` — Ring buffer (24 kHz) + processing buffer (16 kHz resampled)
-- `Resampler` — 24 kHz → 16 kHz polyphase FIR decimation (3:2 ratio, 18-tap Kaiser-windowed sinc, β=5, ~−40 dB stopband). See [`.context/polyphase-resampler.md`](../../../.context/polyphase-resampler.md).
+- `AudioDualBuffer` — Pure 24 kHz ring buffer (~10 s retention) for fallback audio. 16 kHz audio is received on a separate channel and does not pass through this buffer.
+- `Resampler` — 24 kHz → 16 kHz polyphase FIR decimation (3:2 ratio, 18-tap Kaiser-windowed sinc, β=5, ~−40 dB stopband). Retained as a library utility; production resampling now occurs in the drain thread before audio reaches the speech actor. See [`.context/polyphase-resampler.md`](../../../.context/polyphase-resampler.md).
 
 **Grammar & Intent Catalog:**
 - `GrammarManager` — JSON grammar generation from intent definitions

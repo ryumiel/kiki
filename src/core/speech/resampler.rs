@@ -34,23 +34,27 @@
 //! ```
 
 /// Number of polyphase phases (= upsampling factor L).
+#[allow(dead_code)]
 pub const PHASES: usize = 3;
 /// Number of taps per polyphase sub-filter.
+#[allow(dead_code)]
 pub const TAPS_PER_PHASE: usize = 6;
 /// History length for the stateful resampler: filter span minus 1.
+#[allow(dead_code)]
 pub const HISTORY_LEN: usize = TAPS_PER_PHASE * PHASES - 1; // 17
 
 /// Filter state preserved across chunk boundaries for the stateful resampler.
 ///
-/// One `ResamplerState` instance lives on [`AudioDualBuffer`] for the lifetime
-/// of a recognition session. It is reset at session start via
-/// [`AudioDualBuffer::new`] or [`AudioDualBuffer::reset_resampler`].
+/// Retained as a library utility for potential future use. Currently only
+/// exercised by unit tests within this module.
+#[allow(dead_code)]
 pub struct ResamplerState {
     /// The last `HISTORY_LEN` input samples from the previous chunk.
     /// Used in place of zero-padding at the left boundary of each new chunk.
     history: [i16; HISTORY_LEN],
 }
 
+#[allow(dead_code)]
 impl ResamplerState {
     /// Create a new, zero-initialized resampler state (equivalent to
     /// zero-padding at the very first chunk boundary).
@@ -65,6 +69,7 @@ impl ResamplerState {
     }
 }
 
+#[allow(dead_code)]
 impl Default for ResamplerState {
     fn default() -> Self {
         Self::new()
@@ -80,6 +85,7 @@ impl Default for ResamplerState {
 ///
 /// This eliminates the boundary transient that the stateless version produces
 /// at each chunk edge.
+#[allow(dead_code)]
 pub fn resample_24k_to_16k_stateful(state: &mut ResamplerState, input: &[i16]) -> Vec<i16> {
     let in_len = input.len();
     if in_len == 0 {
@@ -162,6 +168,7 @@ pub fn resample_24k_to_16k_stateful(state: &mut ResamplerState, input: &[i16]) -
     output
 }
 
+#[allow(dead_code)]
 pub fn resample_24k_to_16k(input: &[i16]) -> Vec<i16> {
     let in_len = input.len();
     if in_len == 0 {

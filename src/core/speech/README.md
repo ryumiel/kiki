@@ -7,10 +7,11 @@ Local speech recognition engine for DCS communication intent detection. This mod
 ## Public API / Entry Points
 
 **`SpeechHandle`** (`actor.rs`) — Production PTT entry point; owns orchestrator on a dedicated actor task:
-- `new(orchestrator, grammar_manager)` — Initialize the speech actor
+- `new(orchestrator, grammar_manager, session_timeout, audio_rx_16k)` — Initialize the speech actor
 - `press(radio_ctx)` → `PttPressOutcome` — Start a recognition session on PTT press
 - `release()` → `RecognitionResult` — Finalize recognition on PTT release
-- `push_audio_chunk_24k(samples)` — Feed audio into the active session (bounded `try_send`)
+- 24 kHz audio arm (`audio_rx`) — Stores in fallback ring buffer via `on_audio_chunk_24k_only`
+- 16 kHz audio arm (`audio_rx_16k`) — VAD + Vosk recognition via `on_audio_chunk_16k_async`
 - `is_session_active()` → `bool` — Check if a recognition session is running
 
 **`PttDispatcher`** (`ptt_dispatcher.rs`) — High-level dispatch orchestrator:
@@ -24,7 +25,8 @@ Local speech recognition engine for DCS communication intent detection. This mod
 **`RecognitionOrchestrator`** — Core orchestration layer for the speech pipeline:
 - `new()` — Create orchestrator with intent catalog and backend
 - `on_ptt_start(recipient, grammar_json)` — Initialize a new recognition session
-- `on_audio_chunk_24k(samples)` — Process incoming audio, handles resampling and buffering
+- `on_audio_chunk_24k_only(samples)` — Store 24 kHz audio in fallback ring buffer only
+- `on_audio_chunk_16k_async(samples)` — VAD pre-filter + push to Vosk recognition (16 kHz path)
 - `on_ptt_release()` — End session and retrieve `RecognitionResult` (Dispatched, Fallback, or Error)
 
 **`RecognizerBackend` trait** — Interface for pluggable recognition engines:
@@ -53,8 +55,8 @@ The module implements a layered architecture:
 - Returns `RecognitionResult` to caller; dispatch handled by speech::ptt_dispatcher (PttDispatcher)
 
 **Orchestration Layer** (`RecognitionOrchestrator`) — Audio processing:
-1. **Ingress**: Raw 24 kHz audio is captured and stored in a ring buffer for potential fallback.
-2. **Processing**: Audio is resampled to 16 kHz and streamed to the `RecognizerBackend`.
+1. **24 kHz Ingress**: Raw 24 kHz audio is stored in a ring buffer for potential fallback.
+2. **16 kHz Ingress**: Pre-resampled 16 kHz audio passes through VAD pre-filter and is streamed to the `RecognizerBackend`.
 3. **Recognition**: Local engine (Vosk) matches speech against a context-specific grammar.
 4. **Structured Parsing**: Recognized text is parsed into `StructuredCommand` (recipient token, sender, cue, command phrase, appendices).
 5. **Resolution**: `RecipientResolver` maps tokens to `RecipientClass`; `CommandParser` extracts command structure.
@@ -81,7 +83,7 @@ For structured command design details, see [docs/design/structured-commands.md](
 - **`command_parser`** — `CommandParser` and `StructuredCommand`, syntactic command decomposition
 - **`recipient_resolver`** — `RecipientResolver`, semantic token-to-class resolution
 - **`grammar`** — Grammar management and JSON generation
-- **`audio_buffer`** — Dual-buffered audio storage (24 kHz ring buffer + 16 kHz processing)
+- **`audio_buffer`** — 24 kHz ring buffer for fallback audio (pure storage, no resampling)
 - **`resampler`** — 24 kHz → 16 kHz polyphase FIR decimation (anti-aliased, 18-tap Kaiser-windowed sinc)
 - **`worker`** — Vosk worker thread and `RecognizerBackend` trait implementation
 - **`fallback`** — Agent Service fallback audio transmission

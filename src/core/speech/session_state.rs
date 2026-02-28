@@ -5,8 +5,6 @@
 
 use std::time::Instant;
 
-use log::trace;
-
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::audio_buffer::AudioDualBuffer;
 use crate::core::speech::command_parser::CommandParserConfig;
@@ -191,71 +189,6 @@ impl ActiveSession {
         IngestResult {
             chunks_to_push,
             should_poll_partial: should_poll,
-        }
-    }
-
-    /// Ingest a 24 kHz audio chunk: buffer, downsample, run VAD, and collect
-    /// voiced 16 kHz chunks for the recognizer backend.
-    ///
-    /// Returns an [`IngestResult`] describing which chunks should be forwarded
-    /// to the backend and whether the partial-poll interval has been reached.
-    pub(super) fn ingest_audio(
-        &mut self,
-        samples: &[i16],
-        session_start: Instant,
-    ) -> IngestResult {
-        // push_chunk_24k ALWAYS runs — preserves full audio for fallback.
-        self.audio_buffer.push_chunk_24k(samples);
-
-        let mut chunks_to_push = Vec::new();
-
-        for samples_16k in self.audio_buffer.take_16k_chunks() {
-            if samples_16k.is_empty() {
-                continue;
-            }
-
-            self.total_chunks += 1;
-            let vad_decision = self.vad_state.process(&samples_16k);
-            if vad_decision.is_silence {
-                trace!(
-                    "[speech::vad] chunk skipped: rms={:.1} threshold={:.1}",
-                    vad_decision.rms,
-                    self.vad_state.current_threshold(),
-                );
-                self.consecutive_silent_chunks += 1;
-                self.total_silent_chunks += 1;
-                // Skip push_audio AND chunks_since_poll increment for silent chunks.
-                continue;
-            }
-            // Reset consecutive silence counter on voiced chunk.
-            self.consecutive_silent_chunks = 0;
-
-            chunks_to_push.push(AudioChunk {
-                samples: samples_16k,
-                timestamp_ms: elapsed_ms(&session_start),
-            });
-
-            self.chunks_since_poll += 1;
-        }
-
-        // Poll for partial results every PARTIAL_POLL_INTERVAL_CHUNKS chunks,
-        // but only in Command or AwaitingSwap stage (not after grammar swap).
-        let should_poll = self.chunks_since_poll >= PARTIAL_POLL_INTERVAL_CHUNKS;
-        let should_check_partial = matches!(
-            self.stage,
-            RecognitionStage::Command | RecognitionStage::AwaitingSwap { .. }
-        );
-
-        let should_poll_partial = if should_poll && should_check_partial {
-            self.chunks_since_poll = 0;
-            true
-        } else {
-            false
-        };
-
-        IngestResult {
-            chunks_to_push,
-            should_poll_partial,
         }
     }
 
@@ -601,5 +534,68 @@ mod tests {
         session.total_silent_chunks = 4;
         session.consecutive_silent_chunks = 1;
         assert_ne!(session.total_silent_chunks, session.total_chunks);
+    }
+
+    // ---- ingest_16k_audio tests ----
+
+    #[test]
+    fn ingest_16k_empty_returns_empty_result() {
+        let mut session = make_session(RecipientClass::ATC);
+        let result = session.ingest_16k_audio(vec![], Instant::now());
+        assert!(result.chunks_to_push.is_empty());
+        assert!(!result.should_poll_partial);
+    }
+
+    #[test]
+    fn ingest_16k_voiced_chunk_increments_counters() {
+        let mut session = make_session(RecipientClass::ATC);
+        let result = session.ingest_16k_audio(vec![2000i16; 640], Instant::now());
+        assert_eq!(session.total_chunks, 1);
+        assert_eq!(session.consecutive_silent_chunks, 0);
+        assert_eq!(result.chunks_to_push.len(), 1);
+    }
+
+    #[test]
+    fn ingest_16k_silent_chunk_increments_silent_counters() {
+        let mut session = make_session(RecipientClass::ATC);
+        let result = session.ingest_16k_audio(vec![0i16; 640], Instant::now());
+        assert_eq!(session.total_chunks, 1);
+        assert_eq!(session.consecutive_silent_chunks, 1);
+        assert_eq!(session.total_silent_chunks, 1);
+        assert!(result.chunks_to_push.is_empty());
+    }
+
+    #[test]
+    fn ingest_16k_should_poll_after_interval() {
+        let mut session = make_session(RecipientClass::ATC);
+        let start = Instant::now();
+        for _ in 0..PARTIAL_POLL_INTERVAL_CHUNKS {
+            session.ingest_16k_audio(vec![2000i16; 640], start);
+        }
+        // After exactly PARTIAL_POLL_INTERVAL_CHUNKS voiced chunks, poll should have triggered
+        assert_eq!(
+            session.chunks_since_poll, 0,
+            "chunks_since_poll should reset after poll"
+        );
+    }
+
+    #[test]
+    fn ingest_16k_no_poll_in_parameter_stage() {
+        let mut session = make_session(RecipientClass::ATC);
+        session.stage = RecognitionStage::Parameter {
+            intent_id: "test".to_string(),
+        };
+        let start = Instant::now();
+        let mut polled = false;
+        for _ in 0..PARTIAL_POLL_INTERVAL_CHUNKS + 2 {
+            let result = session.ingest_16k_audio(vec![2000i16; 640], start);
+            if result.should_poll_partial {
+                polled = true;
+            }
+        }
+        assert!(
+            !polled,
+            "should_poll_partial must be false in Parameter stage"
+        );
     }
 }

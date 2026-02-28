@@ -15,6 +15,7 @@ mod vosk_integration {
     use crate::core::speech::orchestrator::{RecognitionOrchestrator, SessionMode};
     use crate::core::speech::RecognitionResult;
     use crate::core::speech::ptt_dispatcher::{DispatchOutcome, PttDispatcher};
+    use crate::core::speech::resampler::resample_24k_to_16k;
     use crate::core::speech::worker::VoskInProcess;
     use crate::core::speech::RecipientClass;
     use crate::world_model::{RadioContext, WorldModel};
@@ -46,7 +47,8 @@ mod vosk_integration {
             parser_config: CommandParserConfig,
             require_explicit_recipient: bool,
         ) -> Result<(), String>;
-        fn on_audio_chunk_24k(&mut self, samples: &[i16]);
+        fn on_audio_24k_only(&mut self, samples: &[i16]);
+        fn on_audio_16k(&mut self, samples: Vec<i16>);
         fn on_ptt_release(&mut self) -> RecognitionResult;
     }
 
@@ -84,8 +86,12 @@ mod vosk_integration {
             }))
         }
 
-        fn on_audio_chunk_24k(&mut self, samples: &[i16]) {
-            run_async(self.on_audio_chunk_24k_async(samples));
+        fn on_audio_24k_only(&mut self, samples: &[i16]) {
+            run_async(self.on_audio_chunk_24k_only(samples));
+        }
+
+        fn on_audio_16k(&mut self, samples: Vec<i16>) {
+            run_async(self.on_audio_chunk_16k_async(samples));
         }
 
         fn on_ptt_release(&mut self) -> RecognitionResult {
@@ -152,6 +158,7 @@ mod vosk_integration {
     }
 
     /// Run a full recognition pipeline: PTT start → feed WAV audio → PTT release.
+    /// Uses dual-path: 24k stored in ring buffer, resampled 16k drives recognition.
     fn recognize_wav(
         orchestrator: &mut RecognitionOrchestrator,
         grammar_manager: &GrammarManager,
@@ -165,8 +172,10 @@ mod vosk_integration {
             )
             .expect("PTT start should succeed");
 
-        let samples = load_wav_fixture(wav_name);
-        orchestrator.on_audio_chunk_24k(&samples);
+        let samples_24k = load_wav_fixture(wav_name);
+        let samples_16k = resample_24k_to_16k(&samples_24k);
+        orchestrator.on_audio_24k_only(&samples_24k);
+        orchestrator.on_audio_16k(samples_16k);
         orchestrator.on_ptt_release()
     }
 
@@ -184,7 +193,9 @@ mod vosk_integration {
         .expect("PTT start should succeed");
 
         let pseudo_speech = make_sine_wave_24k(1.4, 440.0, 2_000);
-        orch.on_audio_chunk_24k(&pseudo_speech);
+        let pseudo_speech_16k = resample_24k_to_16k(&pseudo_speech);
+        orch.on_audio_24k_only(&pseudo_speech);
+        orch.on_audio_16k(pseudo_speech_16k);
 
         let result = orch.on_ptt_release();
         assert!(
@@ -209,8 +220,10 @@ mod vosk_integration {
         )
         .expect("PTT start should succeed");
 
-        let silence = vec![0_i16; 48_000];
-        orch.on_audio_chunk_24k(&silence);
+        let silence_24k = vec![0_i16; 48_000];
+        let silence_16k = vec![0_i16; 32_000];
+        orch.on_audio_24k_only(&silence_24k);
+        orch.on_audio_16k(silence_16k);
 
         let result = orch.on_ptt_release();
         assert_eq!(
@@ -419,8 +432,8 @@ mod vosk_integration {
 
     /// Run a full recognition pipeline with chunked audio feeding for two-stage tests.
     /// Unlike recognize_wav() which sends all audio at once, this feeds audio in small
-    /// chunks (~40ms at 24kHz = 960 samples) to allow partial result polling to trigger
-    /// grammar swaps mid-utterance.
+    /// chunks (~40ms at 24kHz = 960 samples / 16kHz = 640 samples) to allow partial
+    /// result polling to trigger grammar swaps mid-utterance.
     fn recognize_wav_chunked(
         orchestrator: &mut RecognitionOrchestrator,
         grammar_manager: &GrammarManager,
@@ -434,10 +447,20 @@ mod vosk_integration {
             )
             .expect("PTT start should succeed");
 
-        let samples = load_wav_fixture(wav_name);
-        let chunk_size = 960; // ~40ms at 24kHz
-        for chunk in samples.chunks(chunk_size) {
-            orchestrator.on_audio_chunk_24k(chunk);
+        let samples_24k = load_wav_fixture(wav_name);
+        let samples_16k = resample_24k_to_16k(&samples_24k);
+        let chunk_size_24k = 960; // ~40ms at 24kHz
+        let chunk_size_16k = 640; // ~40ms at 16kHz
+        let chunks_24k: Vec<&[i16]> = samples_24k.chunks(chunk_size_24k).collect();
+        let chunks_16k: Vec<&[i16]> = samples_16k.chunks(chunk_size_16k).collect();
+        let max_chunks = chunks_24k.len().max(chunks_16k.len());
+        for i in 0..max_chunks {
+            if let Some(chunk) = chunks_24k.get(i) {
+                orchestrator.on_audio_24k_only(chunk);
+            }
+            if let Some(chunk) = chunks_16k.get(i) {
+                orchestrator.on_audio_16k(chunk.to_vec());
+            }
         }
         orchestrator.on_ptt_release()
     }
@@ -478,6 +501,7 @@ mod vosk_integration {
     // recipient prefix from the raw transcript.
 
     /// Run a full recognition pipeline in universal-grammar mode.
+    /// Uses dual-path: 24k stored in ring buffer, resampled 16k drives recognition.
     fn recognize_wav_universal(
         orchestrator: &mut RecognitionOrchestrator,
         _grammar_manager: &GrammarManager,
@@ -488,8 +512,10 @@ mod vosk_integration {
             .on_ptt_start_universal(fallback_class)
             .expect("PTT start universal should succeed");
 
-        let samples = load_wav_fixture(wav_name);
-        orchestrator.on_audio_chunk_24k(&samples);
+        let samples_24k = load_wav_fixture(wav_name);
+        let samples_16k = resample_24k_to_16k(&samples_24k);
+        orchestrator.on_audio_24k_only(&samples_24k);
+        orchestrator.on_audio_16k(samples_16k);
         orchestrator.on_ptt_release()
     }
 
@@ -539,8 +565,10 @@ mod vosk_integration {
             .on_ptt_start_structured(fallback_class, grammar_json, parser_config, false)
             .expect("PTT structured start should succeed");
 
-        let samples = load_wav_fixture(wav_name);
-        orchestrator.on_audio_chunk_24k(&samples);
+        let samples_24k = load_wav_fixture(wav_name);
+        let samples_16k = resample_24k_to_16k(&samples_24k);
+        orchestrator.on_audio_24k_only(&samples_24k);
+        orchestrator.on_audio_16k(samples_16k);
         orchestrator.on_ptt_release()
     }
 

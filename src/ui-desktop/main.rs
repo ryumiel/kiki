@@ -330,7 +330,8 @@ fn main() {
                 Arc::clone(&grammar_manager),
                 recipient_resolver,
             );
-            let audio_rx_16k = audio_capture.take_chunk_receiver_16k();
+            let audio_rx_16k = audio_capture.take_chunk_receiver_16k()
+                .expect("AudioCapture must provide a 16 kHz chunk receiver");
             let speech_handle = Arc::new(SpeechHandle::new(orchestrator, grammar_manager, std::time::Duration::from_secs(20), audio_rx_16k));
 
             match settings::get_settings() {

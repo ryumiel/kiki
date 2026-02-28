@@ -475,5 +475,10 @@ pub fn make_speech_handle_with_backend_and_timeout(
         resolver,
     );
 
-    SpeechHandle::new(orchestrator, grammar_manager, session_timeout, None)
+    // Sender intentionally dropped: when all senders are dropped, recv() returns
+    // None, and tokio select! with `Some(x) = rx.recv()` permanently disables
+    // the arm. These tests only exercise control flow (press/release/timeout),
+    // so the 16k path being disabled is correct.
+    let (_audio_tx_16k, audio_rx_16k) = mpsc::channel::<Vec<i16>>(256);
+    SpeechHandle::new(orchestrator, grammar_manager, session_timeout, audio_rx_16k)
 }

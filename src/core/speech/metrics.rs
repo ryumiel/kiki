@@ -76,17 +76,51 @@ pub enum SessionOutcome {
     AllSilence,
 }
 
-impl SessionMetrics {
-    /// Build metrics from a live session and its outcome classification.
-    pub(super) fn from_session(
-        session: &ActiveSession,
-        outcome: SessionOutcome,
-        timed_out: bool,
-    ) -> Self {
-        Self {
-            session_id: session.context.session_id.clone(),
-            duration: session.started_at.elapsed(),
+/// Intermediate metrics snapshot captured from an [`ActiveSession`] before it
+/// is destructured.  Call [`PendingMetrics::finalize`] once the
+/// [`SessionOutcome`] is known to produce the final [`SessionMetrics`].
+pub(super) struct PendingMetrics {
+    session_id: String,
+    duration_start: std::time::Instant,
+    total_chunks: u32,
+    silent_chunks_skipped: u32,
+    dropped_chunks: u32,
+    dropped_capture_chunks: u32,
+    dropped_16k_capture_chunks: u32,
+    partial_poll_count: u32,
+    grammar_swap_attempted: bool,
+    grammar_swap_succeeded: bool,
+}
+
+impl PendingMetrics {
+    /// Combine the captured session fields with the final outcome to produce
+    /// a complete [`SessionMetrics`].
+    pub(super) fn finalize(self, outcome: SessionOutcome, timed_out: bool) -> SessionMetrics {
+        SessionMetrics {
+            session_id: self.session_id,
+            duration: self.duration_start.elapsed(),
             outcome,
+            total_chunks: self.total_chunks,
+            silent_chunks_skipped: self.silent_chunks_skipped,
+            dropped_chunks: self.dropped_chunks,
+            dropped_capture_chunks: self.dropped_capture_chunks,
+            dropped_16k_capture_chunks: self.dropped_16k_capture_chunks,
+            partial_poll_count: self.partial_poll_count,
+            grammar_swap_attempted: self.grammar_swap_attempted,
+            grammar_swap_succeeded: self.grammar_swap_succeeded,
+            timed_out,
+        }
+    }
+}
+
+impl SessionMetrics {
+    /// Capture all session-derived metrics fields into a [`PendingMetrics`]
+    /// snapshot.  Call this *before* destructuring the session so the borrow
+    /// is still valid.
+    pub(super) fn capture(session: &ActiveSession) -> PendingMetrics {
+        PendingMetrics {
+            session_id: session.context.session_id.clone(),
+            duration_start: session.started_at,
             total_chunks: session.total_chunks,
             silent_chunks_skipped: session.total_silent_chunks,
             dropped_chunks: session.dropped_chunks,
@@ -95,7 +129,6 @@ impl SessionMetrics {
             partial_poll_count: session.partial_poll_count,
             grammar_swap_attempted: session.swap_attempted,
             grammar_swap_succeeded: matches!(session.stage, RecognitionStage::Parameter { .. }),
-            timed_out,
         }
     }
 
