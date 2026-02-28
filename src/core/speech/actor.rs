@@ -10,9 +10,6 @@ use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::sleep_until;
 
-/// Maximum duration for a recognition session before auto-finalization.
-/// Covers typical DCS radio (1-5 s) and parameter captures (up to 10 s) with margin.
-const SESSION_TIMEOUT: Duration = Duration::from_secs(20);
 
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::orchestrator::{RecognitionOrchestrator, SessionMode};
@@ -61,7 +58,7 @@ pub struct SpeechHandle {
 }
 
 impl SpeechHandle {
-    pub fn new(orchestrator: RecognitionOrchestrator, grammar_manager: Arc<GrammarManager>) -> Self {
+    pub fn new(orchestrator: RecognitionOrchestrator, grammar_manager: Arc<GrammarManager>, session_timeout: Duration) -> Self {
         let (control_tx, control_rx) = mpsc::channel(32);
         let (audio_tx, audio_rx) = mpsc::channel(256);
         let (partial_tx, partial_rx) = watch::channel::<Option<String>>(None);
@@ -82,6 +79,7 @@ impl SpeechHandle {
                     audio_rx,
                     partial_tx,
                     session_active_for_actor,
+                    session_timeout,
                 ));
             })
             .expect("failed to spawn speech actor thread");
@@ -262,9 +260,14 @@ async fn run_actor(
     mut audio_rx: mpsc::Receiver<Vec<i16>>,
     partial_tx: watch::Sender<Option<String>>,
     session_active: Arc<AtomicBool>,
+    session_timeout: Duration,
 ) {
     // Actor-local timeout deadline. Set when a session starts, cleared on release/stop/shutdown.
     let mut timeout_deadline: Option<tokio::time::Instant> = None;
+    // Stores the recognition result when a session is auto-finalized by timeout.
+    // The subsequent Release command will return this stored result instead of
+    // calling `on_ptt_release_async` again, preventing silent result loss.
+    let mut timeout_result: Option<RecognitionResult> = None;
 
     while !control_rx.is_closed() || !audio_rx.is_closed() {
         // Build a sleep future from the deadline (or a far-future instant if no deadline).
@@ -319,18 +322,23 @@ async fn run_actor(
                                 }
                             }
                         };
-                        // Set timeout deadline on successful session start.
+                        // Set timeout deadline on successful session start and
+                        // discard any stale timeout result from a previous session.
                         if matches!(outcome, PttPressOutcome::SessionStarted { .. }) {
-                            timeout_deadline = Some(tokio::time::Instant::now() + SESSION_TIMEOUT);
+                            timeout_deadline = Some(tokio::time::Instant::now() + session_timeout);
+                            timeout_result = None;
                         }
                         let _ = reply.send(outcome);
                     }
                     ControlCommand::Release { reply } => {
                         timeout_deadline = None;
-                        let outcome = if !session_active.swap(false, Ordering::SeqCst) {
+                        let outcome = if let Some(stored) = timeout_result.take() {
+                            // Session already finalized by timeout; return the stored result.
+                            stored
+                        } else if !session_active.swap(false, Ordering::SeqCst) {
                             RecognitionResult::Error("no active recognition session".to_string())
                         } else {
-                            let result = orchestrator.on_ptt_release_async().await;
+                            let result = orchestrator.on_ptt_release_async(false).await;
                             let _ = partial_tx.send(None);
                             result
                         };
@@ -351,7 +359,7 @@ async fn run_actor(
                         if outcome.is_ok() {
                             session_active.store(true, Ordering::SeqCst);
                             let _ = partial_tx.send(None);
-                            timeout_deadline = Some(tokio::time::Instant::now() + SESSION_TIMEOUT);
+                            timeout_deadline = Some(tokio::time::Instant::now() + session_timeout);
                         } else {
                             orchestrator.set_agent_fallback_enabled(true);
                             session_active.store(false, Ordering::SeqCst);
@@ -361,7 +369,7 @@ async fn run_actor(
                     ControlCommand::StopTest { reply } => {
                         timeout_deadline = None;
                         let result = if session_active.swap(false, Ordering::SeqCst) {
-                            let result = orchestrator.on_ptt_release_async().await;
+                            let result = orchestrator.on_ptt_release_async(false).await;
                             orchestrator.set_agent_fallback_enabled(true);
                             result
                         } else {
@@ -392,10 +400,19 @@ async fn run_actor(
                 // Race guard: only finalize if the session is still active.
                 // If Release already arrived and set session_active=false,
                 // swap returns false and we skip finalization (no double-finalize).
+                //
+                // Safety: the actor runs on a single-threaded tokio runtime
+                // (`Builder::new_current_thread()`), so `tokio::select!` arms are
+                // mutually exclusive — at most one runs per iteration.  The
+                // `session_active` AtomicBool swap provides serialization: whichever
+                // arm observes `true` first owns finalization.  The subsequent
+                // Release (if any) will find `timeout_result` populated and return
+                // that stored result instead of calling `on_ptt_release_async` again.
                 if session_active.swap(false, Ordering::SeqCst) {
-                    warn!("[speech::actor] session timeout after {:?} — auto-finalizing", SESSION_TIMEOUT);
-                    let _result = orchestrator.on_ptt_release_async().await;
+                    warn!("[speech::actor] session timeout after {:?} — auto-finalizing", session_timeout);
+                    let result = orchestrator.on_ptt_release_async(true).await;
                     let _ = partial_tx.send(None);
+                    timeout_result = Some(result);
                 }
                 timeout_deadline = None;
             }
@@ -416,6 +433,7 @@ mod tests {
     use crate::core::speech::test_helpers::{
         CapturingBackend, ConfigurableBackend,
         make_speech_handle, make_speech_handle_with_backend,
+        make_speech_handle_with_backend_and_timeout,
     };
     use crate::core::world_model::RadioContext;
 
@@ -695,6 +713,117 @@ mod tests {
 
         let _ = speech.release().await;
         assert!(!speech.is_session_active(), "inactive after release");
+
+        speech.shutdown().await;
+    }
+
+    // ── Timeout behavioral tests ──────────────────────────────────────────────
+
+    /// When a session times out, the stored result is returned by the subsequent
+    /// release() call rather than the "no active recognition session" error.
+    #[tokio::test(flavor = "current_thread")]
+    async fn timeout_stores_result_for_later_release() {
+        let backend: Box<dyn RecognizerBackend> =
+            Box::new(ConfigurableBackend::new(RecognitionOutcome::Unknown {
+                raw_text: String::new(),
+            }));
+        let speech = make_speech_handle_with_backend_and_timeout(
+            backend,
+            Duration::from_millis(50),
+        );
+
+        speech
+            .start_test(RecipientClass::ATC)
+            .await
+            .expect("test session should start");
+
+        // Wait for the timeout to fire.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // release() must return the stored timeout result, not the "no active session" error.
+        let result = speech.release().await;
+        assert!(
+            !matches!(result, RecognitionResult::Error(ref msg) if msg.contains("no active recognition session")),
+            "release() after timeout should return the stored result, not 'no active session'; got: {result:?}"
+        );
+
+        speech.shutdown().await;
+    }
+
+    /// Starting a new session after a timeout discards the stale stored result.
+    /// stop_test() on the new session returns a fresh result, not the timed-out one.
+    #[tokio::test(flavor = "current_thread")]
+    async fn press_after_timeout_clears_stored_result() {
+        let backend: Box<dyn RecognizerBackend> =
+            Box::new(ConfigurableBackend::new(RecognitionOutcome::Unknown {
+                raw_text: String::new(),
+            }));
+        let speech = make_speech_handle_with_backend_and_timeout(
+            backend,
+            Duration::from_millis(50),
+        );
+
+        // First session — times out.
+        speech
+            .start_test(RecipientClass::ATC)
+            .await
+            .expect("first test session should start");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // Start a second session; this must clear the stale timeout_result.
+        speech
+            .start_test(RecipientClass::ATC)
+            .await
+            .expect("second test session should start");
+
+        // Stop the second session normally — it must return a fresh result.
+        let result = speech.stop_test().await;
+        assert!(
+            !matches!(result, RecognitionResult::Error(_)),
+            "stop_test() on the new session should return a non-error result, got: {result:?}"
+        );
+
+        speech.shutdown().await;
+    }
+
+    /// After a session times out, is_session_active() returns false, confirming
+    /// the actor auto-finalized the session and stored the result for release().
+    #[tokio::test(flavor = "current_thread")]
+    async fn timeout_marks_session_inactive_and_stores_result() {
+        let sessions = Arc::new(Mutex::new(Vec::<SessionConfig>::new()));
+        let backend: Box<dyn RecognizerBackend> =
+            Box::new(CapturingBackend::new(sessions.clone()));
+        let speech = make_speech_handle_with_backend_and_timeout(
+            backend,
+            Duration::from_millis(50),
+        );
+
+        speech
+            .start_test(RecipientClass::ATC)
+            .await
+            .expect("test session should start");
+        assert!(speech.is_session_active(), "session active before timeout");
+
+        // Wait for the timeout to fire.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // The actor should have auto-finalized the session.
+        assert!(
+            !speech.is_session_active(),
+            "session should be inactive after timeout auto-finalization"
+        );
+
+        // release() must return the stored result (not the "no active session" error),
+        // confirming the timeout result was stored for the caller.
+        let result = speech.release().await;
+        assert!(
+            !matches!(result, RecognitionResult::Error(ref msg) if msg.contains("no active recognition session")),
+            "release() after timeout should return stored result, not 'no active session'; got: {result:?}"
+        );
+
+        // Confirm one session was started via the capturing backend.
+        let captured = sessions.lock().expect("sessions mutex poisoned");
+        assert_eq!(captured.len(), 1, "expected exactly one captured session");
 
         speech.shutdown().await;
     }

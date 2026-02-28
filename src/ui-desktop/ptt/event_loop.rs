@@ -420,9 +420,9 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, dispatcher: &PttDispatch
     }
 
     if let Some(radio_ctx) = release_ctx {
-        // Report capture drop count to the speech actor before release so it
-        // is included in SessionMetrics.dropped_capture_chunks.
-        let capture_drops = ctx.audio_capture.dropped_capture_count();
+        // Report drain-thread chunk drops to the speech actor before release
+        // so it is included in SessionMetrics.dropped_capture_chunks.
+        let capture_drops = ctx.audio_capture.dropped_drain_chunks();
         ctx.speech_handle.set_capture_drops(capture_drops);
 
         let result = ctx.speech_handle.release().await;

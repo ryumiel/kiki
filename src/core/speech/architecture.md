@@ -63,9 +63,9 @@ See [`.context/speech-vad-and-session-timeout.md`](../../../.context/speech-vad-
 
 ## Session Timeout
 
-The speech actor auto-finalizes any recognition session that exceeds `SESSION_TIMEOUT = 20` seconds. This prevents stuck sessions when a PTT release event is missed (driver crash, USB disconnect, software bug).
+The speech actor auto-finalizes any recognition session that exceeds the configurable `session_timeout` duration (default 20 seconds, passed to `SpeechHandle::new`). This prevents stuck sessions when a PTT release event is missed (driver crash, USB disconnect, software bug).
 
-**Mechanism:** The actor maintains a `timeout_deadline: Option<tokio::time::Instant>` set on each successful PTT press. The actor's `select!` loop includes a `sleep_until` arm that fires when the deadline elapses and calls `on_ptt_release_async()`.
+**Mechanism:** The actor maintains a `timeout_deadline: Option<tokio::time::Instant>` set on each successful PTT press. The actor's `select!` loop includes a `sleep_until` arm that fires when the deadline elapses and calls `on_ptt_release_async(true)`. The recognition result is stored in a local `timeout_result` variable and returned on the subsequent PTT release, ensuring no work is silently discarded.
 
 **Race guard:** A `session_active: Arc<AtomicBool>` is shared between the PTT release path and the timeout arm. `swap(false, Ordering::SeqCst)` ensures exactly one of the two concurrent paths proceeds with finalization — the other finds `false` and skips.
 
@@ -87,7 +87,7 @@ Each recognition session produces a `SessionMetrics` record (defined in `src/cor
 | `total_chunks` | Total 16 kHz chunks produced by the resampler |
 | `silent_chunks_skipped` | Chunks rejected by the VAD pre-filter |
 | `dropped_chunks` | Chunks where `push_audio` returned an error (Vosk backend) |
-| `dropped_capture_chunks` | Chunks lost at the cpal callback `try_send` boundary |
+| `dropped_capture_chunks` | 24 kHz chunks lost at the drain thread `try_send` boundary (from `AudioCapture::dropped_drain_chunks()`) |
 | `partial_poll_count` | Number of times partial results were polled |
 | `grammar_swap_attempted` | Whether a grammar swap to parameter mode was attempted |
 | `grammar_swap_succeeded` | Whether the swap succeeded |

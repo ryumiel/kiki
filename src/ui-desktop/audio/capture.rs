@@ -307,7 +307,16 @@ pub struct AudioCapture {
     current_device: Mutex<Option<String>>,
     error_flag: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
-    dropped_capture_count: Arc<AtomicU32>,
+    /// Per-sample overflow at the CPAL callback → lock-free SPSC ring boundary.
+    ///
+    /// Incremented once per sample that `try_push` rejects.  A single buffer
+    /// underrun at 48 kHz stereo can therefore show as hundreds of increments.
+    /// Diagnostic only -- not surfaced in `SessionMetrics`.
+    dropped_spsc_samples: Arc<AtomicU32>,
+    /// Chunks lost at the drain thread `try_send` → speech actor mpsc boundary.
+    ///
+    /// Feeds `SessionMetrics.dropped_capture_chunks` via the PTT event loop.
+    dropped_drain_chunks: Arc<AtomicU32>,
     drain_stop: Arc<AtomicBool>,
     drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -326,7 +335,8 @@ impl AudioCapture {
             current_device: Mutex::new(None),
             error_flag: Arc::new(AtomicBool::new(false)),
             last_error: Arc::new(Mutex::new(None)),
-            dropped_capture_count: Arc::new(AtomicU32::new(0)),
+            dropped_spsc_samples: Arc::new(AtomicU32::new(0)),
+            dropped_drain_chunks: Arc::new(AtomicU32::new(0)),
             drain_stop: Arc::new(AtomicBool::new(false)),
             drain_thread: Mutex::new(None),
         }
@@ -367,7 +377,7 @@ impl AudioCapture {
         let rms_level = self.rms_level.clone();
         let error_flag = self.error_flag.clone();
         let last_error = self.last_error.clone();
-        let drop_counter = self.dropped_capture_count.clone();
+        let spsc_drop_counter = self.dropped_spsc_samples.clone();
 
         // Lock-free SPSC ring buffer between the cpal callback and the drain thread.
         // ~250 ms of headroom at 48 kHz.
@@ -383,7 +393,7 @@ impl AudioCapture {
 
                 for &sample in data {
                     if raw_producer.try_push(sample).is_err() {
-                        drop_counter.fetch_add(1, Ordering::Relaxed);
+                        spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             },
@@ -399,14 +409,16 @@ impl AudioCapture {
         // preroll ring buffer, and accumulates recognition chunks while PTT is active.
         // The stop flag allows clean shutdown from stop().
         self.drain_stop.store(false, Ordering::Release);
-        // Reset per-session drop counter.
-        self.dropped_capture_count.store(0, Ordering::Relaxed);
+        // Reset per-session drop counters.
+        self.dropped_spsc_samples.store(0, Ordering::Relaxed);
+        self.dropped_drain_chunks.store(0, Ordering::Relaxed);
         let drain_handle = {
             let drain_resampler = resampler_arc.clone();
             let drain_rb = ring_buffer.clone();
             let drain_acc = chunk_accumulator.clone();
             let drain_ptt = ptt_active.clone();
             let drain_tx = chunk_tx.clone();
+            let drain_drop_counter = self.dropped_drain_chunks.clone();
             let stop_flag = self.drain_stop.clone();
             let mut consumer = raw_consumer;
 
@@ -443,7 +455,9 @@ impl AudioCapture {
                             if acc.len() >= CHUNK_SAMPLES {
                                 let chunk = acc.clone();
                                 acc.clear();
-                                let _ = drain_tx.try_send(chunk);
+                                if drain_tx.try_send(chunk).is_err() {
+                                    drain_drop_counter.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                         }
                     } else {
@@ -542,11 +556,24 @@ impl AudioCapture {
         f32::from_bits(self.rms_level.load(Ordering::Relaxed))
     }
 
-    /// Returns the number of raw f32 samples dropped at the cpal callback boundary
-    /// due to the lock-free SPSC buffer being full. Used by the PTT event loop to
-    /// populate `SessionMetrics.dropped_capture_chunks`.
-    pub fn dropped_capture_count(&self) -> u32 {
-        self.dropped_capture_count.load(Ordering::Relaxed)
+    /// Returns the number of raw f32 samples dropped at the CPAL callback → SPSC
+    /// ring boundary due to the lock-free buffer being full.
+    ///
+    /// This is a per-sample counter -- a single buffer underrun at 48 kHz stereo
+    /// can show as hundreds of increments.  Diagnostic only; not surfaced in
+    /// `SessionMetrics`.  Reset on each `start()` call.
+    #[allow(dead_code)]
+    pub fn dropped_spsc_samples(&self) -> u32 {
+        self.dropped_spsc_samples.load(Ordering::Relaxed)
+    }
+
+    /// Returns the number of 24 kHz chunks lost at the drain thread `try_send`
+    /// boundary (drain thread → speech actor mpsc channel backpressure).
+    ///
+    /// Used by the PTT event loop to populate
+    /// `SessionMetrics.dropped_capture_chunks`.  Reset on each `start()` call.
+    pub fn dropped_drain_chunks(&self) -> u32 {
+        self.dropped_drain_chunks.load(Ordering::Relaxed)
     }
 }
 

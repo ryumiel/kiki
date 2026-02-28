@@ -89,7 +89,7 @@ mod vosk_integration {
         }
 
         fn on_ptt_release(&mut self) -> RecognitionResult {
-            run_async(self.on_ptt_release_async())
+            run_async(self.on_ptt_release_async(false))
         }
     }
 

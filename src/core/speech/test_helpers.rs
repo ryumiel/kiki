@@ -445,6 +445,20 @@ pub fn make_speech_handle(push_delay: Duration) -> SpeechHandle {
 ///
 /// Requires the test to run from the repository root — see module-level doc.
 pub fn make_speech_handle_with_backend(backend: Box<dyn RecognizerBackend>) -> SpeechHandle {
+    make_speech_handle_with_backend_and_timeout(backend, Duration::from_secs(20))
+}
+
+/// Build a [`SpeechHandle`] backed by an arbitrary [`RecognizerBackend`] with
+/// a custom session timeout.
+///
+/// Useful for timeout-behavior tests that need a short timeout without waiting
+/// the default 20 seconds.
+///
+/// Requires the test to run from the repository root — see module-level doc.
+pub fn make_speech_handle_with_backend_and_timeout(
+    backend: Box<dyn RecognizerBackend>,
+    session_timeout: Duration,
+) -> SpeechHandle {
     let catalog = Arc::new(
         IntentCatalog::load(Path::new("intent_definitions"))
             .expect("intent catalog should load — run tests from the repository root"),
@@ -461,5 +475,5 @@ pub fn make_speech_handle_with_backend(backend: Box<dyn RecognizerBackend>) -> S
         resolver,
     );
 
-    SpeechHandle::new(orchestrator, grammar_manager)
+    SpeechHandle::new(orchestrator, grammar_manager, session_timeout)
 }

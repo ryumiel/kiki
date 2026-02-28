@@ -7,9 +7,16 @@
 //!
 //! Two independent drop counters track audio loss at different pipeline layers:
 //!
-//! - `dropped_capture_chunks` — chunks lost at the cpal callback `try_send` boundary
-//!   (capture thread could not deliver to the consumer fast enough).
+//! - `dropped_capture_chunks` — 24 kHz chunks lost at the drain thread `try_send`
+//!   boundary (drain thread → speech actor mpsc channel backpressure).  Sourced
+//!   from `AudioCapture::dropped_drain_chunks()` via the PTT event loop.
 //! - `dropped_chunks` — chunks where `push_audio()` returned an error from the Vosk backend.
+//!
+//! A third counter, `AudioCapture::dropped_spsc_samples()`, tracks per-sample
+//! overflow at the CPAL callback → lock-free SPSC ring boundary.  This is
+//! diagnostic only and not included in `SessionMetrics`.  A single buffer
+//! underrun at 48 kHz stereo can show as hundreds of increments because it
+//! counts individual samples, not callbacks.
 
 use std::time::Duration;
 
@@ -34,7 +41,8 @@ pub struct SessionMetrics {
     pub silent_chunks_skipped: u32,
     /// Number of chunks where `push_audio` returned an error.
     pub dropped_chunks: u32,
-    /// Number of 16 kHz chunks lost at the cpal drain thread `try_send` boundary.
+    /// Number of 24 kHz chunks lost at the drain thread `try_send` boundary
+    /// (drain thread → speech actor mpsc channel backpressure).
     pub dropped_capture_chunks: u32,
     /// Number of times `partial_result` was polled during this session.
     pub partial_poll_count: u32,

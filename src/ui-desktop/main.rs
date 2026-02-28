@@ -330,7 +330,7 @@ fn main() {
                 Arc::clone(&grammar_manager),
                 recipient_resolver,
             );
-            let speech_handle = Arc::new(SpeechHandle::new(orchestrator, grammar_manager));
+            let speech_handle = Arc::new(SpeechHandle::new(orchestrator, grammar_manager, std::time::Duration::from_secs(20)));
 
             match settings::get_settings() {
                 Ok(saved_settings) => {

@@ -261,7 +261,7 @@ impl RecognitionOrchestrator {
         }
     }
 
-    pub async fn on_ptt_release_async(&mut self) -> RecognitionResult {
+    pub async fn on_ptt_release_async(&mut self, timed_out: bool) -> RecognitionResult {
         self.last_partial_text = None;
         self.session_start_instant = None;
 
@@ -272,7 +272,7 @@ impl RecognitionOrchestrator {
         // All-silence detection: if every chunk was silent, skip finalization.
         // Must still call end_session() to clean up the backend Vosk session.
         if session.total_chunks > 0 && session.total_silent_chunks == session.total_chunks {
-            let metrics = SessionMetrics::from_session(&session, SessionOutcome::AllSilence, false);
+            let metrics = SessionMetrics::from_session(&session, SessionOutcome::AllSilence, timed_out);
             metrics.log();
             if let Err(err) = self.backend.end_session(session.handle).await {
                 warn!("[speech::orchestrator] end_session failed for all-silence session: {err}");
@@ -350,7 +350,7 @@ impl RecognitionOrchestrator {
             partial_poll_count,
             grammar_swap_attempted: swap_attempted,
             grammar_swap_succeeded,
-            timed_out: false,
+            timed_out,
         };
         metrics.log();
 
@@ -499,7 +499,7 @@ mod tests {
         }
 
         fn on_ptt_release(&mut self) -> RecognitionResult {
-            run_async(self.on_ptt_release_async())
+            run_async(self.on_ptt_release_async(false))
         }
     }
 
@@ -1252,7 +1252,7 @@ mod tests {
             .expect("session should start");
         orchestrator.on_audio_chunk_24k_async(&[2000_i16; 960]).await;
 
-        let result = orchestrator.on_ptt_release_async().await;
+        let result = orchestrator.on_ptt_release_async(false).await;
         assert!(
             matches!(
                 &result,
