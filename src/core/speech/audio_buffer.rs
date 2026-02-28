@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 
-use super::resampler::resample_24k_to_16k;
+use super::resampler::{resample_24k_to_16k_stateful, ResamplerState};
 
 /// Maximum samples in the 24 kHz ring buffer: ~10 seconds of mono audio.
 ///
@@ -27,6 +27,9 @@ pub struct AudioDualBuffer {
     chunks_16k: Vec<Vec<i16>>,
     /// Maximum number of samples retained in `buffer_24k`.
     max_samples_24k: usize,
+    /// Stateful polyphase resampler state preserved across chunk boundaries.
+    /// Eliminates the boundary transient that zero-padding would introduce.
+    resampler_state: ResamplerState,
 }
 
 impl Default for AudioDualBuffer {
@@ -42,6 +45,7 @@ impl AudioDualBuffer {
             buffer_24k: VecDeque::with_capacity(DEFAULT_MAX_SAMPLES_24K),
             chunks_16k: Vec::new(),
             max_samples_24k: DEFAULT_MAX_SAMPLES_24K,
+            resampler_state: ResamplerState::new(),
         }
     }
 
@@ -63,7 +67,7 @@ impl AudioDualBuffer {
             self.buffer_24k.drain(..overflow);
         }
 
-        let resampled = resample_24k_to_16k(samples);
+        let resampled = resample_24k_to_16k_stateful(&mut self.resampler_state, samples);
         if !resampled.is_empty() {
             self.chunks_16k.push(resampled);
         }
@@ -79,10 +83,12 @@ impl AudioDualBuffer {
         std::mem::take(&mut self.chunks_16k)
     }
 
-    /// Discards all buffered audio (both 24 kHz and 16 kHz).
+    /// Discards all buffered audio (both 24 kHz and 16 kHz) and resets the
+    /// resampler state to prevent cross-session contamination.
     pub fn clear(&mut self) {
         self.buffer_24k.clear();
         self.chunks_16k.clear();
+        self.resampler_state.reset();
     }
 
     /// Returns the current number of samples in the 24 kHz buffer.
@@ -240,6 +246,64 @@ mod tests {
         assert!(
             second.is_empty(),
             "second take should return empty after chunks were taken"
+        );
+    }
+
+    /// `push_chunk_24k` uses the stateful resampler: two consecutive chunks
+    /// produce different boundary samples than two independent stateless calls.
+    #[test]
+    fn push_chunk_uses_stateful_resampler_at_boundary() {
+        use super::super::resampler::resample_24k_to_16k;
+
+        let chunk1 = vec![1000i16; 720];
+        let chunk2 = vec![0i16; 720];
+
+        // Reference: stateless (zero-padded) output for chunk2 in isolation.
+        let stateless_out2 = resample_24k_to_16k(&chunk2);
+
+        // AudioDualBuffer: stateful — chunk1 primes the history.
+        let mut buf = AudioDualBuffer::new();
+        buf.push_chunk_24k(&chunk1);
+        buf.take_16k_chunks(); // discard chunk1 output
+        buf.push_chunk_24k(&chunk2);
+        let stateful_chunks = buf.take_16k_chunks();
+        assert_eq!(stateful_chunks.len(), 1);
+        let stateful_out2 = &stateful_chunks[0];
+
+        assert_eq!(stateless_out2.len(), stateful_out2.len());
+
+        // At least some boundary samples must differ (stateful has 1000-amplitude history).
+        let differ = stateless_out2
+            .iter()
+            .zip(stateful_out2.iter())
+            .take(6)
+            .any(|(a, b)| a != b);
+        assert!(differ, "stateful path must produce different boundary samples than zero-padded");
+    }
+
+    /// `clear()` resets the resampler state so the next session starts fresh.
+    #[test]
+    fn clear_resets_resampler_state() {
+        use super::super::resampler::resample_24k_to_16k_stateful;
+        use super::super::resampler::ResamplerState;
+
+        let chunk1 = vec![1000i16; 720];
+        let chunk2 = vec![0i16; 720];
+
+        // Prime the buffer then clear it.
+        let mut buf = AudioDualBuffer::new();
+        buf.push_chunk_24k(&chunk1);
+        buf.clear();
+        buf.push_chunk_24k(&chunk2);
+        let after_clear = buf.take_16k_chunks();
+
+        // Fresh-state stateful output for chunk2 (no history).
+        let fresh_out = resample_24k_to_16k_stateful(&mut ResamplerState::new(), &chunk2);
+
+        assert_eq!(after_clear.len(), 1);
+        assert_eq!(
+            after_clear[0], fresh_out,
+            "after clear(), output should match fresh-state stateful resampler"
         );
     }
 }

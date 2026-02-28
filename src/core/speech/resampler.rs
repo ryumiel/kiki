@@ -1,33 +1,167 @@
-/// PCM16 audio resampler: 24 kHz → 16 kHz (3:2 ratio)
+//! PCM16 audio resampler: 24 kHz → 16 kHz (3:2 ratio)
+//!
+//! Provides stateless and stateful chunk-by-chunk downsampling using a
+//! polyphase FIR decimation filter. For every 3 input samples at 24 kHz,
+//! produces 2 output samples at 16 kHz (3:2 ratio).
+//!
+//! # Filter Design
+//!
+//! 18-tap Kaiser-windowed sinc lowpass prototype filter, decomposed into 3
+//! polyphase sub-filters of 6 taps each. Cutoff at 8 kHz (Nyquist of the
+//! 16 kHz output), normalized as `fc = 8000/24000 = 1/3`. Kaiser window
+//! parameter beta = 5, providing approximately -40 dB stopband attenuation —
+//! sufficient for Vosk speech recognition input quality.
+//!
+//! See `.context/polyphase-resampler.md` for derivation details.
+//!
+//! # Boundary Handling
+//!
+//! **Stateless** (`resample_24k_to_16k`): missing input samples at chunk
+//! boundaries are treated as zero (zero-padding). This introduces a transient
+//! at each chunk boundary of approximately half the filter length / 16000 ≈
+//! 0.3 ms.
+//!
+//! **Stateful** (`resample_24k_to_16k_stateful`): preserves the last
+//! `TAPS_PER_PHASE * PHASES - 1 = 17` input samples across calls, eliminating
+//! boundary transients between chunks within a session.
+//!
+//! # Example
+//! ```
+//! use naval_aviation_core::speech::resampler::resample_24k_to_16k;
+//! let input_24k = vec![0i16; 2400]; // 0.1s @ 24kHz
+//! let output_16k = resample_24k_to_16k(&input_24k);
+//! assert_eq!(output_16k.len(), 1600); // 0.1s @ 16kHz
+//! ```
+
+/// Number of polyphase phases (= upsampling factor L).
+pub const PHASES: usize = 3;
+/// Number of taps per polyphase sub-filter.
+pub const TAPS_PER_PHASE: usize = 6;
+/// History length for the stateful resampler: filter span minus 1.
+pub const HISTORY_LEN: usize = TAPS_PER_PHASE * PHASES - 1; // 17
+
+/// Filter state preserved across chunk boundaries for the stateful resampler.
 ///
-/// Provides stateless, chunk-by-chunk downsampling using a polyphase FIR
-/// decimation filter. For every 3 input samples at 24 kHz, produces 2 output
-/// samples at 16 kHz (3:2 ratio).
+/// One `ResamplerState` instance lives on [`AudioDualBuffer`] for the lifetime
+/// of a recognition session. It is reset at session start via
+/// [`AudioDualBuffer::new`] or [`AudioDualBuffer::reset_resampler`].
+pub struct ResamplerState {
+    /// The last `HISTORY_LEN` input samples from the previous chunk.
+    /// Used in place of zero-padding at the left boundary of each new chunk.
+    history: [i16; HISTORY_LEN],
+}
+
+impl ResamplerState {
+    /// Create a new, zero-initialized resampler state (equivalent to
+    /// zero-padding at the very first chunk boundary).
+    pub fn new() -> Self {
+        Self { history: [0i16; HISTORY_LEN] }
+    }
+
+    /// Reset state to zero (call at session boundaries to prevent cross-session
+    /// contamination).
+    pub fn reset(&mut self) {
+        self.history = [0i16; HISTORY_LEN];
+    }
+}
+
+impl Default for ResamplerState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Stateful polyphase resampler: 24 kHz → 16 kHz.
 ///
-/// # Filter Design
+/// Identical algorithm to [`resample_24k_to_16k`] but reads the `HISTORY_LEN`
+/// samples before the current chunk from `state.history` rather than
+/// zero-padding. After processing, the trailing `HISTORY_LEN` input samples
+/// are stored back into `state.history` for the next call.
 ///
-/// 18-tap Kaiser-windowed sinc lowpass prototype filter, decomposed into 3
-/// polyphase sub-filters of 6 taps each. Cutoff at 8 kHz (Nyquist of the
-/// 16 kHz output), normalized as `fc = 8000/24000 = 1/3`. Kaiser window
-/// parameter beta = 5, providing approximately -40 dB stopband attenuation —
-/// sufficient for Vosk speech recognition input quality.
-///
-/// See `.context/polyphase-resampler.md` for derivation details.
-///
-/// # Boundary Handling
-///
-/// The filter is stateless: missing input samples at chunk boundaries are
-/// treated as zero (zero-padding). This introduces a transient at each chunk
-/// boundary of approximately half the filter length / 16000 ≈ 0.3 ms, which
-/// is well below the perceptual threshold for speech recognition.
-///
-/// # Example
-/// ```
-/// use naval_aviation_core::speech::resampler::resample_24k_to_16k;
-/// let input_24k = vec![0i16; 2400]; // 0.1s @ 24kHz
-/// let output_16k = resample_24k_to_16k(&input_24k);
-/// assert_eq!(output_16k.len(), 1600); // 0.1s @ 16kHz
-/// ```
+/// This eliminates the boundary transient that the stateless version produces
+/// at each chunk edge.
+pub fn resample_24k_to_16k_stateful(state: &mut ResamplerState, input: &[i16]) -> Vec<i16> {
+    let in_len = input.len();
+    if in_len == 0 {
+        return Vec::new();
+    }
+
+    let out_len = (in_len * 2).div_ceil(3);
+    let mut output = Vec::with_capacity(out_len);
+
+    #[rustfmt::skip]
+    const H: [f64; 18] = [
+        -0.004_482, -0.010_246, -0.004_530,  0.030_646,  0.086_338,  0.151_927,
+         0.197_785,  0.197_785,  0.151_927,  0.086_338,  0.030_646, -0.004_530,
+        -0.010_246, -0.004_482,  0.000_889,  0.002_152,  0.001_231, -0.000_208,
+    ];
+
+    let phases: [[f64; TAPS_PER_PHASE]; PHASES] = {
+        let mut p = [[0.0f64; TAPS_PER_PHASE]; PHASES];
+        for phase in 0..PHASES {
+            for tap in 0..TAPS_PER_PHASE {
+                p[phase][tap] = H[phase + tap * PHASES];
+            }
+        }
+        p
+    };
+
+    let phase_gains: [f64; PHASES] = {
+        let mut g = [0.0f64; PHASES];
+        for (phase, gain) in g.iter_mut().enumerate() {
+            *gain = phases[phase].iter().sum::<f64>();
+        }
+        g
+    };
+
+    // Retrieve a sample by logical index relative to the current chunk start.
+    // Indices [-HISTORY_LEN .. -1] are served from state.history.
+    // Indices [0 .. in_len-1]      are served from input.
+    let get_sample = |logical_idx: isize| -> f64 {
+        if logical_idx < 0 {
+            let hist_idx = (HISTORY_LEN as isize + logical_idx) as usize;
+            state.history[hist_idx] as f64
+        } else if logical_idx < in_len as isize {
+            input[logical_idx as usize] as f64
+        } else {
+            0.0 // past-end zero-pad (shouldn't occur in normal use)
+        }
+    };
+
+    for k in 0..out_len {
+        let num = k * 3;
+        let input_center = num / 2;
+        let phase_idx = num % 2;
+        let phase = &phases[phase_idx];
+        let gain = phase_gains[phase_idx];
+
+        let mut acc = 0.0f64;
+        for (tap, &coeff) in phase.iter().enumerate() {
+            let sample_idx =
+                input_center as isize - (TAPS_PER_PHASE - 1 - tap) as isize;
+            acc += coeff * get_sample(sample_idx);
+        }
+
+        let normalized = if gain.abs() > 1e-10 { acc / gain } else { acc };
+        let clamped = normalized.round().clamp(i16::MIN as f64, i16::MAX as f64);
+        output.push(clamped as i16);
+    }
+
+    // Update history: store the last HISTORY_LEN input samples.
+    let copy_start = in_len.saturating_sub(HISTORY_LEN);
+    let available = in_len - copy_start;
+    if available >= HISTORY_LEN {
+        state.history.copy_from_slice(&input[copy_start..copy_start + HISTORY_LEN]);
+    } else {
+        // Input shorter than HISTORY_LEN: shift old history left, append new.
+        state.history.copy_within(available.., 0);
+        let dest_start = HISTORY_LEN - available;
+        state.history[dest_start..].copy_from_slice(&input[copy_start..]);
+    }
+
+    output
+}
+
 pub fn resample_24k_to_16k(input: &[i16]) -> Vec<i16> {
     let in_len = input.len();
     if in_len == 0 {
@@ -52,8 +186,6 @@ pub fn resample_24k_to_16k(input: &[i16]) -> Vec<i16> {
     //
     // Coefficients are stored as fixed-point scaled by 2^15 = 32768 and
     // applied as f64 for precision, then rounded to i16.
-    const PHASES: usize = 3;
-    const TAPS_PER_PHASE: usize = 6;
 
     // Prototype filter coefficients h[0..18] (Kaiser-windowed sinc, beta=5, fc=1/3)
     // Sum ≈ 3.0 (3 phases × DC gain 1.0 each)
@@ -427,5 +559,107 @@ mod tests {
             "zero-crossing count mismatch: got {} crossings, expected {} (±{}); indicates pitch shift",
             crossings, expected_crossings, tolerance
         );
+    }
+
+    // ---- ResamplerState / stateful resampler tests ----
+
+    /// Stateful resampler produces identical output to stateless for a single chunk
+    /// (both see zero history before the first sample).
+    #[test]
+    fn stateful_matches_stateless_for_single_chunk() {
+        let input = vec![100i16; 2400];
+        let stateless = resample_24k_to_16k(&input);
+        let stateful = resample_24k_to_16k_stateful(&mut ResamplerState::new(), &input);
+        assert_eq!(
+            stateless.len(),
+            stateful.len(),
+            "output lengths must match"
+        );
+        assert_eq!(
+            stateless, stateful,
+            "stateful and stateless should be identical for a single chunk"
+        );
+    }
+
+    /// After reset, the stateful resampler behaves like a fresh state (same as
+    /// stateless for the first chunk after reset).
+    #[test]
+    fn state_reset_produces_same_output_as_fresh_state() {
+        let input = vec![500i16; 720];
+        let mut state = ResamplerState::new();
+
+        // Prime state with some data.
+        resample_24k_to_16k_stateful(&mut state, &vec![200i16; 720]);
+
+        // Reset and process the same input — should match fresh state.
+        state.reset();
+        let after_reset = resample_24k_to_16k_stateful(&mut state, &input);
+        let fresh = resample_24k_to_16k_stateful(&mut ResamplerState::new(), &input);
+
+        assert_eq!(
+            after_reset, fresh,
+            "reset state should produce same output as fresh state"
+        );
+    }
+
+    /// Two consecutive chunks through the stateful resampler produce different
+    /// boundary samples than two independent stateless calls.
+    ///
+    /// Specifically: the first sample of the second chunk output differs between
+    /// stateful (history from chunk 1) and stateless (zero-padded).
+    #[test]
+    fn stateful_boundary_differs_from_stateless_zero_pad() {
+        // Use a non-trivial signal so the boundary transient is visible.
+        let chunk1 = vec![1000i16; 720];
+        let chunk2 = vec![0i16; 720];
+
+        // Stateless: each chunk processed independently with zero-padding.
+        let stateless_out2 = resample_24k_to_16k(&chunk2);
+
+        // Stateful: chunk1 primes the history, chunk2 sees that history.
+        let mut state = ResamplerState::new();
+        resample_24k_to_16k_stateful(&mut state, &chunk1);
+        let stateful_out2 = resample_24k_to_16k_stateful(&mut state, &chunk2);
+
+        assert_eq!(stateless_out2.len(), stateful_out2.len());
+
+        // The first few output samples of chunk2 should differ: stateful has
+        // the 1000-amplitude history whereas stateless has zeros.
+        let differ = stateless_out2
+            .iter()
+            .zip(stateful_out2.iter())
+            .take(TAPS_PER_PHASE)
+            .any(|(a, b)| a != b);
+        assert!(
+            differ,
+            "stateful boundary should differ from zero-padded stateless boundary"
+        );
+    }
+
+    /// History update: after processing a chunk, history holds the last
+    /// HISTORY_LEN samples of that chunk.
+    #[test]
+    fn history_is_updated_after_processing() {
+        let chunk = (0..720i16).collect::<Vec<_>>();
+        let mut state = ResamplerState::new();
+        resample_24k_to_16k_stateful(&mut state, &chunk);
+
+        // The last HISTORY_LEN samples of chunk should be in state.history.
+        let expected = &chunk[chunk.len() - HISTORY_LEN..];
+        assert_eq!(
+            &state.history[..],
+            expected,
+            "history should hold the last HISTORY_LEN samples of the processed chunk"
+        );
+    }
+
+    /// Empty input leaves history unchanged.
+    #[test]
+    fn empty_input_leaves_history_unchanged() {
+        let mut state = ResamplerState::new();
+        state.history[0] = 42;
+        let out = resample_24k_to_16k_stateful(&mut state, &[]);
+        assert!(out.is_empty());
+        assert_eq!(state.history[0], 42, "empty input must not modify history");
     }
 }

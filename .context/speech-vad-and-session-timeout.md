@@ -5,7 +5,7 @@
 
 ---
 
-## Energy-Based VAD Pre-Filter (R5)
+## Adaptive VAD Pre-Filter (R2)
 
 ### Purpose
 
@@ -25,9 +25,9 @@ AudioDualBuffer::push_chunk_24k()   ← always receives ALL audio (for fallback 
 AudioDualBuffer::take_16k_chunks()  ← yields resampled 16 kHz chunks
         │
         ▼
-rms_energy() < SILENCE_RMS_THRESHOLD?
-    YES → session.silent_chunks += 1; continue (skip push_audio)
-    NO  → push_audio() → Vosk engine
+VadState::process() → VadDecision { is_silence, rms }
+    is_silence=true  → session.total_silent_chunks += 1; continue (skip push_audio)
+    is_silence=false → push_audio() → Vosk engine
 ```
 
 This placement is intentional:
@@ -36,31 +36,50 @@ This placement is intentional:
 - Vosk only receives **voiced** chunks, reducing unnecessary CPU usage and avoiding noise-induced partial transcripts.
 - `chunks_since_poll` (which gates partial result polling) is **not** incremented for silent chunks, so the polling interval stays consistent with actual voice activity.
 
-### RMS Threshold Derivation
+### Adaptive Threshold Algorithm
 
-The threshold is `SILENCE_RMS_THRESHOLD = 150.0` (constant in `vad.rs`).
+The threshold is computed dynamically by `VadState` (in `vad.rs`) using an Exponential Moving Average (EMA) of per-chunk RMS energy:
 
-**What RMS 150 means for 16-bit audio:**
+```
+threshold = max(noise_floor × ema_factor, min_threshold)
+```
 
-- 16-bit PCM range: −32768 to +32767
-- RMS 150 corresponds to approximately **−47 dBFS** (decibels relative to full scale)
-- A typical microphone self-noise floor is −60 to −50 dBFS
-- Normal speech in a headset environment: 2000–10000 RMS (−24 to −10 dBFS)
-- PTT button click noise: ~500–800 RMS
+**`VadState` parameters (defaults):**
 
-The 150 threshold was chosen to:
-1. Pass all normal speech comfortably (margin > 20 dB)
-2. Reject microphone self-noise and ambient hiss
-3. Reject brief PTT-on transients that occur before the user begins speaking
+| Parameter | Default | Description |
+|---|---|---|
+| `ema_factor` | 4.0 | Multiplier: speech when RMS > 4× noise floor |
+| `hangover_chunks` | 3 | ~60 ms hold after voice drops below threshold |
+| `alpha` (EMA) | 0.05 | Smoothing; ~20-chunk time constant |
+| `min_threshold` | 100 RMS | Floor; prevents near-zero threshold in silence |
 
-**Calibration note:** The threshold may need recalibration after the polyphase FIR resampler upgrade (R2), since the FIR filter attenuates high-frequency energy differently from linear interpolation. The −47 dBFS margin should be sufficient, but empirical validation with real microphone noise is recommended. Log skipped chunks at `trace!` level (`[speech::vad] chunk skipped: rms=...`) to gather data.
+**EMA update rule (silence only):**
+```
+noise_floor = alpha * rms + (1 - alpha) * noise_floor
+```
+The EMA is only updated during silent chunks so voiced audio does not inflate the noise estimate.
+
+**Hangover timer:** When RMS drops below threshold, the hangover counter is decremented over the next `hangover_chunks` frames. Chunks within the hangover window are treated as voiced. This prevents trailing consonants and word endings from being clipped.
+
+**Typical RMS ranges for 16-bit headset audio:**
+
+| Signal | RMS range |
+|---|---|
+| Mic self-noise / quantisation floor | 10–50 |
+| Ambient cockpit noise (quiet) | 50–150 |
+| Loud ambient / engine noise | 200–600 |
+| Normal speech | 2000–10000 |
+
+With `ema_factor = 4.0` and a quiet room noise floor of ~50 RMS, the effective threshold is ~200 RMS — well below speech levels. In a louder cockpit (noise floor ~200), the threshold adapts to ~800 RMS automatically.
+
+**Calibration:** Trace logging at `[speech::vad] chunk skipped: rms=… threshold=…` shows the real-time threshold. If speech is being cut off, consider reducing `ema_factor` (e.g., 3.0) or increasing `hangover_chunks` (e.g., 5).
 
 ### All-Silence Short-Circuit
 
-When **every** 16 kHz chunk in a PTT session was silent (`total_chunks > 0 && silent_chunks == total_chunks`), the orchestrator short-circuits finalization:
+When **every** 16 kHz chunk in a PTT session was silent (`total_chunks > 0 && total_silent_chunks == total_chunks`), the orchestrator short-circuits finalization:
 
 ```rust
-if session.total_chunks > 0 && session.silent_chunks == session.total_chunks {
+if session.total_chunks > 0 && session.total_silent_chunks == session.total_chunks {
     let _ = self.backend.end_session(session.handle).await;
     return RecognitionResult::Fallback;
 }
@@ -75,12 +94,15 @@ Key design decisions:
 
 `SessionMetrics` captures:
 - `total_chunks` — all 16 kHz chunks produced by the resampler
-- `silent_chunks_skipped` — chunks that did not reach Vosk
+- `silent_chunks_skipped` — chunks rejected by the adaptive VAD (`total_silent_chunks`)
+- `dropped_chunks` — chunks where `push_audio` returned an error (Vosk backend)
+- `dropped_capture_chunks` — chunks lost at the cpal callback `try_send` boundary
+- `dropped_ingest_chunks` — chunks dropped at `AudioIngestWorker` queue overflow
 - `outcome: SessionOutcome::AllSilence` — set when the all-silence short-circuit fires
 
 Log line format (at `info!`):
 ```
-[speech::metrics] session=<uuid> duration=<N>ms outcome=AllSilence chunks=<N> silent=<N> dropped=0 polls=0
+[speech::metrics] session=<uuid> duration=<N>ms outcome=AllSilence chunks=<N> silent=<N> dropped=0 capture_drops=0 ingest_drops=0 polls=0
 ```
 
 ---
@@ -168,7 +190,7 @@ The metrics outcome will be `SessionOutcome::Timeout` (set by the orchestrator w
 | Scenario | Behavior |
 |---|---|
 | All-silence PTT press | Short-circuit to `Fallback` after `end_session()` |
-| Genuinely silent environment with speech | May skip voiced chunks below 150 RMS; increase mic gain |
+| Speech below adaptive threshold | May skip voiced chunks if `ema_factor` is too high; reduce multiplier or increase mic gain |
 | PTT release missed (driver crash) | Timeout fires at 20s, finalizes session |
 | Release + timeout race | `swap(false)` atomic guard, exactly one finalizes |
 | Vosk session leaks (pre-timeout) | Prevented: `end_session()` always called on short-circuit |

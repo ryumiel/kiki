@@ -47,9 +47,9 @@ Audio chunks arriving from the microphone pass through an energy-based Voice Act
 
 **Placement:** After `AudioDualBuffer::push_chunk_24k()` (so the 24 kHz fallback ring buffer receives all audio) but before `RecognizerBackend::push_audio()` (so Vosk only processes voiced chunks).
 
-**Threshold:** `SILENCE_RMS_THRESHOLD = 150.0` (~−47 dBFS for 16-bit audio), defined in `vad.rs`. Chunks with RMS energy below this value are counted as silent and skipped. `chunks_since_poll` is not incremented for skipped chunks, so partial result polling stays aligned with actual voice activity.
+**Adaptive threshold:** `VadState` (in `vad.rs`) tracks background noise via an Exponential Moving Average (EMA) of the per-chunk RMS. The speech threshold is `noise_floor × ema_factor` (default 4.0×, minimum 100 RMS). The EMA is only updated during silent chunks so speech energy does not inflate the noise estimate. A hangover timer (default 3 chunks ≈ 60 ms) keeps speech active after the RMS drops below threshold, preventing trailing-consonant clipping. `chunks_since_poll` is not incremented for silent chunks, so partial result polling stays aligned with actual voice activity.
 
-**All-silence short-circuit:** When every 16 kHz chunk in a session was silent (`total_chunks > 0 && silent_chunks == total_chunks`), the orchestrator calls `backend.end_session()` and returns `RecognitionResult::Fallback` without invoking the finalizer.
+**All-silence short-circuit:** When every 16 kHz chunk in a session was silent (`total_chunks > 0 && total_silent_chunks == total_chunks`), the orchestrator calls `backend.end_session()` and returns `RecognitionResult::Fallback` without invoking the finalizer.
 
 See [`.context/speech-vad-and-session-timeout.md`](../../../.context/speech-vad-and-session-timeout.md) for threshold derivation and tuning methodology.
 
@@ -86,7 +86,9 @@ Each recognition session produces a `SessionMetrics` record (defined in `src/cor
 | `outcome` | `SessionOutcome` enum: `Dispatched`, `DispatchedWithParameter`, `DispatchedStructured`, `Fallback`, `Error`, `Timeout`, `AllSilence` |
 | `total_chunks` | Total 16 kHz chunks produced by the resampler |
 | `silent_chunks_skipped` | Chunks rejected by the VAD pre-filter |
-| `dropped_chunks` | Chunks where `push_audio` returned an error |
+| `dropped_chunks` | Chunks where `push_audio` returned an error (Vosk backend) |
+| `dropped_capture_chunks` | Chunks lost at the cpal callback `try_send` boundary |
+| `dropped_ingest_chunks` | Chunks dropped at `AudioIngestWorker` queue overflow |
 | `partial_poll_count` | Number of times partial results were polled |
 | `grammar_swap_attempted` | Whether a grammar swap to parameter mode was attempted |
 | `grammar_swap_succeeded` | Whether the swap succeeded |
@@ -94,7 +96,7 @@ Each recognition session produces a `SessionMetrics` record (defined in `src/cor
 
 **Log format:**
 ```
-INFO [speech::metrics] session=<uuid> duration=<N>ms outcome=<variant> chunks=<N> silent=<N> dropped=<N> polls=<N>
+INFO [speech::metrics] session=<uuid> duration=<N>ms outcome=<variant> chunks=<N> silent=<N> dropped=<N> capture_drops=<N> ingest_drops=<N> polls=<N>
 ```
 
 Future work: surface metrics as Tauri events for real-time UI display.

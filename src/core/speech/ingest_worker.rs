@@ -1,4 +1,14 @@
+//! Dedicated audio ingest worker for feeding PCM chunks into the recognition backend.
+//!
+//! [`AudioIngestWorker`] runs chunk processing on a dedicated OS thread to keep
+//! high-frequency audio ingestion off the Tokio async runtime. Incoming chunks are
+//! queued via a bounded lock-free mailbox; when the queue is full the oldest chunk
+//! is evicted and the [`dropped_count`](AudioIngestWorker::dropped_count) counter is
+//! incremented. This counter is surfaced in [`SessionMetrics`](super::metrics::SessionMetrics)
+//! as `dropped_ingest_chunks`.
+
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -15,10 +25,11 @@ struct SharedState {
     capacity: usize,
     inner: Mutex<WorkerState>,
     cv: Condvar,
+    dropped_count: Arc<AtomicU32>,
 }
 
 impl SharedState {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: usize, dropped_count: Arc<AtomicU32>) -> Self {
         Self {
             capacity,
             inner: Mutex::new(WorkerState {
@@ -27,6 +38,7 @@ impl SharedState {
                 shutdown: false,
             }),
             cv: Condvar::new(),
+            dropped_count,
         }
     }
 
@@ -38,6 +50,7 @@ impl SharedState {
         let mut guard = self.inner.lock().expect("ingest queue poisoned");
         if guard.queue.len() >= self.capacity {
             let _ = guard.queue.pop_front();
+            self.dropped_count.fetch_add(1, Ordering::Relaxed);
         }
         guard.queue.push_back(samples.to_vec());
         self.cv.notify_one();
@@ -61,6 +74,7 @@ impl SharedState {
 pub struct AudioIngestWorker {
     shared: Arc<SharedState>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    dropped_count: Arc<AtomicU32>,
 }
 
 impl AudioIngestWorker {
@@ -73,7 +87,8 @@ impl AudioIngestWorker {
         F: Fn(&[i16]) + Send + Sync + 'static,
     {
         let capacity_chunks = capacity_chunks.max(1);
-        let shared = Arc::new(SharedState::new(capacity_chunks));
+        let dropped_count = Arc::new(AtomicU32::new(0));
+        let shared = Arc::new(SharedState::new(capacity_chunks, Arc::clone(&dropped_count)));
         let worker_shared = Arc::clone(&shared);
         let handler: Arc<ChunkHandler> = Arc::new(handler);
 
@@ -85,7 +100,13 @@ impl AudioIngestWorker {
         Self {
             shared,
             thread: Mutex::new(Some(thread)),
+            dropped_count,
         }
+    }
+
+    /// Returns the number of chunks dropped due to queue overflow since the worker was created.
+    pub fn dropped_count(&self) -> u32 {
+        self.dropped_count.load(Ordering::Relaxed)
     }
 
     /// Non-blocking enqueue from async/runtime contexts.

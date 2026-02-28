@@ -128,29 +128,55 @@ let normalized = if gain.abs() > 1e-10 { acc / gain } else { acc };
 
 ## Boundary Handling
 
-The filter is **stateless**: each chunk is processed independently, with no history carried between calls. Missing input samples at chunk boundaries are zero-padded.
+The pipeline uses the **stateful** resampler as its default path. The stateless version remains available for standalone use and testing.
 
-### Transient Analysis
+### Stateful Mode (Default Pipeline Path)
+
+`resample_24k_to_16k_stateful(state: &mut ResamplerState, input: &[i16])` preserves the last `HISTORY_LEN = TAPS_PER_PHASE * PHASES - 1 = 17` input samples across calls. At each chunk boundary the filter reads from this history buffer instead of zero-padding, eliminating the boundary transient entirely.
+
+`ResamplerState` lives on `AudioDualBuffer` for the lifetime of a recognition session:
+- Created fresh in `AudioDualBuffer::new()` — zero-initialized (equivalent to zero-pad on the very first chunk)
+- Reset in `AudioDualBuffer::clear()` — prevents cross-session contamination
+- `ActiveSession::new()` creates a new `AudioDualBuffer`, so each session starts with a clean state
+
+### Stateless Mode (Testing / Standalone)
+
+`resample_24k_to_16k(input: &[i16])` processes each chunk independently with zero-padding at the left boundary. Missing input samples before the first real sample are treated as zero.
+
+### Transient Analysis (Stateless Reference)
 
 With 6 taps per phase and a chunk boundary at sample position 0:
 - The filter "sees" up to 5 zero-padded samples before the first real sample
 - This introduces a transient of approximately `(TAPS_PER_PHASE - 1) / 2 / 16000` seconds
 - At 16 kHz with 6 taps: `5 / 2 / 16000 ≈ 0.16 ms` per boundary
 
-For the standard 960-sample 24 kHz chunks (40 ms duration) used in this pipeline:
+For the standard 960-sample 24 kHz chunks (40 ms duration):
 - Boundary transient duration: ~0.16 ms
 - As a fraction of chunk duration: ~0.4%
 
-This is imperceptible to Vosk's acoustic model, which operates on 25 ms frames with 10 ms frame shift. The transient energy is far below the noise floor of a real microphone signal.
+The transient is imperceptible to Vosk's acoustic model (25 ms frames, 10 ms shift), but the stateful path eliminates it regardless at negligible additional cost.
 
-### Why Stateless is Preferable Here
+### Stateful vs Stateless Comparison
 
-A stateful filter (carrying history between chunks) would eliminate the boundary transient but introduces complexity:
-- Session lifecycle management (reset filter state on session start)
-- Thread-safety concerns for shared filter state
-- Latency coupling between chunks
+| Property | Stateless (`resample_24k_to_16k`) | Stateful (`resample_24k_to_16k_stateful`) |
+|---|---|---|
+| Boundary transient | ~0.16 ms per chunk boundary | None |
+| Session state | None | `ResamplerState` (17 × i16 = 34 bytes) |
+| Cross-session safety | N/A | `clear()` resets state |
+| First-chunk output | Zero-padded (same as stateful cold start) | Zero-padded (history starts at zero) |
+| Pipeline use | Testing, standalone calls | `AudioDualBuffer::push_chunk_24k` |
+| Thread safety | Trivially safe (no shared state) | One instance per `AudioDualBuffer` |
 
-Since the transient is negligible for speech recognition and the pipeline already handles chunk boundaries gracefully (the VAD pre-filter may skip some chunks), stateless zero-padding is the correct trade-off.
+### Why Stateful is Now Used
+
+The stateful resampler was introduced (R3) because:
+1. Chunk boundaries occur at ~50 Hz (every 40 ms chunk), producing a periodic low-amplitude transient in the 16 kHz stream
+2. The state struct is trivially small (34 bytes) and the lifecycle is already managed by `AudioDualBuffer`
+3. `AudioDualBuffer::clear()` provides a clean session-boundary reset hook with zero additional API surface
+
+The stateless function is retained for:
+- Unit tests that verify filter accuracy without session lifecycle concerns
+- Standalone callers that process audio outside the `AudioDualBuffer` pipeline
 
 ---
 
@@ -198,6 +224,6 @@ The FIR filter's main benefit is preventing 8–12 kHz energy (e.g., mic self-no
 
 ## VAD Threshold Interaction
 
-The VAD pre-filter (`SILENCE_RMS_THRESHOLD = 150.0`) operates on the **resampled 16 kHz output** of this resampler. The polyphase FIR may produce slightly different RMS values than linear interpolation for the same input, but the 150 RMS threshold has sufficient margin (~−47 dBFS vs. speech at −10 to −24 dBFS) that recalibration should not be needed.
+The adaptive VAD (`VadState`) operates on the **resampled 16 kHz output** of this resampler. The polyphase FIR may produce slightly different RMS values than linear interpolation for the same input, but the adaptive noise-floor tracker converges to the actual signal level regardless of the absolute RMS offset.
 
-If empirical testing reveals that the FIR introduces unexpected noise amplification (e.g., due to coefficient rounding), the VAD threshold can be adjusted. See `.context/speech-vad-and-session-timeout.md` for threshold derivation details.
+If empirical testing reveals that the FIR introduces unexpected noise amplification (e.g., due to coefficient rounding), the `ema_factor` multiplier in `VadState::new(ema_factor, hangover_chunks)` can be adjusted. See `.context/speech-vad-and-session-timeout.md` for the adaptive VAD algorithm details.

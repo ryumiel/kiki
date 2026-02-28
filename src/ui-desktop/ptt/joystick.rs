@@ -118,7 +118,7 @@ fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>) {
             }
         }
 
-        thread::sleep(Duration::from_millis(4));
+        thread::sleep(Duration::from_millis(16));
     }
 
     info!("Joystick listener stopped.");

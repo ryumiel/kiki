@@ -1,12 +1,30 @@
+//! In-process Vosk speech recognition worker.
+//!
+//! [`VoskInProcess`] implements [`RecognizerBackend`] by spawning a dedicated OS thread
+//! that runs a single-threaded Tokio runtime for sequential command processing. All
+//! Vosk API calls (which are blocking and not `Send`-safe across threads) execute on
+//! this one thread, preventing runtime panics under load.
+//!
+//! Commands are delivered via an `mpsc` channel (`WorkerCommand` enum). Session handles
+//! are monotonic `u64` counters that map to open Vosk recognizer instances.
+//!
+//! ## Auto-restart and circuit breaker
+//!
+//! When a send detects that the worker channel is closed (i.e. the worker thread has
+//! exited or panicked), [`VoskInProcess`] will attempt to restart the worker thread up
+//! to [`RestartState::max_restarts`] times.  Once that limit is reached the circuit
+//! breaker opens and all subsequent calls return an error immediately without spawning
+//! new threads.  The circuit breaker does **not** reset within a session.
+
 #[cfg(feature = "vosk-recognition")]
 use std::collections::HashMap;
 #[cfg(not(feature = "vosk-recognition"))]
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 
 use async_trait::async_trait;
+use parking_lot::Mutex;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot};
 
@@ -37,52 +55,167 @@ enum WorkerCommand {
     Shutdown,
 }
 
-pub struct VoskInProcess {
-    sender: mpsc::Sender<WorkerCommand>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+// ---------------------------------------------------------------------------
+// Circuit-breaker restart state
+// ---------------------------------------------------------------------------
+
+struct RestartState {
+    restart_count: u32,
+    max_restarts: u32,
 }
+
+impl RestartState {
+    fn new(max_restarts: u32) -> Self {
+        Self {
+            restart_count: 0,
+            max_restarts,
+        }
+    }
+
+    fn can_restart(&self) -> bool {
+        self.restart_count < self.max_restarts
+    }
+
+    fn record_restart(&mut self) {
+        self.restart_count += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Inner mutable worker state (replaced on restart)
+// ---------------------------------------------------------------------------
+
+struct WorkerInner {
+    sender: mpsc::Sender<WorkerCommand>,
+    worker: Option<JoinHandle<()>>,
+}
+
+// ---------------------------------------------------------------------------
+// Public struct
+// ---------------------------------------------------------------------------
+
+pub struct VoskInProcess {
+    inner: Mutex<WorkerInner>,
+    model_path: String,
+    restart_state: Mutex<RestartState>,
+}
+
+// ---------------------------------------------------------------------------
+// Helper: spawn a worker thread and return (sender, handle)
+// ---------------------------------------------------------------------------
+
+fn spawn_worker(model_path: &str) -> (mpsc::Sender<WorkerCommand>, JoinHandle<()>) {
+    let (sender, receiver) = mpsc::channel(32);
+    let mp = model_path.to_string();
+    let handle = thread::spawn(move || {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build speech worker runtime");
+        runtime.block_on(worker_loop(receiver, mp));
+    });
+    (sender, handle)
+}
+
+// ---------------------------------------------------------------------------
+// VoskInProcess impl
+// ---------------------------------------------------------------------------
 
 impl VoskInProcess {
     pub fn new(model_path: impl Into<String>) -> Self {
         let model_path = model_path.into();
-        let (sender, receiver) = mpsc::channel(32);
-        let worker = thread::spawn(move || {
-            let runtime = Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("failed to build speech worker runtime");
-            runtime.block_on(worker_loop(receiver, model_path));
-        });
+        let (sender, handle) = spawn_worker(&model_path);
 
         Self {
-            sender,
-            worker: Mutex::new(Some(worker)),
+            inner: Mutex::new(WorkerInner {
+                sender,
+                worker: Some(handle),
+            }),
+            model_path,
+            restart_state: Mutex::new(RestartState::new(3)),
         }
+    }
+
+    /// Attempt to restart the worker thread.
+    ///
+    /// Returns the new sender on success so the caller can immediately retry
+    /// its command.  Returns `Err` when the circuit breaker is open.
+    fn try_restart(&self) -> Result<mpsc::Sender<WorkerCommand>, String> {
+        let mut state = self.restart_state.lock();
+        if !state.can_restart() {
+            return Err(format!(
+                "circuit breaker open: {} of {} restarts exhausted",
+                state.restart_count, state.max_restarts
+            ));
+        }
+        state.record_restart();
+        let attempt = state.restart_count;
+        // Hold restart_state lock across inner lock to prevent TOCTOU double-spawn.
+        // Lock ordering is always restart_state -> inner, so no deadlock risk.
+
+        tracing::warn!(attempt, max = 3, "Restarting Vosk worker");
+
+        let mut inner = self.inner.lock();
+
+        // Join the dead thread to avoid leaking OS resources.
+        if let Some(handle) = inner.worker.take() {
+            let _ = handle.join();
+        }
+
+        let (new_sender, new_handle) = spawn_worker(&self.model_path);
+        inner.sender = new_sender.clone();
+        inner.worker = Some(new_handle);
+
+        Ok(new_sender)
+    }
+
+    /// Clone the current sender without holding the lock across await points.
+    fn sender(&self) -> mpsc::Sender<WorkerCommand> {
+        self.inner.lock().sender.clone()
     }
 }
 
 impl Drop for VoskInProcess {
     fn drop(&mut self) {
-        let _ = self.sender.try_send(WorkerCommand::Shutdown);
-        if let Ok(mut guard) = self.worker.lock() {
-            if let Some(handle) = guard.take() {
-                let _ = handle.join();
-            }
+        let mut inner = self.inner.lock();
+        let _ = inner.sender.try_send(WorkerCommand::Shutdown);
+        if let Some(handle) = inner.worker.take() {
+            let _ = handle.join();
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// RecognizerBackend trait implementation
+// ---------------------------------------------------------------------------
 
 #[async_trait]
 impl RecognizerBackend for VoskInProcess {
     async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.sender
+        let sender = self.sender();
+        if sender
             .send(WorkerCommand::StartSession {
-                config,
+                config: config.clone(),
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| "worker offline".to_string())?;
+            .is_err()
+        {
+            // Worker died — attempt restart, then retry once with a fresh channel.
+            let new_sender = self.try_restart()?;
+            let (reply_tx2, reply_rx2) = oneshot::channel();
+            new_sender
+                .send(WorkerCommand::StartSession {
+                    config,
+                    reply: reply_tx2,
+                })
+                .await
+                .map_err(|_| "worker offline after restart".to_string())?;
+            return reply_rx2
+                .await
+                .map_err(|_| "worker reply channel closed".to_string())?;
+        }
 
         reply_rx
             .await
@@ -90,28 +223,61 @@ impl RecognizerBackend for VoskInProcess {
     }
 
     fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), String> {
-        match self.sender.try_send(WorkerCommand::PushAudio {
+        let cmd = WorkerCommand::PushAudio {
             session: *session,
             chunk: chunk.clone(),
-        }) {
+        };
+        let sender = self.sender();
+        match sender.try_send(cmd) {
             Ok(()) => Ok(()),
             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => Err("overloaded".to_string()),
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                Err("worker offline".to_string())
+                // Worker died — restart and retry once (fire-and-forget audio).
+                match self.try_restart() {
+                    Err(e) => Err(e),
+                    Ok(new_sender) => match new_sender.try_send(WorkerCommand::PushAudio {
+                        session: *session,
+                        chunk: chunk.clone(),
+                    }) {
+                        Ok(()) => Ok(()),
+                        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                            Err("overloaded".to_string())
+                        }
+                        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                            Err("worker offline after restart".to_string())
+                        }
+                    },
+                }
             }
         }
     }
 
     async fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.sender
+        let sender = self.sender();
+        if sender
             .send(WorkerCommand::SwapGrammar {
                 session: *session,
                 grammar_json: grammar_json.to_string(),
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| "worker offline".to_string())?;
+            .is_err()
+        {
+            let new_sender = self.try_restart()?;
+            let (reply_tx2, reply_rx2) = oneshot::channel();
+            new_sender
+                .send(WorkerCommand::SwapGrammar {
+                    session: *session,
+                    grammar_json: grammar_json.to_string(),
+                    reply: reply_tx2,
+                })
+                .await
+                .map_err(|_| "worker offline after restart".to_string())?;
+            return reply_rx2
+                .await
+                .map_err(|_| "worker reply channel closed".to_string())?;
+        }
 
         reply_rx
             .await
@@ -120,13 +286,28 @@ impl RecognizerBackend for VoskInProcess {
 
     async fn partial_result(&self, session: &SessionHandle) -> Result<String, String> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.sender
+        let sender = self.sender();
+        if sender
             .send(WorkerCommand::PartialResult {
                 session: *session,
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| "worker offline".to_string())?;
+            .is_err()
+        {
+            let new_sender = self.try_restart()?;
+            let (reply_tx2, reply_rx2) = oneshot::channel();
+            new_sender
+                .send(WorkerCommand::PartialResult {
+                    session: *session,
+                    reply: reply_tx2,
+                })
+                .await
+                .map_err(|_| "worker offline after restart".to_string())?;
+            return reply_rx2
+                .await
+                .map_err(|_| "worker reply channel closed".to_string())?;
+        }
 
         reply_rx
             .await
@@ -135,13 +316,28 @@ impl RecognizerBackend for VoskInProcess {
 
     async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.sender
+        let sender = self.sender();
+        if sender
             .send(WorkerCommand::EndSession {
                 session,
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| "worker offline".to_string())?;
+            .is_err()
+        {
+            let new_sender = self.try_restart()?;
+            let (reply_tx2, reply_rx2) = oneshot::channel();
+            new_sender
+                .send(WorkerCommand::EndSession {
+                    session,
+                    reply: reply_tx2,
+                })
+                .await
+                .map_err(|_| "worker offline after restart".to_string())?;
+            return reply_rx2
+                .await
+                .map_err(|_| "worker reply channel closed".to_string());
+        }
 
         reply_rx
             .await

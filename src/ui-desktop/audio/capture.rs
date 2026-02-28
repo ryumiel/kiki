@@ -1,8 +1,10 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::Stream;
 use parking_lot::Mutex;
-use ringbuf::traits::{Consumer, RingBuffer};
+use ringbuf::traits::{Consumer, Producer, RingBuffer, Split};
 use ringbuf::HeapRb;
+use std::thread;
+use std::time::Duration;
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
@@ -305,6 +307,9 @@ pub struct AudioCapture {
     current_device: Mutex<Option<String>>,
     error_flag: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
+    dropped_capture_count: Arc<AtomicU32>,
+    drain_stop: Arc<AtomicBool>,
+    drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl AudioCapture {
@@ -321,6 +326,9 @@ impl AudioCapture {
             current_device: Mutex::new(None),
             error_flag: Arc::new(AtomicBool::new(false)),
             last_error: Arc::new(Mutex::new(None)),
+            dropped_capture_count: Arc::new(AtomicU32::new(0)),
+            drain_stop: Arc::new(AtomicBool::new(false)),
+            drain_thread: Mutex::new(None),
         }
     }
 
@@ -359,30 +367,23 @@ impl AudioCapture {
         let rms_level = self.rms_level.clone();
         let error_flag = self.error_flag.clone();
         let last_error = self.last_error.clone();
-        let resampler_for_callback = resampler_arc.clone();
+        let drop_counter = self.dropped_capture_count.clone();
+
+        // Lock-free SPSC ring buffer between the cpal callback and the drain thread.
+        // ~250 ms of headroom at 48 kHz.
+        let raw_rb = HeapRb::<f32>::new(12000);
+        let (mut raw_producer, raw_consumer) = raw_rb.split();
 
         let stream = device.build_input_stream(
             &config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                // Zero mutex acquisitions on the hot audio thread.
                 let rms = compute_rms(data);
                 rms_level.store(rms.to_bits(), Ordering::Relaxed);
 
-                let resampled_samples = resampler_for_callback.lock().process_samples(data);
-                let mut rb = ring_buffer.lock();
-                let mut acc = chunk_accumulator.lock();
-
-                for sample in resampled_samples {
-                    let _ = rb.push_overwrite(sample);
-
-                    if ptt_active.load(Ordering::Acquire) {
-                        acc.push(sample);
-                        if acc.len() >= CHUNK_SAMPLES {
-                            let chunk = acc.clone();
-                            acc.clear();
-                            let _ = chunk_tx.try_send(chunk);
-                        }
-                    } else if !acc.is_empty() {
-                        acc.clear();
+                for &sample in data {
+                    if raw_producer.try_push(sample).is_err() {
+                        drop_counter.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             },
@@ -394,6 +395,68 @@ impl AudioCapture {
             None,
         )?;
 
+        // Drain thread: resamples raw f32 frames from the SPSC buffer, feeds the
+        // preroll ring buffer, and accumulates recognition chunks while PTT is active.
+        // The stop flag allows clean shutdown from stop().
+        self.drain_stop.store(false, Ordering::Release);
+        // Reset per-session drop counter.
+        self.dropped_capture_count.store(0, Ordering::Relaxed);
+        let drain_handle = {
+            let drain_resampler = resampler_arc.clone();
+            let drain_rb = ring_buffer.clone();
+            let drain_acc = chunk_accumulator.clone();
+            let drain_ptt = ptt_active.clone();
+            let drain_tx = chunk_tx.clone();
+            let stop_flag = self.drain_stop.clone();
+            let mut consumer = raw_consumer;
+
+            thread::spawn(move || {
+                let mut raw_buf: Vec<f32> = Vec::with_capacity(4096);
+                loop {
+                    if stop_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+
+                    raw_buf.clear();
+                    while let Some(sample) = consumer.try_pop() {
+                        raw_buf.push(sample);
+                    }
+
+                    if raw_buf.is_empty() {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+
+                    let resampled = drain_resampler.lock().process_samples(&raw_buf);
+
+                    {
+                        let mut rb = drain_rb.lock();
+                        for &sample in &resampled {
+                            let _ = rb.push_overwrite(sample);
+                        }
+                    }
+
+                    if drain_ptt.load(Ordering::Acquire) {
+                        let mut acc = drain_acc.lock();
+                        for &sample in &resampled {
+                            acc.push(sample);
+                            if acc.len() >= CHUNK_SAMPLES {
+                                let chunk = acc.clone();
+                                acc.clear();
+                                let _ = drain_tx.try_send(chunk);
+                            }
+                        }
+                    } else {
+                        let mut acc = drain_acc.lock();
+                        if !acc.is_empty() {
+                            acc.clear();
+                        }
+                    }
+                }
+            })
+        };
+        *self.drain_thread.lock() = Some(drain_handle);
+
         stream.play()?;
         *self.stream.lock() = Some(stream);
         *self.current_device.lock() = actual_device_name;
@@ -403,6 +466,11 @@ impl AudioCapture {
 
     pub fn stop(&self) {
         *self.stream.lock() = None;
+        // Signal drain thread to exit, then join it to avoid thread leaks.
+        self.drain_stop.store(true, Ordering::Release);
+        if let Some(handle) = self.drain_thread.lock().take() {
+            let _ = handle.join();
+        }
         *self.current_device.lock() = None;
         self.ptt_active.store(false, Ordering::Release);
         self.chunk_accumulator.lock().clear();
@@ -472,6 +540,13 @@ impl AudioCapture {
 
     pub fn get_rms_level(&self) -> f32 {
         f32::from_bits(self.rms_level.load(Ordering::Relaxed))
+    }
+
+    /// Returns the number of raw f32 samples dropped at the cpal callback boundary
+    /// due to the lock-free SPSC buffer being full. Used by the PTT event loop to
+    /// populate `SessionMetrics.dropped_capture_chunks`.
+    pub fn dropped_capture_count(&self) -> u32 {
+        self.dropped_capture_count.load(Ordering::Relaxed)
     }
 }
 

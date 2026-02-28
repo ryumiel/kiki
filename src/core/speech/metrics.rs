@@ -2,6 +2,16 @@
 //!
 //! [`SessionMetrics`] is populated at the end of each recognition session
 //! and logged at `info!` level. Future work: emit as a Tauri event for UI display.
+//!
+//! # Drop Counter Coverage
+//!
+//! Three independent drop counters track audio loss at different pipeline layers:
+//!
+//! - `dropped_capture_chunks` — chunks lost at the cpal callback `try_send` boundary
+//!   (capture thread could not deliver to the consumer fast enough).
+//! - `dropped_ingest_chunks` — chunks evicted by [`AudioIngestWorker`](super::ingest_worker::AudioIngestWorker)
+//!   when its bounded queue overflows (recognition backend processing too slowly).
+//! - `dropped_chunks` — chunks where `push_audio()` returned an error from the Vosk backend.
 
 use std::time::Duration;
 
@@ -26,6 +36,10 @@ pub struct SessionMetrics {
     pub silent_chunks_skipped: u32,
     /// Number of chunks where `push_audio` returned an error.
     pub dropped_chunks: u32,
+    /// Number of 16 kHz chunks lost at the cpal drain thread `try_send` boundary.
+    pub dropped_capture_chunks: u32,
+    /// Number of 16 kHz chunks lost at the `AudioIngestWorker` queue overflow boundary.
+    pub dropped_ingest_chunks: u32,
     /// Number of times `partial_result` was polled during this session.
     pub partial_poll_count: u32,
     /// Whether a grammar swap was attempted during the session.
@@ -67,8 +81,10 @@ impl SessionMetrics {
             duration: session.started_at.elapsed(),
             outcome,
             total_chunks: session.total_chunks,
-            silent_chunks_skipped: session.silent_chunks,
+            silent_chunks_skipped: session.total_silent_chunks,
             dropped_chunks: session.dropped_chunks,
+            dropped_capture_chunks: session.dropped_capture_chunks,
+            dropped_ingest_chunks: session.dropped_ingest_chunks,
             partial_poll_count: session.partial_poll_count,
             grammar_swap_attempted: session.swap_attempted,
             grammar_swap_succeeded: matches!(session.stage, RecognitionStage::Parameter { .. }),
@@ -79,13 +95,15 @@ impl SessionMetrics {
     /// Log this metrics snapshot at `info!` level.
     pub(super) fn log(&self) {
         log::info!(
-            "[speech::metrics] session={} duration={}ms outcome={:?} chunks={} silent={} dropped={} polls={}",
+            "[speech::metrics] session={} duration={}ms outcome={:?} chunks={} silent={} dropped={} capture_drops={} ingest_drops={} polls={}",
             self.session_id,
             self.duration.as_millis(),
             self.outcome,
             self.total_chunks,
             self.silent_chunks_skipped,
             self.dropped_chunks,
+            self.dropped_capture_chunks,
+            self.dropped_ingest_chunks,
             self.partial_poll_count,
         );
     }

@@ -46,7 +46,6 @@ const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
 
 pub use super::{FallbackRequest, RecognitionResult};
 
-use super::vad;
 
 use super::fallback_router::FallbackRouter;
 use super::finalizer::SessionFinalizer;
@@ -220,14 +219,20 @@ impl RecognitionOrchestrator {
             }
 
             session.total_chunks += 1;
-            if vad::is_silence(&samples_16k) {
-                trace!("[speech::vad] chunk skipped: rms={:.1}", vad::rms_energy(&samples_16k));
-                session.silent_chunks += 1;
+            let vad_decision = session.vad_state.process(&samples_16k);
+            if vad_decision.is_silence {
+                trace!(
+                    "[speech::vad] chunk skipped: rms={:.1} threshold={:.1}",
+                    vad_decision.rms,
+                    session.vad_state.current_threshold(),
+                );
+                session.consecutive_silent_chunks += 1;
+                session.total_silent_chunks += 1;
                 // Skip push_audio AND chunks_since_poll increment for silent chunks.
                 continue;
             }
             // Reset consecutive silence counter on voiced chunk.
-            session.silent_chunks = 0;
+            session.consecutive_silent_chunks = 0;
 
             let chunk = AudioChunk {
                 samples: samples_16k,
@@ -266,7 +271,7 @@ impl RecognitionOrchestrator {
 
         // All-silence detection: if every chunk was silent, skip finalization.
         // Must still call end_session() to clean up the backend Vosk session.
-        if session.total_chunks > 0 && session.silent_chunks == session.total_chunks {
+        if session.total_chunks > 0 && session.total_silent_chunks == session.total_chunks {
             let metrics = SessionMetrics::from_session(&session, SessionOutcome::AllSilence, false);
             metrics.log();
             if let Err(err) = self.backend.end_session(session.handle).await {
@@ -279,8 +284,10 @@ impl RecognitionOrchestrator {
         let session_id = session.context.session_id.clone();
         let session_duration = session.started_at.elapsed();
         let total_chunks = session.total_chunks;
-        let silent_chunks_skipped = session.silent_chunks;
+        let silent_chunks_skipped = session.total_silent_chunks;
         let dropped_chunks = session.dropped_chunks;
+        let dropped_capture_chunks = session.dropped_capture_chunks;
+        let dropped_ingest_chunks = session.dropped_ingest_chunks;
         let partial_poll_count = session.partial_poll_count;
         let swap_attempted = session.swap_attempted;
         let grammar_swap_succeeded = matches!(session.stage, RecognitionStage::Parameter { .. });
@@ -340,6 +347,8 @@ impl RecognitionOrchestrator {
             total_chunks,
             silent_chunks_skipped,
             dropped_chunks,
+            dropped_capture_chunks,
+            dropped_ingest_chunks,
             partial_poll_count,
             grammar_swap_attempted: swap_attempted,
             grammar_swap_succeeded,
@@ -353,6 +362,18 @@ impl RecognitionOrchestrator {
     pub async fn abort_active_session_async(&mut self) {
         self.last_partial_text = None;
         self.drop_active_session().await;
+    }
+
+    /// Set the capture drop count on the active session.
+    ///
+    /// Called by the speech actor when it receives a `SetCaptureDrops` command
+    /// from the PTT event loop (just before PTT release). The count reflects
+    /// audio chunks dropped by the cpal drain thread's `try_send` during the
+    /// current session.
+    pub fn set_active_session_capture_drops(&mut self, count: u32) {
+        if let Some(session) = self.active_session.as_mut() {
+            session.dropped_capture_chunks = count;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -600,7 +621,8 @@ mod tests {
                 "[\"request takeoff\",\"[unk]\"]".to_string(),
             )
             .expect("session should start");
-        orchestrator.on_audio_chunk_24k(&[300i16, 600, 900, 1200]);
+        // Use amplitude well above adaptive VAD threshold (background_rms=100 × 4.0 = 400).
+        orchestrator.on_audio_chunk_24k(&[2000i16; 48]);
 
         let result = orchestrator.on_ptt_release();
         assert!(

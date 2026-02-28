@@ -8,6 +8,7 @@ use std::time::Instant;
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::audio_buffer::AudioDualBuffer;
 use crate::core::speech::command_parser::CommandParserConfig;
+use crate::core::speech::vad::VadState;
 use crate::core::speech::{FallbackContext, RecipientClass, SessionHandle};
 
 /// Tracks which stage of the two-stage recognition flow we are in.
@@ -44,12 +45,24 @@ pub(super) struct ActiveSession {
     pub parser_config: Option<CommandParserConfig>,
     /// When true, universal finalization requires an explicit parsed recipient token.
     pub require_explicit_recipient: bool,
-    /// Count of consecutive silent 16kHz chunks (RMS below threshold).
-    pub silent_chunks: u32,
+    /// Adaptive VAD state: EMA noise floor tracker + hangover timer.
+    /// One instance per session; reset automatically via `ActiveSession::new()`.
+    pub vad_state: VadState,
+    /// Count of consecutive silent 16kHz chunks (RMS below adaptive threshold).
+    /// Resets to 0 on each voiced chunk. Reserved for future silence-based
+    /// session termination logic.
+    pub consecutive_silent_chunks: u32,
+    /// Total silent 16kHz chunks in this session (monotonically increasing,
+    /// never reset). Used for the all-silence short-circuit and metrics.
+    pub total_silent_chunks: u32,
     /// Total 16kHz chunks received in this session.
     pub total_chunks: u32,
     /// Number of chunks where `push_audio` returned an error.
     pub dropped_chunks: u32,
+    /// Number of 16 kHz chunks lost at the cpal drain thread `try_send` boundary.
+    pub dropped_capture_chunks: u32,
+    /// Number of 16 kHz chunks lost at the `AudioIngestWorker` queue overflow boundary.
+    pub dropped_ingest_chunks: u32,
     /// Number of times `partial_result` was polled during this session.
     pub partial_poll_count: u32,
     /// Monotonic timestamp when this session was created.
@@ -80,9 +93,13 @@ impl ActiveSession {
             universal_mode,
             parser_config,
             require_explicit_recipient,
-            silent_chunks: 0,
+            vad_state: VadState::new(4.0, 3),
+            consecutive_silent_chunks: 0,
+            total_silent_chunks: 0,
             total_chunks: 0,
             dropped_chunks: 0,
+            dropped_capture_chunks: 0,
+            dropped_ingest_chunks: 0,
             partial_poll_count: 0,
             started_at: Instant::now(),
         }
@@ -385,5 +402,55 @@ mod tests {
         );
         assert!(matches!(session.stage, RecognitionStage::Command));
         assert!(session.swap_attempted);
+    }
+
+    // ---- silent_chunks counter tests (R1) ----
+
+    #[test]
+    fn new_session_has_zero_silent_chunk_counters() {
+        let session = make_session(RecipientClass::ATC);
+        assert_eq!(session.consecutive_silent_chunks, 0);
+        assert_eq!(session.total_silent_chunks, 0);
+        assert_eq!(session.total_chunks, 0);
+    }
+
+    #[test]
+    fn total_silent_chunks_accumulates_across_voiced_chunks() {
+        // Simulate: 3 silent, 1 voiced, 2 silent — total_silent_chunks should be 5
+        let mut session = make_session(RecipientClass::ATC);
+        for _ in 0..3 {
+            session.total_chunks += 1;
+            session.consecutive_silent_chunks += 1;
+            session.total_silent_chunks += 1;
+        }
+        // voiced chunk — resets consecutive but NOT total
+        session.total_chunks += 1;
+        session.consecutive_silent_chunks = 0;
+        for _ in 0..2 {
+            session.total_chunks += 1;
+            session.consecutive_silent_chunks += 1;
+            session.total_silent_chunks += 1;
+        }
+        assert_eq!(session.consecutive_silent_chunks, 2, "consecutive resets after voice");
+        assert_eq!(session.total_silent_chunks, 5, "total never resets");
+        assert_eq!(session.total_chunks, 6);
+    }
+
+    #[test]
+    fn all_silence_check_uses_total_silent_chunks() {
+        let mut session = make_session(RecipientClass::ATC);
+        session.total_chunks = 4;
+        session.total_silent_chunks = 4;
+        session.consecutive_silent_chunks = 4;
+        assert_eq!(session.total_silent_chunks, session.total_chunks);
+    }
+
+    #[test]
+    fn all_silence_check_false_after_interleaved_voice() {
+        let mut session = make_session(RecipientClass::ATC);
+        session.total_chunks = 5;
+        session.total_silent_chunks = 4;
+        session.consecutive_silent_chunks = 1;
+        assert_ne!(session.total_silent_chunks, session.total_chunks);
     }
 }

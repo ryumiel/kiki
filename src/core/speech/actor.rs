@@ -37,6 +37,9 @@ enum ControlCommand {
     Release {
         reply: oneshot::Sender<RecognitionResult>,
     },
+    SetCaptureDrops {
+        count: u32,
+    },
     StartTest {
         class: RecipientClass,
         reply: oneshot::Sender<Result<(), String>>,
@@ -140,6 +143,17 @@ impl SpeechHandle {
         reply_rx
             .await
             .unwrap_or_else(|_| RecognitionResult::Error("speech actor offline".to_string()))
+    }
+
+    /// Report the number of audio chunks dropped by the cpal drain thread during
+    /// the current PTT session. Call this just before [`release`] so the count
+    /// is available when `SessionMetrics` is constructed.
+    ///
+    /// Fire-and-forget: if the actor is offline the count is silently dropped.
+    pub fn set_capture_drops(&self, count: u32) {
+        let _ = self
+            .control_tx
+            .try_send(ControlCommand::SetCaptureDrops { count });
     }
 
     pub async fn start_test(&self, class: RecipientClass) -> Result<(), String> {
@@ -321,6 +335,9 @@ async fn run_actor(
                             result
                         };
                         let _ = reply.send(outcome);
+                    }
+                    ControlCommand::SetCaptureDrops { count } => {
+                        orchestrator.set_active_session_capture_drops(count);
                     }
                     ControlCommand::StartTest { class, reply } => {
                         orchestrator.set_agent_fallback_enabled(false);
