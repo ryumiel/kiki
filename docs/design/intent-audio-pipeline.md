@@ -74,7 +74,9 @@ The pipeline follows a layered data-flow architecture with clear directionality:
 
 3. **PTT event loop is monolithic.** `handle_ptt_pressed` and `handle_ptt_released` in `event_loop.rs` are ~200-line async functions that handle audio capture, bridge streaming, speech session start, context resolution, and UX events. The actual complexity centers on three areas: (1) audio capture lifecycle, (2) context resolution + session start, (3) result → dispatch → overlay. Some listed sub-concerns (SFX playback, `ActiveTx` watch send, UX emission) are single-line delegations, not independent responsibilities.
 
-   *Recommendation:* Consider a `PttSession` struct that encapsulates the state between press and release. The event loop would create a session on press and finalize it on release, with the session owning the intermediate state. This is a **code organization** improvement, not a reliability fix — prioritize accordingly.
+   *Partial progress:* The 5 loose mutable state variables (`partials_task`, `backpressure_task`, `ptt_session_state`, `last_error_feedback_at`, `last_backpressure_feedback_at`) have been encapsulated into a `PttMutableState` struct with `#[derive(Default)]`. Handler signatures reduced from 7→3 params (pressed) and 6→4 params (released). This is the state-bundling step referenced in the original TODO; the remaining code-organization improvement (encapsulating the full press/release lifecycle into a `PttSession` struct owning intermediate state) is a separate follow-up.
+
+   *Remaining recommendation:* Consider a `PttSession` struct that encapsulates the full press/release lifecycle. The event loop would create a session on press and finalize it on release, with the session owning the intermediate state (context, audio preroll, bridge context). This is a **code organization** improvement, not a reliability fix — prioritize accordingly.
 
 4. **`RadioContext` is resolved twice on press/release.** The event loop reads the WorldModel on press to start the Vosk session, then reads it again on release for dispatch. If radio state changes mid-PTT (frequency swap during transmission), the two contexts may diverge.
 
@@ -158,7 +160,9 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
    Some sub-concerns are trivially delegated (SFX playback = 2 lines, ActiveTx = `watch::send()`, UX emission = `emit_recognition_ux_events()`), but the three core areas in two ~200-line functions remain the primary complexity hotspot.
 
-   *Recommendation:* Consider a `PttSession` struct that encapsulates the state between press and release. The event loop would create a session on press and finalize it on release, with the session owning the intermediate state (context, partials task handle, session_id). Note: this is a code-organization improvement, not a reliability fix.
+   *Partial progress:* Mutable state encapsulated into `PttMutableState` struct (5 fields, `#[derive(Default)]`). Handler parameter counts reduced (`handle_ptt_pressed` 7→3, `handle_ptt_released` 6→4). Test boilerplate reduced by ~114 lines across 19 tests.
+
+   *Remaining recommendation:* Consider a `PttSession` struct that encapsulates the full press/release lifecycle (context, audio preroll, bridge context). Note: this is a code-organization improvement, not a reliability fix.
 
 2. **`RecognitionOrchestrator` vs `SpeechHandle` actor — overlapping lifecycle concerns.** The actor manages session timeouts, the `session_active` AtomicBool, and partial forwarding. The orchestrator manages session start/audio/release. The boundary is somewhat blurred:
    - Actor decides _when_ to start (press command) → calls orchestrator's `on_ptt_start_async`
@@ -220,7 +224,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 4. ~~**End-to-end latency measurement + budget**~~ — **Done.** `Instant`-based sub-hop timing in `handle_ptt_released()` with differential breakdown (release_overhead, vosk_finalize, dispatch, ux_emit). `finalization_duration` added to `SessionMetrics`. Two-tier budget constants (`LATENCY_BUDGET_MS` = 200 ms, `LATENCY_CRITICAL_MS` = 500 ms) with tiered log levels. `releaseToCompletionMs` + `latencyBudgetExceeded` fields in `PttSessionEndPayload` and contract schema. 6 new tests.
 
-5. **`PttSession` refactor for `event_loop.rs`** — code organization improvement to encapsulate press/release intermediate state. Not a reliability fix.
+5. **`PttSession` refactor for `event_loop.rs`** — **Phase 1 done.** `PttMutableState` struct encapsulates 5 mutable state variables (3 per-session, 2 cross-session rate limiters) with `#[derive(Default)]`. Handler signatures simplified (`handle_ptt_pressed` 7→3 params, `handle_ptt_released` 6→4 params). 19 tests updated, ~124 net lines removed. Phase 2 (full lifecycle `PttSession` struct owning intermediate state across press/release) remains a code-organization improvement.
 
 6. **`AudioCapture` drain-thread unit tests** — test carry-over logic, park/unpark timing, and `try_send` backpressure paths.
 
@@ -250,6 +254,6 @@ However, the architecture has a **systematic bias toward code-cleanliness over o
 3. ~~**Untestable crash-recovery**~~ — **Resolved.** `RestartState` extracted to `circuit_breaker.rs` (5 unit tests), `WorkerFactory` injection enables `try_restart()` testing without Vosk DLL (12 worker tests), `send_with_restart()` deduplicates retry logic across 5 async methods.
 4. ~~**No latency measurement**~~ — **Resolved.** Release-to-completion latency instrumented with `Instant`-based sub-hop timing (4 hops), two-tier budget (200/500 ms), tiered logging, and latency surfaced to frontend via `PttSessionEndPayload`.
 
-Secondary improvements include the PTT event loop's orchestration complexity (3 core concerns across ~200-line functions) and the `RecognitionOrchestrator`'s 7 internal concerns, though these are code-organization issues rather than reliability risks.
+Secondary improvements include the PTT event loop's orchestration complexity (3 core concerns across ~200-line functions — mutable state now encapsulated in `PttMutableState`, but sub-method extraction remains) and the `RecognitionOrchestrator`'s 7 internal concerns, though these are code-organization issues rather than reliability risks.
 
 The test infrastructure is strong for the mockable core pipeline. The previous **critical blind spot at the VoskInProcess reliability boundary** has been closed — crash recovery, circuit breaker transitions, and retry logic are now covered by 17 tests (5 circuit_breaker + 12 worker) that run without the Vosk DLL. The remaining hardware-adjacent gap is the `AudioCapture` drain thread.
