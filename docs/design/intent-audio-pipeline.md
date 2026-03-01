@@ -57,7 +57,7 @@ The pipeline follows a layered data-flow architecture with clear directionality:
 | Recognition engine swap | `RecognizerBackend` trait | Excellent |
 | Intent catalog | JSON-file-driven, hot-loadable per recipient class | Excellent |
 | Grammar construction | `GrammarManager` + `GrammarTokens` + dynamic radio session grammars | Good |
-| Addressing policy | `AddressingPolicy` per `RecipientClass` (message/recipient-message/R-S-M templates) | Good |
+| Addressing policy | `AddressingPolicy` per `RecipientClass` — defines policies AND evaluates them (template resolution, explicit-recipient, sender filtering) | Excellent |
 | Fallback path | `AgentAudioRouter` toggleable, sender decoupled via mpsc | Good |
 | Audio source | `AudioSource` trait abstracts capture | Good |
 | UX event emission | `UxEventSink` trait decouples from Tauri | Good |
@@ -171,9 +171,9 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
    *Recommendation:* Document the actor↔orchestrator contract more explicitly. Consider whether `session_active` should be owned by the orchestrator (returning a bool from `on_ptt_start_async` / `on_ptt_release_async`) rather than being a parallel AtomicBool in the actor.
 
-3. **`radio_session.rs` has dual responsibilities.** It builds `RadioSessionStartConfig` (grammar + parser config) _and_ implements the addressing policy logic for prefix generation. The addressing policy is conceptually separate from grammar construction.
+3. ~~**`radio_session.rs` has dual responsibilities.**~~ It builds `RadioSessionStartConfig` (grammar + parser config) _and_ contained inline addressing policy interpretation logic (template resolution, explicit-recipient evaluation, sender-prefix filtering).
 
-   *Recommendation:* The addressing policy is already extracted to `addressing_policy.rs`. Ensure `radio_session.rs` only calls into it rather than containing inline prefix logic.
+   *Done:* Three policy evaluation methods extracted from `radio_session.rs` to `AddressingPolicy` in `addressing_policy.rs`: `resolve_templates()`, `requires_explicit_recipient()`, `effective_sender_tokens()`. `radio_session.rs` no longer imports `PrefixRequirement`, `SenderPrefixRule`, or `UtteranceTemplate` — it delegates all policy interpretation to `AddressingPolicy` methods. 12 new unit tests cover template resolution (including `Forbidden` prefix and zero-recipient edge cases), explicit-recipient evaluation, and sender filtering. Net −36 lines in `radio_session.rs`. All 14 existing radio_session tests + 21 addressing_policy tests pass, clippy clean.
 
 4. ~~**`wiring.rs` constructor is 200+ lines.**~~ `RuntimeWiring::new()` constructs every subsystem in a specific order. This is inherent complexity (many subsystems, many Arc clones), but it's a fragile initialization sequence.
 

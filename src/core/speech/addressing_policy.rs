@@ -52,6 +52,59 @@ pub enum SenderPrefixRule {
 }
 
 impl AddressingPolicy {
+    /// Resolve which utterance templates are valid for a session given the
+    /// number of recipients currently on frequency.
+    ///
+    /// Applies three contextual rules:
+    /// - When `recipient_prefix == OptionalWhenUnambiguous` and multiple
+    ///   recipients exist, bare [`UtteranceTemplate::Message`] is removed.
+    /// - When `recipient_prefix == Required`, bare `Message` is always removed.
+    /// - When `sender_prefix == Forbidden`, [`UtteranceTemplate::RecipientSenderMessage`]
+    ///   is removed.
+    ///
+    /// May return an empty vec if all templates are filtered out.
+    pub fn resolve_templates(&self, recipient_count: usize) -> Vec<UtteranceTemplate> {
+        let mut templates = self.allowed_templates.clone();
+
+        if self.recipient_prefix == PrefixRequirement::OptionalWhenUnambiguous
+            && recipient_count > 1
+        {
+            templates.retain(|t| *t != UtteranceTemplate::Message);
+        }
+
+        if self.recipient_prefix == PrefixRequirement::Required {
+            templates.retain(|t| *t != UtteranceTemplate::Message);
+        }
+
+        if self.sender_prefix == SenderPrefixRule::Forbidden {
+            templates.retain(|t| *t != UtteranceTemplate::RecipientSenderMessage);
+        }
+
+        templates
+    }
+
+    /// Whether this policy requires an explicit recipient prefix for the
+    /// given number of recipients on frequency.
+    pub fn requires_explicit_recipient(&self, recipient_count: usize) -> bool {
+        match self.recipient_prefix {
+            PrefixRequirement::Required => true,
+            PrefixRequirement::Forbidden => false,
+            PrefixRequirement::OptionalWhenUnambiguous => recipient_count > 1,
+        }
+    }
+
+    /// Filter sender tokens according to this policy's sender-prefix rule.
+    ///
+    /// Returns the full slice when sender prefixes are allowed, or an empty
+    /// slice when forbidden.
+    pub fn effective_sender_tokens<'a>(&self, sender_tokens: &'a [String]) -> &'a [String] {
+        match self.sender_prefix {
+            SenderPrefixRule::Allowed => sender_tokens,
+            // Empty static slice — &'static [String] satisfies any 'a.
+            SenderPrefixRule::Forbidden => &[],
+        }
+    }
+
     /// Return the default addressing policy for the given recipient class.
     pub fn default_for(class: RecipientClass) -> Self {
         match class {
@@ -195,5 +248,111 @@ mod tests {
                 class
             );
         }
+    }
+
+    // --- resolve_templates tests ---
+
+    #[test]
+    fn resolve_templates_optional_single_recipient_keeps_bare_message() {
+        let p = AddressingPolicy::default_for(RecipientClass::Flight);
+        let templates = p.resolve_templates(1);
+        assert!(templates.contains(&UtteranceTemplate::Message));
+    }
+
+    #[test]
+    fn resolve_templates_optional_multi_recipient_removes_bare_message() {
+        let p = AddressingPolicy::default_for(RecipientClass::Flight);
+        let templates = p.resolve_templates(2);
+        assert!(!templates.contains(&UtteranceTemplate::Message));
+    }
+
+    #[test]
+    fn resolve_templates_required_always_removes_bare_message() {
+        let p = AddressingPolicy::default_for(RecipientClass::GroundCrew);
+        let templates = p.resolve_templates(1);
+        assert!(!templates.contains(&UtteranceTemplate::Message));
+    }
+
+    #[test]
+    fn resolve_templates_forbidden_sender_strips_recipient_sender_message() {
+        let p = AddressingPolicy::default_for(RecipientClass::Jester);
+        let templates = p.resolve_templates(1);
+        assert!(!templates.contains(&UtteranceTemplate::RecipientSenderMessage));
+    }
+
+    #[test]
+    fn resolve_templates_allowed_sender_keeps_recipient_sender_message() {
+        // Flight has all 3 templates + Allowed sender — at multi-recipient count,
+        // Message is stripped but RecipientSenderMessage is retained.
+        let p = AddressingPolicy::default_for(RecipientClass::Flight);
+        let templates = p.resolve_templates(2);
+        assert!(templates.contains(&UtteranceTemplate::RecipientSenderMessage));
+        assert!(!templates.contains(&UtteranceTemplate::Message));
+        assert!(templates.contains(&UtteranceTemplate::RecipientMessage));
+    }
+
+    #[test]
+    fn resolve_templates_forbidden_prefix_keeps_bare_message() {
+        // Synthetic policy: Forbidden recipient prefix means no addressing required.
+        // Bare Message should be retained; recipient-prefixed templates remain too
+        // (Forbidden only means prefix is not required, not that it's stripped).
+        let p = AddressingPolicy {
+            allowed_templates: vec![
+                UtteranceTemplate::Message,
+                UtteranceTemplate::RecipientMessage,
+            ],
+            recipient_prefix: PrefixRequirement::Forbidden,
+            sender_prefix: SenderPrefixRule::Forbidden,
+            allowed_recipient_roles: None,
+        };
+        let templates = p.resolve_templates(3);
+        assert!(templates.contains(&UtteranceTemplate::Message));
+        assert!(templates.contains(&UtteranceTemplate::RecipientMessage));
+    }
+
+    #[test]
+    fn resolve_templates_zero_recipients_keeps_bare_message() {
+        // Edge case: empty frequency (recipient_count == 0). OptionalWhenUnambiguous
+        // should keep bare Message since 0 > 1 is false.
+        let p = AddressingPolicy::default_for(RecipientClass::Flight);
+        let templates = p.resolve_templates(0);
+        assert!(templates.contains(&UtteranceTemplate::Message));
+    }
+
+    // --- requires_explicit_recipient tests ---
+
+    #[test]
+    fn requires_explicit_required_class_always_true() {
+        let p = AddressingPolicy::default_for(RecipientClass::GroundCrew);
+        assert!(p.requires_explicit_recipient(1));
+        assert!(p.requires_explicit_recipient(3));
+    }
+
+    #[test]
+    fn requires_explicit_optional_single_false() {
+        let p = AddressingPolicy::default_for(RecipientClass::Flight);
+        assert!(!p.requires_explicit_recipient(1));
+    }
+
+    #[test]
+    fn requires_explicit_optional_multi_true() {
+        let p = AddressingPolicy::default_for(RecipientClass::Flight);
+        assert!(p.requires_explicit_recipient(2));
+    }
+
+    // --- effective_sender_tokens tests ---
+
+    #[test]
+    fn effective_sender_allowed_returns_full_slice() {
+        let p = AddressingPolicy::default_for(RecipientClass::Flight);
+        let tokens = vec!["colt one one".to_string()];
+        assert_eq!(p.effective_sender_tokens(&tokens).len(), 1);
+    }
+
+    #[test]
+    fn effective_sender_forbidden_returns_empty() {
+        let p = AddressingPolicy::default_for(RecipientClass::Jester);
+        let tokens = vec!["colt one one".to_string()];
+        assert!(p.effective_sender_tokens(&tokens).is_empty());
     }
 }

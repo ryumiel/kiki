@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 
-use crate::core::speech::addressing_policy::{
-    AddressingPolicy, PrefixRequirement, SenderPrefixRule, UtteranceTemplate,
-};
+use crate::core::speech::addressing_policy::AddressingPolicy;
 use crate::core::speech::command_parser::CommandParserConfig;
 use crate::core::speech::grammar::{build_radio_session_grammar_phrases, GrammarManager};
 use crate::core::speech::prefix_resolver::{
@@ -138,12 +136,8 @@ fn build_class_grammar_phrases(
             .collect();
 
         let policy = AddressingPolicy::default_for(*class);
-        let templates = resolve_templates(&policy, recipient_count);
-
-        let effective_sender = match policy.sender_prefix {
-            SenderPrefixRule::Allowed => grammar_sender_prefixes,
-            SenderPrefixRule::Forbidden => &[],
-        };
+        let templates = policy.resolve_templates(recipient_count);
+        let effective_sender = policy.effective_sender_tokens(grammar_sender_prefixes);
 
         all_phrases.extend(build_radio_session_grammar_phrases(
             &class_phrases,
@@ -170,12 +164,7 @@ fn build_require_explicit_recipient(
     recipient_count: usize,
 ) -> bool {
     classes_to_resolve.iter().any(|class| {
-        let policy = AddressingPolicy::default_for(*class);
-        match policy.recipient_prefix {
-            PrefixRequirement::Required => true,
-            PrefixRequirement::Forbidden => false,
-            PrefixRequirement::OptionalWhenUnambiguous => recipient_count > 1,
-        }
+        AddressingPolicy::default_for(*class).requires_explicit_recipient(recipient_count)
     })
 }
 
@@ -195,31 +184,6 @@ fn collect_candidate_classes(context: &RadioContext) -> Vec<RecipientClass> {
         .collect();
     dedupe_preserve_order(&mut classes);
     classes
-}
-
-/// Resolve which utterance templates to generate based on the addressing policy
-/// and the number of recipients on the current frequency.
-fn resolve_templates(policy: &AddressingPolicy, recipient_count: usize) -> Vec<UtteranceTemplate> {
-    let mut templates = policy.allowed_templates.clone();
-
-    // When prefix is optional but multiple recipients exist, the user must
-    // address explicitly — remove the bare Message template.
-    if policy.recipient_prefix == PrefixRequirement::OptionalWhenUnambiguous && recipient_count > 1
-    {
-        templates.retain(|t| *t != UtteranceTemplate::Message);
-    }
-
-    // When prefix is required, never include bare Message.
-    if policy.recipient_prefix == PrefixRequirement::Required {
-        templates.retain(|t| *t != UtteranceTemplate::Message);
-    }
-
-    // When sender is forbidden, strip RecipientSenderMessage.
-    if policy.sender_prefix == SenderPrefixRule::Forbidden {
-        templates.retain(|t| *t != UtteranceTemplate::RecipientSenderMessage);
-    }
-
-    templates
 }
 
 #[cfg(test)]
