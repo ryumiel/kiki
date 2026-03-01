@@ -579,12 +579,8 @@ async fn test_ptt_press_audio_start_fails() {
 
     // Assert: no session was started
     assert!(
-        state.ptt_session_state.is_none(),
+        state.active_session.is_none(),
         "no PTT session should be started when audio fails"
-    );
-    assert!(
-        state.partials_task.is_none(),
-        "no partials task should be spawned when audio fails"
     );
 }
 
@@ -653,12 +649,12 @@ async fn test_no_listener_on_frequency() {
     );
 
     // No session should be started
-    assert!(state.ptt_session_state.is_none());
+    assert!(state.active_session.is_none());
 }
 
 // ── PTT release without prior press → no-op, no panic ──────────────────
 
-/// Calling `handle_ptt_released` when `ptt_session_state` is `None` (no prior
+/// Calling `handle_ptt_released` when `active_session` is `None` (no prior
 /// press) must be a safe no-op — it clears `ActiveTx` but does not panic.
 #[tokio::test(flavor = "current_thread")]
 async fn test_ptt_release_without_prior_press() {
@@ -718,7 +714,7 @@ async fn test_tx4_system_agent_press() {
     // and no ptt_session_begin event is emitted.  This is correct production
     // behavior — TX4 uses the agent service, not local Vosk.
     assert!(
-        state.ptt_session_state.is_none(),
+        state.active_session.is_none(),
         "TX4 should not start a Vosk session (System category is unmapped)"
     );
     let session_events: Vec<_> = events
@@ -745,7 +741,7 @@ async fn test_tx1_press_release_round_trip() {
 
     // Press
     handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
-    assert!(state.ptt_session_state.is_some(), "session should be active after press");
+    assert!(state.active_session.is_some(), "session should be active after press");
 
     // Release
     handle_ptt_released(
@@ -756,10 +752,10 @@ async fn test_tx1_press_release_round_trip() {
     )
     .await;
 
-    // ptt_session_state should be consumed (taken) during release
+    // active_session should be consumed (taken) during release
     assert!(
-        state.ptt_session_state.is_none(),
-        "ptt_session_state should be consumed after release"
+        state.active_session.is_none(),
+        "active_session should be consumed after release"
     );
 
     // Check event ordering: ptt_session_begin should come before ptt_session_end
@@ -855,7 +851,7 @@ async fn test_rapid_press_release_press() {
     )
     .await;
 
-    assert!(state.ptt_session_state.is_none(), "state should be cleared after first release");
+    assert!(state.active_session.is_none(), "state should be cleared after first release");
 
     // Count events from first cycle
     let first_cycle_event_count = handles.event_sink.events().len();
@@ -864,7 +860,7 @@ async fn test_rapid_press_release_press() {
     handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
 
     assert!(
-        state.ptt_session_state.is_some(),
+        state.active_session.is_some(),
         "second press should start a new session"
     );
 
@@ -891,7 +887,7 @@ async fn test_bridge_ws_not_connected() {
 
     // Session should start even without WS
     assert!(
-        state.ptt_session_state.is_some(),
+        state.active_session.is_some(),
         "session should start without WS connection"
     );
 
@@ -926,7 +922,7 @@ async fn test_session_owner_guard_rejects_press() {
         events.is_empty(),
         "no events should be emitted when session owner is not Idle"
     );
-    assert!(state.ptt_session_state.is_none());
+    assert!(state.active_session.is_none());
 }
 
 // ── Audio already running — start() is not called again ─────────────────
@@ -957,30 +953,39 @@ async fn test_audio_already_running_skips_start() {
         "start() should not be called when audio is already running"
     );
     assert!(
-        state.ptt_session_state.is_some(),
+        state.active_session.is_some(),
         "session should start when audio is already running"
     );
 }
 
 // ── Press clears stale partials task ────────────────────────────────────
 
-/// If a stale `partials_task` exists from a previous session, a new press
+/// If a stale session exists from a previous press, a new press
 /// should abort it before proceeding.
 #[tokio::test(flavor = "current_thread")]
-async fn test_press_clears_stale_partials_task() {
+async fn test_press_clears_stale_session() {
     let (ctx, _handles) = make_test_context();
 
-    // Create a stale partials task (a trivial tasks that never completes)
-    let stale_handle = tokio::spawn(async {
+    // Create a stale session with tasks that never complete
+    let stale_partials = tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    });
+    let stale_backpressure = tokio::spawn(async {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
     let mut state = PttMutableState::default();
-    state.partials_task = Some(stale_handle);
+    state.active_session = Some(PttSession {
+        session_state: PttSessionState::new("stale-session".to_string(), "stale-channel".to_string()),
+        channel: PttTxSlot::TX1,
+        ptt_start_ms: 0,
+        partials_task: stale_partials,
+        backpressure_task: stale_backpressure,
+    });
 
     // Press should abort the stale task
     handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut state).await;
 
-    // The old stale task handle should have been replaced (taken + aborted).
+    // The old stale session should have been replaced (taken + aborted).
     // A new partials task may or may not exist depending on session outcome,
     // but the key assertion is that no crash occurs.
 }
@@ -1072,7 +1077,7 @@ async fn test_timeout_auto_finalization() {
     // Press — starts Vosk session with 200ms timeout
     handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
     assert!(
-        state.ptt_session_state.is_some(),
+        state.active_session.is_some(),
         "session should be active after press"
     );
 
@@ -1090,8 +1095,8 @@ async fn test_timeout_auto_finalization() {
 
     // Session state should be consumed
     assert!(
-        state.ptt_session_state.is_none(),
-        "ptt_session_state should be consumed after release"
+        state.active_session.is_none(),
+        "active_session should be consumed after release"
     );
 
     // Verify session begin + end events were emitted
@@ -1146,12 +1151,8 @@ async fn test_ptt_press_outcome_error() {
     // The speech actor's press() returned PttPressOutcome::Error, so no session
     // should be started and no partials task spawned.
     assert!(
-        state.ptt_session_state.is_none(),
+        state.active_session.is_none(),
         "no session should be started when backend start_session fails"
-    );
-    assert!(
-        state.partials_task.is_none(),
-        "no partials task should be spawned when backend start_session fails"
     );
 
     // No ptt_session_begin event should be emitted
@@ -1266,7 +1267,7 @@ async fn test_blocked_dispatch() {
 
     // Press — starts Vosk session
     handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
-    assert!(state.ptt_session_state.is_some(), "session should start");
+    assert!(state.active_session.is_some(), "session should start");
 
     // Release — triggers dispatch with Intent outcome
     handle_ptt_released(
@@ -1334,8 +1335,8 @@ async fn test_partials_stop_after_session_end() {
 
     // Press — starts session + partials task
     handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
-    assert!(state.ptt_session_state.is_some(), "session should start");
-    assert!(state.partials_task.is_some(), "partials task should be spawned");
+    assert!(state.active_session.is_some(), "session should start");
+    assert!(state.active_session.as_ref().map(|s| !s.partials_task.is_finished()).unwrap_or(false), "partials task should be running");
 
     // Release — aborts partials task and emits session end
     handle_ptt_released(
@@ -1346,10 +1347,10 @@ async fn test_partials_stop_after_session_end() {
     )
     .await;
 
-    // The partials task should have been taken and aborted
+    // The active session should have been taken on release
     assert!(
-        state.partials_task.is_none(),
-        "partials task should be consumed (aborted) on release"
+        state.active_session.is_none(),
+        "active_session should be consumed (taken) on release"
     );
 
     // Record the event count at session end

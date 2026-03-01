@@ -33,32 +33,48 @@ use tokio::task::JoinHandle;
 
 /// Mutable state carried across the PTT press/release lifecycle.
 ///
-/// Per-session fields are created on press and consumed on release.
-/// Cross-session fields persist across press/release cycles (rate limiters).
-///
-/// **Ownership note:** `last_error_feedback_at` and `last_backpressure_feedback_at`
-/// are only written by `handle_ptt_pressed` (and the spawned backpressure monitor
-/// task for the latter). `handle_ptt_released` receives `&mut` access to the
-/// full struct but does not use these fields.
+/// `active_session` holds per-session state (created on press, consumed on
+/// release). Cross-session fields persist across press/release cycles.
 #[derive(Default)]
 pub(crate) struct PttMutableState {
-    // ── Per-session (created on press, consumed on release) ─────────────
-    /// Background task forwarding partial transcripts to the frontend.
-    /// Aborted on PTT release or on the next press (guards against leaked tasks).
-    pub(crate) partials_task: Option<JoinHandle<()>>,
-    /// Background task polling audio drop counters for backpressure detection.
-    pub(crate) backpressure_task: Option<JoinHandle<()>>,
-    /// Session ID + channel name for begin/end event correlation.
-    pub(crate) ptt_session_state: Option<PttSessionState>,
+    // ── Per-session (atomic: created on press, consumed on release) ──────
+    /// The active PTT session, if any. `None` when idle.
+    pub(crate) active_session: Option<PttSession>,
 
     // ── Cross-session (persist across press/release cycles) ─────────────
+    // These fields are only mutated by `handle_ptt_pressed` (and the
+    // spawned backpressure task for `last_backpressure_feedback_at`).
+    // `handle_ptt_released` does not read or write them.
     /// Rate-limits overlay + SFX on repeated PTT errors (30 s window).
-    /// Only used by `handle_ptt_pressed`.
     pub(crate) last_error_feedback_at: Option<Instant>,
     /// Cross-session cooldown for backpressure alerts (10 s).
     /// Uses `Arc<Mutex<…>>` because it is cloned into the spawned
-    /// backpressure monitor task. Only used by `handle_ptt_pressed`.
+    /// backpressure monitor task.
     pub(crate) last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>>,
+}
+
+/// Per-session state created on a successful PTT press and consumed atomically
+/// on release. Groups the correlation state and background tasks that belong
+/// to a single PTT session.
+///
+/// Created in `handle_ptt_pressed` on `PttPressOutcome::SessionStarted`.
+/// Consumed in `handle_ptt_released` via `state.active_session.take()`.
+#[derive(Debug)]
+pub(crate) struct PttSession {
+    /// Session ID + channel name for begin/end event correlation.
+    pub(crate) session_state: PttSessionState,
+    /// The TX slot that was pressed. Not currently read, but captures
+    /// press-time metadata for future channel-consistency assertions.
+    #[allow(dead_code)]
+    pub(crate) channel: PttTxSlot,
+    /// Epoch timestamp when PTT was pressed (ms). Not currently read,
+    /// but available for future latency calculations from press time.
+    #[allow(dead_code)]
+    pub(crate) ptt_start_ms: u64,
+    /// Background task forwarding partial transcripts to the frontend.
+    pub(crate) partials_task: JoinHandle<()>,
+    /// Background task polling audio drop counters for backpressure detection.
+    pub(crate) backpressure_task: JoinHandle<()>,
 }
 
 /// Bundles all the Arc-cloned handles that the PTT event loop captures.
@@ -139,18 +155,12 @@ async fn handle_ptt_pressed(
     channel: PttTxSlot,
     state: &mut PttMutableState,
 ) {
-    // Abort any stale partials task from a previous session (guard against rapid press/press).
-    if let Some(handle) = state.partials_task.take() {
-        handle.abort();
+    // Abort any stale session from a previous press (guard against rapid
+    // press/press without intervening release).
+    if let Some(stale) = state.active_session.take() {
+        stale.partials_task.abort();
+        stale.backpressure_task.abort();
     }
-    // Abort stale backpressure monitor from a prior press that was never released
-    // (rapid press/press without intervening release). Without this, the old task
-    // would leak as a detached Tokio task looping on sleep(200ms).
-    if let Some(handle) = state.backpressure_task.take() {
-        handle.abort();
-    }
-    // Clear any stale session state from a previous press.
-    state.ptt_session_state = None;
     // Guard: skip if a test session owns the pipeline
     {
         let owner = ctx.session_owner.lock();
@@ -336,16 +346,16 @@ async fn handle_ptt_pressed(
                     "ptt-session",
                     serde_json::to_value(PttSessionBeginPayload::new(&session_id, &channel_name, ptt_start_ms)).unwrap(),
                 );
-                state.ptt_session_state = Some(PttSessionState::new(
+                let session_state = PttSessionState::new(
                     session_id.clone(),
                     channel_name,
-                ));
+                );
                 // Spawn background task that forwards partial transcripts to the frontend.
                 let mut partial_rx = ctx.speech_handle.subscribe_partials();
                 let event_sink = ctx.event_sink.clone();
                 let session_id_for_task = session_id.clone();
                 let overlay_tx_for_partials = ctx.overlay_tx.clone();
-                state.partials_task = Some(tokio::spawn(async move {
+                let partials_task = tokio::spawn(async move {
                     while let Ok(()) = partial_rx.changed().await {
                         let text_opt = partial_rx.borrow().clone();
                         if let Some(text) = text_opt {
@@ -363,10 +373,10 @@ async fn handle_ptt_pressed(
                         }
                     }
                     // watch channel closed — session ended
-                }));
+                });
 
                 // Spawn backpressure monitor — polls drop counters every 200 ms.
-                {
+                let backpressure_task = {
                     let audio_capture = ctx.audio_capture.clone();
                     let event_sink = ctx.event_sink.clone();
                     let overlay_tx = ctx.overlay_tx.clone();
@@ -375,7 +385,7 @@ async fn handle_ptt_pressed(
                     let session_id_for_bp = session_id.clone();
                     let last_bp_feedback = state.last_backpressure_feedback_at.clone();
 
-                    state.backpressure_task = Some(tokio::spawn(async move {
+                    tokio::spawn(async move {
                         run_backpressure_monitor(
                             audio_capture,
                             event_sink,
@@ -389,8 +399,16 @@ async fn handle_ptt_pressed(
                         // If the monitor exits unexpectedly (should only exit via abort),
                         // log it so we notice in diagnostics.
                         log::error!("[audio-backpressure] monitor task exited unexpectedly");
-                    }));
-                }
+                    })
+                };
+
+                state.active_session = Some(PttSession {
+                    session_state,
+                    channel,
+                    ptt_start_ms,
+                    partials_task,
+                    backpressure_task,
+                });
             }
             PttPressOutcome::UnmappedCategory { category } => {
                 log::debug!(
@@ -519,13 +537,10 @@ async fn handle_ptt_released(
 ) {
     let release_start = Instant::now();
 
-    // Stop the partials emission task immediately on release.
-    if let Some(handle) = state.partials_task.take() {
-        handle.abort();
-    }
-    // Stop the backpressure monitor task on release.
-    if let Some(handle) = state.backpressure_task.take() {
-        handle.abort();
+    // Abort tasks immediately; handles remain in the session until `.take()` at session-end.
+    if let Some(ref session) = state.active_session {
+        session.partials_task.abort();
+        session.backpressure_task.abort();
     }
     // Capture release timestamp early for accuracy; emission is deferred
     // until after recognition/dispatch UX events so the frontend sees the
@@ -558,7 +573,7 @@ async fn handle_ptt_released(
 
     // Guard: if no session was started (e.g. audio capture failed on press),
     // skip recognition/dispatch but still clear ActiveTx.
-    if state.ptt_session_state.is_none() {
+    if state.active_session.is_none() {
         log::warn!(
             "[{}] PTT Released: no active session — skipping release/dispatch",
             utc_timestamp_ms()
@@ -665,9 +680,9 @@ async fn handle_ptt_released(
         let total_ms = t3.as_millis() as u64;
 
         // Session ID for log line
-        let log_session_id = state.ptt_session_state
+        let log_session_id = state.active_session
             .as_ref()
-            .map(|s| s.session_id.as_str())
+            .map(|s| s.session_state.session_id.as_str())
             .unwrap_or("unknown");
 
         // Primary developer diagnostic log — differential sub-hop breakdown
@@ -699,10 +714,10 @@ async fn handle_ptt_released(
 
     // Emit ptt_session_end AFTER recognition/dispatch events so frontend
     // sees the correct ordering (session-end is the final event).
-    if let Some(session) = state.ptt_session_state.take() {
+    if let Some(session) = state.active_session.take() {
         let mut payload = PttSessionEndPayload::new(
-            &session.session_id,
-            &session.channel,
+            &session.session_state.session_id,
+            &session.session_state.channel,
             ptt_end_ms,
             false,
             Some(ctx.audio_capture.dropped_drain_chunks()),
