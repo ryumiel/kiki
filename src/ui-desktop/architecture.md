@@ -5,29 +5,51 @@
 ```
 main()
   ↓
-Tauri::Builder::setup()
+RuntimeWiring::new(handle)
   ├─ CoreRuntime::start_with_runtime()
   │   └─ Initializes SpeechHandle, WorldModel, audio playback sink
   ├─ AudioMixer, AudioCapture, PttHandler initialization
   ├─ BridgeClient wired with audio chunk observer
-  ├─ VR overlay setup (Windows): VrOverlayHandle on dedicated thread
-  └─ PTT event loop spawned (async task)
+  └─ SessionOwner mutex (Idle | Ptt | Test)
 
-PTT Event Loop (main.rs lines 996–1314)
+RuntimeWiring::wire_tauri(app)
+  ├─ Install Tauri managed state (AppState)
+  ├─ VR overlay setup (Windows): VrOverlayHandle on dedicated thread
+  ├─ Joystick listener (dedicated thread via gilrs)
+  ├─ PTT event loop spawned (async task)
+  ├─ Transcript emitter (async task)
+  └─ Agent status emitter (async task)
+
+PTT Event Loop (ptt/event_loop.rs)
   ├─ Wait for PttEvent (press/release)
   ├─ Drain and coalesce stale events
   ├─ On press:
+  │   ├─ Abort stale session (if any)
+  │   ├─ Guard: skip if SessionOwner != Idle
   │   ├─ Start audio capture (if not already)
+  │   ├─ Drain pending chunks + capture preroll
   │   ├─ Emit PTT SFX
   │   ├─ Update ActiveTx watch channel
   │   ├─ Resolve radio context (frequency, recipient)
-  │   ├─ Call SpeechHandle::on_press()
-  │   ├─ Lazy-reconnect bridge (if needed)
-  │   └─ Start audio streaming to bridge
+  │   ├─ Check has_listener (skip if no listener on freq)
+  │   ├─ Call SpeechHandle::press(rctx)
+  │   ├─ Feed preroll samples to Vosk
+  │   ├─ Start audio capture producer (bridge client)
+  │   ├─ Background WS reconnect (lazy, non-blocking)
+  │   ├─ Send WS start command (if connected)
+  │   ├─ Spawn partial transcript forwarder task
+  │   └─ Spawn backpressure monitor task
   └─ On release:
-      ├─ Call SpeechHandle::on_release() (dispatches intent)
-      ├─ Update ActiveTx → None
-      └─ Stop audio streaming to bridge
+      ├─ Abort partial + backpressure tasks
+      ├─ Play PttReleased SFX
+      ├─ Stop audio capture + get remaining samples
+      ├─ Push remaining audio to speech handle
+      ├─ SpeechHandle::release() → RecognitionResult
+      ├─ PttDispatcher::dispatch(result, radioCtx) → DispatchOutcome
+      ├─ Emit recognition UX events
+      ├─ Log differential latency breakdown
+      ├─ Emit ptt_session_end event
+      └─ Clear ActiveTx → None
 
 Audio Pipeline
   ├─ AudioCapture (main task): WASAPI mic input → ring buffer with preroll
@@ -78,8 +100,8 @@ The bridge does **not** connect at startup. Instead:
 ### 3. Two-Stage Grammar Swap
 
 Grammar swap occurs in two phases:
-1. **On PTT press**: `SpeechHandle::on_press()` loads the context-specific grammar (based on radio recipient class: ATC, Carrier, etc.)
-2. **On PTT release**: Audio processing stops, intent dispatching begins
+1. **On PTT press**: `SpeechHandle::press()` loads the context-specific grammar (based on radio recipient class: ATC, Carrier, etc.)
+2. **On PTT release**: Audio processing stops, `SpeechHandle::release()` finalizes recognition, then `PttDispatcher::dispatch()` routes the result
 
 **Why**: Minimizes latency between button press and grammar readiness. Swap is context-aware using `RadioContext` (frequency, recipient name).
 
@@ -126,24 +148,28 @@ impl AudioPlaybackSink for MixerHandle {
 ### 6. Refactoring Boundary
 
 ```
-┌─────────────────────────────────────┐
-│ UI Desktop (main.rs)                │
-│ ├─ Lifecycle: window, tray, process │
-│ ├─ Wiring: connect channels         │
-│ ├─ Adapters: MixerHandle, PTT loop  │
-│ └─ IPC: Tauri @command handlers     │
-└────────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│ UI Desktop                               │
+│ ├─ main.rs: Lifecycle, window, tray      │
+│ ├─ wiring.rs: RuntimeWiring (subsystem   │
+│ │   init, Tauri state install)            │
+│ ├─ ptt/event_loop.rs: PTT orchestrator   │
+│ ├─ commands/: Tauri @command handlers    │
+│ ├─ audio/: Capture, mixer, SFX adapters  │
+│ └─ bridge/: WS client to agent service   │
+└──────────────────────────────────────────┘
               ↓ (owns, calls)
-┌─────────────────────────────────────┐
-│ Core (naval_aviation_core)          │
-│ ├─ CoreRuntime                      │
-│ ├─ SpeechHandle        │
-│ ├─ WorldModel                       │
-│ └─ Business logic                   │
-└─────────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│ Core (naval_aviation_core)               │
+│ ├─ CoreRuntime                           │
+│ ├─ SpeechHandle (actor)                  │
+│ ├─ PttDispatcher (dispatch orchestrator) │
+│ ├─ WorldModel                            │
+│ └─ Business logic                        │
+└──────────────────────────────────────────┘
 ```
 
-**UI owns**: Lifecycle, wiring, I/O adapters.
+**UI owns**: Lifecycle, wiring, I/O adapters, PTT event orchestration.
 **Core owns**: Intent recognition, command dispatch, state management.
 
 ## Non-Obvious Constraints
@@ -222,25 +248,32 @@ if should_connect {
 
 | Thread/Task                              | Purpose                                 | Sync Primitives                                    |
 |------------------------------------------|-----------------------------------------|----------------------------------------------------|
-| Main (Tauri setup)                       | App init, state management              | n/a                                                |
-| PTT event loop (async task)              | PTT press/release processing            | TokioMutex<BridgeClient>, RwLock<WorldModel>      |
-| Bridge writer (async task)               | WS write exclusion                      | Built into BridgeClient architecture              |
-| Audio capture (CPAL callback)            | Mic input, preroll ring buffer          | parking_lot::Mutex<AudioCapture>                  |
-| VR overlay thread (Windows)              | VR command dispatch (COM bound)         | broadcast channel input                            |
-| Joystick listener (dedicated thread)     | Gamepad button detection (gilrs)        | PttHandler event channel                          |
-| Fallback task (async)                    | Agent fallback channel consumer         | mpsc::Sender<FallbackRequest>                      |
-| Transcript emitter (async)               | Core transcript → Tauri frontend        | broadcast channel                                  |
-| Agent status emitter (async)             | Core agent status → Tauri frontend      | broadcast channel                                  |
+| Main thread (Tauri setup)                | App init, `RuntimeWiring::new()` + `wire_tauri()` | Tokio runtime enter guard                 |
+| PTT event loop (async task)              | PTT press/release orchestration         | TokioMutex<BridgeClient>, RwLock<WorldModel>, parking_lot::Mutex<SessionOwner> |
+| Bridge writer (async task)               | Exclusive WebSocket write half          | mpsc channels                                      |
+| Audio capture drain (dedicated thread)   | Resamples + distributes chunks (24kHz/16kHz) | parking_lot::Mutex, ring buffer                |
+| CPAL audio callback (OS callback)        | Mic input → ring buffer                 | ringbuf producer                                   |
+| CPAL output stream (OS callback)         | Mixer lane mixing → speaker output      | parking_lot::Mutex                                 |
+| VR overlay receiver (async task, Windows)| overlay_tx → VrCommand dispatching      | broadcast channel                                  |
+| Joystick listener (dedicated thread)     | gilrs button polling → PttHandler events| mpsc event channel                                 |
+| Fallback sender (async task)             | Sends audio to agent for fallback       | mpsc channel                                       |
+| Transcript emitter (async task)          | Core transcript → Tauri frontend        | broadcast channel                                  |
+| Agent status emitter (async task)        | Core agent status → Tauri frontend      | broadcast channel                                  |
+| Partial transcript forwarder (per-session) | SpeechHandle partials → frontend + VR | watch channel                                      |
+| Backpressure monitor (per-session)       | Polls audio drop counters every 200ms   | parking_lot::Mutex                                 |
+| Test recognition audio producer (async)  | Feeds captured audio → speech actor     | AtomicU64 generation counter                       |
 
 ## Shutdown Sequence
 
 1. **User triggers app quit** (tray menu or window close)
-2. **Tauri shutdown hook** (if configured) calls `coordinate_shutdown()`
-3. **Main sends shutdown signal**: `shutdown_tx.send(())`
-4. **PTT event loop exits**: channel closes when broadcast sender dropped
-5. **CoreRuntime teardown**: Vosk session cleanup, audio capture stop
-6. **Process manager cleanup**: Kill agent service subprocess
-7. **App exits**
+2. **`app.run()` closure** detects `RunEvent::ExitRequested` or `RunEvent::Exit`
+3. **AtomicBool guard** prevents double-shutdown on rapid close
+4. **`shutdown_tx.send(())`** broadcasts to CoreRuntime
+5. **`SpeechHandle::shutdown()`** called (block_on async)
+6. **CoreRuntime receives shutdown** → tears down VAICOM, DCS-BIOS, WebSocket server
+7. **PTT event loop exits**: channel closes when sender dropped
+8. **Process cleanup**: Agent subprocess killed by Job Object (Windows) / process group (Unix)
+9. **App exits**
 
 ## Performance Considerations
 

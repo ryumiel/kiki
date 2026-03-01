@@ -10,7 +10,7 @@ Joystick PTT detection, channel mapping, and event production for the audio stre
 - `new()` — Create handler with bounded event channels
 - `press(channel)` / `release(channel)` — Emit PTT events
 - `get_state()` — Snapshot current bindings and active channel
-- `start_capture(channel)` — Listen for next joystick button press
+- `start_listening(channel)` — Listen for next joystick button press
 
 **`resolve_channel_context()`** — Channel resolution:
 - Maps `PttTxSlot` → radio frequency → recipient lookup
@@ -35,5 +35,5 @@ Joystick PTT detection, channel mapping, and event production for the audio stre
 ## Related
 
 - **Downstream**: [Launcher-Agent Audio IPC](../../../docs/ipc/launcher-agent-audio.md)
-- **Concurrency**: [PTT Audio Concurrency](.context/ptt-audio-concurrency.md)
-- **Consumer**: PTT event loop in `src/ui-desktop/main.rs`
+- **Concurrency**: [PTT Audio Concurrency](../../../.context/ptt-audio-concurrency.md)
+- **Consumer**: PTT event loop in `src/ui-desktop/ptt/event_loop.rs`

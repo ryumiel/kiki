@@ -31,4 +31,4 @@ WebSocket client connecting Launcher to Agent Service's audio server for PTT-gat
 
 - **Protocol Spec**: [Launcher-Agent Audio IPC](../../../docs/ipc/launcher-agent-audio.md)
 - **Concurrency Deep Dive**: [PTT Audio Concurrency](../../../.context/ptt-audio-concurrency.md)
-- **Parent Module**: PTT event loop in `src/ui-desktop/main.rs`
+- **Parent Module**: PTT event loop in `src/ui-desktop/ptt/event_loop.rs`
