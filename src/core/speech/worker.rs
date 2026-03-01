@@ -190,6 +190,36 @@ impl VoskInProcess {
     fn sender(&self) -> mpsc::Sender<WorkerCommand> {
         self.inner.lock().sender.clone()
     }
+
+    /// Send a command to the worker with automatic restart-on-failure.
+    ///
+    /// `build_cmd` is called to construct the command + reply channel. If the
+    /// initial send fails (worker died), `try_restart()` is attempted and the
+    /// command is rebuilt and sent once more.
+    ///
+    /// Returns the oneshot receiver for the reply.
+    async fn send_with_restart<R, F>(
+        &self,
+        build_cmd: F,
+    ) -> Result<oneshot::Receiver<R>, String>
+    where
+        F: Fn() -> (WorkerCommand, oneshot::Receiver<R>),
+    {
+        let (cmd, reply_rx) = build_cmd();
+        let sender = self.sender();
+        if sender.send(cmd).await.is_ok() {
+            return Ok(reply_rx);
+        }
+
+        // Worker died — attempt restart, then retry once.
+        let new_sender = self.try_restart()?;
+        let (cmd2, reply_rx2) = build_cmd();
+        new_sender
+            .send(cmd2)
+            .await
+            .map_err(|_| "worker offline after restart".to_string())?;
+        Ok(reply_rx2)
+    }
 }
 
 impl Drop for VoskInProcess {
@@ -209,31 +239,16 @@ impl Drop for VoskInProcess {
 #[async_trait]
 impl RecognizerBackend for VoskInProcess {
     async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        let sender = self.sender();
-        if sender
-            .send(WorkerCommand::StartSession {
-                config: config.clone(),
-                reply: reply_tx,
+        let reply_rx = self
+            .send_with_restart(|| {
+                let (tx, rx) = oneshot::channel();
+                let cmd = WorkerCommand::StartSession {
+                    config: config.clone(),
+                    reply: tx,
+                };
+                (cmd, rx)
             })
-            .await
-            .is_err()
-        {
-            // Worker died — attempt restart, then retry once with a fresh channel.
-            let new_sender = self.try_restart()?;
-            let (reply_tx2, reply_rx2) = oneshot::channel();
-            new_sender
-                .send(WorkerCommand::StartSession {
-                    config,
-                    reply: reply_tx2,
-                })
-                .await
-                .map_err(|_| "worker offline after restart".to_string())?;
-            return reply_rx2
-                .await
-                .map_err(|_| "worker reply channel closed".to_string())?;
-        }
-
+            .await?;
         reply_rx
             .await
             .map_err(|_| "worker reply channel closed".to_string())?
@@ -270,131 +285,71 @@ impl RecognizerBackend for VoskInProcess {
     }
 
     async fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        let sender = self.sender();
-        if sender
-            .send(WorkerCommand::SwapGrammar {
-                session: *session,
-                grammar_json: grammar_json.to_string(),
-                reply: reply_tx,
+        let session = *session;
+        let gj = grammar_json.to_string();
+        let reply_rx = self
+            .send_with_restart(|| {
+                let (tx, rx) = oneshot::channel();
+                let cmd = WorkerCommand::SwapGrammar {
+                    session,
+                    grammar_json: gj.clone(),
+                    reply: tx,
+                };
+                (cmd, rx)
             })
-            .await
-            .is_err()
-        {
-            let new_sender = self.try_restart()?;
-            let (reply_tx2, reply_rx2) = oneshot::channel();
-            new_sender
-                .send(WorkerCommand::SwapGrammar {
-                    session: *session,
-                    grammar_json: grammar_json.to_string(),
-                    reply: reply_tx2,
-                })
-                .await
-                .map_err(|_| "worker offline after restart".to_string())?;
-            return reply_rx2
-                .await
-                .map_err(|_| "worker reply channel closed".to_string())?;
-        }
-
+            .await?;
         reply_rx
             .await
             .map_err(|_| "worker reply channel closed".to_string())?
     }
 
     async fn partial_result(&self, session: &SessionHandle) -> Result<String, String> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        let sender = self.sender();
-        if sender
-            .send(WorkerCommand::PartialResult {
-                session: *session,
-                reply: reply_tx,
+        let session = *session;
+        let reply_rx = self
+            .send_with_restart(|| {
+                let (tx, rx) = oneshot::channel();
+                let cmd = WorkerCommand::PartialResult {
+                    session,
+                    reply: tx,
+                };
+                (cmd, rx)
             })
-            .await
-            .is_err()
-        {
-            let new_sender = self.try_restart()?;
-            let (reply_tx2, reply_rx2) = oneshot::channel();
-            new_sender
-                .send(WorkerCommand::PartialResult {
-                    session: *session,
-                    reply: reply_tx2,
-                })
-                .await
-                .map_err(|_| "worker offline after restart".to_string())?;
-            return reply_rx2
-                .await
-                .map_err(|_| "worker reply channel closed".to_string())?;
-        }
-
+            .await?;
         reply_rx
             .await
             .map_err(|_| "worker reply channel closed".to_string())?
     }
 
     async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String> {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        let sender = self.sender();
-        if sender
-            .send(WorkerCommand::EndSession {
-                session,
-                reply: reply_tx,
-            })
-            .await
-            .is_err()
-        {
-            let new_sender = self.try_restart()?;
-            let (reply_tx2, reply_rx2) = oneshot::channel();
-            new_sender
-                .send(WorkerCommand::EndSession {
+        let reply_rx = self
+            .send_with_restart(|| {
+                let (tx, rx) = oneshot::channel();
+                let cmd = WorkerCommand::EndSession {
                     session,
-                    reply: reply_tx2,
-                })
-                .await
-                .map_err(|_| "worker offline after restart".to_string())?;
-            return reply_rx2
-                .await
-                .map_err(|_| "worker reply channel closed".to_string());
-        }
-
+                    reply: tx,
+                };
+                (cmd, rx)
+            })
+            .await?;
         reply_rx
             .await
             .map_err(|_| "worker reply channel closed".to_string())
     }
 
     async fn health_check(&self) -> BackendHealthStatus {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        let sender = self.sender();
-        if sender
-            .send(WorkerCommand::HealthCheck { reply: reply_tx })
-            .await
-            .is_err()
-        {
-            // Worker died — attempt restart, then retry on the new channel.
-            match self.try_restart() {
-                Ok(new_sender) => {
-                    let (reply_tx2, reply_rx2) = oneshot::channel();
-                    if new_sender
-                        .send(WorkerCommand::HealthCheck { reply: reply_tx2 })
-                        .await
-                        .is_err()
-                    {
-                        return BackendHealthStatus::Unavailable {
-                            reason: "worker offline after restart".to_string(),
-                        };
-                    }
-                    return reply_rx2.await.unwrap_or(BackendHealthStatus::Unavailable {
-                        reason: "worker died while processing health check".to_string(),
-                    });
-                }
-                Err(e) => {
-                    return BackendHealthStatus::Unavailable { reason: e };
-                }
-            }
-        }
+        let reply_rx = self
+            .send_with_restart(|| {
+                let (tx, rx) = oneshot::channel();
+                (WorkerCommand::HealthCheck { reply: tx }, rx)
+            })
+            .await;
 
-        reply_rx.await.unwrap_or(BackendHealthStatus::Unavailable {
-            reason: "worker died while processing health check".to_string(),
-        })
+        match reply_rx {
+            Ok(rx) => rx.await.unwrap_or(BackendHealthStatus::Unavailable {
+                reason: "worker died while processing health check".to_string(),
+            }),
+            Err(e) => BackendHealthStatus::Unavailable { reason: e },
+        }
     }
 }
 
@@ -1063,5 +1018,34 @@ mod tests {
             }
             _ => panic!("expected circuit breaker open"),
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 4: send_with_restart retry consolidation tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn send_with_restart_retries_on_dead_worker() {
+        // Create backend with stub_factory, kill the worker, verify recovery
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 3);
+        kill_inner_channel(&backend);
+        let result = block_on(backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::ATC,
+            session_id: "test".to_string(),
+            grammar_json: "[\"[unk]\"]".to_string(),
+        }));
+        assert!(result.is_ok(), "should recover via restart");
+    }
+
+    #[test]
+    fn send_with_restart_surfaces_circuit_breaker_error() {
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", dead_factory(), 0);
+        let result = block_on(backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::ATC,
+            session_id: "test".to_string(),
+            grammar_json: "[\"[unk]\"]".to_string(),
+        }));
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("circuit breaker open"));
     }
 }
