@@ -15,6 +15,7 @@ use naval_aviation_core::{
         grammar::{GrammarManager, GrammarTokens},
         orchestrator::{FallbackRequest, RecognitionOrchestrator},
         recipient_resolver::RecipientResolver,
+        BackendHealthStatus,
     },
     world_model::{ActiveTx, WorldModel},
     CoreRuntime, CoreRuntimeConfig,
@@ -169,7 +170,7 @@ impl RuntimeWiring {
         let model_path = naval_aviation_core::speech::resolve_model_path(&workspace_path);
         let preflight_error = naval_aviation_core::speech::vosk_preflight::validate_vosk_prerequisites(&model_path).err();
         if let Some(ref e) = preflight_error {
-            log::error!("[startup] Vosk pre-flight failed: {e}");
+            log::warn!("[startup] Vosk pre-flight: {e}");
         }
 
         // ── 5b. FFI health probe ────────────────────────────────────────
@@ -182,11 +183,11 @@ impl RuntimeWiring {
                 .await
             });
             match health {
-                Ok(Ok(naval_aviation_core::speech::BackendHealthStatus::Healthy)) => {
+                Ok(Ok(BackendHealthStatus::Healthy)) => {
                     // FFI succeeded — ignore any pre-flight advisory.
                     None
                 }
-                Ok(Ok(naval_aviation_core::speech::BackendHealthStatus::Unavailable { reason })) => {
+                Ok(Ok(BackendHealthStatus::Unavailable { reason })) => {
                     if let Some(ref detail) = preflight_error {
                         Some(format!("{reason} ({detail}). Restart the app to retry."))
                     } else {

@@ -185,7 +185,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
-| **Vosk DLL not in PATH causes silent recognition failure** | **High** | `VoskInProcess` exhausts 3 restarts (each failing identically) and locks open permanently. The pilot discovers this only when they try to speak — in VR where they can't read error logs. **Needs eager health check during `RuntimeWiring::new()` with user-visible error.** |
+| ~~Vosk DLL not in PATH causes silent recognition failure~~ | ~~High~~ | ~~Done — [vosk-health-check.md](vosk-health-check.md). Startup pre-flight + FFI health probe in `RuntimeWiring::new()`, error overlay + SFX in `wire_tauri()`, rate-limited PTT error feedback.~~ |
 | **Audio chunk drops under load without pilot feedback** | **High** | Drain thread's `try_send` increments a counter and moves on. In cockpit noise, losing audio chunks means losing words from time-critical commands (landing clearances, combat callouts). Pilot receives no feedback that their utterance was truncated. **Needs bounded buffer with backpressure feedback.** |
 | **20-second timeout UX gap** | **High** | When timeout fires, `partial_tx` is cleared to `None`, so the VR overlay goes blank mid-sentence with no visual feedback explaining why. The hardcoded `Duration::from_secs(20)` in `wiring.rs` is not configurable. **Needs timeout UX feedback and configurable duration.** |
 | **Thread scheduling under game load** | **Medium** | Drain thread uses `park_timeout(Duration::from_millis(5))` as fallback wake. DCS World is CPU-intensive; the OS scheduler may not wake the drain thread within 5 ms under high draw-call load, adding latency jitter to the audio pipeline. |
@@ -212,7 +212,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 ### High Priority (Operational Reliability)
 
-1. **Startup Vosk health check + error UX path** — silent failure in VR is the highest-impact user-facing defect. Add an eager health check during `RuntimeWiring::new()` that verifies the Vosk DLL loads and the model path resolves, with user-visible error feedback (overlay + error SFX).
+1. ~~**Startup Vosk health check + error UX path**~~ — **Done.** Implemented in [vosk-health-check.md](vosk-health-check.md) (Phase 1). Pre-flight filesystem validation, FFI health probe with 5 s timeout, startup error overlay + SFX, and rate-limited PTT error feedback.
 
 2. **Bounded audio buffer with backpressure feedback** — silent chunk drops degrade recognition with zero pilot awareness. When the drop rate exceeds a threshold, surface feedback to the pilot (overlay warning or SFX) rather than silently feeding non-contiguous audio to Vosk.
 
@@ -247,7 +247,7 @@ The intent recognition and audio pipeline is **well-architected at the core**, w
 
 However, the architecture has a **systematic bias toward code-cleanliness over operational reliability**. The highest-priority improvements are not structural refactors but operational safety nets for a system where the pilot can't alt-tab to a log file:
 
-1. **Silent Vosk failure** — the highest-impact user-facing defect. The pilot discovers broken recognition only when they try to speak in VR.
+1. ~~**Silent Vosk failure**~~ — **Resolved.** Startup health check + error overlay/SFX implemented ([vosk-health-check.md](vosk-health-check.md)).
 2. **Silent audio chunk drops** — time-critical commands are truncated with zero feedback.
 3. **Untestable crash-recovery** — the VoskInProcess circuit breaker can't be unit-tested without the DLL.
 

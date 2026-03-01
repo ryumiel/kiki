@@ -672,8 +672,7 @@ async fn test_ptt_release_without_prior_press() {
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
     let mut ptt_session_state: Option<PttSessionState> = None;
-    #[allow(unused_variables)]
-    let mut last_error_feedback_at: Option<std::time::Instant> = None;
+    let mut _last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Should not panic
     handle_ptt_released(
