@@ -186,7 +186,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 | Risk | Severity | Mitigation |
 |------|----------|------------|
 | ~~Vosk DLL not in PATH causes silent recognition failure~~ | ~~High~~ | ~~Done — [vosk-health-check.md](vosk-health-check.md). Startup pre-flight + FFI health probe in `RuntimeWiring::new()`, error overlay + SFX in `wire_tauri()`, rate-limited PTT error feedback.~~ |
-| **Audio chunk drops under load without pilot feedback** | **High** | Drain thread's `try_send` increments a counter and moves on. In cockpit noise, losing audio chunks means losing words from time-critical commands (landing clearances, combat callouts). Pilot receives no feedback that their utterance was truncated. **Needs bounded buffer with backpressure feedback.** |
+| ~~Audio chunk drops under load without pilot feedback~~ | ~~High~~ | ~~Done — `run_backpressure_monitor()` polls drop counters every 200 ms, triggers three-channel feedback (VR overlay Warning + desktop overlay + error SFX) when ≥5 chunks (100 ms) drop in a polling interval. Rate-limited to one alert per 10 s. `AudioBackpressurePayload` UX event + `PttSessionEndPayload` drop counts for diagnostics. Phase 2 (Vosk discontinuity signaling) and Phase 3 (adaptive thresholds) deferred.~~ |
 | **20-second timeout UX gap** | **High** | When timeout fires, `partial_tx` is cleared to `None`, so the VR overlay goes blank mid-sentence with no visual feedback explaining why. The hardcoded `Duration::from_secs(20)` in `wiring.rs` is not configurable. **Needs timeout UX feedback and configurable duration.** |
 | **Thread scheduling under game load** | **Medium** | Drain thread uses `park_timeout(Duration::from_millis(5))` as fallback wake. DCS World is CPU-intensive; the OS scheduler may not wake the drain thread within 5 ms under high draw-call load, adding latency jitter to the audio pipeline. |
 | Double-finalization on timeout race | Low | AtomicBool swap guard on single-threaded runtime. Well-documented safety comment |
@@ -214,7 +214,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 1. ~~**Startup Vosk health check + error UX path**~~ — **Done.** Implemented in [vosk-health-check.md](vosk-health-check.md) (Phase 1). Pre-flight filesystem validation, FFI health probe with 5 s timeout, startup error overlay + SFX, and rate-limited PTT error feedback.
 
-2. **Bounded audio buffer with backpressure feedback** — silent chunk drops degrade recognition with zero pilot awareness. When the drop rate exceeds a threshold, surface feedback to the pilot (overlay warning or SFX) rather than silently feeding non-contiguous audio to Vosk.
+2. ~~**Bounded audio buffer with backpressure feedback**~~ — **Done.** `run_backpressure_monitor()` polls `AtomicU32` drop counters every 200 ms, triggers VR overlay + desktop overlay + error SFX when ≥5 chunks drop per interval. Rate-limited to 1 alert/10 s. New `AudioBackpressurePayload` UX event (delta-primary), drop counts in `PttSessionEndPayload`. 7 new tests (27 total in event_loop). Phase 2 (Vosk discontinuity signaling) and Phase 3 (adaptive thresholds) are deferred refinements — they do not block other recommendations.
 
 3. **Extract + test `VoskInProcess` circuit breaker** — the crash-recovery path (restart logic, session-handle mapping, lock-open state) is untestable without the DLL. Extract the state machine into a standalone testable unit.
 
@@ -248,7 +248,7 @@ The intent recognition and audio pipeline is **well-architected at the core**, w
 However, the architecture has a **systematic bias toward code-cleanliness over operational reliability**. The highest-priority improvements are not structural refactors but operational safety nets for a system where the pilot can't alt-tab to a log file:
 
 1. ~~**Silent Vosk failure**~~ — **Resolved.** Startup health check + error overlay/SFX implemented ([vosk-health-check.md](vosk-health-check.md)).
-2. **Silent audio chunk drops** — time-critical commands are truncated with zero feedback.
+2. ~~**Silent audio chunk drops**~~ — **Resolved.** Backpressure monitor with three-channel pilot feedback implemented. Phase 2 (Vosk discontinuity signaling) and Phase 3 (adaptive thresholds) are deferred refinements that do not block other recommendations — they are optimizations atop the now-functional feedback loop.
 3. **Untestable crash-recovery** — the VoskInProcess circuit breaker can't be unit-tested without the DLL.
 
 Secondary improvements include the PTT event loop's orchestration complexity (3 core concerns across ~200-line functions) and the `RecognitionOrchestrator`'s 7 internal concerns, though these are code-organization issues rather than reliability risks.
