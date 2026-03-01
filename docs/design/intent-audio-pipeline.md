@@ -114,9 +114,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 ### Testability Gaps
 
-1. **`VoskInProcess` is only testable via integration tests.** The worker's internal loop (`worker_loop`) processes commands sequentially on a dedicated thread. There are no unit tests for the circuit-breaker restart logic, session-handle mapping, or error recovery paths — these are only exercised when Vosk DLL is present (`#[ignore]` tests).
-
-   *Recommendation:* Extract the circuit-breaker/restart state machine into a standalone testable unit. The command dispatch logic inside `worker_loop` could take a trait-abstracted Vosk recognizer.
+1. ~~**`VoskInProcess` is only testable via integration tests.**~~ — **Done.** `RestartState` extracted to standalone `circuit_breaker.rs` module with 5 unit tests. Worker factory injection (`WorkerFactory` closure) enables `try_restart()` testing without Vosk DLL — 12 integration tests cover circuit breaker open/closed transitions, worker crash recovery, retry consolidation, concurrent restart serialization, and Drop behavior. The `send_with_restart()` helper deduplicates the 5 async retry paths.
 
 2. **`AudioCapture` drain thread is undertested.** The 1,018-line capture module has some unit tests (config selection, resampler samples, state transitions), but the drain thread — SPSC ring ↔ park/unpark, dual-resampler pipeline under contention, `try_send` backpressure — is untested. The `AudioSource` trait abstracts it at the consumer boundary, but the core data pipeline within the module lacks coverage.
 
@@ -216,7 +214,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 2. ~~**Bounded audio buffer with backpressure feedback**~~ — **Done.** `run_backpressure_monitor()` polls `AtomicU32` drop counters every 200 ms, triggers VR overlay + desktop overlay + error SFX when ≥5 chunks drop per interval. Rate-limited to 1 alert/10 s. New `AudioBackpressurePayload` UX event (delta-primary), drop counts in `PttSessionEndPayload`. 7 new tests (27 total in event_loop). Phase 2 (Vosk discontinuity signaling) and Phase 3 (adaptive thresholds) are deferred refinements — they do not block other recommendations.
 
-3. **Extract + test `VoskInProcess` circuit breaker** — the crash-recovery path (restart logic, session-handle mapping, lock-open state) is untestable without the DLL. Extract the state machine into a standalone testable unit.
+3. ~~**Extract + test `VoskInProcess` circuit breaker**~~ — **Done.** `RestartState` extracted to `circuit_breaker.rs` with 5 unit tests. `WorkerFactory` closure injection makes `try_restart()` testable without Vosk DLL. 12 worker tests cover crash recovery, circuit breaker exhaustion, retry consolidation via `send_with_restart()`, concurrent restart serialization, and Drop behavior. `push_audio` retains hand-written `try_send` path to avoid hot-path `AudioChunk` clones.
 
 ### Medium Priority
 
@@ -249,8 +247,8 @@ However, the architecture has a **systematic bias toward code-cleanliness over o
 
 1. ~~**Silent Vosk failure**~~ — **Resolved.** Startup health check + error overlay/SFX implemented ([vosk-health-check.md](vosk-health-check.md)).
 2. ~~**Silent audio chunk drops**~~ — **Resolved.** Backpressure monitor with three-channel pilot feedback implemented. Phase 2 (Vosk discontinuity signaling) and Phase 3 (adaptive thresholds) are deferred refinements that do not block other recommendations — they are optimizations atop the now-functional feedback loop.
-3. **Untestable crash-recovery** — the VoskInProcess circuit breaker can't be unit-tested without the DLL.
+3. ~~**Untestable crash-recovery**~~ — **Resolved.** `RestartState` extracted to `circuit_breaker.rs` (5 unit tests), `WorkerFactory` injection enables `try_restart()` testing without Vosk DLL (12 worker tests), `send_with_restart()` deduplicates retry logic across 5 async methods.
 
 Secondary improvements include the PTT event loop's orchestration complexity (3 core concerns across ~200-line functions) and the `RecognitionOrchestrator`'s 7 internal concerns, though these are code-organization issues rather than reliability risks.
 
-The test infrastructure is strong for the mockable core pipeline but has **critical blind spots at the reliability boundary** — the two hardware-adjacent leaf nodes most likely to fail in production (VoskInProcess, AudioCapture drain thread) lack adequate unit tests.
+The test infrastructure is strong for the mockable core pipeline. The previous **critical blind spot at the VoskInProcess reliability boundary** has been closed — crash recovery, circuit breaker transitions, and retry logic are now covered by 17 tests (5 circuit_breaker + 12 worker) that run without the Vosk DLL. The remaining hardware-adjacent gap is the `AudioCapture` drain thread.
