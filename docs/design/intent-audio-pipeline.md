@@ -1,8 +1,8 @@
 # Intent Recognition & Audio Pipeline — Architecture Review
 
-**Date:** 2026-03-01
+**Date:** 2026-03-02
 **Scope:** `src/core/speech/`, `src/core/intents/`, `src/ui-desktop/ptt/`, `src/ui-desktop/audio/`, `src/ui-desktop/wiring.rs`, `agent-service/src/` (audio/voice paths)
-**Codebase size:** ~49 files, ~18,600 lines across these modules
+**Codebase footprint:** ~49 files in scope (line counts are intentionally omitted here because they drift quickly)
 
 ---
 
@@ -72,9 +72,9 @@ The pipeline follows a layered data-flow architecture with clear directionality:
 
    *Status: Acceptable (YAGNI).* Vosk runs locally at ~10 ms/chunk; cloud STT adds 200 ms+. Running them concurrently doesn't help — local results always arrive first in latency-critical scenarios. The `RecognizerBackend` trait already provides the seam for a future swap. No action needed.
 
-3. **PTT event loop is monolithic.** `handle_ptt_pressed` and `handle_ptt_released` in `event_loop.rs` are ~200-line async functions that handle audio capture, bridge streaming, speech session start, context resolution, and UX events. The actual complexity centers on three areas: (1) audio capture lifecycle, (2) context resolution + session start, (3) result → dispatch → overlay. Some listed sub-concerns (SFX playback, `ActiveTx` watch send, UX emission) are single-line delegations, not independent responsibilities.
+3. **PTT event loop is monolithic.** `handle_ptt_pressed` and `handle_ptt_released` in `event_loop.rs` are large async functions that handle audio capture, bridge streaming, speech session start, context resolution, and UX events. The actual complexity centers on three areas: (1) audio capture lifecycle, (2) context resolution + session start, (3) result → dispatch → overlay. Some listed sub-concerns (SFX playback, `ActiveTx` watch send, UX emission) are single-line delegations, not independent responsibilities.
 
-   *Done (Phase 1 + 2):* Phase 1 encapsulated 5 loose mutable state variables into `PttMutableState` with `#[derive(Default)]` and reduced handler signatures (7→3 pressed, 6→4 released). Phase 2 introduced a `PttSession` struct grouping the 3 per-session fields (`partials_task`, `backpressure_task`, `ptt_session_state`) into a single `Option<PttSession>`, so `PttMutableState` now has 3 fields (1 session + 2 cross-session rate limiters). Leak guard on press is a single `.take()` that aborts both tasks. Release cleanup aborts via `&self` reference and defers `.take()` to session-end emission. ~18 test assertion sites updated. The remaining code-organization frontier is sub-method extraction of the three core areas within the press/release handlers.
+   *Current status:* `PttMutableState` and `PttSession` refactors are complete; the remaining code-organization frontier is sub-method extraction of the three core areas within the press/release handlers.
 
 4. **`RadioContext` is resolved twice on press/release.** The event loop reads the WorldModel on press to start the Vosk session, then reads it again on release for dispatch. If radio state changes mid-PTT (frequency swap during transmission), the two contexts may diverge.
 
@@ -84,13 +84,13 @@ The pipeline follows a layered data-flow architecture with clear directionality:
 
 ## 3. Testability Assessment
 
-### Test Infrastructure Quality: **Strong with critical blind spots at the reliability boundary**
+### Test Infrastructure Quality: **Strong, with focused parser/resolver gaps**
 
-The test infrastructure is well-developed for the core pipeline, but the two hardware-adjacent leaf nodes most likely to fail in production (VoskInProcess, AudioCapture) lack adequate unit tests:
+The test infrastructure is well-developed for the core pipeline, and former reliability-boundary blind spots (`VoskInProcess` restart logic and `AudioCapture` drain processing) are now covered with targeted tests.
 
 | Component | Test Mechanism | Coverage |
 |-----------|---------------|----------|
-| `RecognizerBackend` | `MockBackend`, `CapturingBackend`, `ConfigurableBackend`, `SlowBackend` | Full behavioral mock suite |
+| `RecognizerBackend` | `MockBackend`, `CapturingBackend`, `ConfigurableBackend`, `SlowBackend`, `FailingHealthBackend` | Full behavioral mock suite |
 | `IntentExecutor` | `MockIntentExecutor` | Captures dispatched requests |
 | `AudioSource` | `MockAudioSource` (in event_loop_tests) | Full capture mock |
 | `UxEventSink` | `CollectingEventSink` | Captures all emitted events |
@@ -98,9 +98,9 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 | `IntentCatalog` | `load_test_catalog*` factories (temp-dir JSON) | Isolated catalogs |
 | `SessionFinalizer` | `FinalizerHarness` | Borrowed-context test wrapper |
 | `PttDispatcher` | Direct unit tests with real `CoreRuntime` | Behavioral dispatch |
-| Orchestrator | ~1,132 lines of tests (`orchestrator_tests.rs`) | Comprehensive |
-| Event Loop | ~1,412 lines of tests (`event_loop_tests.rs`) | Full press/release flow |
-| Integration | ~1,049 lines (`integration_tests.rs`, `#[ignore]` by default) | Real Vosk path |
+| Orchestrator | Dedicated test module (`orchestrator_tests.rs`) | Comprehensive |
+| Event Loop | Dedicated test module (`event_loop_tests.rs`) | Full press/release flow |
+| Integration | Dedicated integration suite (`integration_tests.rs`, `#[ignore]` by default) | Real Vosk path |
 
 ### Testability Strengths
 
@@ -108,19 +108,15 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 2. **Deterministic async testing.** Tests use `tokio::test(flavor = "current_thread")` to match the actor's runtime flavor, eliminating non-determinism from thread scheduling.
 
-3. **Test helpers are shared.** `test_helpers.rs` (486 lines) provides reusable factories (`make_speech_handle`, mock backends, catalog factories) used across actor, orchestrator, finalizer, and event loop tests.
+3. **Test helpers are shared.** `test_helpers.rs` provides reusable factories (`make_speech_handle`, mock backends, catalog factories) used across actor, orchestrator, finalizer, and event loop tests.
 
 4. **Test isolation.** Catalog factories create temp directories with minimal JSON definitions, avoiding dependence on the full `intent_definitions/` directory for unit tests. Integration tests separately use the real directory.
 
 ### Testability Gaps
 
-1. ~~**`VoskInProcess` is only testable via integration tests.**~~ — **Done.** `RestartState` extracted to standalone `circuit_breaker.rs` module with 5 unit tests. Worker factory injection (`WorkerFactory` closure) enables `try_restart()` testing without Vosk DLL — 12 integration tests cover circuit breaker open/closed transitions, worker crash recovery, retry consolidation, concurrent restart serialization, and Drop behavior. The `send_with_restart()` helper deduplicates the 5 async retry paths.
+1. **`CommandParser` tests are inline but limited.** The parser has tests, but the greedy left-to-right parsing algorithm has corner cases around overlapping recipient/sender tokens, ambiguous cue words, and multi-word callsigns that would benefit from more adversarial test cases.
 
-2. ~~**`AudioCapture` drain thread is undertested.**~~ — **Done.** `DrainPipeline` struct extracted from the drain thread closure, owning both resamplers, carry-over buffers, and accumulators. `process_raw(&mut self, raw: &[f32], ptt_active: bool) -> DrainOutput` is a pure function of (state, input, PTT) → output, enabling hardware-free testing. Flush-flag mechanism (`AtomicBool`) syncs internal accumulators to `Arc<Mutex>` on PTT release edge for `on_ptt_release()` backward compatibility. 13 new `drain_pipeline_*` tests cover: carry-over correctness (single + multi-iteration), dual-rate output, PTT gating, accumulator clearing, preroll independence, exact chunk sizes, empty/single-sample edge cases, identity passthrough, PTT mid-stream press, large input chunking, and rapid PTT cycling. All 45 capture tests pass (32 existing + 13 new), zero clippy warnings.
-
-3. **`CommandParser` tests are inline but limited.** The 745-line parser has tests, but the greedy left-to-right parsing algorithm has corner cases around overlapping recipient/sender tokens, ambiguous cue words, and multi-word callsigns that would benefit from more adversarial test cases.
-
-4. **No property-based or fuzz testing.** Given that the grammar/parser/resolver pipeline processes arbitrary human speech transcripts, property-based testing (e.g., `proptest` or `quickcheck`) would be valuable for finding edge cases in:
+2. **No property-based or fuzz testing.** Given that the grammar/parser/resolver pipeline processes arbitrary human speech transcripts, property-based testing (e.g., `proptest` or `quickcheck`) would be valuable for finding edge cases in:
    - `normalize_grammar_phrase()`
    - `parse_command()`
    - `resolve()` in `UniversalResolver`
@@ -135,7 +131,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 | Component | Single Responsibility | Clean? |
 |-----------|----------------------|--------|
 | `SpeechHandle` | Actor facade — press/release/push_audio/test commands | **Yes** |
-| `RecognitionOrchestrator` | Session lifecycle, VAD ingest, partial polling + stage machine, grammar swap, all-silence detection, metrics, fallback routing | **Mixed** — 7 concerns in ~434 lines |
+| `RecognitionOrchestrator` | Session lifecycle, VAD ingest, partial polling + stage machine, grammar swap, all-silence detection, metrics, fallback routing | **Mixed** — 7 concerns in one dense module |
 | `SessionFinalizer` | Recognizer outcome → RecognitionResult mapping | **Yes** |
 | `UniversalResolver` | Transcript → (RecipientClass, IntentId) resolution | **Yes** |
 | `RecipientResolver` | Spoken token → RecipientClass lookup | **Yes** |
@@ -154,13 +150,11 @@ The test infrastructure is well-developed for the core pipeline, but the two har
    - Context resolution + session start (WorldModel queries, SpeechHandle delegation)
    - Result → dispatch → overlay (PttDispatcher, UX event emission)
 
-   Some sub-concerns are trivially delegated (SFX playback = 2 lines, ActiveTx = `watch::send()`, UX emission = `emit_recognition_ux_events()`), but the three core areas in two ~200-line functions remain the primary complexity hotspot.
+   Some sub-concerns are trivially delegated (SFX playback = 2 lines, ActiveTx = `watch::send()`, UX emission = `emit_recognition_ux_events()`), but the three core areas in two large functions remain the primary complexity hotspot.
 
-   *Done (Phase 1 + 2):* Phase 1 encapsulated mutable state into `PttMutableState` (5 fields, `#[derive(Default)]`), reduced handler params (7→3 pressed, 6→4 released), and removed ~114 lines of test boilerplate across 19 tests. Phase 2 introduced `PttSession` struct owning per-session state (`session_state`, `channel`, `ptt_start_ms`, `partials_task`, `backpressure_task`), reducing `PttMutableState` to 3 fields. Leak guard, release cleanup, and session-end emission all operate on `Option<PttSession>` atomically. ~18 test assertion sites updated; 27/27 tests pass.
+   *Current status:* `PttMutableState` and `PttSession` improvements are complete; sub-method extraction of the three core areas within press/release handlers remains a code-organization improvement.
 
-   *Remaining:* Sub-method extraction of the three core areas within press/release handlers is a further code-organization improvement.
-
-   *Note on `AudioCapture` drain thread:* The drain thread's core processing logic has been extracted into `DrainPipeline` (pure-computation struct with `process_raw()` method), tested by 13 unit tests. The drain thread closure now only handles SPSC drain, stop flag, park/unpark, flush-flag sync, and side-effectful dispatch (~60 lines).
+   *Note on `AudioCapture` drain thread:* The drain thread's core processing logic has been extracted into `DrainPipeline` (pure-computation struct with `process_raw()` method), tested by dedicated unit tests. The drain thread closure now focuses on SPSC drain, stop flag, park/unpark, flush-flag sync, and side-effectful dispatch.
 
 2. **`RecognitionOrchestrator` vs `SpeechHandle` actor — overlapping lifecycle concerns.** The actor manages session timeouts, the `session_active` AtomicBool, and partial forwarding. The orchestrator manages session start/audio/release. The boundary is somewhat blurred:
    - Actor decides _when_ to start (press command) → calls orchestrator's `on_ptt_start_async`
@@ -171,13 +165,9 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
    *Recommendation:* Document the actor↔orchestrator contract more explicitly. Consider whether `session_active` should be owned by the orchestrator (returning a bool from `on_ptt_start_async` / `on_ptt_release_async`) rather than being a parallel AtomicBool in the actor.
 
-3. ~~**`radio_session.rs` has dual responsibilities.**~~ It builds `RadioSessionStartConfig` (grammar + parser config) _and_ contained inline addressing policy interpretation logic (template resolution, explicit-recipient evaluation, sender-prefix filtering).
+3. **`RuntimeWiring::new()` remains sequence-sensitive.** The dependency DAG is now documented, but startup initialization still has a strict construction order that can regress if new subsystems are inserted without phase discipline.
 
-   *Done:* Three policy evaluation methods extracted from `radio_session.rs` to `AddressingPolicy` in `addressing_policy.rs`: `resolve_templates()`, `requires_explicit_recipient()`, `effective_sender_tokens()`. `radio_session.rs` no longer imports `PrefixRequirement`, `SenderPrefixRule`, or `UtteranceTemplate` — it delegates all policy interpretation to `AddressingPolicy` methods. 12 new unit tests cover template resolution (including `Forbidden` prefix and zero-recipient edge cases), explicit-recipient evaluation, and sender filtering. Net −36 lines in `radio_session.rs`. All 14 existing radio_session tests + 21 addressing_policy tests pass, clippy clean.
-
-4. ~~**`wiring.rs` constructor is 200+ lines.**~~ `RuntimeWiring::new()` constructs every subsystem in a specific order. This is inherent complexity (many subsystems, many Arc clones), but it's a fragile initialization sequence.
-
-   *Done:* 7-phase dependency DAG documented in the `RuntimeWiring::new()` doc comment and `architecture.md § RuntimeWiring Initialization Dependency Graph`. Phase labels (`Phase 1` through `Phase 7`) added to constructor body comments. Invariants enumerate cross-phase ordering constraints. No builder pattern added — the constructor runs exactly once at startup; documentation is the correct tool, not abstraction.
+   *Current status:* This is now primarily a maintainability/documentation concern (not a missing-architecture concern), and the existing 7-phase DAG comments mitigate most immediate risk.
 
 ---
 
@@ -185,9 +175,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
-| ~~Vosk DLL not in PATH causes silent recognition failure~~ | ~~High~~ | ~~Done — [vosk-health-check.md](vosk-health-check.md). Startup pre-flight + FFI health probe in `RuntimeWiring::new()`, error overlay + SFX in `wire_tauri()`, rate-limited PTT error feedback.~~ |
-| ~~Audio chunk drops under load without pilot feedback~~ | ~~High~~ | ~~Done — `run_backpressure_monitor()` polls drop counters every 200 ms, triggers three-channel feedback (VR overlay Warning + desktop overlay + error SFX) when ≥5 chunks (100 ms) drop in a polling interval. Rate-limited to one alert per 10 s. `AudioBackpressurePayload` UX event + `PttSessionEndPayload` drop counts for diagnostics. Phase 2 (Vosk discontinuity signaling) and Phase 3 (adaptive thresholds) deferred.~~ |
-| **20-second timeout UX gap** | **High** | When timeout fires, `partial_tx` is cleared to `None`, so the VR overlay goes blank mid-sentence with no visual feedback explaining why. The hardcoded `Duration::from_secs(20)` in `wiring.rs` is not configurable. **Needs timeout UX feedback and configurable duration.** |
+| **20-second timeout UX gap** | **High** | When timeout fires, `partial_tx` is cleared to `None`, so the VR overlay can go blank mid-sentence with no immediate timeout-specific feedback. The hardcoded `Duration::from_secs(20)` in `wiring.rs` is not configurable, and `ptt_session_end.timedOut` is currently emitted as `false` on release. **Needs timeout UX feedback and configurable duration (plus correct timeout propagation to session-end payload).** |
 | **Thread scheduling under game load** | **Medium** | Drain thread uses `park_timeout(Duration::from_millis(5))` as fallback wake. DCS World is CPU-intensive; the OS scheduler may not wake the drain thread within 5 ms under high draw-call load, adding latency jitter to the audio pipeline. |
 | Double-finalization on timeout race | Low | AtomicBool swap guard on single-threaded runtime. Well-documented safety comment |
 | Agent fallback latency | Low | Fire-and-forget via mpsc. Agent Service WS connect is async/non-blocking |
@@ -196,15 +184,13 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 ### Cross-Cutting Risk Concerns
 
-1. ~~**No end-to-end latency budget.**~~ — **Done.** Release-to-completion latency instrumented with `Instant`-based sub-hop timing in `handle_ptt_released()` (release overhead, Vosk finalize, dispatch, UX emit). `SessionMetrics.finalization_duration` captures core-layer finalization time. Two-tier budget: `LATENCY_BUDGET_MS` (200 ms) / `LATENCY_CRITICAL_MS` (500 ms) with tiered logging (info/warn/error). Latency surfaced to frontend via `PttSessionEndPayload.releaseToCompletionMs` + `latencyBudgetExceeded`.
+1. **4-thread concurrency model under-analyzed.** Main tokio runtime, speech actor thread, drain thread, cpal callback thread — only `PttDispatcher` lock ordering is analyzed. Mixed mutex types (`parking_lot::Mutex` vs `std::sync::Mutex` vs `tokio::Mutex/RwLock`) have different panic semantics across thread boundaries. Verify `parking_lot::Mutex` is never held across `.await` points.
 
-2. **4-thread concurrency model under-analyzed.** Main tokio runtime, speech actor thread, drain thread, cpal callback thread — only `PttDispatcher` lock ordering is analyzed. Mixed mutex types (`parking_lot::Mutex` vs `std::sync::Mutex` vs `tokio::Mutex/RwLock`) have different panic semantics across thread boundaries. Verify `parking_lot::Mutex` is never held across `.await` points.
+2. **End-to-end failure trace.** When Vosk crashes mid-session: actor returns `Error` → dispatcher maps to `DispatchOutcome::Error` → overlay maps to `[Error] <msg>`. In VR, text-only error feedback may be insufficient — consider explicit error SFX/haptic and durable UX event semantics for failure visibility.
 
-3. **End-to-end failure trace.** When Vosk crashes mid-session: actor returns `Error` → dispatcher maps to `DispatchOutcome::Error` → overlay shows `[Error] <msg>` for ~3 seconds → disappears. In VR, a transient text overlay may be insufficient error feedback — consider an error SFX.
+3. **Agent Service coverage is superficial.** Listed in scope but never analyzed. The Rust `AgentAudioSender` → TypeScript `audio-ws.ts` handoff is a contract boundary that deserves scrutiny. How do Grok results feed back into Rust dispatch? Contract validation between Rust ↔ Agent Service is missing.
 
-4. **Agent Service coverage is superficial.** Listed in scope but never analyzed. The Rust `AgentAudioSender` → TypeScript `audio-ws.ts` handoff is a contract boundary that deserves scrutiny. How do Grok results feed back into Rust dispatch? Contract validation between Rust ↔ Agent Service is missing.
-
-5. **Graceful shutdown unanalyzed.** Mid-session teardown safety, Vosk FFI resource freeing, and circuit breaker state leaking across restarts are unaddressed.
+4. **Graceful shutdown unanalyzed.** Mid-session teardown safety, Vosk FFI resource freeing, and circuit breaker state leaking across restarts are unaddressed.
 
 ---
 
@@ -212,46 +198,44 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 ### High Priority (Operational Reliability)
 
-1. ~~**Startup Vosk health check + error UX path**~~ — **Done.** Implemented in [vosk-health-check.md](vosk-health-check.md) (Phase 1). Pre-flight filesystem validation, FFI health probe with 5 s timeout, startup error overlay + SFX, and rate-limited PTT error feedback.
+1. **Add timeout UX feedback path.** When session timeout triggers, emit explicit timeout messaging (overlay + SFX) at timeout time rather than only clearing partial text. `timed_out` is already present in `PttSessionEndPayload`, but immediate pilot feedback at timeout boundary is still the UX gap.
 
-2. ~~**Bounded audio buffer with backpressure feedback**~~ — **Done.** `run_backpressure_monitor()` polls `AtomicU32` drop counters every 200 ms, triggers VR overlay + desktop overlay + error SFX when ≥5 chunks drop per interval. Rate-limited to 1 alert/10 s. New `AudioBackpressurePayload` UX event (delta-primary), drop counts in `PttSessionEndPayload`. 7 new tests (27 total in event_loop). Phase 2 (Vosk discontinuity signaling) and Phase 3 (adaptive thresholds) are deferred refinements — they do not block other recommendations.
+2. **Make session timeout configurable.** Replace hardcoded `Duration::from_secs(20)` in `wiring.rs` with a settings-backed value (with sane bounds/default).
 
-3. ~~**Extract + test `VoskInProcess` circuit breaker**~~ — **Done.** `RestartState` extracted to `circuit_breaker.rs` with 5 unit tests. `WorkerFactory` closure injection makes `try_restart()` testable without Vosk DLL. 12 worker tests cover crash recovery, circuit breaker exhaustion, retry consolidation via `send_with_restart()`, concurrent restart serialization, and Drop behavior. `push_audio` retains hand-written `try_send` path to avoid hot-path `AudioChunk` clones.
+3. **Improve ambiguous-recipient pilot guidance.** For `DispatchOutcome::AmbiguousRecipient`, emit actionable guidance (e.g., “Say full callsign: Arco one one”).
 
 ### Medium Priority
 
-4. ~~**End-to-end latency measurement + budget**~~ — **Done.** `Instant`-based sub-hop timing in `handle_ptt_released()` with differential breakdown (release_overhead, vosk_finalize, dispatch, ux_emit). `finalization_duration` added to `SessionMetrics`. Two-tier budget constants (`LATENCY_BUDGET_MS` = 200 ms, `LATENCY_CRITICAL_MS` = 500 ms) with tiered log levels. `releaseToCompletionMs` + `latencyBudgetExceeded` fields in `PttSessionEndPayload` and contract schema. 6 new tests.
+4. **Add grammar size monitoring.** Surface warning telemetry and pilot/developer feedback when dynamic grammar phrase count exceeds a practical threshold.
 
-5. ~~**`PttSession` refactor for `event_loop.rs`**~~ — **Done (Phase 1 + 2).** Phase 1: `PttMutableState` struct encapsulates 5 mutable state variables with `#[derive(Default)]`. Handler signatures simplified (7→3 pressed, 6→4 released). 19 tests updated, ~124 net lines removed. Phase 2: `PttSession` struct groups per-session state (`session_state`, `channel`, `ptt_start_ms`, `partials_task`, `backpressure_task`) into `Option<PttSession>`, reducing `PttMutableState` to 3 fields. Atomic leak guard on press, abort-via-ref on release, ~18 test assertion sites updated. 27/27 tests pass, clippy clean. Remaining frontier: sub-method extraction within press/release handlers.
+5. **Deepen Agent Service boundary validation.** Add cross-language contract checks for Rust fallback payloads and TS ingestion/response mapping.
 
-6. ~~**`AudioCapture` drain-thread unit tests**~~ — **Done.** `DrainPipeline` struct extracted from drain thread closure; `process_raw()` returns `DrainOutput` (preroll + chunks) without side effects. Flush-flag `AtomicBool` preserves `on_ptt_release()` tail-sample contract. 13 new tests cover carry-over, dual-rate, PTT gating, chunking, and edge cases. Park/unpark timing excluded (OS threading concern, not testable via pure struct). Backpressure structurally eliminated from `DrainPipeline` — `DrainOutput` returns `Vec<Vec<i16>>` for caller dispatch.
+6. **Add property-based parser/resolver tests.** Focus on `parse_command`, `resolve`, and callsign equivalence helpers.
 
 ### Low Priority
 
-7. **Document actor↔orchestrator lifecycle contract** — formalize which component owns session state vs. session timing.
+7. **Tighten actor↔orchestrator lifecycle contract.** Baseline documentation exists; formalize ownership and invariants for session state vs session timing/timeout transitions (including `session_active`, timeout finalization, and session-end payload semantics).
 
-8. ~~**Document `wiring.rs` dependency graph**~~ — **Done.** 7-phase DAG documented in `RuntimeWiring::new()` doc comment (inline with code) and `architecture.md § RuntimeWiring Initialization Dependency Graph`. Phase labels added to constructor body comments. Invariants enumerate cross-phase ordering constraints.
+8. **Optional code organization pass in `event_loop.rs`.** Extract three press/release macro-concerns into helper methods for easier reasoning and maintenance.
 
 ### Deferred / Not Recommended
 
-- **~~Grammar enum abstraction~~** — premature without a second grammar consumer. The `RecognizerBackend` trait is the correct extension point.
-- **~~`Vec<Box<dyn RecognizerBackend>>`~~** — YAGNI. Local Vosk always wins on latency vs. cloud STT; the sequential fallback is correct for this domain.
-- **~~Builder pattern for `RuntimeWiring`~~** — adds indirection for a linear, run-once construction path. Document, don't abstract.
-- **~~Capture `RadioContext` once on press~~** — may be incorrect for the domain. Press-time context serves grammar selection; release-time context serves dispatch routing to the *current* frequency.
+- **Grammar enum abstraction** — premature without a second grammar consumer. The `RecognizerBackend` trait is the correct extension point.
+- **`Vec<Box<dyn RecognizerBackend>>`** — YAGNI. Local Vosk always wins on latency vs. cloud STT; the sequential fallback is correct for this domain.
+- **Builder pattern for `RuntimeWiring`** — adds indirection for a linear, run-once construction path. Document, don't abstract.
+- **Capture `RadioContext` once on press** — may be incorrect for the domain. Press-time context serves grammar selection; release-time context serves dispatch routing to the *current* frequency.
 
 ---
 
 ## 7. Overall Assessment
 
-The intent recognition and audio pipeline is **well-architected at the core**, with trait-based boundaries, actor isolation, and a comprehensive test infrastructure (~3,700 lines across 4 test files) that provide good behavioral coverage of the main paths.
+The intent recognition and audio pipeline remains **well-architected at the core**, with strong trait boundaries, actor isolation, and broad behavioral test coverage.
 
-However, the architecture has a **systematic bias toward code-cleanliness over operational reliability**. The highest-priority improvements are not structural refactors but operational safety nets for a system where the pilot can't alt-tab to a log file:
+Most previously flagged reliability foundations are now in place (Vosk startup checks, backpressure feedback, restart-path testability, and release-to-completion latency instrumentation). The remaining high-value work is **pilot-facing operational UX** and **boundary hardening**:
 
-1. ~~**Silent Vosk failure**~~ — **Resolved.** Startup health check + error overlay/SFX implemented ([vosk-health-check.md](vosk-health-check.md)).
-2. ~~**Silent audio chunk drops**~~ — **Resolved.** Backpressure monitor with three-channel pilot feedback implemented. Phase 2 (Vosk discontinuity signaling) and Phase 3 (adaptive thresholds) are deferred refinements that do not block other recommendations — they are optimizations atop the now-functional feedback loop.
-3. ~~**Untestable crash-recovery**~~ — **Resolved.** `RestartState` extracted to `circuit_breaker.rs` (5 unit tests), `WorkerFactory` injection enables `try_restart()` testing without Vosk DLL (12 worker tests), `send_with_restart()` deduplicates retry logic across 5 async methods.
-4. ~~**No latency measurement**~~ — **Resolved.** Release-to-completion latency instrumented with `Instant`-based sub-hop timing (4 hops), two-tier budget (200/500 ms), tiered logging, and latency surfaced to frontend via `PttSessionEndPayload`.
+1. Explicit timeout feedback and configurable timeout duration.
+2. Better disambiguation guidance when recipient resolution is ambiguous.
+3. Additional validation at the Rust ↔ Agent Service contract boundary.
+4. Property-based testing for parser/resolver robustness.
 
-Secondary improvements include the PTT event loop's orchestration complexity (3 core concerns across ~200-line functions — mutable state encapsulated in `PttMutableState`, per-session state grouped into `PttSession` struct, sub-method extraction of the three core areas remains) and the `RecognitionOrchestrator`'s 7 internal concerns, though these are code-organization issues rather than reliability risks.
-
-The test infrastructure is strong for the mockable core pipeline. The previous **critical blind spot at the VoskInProcess reliability boundary** has been closed — crash recovery, circuit breaker transitions, and retry logic are now covered by 17 tests (5 circuit_breaker + 12 worker) that run without the Vosk DLL. The previous **`AudioCapture` drain thread gap** has been closed — `DrainPipeline` extraction enables 13 hardware-free unit tests covering carry-over, dual-rate resampling, PTT gating, chunking, and edge cases.
+In short: the architecture is mature; the next gains come from making failure modes more visible/actionable in-cockpit and tightening cross-service correctness guarantees.
