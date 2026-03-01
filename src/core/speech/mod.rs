@@ -27,6 +27,7 @@ pub mod vosk_preflight;
 pub mod structured_payload;
 pub mod universal_resolver;
 pub mod worker;
+mod circuit_breaker;
 
 #[cfg(test)]
 pub(super) mod test_helpers;

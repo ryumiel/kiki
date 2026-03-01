@@ -58,31 +58,7 @@ enum WorkerCommand {
     Shutdown,
 }
 
-// ---------------------------------------------------------------------------
-// Circuit-breaker restart state
-// ---------------------------------------------------------------------------
-
-struct RestartState {
-    restart_count: u32,
-    max_restarts: u32,
-}
-
-impl RestartState {
-    fn new(max_restarts: u32) -> Self {
-        Self {
-            restart_count: 0,
-            max_restarts,
-        }
-    }
-
-    fn can_restart(&self) -> bool {
-        self.restart_count < self.max_restarts
-    }
-
-    fn record_restart(&mut self) {
-        self.restart_count += 1;
-    }
-}
+use super::circuit_breaker::RestartState;
 
 // ---------------------------------------------------------------------------
 // Inner mutable worker state (replaced on restart)
@@ -148,11 +124,11 @@ impl VoskInProcess {
         if !state.can_restart() {
             return Err(format!(
                 "circuit breaker open: {} of {} restarts exhausted",
-                state.restart_count, state.max_restarts
+                state.restart_count(), state.max_restarts()
             ));
         }
         state.record_restart();
-        let attempt = state.restart_count;
+        let attempt = state.restart_count();
         // Hold restart_state lock across inner lock to prevent TOCTOU double-spawn.
         // Lock ordering is always restart_state -> inner, so no deadlock risk.
 
