@@ -553,13 +553,16 @@ async fn setup_comms_for_jester(ctx: &PttEventLoopContext) {
 async fn test_ptt_press_audio_start_fails() {
     let (ctx, handles) = make_test_context();
     let mut partials_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state: Option<PttSessionState> = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Configure the mock to fail on start()
     handles.audio_source.set_start_should_fail(true);
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     // Assert: audio_capture_failed event was emitted
     let events = handles.event_sink.events();
@@ -596,6 +599,9 @@ async fn test_ptt_press_audio_start_fails() {
 async fn test_audio_capture_failed_has_correct_payload() {
     let (ctx, handles) = make_test_context();
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
@@ -603,7 +609,7 @@ async fn test_audio_capture_failed_has_correct_payload() {
     *handles.audio_source.start_error_msg.lock() = "WASAPI device not found".to_string();
     handles.audio_source.set_start_should_fail(true);
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     let events = handles.event_sink.events();
     assert!(!events.is_empty());
@@ -633,12 +639,15 @@ async fn test_audio_capture_failed_has_correct_payload() {
 async fn test_no_listener_on_frequency() {
     let (ctx, handles) = make_test_context();
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Audio capture is not running — it will be started by press handler.
     // WorldModel is default (no comms) → no listener on frequency.
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     // Assert: "No listener" overlay was emitted
     let events = handles.event_sink.events();
@@ -671,6 +680,9 @@ async fn test_ptt_release_without_prior_press() {
     let (ctx, _handles) = make_test_context();
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let _last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state: Option<PttSessionState> = None;
     let mut _last_error_feedback_at: Option<std::time::Instant> = None;
 
@@ -680,6 +692,7 @@ async fn test_ptt_release_without_prior_press() {
         &dispatcher,
         PttTxSlot::TX1,
         &mut partials_task,
+        &mut backpressure_task,
         &mut ptt_session_state,
     )
     .await;
@@ -703,10 +716,13 @@ async fn test_ptt_release_without_prior_press() {
 async fn test_tx4_system_agent_press() {
     let (ctx, handles) = make_test_context();
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     // TX4 should not trigger "No listener" overlay — it always has one
     let events = handles.event_sink.events();
@@ -753,11 +769,14 @@ async fn test_tx1_press_release_round_trip() {
     setup_comms_for_jester(&ctx).await;
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Press
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
     assert!(ptt_session_state.is_some(), "session should be active after press");
 
     // Release
@@ -766,6 +785,7 @@ async fn test_tx1_press_release_round_trip() {
         &dispatcher,
         PttTxSlot::TX1,
         &mut partials_task,
+        &mut backpressure_task,
         &mut ptt_session_state,
     )
     .await;
@@ -810,16 +830,20 @@ async fn test_event_ordering() {
     setup_comms_for_jester(&ctx).await;
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // TX1 with Jester comms data gives us a valid session
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
     handle_ptt_released(
         &ctx,
         &dispatcher,
         PttTxSlot::TX1,
         &mut partials_task,
+        &mut backpressure_task,
         &mut ptt_session_state,
     )
     .await;
@@ -861,16 +885,20 @@ async fn test_rapid_press_release_press() {
     setup_comms_for_jester(&ctx).await;
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // First cycle — TX1 with Jester comms data
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
     handle_ptt_released(
         &ctx,
         &dispatcher,
         PttTxSlot::TX1,
         &mut partials_task,
+        &mut backpressure_task,
         &mut ptt_session_state,
     )
     .await;
@@ -881,7 +909,7 @@ async fn test_rapid_press_release_press() {
     let first_cycle_event_count = handles.event_sink.events().len();
 
     // Second cycle — should start cleanly
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     assert!(
         ptt_session_state.is_some(),
@@ -905,11 +933,14 @@ async fn test_bridge_ws_not_connected() {
     let (ctx, handles) = make_test_context();
     setup_comms_for_jester(&ctx).await;
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // TX1 with Jester comms data — no WS connection needed
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     // Session should start even without WS
     assert!(
@@ -933,6 +964,9 @@ async fn test_bridge_ws_not_connected() {
 async fn test_session_owner_guard_rejects_press() {
     let (ctx, handles) = make_test_context();
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
@@ -942,7 +976,7 @@ async fn test_session_owner_guard_rejects_press() {
         *owner = SessionOwner::Test(naval_aviation_core::speech::RecipientClass::Carrier);
     }
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     // No events should be emitted — press was rejected
     let events = handles.event_sink.events();
@@ -962,6 +996,9 @@ async fn test_audio_already_running_skips_start() {
     let (ctx, handles) = make_test_context();
     setup_comms_for_jester(&ctx).await;
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
@@ -971,7 +1008,7 @@ async fn test_audio_already_running_skips_start() {
     handles.audio_source.set_start_should_fail(true);
 
     // TX1 with Jester comms data — audio already running, start() should be skipped
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     // Should succeed because start() was never called (audio already running)
     let events = handles.event_sink.events();
@@ -1003,9 +1040,12 @@ async fn test_press_clears_stale_partials_task() {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
     let mut partials_task: Option<tokio::task::JoinHandle<()>> = Some(stale_handle);
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
 
     // Press should abort the stale task
-    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     // The old stale task handle should have been replaced (taken + aborted).
     // A new partials task may or may not exist depending on session outcome,
@@ -1021,6 +1061,9 @@ async fn test_active_tx_lifecycle() {
     let (ctx, _handles) = make_test_context();
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
@@ -1028,7 +1071,7 @@ async fn test_active_tx_lifecycle() {
     assert_eq!(*ctx.active_tx_tx.borrow(), ActiveTx::None);
 
     // TX4 press — ActiveTx for TX4 is None (system agent, not a radio)
-    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
     // TX4 maps to ActiveTx::None via active_tx_for_slot
     assert_eq!(*ctx.active_tx_tx.borrow(), ActiveTx::None);
 
@@ -1038,6 +1081,7 @@ async fn test_active_tx_lifecycle() {
         &dispatcher,
         PttTxSlot::TX4,
         &mut partials_task,
+        &mut backpressure_task,
         &mut ptt_session_state,
     )
     .await;
@@ -1053,15 +1097,19 @@ async fn test_overlay_broadcast_receives_payloads() {
     let (ctx, mut handles) = make_test_context();
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
     handle_ptt_released(
         &ctx,
         &dispatcher,
         PttTxSlot::TX4,
         &mut partials_task,
+        &mut backpressure_task,
         &mut ptt_session_state,
     )
     .await;
@@ -1101,11 +1149,14 @@ async fn test_timeout_auto_finalization() {
     setup_comms_for_jester(&ctx).await;
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Press — starts Vosk session with 200ms timeout
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
     assert!(
         ptt_session_state.is_some(),
         "session should be active after press"
@@ -1120,6 +1171,7 @@ async fn test_timeout_auto_finalization() {
         &dispatcher,
         PttTxSlot::TX1,
         &mut partials_task,
+        &mut backpressure_task,
         &mut ptt_session_state,
     )
     .await;
@@ -1176,10 +1228,13 @@ async fn test_ptt_press_outcome_error() {
     let (ctx, handles) = make_test_context_with_config(config);
     setup_comms_for_jester(&ctx).await;
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     // The speech actor's press() returned PttPressOutcome::Error, so no session
     // should be started and no partials task spawned.
@@ -1213,6 +1268,7 @@ async fn test_ptt_press_outcome_error() {
         &dispatcher,
         PttTxSlot::TX1,
         &mut partials_task,
+        &mut backpressure_task,
         &mut ptt_session_state,
     )
     .await;
@@ -1244,11 +1300,14 @@ async fn test_ptt_error_rate_limiter_suppresses_second_feedback() {
     let (ctx, handles) = make_test_context_with_config(config);
     setup_comms_for_jester(&ctx).await;
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // First press — should emit overlay feedback.
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     assert!(
         last_error_feedback_at.is_some(),
@@ -1266,7 +1325,7 @@ async fn test_ptt_error_rate_limiter_suppresses_second_feedback() {
     );
 
     // Second press — within 30 s window, overlay should be suppressed.
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
 
     let events_after_second = handles.event_sink.events();
     let overlay_count_second = events_after_second
@@ -1304,11 +1363,14 @@ async fn test_blocked_dispatch() {
     setup_comms_for_jester(&ctx).await;
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Press — starts Vosk session
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
     assert!(ptt_session_state.is_some(), "session should start");
 
     // Release — triggers dispatch with Intent outcome
@@ -1317,6 +1379,7 @@ async fn test_blocked_dispatch() {
         &dispatcher,
         PttTxSlot::TX1,
         &mut partials_task,
+        &mut backpressure_task,
         &mut ptt_session_state,
     )
     .await;
@@ -1375,11 +1438,14 @@ async fn test_partials_stop_after_session_end() {
     setup_comms_for_jester(&ctx).await;
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
     let mut ptt_session_state = None;
     let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Press — starts session + partials task
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut backpressure_task, &mut ptt_session_state, &mut last_error_feedback_at, last_backpressure_feedback_at.clone()).await;
     assert!(ptt_session_state.is_some(), "session should start");
     assert!(partials_task.is_some(), "partials task should be spawned");
 
@@ -1389,6 +1455,7 @@ async fn test_partials_stop_after_session_end() {
         &dispatcher,
         PttTxSlot::TX1,
         &mut partials_task,
+        &mut backpressure_task,
         &mut ptt_session_state,
     )
     .await;
@@ -1473,5 +1540,160 @@ async fn test_event_coalescing_no_duplicate_begin() {
     assert!(
         begin_count >= end_count,
         "begin_count ({begin_count}) must be >= end_count ({end_count})"
+    );
+}
+
+// ── 8b: Backpressure monitor integration tests ─────────────────────────────
+
+/// Verify that `run_backpressure_monitor` fires an `audio_backpressure` UX
+/// event when the drop delta exceeds the threshold (5 chunks in 200 ms).
+#[tokio::test]
+async fn test_backpressure_monitor_fires_on_threshold() {
+    let (mock_audio, _sender) = MockAudioSource::new();
+    // Set drops above the threshold (5) — the monitor samples once on start,
+    // then checks again after 200 ms.  Setting a cumulative value before the
+    // monitor starts means the first poll measures delta = 0 (baseline).
+    // After the monitor reads its baseline, bump the counters.
+    let sink = Arc::new(CollectingEventSink::new());
+    let (overlay_tx, _rx) = broadcast::channel::<OverlayPayload>(16);
+    let sfx_bank = Arc::new(ParkingMutex::new(SfxBank::empty()));
+    let audio_mixer = Arc::new(ParkingMutex::new(AudioMixer::new_test(48000)));
+    let last_feedback = Arc::new(ParkingMutex::new(None));
+
+    // Baseline = 0 for both channels (counters default to 0).
+    let mock_for_task: Arc<dyn AudioSource> = mock_audio.clone();
+    let sink_for_task: Arc<dyn UxEventSink> = sink.clone();
+
+    let handle = tokio::spawn(run_backpressure_monitor(
+        mock_for_task,
+        sink_for_task,
+        overlay_tx,
+        sfx_bank,
+        audio_mixer,
+        "bp-test-session".into(),
+        last_feedback,
+    ));
+
+    // Wait a short moment for the monitor to take its baseline reading.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Now inject drops above threshold: 10 on 24 kHz, 8 on 16 kHz.
+    mock_audio.dropped_chunks.store(10, Ordering::SeqCst);
+    mock_audio.dropped_chunks_16k.store(8, Ordering::SeqCst);
+
+    // Wait for one full polling cycle (200 ms) + margin.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    handle.abort();
+
+    let events = sink.events();
+    let bp_events: Vec<_> = events
+        .iter()
+        .filter(|(ch, v)| ch == "ux-event" && v["kind"] == "audio_backpressure")
+        .collect();
+
+    assert!(
+        !bp_events.is_empty(),
+        "expected at least one audio_backpressure event, got none. All events: {events:?}"
+    );
+
+    // Verify the event payload has correct session ID and delta fields.
+    let payload = &bp_events[0].1;
+    assert_eq!(payload["sessionId"], "bp-test-session");
+    assert_eq!(payload["deltaDropped16kChunks"], 8);
+    assert_eq!(payload["deltaDroppedMs"], 160); // 8 * 20 ms
+}
+
+/// Verify that the rate-limiter suppresses a second alert within 10 s.
+#[tokio::test]
+async fn test_backpressure_monitor_rate_limits() {
+    let (mock_audio, _sender) = MockAudioSource::new();
+    let sink = Arc::new(CollectingEventSink::new());
+    let (overlay_tx, _rx) = broadcast::channel::<OverlayPayload>(16);
+    let sfx_bank = Arc::new(ParkingMutex::new(SfxBank::empty()));
+    let audio_mixer = Arc::new(ParkingMutex::new(AudioMixer::new_test(48000)));
+    let last_feedback = Arc::new(ParkingMutex::new(None));
+
+    let mock_for_task: Arc<dyn AudioSource> = mock_audio.clone();
+    let sink_for_task: Arc<dyn UxEventSink> = sink.clone();
+
+    let handle = tokio::spawn(run_backpressure_monitor(
+        mock_for_task,
+        sink_for_task,
+        overlay_tx,
+        sfx_bank,
+        audio_mixer,
+        "bp-rate-limit-test".into(),
+        last_feedback,
+    ));
+
+    // Wait for baseline.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // First burst: 10 drops → triggers alert.
+    mock_audio.dropped_chunks.store(10, Ordering::SeqCst);
+    mock_audio.dropped_chunks_16k.store(10, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Second burst: another 10 drops → should be rate-limited (within 10 s).
+    mock_audio.dropped_chunks.store(20, Ordering::SeqCst);
+    mock_audio.dropped_chunks_16k.store(20, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    handle.abort();
+
+    let events = sink.events();
+    let bp_count = events
+        .iter()
+        .filter(|(ch, v)| ch == "ux-event" && v["kind"] == "audio_backpressure")
+        .count();
+
+    assert_eq!(
+        bp_count, 1,
+        "expected exactly 1 audio_backpressure event (second should be rate-limited), got {bp_count}"
+    );
+}
+
+/// Verify that below-threshold drops do NOT trigger an alert.
+#[tokio::test]
+async fn test_backpressure_monitor_no_alert_below_threshold() {
+    let (mock_audio, _sender) = MockAudioSource::new();
+    let sink = Arc::new(CollectingEventSink::new());
+    let (overlay_tx, _rx) = broadcast::channel::<OverlayPayload>(16);
+    let sfx_bank = Arc::new(ParkingMutex::new(SfxBank::empty()));
+    let audio_mixer = Arc::new(ParkingMutex::new(AudioMixer::new_test(48000)));
+    let last_feedback = Arc::new(ParkingMutex::new(None));
+
+    let mock_for_task: Arc<dyn AudioSource> = mock_audio.clone();
+    let sink_for_task: Arc<dyn UxEventSink> = sink.clone();
+
+    let handle = tokio::spawn(run_backpressure_monitor(
+        mock_for_task,
+        sink_for_task,
+        overlay_tx,
+        sfx_bank,
+        audio_mixer,
+        "bp-no-alert-test".into(),
+        last_feedback,
+    ));
+
+    // Wait for baseline.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Set drops below threshold (4 < 5).
+    mock_audio.dropped_chunks.store(4, Ordering::SeqCst);
+    mock_audio.dropped_chunks_16k.store(3, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    handle.abort();
+
+    let events = sink.events();
+    let bp_count = events
+        .iter()
+        .filter(|(ch, v)| ch == "ux-event" && v["kind"] == "audio_backpressure")
+        .count();
+
+    assert_eq!(
+        bp_count, 0,
+        "expected 0 audio_backpressure events (below threshold), got {bp_count}"
     );
 }

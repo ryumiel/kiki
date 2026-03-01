@@ -26,6 +26,10 @@ export interface PttSessionEndEvent extends UxEventEnvelope {
   channel: string;
   pttEndMs: number;
   timedOut: boolean;
+  /** Total 24 kHz audio chunks dropped during this PTT session. */
+  droppedChunks?: number;
+  /** Total 16 kHz (Vosk) audio chunks dropped during this PTT session. */
+  dropped16kChunks?: number;
 }
 
 /** Final recognised transcript with matched intent info. */
@@ -67,6 +71,22 @@ export interface ToolCompletedEvent extends UxEventEnvelope {
   intentId: string;
 }
 
+/** Audio chunks dropped due to backpressure — voice command may be incomplete. */
+export interface AudioBackpressureEvent extends UxEventEnvelope {
+  kind: "audio_backpressure";
+  sessionId: string;
+  /** 24 kHz chunks dropped in the polling interval that triggered this alert. */
+  deltaDroppedChunks: number;
+  /** 16 kHz (Vosk) chunks dropped in the polling interval that triggered this alert. */
+  deltaDropped16kChunks: number;
+  /** Recognition-relevant audio loss in ms (deltaDropped16kChunks × 20). */
+  deltaDroppedMs: number;
+  /** Total 24 kHz chunks dropped since session start. */
+  cumulativeDroppedChunks: number;
+  /** Total 16 kHz chunks dropped since session start. */
+  cumulativeDropped16kChunks: number;
+}
+
 /** Discriminated union of PTT session events. */
 export type PttSessionEvent = PttSessionBeginEvent | PttSessionEndEvent;
 
@@ -76,7 +96,8 @@ export type UxEvent =
   | FallbackEngagedEvent
   | ToolDispatchedEvent
   | ToolBlockedEvent
-  | ToolCompletedEvent;
+  | ToolCompletedEvent
+  | AudioBackpressureEvent;
 
 /** Tauri event channel names. */
 export const RECOGNITION_PARTIAL_CHANNEL = "recognition-partial" as const;

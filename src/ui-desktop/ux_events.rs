@@ -123,6 +123,12 @@ pub(crate) struct PttSessionEndPayload {
     pub ptt_end_ms: u64,
     #[serde(rename = "timedOut")]
     pub timed_out: bool,
+    /// Total 24 kHz audio chunks dropped during this PTT session.
+    #[serde(rename = "droppedChunks", skip_serializing_if = "Option::is_none")]
+    pub dropped_chunks: Option<u32>,
+    /// Total 16 kHz (Vosk) audio chunks dropped during this PTT session.
+    #[serde(rename = "dropped16kChunks", skip_serializing_if = "Option::is_none")]
+    pub dropped_16k_chunks: Option<u32>,
 }
 
 impl PttSessionEndPayload {
@@ -131,6 +137,8 @@ impl PttSessionEndPayload {
         channel: impl Into<String>,
         ptt_end_ms: u64,
         timed_out: bool,
+        dropped_chunks: Option<u32>,
+        dropped_16k_chunks: Option<u32>,
     ) -> Self {
         Self {
             kind: "ptt_session_end",
@@ -139,6 +147,8 @@ impl PttSessionEndPayload {
             channel: channel.into(),
             ptt_end_ms,
             timed_out,
+            dropped_chunks,
+            dropped_16k_chunks,
         }
     }
 }
@@ -327,6 +337,59 @@ impl AudioCaptureFailedPayload {
 }
 
 // ---------------------------------------------------------------------------
+// Payload struct — audio backpressure warning (delta-primary)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct AudioBackpressurePayload {
+    pub kind: &'static str,
+    #[serde(rename = "observedAt")]
+    pub observed_at: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Chunks dropped on the 24 kHz channel in this polling interval.
+    #[serde(rename = "deltaDroppedChunks")]
+    pub delta_dropped_chunks: u32,
+    /// Chunks dropped on the 16 kHz (Vosk) channel in this polling interval.
+    #[serde(rename = "deltaDropped16kChunks")]
+    pub delta_dropped_16k_chunks: u32,
+    /// Recognition-relevant audio loss in milliseconds (delta_16k × 20 ms).
+    /// Uses the 16 kHz channel because Vosk quality is the pilot-facing concern.
+    #[serde(rename = "deltaDroppedMs")]
+    pub delta_dropped_ms: u32,
+    /// Total 24 kHz chunks dropped since session start (cumulative).
+    #[serde(rename = "cumulativeDroppedChunks")]
+    pub cumulative_dropped_chunks: u32,
+    /// Total 16 kHz chunks dropped since session start (cumulative).
+    #[serde(rename = "cumulativeDropped16kChunks")]
+    pub cumulative_dropped_16k_chunks: u32,
+}
+
+impl AudioBackpressurePayload {
+    pub fn new(
+        session_id: impl Into<String>,
+        delta_dropped_chunks: u32,
+        delta_dropped_16k_chunks: u32,
+        cumulative_dropped_chunks: u32,
+        cumulative_dropped_16k_chunks: u32,
+    ) -> Self {
+        // Each chunk is 20 ms; use 16 kHz delta for pilot-facing ms since
+        // Vosk recognition quality is the pilot-facing concern.
+        let delta_dropped_ms = delta_dropped_16k_chunks * 20;
+        Self {
+            kind: "audio_backpressure",
+            observed_at: utc_now_rfc3339(),
+            session_id: session_id.into(),
+            delta_dropped_chunks,
+            delta_dropped_16k_chunks,
+            delta_dropped_ms,
+            cumulative_dropped_chunks,
+            cumulative_dropped_16k_chunks,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // High-level emission helper — maps RecognitionResult + DispatchOutcome to UX
 // events emitted via Tauri IPC.
 // ---------------------------------------------------------------------------
@@ -508,7 +571,7 @@ mod tests {
 
     #[test]
     fn ptt_session_end_payload_has_correct_kind() {
-        let p = PttSessionEndPayload::new("sess-3", "TX1", 9999, false);
+        let p = PttSessionEndPayload::new("sess-3", "TX1", 9999, false, None, None);
         assert_eq!(p.kind, "ptt_session_end");
         assert!(!p.timed_out);
     }
@@ -518,5 +581,52 @@ mod tests {
         let p = RecognitionFinalPayload::new("sess-4", "request landing", "ATC", None);
         let json = serde_json::to_value(&p).unwrap();
         assert!(!json.as_object().unwrap().contains_key("intentId"));
+    }
+
+    #[test]
+    fn audio_backpressure_payload_delta_ms() {
+        let p = AudioBackpressurePayload::new("sess-1", 10, 8, 50, 40);
+        assert_eq!(p.kind, "audio_backpressure");
+        // Delta fields
+        assert_eq!(p.delta_dropped_chunks, 10);
+        assert_eq!(p.delta_dropped_16k_chunks, 8);
+        // delta_dropped_ms = delta_16k * 20 = 160
+        assert_eq!(p.delta_dropped_ms, 160);
+        // Cumulative fields
+        assert_eq!(p.cumulative_dropped_chunks, 50);
+        assert_eq!(p.cumulative_dropped_16k_chunks, 40);
+    }
+
+    #[test]
+    fn audio_backpressure_payload_schema_fields() {
+        let p = AudioBackpressurePayload::new("sess-1", 10, 8, 50, 40);
+        let json = serde_json::to_value(&p)
+            .expect("AudioBackpressurePayload must serialize");
+        assert_eq!(json["kind"], "audio_backpressure");
+        assert!(json["observedAt"].is_string());
+        assert_eq!(json["sessionId"], "sess-1");
+        // Delta fields
+        assert_eq!(json["deltaDroppedChunks"], 10);
+        assert_eq!(json["deltaDropped16kChunks"], 8);
+        assert_eq!(json["deltaDroppedMs"], 160);
+        // Cumulative fields
+        assert_eq!(json["cumulativeDroppedChunks"], 50);
+        assert_eq!(json["cumulativeDropped16kChunks"], 40);
+    }
+
+    #[test]
+    fn ptt_session_end_payload_with_drop_counts() {
+        let p = PttSessionEndPayload::new("sess-5", "TX1", 5000, false, Some(12), Some(8));
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["droppedChunks"], 12);
+        assert_eq!(json["dropped16kChunks"], 8);
+    }
+
+    #[test]
+    fn ptt_session_end_payload_omits_drop_counts_when_none() {
+        let p = PttSessionEndPayload::new("sess-6", "TX1", 5000, false, None, None);
+        let json = serde_json::to_value(&p).unwrap();
+        assert!(!json.as_object().unwrap().contains_key("droppedChunks"));
+        assert!(!json.as_object().unwrap().contains_key("dropped16kChunks"));
     }
 }

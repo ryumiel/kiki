@@ -28,7 +28,17 @@
         "sessionId": { "type": "string" },
         "channel": { "type": "string" },
         "pttEndMs": { "type": "integer", "minimum": 0 },
-        "timedOut": { "type": "boolean" }
+        "timedOut": { "type": "boolean" },
+        "droppedChunks": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total 24 kHz audio chunks dropped during this PTT session."
+        },
+        "dropped16kChunks": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total 16 kHz (Vosk) audio chunks dropped during this PTT session."
+        }
       },
       "required": ["kind", "observedAt", "sessionId", "channel", "pttEndMs", "timedOut"]
     }

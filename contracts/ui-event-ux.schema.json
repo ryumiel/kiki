@@ -7,7 +7,8 @@
     { "$ref": "#/$defs/fallbackEngaged" },
     { "$ref": "#/$defs/toolDispatched" },
     { "$ref": "#/$defs/toolBlocked" },
-    { "$ref": "#/$defs/toolCompleted" }
+    { "$ref": "#/$defs/toolCompleted" },
+    { "$ref": "#/$defs/audioBackpressure" }
   ],
   "$defs": {
     "recognitionFinal": {
@@ -68,6 +69,40 @@
         "intentId": { "type": "string" }
       },
       "required": ["kind", "observedAt", "traceId", "intentId"]
+    },
+    "audioBackpressure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "audio_backpressure" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "sessionId": { "type": "string" },
+        "deltaDroppedChunks": {
+          "type": "integer", "minimum": 0,
+          "description": "24 kHz chunks dropped in the polling interval that triggered this alert."
+        },
+        "deltaDropped16kChunks": {
+          "type": "integer", "minimum": 0,
+          "description": "16 kHz (Vosk) chunks dropped in the polling interval that triggered this alert."
+        },
+        "deltaDroppedMs": {
+          "type": "integer", "minimum": 0,
+          "description": "Recognition-relevant audio loss in ms (deltaDropped16kChunks × 20)."
+        },
+        "cumulativeDroppedChunks": {
+          "type": "integer", "minimum": 0,
+          "description": "Total 24 kHz chunks dropped since session start."
+        },
+        "cumulativeDropped16kChunks": {
+          "type": "integer", "minimum": 0,
+          "description": "Total 16 kHz chunks dropped since session start."
+        }
+      },
+      "required": [
+        "kind", "observedAt", "sessionId",
+        "deltaDroppedChunks", "deltaDropped16kChunks", "deltaDroppedMs",
+        "cumulativeDroppedChunks", "cumulativeDropped16kChunks"
+      ]
     }
   }
 }

@@ -7,7 +7,7 @@
 use crate::audio::{AudioLane, AudioMixer, AudioSource, SfxBank, SfxId};
 use crate::bridge::stream::BridgeClient;
 use crate::ux_events::{
-    emit_recognition_ux_events, AudioCaptureFailedPayload,
+    emit_recognition_ux_events, AudioBackpressurePayload, AudioCaptureFailedPayload,
     PttSessionBeginPayload, PttSessionEndPayload, PttSessionState, RecognitionPartialPayload,
     UxEventSink,
 };
@@ -60,6 +60,14 @@ pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
     let mut ptt_session_state: Option<PttSessionState> = None;
     // Rate-limits overlay + SFX on repeated PTT errors (30 s window).
     let mut last_error_feedback_at: Option<Instant> = None;
+    // JoinHandle for the backpressure monitor task polling drop counters.
+    let mut backpressure_task: Option<JoinHandle<()>> = None;
+    // Cross-session cooldown persistence: the Arc lives in the event-loop scope
+    // so the 10 s cooldown carries over when a pilot releases and re-presses PTT
+    // while the system is under sustained load. This is intentional — it prevents
+    // a burst of alerts at session boundaries without resetting the cooldown.
+    let last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>> =
+        Arc::new(Mutex::new(None));
 
     loop {
         let (event, drained_count, recv_wait) = {
@@ -99,10 +107,25 @@ pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
 
         match event {
             PttEvent::Pressed(channel) => {
-                handle_ptt_pressed(&ctx, channel, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+                handle_ptt_pressed(
+                    &ctx,
+                    channel,
+                    &mut partials_task,
+                    &mut backpressure_task,
+                    &mut ptt_session_state,
+                    &mut last_error_feedback_at,
+                    last_backpressure_feedback_at.clone(),
+                ).await;
             }
             PttEvent::Released(channel) => {
-                handle_ptt_released(&ctx, &dispatcher, channel, &mut partials_task, &mut ptt_session_state).await;
+                handle_ptt_released(
+                    &ctx,
+                    &dispatcher,
+                    channel,
+                    &mut partials_task,
+                    &mut backpressure_task,
+                    &mut ptt_session_state,
+                ).await;
             }
         }
     }
@@ -110,9 +133,28 @@ pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
 
 // ── Press handling ──────────────────────────────────────────────────────────
 
-async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, partials_task: &mut Option<JoinHandle<()>>, ptt_session_state: &mut Option<PttSessionState>, last_error_feedback_at: &mut Option<Instant>) {
+// TODO: refactor positional params into a `PttSessionMutableState` struct.
+// Pre-existing signature bloat — this PR adds backpressure_task and
+// last_backpressure_feedback_at; a follow-up can bundle partials_task,
+// backpressure_task, ptt_session_state, last_error_feedback_at, and
+// last_backpressure_feedback_at into a single struct passed by &mut.
+async fn handle_ptt_pressed(
+    ctx: &PttEventLoopContext,
+    channel: PttTxSlot,
+    partials_task: &mut Option<JoinHandle<()>>,
+    backpressure_task: &mut Option<JoinHandle<()>>,
+    ptt_session_state: &mut Option<PttSessionState>,
+    last_error_feedback_at: &mut Option<Instant>,
+    last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>>,
+) {
     // Abort any stale partials task from a previous session (guard against rapid press/press).
     if let Some(handle) = partials_task.take() {
+        handle.abort();
+    }
+    // Abort stale backpressure monitor from a prior press that was never released
+    // (rapid press/press without intervening release). Without this, the old task
+    // would leak as a detached Tokio task looping on sleep(200ms).
+    if let Some(handle) = backpressure_task.take() {
         handle.abort();
     }
     // Clear any stale session state from a previous press.
@@ -330,6 +372,33 @@ async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, parti
                     }
                     // watch channel closed — session ended
                 }));
+
+                // Spawn backpressure monitor — polls drop counters every 200 ms.
+                {
+                    let audio_capture = ctx.audio_capture.clone();
+                    let event_sink = ctx.event_sink.clone();
+                    let overlay_tx = ctx.overlay_tx.clone();
+                    let sfx_bank = ctx.sfx_bank.clone();
+                    let audio_mixer = ctx.audio_mixer.clone();
+                    let session_id_for_bp = session_id.clone();
+                    let last_bp_feedback = last_backpressure_feedback_at.clone();
+
+                    *backpressure_task = Some(tokio::spawn(async move {
+                        run_backpressure_monitor(
+                            audio_capture,
+                            event_sink,
+                            overlay_tx,
+                            sfx_bank,
+                            audio_mixer,
+                            session_id_for_bp,
+                            last_bp_feedback,
+                        )
+                        .await;
+                        // If the monitor exits unexpectedly (should only exit via abort),
+                        // log it so we notice in diagnostics.
+                        log::error!("[audio-backpressure] monitor task exited unexpectedly");
+                    }));
+                }
             }
             PttPressOutcome::UnmappedCategory { category } => {
                 log::debug!(
@@ -450,9 +519,20 @@ async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, parti
 
 // ── Release handling ────────────────────────────────────────────────────────
 
-async fn handle_ptt_released(ctx: &PttEventLoopContext, dispatcher: &PttDispatcher, channel: PttTxSlot, partials_task: &mut Option<JoinHandle<()>>, ptt_session_state: &mut Option<PttSessionState>) {
+async fn handle_ptt_released(
+    ctx: &PttEventLoopContext,
+    dispatcher: &PttDispatcher,
+    channel: PttTxSlot,
+    partials_task: &mut Option<JoinHandle<()>>,
+    backpressure_task: &mut Option<JoinHandle<()>>,
+    ptt_session_state: &mut Option<PttSessionState>,
+) {
     // Stop the partials emission task immediately on release.
     if let Some(handle) = partials_task.take() {
+        handle.abort();
+    }
+    // Stop the backpressure monitor task on release.
+    if let Some(handle) = backpressure_task.take() {
         handle.abort();
     }
     // Capture release timestamp early for accuracy; emission is deferred
@@ -583,7 +663,14 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, dispatcher: &PttDispatch
     if let Some(state) = ptt_session_state.take() {
         ctx.event_sink.emit_ux_event(
             "ptt-session",
-            serde_json::to_value(PttSessionEndPayload::new(&state.session_id, &state.channel, ptt_end_ms, false)).unwrap(),
+            serde_json::to_value(PttSessionEndPayload::new(
+                &state.session_id,
+                &state.channel,
+                ptt_end_ms,
+                false,
+                Some(ctx.audio_capture.dropped_drain_chunks()),
+                Some(ctx.audio_capture.dropped_drain_chunks_16k()),
+            )).unwrap(),
         );
     }
 
@@ -609,6 +696,103 @@ async fn handle_ptt_released(ctx: &PttEventLoopContext, dispatcher: &PttDispatch
         "[{}] BridgeClient: stop_capture + final_frame complete",
         utc_timestamp_ms()
     );
+}
+
+// ── Backpressure monitor ────────────────────────────────────────────────────
+
+/// Polls audio drop counters and emits backpressure feedback when the drop
+/// rate exceeds the threshold. Extracted as a standalone function for testability.
+async fn run_backpressure_monitor(
+    audio_capture: Arc<dyn AudioSource>,
+    event_sink: Arc<dyn UxEventSink>,
+    overlay_tx: broadcast::Sender<OverlayPayload>,
+    sfx_bank: Arc<Mutex<SfxBank>>,
+    audio_mixer: Arc<Mutex<AudioMixer>>,
+    session_id: String,
+    last_feedback_at: Arc<Mutex<Option<Instant>>>,
+) {
+    /// Minimum chunk-drop delta per poll interval that triggers feedback.
+    const BACKPRESSURE_DROP_THRESHOLD: u32 = 5;
+    /// Polling interval for drop counter checks.
+    const POLL_INTERVAL: Duration = Duration::from_millis(200);
+    /// Cooldown between backpressure alerts.
+    const FEEDBACK_COOLDOWN: Duration = Duration::from_secs(10);
+
+    let mut prev_drops = audio_capture.dropped_drain_chunks();
+    let mut prev_drops_16k = audio_capture.dropped_drain_chunks_16k();
+
+    loop {
+        tokio::time::sleep(POLL_INTERVAL).await;
+
+        let cur_drops = audio_capture.dropped_drain_chunks();
+        let cur_drops_16k = audio_capture.dropped_drain_chunks_16k();
+        let delta = cur_drops.saturating_sub(prev_drops);
+        let delta_16k = cur_drops_16k.saturating_sub(prev_drops_16k);
+        prev_drops = cur_drops;
+        prev_drops_16k = cur_drops_16k;
+
+        // Trigger on worst-case delta across both channels — either channel
+        // dropping chunks indicates system-wide backpressure.
+        let max_delta = delta.max(delta_16k);
+        if max_delta < BACKPRESSURE_DROP_THRESHOLD {
+            continue;
+        }
+
+        // Check rate-limit (no .await — parking_lot::Mutex is appropriate)
+        let now = Instant::now();
+        {
+            let mut last = last_feedback_at.lock();
+            if last.is_some_and(|t| now.duration_since(t) < FEEDBACK_COOLDOWN) {
+                continue;
+            }
+            *last = Some(now);
+        }
+
+        // Use 16 kHz delta for pilot-facing ms: this channel feeds Vosk,
+        // so its drops directly affect voice command recognition quality.
+        let lost_ms = delta_16k * 20;
+        log::warn!(
+            "[audio-backpressure] {} chunks dropped in last 200ms \
+             (24k={delta}, 16k={delta_16k}, ~{lost_ms}ms lost) session={}",
+            max_delta,
+            session_id,
+        );
+
+        // 1. UX event for frontend (delta-primary, cumulative-secondary)
+        let payload = AudioBackpressurePayload::new(
+            session_id.clone(),
+            delta,
+            delta_16k,
+            cur_drops,
+            cur_drops_16k,
+        );
+        event_sink.emit_ux_event(
+            "ux-event",
+            serde_json::to_value(&payload)
+                .expect("AudioBackpressurePayload must serialize"),
+        );
+
+        // 2. VR overlay (Warning severity — session still active)
+        //    Pilot-friendly: milliseconds + clear action, no jargon.
+        let msg = format!(
+            "[Audio Lost] ~{}ms dropped — repeat your command",
+            lost_ms,
+        );
+        let _ = overlay_tx.send(OverlayPayload::Subtitle {
+            version: CONTRACT_VERSION.to_string(),
+            text: msg.clone(),
+            severity: Some(OverlaySeverity::Warning),
+            trace_id: Some(session_id.clone()),
+        });
+
+        // 3. Desktop overlay
+        event_sink.emit_overlay(&msg, Some(5_000));
+
+        // 4. Error SFX
+        if let Some(sfx) = sfx_bank.lock().get(SfxId::Error) {
+            audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
+        }
+    }
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
