@@ -13,6 +13,7 @@ Local speech recognition engine for DCS communication intent detection. This mod
 - 24 kHz audio arm (`audio_rx`) — Stores in fallback ring buffer via `on_audio_chunk_24k_only`
 - 16 kHz audio arm (`audio_rx_16k`) — VAD + Vosk recognition via `on_audio_chunk_16k_async`
 - `is_session_active()` → `bool` — Check if a recognition session is running
+- `health_check()` → `Result<BackendHealthStatus, String>` — Probe backend readiness (Err = actor offline)
 
 **`PttDispatcher`** (`ptt_dispatcher.rs`) — High-level dispatch orchestrator:
 - `new(core_runtime, world_model)` — Create dispatcher with runtime and world model handles
@@ -31,6 +32,13 @@ Local speech recognition engine for DCS communication intent detection. This mod
 
 **`RecognizerBackend` trait** — Interface for pluggable recognition engines:
 - `VoskInProcess` — Primary implementation using in-process Vosk library
+- `health_check()` → `BackendHealthStatus` — Default returns `Healthy`; `VoskInProcess` probes the worker thread
+
+**`validate_vosk_prerequisites()`** (`vosk_preflight.rs`) — Pre-flight filesystem validation:
+- Hard gate on model directory existence; advisory sentinel file checks
+- Returns `Ok(())` or `Err(reason)` with actionable message
+
+**`resolve_model_path()`** (`mod.rs`) — Resolves the Vosk model directory path from workspace config
 
 ## Key Types
 
@@ -42,6 +50,7 @@ Local speech recognition engine for DCS communication intent detection. This mod
 - **`ParsedCommand`** — Output of `CommandParser` with recipient, sender, cue, command phrase, and appendices.
 - **`StructuredCommand`** — Parsed voice command with extracted tokens and slot-introducer appendices.
 - **`RecognitionOutcome`** — Result from the backend: Intent, Unknown, Timeout, Overloaded, Error.
+- **`BackendHealthStatus`** — Health probe result: `Healthy` or `Unavailable { reason }`. Defined in `speech::mod`.
 - **`SessionConfig`** — Parameters for a recognition session including grammar and unique ID.
 - **`AudioChunk`** — Raw mono PCM16 audio at 16 kHz with timing metadata.
 
@@ -75,7 +84,8 @@ For structured command design details, see [docs/design/structured-commands.md](
 - **`agent_audio_router`** — `AgentAudioRouter`, fallback audio routing guard
 - **`vad`** — Adaptive Voice Activity Detection pre-filter (`VadState` with EMA noise tracking, `rms_energy`)
 - **`metrics`** — `SessionMetrics` and `SessionOutcome` for session observability
-- **`test_helpers`** — shared test infrastructure (MockBackend, SlowBackend, CapturingBackend, ConfigurableBackend, catalog factories) — `#[cfg(test)]` only
+- **`vosk_preflight`** — Pre-flight Vosk model directory validation (`validate_vosk_prerequisites()`)
+- **`test_helpers`** — shared test infrastructure (MockBackend, SlowBackend, CapturingBackend, ConfigurableBackend, FailingHealthBackend, catalog factories) — `#[cfg(test)]` only
 - **`universal_resolver`** — `UniversalResolver`, standalone transcript resolution (recipient + intent matching)
 - **`radio_session`** — `build_radio_session_start_config()`, dynamic structured grammar session setup
 - **`orchestrator`** — `RecognitionOrchestrator`, session and audio lifecycle management
@@ -102,6 +112,7 @@ For Vosk vocabulary constraints, OOV workarounds, phonetic substitutes, ICAO num
 ## Related
 
 - **Architecture**: [Speech Architecture](./architecture.md)
+- **Health Check Design**: [docs/design/vosk-health-check.md](../../../docs/design/vosk-health-check.md)
 - **Structured Commands Design**: [docs/design/structured-commands.md](../../../docs/design/structured-commands.md)
 - **Intent Definitions**: `intent_definitions/` (JSON source for grammars)
 - **Contracts**: [Intent Definition Schema](../../../contracts/intent-definition.schema.json)

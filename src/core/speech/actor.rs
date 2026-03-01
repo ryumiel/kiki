@@ -13,6 +13,7 @@ use tokio::time::sleep_until;
 
 use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::orchestrator::{RecognitionOrchestrator, SessionMode};
+use crate::core::speech::BackendHealthStatus;
 use crate::core::speech::RecognitionResult;
 use crate::core::speech::PttPressOutcome;
 use crate::core::speech::radio_session::{build_legacy_radio_session_start_config, build_radio_session_start_config, RadioSessionStartConfig};
@@ -44,6 +45,9 @@ enum ControlCommand {
     },
     StopTest {
         reply: oneshot::Sender<RecognitionResult>,
+    },
+    HealthCheck {
+        reply: oneshot::Sender<BackendHealthStatus>,
     },
     Shutdown {
         reply: oneshot::Sender<()>,
@@ -198,6 +202,22 @@ impl SpeechHandle {
 
     pub fn is_session_active(&self) -> bool {
         self.session_active.load(Ordering::SeqCst)
+    }
+
+    /// Probe the underlying recognition backend for readiness.
+    ///
+    /// Returns `Ok(BackendHealthStatus)` if the actor responded, or
+    /// `Err(String)` if the actor itself is offline (control channel closed).
+    pub async fn health_check(&self) -> Result<BackendHealthStatus, String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.control_tx
+            .send(ControlCommand::HealthCheck { reply: reply_tx })
+            .await
+            .map_err(|_| "speech actor offline".to_string())?;
+
+        reply_rx
+            .await
+            .map_err(|_| "speech actor offline".to_string())
     }
 
     pub async fn shutdown(&self) {
@@ -407,6 +427,10 @@ async fn run_actor(
                         let _ = partial_tx.send(None);
                         let _ = reply.send(result);
                     }
+                    ControlCommand::HealthCheck { reply } => {
+                        let status = orchestrator.check_backend_health().await;
+                        let _ = reply.send(status);
+                    }
                     ControlCommand::Shutdown { reply } => {
                         session_active.store(false, Ordering::SeqCst);
                         orchestrator.abort_active_session_async().await;
@@ -463,7 +487,7 @@ mod tests {
     use crate::core::speech::{RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig};
     use crate::core::speech::RecognitionResult;
     use crate::core::speech::test_helpers::{
-        CapturingBackend, ConfigurableBackend,
+        CapturingBackend, ConfigurableBackend, FailingHealthBackend,
         make_speech_handle, make_speech_handle_with_backend,
         make_speech_handle_with_backend_and_timeout,
     };
@@ -860,5 +884,46 @@ mod tests {
         assert_eq!(captured.len(), 1, "expected exactly one captured session");
 
         speech.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn health_check_healthy_backend_returns_healthy() {
+        use crate::core::speech::BackendHealthStatus;
+        // MockBackend inherits the default Healthy from the trait.
+        let speech = make_speech_handle(Duration::from_millis(0));
+        let status = speech.health_check().await.expect("actor should be alive");
+        assert_eq!(status, BackendHealthStatus::Healthy);
+        speech.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn health_check_failing_backend_returns_unavailable() {
+        use crate::core::speech::BackendHealthStatus;
+        let backend = Box::new(FailingHealthBackend::new("model not loaded"));
+        let speech = make_speech_handle_with_backend(backend);
+        let status = speech.health_check().await.expect("actor should be alive");
+        match status {
+            BackendHealthStatus::Unavailable { reason } => {
+                assert!(
+                    reason.contains("model not loaded"),
+                    "expected 'model not loaded' in reason, got: {reason}"
+                );
+            }
+            BackendHealthStatus::Healthy => {
+                panic!("FailingHealthBackend should report Unavailable, not Healthy")
+            }
+        }
+        speech.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn health_check_after_shutdown_returns_error() {
+        let speech = make_speech_handle(Duration::from_millis(0));
+        speech.shutdown().await;
+        let result = speech.health_check().await;
+        assert!(
+            result.is_err(),
+            "health_check after shutdown should return Err"
+        );
     }
 }

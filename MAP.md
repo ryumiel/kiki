@@ -132,6 +132,8 @@
 - Where is the DCS-BIOS subscription engine? → [src/core/subscriptions.rs](src/core/subscriptions.rs)
 - Where is the local speech recognition engine? → [src/core/speech/](src/core/speech/)
 - Where is the Vosk worker implementation? → [src/core/speech/worker.rs](src/core/speech/worker.rs)
+- Where is the Vosk pre-flight validator? → [src/core/speech/vosk_preflight.rs](src/core/speech/vosk_preflight.rs)
+- How does the Vosk health check work? → [docs/design/vosk-health-check.md](docs/design/vosk-health-check.md) (design), [src/core/speech/worker.rs](src/core/speech/worker.rs) (`health_check()` impl)
 - Where is the speech orchestrator? → [src/core/speech/orchestrator.rs](src/core/speech/orchestrator.rs)
 - How is speech grammar managed? → [src/core/speech/grammar.rs](src/core/speech/grammar.rs)
 - How does dynamic radio session grammar work? → [.context/dynamic-radio-session-grammar.md](.context/dynamic-radio-session-grammar.md)
@@ -148,6 +150,7 @@
 - Where is the recipient resolver mapping? → [intent_definitions/_recipient_map.json](intent_definitions/_recipient_map.json) (callsigns, role tokens, class keywords → RecipientClass)
 - Where is the intent definition schema? → [contracts/intent-definition.schema.json](contracts/intent-definition.schema.json)
 - Where is the Vosk intent recognizer design doc? → [docs/design/VoskIntentRecognizer.md](docs/design/VoskIntentRecognizer.md)
+- Where is the Vosk health check design doc? → [docs/design/vosk-health-check.md](docs/design/vosk-health-check.md)
 
 - Where is the runtime module? → [src/runtime/mod.rs](src/runtime/mod.rs) (CoreRuntime, RuntimeHandles, start_with_runtime)
 - Where are the runtime async tasks? → [src/runtime/](src/runtime/) (vaicom_task, udp_task, ws_task, lua_task, monitor_tasks)

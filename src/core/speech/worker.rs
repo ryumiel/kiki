@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{AudioChunk, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle};
+use super::{AudioChunk, BackendHealthStatus, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle};
 
 enum WorkerCommand {
     StartSession {
@@ -51,6 +51,9 @@ enum WorkerCommand {
     EndSession {
         session: SessionHandle,
         reply: oneshot::Sender<RecognitionOutcome>,
+    },
+    HealthCheck {
+        reply: oneshot::Sender<BackendHealthStatus>,
     },
     Shutdown,
 }
@@ -343,6 +346,42 @@ impl RecognizerBackend for VoskInProcess {
             .await
             .map_err(|_| "worker reply channel closed".to_string())
     }
+
+    async fn health_check(&self) -> BackendHealthStatus {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let sender = self.sender();
+        if sender
+            .send(WorkerCommand::HealthCheck { reply: reply_tx })
+            .await
+            .is_err()
+        {
+            // Worker died — attempt restart, then retry on the new channel.
+            match self.try_restart() {
+                Ok(new_sender) => {
+                    let (reply_tx2, reply_rx2) = oneshot::channel();
+                    if new_sender
+                        .send(WorkerCommand::HealthCheck { reply: reply_tx2 })
+                        .await
+                        .is_err()
+                    {
+                        return BackendHealthStatus::Unavailable {
+                            reason: "worker offline after restart".to_string(),
+                        };
+                    }
+                    return reply_rx2.await.unwrap_or(BackendHealthStatus::Unavailable {
+                        reason: "worker died while processing health check".to_string(),
+                    });
+                }
+                Err(e) => {
+                    return BackendHealthStatus::Unavailable { reason: e };
+                }
+            }
+        }
+
+        reply_rx.await.unwrap_or(BackendHealthStatus::Unavailable {
+            reason: "worker died while processing health check".to_string(),
+        })
+    }
 }
 
 #[cfg(feature = "vosk-recognition")]
@@ -437,6 +476,16 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
                 };
                 let _ = reply.send(outcome);
             }
+            WorkerCommand::HealthCheck { reply } => {
+                let status = if model.is_some() {
+                    BackendHealthStatus::Healthy
+                } else {
+                    BackendHealthStatus::Unavailable {
+                        reason: "Vosk model failed to load".to_string(),
+                    }
+                };
+                let _ = reply.send(status);
+            }
             WorkerCommand::Shutdown => break,
         }
     }
@@ -506,6 +555,11 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, _model_path: S
                     RecognitionOutcome::Error(format!("session not found: {}", session.0))
                 };
                 let _ = reply.send(outcome);
+            }
+            WorkerCommand::HealthCheck { reply } => {
+                let _ = reply.send(BackendHealthStatus::Unavailable {
+                    reason: "vosk-recognition feature not compiled".to_string(),
+                });
             }
             WorkerCommand::Shutdown => break,
         }
@@ -707,6 +761,24 @@ mod tests {
         match outcome {
             RecognitionOutcome::Intent { .. } | RecognitionOutcome::Unknown { .. } => {}
             _ => panic!("unexpected recognition outcome"),
+        }
+    }
+
+    #[cfg(not(feature = "vosk-recognition"))]
+    #[test]
+    fn stub_backend_health_check_returns_unavailable() {
+        let backend = VoskInProcess::new("nonexistent-model-path");
+        let status = block_on(backend.health_check());
+        match status {
+            BackendHealthStatus::Unavailable { reason } => {
+                assert!(
+                    reason.contains("not compiled"),
+                    "expected 'not compiled' in reason, got: {reason}"
+                );
+            }
+            BackendHealthStatus::Healthy => {
+                panic!("stub backend should report Unavailable, not Healthy")
+            }
         }
     }
 }

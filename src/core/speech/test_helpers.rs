@@ -33,7 +33,8 @@ use crate::core::speech::grammar::GrammarManager;
 use crate::core::speech::orchestrator::RecognitionOrchestrator;
 use crate::core::speech::recipient_resolver::RecipientResolver;
 use crate::core::speech::{
-    AudioChunk, FallbackRequest, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle,
+    AudioChunk, BackendHealthStatus, FallbackRequest, RecognitionOutcome, RecognizerBackend,
+    SessionConfig, SessionHandle,
 };
 
 /// Build and block on a one-shot tokio current-thread runtime.
@@ -428,6 +429,57 @@ impl RecognizerBackend for ConfigurableBackend {
 
     async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
         Ok(self.outcome.clone())
+    }
+}
+
+/// Backend that always returns `Unavailable` from `health_check()`.
+///
+/// Used to verify that the health-check plumbing (actor → orchestrator → backend)
+/// surfaces failures correctly, and that startup error composition works.
+pub struct FailingHealthBackend {
+    pub reason: String,
+    next_handle: AtomicU64,
+}
+
+impl FailingHealthBackend {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            next_handle: AtomicU64::new(1),
+        }
+    }
+}
+
+#[async_trait]
+impl RecognizerBackend for FailingHealthBackend {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+        Err(self.reason.clone())
+    }
+
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+        Err(self.reason.clone())
+    }
+
+    async fn swap_grammar(
+        &self,
+        _session: &SessionHandle,
+        _grammar_json: &str,
+    ) -> Result<(), String> {
+        Err(self.reason.clone())
+    }
+
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+        Err(self.reason.clone())
+    }
+
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+        Err(self.reason.clone())
+    }
+
+    async fn health_check(&self) -> BackendHealthStatus {
+        BackendHealthStatus::Unavailable {
+            reason: self.reason.clone(),
+        }
     }
 }
 

@@ -23,6 +23,7 @@ pub mod recipient_resolver;
 pub mod resampler;
 pub mod session_state;
 pub mod vad;
+pub mod vosk_preflight;
 pub mod structured_payload;
 pub mod universal_resolver;
 pub mod worker;
@@ -41,6 +42,15 @@ pub use crate::core::routing::RecipientClass;
 pub use metrics::AudioHealthSnapshot;
 pub use orchestrator::SessionMode;
 use crate::core::speech::command_parser::StructuredCommand;
+
+/// Health status reported by a recognition backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendHealthStatus {
+    /// Backend is ready to accept sessions.
+    Healthy,
+    /// Backend cannot accept sessions.
+    Unavailable { reason: String },
+}
 
 /// Result of the recognition pipeline, indicating what action to take.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,6 +305,31 @@ pub trait RecognizerBackend: Send + Sync + 'static {
     /// * `Ok(RecognitionOutcome)` - Final recognition result
     /// * `Err(String)` - Error (e.g., session not found)
     async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
+
+    /// Probe backend readiness.
+    ///
+    /// Returns [`BackendHealthStatus::Healthy`] if the backend can accept
+    /// sessions, or [`BackendHealthStatus::Unavailable`] with a reason if not.
+    ///
+    /// The default implementation returns `Healthy`, so mock backends inherit
+    /// it with no changes.
+    async fn health_check(&self) -> BackendHealthStatus {
+        BackendHealthStatus::Healthy
+    }
+}
+
+/// Resolve the Vosk model directory path.
+///
+/// Returns the resolved path as a `String`. If the configured path is absolute
+/// or already exists relative to the CWD it is used directly; otherwise it is
+/// joined with `workspace_path`.
+pub fn resolve_model_path(workspace_path: &std::path::Path) -> String {
+    let model_rel = crate::config_registry::resolve_vosk_model_path();
+    if std::path::Path::new(&model_rel).is_absolute() || std::path::Path::new(&model_rel).exists() {
+        model_rel
+    } else {
+        workspace_path.join(&model_rel).to_string_lossy().to_string()
+    }
 }
 
 /// Create the default speech recognition backend.
@@ -303,12 +338,7 @@ pub trait RecognizerBackend: Send + Sync + 'static {
 /// using the resolved model path. Without the feature, creates the same `VoskInProcess`
 /// which has a built-in stub worker that returns `RecognitionOutcome::Unknown`.
 pub fn create_default_backend(workspace_path: &std::path::Path) -> Box<dyn RecognizerBackend> {
-    let model_rel = crate::config_registry::resolve_vosk_model_path();
-    let model_path = if std::path::Path::new(&model_rel).is_absolute() || std::path::Path::new(&model_rel).exists() {
-        model_rel
-    } else {
-        workspace_path.join(&model_rel).to_string_lossy().to_string()
-    };
+    let model_path = resolve_model_path(workspace_path);
     Box::new(worker::VoskInProcess::new(model_path))
 }
 

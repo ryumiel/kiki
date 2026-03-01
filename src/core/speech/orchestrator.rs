@@ -120,6 +120,11 @@ impl RecognitionOrchestrator {
         self.universal_resolver.recipient_resolver()
     }
 
+    /// Probe the underlying recognition backend for readiness.
+    pub async fn check_backend_health(&self) -> super::BackendHealthStatus {
+        self.backend.health_check().await
+    }
+
     /// Start a PTT recognition session in the given mode.
     ///
     /// - [`SessionMode::PerClass`] – per-class grammar, no recipient resolution.

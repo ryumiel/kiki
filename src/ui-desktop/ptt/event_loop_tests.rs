@@ -554,11 +554,12 @@ async fn test_ptt_press_audio_start_fails() {
     let (ctx, handles) = make_test_context();
     let mut partials_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut ptt_session_state: Option<PttSessionState> = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Configure the mock to fail on start()
     handles.audio_source.set_start_should_fail(true);
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
 
     // Assert: audio_capture_failed event was emitted
     let events = handles.event_sink.events();
@@ -596,12 +597,13 @@ async fn test_audio_capture_failed_has_correct_payload() {
     let (ctx, handles) = make_test_context();
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Set a specific error message
     *handles.audio_source.start_error_msg.lock() = "WASAPI device not found".to_string();
     handles.audio_source.set_start_should_fail(true);
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
 
     let events = handles.event_sink.events();
     assert!(!events.is_empty());
@@ -632,10 +634,11 @@ async fn test_no_listener_on_frequency() {
     let (ctx, handles) = make_test_context();
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Audio capture is not running — it will be started by press handler.
     // WorldModel is default (no comms) → no listener on frequency.
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
 
     // Assert: "No listener" overlay was emitted
     let events = handles.event_sink.events();
@@ -669,6 +672,8 @@ async fn test_ptt_release_without_prior_press() {
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
     let mut ptt_session_state: Option<PttSessionState> = None;
+    #[allow(unused_variables)]
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Should not panic
     handle_ptt_released(
@@ -700,8 +705,9 @@ async fn test_tx4_system_agent_press() {
     let (ctx, handles) = make_test_context();
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
 
     // TX4 should not trigger "No listener" overlay — it always has one
     let events = handles.event_sink.events();
@@ -749,9 +755,10 @@ async fn test_tx1_press_release_round_trip() {
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Press
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
     assert!(ptt_session_state.is_some(), "session should be active after press");
 
     // Release
@@ -805,9 +812,10 @@ async fn test_event_ordering() {
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // TX1 with Jester comms data gives us a valid session
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
     handle_ptt_released(
         &ctx,
         &dispatcher,
@@ -855,9 +863,10 @@ async fn test_rapid_press_release_press() {
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // First cycle — TX1 with Jester comms data
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
     handle_ptt_released(
         &ctx,
         &dispatcher,
@@ -873,7 +882,7 @@ async fn test_rapid_press_release_press() {
     let first_cycle_event_count = handles.event_sink.events().len();
 
     // Second cycle — should start cleanly
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
 
     assert!(
         ptt_session_state.is_some(),
@@ -898,9 +907,10 @@ async fn test_bridge_ws_not_connected() {
     setup_comms_for_jester(&ctx).await;
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // TX1 with Jester comms data — no WS connection needed
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
 
     // Session should start even without WS
     assert!(
@@ -925,6 +935,7 @@ async fn test_session_owner_guard_rejects_press() {
     let (ctx, handles) = make_test_context();
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Lock session to a test owner
     {
@@ -932,7 +943,7 @@ async fn test_session_owner_guard_rejects_press() {
         *owner = SessionOwner::Test(naval_aviation_core::speech::RecipientClass::Carrier);
     }
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
 
     // No events should be emitted — press was rejected
     let events = handles.event_sink.events();
@@ -953,6 +964,7 @@ async fn test_audio_already_running_skips_start() {
     setup_comms_for_jester(&ctx).await;
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Pre-set audio as running
     handles.audio_source.set_running(true);
@@ -960,7 +972,7 @@ async fn test_audio_already_running_skips_start() {
     handles.audio_source.set_start_should_fail(true);
 
     // TX1 with Jester comms data — audio already running, start() should be skipped
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
 
     // Should succeed because start() was never called (audio already running)
     let events = handles.event_sink.events();
@@ -985,6 +997,7 @@ async fn test_audio_already_running_skips_start() {
 async fn test_press_clears_stale_partials_task() {
     let (ctx, _handles) = make_test_context();
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Create a stale partials task (a trivial tasks that never completes)
     let stale_handle = tokio::spawn(async {
@@ -993,7 +1006,7 @@ async fn test_press_clears_stale_partials_task() {
     let mut partials_task: Option<tokio::task::JoinHandle<()>> = Some(stale_handle);
 
     // Press should abort the stale task
-    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
 
     // The old stale task handle should have been replaced (taken + aborted).
     // A new partials task may or may not exist depending on session outcome,
@@ -1010,12 +1023,13 @@ async fn test_active_tx_lifecycle() {
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Initially None
     assert_eq!(*ctx.active_tx_tx.borrow(), ActiveTx::None);
 
     // TX4 press — ActiveTx for TX4 is None (system agent, not a radio)
-    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
     // TX4 maps to ActiveTx::None via active_tx_for_slot
     assert_eq!(*ctx.active_tx_tx.borrow(), ActiveTx::None);
 
@@ -1041,8 +1055,9 @@ async fn test_overlay_broadcast_receives_payloads() {
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX4, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
     handle_ptt_released(
         &ctx,
         &dispatcher,
@@ -1088,9 +1103,10 @@ async fn test_timeout_auto_finalization() {
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Press — starts Vosk session with 200ms timeout
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
     assert!(
         ptt_session_state.is_some(),
         "session should be active after press"
@@ -1162,8 +1178,9 @@ async fn test_ptt_press_outcome_error() {
     setup_comms_for_jester(&ctx).await;
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
 
     // The speech actor's press() returned PttPressOutcome::Error, so no session
     // should be started and no partials task spawned.
@@ -1216,6 +1233,54 @@ async fn test_ptt_press_outcome_error() {
     );
 }
 
+/// Rate limiter: second PTT error within 30 s must NOT produce additional
+/// overlay/SFX feedback.  The first press should emit overlay events; the
+/// second press (immediately after) should suppress them.
+#[tokio::test(flavor = "current_thread")]
+async fn test_ptt_error_rate_limiter_suppresses_second_feedback() {
+    let config = TestContextConfig {
+        backend: Box::new(FailableStubBackend::new(true)),
+        ..Default::default()
+    };
+    let (ctx, handles) = make_test_context_with_config(config);
+    setup_comms_for_jester(&ctx).await;
+    let mut partials_task = None;
+    let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
+
+    // First press — should emit overlay feedback.
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+
+    assert!(
+        last_error_feedback_at.is_some(),
+        "first error should set last_error_feedback_at"
+    );
+
+    let events_after_first = handles.event_sink.events();
+    let overlay_count_first = events_after_first
+        .iter()
+        .filter(|(ch, _)| ch == "overlay-trigger")
+        .count();
+    assert!(
+        overlay_count_first > 0,
+        "first error press should emit overlay feedback"
+    );
+
+    // Second press — within 30 s window, overlay should be suppressed.
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
+
+    let events_after_second = handles.event_sink.events();
+    let overlay_count_second = events_after_second
+        .iter()
+        .filter(|(ch, _)| ch == "overlay-trigger")
+        .count();
+
+    assert_eq!(
+        overlay_count_first, overlay_count_second,
+        "second error within 30 s should NOT emit additional overlay events (first: {overlay_count_first}, total: {overlay_count_second})"
+    );
+}
+
 // ── Plan #8: Blocked dispatch ───────────────────────────────────────────
 
 /// When the recognizer returns a `RecognitionOutcome::Intent` but the
@@ -1241,9 +1306,10 @@ async fn test_blocked_dispatch() {
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Press — starts Vosk session
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
     assert!(ptt_session_state.is_some(), "session should start");
 
     // Release — triggers dispatch with Intent outcome
@@ -1311,9 +1377,10 @@ async fn test_partials_stop_after_session_end() {
     let dispatcher = make_dispatcher(&ctx);
     let mut partials_task = None;
     let mut ptt_session_state = None;
+    let mut last_error_feedback_at: Option<std::time::Instant> = None;
 
     // Press — starts session + partials task
-    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state).await;
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
     assert!(ptt_session_state.is_some(), "session should start");
     assert!(partials_task.is_some(), "partials task should be spawned");
 

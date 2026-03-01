@@ -25,7 +25,7 @@ use naval_aviation_core::{
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use super::channel::{PttChannelContext, RecipientType};
 use super::{PttEvent, PttHandler, PttTxSlot};
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
@@ -58,6 +58,8 @@ pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
     let mut partials_task: Option<JoinHandle<()>> = None;
     // Tracks the active PTT session for begin/end event correlation.
     let mut ptt_session_state: Option<PttSessionState> = None;
+    // Rate-limits overlay + SFX on repeated PTT errors (30 s window).
+    let mut last_error_feedback_at: Option<Instant> = None;
 
     loop {
         let (event, drained_count, recv_wait) = {
@@ -97,7 +99,7 @@ pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
 
         match event {
             PttEvent::Pressed(channel) => {
-                handle_ptt_pressed(&ctx, channel, &mut partials_task, &mut ptt_session_state).await;
+                handle_ptt_pressed(&ctx, channel, &mut partials_task, &mut ptt_session_state, &mut last_error_feedback_at).await;
             }
             PttEvent::Released(channel) => {
                 handle_ptt_released(&ctx, &dispatcher, channel, &mut partials_task, &mut ptt_session_state).await;
@@ -108,7 +110,7 @@ pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
 
 // ── Press handling ──────────────────────────────────────────────────────────
 
-async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, partials_task: &mut Option<JoinHandle<()>>, ptt_session_state: &mut Option<PttSessionState>) {
+async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, partials_task: &mut Option<JoinHandle<()>>, ptt_session_state: &mut Option<PttSessionState>, last_error_feedback_at: &mut Option<Instant>) {
     // Abort any stale partials task from a previous session (guard against rapid press/press).
     if let Some(handle) = partials_task.take() {
         handle.abort();
@@ -337,6 +339,33 @@ async fn handle_ptt_pressed(ctx: &PttEventLoopContext, channel: PttTxSlot, parti
             }
             PttPressOutcome::Error(e) => {
                 log::warn!("[{}] Vosk start failed: {e}", utc_timestamp_ms());
+
+                // Rate-limit overlay + SFX to avoid VR spam
+                let now = Instant::now();
+                let should_feedback = last_error_feedback_at
+                    .is_none_or(|t| now.duration_since(t) > Duration::from_secs(30));
+
+                if should_feedback {
+                    *last_error_feedback_at = Some(now);
+
+                    let msg = format!("[Speech Error] {e}");
+
+                    // VR overlay (broadcast channel)
+                    let _ = ctx.overlay_tx.send(OverlayPayload::Subtitle {
+                        version: CONTRACT_VERSION.to_string(),
+                        text: msg.clone(),
+                        severity: Some(OverlaySeverity::Error),
+                        trace_id: None,
+                    });
+
+                    // Desktop overlay (Tauri frontend)
+                    ctx.event_sink.emit_overlay(&msg, Some(5_000));
+
+                    // Audible error tone
+                    if let Some(sfx) = ctx.sfx_bank.lock().get(SfxId::Error) {
+                        ctx.audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
+                    }
+                }
             }
         }
     }

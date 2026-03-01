@@ -1,4 +1,4 @@
-use crate::audio::{AudioCapture, AudioLane, AudioMixer, SfxBank};
+use crate::audio::{AudioCapture, AudioLane, AudioMixer, SfxBank, SfxId};
 use crate::bridge::stream::BridgeClient;
 use crate::ptt::PttHandler;
 use crate::settings;
@@ -54,6 +54,10 @@ pub(crate) struct RuntimeWiring {
     // SpeechHandle; keeping it here ensures the allocation survives.
     #[allow(dead_code)]
     grammar_manager: Arc<GrammarManager>,
+    /// Startup speech-engine error detected during `new()`. Read by
+    /// `wire_tauri()` to emit user-visible feedback once the AppHandle and
+    /// overlay channels are wired.
+    pub startup_speech_error: Option<String>,
 }
 
 impl RuntimeWiring {
@@ -161,6 +165,50 @@ impl RuntimeWiring {
             audio_rx_16k,
         ));
 
+        // ── 5a. Pre-flight filesystem check ─────────────────────────────
+        let model_path = naval_aviation_core::speech::resolve_model_path(&workspace_path);
+        let preflight_error = naval_aviation_core::speech::vosk_preflight::validate_vosk_prerequisites(&model_path).err();
+        if let Some(ref e) = preflight_error {
+            log::error!("[startup] Vosk pre-flight failed: {e}");
+        }
+
+        // ── 5b. FFI health probe ────────────────────────────────────────
+        let startup_speech_error = {
+            let health = rt.block_on(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    speech_handle.health_check(),
+                )
+                .await
+            });
+            match health {
+                Ok(Ok(naval_aviation_core::speech::BackendHealthStatus::Healthy)) => {
+                    // FFI succeeded — ignore any pre-flight advisory.
+                    None
+                }
+                Ok(Ok(naval_aviation_core::speech::BackendHealthStatus::Unavailable { reason })) => {
+                    if let Some(ref detail) = preflight_error {
+                        Some(format!("{reason} ({detail}). Restart the app to retry."))
+                    } else {
+                        Some(format!("{reason}. Restart the app to retry."))
+                    }
+                }
+                Ok(Err(e)) => {
+                    Some(format!("Speech actor failed to start: {e}"))
+                }
+                Err(_timeout) => {
+                    if let Some(ref detail) = preflight_error {
+                        Some(format!("Speech engine startup timed out (>5 s). Pre-flight: {detail}."))
+                    } else {
+                        Some("Speech engine startup timed out (>5 s). It may still be loading.".to_string())
+                    }
+                }
+            }
+        };
+        if let Some(ref e) = startup_speech_error {
+            log::error!("[startup] Speech engine unhealthy: {e}");
+        }
+
         let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone() as Arc<dyn crate::audio::AudioSource>)));
 
         // Wire chunk observer so bridge audio is forwarded to speech actor
@@ -216,6 +264,7 @@ impl RuntimeWiring {
             agent_status_tx,
             active_tx_tx,
             grammar_manager,
+            startup_speech_error,
         })
     }
 
@@ -270,6 +319,31 @@ impl RuntimeWiring {
                     }
                 }
             });
+        }
+
+        // ── Step 6: Emit startup speech error (after VR wiring) ─────────
+        if let Some(ref error) = self.startup_speech_error {
+            let msg = format!("[Speech Offline] {error}");
+
+            // Desktop overlay (Tauri frontend)
+            let event_sink: Arc<dyn crate::ux_events::UxEventSink> =
+                Arc::new(app.handle().clone());
+            event_sink.emit_overlay(&msg, Some(10_000));
+
+            // VR overlay (broadcast channel → VrOverlayHandle)
+            let _ = self.overlay_tx.send(naval_aviation_core::contracts::OverlayPayload::Subtitle {
+                version: naval_aviation_core::contracts::CONTRACT_VERSION.to_string(),
+                text: msg.clone(),
+                severity: Some(naval_aviation_core::contracts::OverlaySeverity::Error),
+                trace_id: None,
+            });
+
+            // Audible error tone
+            if let Some(sfx) = self.sfx_bank.lock().get(SfxId::Error) {
+                self.audio_mixer
+                    .lock()
+                    .play_oneshot(AudioLane::Sfx, sfx);
+            }
         }
 
         // Background WS connect
