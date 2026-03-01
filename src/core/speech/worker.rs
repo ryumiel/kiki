@@ -73,10 +73,15 @@ struct WorkerInner {
 // Public struct
 // ---------------------------------------------------------------------------
 
+// Type alias for readability
+type WorkerFactory =
+    Box<dyn Fn(&str) -> (mpsc::Sender<WorkerCommand>, JoinHandle<()>) + Send + Sync>;
+
 pub struct VoskInProcess {
     inner: Mutex<WorkerInner>,
     model_path: String,
     restart_state: Mutex<RestartState>,
+    worker_factory: WorkerFactory,
 }
 
 // ---------------------------------------------------------------------------
@@ -112,6 +117,27 @@ impl VoskInProcess {
             }),
             model_path,
             restart_state: Mutex::new(RestartState::new(3)),
+            worker_factory: Box::new(spawn_worker),
+        }
+    }
+
+    /// Test-only constructor: inject a custom worker factory and max restarts.
+    #[cfg(test)]
+    fn with_factory_and_max_restarts(
+        model_path: impl Into<String>,
+        factory: WorkerFactory,
+        max_restarts: u32,
+    ) -> Self {
+        let model_path = model_path.into();
+        let (sender, handle) = factory(&model_path);
+        Self {
+            inner: Mutex::new(WorkerInner {
+                sender,
+                worker: Some(handle),
+            }),
+            model_path,
+            restart_state: Mutex::new(RestartState::new(max_restarts)),
+            worker_factory: factory,
         }
     }
 
@@ -129,19 +155,31 @@ impl VoskInProcess {
         }
         state.record_restart();
         let attempt = state.restart_count();
-        // Hold restart_state lock across inner lock to prevent TOCTOU double-spawn.
-        // Lock ordering is always restart_state -> inner, so no deadlock risk.
 
-        tracing::warn!(attempt, max = 3, "Restarting Vosk worker");
+        tracing::warn!(attempt, max = state.max_restarts(), "Restarting Vosk worker");
 
+        // Lock ordering: restart_state → inner (documented, prevents TOCTOU double-spawn).
+        // NOTE: handle.join() below blocks while holding both locks. This is safe because
+        // all callers are serialized by the actor's single-threaded runtime. If VoskInProcess
+        // is ever used outside the actor pattern, this could cause surprising latency.
         let mut inner = self.inner.lock();
 
-        // Join the dead thread to avoid leaking OS resources.
+        // Gracefully stop the current worker before joining. In production this is
+        // typically a no-op (channel already closed because the worker died), but it
+        // prevents test deadlocks where the stub worker is still alive and blocking
+        // on recv().
+        let _ = inner.sender.try_send(WorkerCommand::Shutdown);
+
         if let Some(handle) = inner.worker.take() {
             let _ = handle.join();
         }
 
-        let (new_sender, new_handle) = spawn_worker(&self.model_path);
+        // NOTE: If the factory panics (e.g., thread::spawn fails due to OS resource
+        // exhaustion), record_restart() has already incremented the counter. With
+        // parking_lot::Mutex, the mutex is NOT poisoned on panic. This means the
+        // circuit breaker budget is silently consumed. This is accepted risk — factory
+        // panics indicate resource exhaustion where rolling back the counter won't help.
+        let (new_sender, new_handle) = (self.worker_factory)(&self.model_path);
         inner.sender = new_sender.clone();
         inner.worker = Some(new_handle);
 
@@ -546,6 +584,8 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, _model_path: S
 mod tests {
     use super::*;
     use crate::core::speech::RecipientClass;
+    use std::sync::atomic::AtomicU32;
+    use std::sync::Arc;
 
     fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
@@ -553,6 +593,66 @@ mod tests {
             .build()
             .expect("failed to build test runtime")
             .block_on(future)
+    }
+
+    // -----------------------------------------------------------------------
+    // Test helper factories (no Vosk DLL needed)
+    // -----------------------------------------------------------------------
+
+    /// Create a factory that spawns a minimal worker thread which immediately
+    /// runs a stub event loop (reads commands from the channel until Shutdown
+    /// or channel close). This simulates a healthy worker without any Vosk.
+    fn stub_factory() -> WorkerFactory {
+        Box::new(|_model_path: &str| {
+            let (sender, mut receiver) = mpsc::channel::<WorkerCommand>(32);
+            let handle = std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    while let Some(cmd) = receiver.recv().await {
+                        match cmd {
+                            WorkerCommand::Shutdown => break,
+                            WorkerCommand::HealthCheck { reply } => {
+                                let _ = reply.send(BackendHealthStatus::Healthy);
+                            }
+                            WorkerCommand::StartSession { reply, config } => {
+                                let _ = config;
+                                let _ = reply.send(Ok(SessionHandle::new(1)));
+                            }
+                            WorkerCommand::EndSession { reply, .. } => {
+                                let _ = reply.send(RecognitionOutcome::Unknown {
+                                    raw_text: "stub".into(),
+                                });
+                            }
+                            _ => {} // other commands: silently consume
+                        }
+                    }
+                });
+            });
+            (sender, handle)
+        })
+    }
+
+    /// Create a factory whose worker thread immediately exits (drops receiver),
+    /// simulating a crashed worker. Each call produces a new dead worker.
+    fn dead_factory() -> WorkerFactory {
+        Box::new(|_model_path: &str| {
+            let (sender, _receiver) = mpsc::channel::<WorkerCommand>(1);
+            // Receiver is dropped → sender.send() will fail immediately.
+            let handle = std::thread::spawn(|| {});
+            (sender, handle)
+        })
+    }
+
+    /// Helper: replace the inner sender with a dead channel to simulate worker crash.
+    fn kill_inner_channel(backend: &VoskInProcess) {
+        let (dead_tx, _) = mpsc::channel::<WorkerCommand>(1);
+        let mut inner = backend.inner.lock();
+        inner.sender = dead_tx;
+        // Take the worker handle so try_restart's join() doesn't block forever.
+        inner.worker.take();
     }
 
     #[cfg(not(feature = "vosk-recognition"))]
@@ -756,5 +856,134 @@ mod tests {
                 panic!("stub backend should report Unavailable, not Healthy")
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 2: Circuit breaker integration tests (no Vosk DLL)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn try_restart_succeeds_when_circuit_closed() {
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 3);
+        // Simulate worker death by replacing inner with a dead channel
+        kill_inner_channel(&backend);
+        let result = backend.try_restart();
+        assert!(result.is_ok(), "restart should succeed: {:?}", result.err());
+    }
+
+    #[test]
+    fn try_restart_fails_when_circuit_open() {
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 1);
+        // Exhaust the single restart
+        let _ = backend.try_restart();
+        // Second attempt should fail
+        let result = backend.try_restart();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("circuit breaker open"));
+    }
+
+    #[test]
+    fn try_restart_respects_max_restarts() {
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 3);
+        for i in 0..3 {
+            let result = backend.try_restart();
+            assert!(result.is_ok(), "restart {i} should succeed");
+        }
+        let result = backend.try_restart();
+        assert!(result.is_err(), "4th restart should fail");
+        assert!(result.unwrap_err().contains("3 of 3"));
+    }
+
+    #[test]
+    fn try_restart_replaces_sender() {
+        let call_count = Arc::new(AtomicU32::new(0));
+        let cc = call_count.clone();
+        let factory: WorkerFactory = Box::new(move |_mp: &str| {
+            cc.fetch_add(1, Ordering::SeqCst);
+            let (sender, mut receiver) = mpsc::channel::<WorkerCommand>(1);
+            let handle = std::thread::spawn(move || {
+                // Drain the channel so Shutdown doesn't block
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    while let Some(cmd) = receiver.recv().await {
+                        if matches!(cmd, WorkerCommand::Shutdown) {
+                            break;
+                        }
+                    }
+                });
+            });
+            (sender, handle)
+        });
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", factory, 5);
+        let _ = backend.try_restart();
+        let _ = backend.try_restart();
+        assert_eq!(call_count.load(Ordering::SeqCst), 3); // 1 initial + 2 restarts
+    }
+
+    #[test]
+    fn restart_on_dead_worker_recovers() {
+        // Build with stub_factory, kill the worker, verify health_check recovers.
+        // This tests the full send → fail → try_restart → retry → succeed path.
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 3);
+        kill_inner_channel(&backend);
+        // Now a send will fail, triggering try_restart which uses stub_factory
+        let result = block_on(backend.health_check());
+        match result {
+            BackendHealthStatus::Healthy => {} // recovered via restart
+            other => panic!("expected Healthy after restart, got: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn restart_on_dead_worker_with_circuit_open_returns_error() {
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", dead_factory(), 1);
+        // dead_factory drops the receiver immediately, so first send fails.
+        // try_restart spawns another dead worker (max=1 → succeeds, consumes 1 restart).
+        // Retry send also fails → returns "worker offline after restart".
+        let result = block_on(backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::ATC,
+            session_id: "test".to_string(),
+            grammar_json: "[\"[unk]\"]".to_string(),
+        }));
+        assert!(result.is_err());
+    }
+
+    /// Defensive test: verifies that the Mutex serializes concurrent restart
+    /// attempts correctly. In the production architecture, all calls to
+    /// VoskInProcess are serialized by the actor's single-threaded runtime,
+    /// so true concurrent restarts cannot occur. This test validates the
+    /// Mutex contract, not a production scenario.
+    #[test]
+    fn restart_serialization_via_lock_is_correct() {
+        let backend = Arc::new(
+            VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 3),
+        );
+        let mut handles = vec![];
+        for _ in 0..5 {
+            let b = backend.clone();
+            handles.push(std::thread::spawn(move || b.try_restart()));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let successes = results.iter().filter(|r| r.is_ok()).count();
+        let failures = results.iter().filter(|r| r.is_err()).count();
+        // Exactly 3 should succeed (max_restarts=3), remaining 2 fail
+        assert_eq!(successes, 3);
+        assert_eq!(failures, 2);
+    }
+
+    /// Verify that dropping VoskInProcess after restarts sends Shutdown to
+    /// the final worker and joins cleanly.
+    #[test]
+    fn drop_after_restart_shuts_down_final_worker() {
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 3);
+        // Perform a restart
+        let _ = backend.try_restart();
+        // Drop should send Shutdown to the current (restarted) worker and join.
+        // If this test hangs, the Drop impl has a deadlock with the restarted worker.
+        drop(backend);
+        // If we reach here, Drop completed successfully.
     }
 }
