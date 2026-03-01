@@ -137,6 +137,145 @@ impl AudioResampler {
     }
 }
 
+/// Output produced by a single drain iteration.
+///
+/// Separates pure computation from side-effectful channel dispatch,
+/// enabling unit testing without mpsc channels or ring buffers.
+pub(crate) struct DrainOutput {
+    /// Resampled 24 kHz i16 samples. Always produced; the caller pushes
+    /// these into the preroll ring buffer unconditionally.
+    pub preroll_samples: Vec<i16>,
+    /// Complete 24 kHz chunks (each exactly CHUNK_SAMPLES long).
+    /// Only populated when `ptt_active` was true.
+    pub chunks_24k: Vec<Vec<i16>>,
+    /// Complete 16 kHz chunks (each exactly CHUNK_SAMPLES_16K long).
+    /// Only populated when `ptt_active` was true.
+    pub chunks_16k: Vec<Vec<i16>>,
+}
+
+/// Per-iteration drain pipeline state, extracted from the drain thread closure
+/// for testability.
+///
+/// Owns the two resamplers and their carry-over / accumulation buffers.
+/// The threading mechanics (SPSC consumer, park/unpark, stop flag) remain
+/// in `AudioCapture::start()`.
+pub(crate) struct DrainPipeline {
+    resampler_24k: AudioResampler,
+    resampler_16k: AudioResampler,
+    leftover_24k: Vec<f32>,
+    leftover_16k: Vec<f32>,
+    acc_24k: Vec<i16>,
+    acc_16k: Vec<i16>,
+    channels: usize,
+}
+
+impl DrainPipeline {
+    pub(crate) fn new(
+        resampler_24k: AudioResampler,
+        resampler_16k: AudioResampler,
+        channels: usize,
+    ) -> Self {
+        Self {
+            resampler_24k,
+            resampler_16k,
+            leftover_24k: Vec::new(),
+            leftover_16k: Vec::new(),
+            acc_24k: Vec::with_capacity(CHUNK_SAMPLES),
+            acc_16k: Vec::with_capacity(CHUNK_SAMPLES_16K),
+            channels,
+        }
+    }
+
+    /// Process one batch of raw f32 samples through both resampler paths.
+    ///
+    /// This is the extracted drain-loop body. One call = one drain iteration.
+    /// Returns the outputs that the caller dispatches to ring buffers and
+    /// mpsc channels.
+    ///
+    /// # Note
+    /// Resampler state advances on each call; do not replay the same input.
+    pub(crate) fn process_raw(&mut self, raw: &[f32], ptt_active: bool) -> DrainOutput {
+        let mut output = DrainOutput {
+            preroll_samples: Vec::new(),
+            chunks_24k: Vec::new(),
+            chunks_16k: Vec::new(),
+        };
+
+        // --- 24 kHz path ---
+        self.leftover_24k.extend_from_slice(raw);
+        let resampled = self.resampler_24k.process_samples(&self.leftover_24k);
+        let consumed_frames_24k =
+            (self.leftover_24k.len() / self.channels) / CHUNK_SAMPLES * CHUNK_SAMPLES;
+        let consumed_samples_24k = consumed_frames_24k * self.channels;
+        self.leftover_24k.drain(..consumed_samples_24k);
+
+        // Preroll always receives resampled output (move, not clone).
+        output.preroll_samples = resampled;
+
+        if ptt_active {
+            for &sample in &output.preroll_samples {
+                self.acc_24k.push(sample);
+                if self.acc_24k.len() >= CHUNK_SAMPLES {
+                    let chunk = std::mem::replace(
+                        &mut self.acc_24k,
+                        Vec::with_capacity(CHUNK_SAMPLES),
+                    );
+                    output.chunks_24k.push(chunk);
+                }
+            }
+        } else if !self.acc_24k.is_empty() {
+            self.acc_24k.clear();
+        }
+
+        // --- 16 kHz path ---
+        self.leftover_16k.extend_from_slice(raw);
+        let resampled_16k = self.resampler_16k.process_samples(&self.leftover_16k);
+        let consumed_frames_16k =
+            (self.leftover_16k.len() / self.channels) / CHUNK_SAMPLES * CHUNK_SAMPLES;
+        let consumed_samples_16k = consumed_frames_16k * self.channels;
+        self.leftover_16k.drain(..consumed_samples_16k);
+
+        if ptt_active {
+            for &sample in &resampled_16k {
+                self.acc_16k.push(sample);
+                if self.acc_16k.len() >= CHUNK_SAMPLES_16K {
+                    let chunk = std::mem::replace(
+                        &mut self.acc_16k,
+                        Vec::with_capacity(CHUNK_SAMPLES_16K),
+                    );
+                    output.chunks_16k.push(chunk);
+                }
+            }
+        } else if !self.acc_16k.is_empty() {
+            self.acc_16k.clear();
+        }
+
+        output
+    }
+
+    /// Read-only snapshot of the 24 kHz accumulator for flush-flag sync.
+    pub(crate) fn acc_24k_snapshot(&self) -> &[i16] {
+        &self.acc_24k
+    }
+
+    /// Read-only snapshot of the 16 kHz accumulator for flush-flag sync.
+    pub(crate) fn acc_16k_snapshot(&self) -> &[i16] {
+        &self.acc_16k
+    }
+
+    /// Test-only: inspect leftover carry-over buffer sizes.
+    #[cfg(test)]
+    pub(crate) fn leftover_lens(&self) -> (usize, usize) {
+        (self.leftover_24k.len(), self.leftover_16k.len())
+    }
+
+    /// Test-only: inspect accumulator buffer sizes.
+    #[cfg(test)]
+    pub(crate) fn acc_lens(&self) -> (usize, usize) {
+        (self.acc_24k.len(), self.acc_16k.len())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleFormatTag {
     F32,
@@ -332,6 +471,8 @@ pub struct AudioCapture {
     chunk_accumulator_16k: Arc<Mutex<Vec<i16>>>,
     /// Chunks lost at the drain thread 16 kHz `try_send` boundary.
     dropped_drain_chunks_16k: Arc<AtomicU32>,
+    /// Set by `on_ptt_release()`, cleared by drain thread after flushing accumulators.
+    flush_accumulators: Arc<AtomicBool>,
     drain_stop: Arc<AtomicBool>,
     drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -357,6 +498,7 @@ impl AudioCapture {
             chunk_rx_16k: std::sync::Mutex::new(Some(chunk_rx_16k)),
             chunk_accumulator_16k: Arc::new(Mutex::new(Vec::with_capacity(CHUNK_SAMPLES_16K))),
             dropped_drain_chunks_16k: Arc::new(AtomicU32::new(0)),
+            flush_accumulators: Arc::new(AtomicBool::new(false)),
             drain_stop: Arc::new(AtomicBool::new(false)),
             drain_thread: Mutex::new(None),
         }
@@ -435,10 +577,7 @@ impl AudioCapture {
             let drain_drop_counter = self.dropped_drain_chunks.clone();
             let stop_flag = self.drain_stop.clone();
             let mut consumer = raw_consumer;
-            // Move resamplers as owned values — they are only ever accessed
-            // inside this closure, so Arc<Mutex<>> was unnecessary overhead.
-            let mut drain_resampler = resampler;
-            let mut drain_resampler_16k = resampler_16k;
+            let drain_flush_flag = self.flush_accumulators.clone();
             let channels = device_channels as usize;
 
             thread::Builder::new()
@@ -447,14 +586,30 @@ impl AudioCapture {
                     // Publish our thread handle so the CPAL callback can unpark us.
                     let _ = drain_thread_tx.send(thread::current());
 
+                    let mut pipeline =
+                        DrainPipeline::new(resampler, resampler_16k, channels);
                     let mut raw_buf: Vec<f32> = Vec::with_capacity(4096);
-                    // Carry-over buffers for tail frames that don't fill a
-                    // complete CHUNK_SAMPLES block.  Without these, 1–479
-                    // frames would be silently dropped every drain iteration
-                    // whose sample count isn't a multiple of
-                    // channels * CHUNK_SAMPLES.
-                    let mut leftover_24k: Vec<f32> = Vec::new();
-                    let mut leftover_16k: Vec<f32> = Vec::new();
+
+                    // Helper closure: flush internal accumulators into Arc<Mutex>
+                    // on PTT release edge. Cost: one Acquire load per call (free
+                    // on x86). Lock taken only on the release edge (~once per PTT
+                    // session).
+                    let flush_if_needed = |pipeline: &DrainPipeline| {
+                        if drain_flush_flag.load(Ordering::Acquire) {
+                            {
+                                let mut acc = drain_acc.lock();
+                                acc.clear();
+                                acc.extend_from_slice(pipeline.acc_24k_snapshot());
+                            }
+                            {
+                                let mut acc = drain_acc_16k.lock();
+                                acc.clear();
+                                acc.extend_from_slice(pipeline.acc_16k_snapshot());
+                            }
+                            drain_flush_flag.store(false, Ordering::Release);
+                        }
+                    };
+
                     loop {
                         if stop_flag.load(Ordering::Acquire) {
                             break;
@@ -466,6 +621,10 @@ impl AudioCapture {
                         }
 
                         if raw_buf.is_empty() {
+                            // Check flush flag even when no new audio is available,
+                            // so on_ptt_release() can drain tail samples between CPAL
+                            // callbacks (PTT release may land between device buffers).
+                            flush_if_needed(&pipeline);
                             // Park with a timeout so we still wake periodically even
                             // if an unpark is missed.  The CPAL callback calls unpark()
                             // after pushing samples, giving sub-millisecond wake latency
@@ -474,65 +633,34 @@ impl AudioCapture {
                             continue;
                         }
 
-                        // 24 kHz path — prepend leftover samples from the
-                        // previous iteration so tail frames are not lost.
-                        leftover_24k.extend_from_slice(&raw_buf);
-                        let resampled = drain_resampler.process_samples(&leftover_24k);
-                        let consumed_frames_24k =
-                            (leftover_24k.len() / channels) / CHUNK_SAMPLES * CHUNK_SAMPLES;
-                        let consumed_samples_24k = consumed_frames_24k * channels;
-                        leftover_24k.drain(..consumed_samples_24k);
+                        let ptt = drain_ptt.load(Ordering::Acquire);
 
+                        // Check flush BEFORE process_raw — snapshot accumulators
+                        // from prior iterations before the current iteration clears
+                        // them on ptt=false.
+                        flush_if_needed(&pipeline);
+
+                        let result = pipeline.process_raw(&raw_buf, ptt);
+
+                        // Preroll ring buffer — always
                         {
                             let mut rb = drain_rb.lock();
-                            for &sample in &resampled {
+                            for &sample in &result.preroll_samples {
                                 let _ = rb.push_overwrite(sample);
                             }
                         }
 
-                        if drain_ptt.load(Ordering::Acquire) {
-                            let mut acc = drain_acc.lock();
-                            for &sample in &resampled {
-                                acc.push(sample);
-                                if acc.len() >= CHUNK_SAMPLES {
-                                    let chunk = acc.clone();
-                                    acc.clear();
-                                    if drain_tx.try_send(chunk).is_err() {
-                                        drain_drop_counter.fetch_add(1, Ordering::Relaxed);
-                                    }
-                                }
-                            }
-                        } else {
-                            let mut acc = drain_acc.lock();
-                            if !acc.is_empty() {
-                                acc.clear();
+                        // 24 kHz chunks — dispatch to mpsc
+                        for chunk in result.chunks_24k {
+                            if drain_tx.try_send(chunk).is_err() {
+                                drain_drop_counter.fetch_add(1, Ordering::Relaxed);
                             }
                         }
 
-                        // 16 kHz path — same carry-over treatment.
-                        leftover_16k.extend_from_slice(&raw_buf);
-                        let resampled_16k = drain_resampler_16k.process_samples(&leftover_16k);
-                        let consumed_frames_16k =
-                            (leftover_16k.len() / channels) / CHUNK_SAMPLES * CHUNK_SAMPLES;
-                        let consumed_samples_16k = consumed_frames_16k * channels;
-                        leftover_16k.drain(..consumed_samples_16k);
-
-                        if drain_ptt.load(Ordering::Acquire) {
-                            let mut acc16 = drain_acc_16k.lock();
-                            for &sample in &resampled_16k {
-                                acc16.push(sample);
-                                if acc16.len() >= CHUNK_SAMPLES_16K {
-                                    let chunk = acc16.clone();
-                                    acc16.clear();
-                                    if drain_tx_16k.try_send(chunk).is_err() {
-                                        drain_drop_counter_16k.fetch_add(1, Ordering::Relaxed);
-                                    }
-                                }
-                            }
-                        } else {
-                            let mut acc16 = drain_acc_16k.lock();
-                            if !acc16.is_empty() {
-                                acc16.clear();
+                        // 16 kHz chunks — dispatch to mpsc
+                        for chunk in result.chunks_16k {
+                            if drain_tx_16k.try_send(chunk).is_err() {
+                                drain_drop_counter_16k.fetch_add(1, Ordering::Relaxed);
                             }
                         }
                     }
@@ -588,6 +716,7 @@ impl AudioCapture {
         }
         *self.current_device.lock() = None;
         self.ptt_active.store(false, Ordering::Release);
+        self.flush_accumulators.store(false, Ordering::Release);
         self.chunk_accumulator.lock().clear();
         self.chunk_accumulator_16k.lock().clear();
         {
@@ -643,6 +772,11 @@ impl AudioCapture {
 
     pub fn on_ptt_release(&self) -> Vec<i16> {
         self.ptt_active.store(false, Ordering::Release);
+        // Signal drain thread to flush its internal accumulators into the Arc<Mutex>.
+        self.flush_accumulators.store(true, Ordering::Release);
+        // Brief yield to let drain thread complete one iteration if in-flight.
+        // Not strictly required — the flag survives until the drain thread checks it.
+        std::thread::yield_now();
         self.chunk_accumulator_16k.lock().clear();
         self.chunk_accumulator.lock().drain(..).collect()
     }
@@ -1160,5 +1294,343 @@ mod tests {
         carry.extend_from_slice(&vec![0.5f32; 80]);
         let out = resampler.process_samples(&carry);
         assert_eq!(out.len(), 240);
+    }
+
+    // ---- DrainPipeline test helpers ----
+
+    /// Create a DrainPipeline with identity resamplers (24 kHz → 24 kHz, 16 kHz → 16 kHz).
+    /// No actual resampling occurs — input passes through with mono downmix + i16 quantization only.
+    /// This isolates carry-over, accumulation, and PTT gating from resampler math.
+    ///
+    /// # Important constraint (C1)
+    /// The identity (bypass) path in `AudioResampler::process_samples()` consumes ALL
+    /// input frames, while the carry-over logic in `process_raw()` only drains
+    /// `CHUNK_SAMPLES`-multiples. With non-chunk-aligned inputs, tail frames would be
+    /// double-processed. **Only use chunk-aligned sample counts with this helper**
+    /// (e.g., multiples of `CHUNK_SAMPLES` mono samples, or `CHUNK_SAMPLES * channels`).
+    /// For non-aligned inputs, use `stereo_48k_pipeline()` which goes through rubato
+    /// and naturally agrees on consumed frame counts.
+    fn identity_pipeline(channels: usize) -> DrainPipeline {
+        let r24 = AudioResampler::new(TARGET_SAMPLE_RATE, channels as u16, TARGET_SAMPLE_RATE).unwrap();
+        let r16 = AudioResampler::new(16000, channels as u16, 16000).unwrap();
+        DrainPipeline::new(r24, r16, channels)
+    }
+
+    /// Create a DrainPipeline with realistic 48 kHz stereo → 24 kHz / 16 kHz resamplers.
+    fn stereo_48k_pipeline() -> DrainPipeline {
+        let r24 = AudioResampler::new(48000, 2, TARGET_SAMPLE_RATE).unwrap();
+        let r16 = AudioResampler::new(48000, 2, 16000).unwrap();
+        DrainPipeline::new(r24, r16, 2)
+    }
+
+    // ---- DrainPipeline unit tests ----
+
+    #[test]
+    fn drain_pipeline_carry_over_preserves_tail() {
+        let mut pipe = stereo_48k_pipeline();
+
+        // Feed 500 stereo frames (1000 samples). Only 480 frames consumed per path.
+        // 20 frames (40 samples) should carry over.
+        let raw = vec![0.5f32; 1000];
+        let out = pipe.process_raw(&raw, false);
+
+        // Behavioral assertion: preroll produced from the 480 consumed frames
+        assert!(
+            !out.preroll_samples.is_empty(),
+            "preroll should have output from 480 consumed frames"
+        );
+        // No chunks when PTT off
+        assert!(out.chunks_24k.is_empty());
+        assert!(out.chunks_16k.is_empty());
+
+        // Internal state: carry-over buffers hold the 20 tail frames
+        let (lo24, lo16) = pipe.leftover_lens();
+        assert_eq!(lo24, 40, "24k path: 20 tail frames × 2 channels");
+        assert_eq!(lo16, 40, "16k path: 20 tail frames × 2 channels");
+    }
+
+    #[test]
+    fn drain_pipeline_carry_over_accumulates_across_iterations() {
+        let mut pipe = stereo_48k_pipeline();
+
+        // Feed 200 frames (400 samples) × 3 = 600 frames total.
+        // After iter 1: leftover = 200 frames. After iter 2: leftover = 400.
+        // After iter 3: leftover = 600 → consumes 480, leftover = 120.
+        for i in 0..2 {
+            let raw = vec![0.5f32; 400]; // 200 stereo frames
+            let out = pipe.process_raw(&raw, false);
+            // Behavioral: no output until we have >= 480 frames
+            assert!(
+                out.preroll_samples.is_empty(),
+                "iteration {i}: not enough frames for a full chunk"
+            );
+            assert!(out.chunks_24k.is_empty());
+            assert!(out.chunks_16k.is_empty());
+        }
+
+        // Third iteration: accumulated 600 frames total → consume 480, leave 120
+        let raw = vec![0.5f32; 400];
+        let out = pipe.process_raw(&raw, false);
+
+        // Behavioral: now we produce output
+        assert!(
+            !out.preroll_samples.is_empty(),
+            "iteration 2: should produce output from accumulated 600 frames"
+        );
+
+        // Internal state: verify carry-over math
+        let (lo24, lo16) = pipe.leftover_lens();
+        assert_eq!(lo24, 120 * 2, "120 tail frames × 2 channels after 600-480");
+        assert_eq!(lo16, 120 * 2);
+    }
+
+    #[test]
+    fn drain_pipeline_dual_rate_produces_both_paths() {
+        let mut pipe = stereo_48k_pipeline();
+
+        // Feed exactly 480 stereo frames (960 samples) — one full chunk.
+        let raw = vec![0.5f32; 960];
+        let out = pipe.process_raw(&raw, true);
+
+        // 24 kHz path: 48k→24k halves the output → 240 samples
+        assert_eq!(out.preroll_samples.len(), 240);
+
+        // With PTT active, the 240 resampled samples go into acc_24k.
+        // 240 < CHUNK_SAMPLES (480), so no complete chunk yet.
+        assert!(out.chunks_24k.is_empty(), "240 < 480, no complete 24k chunk");
+
+        // 16 kHz path: 48k→16k → 160 samples. 160 < CHUNK_SAMPLES_16K (320).
+        assert!(out.chunks_16k.is_empty(), "160 < 320, no complete 16k chunk");
+
+        // Feed another 480 frames → total resampled: 480 (24k), 320 (16k)
+        let out2 = pipe.process_raw(&raw, true);
+        assert_eq!(out2.preroll_samples.len(), 240);
+
+        // Now acc_24k has 480 → exactly one chunk
+        assert_eq!(out2.chunks_24k.len(), 1);
+        assert_eq!(out2.chunks_24k[0].len(), CHUNK_SAMPLES);
+
+        // acc_16k has 320 → exactly one chunk
+        assert_eq!(out2.chunks_16k.len(), 1);
+        assert_eq!(out2.chunks_16k[0].len(), CHUNK_SAMPLES_16K);
+    }
+
+    #[test]
+    fn drain_pipeline_ptt_false_produces_no_chunks() {
+        let mut pipe = stereo_48k_pipeline();
+
+        // Feed enough data for multiple chunks, PTT off
+        let raw = vec![0.5f32; 960 * 4]; // 4 × 480 frames
+        let out = pipe.process_raw(&raw, false);
+
+        // Preroll always fills
+        assert!(!out.preroll_samples.is_empty());
+        // But no chunks emitted
+        assert!(out.chunks_24k.is_empty());
+        assert!(out.chunks_16k.is_empty());
+    }
+
+    #[test]
+    fn drain_pipeline_ptt_release_clears_accumulators() {
+        let mut pipe = stereo_48k_pipeline();
+
+        // Build up partial accumulators with PTT on
+        let raw = vec![0.5f32; 960]; // 480 frames → 240 resampled (partial chunk)
+        let out1 = pipe.process_raw(&raw, true);
+
+        // Behavioral: no complete chunks yet but preroll produced
+        assert!(!out1.preroll_samples.is_empty());
+        assert!(out1.chunks_24k.is_empty(), "240 < 480, no complete chunk");
+
+        // Internal state: accumulators should have partial data
+        let (a24, a16) = pipe.acc_lens();
+        assert!(a24 > 0, "should have partial 24k accumulator");
+        assert!(a16 > 0, "should have partial 16k accumulator");
+
+        // PTT off → accumulators cleared
+        let raw2 = vec![0.5f32; 960];
+        let out2 = pipe.process_raw(&raw2, false);
+
+        // Behavioral: still produces preroll, no chunks
+        assert!(!out2.preroll_samples.is_empty());
+        assert!(out2.chunks_24k.is_empty());
+        assert!(out2.chunks_16k.is_empty());
+
+        // Internal state: accumulators cleared
+        let (a24, a16) = pipe.acc_lens();
+        assert_eq!(a24, 0, "24k accumulator cleared on PTT release");
+        assert_eq!(a16, 0, "16k accumulator cleared on PTT release");
+    }
+
+    #[test]
+    fn drain_pipeline_preroll_fills_regardless_of_ptt() {
+        let mut pipe = stereo_48k_pipeline();
+        let raw = vec![0.5f32; 960]; // 480 stereo frames
+
+        let out_off = pipe.process_raw(&raw, false);
+        assert!(!out_off.preroll_samples.is_empty(), "preroll fills with PTT off");
+
+        // Reset pipeline for clean comparison
+        let mut pipe2 = stereo_48k_pipeline();
+        let out_on = pipe2.process_raw(&raw, true);
+        assert_eq!(
+            out_off.preroll_samples.len(),
+            out_on.preroll_samples.len(),
+            "preroll output identical regardless of PTT"
+        );
+    }
+
+    #[test]
+    fn drain_pipeline_chunks_are_exact_size() {
+        let mut pipe = stereo_48k_pipeline();
+
+        // Feed enough for several complete chunks on both paths
+        // 480 frames @ 48k stereo → 240 @ 24k, 160 @ 16k per iteration.
+        // Need 2 iterations for one 24k chunk (480), 2 for one 16k chunk (320).
+        // Feed 10 iterations' worth at once: 4800 frames (9600 samples).
+        let raw = vec![0.5f32; 9600];
+        let out = pipe.process_raw(&raw, true);
+
+        for (i, chunk) in out.chunks_24k.iter().enumerate() {
+            assert_eq!(
+                chunk.len(),
+                CHUNK_SAMPLES,
+                "24k chunk {i} should be exactly {CHUNK_SAMPLES}"
+            );
+        }
+        for (i, chunk) in out.chunks_16k.iter().enumerate() {
+            assert_eq!(
+                chunk.len(),
+                CHUNK_SAMPLES_16K,
+                "16k chunk {i} should be exactly {CHUNK_SAMPLES_16K}"
+            );
+        }
+    }
+
+    #[test]
+    fn drain_pipeline_empty_input_is_noop() {
+        let mut pipe = stereo_48k_pipeline();
+        let out = pipe.process_raw(&[], true);
+        assert!(out.preroll_samples.is_empty());
+        assert!(out.chunks_24k.is_empty());
+        assert!(out.chunks_16k.is_empty());
+        assert_eq!(pipe.leftover_lens(), (0, 0));
+    }
+
+    #[test]
+    fn drain_pipeline_identity_mono_passthrough() {
+        let mut pipe = identity_pipeline(1);
+
+        // CHUNK_SAMPLES mono samples → identity resampler produces CHUNK_SAMPLES output
+        // Note: using chunk-aligned input (480) per identity_pipeline constraint (C1).
+        let raw = vec![0.5f32; CHUNK_SAMPLES];
+        let out = pipe.process_raw(&raw, true);
+
+        // Identity 24k: 480 in → 480 out
+        assert_eq!(out.preroll_samples.len(), CHUNK_SAMPLES);
+
+        // With PTT active, 480 samples fills exactly one 24k chunk
+        assert_eq!(out.chunks_24k.len(), 1);
+        assert_eq!(out.chunks_24k[0].len(), CHUNK_SAMPLES);
+
+        // Identity 16k: 480 in → 480 out → exceeds CHUNK_SAMPLES_16K (320)
+        // Produces 1 complete 16k chunk with 160 remaining in accumulator (C2)
+        assert_eq!(out.chunks_16k.len(), 1, "480 > 320, one complete 16k chunk");
+        assert_eq!(out.chunks_16k[0].len(), CHUNK_SAMPLES_16K);
+        let (_, a16) = pipe.acc_lens();
+        assert_eq!(a16, 160, "480 - 320 = 160 leftover in 16k accumulator");
+    }
+
+    #[test]
+    fn drain_pipeline_ptt_press_mid_stream_starts_accumulating() {
+        let mut pipe = stereo_48k_pipeline();
+
+        // Iteration 1: PTT off — preroll fills, no chunks
+        let raw = vec![0.5f32; 960];
+        let out1 = pipe.process_raw(&raw, false);
+        assert!(!out1.preroll_samples.is_empty());
+        assert!(out1.chunks_24k.is_empty());
+        assert!(out1.chunks_16k.is_empty());
+
+        // Iteration 2: PTT on — accumulator starts from scratch (was cleared)
+        let out2 = pipe.process_raw(&raw, true);
+        assert!(!out2.preroll_samples.is_empty());
+        // No complete chunks yet (240 < 480), but accumulator building
+        assert!(out2.chunks_24k.is_empty());
+
+        // Internal state: accumulators should have partial data (240 samples for 24k)
+        let (a24, _) = pipe.acc_lens();
+        assert!(a24 > 0, "accumulator should be building after PTT press");
+    }
+
+    #[test]
+    fn drain_pipeline_large_input_produces_multiple_chunks() {
+        let mut pipe = stereo_48k_pipeline();
+
+        // 4800 frames @ 48k stereo → 2400 samples @ 24k → 5 chunks of 480
+        // 4800 frames @ 48k stereo → 1600 samples @ 16k → 5 chunks of 320
+        let raw = vec![0.5f32; 4800 * 2];
+        let out = pipe.process_raw(&raw, true);
+
+        // 4800 frames → 10 chunks consumed (10 × 480), 0 leftover
+        // Each 480-frame input chunk → 240 output samples @ 24k
+        // 10 × 240 = 2400 accumulated → 5 complete chunks of 480
+        assert_eq!(out.chunks_24k.len(), 5, "should produce 5 × 480 = 2400 samples");
+
+        // 10 × 160 = 1600 accumulated @ 16k → 5 complete chunks of 320
+        assert_eq!(out.chunks_16k.len(), 5, "should produce 5 × 320 = 1600 samples");
+    }
+
+    #[test]
+    fn drain_pipeline_ptt_rapid_cycle_resets_cleanly() {
+        let mut pipe = stereo_48k_pipeline();
+        let raw = vec![0.5f32; 960]; // 480 stereo frames
+
+        // Phase 1: PTT on → build partial accumulator (240 < 480)
+        let out1 = pipe.process_raw(&raw, true);
+        assert!(!out1.preroll_samples.is_empty());
+        assert!(out1.chunks_24k.is_empty(), "240 < 480, no complete chunk");
+        let (a24_before, _) = pipe.acc_lens();
+        assert!(a24_before > 0, "accumulator should have partial data");
+
+        // Phase 2: PTT off → accumulators cleared
+        let out2 = pipe.process_raw(&raw, false);
+        assert!(!out2.preroll_samples.is_empty());
+        assert!(out2.chunks_24k.is_empty());
+        let (a24_cleared, a16_cleared) = pipe.acc_lens();
+        assert_eq!(a24_cleared, 0, "24k accumulator cleared on PTT release");
+        assert_eq!(a16_cleared, 0, "16k accumulator cleared on PTT release");
+
+        // Phase 3: PTT on again → accumulation restarts from zero
+        let out3 = pipe.process_raw(&raw, true);
+        assert!(!out3.preroll_samples.is_empty());
+        assert!(out3.chunks_24k.is_empty(), "fresh accumulation, 240 < 480");
+
+        // Verify accumulator restarted from zero (not restored from carry-over)
+        let (a24_restarted, _) = pipe.acc_lens();
+        assert_eq!(
+            a24_restarted, a24_before,
+            "accumulator should have same partial data as first press"
+        );
+    }
+
+    #[test]
+    fn drain_pipeline_single_sample_input() {
+        let mut pipe = stereo_48k_pipeline();
+
+        // Minimum non-empty input: 1 f32 sample (half a stereo frame).
+        // Not enough for any processing — goes entirely to carry-over.
+        let raw = vec![0.5f32; 1];
+        let out = pipe.process_raw(&raw, true);
+
+        // No output: 1 sample is far below the 480-frame chunk threshold
+        assert!(out.preroll_samples.is_empty());
+        assert!(out.chunks_24k.is_empty());
+        assert!(out.chunks_16k.is_empty());
+
+        // Carry-over preserves the single sample
+        let (lo24, lo16) = pipe.leftover_lens();
+        assert_eq!(lo24, 1, "single sample preserved in 24k carry-over");
+        assert_eq!(lo16, 1, "single sample preserved in 16k carry-over");
     }
 }

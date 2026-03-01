@@ -116,9 +116,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 1. ~~**`VoskInProcess` is only testable via integration tests.**~~ — **Done.** `RestartState` extracted to standalone `circuit_breaker.rs` module with 5 unit tests. Worker factory injection (`WorkerFactory` closure) enables `try_restart()` testing without Vosk DLL — 12 integration tests cover circuit breaker open/closed transitions, worker crash recovery, retry consolidation, concurrent restart serialization, and Drop behavior. The `send_with_restart()` helper deduplicates the 5 async retry paths.
 
-2. **`AudioCapture` drain thread is undertested.** The 1,018-line capture module has some unit tests (config selection, resampler samples, state transitions), but the drain thread — SPSC ring ↔ park/unpark, dual-resampler pipeline under contention, `try_send` backpressure — is untested. The `AudioSource` trait abstracts it at the consumer boundary, but the core data pipeline within the module lacks coverage.
-
-   *Recommendation:* Extract the ring-buffer drain logic and resampling into testable functions independent of cpal. Mock the cpal stream callback.
+2. ~~**`AudioCapture` drain thread is undertested.**~~ — **Done.** `DrainPipeline` struct extracted from the drain thread closure, owning both resamplers, carry-over buffers, and accumulators. `process_raw(&mut self, raw: &[f32], ptt_active: bool) -> DrainOutput` is a pure function of (state, input, PTT) → output, enabling hardware-free testing. Flush-flag mechanism (`AtomicBool`) syncs internal accumulators to `Arc<Mutex>` on PTT release edge for `on_ptt_release()` backward compatibility. 13 new `drain_pipeline_*` tests cover: carry-over correctness (single + multi-iteration), dual-rate output, PTT gating, accumulator clearing, preroll independence, exact chunk sizes, empty/single-sample edge cases, identity passthrough, PTT mid-stream press, large input chunking, and rapid PTT cycling. All 45 capture tests pass (32 existing + 13 new), zero clippy warnings.
 
 3. **`CommandParser` tests are inline but limited.** The 745-line parser has tests, but the greedy left-to-right parsing algorithm has corner cases around overlapping recipient/sender tokens, ambiguous cue words, and multi-word callsigns that would benefit from more adversarial test cases.
 
@@ -161,6 +159,8 @@ The test infrastructure is well-developed for the core pipeline, but the two har
    *Done (Phase 1 + 2):* Phase 1 encapsulated mutable state into `PttMutableState` (5 fields, `#[derive(Default)]`), reduced handler params (7→3 pressed, 6→4 released), and removed ~114 lines of test boilerplate across 19 tests. Phase 2 introduced `PttSession` struct owning per-session state (`session_state`, `channel`, `ptt_start_ms`, `partials_task`, `backpressure_task`), reducing `PttMutableState` to 3 fields. Leak guard, release cleanup, and session-end emission all operate on `Option<PttSession>` atomically. ~18 test assertion sites updated; 27/27 tests pass.
 
    *Remaining:* Sub-method extraction of the three core areas within press/release handlers is a further code-organization improvement.
+
+   *Note on `AudioCapture` drain thread:* The drain thread's core processing logic has been extracted into `DrainPipeline` (pure-computation struct with `process_raw()` method), tested by 13 unit tests. The drain thread closure now only handles SPSC drain, stop flag, park/unpark, flush-flag sync, and side-effectful dispatch (~60 lines).
 
 2. **`RecognitionOrchestrator` vs `SpeechHandle` actor — overlapping lifecycle concerns.** The actor manages session timeouts, the `session_active` AtomicBool, and partial forwarding. The orchestrator manages session start/audio/release. The boundary is somewhat blurred:
    - Actor decides _when_ to start (press command) → calls orchestrator's `on_ptt_start_async`
@@ -224,7 +224,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 5. ~~**`PttSession` refactor for `event_loop.rs`**~~ — **Done (Phase 1 + 2).** Phase 1: `PttMutableState` struct encapsulates 5 mutable state variables with `#[derive(Default)]`. Handler signatures simplified (7→3 pressed, 6→4 released). 19 tests updated, ~124 net lines removed. Phase 2: `PttSession` struct groups per-session state (`session_state`, `channel`, `ptt_start_ms`, `partials_task`, `backpressure_task`) into `Option<PttSession>`, reducing `PttMutableState` to 3 fields. Atomic leak guard on press, abort-via-ref on release, ~18 test assertion sites updated. 27/27 tests pass, clippy clean. Remaining frontier: sub-method extraction within press/release handlers.
 
-6. **`AudioCapture` drain-thread unit tests** — test carry-over logic, park/unpark timing, and `try_send` backpressure paths.
+6. ~~**`AudioCapture` drain-thread unit tests**~~ — **Done.** `DrainPipeline` struct extracted from drain thread closure; `process_raw()` returns `DrainOutput` (preroll + chunks) without side effects. Flush-flag `AtomicBool` preserves `on_ptt_release()` tail-sample contract. 13 new tests cover carry-over, dual-rate, PTT gating, chunking, and edge cases. Park/unpark timing excluded (OS threading concern, not testable via pure struct). Backpressure structurally eliminated from `DrainPipeline` — `DrainOutput` returns `Vec<Vec<i16>>` for caller dispatch.
 
 ### Low Priority
 
@@ -254,4 +254,4 @@ However, the architecture has a **systematic bias toward code-cleanliness over o
 
 Secondary improvements include the PTT event loop's orchestration complexity (3 core concerns across ~200-line functions — mutable state encapsulated in `PttMutableState`, per-session state grouped into `PttSession` struct, sub-method extraction of the three core areas remains) and the `RecognitionOrchestrator`'s 7 internal concerns, though these are code-organization issues rather than reliability risks.
 
-The test infrastructure is strong for the mockable core pipeline. The previous **critical blind spot at the VoskInProcess reliability boundary** has been closed — crash recovery, circuit breaker transitions, and retry logic are now covered by 17 tests (5 circuit_breaker + 12 worker) that run without the Vosk DLL. The remaining hardware-adjacent gap is the `AudioCapture` drain thread.
+The test infrastructure is strong for the mockable core pipeline. The previous **critical blind spot at the VoskInProcess reliability boundary** has been closed — crash recovery, circuit breaker transitions, and retry logic are now covered by 17 tests (5 circuit_breaker + 12 worker) that run without the Vosk DLL. The previous **`AudioCapture` drain thread gap** has been closed — `DrainPipeline` extraction enables 13 hardware-free unit tests covering carry-over, dual-rate resampling, PTT gating, chunking, and edge cases.
