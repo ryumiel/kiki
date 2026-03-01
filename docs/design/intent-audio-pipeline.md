@@ -194,7 +194,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 ### Cross-Cutting Risk Concerns
 
-1. **No end-to-end latency budget.** For a VR cockpit companion, the pipeline has 8+ hops (PTT press → cpal → drain → SpeechHandle → Vosk → Finalizer → Dispatcher → CoreRuntime) with thread scheduling, lock acquisition, and channel backpressure at each stage. No latency measurement or budget exists.
+1. ~~**No end-to-end latency budget.**~~ — **Done.** Release-to-completion latency instrumented with `Instant`-based sub-hop timing in `handle_ptt_released()` (release overhead, Vosk finalize, dispatch, UX emit). `SessionMetrics.finalization_duration` captures core-layer finalization time. Two-tier budget: `LATENCY_BUDGET_MS` (200 ms) / `LATENCY_CRITICAL_MS` (500 ms) with tiered logging (info/warn/error). Latency surfaced to frontend via `PttSessionEndPayload.releaseToCompletionMs` + `latencyBudgetExceeded`.
 
 2. **4-thread concurrency model under-analyzed.** Main tokio runtime, speech actor thread, drain thread, cpal callback thread — only `PttDispatcher` lock ordering is analyzed. Mixed mutex types (`parking_lot::Mutex` vs `std::sync::Mutex` vs `tokio::Mutex/RwLock`) have different panic semantics across thread boundaries. Verify `parking_lot::Mutex` is never held across `.await` points.
 
@@ -218,7 +218,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 ### Medium Priority
 
-4. **End-to-end latency measurement + budget** — the pipeline has 8+ hops; can't optimize what you don't measure. Instrument the PTT-release-to-dispatch path with tracing spans.
+4. ~~**End-to-end latency measurement + budget**~~ — **Done.** `Instant`-based sub-hop timing in `handle_ptt_released()` with differential breakdown (release_overhead, vosk_finalize, dispatch, ux_emit). `finalization_duration` added to `SessionMetrics`. Two-tier budget constants (`LATENCY_BUDGET_MS` = 200 ms, `LATENCY_CRITICAL_MS` = 500 ms) with tiered log levels. `releaseToCompletionMs` + `latencyBudgetExceeded` fields in `PttSessionEndPayload` and contract schema. 6 new tests.
 
 5. **`PttSession` refactor for `event_loop.rs`** — code organization improvement to encapsulate press/release intermediate state. Not a reliability fix.
 
@@ -248,6 +248,7 @@ However, the architecture has a **systematic bias toward code-cleanliness over o
 1. ~~**Silent Vosk failure**~~ — **Resolved.** Startup health check + error overlay/SFX implemented ([vosk-health-check.md](vosk-health-check.md)).
 2. ~~**Silent audio chunk drops**~~ — **Resolved.** Backpressure monitor with three-channel pilot feedback implemented. Phase 2 (Vosk discontinuity signaling) and Phase 3 (adaptive thresholds) are deferred refinements that do not block other recommendations — they are optimizations atop the now-functional feedback loop.
 3. ~~**Untestable crash-recovery**~~ — **Resolved.** `RestartState` extracted to `circuit_breaker.rs` (5 unit tests), `WorkerFactory` injection enables `try_restart()` testing without Vosk DLL (12 worker tests), `send_with_restart()` deduplicates retry logic across 5 async methods.
+4. ~~**No latency measurement**~~ — **Resolved.** Release-to-completion latency instrumented with `Instant`-based sub-hop timing (4 hops), two-tier budget (200/500 ms), tiered logging, and latency surfaced to frontend via `PttSessionEndPayload`.
 
 Secondary improvements include the PTT event loop's orchestration complexity (3 core concerns across ~200-line functions) and the `RecognitionOrchestrator`'s 7 internal concerns, though these are code-organization issues rather than reliability risks.
 

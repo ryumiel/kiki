@@ -30,6 +30,10 @@ export interface PttSessionEndEvent extends UxEventEnvelope {
   droppedChunks?: number;
   /** Total 16 kHz (Vosk) audio chunks dropped during this PTT session. */
   dropped16kChunks?: number;
+  /** Monotonic ms from PTT release to dispatch+UX completion. */
+  releaseToCompletionMs?: number;
+  /** True when releaseToCompletionMs exceeds the latency budget (200ms). */
+  latencyBudgetExceeded?: boolean;
 }
 
 /** Final recognised transcript with matched intent info. */

@@ -257,7 +257,7 @@ impl RecognitionOrchestrator {
             if let Err(err) = self.backend.end_session(session.handle).await {
                 warn!("[speech::orchestrator] end_session failed for all-silence session: {err}");
             }
-            let metrics = pending.finalize(SessionOutcome::AllSilence, timed_out);
+            let metrics = pending.finalize(SessionOutcome::AllSilence, timed_out, None);
             metrics.log();
             return RecognitionResult::Fallback;
         }
@@ -277,6 +277,8 @@ impl RecognitionOrchestrator {
         } = session;
 
         let session_id = Some(context.session_id.clone());
+
+        let finalize_start = Instant::now();
 
         let finalizer = SessionFinalizer {
             backend: self.backend.as_ref(),
@@ -307,6 +309,8 @@ impl RecognitionOrchestrator {
             }
         };
 
+        let finalization_duration = finalize_start.elapsed();
+
         let outcome = match &result {
             RecognitionResult::Dispatched { .. } => SessionOutcome::Dispatched,
             RecognitionResult::DispatchedWithParameter { .. } => SessionOutcome::DispatchedWithParameter,
@@ -315,7 +319,7 @@ impl RecognitionOrchestrator {
             RecognitionResult::Error(_) => SessionOutcome::Error,
         };
 
-        let metrics = pending.finalize(outcome, timed_out);
+        let metrics = pending.finalize(outcome, timed_out, Some(finalization_duration));
         metrics.log();
 
         result

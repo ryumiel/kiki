@@ -129,6 +129,14 @@ pub(crate) struct PttSessionEndPayload {
     /// Total 16 kHz (Vosk) audio chunks dropped during this PTT session.
     #[serde(rename = "dropped16kChunks", skip_serializing_if = "Option::is_none")]
     pub dropped_16k_chunks: Option<u32>,
+    /// Monotonic milliseconds from PTT release to dispatch+UX completion.
+    /// Measures pilot-perceived delay (excludes speaking time while PTT held).
+    #[serde(rename = "releaseToCompletionMs", skip_serializing_if = "Option::is_none")]
+    pub release_to_completion_ms: Option<u64>,
+    /// True when `release_to_completion_ms` exceeds the latency budget
+    /// (`LATENCY_BUDGET_MS` = 200 ms).
+    #[serde(rename = "latencyBudgetExceeded", skip_serializing_if = "Option::is_none")]
+    pub latency_budget_exceeded: Option<bool>,
 }
 
 impl PttSessionEndPayload {
@@ -149,7 +157,18 @@ impl PttSessionEndPayload {
             timed_out,
             dropped_chunks,
             dropped_16k_chunks,
+            release_to_completion_ms: None,
+            latency_budget_exceeded: None,
         }
+    }
+
+    /// Set latency fields. Computes `latencyBudgetExceeded` automatically
+    /// from the `LATENCY_BUDGET_MS` threshold.
+    pub fn with_latency(mut self, release_to_completion_ms: u64) -> Self {
+        use naval_aviation_core::speech::metrics::LATENCY_BUDGET_MS;
+        self.latency_budget_exceeded = Some(release_to_completion_ms > LATENCY_BUDGET_MS);
+        self.release_to_completion_ms = Some(release_to_completion_ms);
+        self
     }
 }
 
@@ -628,5 +647,31 @@ mod tests {
         let json = serde_json::to_value(&p).unwrap();
         assert!(!json.as_object().unwrap().contains_key("droppedChunks"));
         assert!(!json.as_object().unwrap().contains_key("dropped16kChunks"));
+    }
+
+    #[test]
+    fn ptt_session_end_serialization_with_latency() {
+        let p = PttSessionEndPayload::new("sess-7", "TX1", 9999, false, None, None)
+            .with_latency(150);
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["releaseToCompletionMs"], 150);
+        assert_eq!(v["latencyBudgetExceeded"], false); // 150 < 200
+    }
+
+    #[test]
+    fn ptt_session_end_budget_exceeded() {
+        let p = PttSessionEndPayload::new("sess-8", "TX1", 9999, false, None, None)
+            .with_latency(350);
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["releaseToCompletionMs"], 350);
+        assert_eq!(v["latencyBudgetExceeded"], true); // 350 > 200
+    }
+
+    #[test]
+    fn ptt_session_end_no_latency() {
+        let p = PttSessionEndPayload::new("sess-9", "TX1", 9999, false, None, None);
+        let v = serde_json::to_value(&p).unwrap();
+        assert!(v.get("releaseToCompletionMs").is_none());
+        assert!(v.get("latencyBudgetExceeded").is_none());
     }
 }

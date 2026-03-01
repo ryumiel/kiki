@@ -27,6 +27,8 @@ use super::session_state::{ActiveSession, RecognitionStage};
 #[cfg(test)]
 mod tests {
     use super::AudioHealthSnapshot;
+    use super::{SessionMetrics, SessionOutcome, LATENCY_BUDGET_MS, LATENCY_CRITICAL_MS};
+    use std::time::Duration;
 
     #[test]
     fn audio_health_snapshot_default_is_inactive() {
@@ -40,6 +42,54 @@ mod tests {
         assert_eq!(s.dropped_drain_chunks_16k, 0);
         assert!(!s.error_flag);
         assert!(s.last_error.is_none());
+    }
+
+    #[test]
+    fn session_metrics_log_with_finalization_duration() {
+        let m = SessionMetrics {
+            session_id: "test-fin-1".to_string(),
+            duration: Duration::from_millis(1500),
+            outcome: SessionOutcome::Dispatched,
+            total_chunks: 24,
+            silent_chunks_skipped: 2,
+            dropped_chunks: 0,
+            dropped_capture_chunks: 0,
+            dropped_16k_capture_chunks: 0,
+            partial_poll_count: 5,
+            grammar_swap_attempted: false,
+            grammar_swap_succeeded: false,
+            timed_out: false,
+            finalization_duration: Some(Duration::from_millis(42)),
+        };
+        m.log(); // should not panic; log line includes "finalize=42ms"
+    }
+
+    #[test]
+    fn session_metrics_log_without_finalization_duration() {
+        let m = SessionMetrics {
+            session_id: "test-fin-2".to_string(),
+            duration: Duration::from_millis(1000),
+            outcome: SessionOutcome::AllSilence,
+            total_chunks: 10,
+            silent_chunks_skipped: 10,
+            dropped_chunks: 0,
+            dropped_capture_chunks: 0,
+            dropped_16k_capture_chunks: 0,
+            partial_poll_count: 0,
+            grammar_swap_attempted: false,
+            grammar_swap_succeeded: false,
+            timed_out: false,
+            finalization_duration: None,
+        };
+        m.log(); // should not panic; no "finalize=" in log line
+    }
+
+    #[test]
+    fn latency_budget_constants_are_ordered() {
+        assert!(
+            LATENCY_BUDGET_MS < LATENCY_CRITICAL_MS,
+            "budget ({LATENCY_BUDGET_MS}ms) must be less than critical ({LATENCY_CRITICAL_MS}ms)"
+        );
     }
 }
 
@@ -69,6 +119,12 @@ pub struct AudioHealthSnapshot {
     /// Last error message, if any.
     pub last_error: Option<String>,
 }
+
+/// Latency budget — `release_to_completion_ms` at or below this is normal.
+/// The `latencyBudgetExceeded` payload field fires at > this value.
+pub const LATENCY_BUDGET_MS: u64 = 200;
+/// Critical threshold — exceeding this triggers an error-level log.
+pub const LATENCY_CRITICAL_MS: u64 = 500;
 
 /// Metrics collected during a single recognition session.
 ///
@@ -103,6 +159,9 @@ pub struct SessionMetrics {
     pub grammar_swap_succeeded: bool,
     /// Whether the session ended due to actor-level timeout (not PTT release).
     pub timed_out: bool,
+    /// Time spent in SessionFinalizer (end_session + intent resolution).
+    /// Measured from after metrics capture to after finalization completes.
+    pub finalization_duration: Option<Duration>,
 }
 
 /// High-level classification of how a recognition session ended.
@@ -143,7 +202,12 @@ pub(super) struct PendingMetrics {
 impl PendingMetrics {
     /// Combine the captured session fields with the final outcome to produce
     /// a complete [`SessionMetrics`].
-    pub(super) fn finalize(self, outcome: SessionOutcome, timed_out: bool) -> SessionMetrics {
+    pub(super) fn finalize(
+        self,
+        outcome: SessionOutcome,
+        timed_out: bool,
+        finalization_duration: Option<Duration>,
+    ) -> SessionMetrics {
         SessionMetrics {
             session_id: self.session_id,
             duration: self.duration_start.elapsed(),
@@ -157,6 +221,7 @@ impl PendingMetrics {
             grammar_swap_attempted: self.grammar_swap_attempted,
             grammar_swap_succeeded: self.grammar_swap_succeeded,
             timed_out,
+            finalization_duration,
         }
     }
 }
@@ -182,10 +247,15 @@ impl SessionMetrics {
 
     /// Log this metrics snapshot at `info!` level.
     pub(super) fn log(&self) {
+        let finalize_str = self
+            .finalization_duration
+            .map(|d| format!(" finalize={}ms", d.as_millis()))
+            .unwrap_or_default();
         log::info!(
-            "[speech::metrics] session={} duration={}ms outcome={:?} chunks={} silent={} dropped={} capture_drops={} capture_drops_16k={} polls={}",
+            "[speech::metrics] session={} duration={}ms{} outcome={:?} chunks={} silent={} dropped={} capture_drops={} capture_drops_16k={} polls={}",
             self.session_id,
             self.duration.as_millis(),
+            finalize_str,
             self.outcome,
             self.total_chunks,
             self.silent_chunks_skipped,

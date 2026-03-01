@@ -38,6 +38,15 @@
           "type": "integer",
           "minimum": 0,
           "description": "Total 16 kHz (Vosk) audio chunks dropped during this PTT session."
+        },
+        "releaseToCompletionMs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Monotonic milliseconds from PTT release to dispatch+UX completion. Measures pilot-perceived delay (excludes speaking time while PTT held)."
+        },
+        "latencyBudgetExceeded": {
+          "type": "boolean",
+          "description": "True when releaseToCompletionMs exceeds the latency budget threshold (LATENCY_BUDGET_MS = 200ms)."
         }
       },
       "required": ["kind", "observedAt", "sessionId", "channel", "pttEndMs", "timedOut"]

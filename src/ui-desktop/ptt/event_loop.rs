@@ -527,6 +527,8 @@ async fn handle_ptt_released(
     backpressure_task: &mut Option<JoinHandle<()>>,
     ptt_session_state: &mut Option<PttSessionState>,
 ) {
+    let release_start = Instant::now();
+
     // Stop the partials emission task immediately on release.
     if let Some(handle) = partials_task.take() {
         handle.abort();
@@ -561,6 +563,8 @@ async fn handle_ptt_released(
     if !remaining_samples.is_empty() {
         let _ = ctx.speech_handle.push_audio_chunk_24k(&remaining_samples);
     }
+
+    let t0 = release_start.elapsed(); // after release overhead
 
     // Guard: if no session was started (e.g. audio capture failed on press),
     // skip recognition/dispatch but still clear ActiveTx.
@@ -622,7 +626,9 @@ async fn handle_ptt_released(
         );
     }
 
-    if let Some(radio_ctx) = release_ctx {
+    // Track release-to-completion latency for the radio voice pipeline.
+    // TX4 (SystemAgent) sessions skip this — no voice pipeline.
+    let total_release_ms = if let Some(radio_ctx) = release_ctx {
         // Report drain-thread chunk drops to the speech actor before release
         // so it is included in SessionMetrics.dropped_capture_chunks.
         let capture_drops = ctx.audio_capture.dropped_drain_chunks();
@@ -630,7 +636,10 @@ async fn handle_ptt_released(
         ctx.speech_handle.set_capture_drops(capture_drops, capture_drops_16k);
 
         let result = ctx.speech_handle.release().await;
+        let t1 = release_start.elapsed(); // after vosk finalize
+
         let outcome = dispatcher.dispatch(&result, &radio_ctx).await;
+        let t2 = release_start.elapsed(); // after dispatch
         log::info!(
             "[{}] PTT dispatch outcome: {:?}",
             utc_timestamp_ms(),
@@ -656,21 +665,65 @@ async fn handle_ptt_released(
             severity: Some(overlay_severity),
             trace_id: session_id_for_overlay,
         });
-    }
+        let t3 = release_start.elapsed(); // after ux emit
+
+        // Compute differential sub-hop durations
+        let release_overhead_ms = t0.as_millis();
+        let vosk_ms = (t1 - t0).as_millis();
+        let dispatch_ms = (t2 - t1).as_millis();
+        let ux_ms = (t3 - t2).as_millis();
+        let total_ms = t3.as_millis() as u64;
+
+        // Session ID for log line
+        let log_session_id = ptt_session_state
+            .as_ref()
+            .map(|s| s.session_id.as_str())
+            .unwrap_or("unknown");
+
+        // Primary developer diagnostic log — differential sub-hop breakdown
+        log::info!(
+            "[speech::latency] session={} total={}ms \
+             release_overhead={}ms vosk_finalize={}ms dispatch={}ms ux_emit={}ms",
+            log_session_id, total_ms,
+            release_overhead_ms, vosk_ms, dispatch_ms, ux_ms,
+        );
+
+        // Budget check (tiered logging)
+        use naval_aviation_core::speech::metrics::{LATENCY_BUDGET_MS, LATENCY_CRITICAL_MS};
+        if total_ms > LATENCY_CRITICAL_MS {
+            log::error!(
+                "[speech::latency] CRITICAL: session={} release latency {}ms exceeds {}ms",
+                log_session_id, total_ms, LATENCY_CRITICAL_MS
+            );
+        } else if total_ms > LATENCY_BUDGET_MS {
+            log::warn!(
+                "[speech::latency] session={} release latency {}ms exceeds {}ms budget",
+                log_session_id, total_ms, LATENCY_BUDGET_MS
+            );
+        }
+
+        Some(total_ms)
+    } else {
+        None // TX4/SystemAgent: no voice pipeline, no latency measurement
+    };
 
     // Emit ptt_session_end AFTER recognition/dispatch events so frontend
     // sees the correct ordering (session-end is the final event).
     if let Some(state) = ptt_session_state.take() {
+        let mut payload = PttSessionEndPayload::new(
+            &state.session_id,
+            &state.channel,
+            ptt_end_ms,
+            false,
+            Some(ctx.audio_capture.dropped_drain_chunks()),
+            Some(ctx.audio_capture.dropped_drain_chunks_16k()),
+        );
+        if let Some(ms) = total_release_ms {
+            payload = payload.with_latency(ms);
+        }
         ctx.event_sink.emit_ux_event(
             "ptt-session",
-            serde_json::to_value(PttSessionEndPayload::new(
-                &state.session_id,
-                &state.channel,
-                ptt_end_ms,
-                false,
-                Some(ctx.audio_capture.dropped_drain_chunks()),
-                Some(ctx.audio_capture.dropped_drain_chunks_16k()),
-            )).unwrap(),
+            serde_json::to_value(payload).unwrap(),
         );
     }
 
