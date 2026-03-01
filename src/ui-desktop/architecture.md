@@ -71,6 +71,21 @@ Overlay (Windows)
   └─ Sends VrCommand to !Send thread-local handle
 ```
 
+## RuntimeWiring Initialization Dependency Graph
+
+`RuntimeWiring::new()` constructs every subsystem in a specific order (~200 lines).
+This is inherent complexity — many subsystems, many Arc clones — but the
+constructor runs exactly once at startup.
+
+The full 7-phase dependency DAG and ordering invariants are documented in the
+`RuntimeWiring::new()` doc comment in [`wiring.rs`](wiring.rs). That is the
+single source of truth — consult it when modifying initialization order.
+
+**Design choice:** The dependency graph is documented via phase comments and a
+doc-comment DAG rather than a builder pattern. A builder would add indirection
+and an "uninitialized" intermediate state for what is a linear, run-once
+construction path. The real need is clarity, not abstraction.
+
 ## Key Design Decisions
 
 ### 1. PTT Event Coalescing

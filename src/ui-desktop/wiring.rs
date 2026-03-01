@@ -64,11 +64,76 @@ pub(crate) struct RuntimeWiring {
 impl RuntimeWiring {
     /// Build every subsystem that does **not** require a Tauri `AppHandle`.
     ///
+    /// # Initialization Dependency Graph
+    ///
+    /// Construction follows a strict phase ordering. Each phase may only
+    /// reference outputs from earlier phases. The ASCII DAG below shows the
+    /// fan-in/fan-out structure:
+    ///
+    /// ```text
+    /// Phase 1 ─ Core Runtime (async, blocking)
+    /// │  shutdown_tx/rx → CoreRuntime::start_with_runtime()
+    /// │  Produces: core_runtime, world_model, agent_connected,
+    /// │            overlay_tx, transcript_tx, agent_status_tx
+    /// │
+    /// Phase 2 ─ Workspace & WorldModel wiring
+    /// │  cwd → workspace_path (walk up to find agent-service/)
+    /// │  active_tx channel → world_model.set_active_tx_receiver()
+    /// │  Produces: workspace_path, intent_dir, active_tx_tx
+    /// │
+    /// Phase 3 ─ Standalone subsystems (no inter-dependencies)
+    /// │  ProcessManager  ←── workspace_path
+    /// │  AudioCapture    ←── (standalone)
+    /// │  AudioMixer      ←── (standalone, default device)
+    /// │  SfxBank         ←── sfx_dir + AudioMixer.device_sample_rate()
+    /// │  PttHandler      ←── (standalone)
+    /// │
+    /// Phase 4 ─ Speech pipeline (strict internal ordering)
+    /// │  IntentCatalog      ←── intent_dir
+    /// │  GrammarTokens      ←── intent_dir
+    /// │  RecipientResolver  ←── intent_dir
+    /// │  GrammarManager     ←── IntentCatalog + GrammarTokens
+    /// │  AgentAudioSender   ←── fallback_rx (spawned task)
+    /// │  Orchestrator       ←── IntentCatalog + backend + fallback_tx
+    /// │                       + GrammarManager + RecipientResolver
+    /// │  SpeechHandle       ←── Orchestrator + GrammarManager
+    /// │                       + AudioCapture.take_chunk_receiver_16k()
+    /// │
+    /// Phase 5 ─ Health pre-flight (depends on Phase 4 SpeechHandle)
+    /// │  Vosk pre-flight   ←── workspace_path (filesystem validation)
+    /// │  Health probe      ←── SpeechHandle.health_check() (5 s timeout)
+    /// │  Produces: startup_speech_error
+    /// │
+    /// Phase 6 ─ Cross-subsystem wiring
+    /// │  BridgeClient      ←── AudioCapture (as dyn AudioSource)
+    /// │  Chunk observer    ←── BridgeClient + SpeechHandle
+    /// │                        (bridge audio → speech actor forwarding)
+    /// │  MixerHandle       ←── AudioMixer
+    /// │                    └─→ CoreRuntime.set_audio_playback()
+    /// │
+    /// Phase 7 ─ wire_tauri() (requires AppHandle, not in this method)
+    /// ```
+    ///
+    /// **Invariants:**
+    /// - `AudioCapture.take_chunk_receiver_16k()` must be called **once**
+    ///   (during Phase 4, before `SpeechHandle::new()`).
+    /// - BridgeClient chunk observer must be wired **after** SpeechHandle
+    ///   exists (Phase 6 after Phase 4).
+    /// - `CoreRuntime.set_audio_playback()` must be wired **after**
+    ///   AudioMixer exists (Phase 6 after Phase 3).
+    /// - `world_model.set_active_tx_receiver()` must be wired **before**
+    ///   the PTT event loop starts (Phase 2, before Phase 7).
+    ///
+    /// When modifying this method, keep this DAG and the phase comments in
+    /// the body in sync. `architecture.md` references this doc comment as
+    /// the single source of truth for initialization order.
+    ///
     /// # Parameters
     /// * `rt` — a Tokio runtime handle used for async initialisation.
     ///   In production pass `tauri::async_runtime::handle()` (or `Handle::current()`);
     ///   in tests create a standalone `tokio::runtime::Runtime` and pass its handle.
     pub fn new(rt: tokio::runtime::Handle) -> Result<Self, Box<dyn std::error::Error>> {
+        // ── Phase 1: Core Runtime (async, blocking) ─────────────────────
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let runtime_handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
@@ -84,6 +149,7 @@ impl RuntimeWiring {
         let transcript_tx = runtime_handles.transcript_tx;
         let agent_status_tx = runtime_handles.agent_status_tx;
 
+        // ── Phase 2: Workspace discovery & WorldModel wiring ────────
         // Walk up from cwd to find the workspace root (directory containing agent-service/).
         let workspace_path = {
             let cwd =
@@ -113,6 +179,7 @@ impl RuntimeWiring {
             model.set_active_tx_receiver(active_tx_rx);
         });
 
+        // ── Phase 3: Standalone subsystems (no inter-dependencies) ──
         let intent_dir = workspace_path.join("intent_definitions");
         let process_manager = Arc::new(ProcessManager::new(workspace_path.clone())?);
         let audio_capture = Arc::new(AudioCapture::new());
@@ -124,6 +191,10 @@ impl RuntimeWiring {
         let audio_mixer = Arc::new(Mutex::new(initial_mixer));
         let sfx_bank = Arc::new(Mutex::new(initial_sfx_bank));
         let ptt_handler = Arc::new(PttHandler::new());
+
+        // ── Phase 4: Speech pipeline (strict internal ordering) ────────
+        //    catalog → tokens → resolver → grammar_manager → orchestrator
+        //    → speech_handle
         let catalog = Arc::new(IntentCatalog::load(&intent_dir).map_err(|error| {
             std::io::Error::other(format!("Failed to load intent catalog: {error}"))
         })?);
@@ -166,14 +237,15 @@ impl RuntimeWiring {
             audio_rx_16k,
         ));
 
-        // ── 5a. Pre-flight filesystem check ─────────────────────────────
+        // ── Phase 5: Health pre-flight ──────────────────────────────
+        // 5a. Pre-flight filesystem check────
         let model_path = naval_aviation_core::speech::resolve_model_path(&workspace_path);
         let preflight_error = naval_aviation_core::speech::vosk_preflight::validate_vosk_prerequisites(&model_path).err();
         if let Some(ref e) = preflight_error {
             log::warn!("[startup] Vosk pre-flight: {e}");
         }
 
-        // ── 5b. FFI health probe ────────────────────────────────────────
+        // 5b. FFI health probe────
         let startup_speech_error = {
             let health = rt.block_on(async {
                 tokio::time::timeout(
@@ -210,9 +282,10 @@ impl RuntimeWiring {
             log::error!("[startup] Speech engine unhealthy: {e}");
         }
 
+        // ── Phase 6: Cross-subsystem wiring ─────────────────────────
         let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone() as Arc<dyn crate::audio::AudioSource>)));
 
-        // Wire chunk observer so bridge audio is forwarded to speech actor
+        // 6a. Wire chunk observer so bridge audio is forwarded to speech actor
         {
             let speech_handle_for_observer = speech_handle.clone();
             rt.block_on(async {
@@ -235,7 +308,7 @@ impl RuntimeWiring {
             });
         }
 
-        // Wire audio playback into CoreRuntime
+        // 6b. Wire audio playback into CoreRuntime
         let playback_handle = Arc::new(MixerHandle {
             mixer: audio_mixer.clone(),
         });
@@ -269,9 +342,9 @@ impl RuntimeWiring {
         })
     }
 
-    /// Connect Tauri-dependent wiring: settings restoration, VR overlay,
-    /// background WS connect, PTT event loop, joystick listener, and event
-    /// forwarding to the frontend.
+    /// Phase 7: Connect Tauri-dependent wiring — settings restoration, VR
+    /// overlay, background WS connect, PTT event loop, joystick listener,
+    /// and event forwarding to the frontend.
     ///
     /// Consumes `self` and registers `AppState` on the Tauri app.
     pub fn wire_tauri(self, app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {

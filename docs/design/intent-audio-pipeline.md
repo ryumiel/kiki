@@ -175,9 +175,9 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
    *Recommendation:* The addressing policy is already extracted to `addressing_policy.rs`. Ensure `radio_session.rs` only calls into it rather than containing inline prefix logic.
 
-4. **`wiring.rs` constructor is 200+ lines.** `RuntimeWiring::new()` constructs every subsystem in a specific order. This is inherent complexity (many subsystems, many Arc clones), but it's a fragile initialization sequence.
+4. ~~**`wiring.rs` constructor is 200+ lines.**~~ `RuntimeWiring::new()` constructs every subsystem in a specific order. This is inherent complexity (many subsystems, many Arc clones), but it's a fragile initialization sequence.
 
-   *Recommendation:* Document the dependency graph rather than adding a builder pattern. The constructor runs exactly once at startup; a builder adds indirection and an "uninitialized" intermediate state for a linear construction path. The real need is clarity, not abstraction.
+   *Done:* 7-phase dependency DAG documented in the `RuntimeWiring::new()` doc comment and `architecture.md § RuntimeWiring Initialization Dependency Graph`. Phase labels (`Phase 1` through `Phase 7`) added to constructor body comments. Invariants enumerate cross-phase ordering constraints. No builder pattern added — the constructor runs exactly once at startup; documentation is the correct tool, not abstraction.
 
 ---
 
@@ -230,7 +230,7 @@ The test infrastructure is well-developed for the core pipeline, but the two har
 
 7. **Document actor↔orchestrator lifecycle contract** — formalize which component owns session state vs. session timing.
 
-8. **Document `wiring.rs` dependency graph** — make subsystem initialization order explicit without adding builder-pattern indirection.
+8. ~~**Document `wiring.rs` dependency graph**~~ — **Done.** 7-phase DAG documented in `RuntimeWiring::new()` doc comment (inline with code) and `architecture.md § RuntimeWiring Initialization Dependency Graph`. Phase labels added to constructor body comments. Invariants enumerate cross-phase ordering constraints.
 
 ### Deferred / Not Recommended
 
