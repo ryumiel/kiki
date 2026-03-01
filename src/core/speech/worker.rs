@@ -986,4 +986,82 @@ mod tests {
         drop(backend);
         // If we reach here, Drop completed successfully.
     }
+
+    // -----------------------------------------------------------------------
+    // Phase 3: Crash-recovery scenario tests
+    // -----------------------------------------------------------------------
+
+    /// Tests that push_audio recovers after a worker crash mid-session, but
+    /// documents that the session itself is lost (the new worker has a fresh
+    /// session map).
+    #[test]
+    fn push_audio_recovers_after_mid_session_crash() {
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 3);
+        let session = block_on(backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::ATC,
+            session_id: "crash-test".to_string(),
+            grammar_json: "[\"[unk]\"]".to_string(),
+        }))
+        .expect("start should succeed");
+
+        // Kill worker mid-session
+        kill_inner_channel(&backend);
+
+        // push_audio should trigger restart and succeed (channel recovers)
+        let result = backend.push_audio(
+            &session,
+            &AudioChunk {
+                samples: vec![0; 160],
+                timestamp_ms: 100,
+            },
+        );
+        assert!(result.is_ok(), "push_audio should recover");
+
+        // end_session on the new worker: the session handle from the old worker
+        // is unknown to the new worker. This documents the session-loss contract:
+        // the circuit breaker restarts the worker, but active sessions are lost.
+        let outcome = block_on(backend.end_session(session));
+        // The stub worker returns Unknown for any session (it doesn't track them),
+        // but a real restarted worker would return an error for the old handle.
+        // Either way, the caller must be prepared for session loss after restart.
+        assert!(
+            outcome.is_ok(),
+            "end_session should not panic on restarted worker"
+        );
+    }
+
+    #[test]
+    fn repeated_crashes_exhaust_circuit_breaker() {
+        // Factory that always produces dead workers (receiver dropped immediately).
+        let backend = VoskInProcess::with_factory_and_max_restarts("fake", dead_factory(), 2);
+
+        // Restart-consumption arithmetic per health_check() call:
+        //   1. send(HealthCheck) to current worker → fails (channel closed)
+        //   2. try_restart() → spawns new dead worker, consumes 1 restart
+        //   3. retry send(HealthCheck) to new worker → fails (also dead)
+        //   4. returns Unavailable("worker offline after restart")
+        //
+        // So each health_check() call consumes exactly 1 restart.
+        // With max_restarts=2, two calls exhaust the budget.
+
+        // Call 1: consumes restart #1 (1 of 2 used)
+        let status1 = block_on(backend.health_check());
+        assert!(matches!(status1, BackendHealthStatus::Unavailable { .. }));
+
+        // Call 2: consumes restart #2 (2 of 2 used, breaker now open)
+        let status2 = block_on(backend.health_check());
+        assert!(matches!(status2, BackendHealthStatus::Unavailable { .. }));
+
+        // Call 3: send fails → try_restart() → circuit breaker open → Unavailable
+        let status3 = block_on(backend.health_check());
+        match status3 {
+            BackendHealthStatus::Unavailable { reason } => {
+                assert!(
+                    reason.contains("circuit breaker open"),
+                    "expected circuit breaker open, got: {reason}"
+                );
+            }
+            _ => panic!("expected circuit breaker open"),
+        }
+    }
 }
