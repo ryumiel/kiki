@@ -56,6 +56,7 @@
 - Design: Intent Routing & Radio Gating → [docs/design/IntentRoutingAndRadioGating.md](docs/design/IntentRoutingAndRadioGating.md)
 - Design: DCS Data Source Investigation → [docs/design/DcsDataSourceInvestigation.md](docs/design/DcsDataSourceInvestigation.md)
 - Design: DCS Data Source Implementation → [docs/design/DcsDataSourceImplementation.md](docs/design/DcsDataSourceImplementation.md)
+- Design: Intent Recognition & Audio Pipeline → [docs/design/intent-audio-pipeline.md](docs/design/intent-audio-pipeline.md)
 - Where are the DCS API references? → [docs/dcs-references/](docs/dcs-references/)
 - What are the DCS data source field assignments? → [docs/design/DcsDataSourceInvestigation.md](docs/design/DcsDataSourceInvestigation.md)
 - Where is the integration knowledge base? → [docs/knowledge/COMMON.md](docs/knowledge/COMMON.md)

@@ -83,6 +83,7 @@ Feature design docs with implementation status:
 | [VAICOM Comms Model](design/VaicomCommsModel.md) | Implemented | Radios, recipients, events model |
 | [Vosk Intent Recognizer](design/VoskIntentRecognizer.md) | Implemented | Local speech recognition with grammar |
 | [VR Widget Zone Layout](design/VrWidgetZoneLayout.md) | Implemented | Configurable 3x3 zone layout for VR |
+| [Intent Recognition & Audio Pipeline](design/intent-audio-pipeline.md) | Review | Architecture review of speech/audio pipeline |
 
 ## Knowledge Base
 
@@ -151,7 +152,8 @@ docs/
 │   ├── UnifiedDcsDataPlane.md
 │   ├── VaicomCommsModel.md
 │   ├── VoskIntentRecognizer.md
-│   └── VrWidgetZoneLayout.md
+│   ├── VrWidgetZoneLayout.md
+│   └── intent-audio-pipeline.md
 ├── specs/
 │   ├── comms-intents.md       # Intent/index entry point
 │   └── comms-intents/         # Family split pages

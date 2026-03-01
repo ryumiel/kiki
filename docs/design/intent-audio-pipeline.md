@@ -1,0 +1,256 @@
+# Intent Recognition & Audio Pipeline — Architecture Review
+
+**Date:** 2026-03-01
+**Scope:** `src/core/speech/`, `src/core/intents/`, `src/ui-desktop/ptt/`, `src/ui-desktop/audio/`, `src/ui-desktop/wiring.rs`, `agent-service/src/` (audio/voice paths)
+**Codebase size:** ~49 files, ~18,600 lines across these modules
+
+---
+
+## 1. Architecture Overview
+
+The pipeline follows a layered data-flow architecture with clear directionality:
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│                UI-DESKTOP LAYER (Tauri shell)                       │
+│  AudioCapture (cpal) ──► BridgeClient ──► Agent WS (optional)      │
+│  PttHandler ──► PttEventLoop ──► SpeechHandle.press/release         │
+│  SfxBank / AudioMixer ──► output                                    │
+│  UxEventSink ──► Tauri frontend events                              │
+└─────────────────────────────┬────────────────────────────────────────┘
+                              │
+┌─────────────────────────────▼────────────────────────────────────────┐
+│                CORE LAYER (naval-aviation-core)                      │
+│  SpeechHandle (actor) ──► RecognitionOrchestrator                    │
+│    ├─► VoskInProcess (RecognizerBackend)                             │
+│    ├─► SessionFinalizer ──► UniversalResolver / IntentCatalog        │
+│    └─► AgentAudioRouter (fallback)                                   │
+│  PttDispatcher ──► dispatch_tool_request() ──► IntentExecutor trait  │
+│  GrammarManager / RecipientResolver / CommandParser                  │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+**Data flow:** PTT press → audio capture (cpal) → dual-rate drain (24 kHz + 16 kHz) → SpeechHandle actor → Orchestrator → Vosk → Finalizer → Resolver → PttDispatcher → CoreRuntime.execute()
+
+### Strengths
+
+1. **Trait-based pluggability.** `RecognizerBackend`, `IntentExecutor`, `AudioSource`, and `UxEventSink` are trait boundaries that enable full mock substitution. This is the single strongest architectural decision in the pipeline — it makes the speech core testable without Vosk, audio hardware, or Tauri.
+
+2. **Actor isolation.** `SpeechHandle` owns a dedicated OS thread running a single-threaded tokio runtime. This ensures Vosk's non-Send FFI calls never touch the main tokio executor. The `ControlCommand` enum provides a clean command protocol with oneshot reply channels.
+
+3. **Separation of orchestration from finalization.** The `SessionFinalizer` is a short-lived borrowed-context struct, keeping the orchestrator focused on session lifecycle (start/audio/partial/release) while finalization handles the recognizer result → intent resolution transform.
+
+4. **Two-stage parameterized recognition.** The `RecognitionStage` state machine (`Command → AwaitingSwap → Parameter`) enables mid-utterance grammar swaps for frequencies/headings — a non-trivial capability that's cleanly modeled.
+
+5. **Lock ordering discipline.** The `PttDispatcher` documents and enforces lock ordering (world_model read → drop → core_runtime write). This prevents deadlocks in the async dispatch path.
+
+6. **Contract-first design.** `ToolRequest`/`ToolResponse`/`OverlayPayload` are defined in `contracts/` with JSON schemas, keeping the IPC surface verifiable.
+
+---
+
+## 2. Flexibility Assessment
+
+### What's Flexible
+
+| Area | Mechanism | Rating |
+|------|-----------|--------|
+| Recognition engine swap | `RecognizerBackend` trait | Excellent |
+| Intent catalog | JSON-file-driven, hot-loadable per recipient class | Excellent |
+| Grammar construction | `GrammarManager` + `GrammarTokens` + dynamic radio session grammars | Good |
+| Addressing policy | `AddressingPolicy` per `RecipientClass` (message/recipient-message/R-S-M templates) | Good |
+| Fallback path | `AgentAudioRouter` toggleable, sender decoupled via mpsc | Good |
+| Audio source | `AudioSource` trait abstracts capture | Good |
+| UX event emission | `UxEventSink` trait decouples from Tauri | Good |
+
+### What's Less Flexible
+
+1. **Vosk-specific assumptions leak across the stack.** `SessionConfig.grammar_json` is a Vosk-format JSON string. The `swap_grammar` API takes a Vosk grammar string. The `partial_result` polling pattern is Vosk's streaming API. If a future backend (Whisper, cloud STT) used a different grammar format or didn't support partial results, the interface would need reshaping.
+
+   *Recommendation:* The `RecognizerBackend` trait already isolates callers from the backend. A backend-agnostic grammar descriptor is **premature** without a second grammar consumer — if Whisper is ever added, grammar format is the easy part; the hard part is streaming vs. batch API differences. Accept the Vosk-specific coupling for now; the trait seam is the correct future extension point.
+
+2. **Single recognizer backend per session.** The orchestrator holds `Box<dyn RecognizerBackend>`. There's no mechanism for running two backends in parallel (e.g., local Vosk + cloud STT for confidence comparison). The fallback path is sequential (Vosk first → agent audio on failure), not concurrent.
+
+   *Status: Acceptable (YAGNI).* Vosk runs locally at ~10 ms/chunk; cloud STT adds 200 ms+. Running them concurrently doesn't help — local results always arrive first in latency-critical scenarios. The `RecognizerBackend` trait already provides the seam for a future swap. No action needed.
+
+3. **PTT event loop is monolithic.** `handle_ptt_pressed` and `handle_ptt_released` in `event_loop.rs` are ~200-line async functions that handle audio capture, bridge streaming, speech session start, context resolution, and UX events. The actual complexity centers on three areas: (1) audio capture lifecycle, (2) context resolution + session start, (3) result → dispatch → overlay. Some listed sub-concerns (SFX playback, `ActiveTx` watch send, UX emission) are single-line delegations, not independent responsibilities.
+
+   *Recommendation:* Consider a `PttSession` struct that encapsulates the state between press and release. The event loop would create a session on press and finalize it on release, with the session owning the intermediate state. This is a **code organization** improvement, not a reliability fix — prioritize accordingly.
+
+4. **`RadioContext` is resolved twice on press/release.** The event loop reads the WorldModel on press to start the Vosk session, then reads it again on release for dispatch. If radio state changes mid-PTT (frequency swap during transmission), the two contexts may diverge.
+
+   *Assessment: The double-resolution may be intentional.* Press-time context serves grammar selection; release-time context serves dispatch routing. If the pilot switches frequency mid-PTT, the dispatch should route to the *current* frequency (what the recipient hears on), not the stale press-time state. This needs domain analysis before changing — a premature "fix" could mis-route commands.
+
+---
+
+## 3. Testability Assessment
+
+### Test Infrastructure Quality: **Strong with critical blind spots at the reliability boundary**
+
+The test infrastructure is well-developed for the core pipeline, but the two hardware-adjacent leaf nodes most likely to fail in production (VoskInProcess, AudioCapture) lack adequate unit tests:
+
+| Component | Test Mechanism | Coverage |
+|-----------|---------------|----------|
+| `RecognizerBackend` | `MockBackend`, `CapturingBackend`, `ConfigurableBackend`, `SlowBackend` | Full behavioral mock suite |
+| `IntentExecutor` | `MockIntentExecutor` | Captures dispatched requests |
+| `AudioSource` | `MockAudioSource` (in event_loop_tests) | Full capture mock |
+| `UxEventSink` | `CollectingEventSink` | Captures all emitted events |
+| `SpeechHandle` | `make_speech_handle*` factories | Parameterized construction |
+| `IntentCatalog` | `load_test_catalog*` factories (temp-dir JSON) | Isolated catalogs |
+| `SessionFinalizer` | `FinalizerHarness` | Borrowed-context test wrapper |
+| `PttDispatcher` | Direct unit tests with real `CoreRuntime` | Behavioral dispatch |
+| Orchestrator | ~1,132 lines of tests (`orchestrator_tests.rs`) | Comprehensive |
+| Event Loop | ~1,412 lines of tests (`event_loop_tests.rs`) | Full press/release flow |
+| Integration | ~1,049 lines (`integration_tests.rs`, `#[ignore]` by default) | Real Vosk path |
+
+### Testability Strengths
+
+1. **Trait seams at every boundary.** Every external dependency (audio, recognizer, executor, UX events) has a trait interface with mock implementations. Tests can control exactly what each collaborator returns.
+
+2. **Deterministic async testing.** Tests use `tokio::test(flavor = "current_thread")` to match the actor's runtime flavor, eliminating non-determinism from thread scheduling.
+
+3. **Test helpers are shared.** `test_helpers.rs` (486 lines) provides reusable factories (`make_speech_handle`, mock backends, catalog factories) used across actor, orchestrator, finalizer, and event loop tests.
+
+4. **Test isolation.** Catalog factories create temp directories with minimal JSON definitions, avoiding dependence on the full `intent_definitions/` directory for unit tests. Integration tests separately use the real directory.
+
+### Testability Gaps
+
+1. **`VoskInProcess` is only testable via integration tests.** The worker's internal loop (`worker_loop`) processes commands sequentially on a dedicated thread. There are no unit tests for the circuit-breaker restart logic, session-handle mapping, or error recovery paths — these are only exercised when Vosk DLL is present (`#[ignore]` tests).
+
+   *Recommendation:* Extract the circuit-breaker/restart state machine into a standalone testable unit. The command dispatch logic inside `worker_loop` could take a trait-abstracted Vosk recognizer.
+
+2. **`AudioCapture` drain thread is undertested.** The 1,018-line capture module has some unit tests (config selection, resampler samples, state transitions), but the drain thread — SPSC ring ↔ park/unpark, dual-resampler pipeline under contention, `try_send` backpressure — is untested. The `AudioSource` trait abstracts it at the consumer boundary, but the core data pipeline within the module lacks coverage.
+
+   *Recommendation:* Extract the ring-buffer drain logic and resampling into testable functions independent of cpal. Mock the cpal stream callback.
+
+3. **`CommandParser` tests are inline but limited.** The 745-line parser has tests, but the greedy left-to-right parsing algorithm has corner cases around overlapping recipient/sender tokens, ambiguous cue words, and multi-word callsigns that would benefit from more adversarial test cases.
+
+4. **No property-based or fuzz testing.** Given that the grammar/parser/resolver pipeline processes arbitrary human speech transcripts, property-based testing (e.g., `proptest` or `quickcheck`) would be valuable for finding edge cases in:
+   - `normalize_grammar_phrase()`
+   - `parse_command()`
+   - `resolve()` in `UniversalResolver`
+   - `callsigns_equivalent()` / `consume_spoken_suffix()`
+
+---
+
+## 4. Roles & Responsibilities (RnR)
+
+### Well-Defined Boundaries
+
+| Component | Single Responsibility | Clean? |
+|-----------|----------------------|--------|
+| `SpeechHandle` | Actor facade — press/release/push_audio/test commands | **Yes** |
+| `RecognitionOrchestrator` | Session lifecycle, VAD ingest, partial polling + stage machine, grammar swap, all-silence detection, metrics, fallback routing | **Mixed** — 7 concerns in ~434 lines |
+| `SessionFinalizer` | Recognizer outcome → RecognitionResult mapping | **Yes** |
+| `UniversalResolver` | Transcript → (RecipientClass, IntentId) resolution | **Yes** |
+| `RecipientResolver` | Spoken token → RecipientClass lookup | **Yes** |
+| `CommandParser` | Transcript → StructuredCommand deterministic parse | **Yes** |
+| `PttDispatcher` | RecognitionResult → ToolRequest → IntentExecutor | **Yes** |
+| `IntentCatalog` | JSON definition loading + phrase→intent resolution | **Yes** |
+| `GrammarManager` | Grammar phrase construction + caching | **Yes** |
+| `VoskInProcess` | RecognizerBackend impl with OS-thread isolation | **Yes** |
+| `PttHandler` | Joystick button → PttEvent state machine | **Yes** |
+| `event_loop.rs` | PTT press/release orchestration across 3 core areas | **No** — see RnR Concerns below |
+
+### RnR Concerns
+
+1. **`event_loop.rs` orchestrates too many concerns.** The actual complexity centers on three areas:
+   - Audio capture lifecycle (start/stop/preroll/drain)
+   - Context resolution + session start (WorldModel queries, SpeechHandle delegation)
+   - Result → dispatch → overlay (PttDispatcher, UX event emission)
+
+   Some sub-concerns are trivially delegated (SFX playback = 2 lines, ActiveTx = `watch::send()`, UX emission = `emit_recognition_ux_events()`), but the three core areas in two ~200-line functions remain the primary complexity hotspot.
+
+   *Recommendation:* Consider a `PttSession` struct that encapsulates the state between press and release. The event loop would create a session on press and finalize it on release, with the session owning the intermediate state (context, partials task handle, session_id). Note: this is a code-organization improvement, not a reliability fix.
+
+2. **`RecognitionOrchestrator` vs `SpeechHandle` actor — overlapping lifecycle concerns.** The actor manages session timeouts, the `session_active` AtomicBool, and partial forwarding. The orchestrator manages session start/audio/release. The boundary is somewhat blurred:
+   - Actor decides _when_ to start (press command) → calls orchestrator's `on_ptt_start_async`
+   - Actor decides _when_ to release (release command or timeout) → calls orchestrator's `on_ptt_release_async`  
+   - Actor forwards 16 kHz and 24 kHz audio → orchestrator pushes to backend
+
+   The orchestrator is stateful (owns `active_session`) but doesn't control its own lifecycle — the actor does. This is an intentional design (actor owns the thread, orchestrator owns the algorithm), but it means reasoning about session state requires reading both files.
+
+   *Recommendation:* Document the actor↔orchestrator contract more explicitly. Consider whether `session_active` should be owned by the orchestrator (returning a bool from `on_ptt_start_async` / `on_ptt_release_async`) rather than being a parallel AtomicBool in the actor.
+
+3. **`radio_session.rs` has dual responsibilities.** It builds `RadioSessionStartConfig` (grammar + parser config) _and_ implements the addressing policy logic for prefix generation. The addressing policy is conceptually separate from grammar construction.
+
+   *Recommendation:* The addressing policy is already extracted to `addressing_policy.rs`. Ensure `radio_session.rs` only calls into it rather than containing inline prefix logic.
+
+4. **`wiring.rs` constructor is 200+ lines.** `RuntimeWiring::new()` constructs every subsystem in a specific order. This is inherent complexity (many subsystems, many Arc clones), but it's a fragile initialization sequence.
+
+   *Recommendation:* Document the dependency graph rather than adding a builder pattern. The constructor runs exactly once at startup; a builder adds indirection and an "uninitialized" intermediate state for a linear construction path. The real need is clarity, not abstraction.
+
+---
+
+## 5. Risk Areas
+
+| Risk | Severity | Mitigation |
+|------|----------|------------|
+| **Vosk DLL not in PATH causes silent recognition failure** | **High** | `VoskInProcess` exhausts 3 restarts (each failing identically) and locks open permanently. The pilot discovers this only when they try to speak — in VR where they can't read error logs. **Needs eager health check during `RuntimeWiring::new()` with user-visible error.** |
+| **Audio chunk drops under load without pilot feedback** | **High** | Drain thread's `try_send` increments a counter and moves on. In cockpit noise, losing audio chunks means losing words from time-critical commands (landing clearances, combat callouts). Pilot receives no feedback that their utterance was truncated. **Needs bounded buffer with backpressure feedback.** |
+| **20-second timeout UX gap** | **High** | When timeout fires, `partial_tx` is cleared to `None`, so the VR overlay goes blank mid-sentence with no visual feedback explaining why. The hardcoded `Duration::from_secs(20)` in `wiring.rs` is not configurable. **Needs timeout UX feedback and configurable duration.** |
+| **Thread scheduling under game load** | **Medium** | Drain thread uses `park_timeout(Duration::from_millis(5))` as fallback wake. DCS World is CPU-intensive; the OS scheduler may not wake the drain thread within 5 ms under high draw-call load, adding latency jitter to the audio pipeline. |
+| Double-finalization on timeout race | Low | AtomicBool swap guard on single-threaded runtime. Well-documented safety comment |
+| Agent fallback latency | Low | Fire-and-forget via mpsc. Agent Service WS connect is async/non-blocking |
+| Grammar explosion with many recipients | Medium | Dynamic grammar generates O(recipients × phrases × templates) entries. Could hit Vosk limits with 10+ recipients |
+| `WorldModel` read lock contention during PTT | Low | Short-lived reads, documented lock ordering |
+
+### Cross-Cutting Risk Concerns
+
+1. **No end-to-end latency budget.** For a VR cockpit companion, the pipeline has 8+ hops (PTT press → cpal → drain → SpeechHandle → Vosk → Finalizer → Dispatcher → CoreRuntime) with thread scheduling, lock acquisition, and channel backpressure at each stage. No latency measurement or budget exists.
+
+2. **4-thread concurrency model under-analyzed.** Main tokio runtime, speech actor thread, drain thread, cpal callback thread — only `PttDispatcher` lock ordering is analyzed. Mixed mutex types (`parking_lot::Mutex` vs `std::sync::Mutex` vs `tokio::Mutex/RwLock`) have different panic semantics across thread boundaries. Verify `parking_lot::Mutex` is never held across `.await` points.
+
+3. **End-to-end failure trace.** When Vosk crashes mid-session: actor returns `Error` → dispatcher maps to `DispatchOutcome::Error` → overlay shows `[Error] <msg>` for ~3 seconds → disappears. In VR, a transient text overlay may be insufficient error feedback — consider an error SFX.
+
+4. **Agent Service coverage is superficial.** Listed in scope but never analyzed. The Rust `AgentAudioSender` → TypeScript `audio-ws.ts` handoff is a contract boundary that deserves scrutiny. How do Grok results feed back into Rust dispatch? Contract validation between Rust ↔ Agent Service is missing.
+
+5. **Graceful shutdown unanalyzed.** Mid-session teardown safety, Vosk FFI resource freeing, and circuit breaker state leaking across restarts are unaddressed.
+
+---
+
+## 6. Recommendations Summary
+
+### High Priority (Operational Reliability)
+
+1. **Startup Vosk health check + error UX path** — silent failure in VR is the highest-impact user-facing defect. Add an eager health check during `RuntimeWiring::new()` that verifies the Vosk DLL loads and the model path resolves, with user-visible error feedback (overlay + error SFX).
+
+2. **Bounded audio buffer with backpressure feedback** — silent chunk drops degrade recognition with zero pilot awareness. When the drop rate exceeds a threshold, surface feedback to the pilot (overlay warning or SFX) rather than silently feeding non-contiguous audio to Vosk.
+
+3. **Extract + test `VoskInProcess` circuit breaker** — the crash-recovery path (restart logic, session-handle mapping, lock-open state) is untestable without the DLL. Extract the state machine into a standalone testable unit.
+
+### Medium Priority
+
+4. **End-to-end latency measurement + budget** — the pipeline has 8+ hops; can't optimize what you don't measure. Instrument the PTT-release-to-dispatch path with tracing spans.
+
+5. **`PttSession` refactor for `event_loop.rs`** — code organization improvement to encapsulate press/release intermediate state. Not a reliability fix.
+
+6. **`AudioCapture` drain-thread unit tests** — test carry-over logic, park/unpark timing, and `try_send` backpressure paths.
+
+### Low Priority
+
+7. **Document actor↔orchestrator lifecycle contract** — formalize which component owns session state vs. session timing.
+
+8. **Document `wiring.rs` dependency graph** — make subsystem initialization order explicit without adding builder-pattern indirection.
+
+### Deferred / Not Recommended
+
+- **~~Grammar enum abstraction~~** — premature without a second grammar consumer. The `RecognizerBackend` trait is the correct extension point.
+- **~~`Vec<Box<dyn RecognizerBackend>>`~~** — YAGNI. Local Vosk always wins on latency vs. cloud STT; the sequential fallback is correct for this domain.
+- **~~Builder pattern for `RuntimeWiring`~~** — adds indirection for a linear, run-once construction path. Document, don't abstract.
+- **~~Capture `RadioContext` once on press~~** — may be incorrect for the domain. Press-time context serves grammar selection; release-time context serves dispatch routing to the *current* frequency.
+
+---
+
+## 7. Overall Assessment
+
+The intent recognition and audio pipeline is **well-architected at the core**, with trait-based boundaries, actor isolation, and a comprehensive test infrastructure (~3,700 lines across 4 test files) that provide good behavioral coverage of the main paths.
+
+However, the architecture has a **systematic bias toward code-cleanliness over operational reliability**. The highest-priority improvements are not structural refactors but operational safety nets for a system where the pilot can't alt-tab to a log file:
+
+1. **Silent Vosk failure** — the highest-impact user-facing defect. The pilot discovers broken recognition only when they try to speak in VR.
+2. **Silent audio chunk drops** — time-critical commands are truncated with zero feedback.
+3. **Untestable crash-recovery** — the VoskInProcess circuit breaker can't be unit-tested without the DLL.
+
+Secondary improvements include the PTT event loop's orchestration complexity (3 core concerns across ~200-line functions) and the `RecognitionOrchestrator`'s 7 internal concerns, though these are code-organization issues rather than reliability risks.
+
+The test infrastructure is strong for the mockable core pipeline but has **critical blind spots at the reliability boundary** — the two hardware-adjacent leaf nodes most likely to fail in production (VoskInProcess, AudioCapture drain thread) lack adequate unit tests.

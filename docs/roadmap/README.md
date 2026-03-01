@@ -116,10 +116,6 @@ integration testing, added automated PTT event loop test coverage (13 test cases
 housekeeping (orchestrator test extraction, single-threaded runtime invariant documentation,
 prefix resolver extraction, VAD config parameterisation).
 
-Archived documents:
-- [Audio Pipeline Hardening Plan](../archive/audio-pipeline-hardening-plan.md) — implementation plan
-- [Intent Recognition & Audio Pipeline Review](../archive/intent-audio-pipeline-review.md) — original review
-
 ### UI Pipeline (Phases 1–4) — Complete
 
 Full observability and testability pipeline from Rust backend through React frontend to VR overlays.
