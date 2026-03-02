@@ -144,7 +144,7 @@ When local recognition is insufficient, the system leverages cloud-based AI:
 2. **Buffering**: `AgentAudioBuffer` drains its 24 kHz ring buffer containing the full utterance (all audio is stored unconditionally, independent of VAD).
 3. **Context**: `FallbackContext` (defined in `src/core/speech/mod.rs`) captures session ID and recipient class for the Agent Service.
 4. **Dispatch**: `AgentAudioSender` spawns a fire-and-forget task.
-5. **Transmission**: Audio + `FallbackContext` sent to Agent Service via WebSocket.
+5. **Transmission**: `FallbackContext` sent as JSON text frame, then audio as two binary frames (data with `is_final=false`, empty sentinel with `is_final=true`) to Agent Service via WebSocket. The two-frame protocol aligns with the Agent Service `onAudio` state machine's setup/teardown contract.
 6. **Resolution**: Agent Service performs cloud recognition and sends a `tool_request` back to the Core's command port.
 
 ## Structured Command Parsing

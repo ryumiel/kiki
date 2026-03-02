@@ -23,6 +23,15 @@ export interface PttChannelContext {
   frequency_mhz: number | null;
   recipient: string | null;
   recipient_type: RecipientType;
+  recipient_category: string | null;   // Required — matches Rust struct + ptt-start.schema.json
+  is_fallback?: boolean;               // TS-only; true = Vosk failed, recovering via cloud STT
+}
+
+/** Mirrors Rust FallbackContext — sent when Vosk recognition fails. */
+export interface FallbackAudioMessage {
+  type: "fallback_audio";
+  session_id: string;
+  recipient_class: string;
 }
 
 type AudioMessage = {
@@ -50,6 +59,10 @@ const isAudioMessage = (payload: unknown): payload is AudioMessage => {
 };
 
 export const formatChannelLog = (ctx: PttChannelContext): string => {
+  if (ctx.is_fallback) {
+    const rcpt = ctx.recipient ?? "unknown";
+    return `[Audio] Fallback recovery — Vosk miss for ${rcpt}`;
+  }
   if (ctx.recipient_type === "SystemAgent") {
     return "[Audio] Receiving on SystemAgent — Jarvis";
   }
@@ -63,6 +76,12 @@ export const formatChannelLog = (ctx: PttChannelContext): string => {
 };
 
 export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
+  if (ctx.is_fallback) {
+    const rcptLabel = ctx.recipient ?? "an unknown station";
+    return `Vosk local speech recognition could not parse the pilot's communication to ${rcptLabel}. `
+      + `Transcribe the audio and identify the intended command or communication. `
+      + `The pilot was addressing ${rcptLabel}.`;
+  }
   if (ctx.recipient_type === "SystemAgent") {
     return "Pilot is speaking directly to you (Jarvis). This is a casual interaction, not a radio call.";
   }
@@ -75,7 +94,7 @@ export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
   return `Pilot is transmitting on ${ctx.channel} (${radio} ${freq}) to ${rcptLabel}. Respond as if you are handling this radio communication.`;
 };
 
-let currentSessionId: number | null = null;
+let currentSessionId: number | string | null = null;
 let currentPttStartMs: number | null = null;
 
 export const startAudioServer = (options: AudioServerOptions): void => {
@@ -152,6 +171,25 @@ function handleTextMessage(
     return;
   }
 
+  if (payload && typeof payload === "object" && (payload as { type?: string }).type === "fallback_audio") {
+    const fallbackMsg = payload as FallbackAudioMessage;
+    const synthesizedChannel: PttChannelContext = {
+      channel: "TX1",
+      radio_name: null,
+      frequency_mhz: null,
+      recipient: fallbackMsg.recipient_class ?? null,
+      recipient_type: "Radio",
+      recipient_category: fallbackMsg.recipient_class ?? null,
+      is_fallback: true,
+    };
+    setSessionContext(fallbackMsg.session_id, Date.now());
+    setChannel(synthesizedChannel);
+    console.log(
+      `[Audio:fallback] session=${fallbackMsg.session_id} class=${fallbackMsg.recipient_class} — Vosk miss, routing to cloud STT`,
+    );
+    return;
+  }
+
   if (!isAudioMessage(payload)) {
     return;
   }
@@ -168,6 +206,11 @@ function handleTextMessage(
   }
 }
 
-export function getSessionContext(): { sessionId: number | null; pttStartMs: number | null } {
+export function getSessionContext(): { sessionId: number | string | null; pttStartMs: number | null } {
   return { sessionId: currentSessionId, pttStartMs: currentPttStartMs };
 }
+
+export const setSessionContext = (sessionId: string | number, pttStartMs: number): void => {
+  currentSessionId = sessionId;
+  currentPttStartMs = pttStartMs;
+};

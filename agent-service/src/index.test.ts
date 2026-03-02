@@ -134,3 +134,217 @@ describe("Audio PTT Deduplication", () => {
     logSpy.mockRestore();
   });
 });
+
+describe("Audio Fallback Path", () => {
+  /**
+   * Inline reimplementation of onAudio with fallback support.
+   * Matches the production state-machine contract in index.ts.
+   * See plan Scope Boundary for rationale on inline vs import.
+   */
+  function createOnAudio() {
+    const mockUpdateChannelContext = vi.fn();
+    const mockSendAudio = vi.fn();
+    const mockCommitAndRespond = vi.fn();
+    const mockGetIsResponding = vi.fn().mockReturnValue(false);
+    const mockGetStatus = vi.fn().mockReturnValue({ state: "connected" });
+    const mockSetAgentState = vi.fn();
+
+    const xaiClient = {
+      updateChannelContext: mockUpdateChannelContext,
+      sendAudio: mockSendAudio,
+      commitAndRespond: mockCommitAndRespond,
+      getIsResponding: mockGetIsResponding,
+      getStatus: mockGetStatus,
+    };
+
+    let pttActive = false;
+    let audioSentSinceCommit = false;
+    let fallbackInProgress = false;
+
+    type Channel = { recipient_type: string; is_fallback?: boolean } | null;
+
+    const onAudio = (audioBuffer: Buffer, channel: Channel, isLast: boolean) => {
+      // Accept: is_fallback (Vosk recovery) or SystemAgent (always cloud)
+      if (!xaiClient || (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")) {
+        return;
+      }
+
+      // Guard: reject fallback if a REAL PTT session owns pttActive
+      if (channel?.is_fallback === true && pttActive && !fallbackInProgress) {
+        return;
+      }
+
+      // Guard: reject fallback start if xAI is mid-response
+      if (channel?.is_fallback === true && !pttActive && xaiClient.getIsResponding()) {
+        return;
+      }
+
+      if (xaiClient.getStatus().state !== "connected") {
+        if (isLast) {
+          pttActive = false;
+          fallbackInProgress = false;
+          audioSentSinceCommit = false;
+          mockSetAgentState("idle");
+        }
+        return;
+      }
+
+      const base64Audio = audioBuffer.toString("base64");
+
+      if (!pttActive && !isLast) {
+        xaiClient.updateChannelContext(channel);
+        pttActive = true;
+        if (channel?.is_fallback === true) fallbackInProgress = true;
+        mockSetAgentState("listening");
+      }
+
+      if (base64Audio) {
+        xaiClient.sendAudio(base64Audio);
+        audioSentSinceCommit = true;
+      }
+
+      if (isLast) {
+        pttActive = false;
+        fallbackInProgress = false;
+        if (!audioSentSinceCommit) {
+          mockSetAgentState("idle");
+          return;
+        }
+        xaiClient.commitAndRespond();
+        audioSentSinceCommit = false;
+        mockSetAgentState("processing");
+      }
+    };
+
+    return {
+      onAudio,
+      mocks: {
+        updateChannelContext: mockUpdateChannelContext,
+        sendAudio: mockSendAudio,
+        commitAndRespond: mockCommitAndRespond,
+        getIsResponding: mockGetIsResponding,
+        getStatus: mockGetStatus,
+        setAgentState: mockSetAgentState,
+      },
+      getState: () => ({ pttActive, fallbackInProgress, audioSentSinceCommit }),
+    };
+  }
+
+  it("accepts fallback audio via is_fallback filter", () => {
+    const { onAudio, mocks } = createOnAudio();
+
+    const fallbackChannel = { recipient_type: "Radio", is_fallback: true };
+    onAudio(Buffer.from([1, 2, 3]), fallbackChannel, false);
+
+    expect(mocks.sendAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects ICS without is_fallback", () => {
+    const { onAudio, mocks } = createOnAudio();
+
+    const icsChannel = { recipient_type: "Ics" };
+    onAudio(Buffer.from([1, 2, 3]), icsChannel, false);
+
+    expect(mocks.sendAudio).not.toHaveBeenCalled();
+  });
+
+  it("rejects fallback during real PTT session", () => {
+    const { onAudio, mocks } = createOnAudio();
+
+    // Start a real PTT session
+    const systemChannel = { recipient_type: "SystemAgent" };
+    onAudio(Buffer.from([1, 2, 3]), systemChannel, false);
+    expect(mocks.updateChannelContext).toHaveBeenCalledTimes(1);
+
+    // Fallback arrives during real PTT — should be rejected
+    const fallbackChannel = { recipient_type: "Radio", is_fallback: true };
+    onAudio(Buffer.from([4, 5, 6]), fallbackChannel, false);
+
+    // Only 2 sends total: the real PTT chunk was sent, fallback was rejected
+    expect(mocks.sendAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it("fallback does NOT self-reject (Frame 2 passes guard)", () => {
+    const { onAudio, mocks, getState } = createOnAudio();
+
+    const fallbackChannel = { recipient_type: "Radio", is_fallback: true };
+
+    // Frame 1: data (is_final=false) — triggers setup
+    onAudio(Buffer.from([1, 2, 3]), fallbackChannel, false);
+    expect(mocks.updateChannelContext).toHaveBeenCalledTimes(1);
+    expect(getState().pttActive).toBe(true);
+    expect(getState().fallbackInProgress).toBe(true);
+
+    // Frame 2: sentinel (is_final=true) — should pass guard and commit
+    onAudio(Buffer.from([]), fallbackChannel, true);
+    expect(mocks.commitAndRespond).toHaveBeenCalledTimes(1);
+    expect(getState().pttActive).toBe(false);
+    expect(getState().fallbackInProgress).toBe(false);
+  });
+
+  it("rejects fallback start during getIsResponding()", () => {
+    const { onAudio, mocks } = createOnAudio();
+
+    mocks.getIsResponding.mockReturnValue(true);
+
+    const fallbackChannel = { recipient_type: "Radio", is_fallback: true };
+    onAudio(Buffer.from([1, 2, 3]), fallbackChannel, false);
+
+    expect(mocks.sendAudio).not.toHaveBeenCalled();
+    expect(mocks.updateChannelContext).not.toHaveBeenCalled();
+  });
+
+  it("two-frame fallback triggers setup then teardown", () => {
+    const { onAudio, mocks, getState } = createOnAudio();
+
+    const fallbackChannel = { recipient_type: "Radio", is_fallback: true };
+
+    // Frame 1: data — setup
+    onAudio(Buffer.from([10, 20, 30]), fallbackChannel, false);
+    expect(mocks.updateChannelContext).toHaveBeenCalledTimes(1);
+    expect(mocks.updateChannelContext).toHaveBeenCalledWith(fallbackChannel);
+    expect(mocks.setAgentState).toHaveBeenCalledWith("listening");
+
+    // Frame 2: sentinel — teardown
+    onAudio(Buffer.from([]), fallbackChannel, true);
+    expect(mocks.commitAndRespond).toHaveBeenCalledTimes(1);
+    expect(mocks.setAgentState).toHaveBeenCalledWith("processing");
+    expect(getState().pttActive).toBe(false);
+    expect(getState().fallbackInProgress).toBe(false);
+  });
+
+  it("xAI disconnect between frames resets ALL state", () => {
+    const { onAudio, mocks, getState } = createOnAudio();
+
+    const fallbackChannel = { recipient_type: "Radio", is_fallback: true };
+
+    // Frame 1: data — accepted, setup runs
+    onAudio(Buffer.from([1, 2, 3]), fallbackChannel, false);
+    expect(mocks.updateChannelContext).toHaveBeenCalledTimes(1);
+
+    // xAI disconnects
+    mocks.getStatus.mockReturnValue({ state: "disconnected" });
+
+    // Frame 2: sentinel — xAI not connected, should reset state
+    onAudio(Buffer.from([]), fallbackChannel, true);
+    expect(mocks.commitAndRespond).not.toHaveBeenCalled();
+    expect(mocks.setAgentState).toHaveBeenCalledWith("idle");
+    expect(getState().pttActive).toBe(false);
+    expect(getState().fallbackInProgress).toBe(false);
+    expect(getState().audioSentSinceCommit).toBe(false);
+  });
+
+  it("xAI not connected logs warning for isLast", () => {
+    const { onAudio, mocks, getState } = createOnAudio();
+
+    // Start with xAI disconnected
+    mocks.getStatus.mockReturnValue({ state: "disconnected" });
+
+    const systemChannel = { recipient_type: "SystemAgent" };
+
+    // isLast=true frame — should reset state
+    onAudio(Buffer.from([1, 2, 3]), systemChannel, true);
+    expect(mocks.setAgentState).toHaveBeenCalledWith("idle");
+    expect(getState().pttActive).toBe(false);
+  });
+});

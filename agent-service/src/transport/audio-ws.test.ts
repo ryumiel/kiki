@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { encodeBinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE } from "./binary-audio";
+import { encodeBinaryAudioFrame, decodeBinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE } from "./binary-audio";
 
 type ConnectionHandler = (socket: { on: (event: string, handler: (data: Buffer | string) => void) => void }) => void;
 
@@ -317,5 +317,214 @@ describe("audio-ws", () => {
 
     logSpy.mockRestore();
     warnSpy.mockRestore();
+  });
+
+  // --- Fallback audio tests ---
+
+  it("fallback_audio sets channel with is_fallback: true and recipient_type: Radio", async () => {
+    const onAudioMock = vi.fn();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { startAudioServer } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080, onAudio: onAudioMock });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
+
+    mockState.connectionHandler?.(socket);
+
+    // Send fallback_audio text frame
+    const fallbackMsg = JSON.stringify({
+      type: "fallback_audio",
+      session_id: "test-session-42",
+      recipient_class: "Tanker",
+    });
+    messageHandlers.message?.(fallbackMsg);
+
+    // fallback_audio is metadata only — onAudio should NOT be called
+    expect(onAudioMock).not.toHaveBeenCalled();
+
+    // Verify log output
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining("[Audio:fallback]"),
+    );
+
+    logSpy.mockRestore();
+  });
+
+  it("binary frame after fallback_audio reaches onAudio with is_fallback channel", async () => {
+    const onAudioMock = vi.fn();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { startAudioServer } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080, onAudio: onAudioMock });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
+
+    mockState.connectionHandler?.(socket);
+
+    // Send fallback_audio metadata
+    messageHandlers.message?.(JSON.stringify({
+      type: "fallback_audio",
+      session_id: "fb-session-1",
+      recipient_class: "Carrier",
+    }));
+
+    // Send binary audio frame
+    const pcm16Payload = Buffer.from([0x00, 0x80, 0xff, 0x7f]);
+    const binaryFrame = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_CAPTURE, 24000, false, pcm16Payload);
+    messageHandlers.message?.(binaryFrame);
+
+    expect(onAudioMock).toHaveBeenCalledTimes(1);
+    const [, channelArg] = onAudioMock.mock.calls[0];
+
+    expect(channelArg).toEqual({
+      channel: "TX1",
+      radio_name: null,
+      frequency_mhz: null,
+      recipient: "Carrier",
+      recipient_type: "Radio",
+      recipient_category: "Carrier",
+      is_fallback: true,
+    });
+
+    logSpy.mockRestore();
+  });
+
+  it("fallback_audio with missing fields does not crash", async () => {
+    const onAudioMock = vi.fn();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { startAudioServer } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080, onAudio: onAudioMock });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
+
+    mockState.connectionHandler?.(socket);
+
+    // Send minimal fallback_audio (fields may be undefined/missing)
+    messageHandlers.message?.(JSON.stringify({
+      type: "fallback_audio",
+    }));
+
+    // Should not crash, onAudio should not be called
+    expect(onAudioMock).not.toHaveBeenCalled();
+
+    logSpy.mockRestore();
+  });
+
+  it("buildChannelSystemPrompt returns fallback-specific prompt for is_fallback", async () => {
+    const { buildChannelSystemPrompt } = await import("./audio-ws");
+
+    const fallbackChannel = {
+      channel: "TX1" as const,
+      radio_name: null,
+      frequency_mhz: null,
+      recipient: "Tanker",
+      recipient_type: "Radio" as const,
+      recipient_category: "Tanker",
+      is_fallback: true,
+    };
+
+    const prompt = buildChannelSystemPrompt(fallbackChannel);
+    expect(prompt).toContain("Vosk");
+    expect(prompt).toContain("Tanker");
+    // Should NOT mention "radio frequency" (ICS-safe)
+    expect(prompt).not.toContain("radio frequency");
+  });
+
+  it("buildChannelSystemPrompt for is_fallback takes priority over Radio prompt", async () => {
+    const { buildChannelSystemPrompt } = await import("./audio-ws");
+
+    const fallbackRadioChannel = {
+      channel: "TX1" as const,
+      radio_name: "AN/ARC-159",
+      frequency_mhz: 264.0,
+      recipient: "Texaco",
+      recipient_type: "Radio" as const,
+      recipient_category: "Tanker",
+      is_fallback: true,
+    };
+
+    const prompt = buildChannelSystemPrompt(fallbackRadioChannel);
+    // Should use fallback prompt, not the Radio prompt
+    expect(prompt).toContain("Vosk");
+    expect(prompt).not.toContain("transmitting on TX1");
+  });
+
+  it("formatChannelLog returns Fallback recovery for is_fallback", async () => {
+    const { formatChannelLog } = await import("./audio-ws");
+
+    const fallbackChannel = {
+      channel: "TX1" as const,
+      radio_name: null,
+      frequency_mhz: null,
+      recipient: "AWACS",
+      recipient_type: "Radio" as const,
+      recipient_category: "AWACS",
+      is_fallback: true,
+    };
+
+    const log = formatChannelLog(fallbackChannel);
+    expect(log).toContain("Fallback recovery");
+    expect(log).toContain("AWACS");
+  });
+
+  it("session context is set to fallback values after fallback_audio handler", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { startAudioServer, getSessionContext } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080 });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+    };
+
+    mockState.connectionHandler?.(socket);
+
+    const beforeMs = Date.now();
+
+    messageHandlers.message?.(JSON.stringify({
+      type: "fallback_audio",
+      session_id: "fb-ctx-test",
+      recipient_class: "Carrier",
+    }));
+
+    const afterMs = Date.now();
+    const ctx = getSessionContext();
+    expect(ctx.sessionId).toBe("fb-ctx-test");
+    expect(ctx.pttStartMs).toBeGreaterThanOrEqual(beforeMs);
+    expect(ctx.pttStartMs).toBeLessThanOrEqual(afterMs);
+
+    logSpy.mockRestore();
+  });
+
+  it("empty sentinel binary frame decodes correctly", () => {
+    // 6-byte header-only input (empty payload)
+    const sentinel = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_CAPTURE, 24000, true, Buffer.alloc(0));
+    const decoded = decodeBinaryAudioFrame(sentinel);
+
+    expect(decoded).not.toBeNull();
+    expect(decoded!.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
+    expect(decoded!.sampleRate).toBe(24000);
+    expect(decoded!.isFinal).toBe(true);
+    expect(decoded!.payload.length).toBe(0);
   });
 });

@@ -1,6 +1,7 @@
 # Intent Recognition & Audio Pipeline — Architecture Review
 
-**Date:** 2026-03-02
+**Date:** 2026-03-03 (rev 2)
+**Previous:** 2026-03-02 (rev 1)
 **Scope:** `src/core/speech/`, `src/core/intents/`, `src/ui-desktop/ptt/`, `src/ui-desktop/audio/`, `src/ui-desktop/wiring.rs`, `agent-service/src/` (audio/voice paths)
 **Codebase footprint:** ~49 files in scope (line counts are intentionally omitted here because they drift quickly)
 
@@ -138,11 +139,9 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 1. **`CommandParser` tests are inline but limited.** The parser has tests, but the greedy left-to-right parsing algorithm has corner cases around overlapping recipient/sender tokens, ambiguous cue words, and multi-word callsigns that would benefit from more adversarial test cases.
 
-2. **No property-based or fuzz testing.** Given that the grammar/parser/resolver pipeline processes arbitrary human speech transcripts, property-based testing (e.g., `proptest` or `quickcheck`) would be valuable for finding edge cases in:
-   - `normalize_grammar_phrase()`
-   - `parse_command()`
-   - `resolve()` in `UniversalResolver`
-   - `callsigns_equivalent()` / `consume_spoken_suffix()`
+2. **Property-based testing now present; coverage can still expand.** ✅ **Updated (2026-03-03).** `proptest` suites now exist in `command_parser.rs` (no-panic, normalisation idempotency, empty-config invariants), `universal_resolver.rs` (greedy-stem and resolve no-panic), and `callsign.rs` (normalize idempotency, reflexive equivalence, suffix consumption). Remaining gaps: `normalize_grammar_phrase()` has no property tests, and fuzz testing (e.g., `cargo-fuzz` / `libfuzzer`) is not yet set up.
+
+3. **Cross-language fallback contract has zero test coverage.** The Rust `AgentAudioSender` sends `{"type":"fallback_audio", ...}` metadata + binary audio frames. The Agent Service `audio-ws.ts` does not recognize or route this message type (see Risk Areas §5). No integration or contract test validates this boundary.
 
 ---
 
@@ -197,7 +196,8 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 | **PTT timeout UX/config drift** | **Low** | **Implemented (2026-03-02):** timeout now emits immediate overlay + SFX at timeout boundary via authoritative speech terminal signaling, `ptt_session_end.timedOut` reflects terminal cause truthfully, and session timeout is settings-backed (`speech_session_timeout_secs`, default `20`, min `5`, max `120`). Residual risk is only operator misconfiguration (handled by clamp/default normalization). |
 | **Thread scheduling under game load** | **Medium** | Drain thread uses `park_timeout(Duration::from_millis(5))` as fallback wake. DCS World is CPU-intensive; the OS scheduler may not wake the drain thread within 5 ms under high draw-call load, adding latency jitter to the audio pipeline. |
 | Double-finalization on timeout race | Low | Session terminal transitions centralized in `session.rs` (`try_mark_timeout`, `mark_released`) with deterministic interleaving/idempotency tests in `event_loop/integration_tests.rs` + module-local tests |
-| Agent fallback latency | Low | Fire-and-forget via mpsc. Agent Service WS connect is async/non-blocking |
+| **Agent fallback audio path fixed** | **Resolved** | **Fixed (2026-03-03).** Agent Service `audio-ws.ts` now handles `fallback_audio` message type, synthesizes a `PttChannelContext` with `is_fallback: true`, and routes to xAI Grok for cloud recognition. Rust `AgentAudioSender` sends two-frame protocol (data + sentinel). `onAudio` filter accepts `is_fallback \|\| SystemAgent`. Contract schema at `contracts/fallback-audio.schema.json`. |
+| Agent fallback latency | Low | Fire-and-forget via mpsc. Agent Service WS connect is async/non-blocking (moot if intake path is fixed per above) |
 | Grammar explosion with many recipients | Medium | Dynamic grammar generates O(recipients × phrases × templates) entries. Could hit Vosk limits with 10+ recipients |
 | `WorldModel` read lock contention during PTT | Low | Short-lived reads, documented lock ordering |
 
@@ -207,7 +207,9 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 2. **End-to-end failure trace.** When Vosk crashes mid-session: actor returns `Error` → dispatcher maps to `DispatchOutcome::Error` → overlay maps to `[Error] <msg>`. In VR, text-only error feedback may be insufficient — consider explicit error SFX/haptic and durable UX event semantics for failure visibility.
 
-3. **Agent Service coverage is superficial.** Listed in scope but never analyzed. The Rust `AgentAudioSender` → TypeScript `audio-ws.ts` handoff is a contract boundary that deserves scrutiny. How do Grok results feed back into Rust dispatch? Contract validation between Rust ↔ Agent Service is missing.
+3. **Agent Service fallback boundary is fixed (resolved 2026-03-03).** The Rust `AgentAudioSender` → TypeScript `audio-ws.ts` handoff now works: `fallback_audio` message handling added to `audio-ws.ts`, Rust sender uses two-frame protocol (data `is_final=false` + sentinel `is_final=true`), and `onAudio` accepts `is_fallback || SystemAgent`. Contract validated via `contracts/fallback-audio.schema.json`.
+
+   *LiveKit/xAI Grok integration note:* `docs/design/LiveKitVoiceAgent.md` status corrected to "Stub / Planned". `LiveKitClient.connect()` is a state-toggle stub with no actual transport/session wiring.
 
 4. **Graceful shutdown unanalyzed.** Mid-session teardown safety, Vosk FFI resource freeing, and circuit breaker state leaking across restarts are unaddressed.
 
@@ -221,23 +223,27 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 2. **Make session timeout configurable.** ✅ **Completed (2026-03-02).** Replaced hardcoded `Duration::from_secs(20)` in `wiring.rs` with settings-backed `speech_session_timeout_secs` (default `20`, min `5`, max `120`).
 
-3. **Improve ambiguous-recipient pilot guidance.** For `DispatchOutcome::AmbiguousRecipient`, emit actionable guidance (e.g., “Say full callsign: Arco one one”).
+3. **Fix agent-service fallback audio intake.** ✅ **Completed (2026-03-03).** Added `fallback_audio` message handling in `audio-ws.ts`, Rust two-frame protocol in `AgentAudioSender`, `is_fallback` filter in `onAudio`, `fallbackInProgress` session guard, and contract schema at `contracts/fallback-audio.schema.json`.
+
+4. **Improve ambiguous-recipient pilot guidance.** `DispatchOutcome::AmbiguousRecipient` carries `candidates: Vec<String>` from the dispatcher, but `feedback.rs` collapses it to generic `[No Match]` and `ux_events.rs` emits only `reason="ambiguous_recipient"` without candidate details. Surface the candidate list in overlay text (e.g., "Ambiguous: Arco, Shell — say full callsign") and in the UX event payload.
 
 ### Medium Priority
 
-4. **Add grammar size monitoring.** Surface warning telemetry and pilot/developer feedback when dynamic grammar phrase count exceeds a practical threshold.
+5. **Add grammar size monitoring.** Surface warning telemetry and pilot/developer feedback when dynamic grammar phrase count exceeds a practical threshold.
 
-5. **Deepen Agent Service boundary validation.** Add cross-language contract checks for Rust fallback payloads and TS ingestion/response mapping.
+6. **Deepen Agent Service boundary validation.** Add cross-language contract checks for Rust fallback payloads and TS ingestion/response mapping. The `fallback_audio` path (see #3) is the most critical gap.
 
-6. **Add property-based parser/resolver tests.** Focus on `parse_command`, `resolve`, and callsign equivalence helpers.
+7. **Expand property-based testing coverage.** ✅ **Partially completed (2026-03-03).** Core `proptest` suites now cover `parse_command`, `resolve`, `callsigns_equivalent`, and `consume_spoken_suffix`. Remaining: `normalize_grammar_phrase()` property tests, and `cargo-fuzz` / `libfuzzer` setup.
 
 ### Low Priority
 
-7. **Tighten actor↔orchestrator lifecycle contract.** Baseline documentation exists; formalize ownership and invariants for session state vs session timing/timeout transitions (including `session_active`, timeout finalization, and session-end payload semantics).
+8. **Tighten actor↔orchestrator lifecycle contract.** Baseline documentation exists; formalize ownership and invariants for session state vs session timing/timeout transitions (including `session_active`, timeout finalization, and session-end payload semantics).
 
-8. **Event-loop modularization follow-through.** ✅ **Completed (2026-03-02).** `event_loop.rs` is now a thin orchestrator with lifecycle modules (`press`, `release`, `session`, `tasks`, `context`, `feedback`), integration invariants in `event_loop/integration_tests.rs`, and shared `#[cfg(test)]` scaffolding in `event_loop/test_support.rs`.
+9. **Update LiveKitVoiceAgent.md status to match implementation.** Change status from "Implemented" to "Stub / Planned" in `docs/design/LiveKitVoiceAgent.md`. `LiveKitClient.connect()` is currently a no-op state toggle.
 
-9. **Timing-sensitive test hardening (event loop tasks).** ✅ **Completed (2026-03-02).** Backpressure-monitor tests now use explicit `#[cfg(test)]` monitor signals (`Started`, `AlertEmitted`, `AlertSuppressedCooldown`) instead of event-poll loops and fixed sleeps, reducing flake risk while keeping production paths unchanged.
+10. **Event-loop modularization follow-through.** ✅ **Completed (2026-03-02).** `event_loop.rs` is now a thin orchestrator with lifecycle modules (`press`, `release`, `session`, `tasks`, `context`, `feedback`), integration invariants in `event_loop/integration_tests.rs`, and shared `#[cfg(test)]` scaffolding in `event_loop/test_support.rs`.
+
+11. **Timing-sensitive test hardening (event loop tasks).** ✅ **Completed (2026-03-02).** Backpressure-monitor tests now use explicit `#[cfg(test)]` monitor signals (`Started`, `AlertEmitted`, `AlertSuppressedCooldown`) instead of event-poll loops and fixed sleeps, reducing flake risk while keeping production paths unchanged.
 
 ### Deferred / Not Recommended
 
@@ -252,10 +258,15 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 The intent recognition and audio pipeline remains **well-architected at the core**, with strong trait boundaries, actor isolation, and broad behavioral test coverage.
 
-Most previously flagged reliability foundations are now in place (Vosk startup checks, backpressure feedback, restart-path testability, release-to-completion latency instrumentation, timeout UX/config improvements, and the PTT event-loop modularization with explicit terminal-transition authority). The remaining high-value work is **boundary hardening**:
+Most previously flagged reliability foundations are now in place (Vosk startup checks, backpressure feedback, restart-path testability, release-to-completion latency instrumentation, timeout UX/config improvements, and the PTT event-loop modularization with explicit terminal-transition authority). Property-based testing has been added for the core parser/resolver/callsign paths (previously flagged as missing).
 
-1. Better disambiguation guidance when recipient resolution is ambiguous.
-2. Additional validation at the Rust ↔ Agent Service contract boundary.
-3. Property-based testing for parser/resolver robustness.
+**The highest-impact finding from the 2026-03-03 re-evaluation is the broken cross-language fallback boundary:** Rust sends `fallback_audio` frames on Vosk miss, but the Agent Service silently drops them — meaning fallback recovery provides zero pilot value. This is the single most impactful architectural gap remaining.
 
-In short: the architecture is mature; the next gains come from making failure modes more visible/actionable in-cockpit and tightening cross-service correctness guarantees.
+Remaining high-value work:
+
+1. **Fix or remove** the agent-service fallback audio intake (silent data loss, High priority).
+2. Better disambiguation guidance when recipient resolution is ambiguous (candidates data exists but is not surfaced).
+3. Additional contract validation at the Rust ↔ Agent Service boundary.
+4. Update LiveKit design doc status to match stub implementation reality.
+
+In short: the Rust-side architecture is mature and well-tested; the critical gap is now at the **cross-service boundary** where Rust sends data the Agent Service does not consume.

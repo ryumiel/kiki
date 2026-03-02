@@ -23,6 +23,7 @@ const validateFile = (schemaFile, dataFile) => {
 const run = () => {
   validateFile("intent-ux.schema.json", "intent-ux.json");
   validateFile("checklists.schema.json", "checklists.json");
+  validateFile("fallback-audio.schema.json", "fallback-audio-example.json");
   console.log("Contract validation passed.");
 };
 

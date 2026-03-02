@@ -277,6 +277,7 @@ startAgentServer({ port });
 
 let pttActive = false;
 let audioSentSinceCommit = false;
+let fallbackInProgress = false;  // true when a fallback session owns pttActive
 let agentState: "idle" | "listening" | "processing" | "responding" = "idle";
 let audioChunkCount = 0;
 let audioTotalBytes = 0;
@@ -296,16 +297,38 @@ startAudioServer({
     const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
     console.debug(`[Audio:sid=${sid}] onAudio: buf=${audioBuffer.length}B isLast=${isLast} pttActive=${pttActive} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`);
 
-    if (!xaiClient || (channel?.recipient_type !== "SystemAgent" && channel?.recipient_type !== "Ics")) {
-      console.log(`[Audio:sid=${sid}] Rejected: client=${!!xaiClient} type=${channel?.recipient_type}`);
+    // Accept: is_fallback (Vosk recovery) or SystemAgent (always cloud)
+    // Reject: Radio, ICS (Vosk-first — only reach cloud via fallback)
+    if (!xaiClient || (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")) {
+      console.log(`[Audio:sid=${sid}] Rejected: client=${!!xaiClient} type=${channel?.recipient_type} fallback=${channel?.is_fallback}`);
+      return;
+    }
+
+    // Guard: reject fallback if a REAL PTT session owns pttActive
+    if (channel?.is_fallback === true && pttActive && !fallbackInProgress) {
+      console.warn(`[Audio:sid=${sid}] Fallback rejected: PTT session active`);
+      return;
+    }
+
+    // Guard: reject fallback start if xAI is mid-response (prevents pendingCommit corruption)
+    if (channel?.is_fallback === true && !pttActive && xaiClient.getIsResponding()) {
+      console.warn(`[Audio:sid=${sid}] Fallback rejected: xAI mid-response`);
       return;
     }
 
     if (xaiClient.getStatus().state !== "connected") {
-      if (!isLast) {
-        console.warn(`[Audio:sid=${sid}] xAI not connected, dropping audio (state=${xaiClient.getStatus().state})`);
+      if (isLast) {
+        pttActive = false;
+        fallbackInProgress = false;
+        audioSentSinceCommit = false;
+        setAgentState("idle");
       }
+      console.warn(`[Audio:sid=${sid}] xAI not connected, dropping audio (state=${xaiClient.getStatus().state})`);
       return;
+    }
+
+    if (channel?.is_fallback === true) {
+      console.log(`[Audio:sid=${sid}] Fallback audio from Vosk miss (recipient=${channel.recipient})`);
     }
 
     const base64Audio = audioBuffer.toString("base64");
@@ -322,6 +345,7 @@ startAudioServer({
       audioChunkCount = 0;
       audioTotalBytes = 0;
       pttActive = true;
+      if (channel?.is_fallback === true) fallbackInProgress = true;
       // NEW: milestone log
       const firstDelta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
       console.log(`[Audio:sid=${sid}] First audio Δ=${firstDelta}ms`);
@@ -338,6 +362,7 @@ startAudioServer({
     if (isLast) {
       console.log(`[Audio:sid=${sid}] PTT end: chunks=${audioChunkCount} totalBytes=${audioTotalBytes} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`);
       pttActive = false;
+      fallbackInProgress = false;
       if (!audioSentSinceCommit) {
         setAgentState("idle");
         return;

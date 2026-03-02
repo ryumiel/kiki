@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FallbackAudio",
+  "description": "Sent by Rust AgentAudioSender when Vosk local recognition fails. Contains buffered audio context for cloud STT recovery via xAI Grok.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "type": "string",
+      "const": "fallback_audio"
+    },
+    "session_id": {
+      "type": "string",
+      "description": "UUID identifying the recognition session that triggered fallback"
+    },
+    "recipient_class": {
+      "type": "string",
+      "description": "The RecipientClass the pilot was addressing (e.g. 'Tanker', 'Carrier', 'Jester')"
+    }
+  },
+  "required": ["type", "session_id", "recipient_class"]
+}

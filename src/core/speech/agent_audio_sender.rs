@@ -106,18 +106,28 @@ async fn send_audio_task(
         .await
         .map_err(|e| format!("failed to send metadata: {e}"))?;
 
+    // Frame 1: audio data with is_final=false — triggers setup (updateChannelContext) on agent side
     let payload = pcm16_to_bytes(&audio_24k);
-    let frame = BinaryAudioFrame {
+    let data_frame = BinaryAudioFrame {
+        msg_type: MSG_TYPE_AUDIO_CAPTURE,
+        sample_rate: 24000,
+        is_final: false,
+        payload,
+    };
+    sink.send(Message::Binary(encode(&data_frame)))
+        .await
+        .map_err(|e| format!("failed to send audio data frame: {e}"))?;
+
+    // Frame 2: empty sentinel with is_final=true — triggers teardown (commitAndRespond) on agent side
+    let sentinel_frame = BinaryAudioFrame {
         msg_type: MSG_TYPE_AUDIO_CAPTURE,
         sample_rate: 24000,
         is_final: true,
-        payload,
+        payload: vec![],
     };
-    let encoded = encode(&frame);
-
-    sink.send(Message::Binary(encoded))
+    sink.send(Message::Binary(encode(&sentinel_frame)))
         .await
-        .map_err(|e| format!("failed to send audio frame: {e}"))?;
+        .map_err(|e| format!("failed to send sentinel frame: {e}"))?;
 
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sink.close()).await;
 
@@ -257,13 +267,18 @@ mod tests {
                 .await
                 .expect("metadata frame should exist")
                 .expect("metadata frame should be valid");
-            let audio = ws
+            let data_frame = ws
                 .next()
                 .await
-                .expect("audio frame should exist")
-                .expect("audio frame should be valid");
+                .expect("data frame should exist")
+                .expect("data frame should be valid");
+            let sentinel_frame = ws
+                .next()
+                .await
+                .expect("sentinel frame should exist")
+                .expect("sentinel frame should be valid");
 
-            (metadata, audio)
+            (metadata, data_frame, sentinel_frame)
         });
 
         let sender = AgentAudioSender::new(format!("ws://{addr}"));
@@ -278,11 +293,13 @@ mod tests {
             .send_audio_for_recognition(samples, context)
             .expect("fire-and-forget send should return Ok");
 
-        let (metadata_msg, audio_msg) = tokio::time::timeout(std::time::Duration::from_secs(2), server)
-            .await
-            .expect("server should receive frames in time")
-            .expect("server task should succeed");
+        let (metadata_msg, data_msg, sentinel_msg) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), server)
+                .await
+                .expect("server should receive frames in time")
+                .expect("server task should succeed");
 
+        // Verify metadata text frame
         let metadata_json = metadata_msg
             .into_text()
             .expect("first frame should be metadata text");
@@ -292,12 +309,24 @@ mod tests {
         assert_eq!(parsed["session_id"], "fallback-session-1");
         assert_eq!(parsed["recipient_class"], "Carrier");
 
-        let binary = audio_msg.into_data();
-        let frame = decode(&binary).expect("audio frame should decode");
-        assert_eq!(frame.msg_type, MSG_TYPE_AUDIO_CAPTURE);
-        assert_eq!(frame.sample_rate, 24000);
-        assert!(frame.is_final);
-        assert_eq!(frame.payload, expected_payload);
+        // Verify data frame (is_final=false, with audio payload)
+        let data_binary = data_msg.into_data();
+        let data = decode(&data_binary).expect("data frame should decode");
+        assert_eq!(data.msg_type, MSG_TYPE_AUDIO_CAPTURE);
+        assert_eq!(data.sample_rate, 24000);
+        assert!(!data.is_final, "data frame should have is_final=false");
+        assert_eq!(data.payload, expected_payload);
+
+        // Verify sentinel frame (is_final=true, empty payload)
+        let sentinel_binary = sentinel_msg.into_data();
+        let sentinel = decode(&sentinel_binary).expect("sentinel frame should decode");
+        assert_eq!(sentinel.msg_type, MSG_TYPE_AUDIO_CAPTURE);
+        assert_eq!(sentinel.sample_rate, 24000);
+        assert!(sentinel.is_final, "sentinel frame should have is_final=true");
+        assert!(
+            sentinel.payload.is_empty(),
+            "sentinel frame should have empty payload"
+        );
     }
 
     #[test]
