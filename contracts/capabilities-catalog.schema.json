@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CapabilitiesCatalog",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "string" },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "type": "string", "enum": ["comms", "jester", "checklist", "system"] },
+          "recipient_class": { "type": "string" },
+          "routing_category": { "type": "string" },
+          "callable": { "type": "boolean" },
+          "blocked_reason": { "type": "string" },
+          "cooldown_remaining_ms": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["id", "kind", "callable"]
+      }
+    }
+  },
+  "required": ["version", "entries"]
+}

@@ -1,6 +1,7 @@
 use crate::AppState;
 use crate::SessionOwner;
 use naval_aviation_core::{
+    intents::capabilities::CallabilityEntry,
     intents::catalog::IntentEntry,
     speech::{
         RecognitionResult,
@@ -29,6 +30,20 @@ pub fn list_intents_for_class(
     class: RecipientClass,
 ) -> Vec<IntentEntry> {
     state.intent_catalog.intents_for_class(class).to_vec()
+}
+
+#[tauri::command]
+pub async fn list_capabilities(
+    state: State<'_, AppState>,
+    class: Option<RecipientClass>,
+) -> Result<Vec<CallabilityEntry>, String> {
+    let validation_ctx = {
+        let world_model = state.world_model.read().await;
+        world_model.validation_context()
+    };
+
+    let runtime = state.core_runtime.read().await;
+    Ok(runtime.resolve_capabilities(&validation_ctx, class))
 }
 
 #[tauri::command]

@@ -6,13 +6,16 @@ import { CONTRACT_VERSION, ToolRequest, ToolResponse } from "../contracts/index"
 import { createToolSchemaValidator } from "../validation/tool-schema";
 
 export type AgentEnvelope =
-  | { type: "handshake"; version: string; role: "agent" | "core" }
+  | { type: "handshake"; version: string; role: "agent" | "core"; capability_stream_v1?: boolean }
   | { type: "tool_request"; payload: ToolRequest }
   | { type: "tool_response"; payload: ToolResponse }
   | { type: "transcript"; text: string; speaker?: string; is_final?: boolean }
   | { type: "audio_response"; audio: string; sample_rate: number; is_final: boolean; trace_id?: string }
   | { type: "health"; timestamp: string }
-  | { type: "health_ack"; timestamp: string };
+  | { type: "health_ack"; timestamp: string }
+  | { type: "capability_snapshot"; seq: number; digest: string; entries: Array<Record<string, unknown>> }
+  | { type: "capability_delta"; seq: number; digest: string; changed: Array<Record<string, unknown>> }
+  | { type: "capability_request"; reason: string };
 
 export type AgentServerOptions = {
   port: number;

@@ -79,7 +79,7 @@ pub(crate) struct AppState {
     pub(crate) bridge_client: Arc<TokioMutex<BridgeClient>>,
     // Ownership anchors — closures hold their own Arc clones; these keep the
     // original allocations alive for the lifetime of the app.
-    _core_runtime: Arc<RwLock<CoreRuntime>>,
+    pub(crate) core_runtime: Arc<RwLock<CoreRuntime>>,
     pub(crate) world_model: Arc<RwLock<WorldModel>>,
     pub(crate) agent_connected: Arc<AtomicBool>,
     pub(crate) speech_handle: Arc<SpeechHandle>,
@@ -329,6 +329,7 @@ fn main() {
             env_config::get_all_config_keys,
             commands::test_recognition::list_recipient_classes,
             commands::test_recognition::list_intents_for_class,
+            commands::test_recognition::list_capabilities,
             commands::test_recognition::start_test_recognition,
             commands::test_recognition::stop_test_recognition,
             commands::test_recognition::list_wav_fixtures,

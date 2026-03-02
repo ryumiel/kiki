@@ -1,10 +1,25 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::contracts;
 use crate::core::intents::catalog::{IntentCatalog, IntentEntry};
 use crate::core::world_model::{ActiveTx, ToolValidationContext};
+
+static LEGACY_CHECKLIST_NAMESPACE_COUNT: AtomicU64 = AtomicU64::new(0);
+
+fn normalize_checklist_intent(intent: &str) -> String {
+    if let Some(suffix) = intent.strip_prefix("CHECKLIST.") {
+        LEGACY_CHECKLIST_NAMESPACE_COUNT.fetch_add(1, Ordering::Relaxed);
+        return format!("CHK.{suffix}");
+    }
+    intent.to_string()
+}
+
+pub fn legacy_checklist_namespace_count() -> u64 {
+    LEGACY_CHECKLIST_NAMESPACE_COUNT.load(Ordering::Relaxed)
+}
 
 pub struct SystemConfig {
     pub kill_switch_enabled: bool,
@@ -58,11 +73,52 @@ impl ToolBridge {
         ctx: &ToolValidationContext,
         request: contracts::ToolRequest,
     ) -> contracts::ToolResponse {
-        let blocked_reason = if request.intent.starts_with("COMMS.") {
-            self.evaluate_comms(ctx, &request)
+        let normalized_intent = normalize_checklist_intent(&request.intent);
+        let normalized = normalized_request(&request, &normalized_intent);
+        let mut blocked_reason = self.blocked_reason_for_request(ctx, &normalized);
+
+        if blocked_reason.is_none() && normalized.intent.starts_with("SYS.") {
+            blocked_reason = self.execute_system_action(&normalized.intent);
+        }
+
+        let executed = blocked_reason.is_none();
+
+        contracts::ToolResponse {
+            version: request.version,
+            executed,
+            blocked_reason,
+            trace_id: request.trace_id,
+            timestamp: request.timestamp,
+        }
+    }
+
+    pub fn blocked_reason_for_intent(
+        &self,
+        ctx: &ToolValidationContext,
+        intent: &str,
+    ) -> Option<String> {
+        let normalized_intent = normalize_checklist_intent(intent);
+        let request = contracts::ToolRequest {
+            version: contracts::CONTRACT_VERSION.to_string(),
+            intent: normalized_intent,
+            payload: None,
+            context_id: "capabilities".to_string(),
+            trace_id: None,
+            timestamp: None,
+        };
+        self.blocked_reason_for_request(ctx, &request)
+    }
+
+    pub fn blocked_reason_for_request(
+        &self,
+        ctx: &ToolValidationContext,
+        request: &contracts::ToolRequest,
+    ) -> Option<String> {
+        if request.intent.starts_with("COMMS.") {
+            self.evaluate_comms(ctx, request)
         } else if request.intent.starts_with("SYS.") {
             if contracts::SYSTEM_INTENTS.contains(&request.intent.as_str()) {
-                self.evaluate_and_execute_system(&request)
+                self.evaluate_system(request)
             } else {
                 Some("INTENT_UNKNOWN".to_string())
             }
@@ -74,23 +130,25 @@ impl ToolBridge {
             }
         } else if request.intent.starts_with("JESTER.") {
             if self.catalog.find_by_id(&request.intent).is_some() {
-                self.evaluate_jester(ctx, &request)
+                self.evaluate_jester(ctx, request)
             } else {
                 Some("INTENT_UNKNOWN".to_string())
             }
         } else {
             Some("INTENT_UNKNOWN".to_string())
-        };
-
-        let executed = blocked_reason.is_none();
-
-        contracts::ToolResponse {
-            version: request.version,
-            executed,
-            blocked_reason,
-            trace_id: request.trace_id,
-            timestamp: request.timestamp,
         }
+    }
+
+    pub fn cooldown_remaining_ms(&self, intent: &str) -> Option<u64> {
+        let cooldown = self.config.cooldowns.get(intent)?;
+        let last = self.last_execution.get(intent)?;
+        let elapsed = last.elapsed();
+        if elapsed >= *cooldown {
+            return Some(0);
+        }
+
+        let remaining = cooldown.saturating_sub(elapsed).as_millis();
+        Some(remaining as u64)
     }
 
     fn evaluate_comms(
@@ -182,7 +240,7 @@ impl ToolBridge {
         None
     }
 
-    fn evaluate_and_execute_system(&mut self, request: &contracts::ToolRequest) -> Option<String> {
+    fn evaluate_system(&self, request: &contracts::ToolRequest) -> Option<String> {
         if self.config.kill_switch_enabled {
             return Some("KILL_SWITCH_ENABLED".to_string());
         }
@@ -195,7 +253,11 @@ impl ToolBridge {
             }
         }
 
-        let result = match request.intent.as_str() {
+        None
+    }
+
+    fn execute_system_action(&mut self, intent: &str) -> Option<String> {
+        let result = match intent {
             "SYS.RESET_SEAT_POSITION" => self.execute_seat_reset(),
             "SYS.TOGGLE_PERF_OVERLAY" => self.execute_overlay_toggle(),
             _ => Some("NOT_IMPLEMENTED".to_string()),
@@ -203,7 +265,7 @@ impl ToolBridge {
 
         if result.is_none() {
             self.last_execution
-                .insert(request.intent.clone(), Instant::now());
+                .insert(intent.to_string(), Instant::now());
         }
 
         result
@@ -253,6 +315,20 @@ impl ToolBridge {
     #[cfg(test)]
     pub fn clear_cooldowns(&mut self) {
         self.last_execution.clear();
+    }
+}
+
+fn normalized_request(
+    request: &contracts::ToolRequest,
+    normalized_intent: &str,
+) -> contracts::ToolRequest {
+    contracts::ToolRequest {
+        version: request.version.clone(),
+        intent: normalized_intent.to_string(),
+        payload: request.payload.clone(),
+        context_id: request.context_id.clone(),
+        trace_id: request.trace_id.clone(),
+        timestamp: request.timestamp.clone(),
     }
 }
 

@@ -7,27 +7,15 @@ import { encodeBinaryAudioFrame, MSG_TYPE_AUDIO_DATA } from "../transport/binary
 export type ToolRequestCallback = (request: ToolRequest) => void;
 export type ToolResponseHandler = (response: ToolResponse) => void;
 
-/**
- * Determines the input source ("radio" or "ics") for an intent.
- * 
- * Priority:
- * 1. If intent starts with "JESTER." → "ics"
- * 2. If intent starts with "COMMS.GROUND_" → "ics"
- * 3. Otherwise → "radio"
- */
-export function determineInputSource(intent: Intent): "radio" | "ics" {
-  const intentStr = intent as string;
-  
-  if (intentStr.startsWith("JESTER.")) {
-    return "ics";
-  }
-  
-  if (intentStr.startsWith("COMMS.GROUND_")) {
-    return "ics";
-  }
-  
-  return "radio";
-}
+export type CallabilityEntry = {
+  id: string;
+  kind: "comms" | "jester" | "checklist" | "system";
+  recipient_class?: string;
+  routing_category?: string;
+  callable: boolean;
+  blocked_reason?: string;
+  cooldown_remaining_ms?: number;
+};
 
 type InternalToolResponse = Omit<ToolResponse, "blockedReason"> & {
   blockedReason?: BlockedReason | "CORE_UNAVAILABLE" | "TIMEOUT" | "INTENT_NOT_ALLOWLISTED" | "RADIO_NOT_SELECTED" | "FREQ_MISMATCH" | null;
@@ -44,9 +32,17 @@ export class AgentCoordinator {
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private coreUrl: string;
   private reconnectInterval: NodeJS.Timeout | null = null;
+  private capabilityMirror: Map<string, CallabilityEntry> = new Map();
+  private capabilitySeq = 0;
+  private capabilityDigest: string | null = null;
+  private capabilityStale = true;
+  private capabilityStreamEnabled: boolean;
+  private unknownInputFallbackWarned: Set<string> = new Set();
 
   constructor(coreUrl: string = "ws://127.0.0.1:7200") {
     this.coreUrl = coreUrl;
+    const flag = process.env.AGENT_ENABLE_CAPABILITY_STREAM;
+    this.capabilityStreamEnabled = !!flag && ["1", "true", "yes", "on"].includes(flag.toLowerCase());
   }
 
   async connectToCore(): Promise<void> {
@@ -82,8 +78,13 @@ export class AgentCoordinator {
           type: "handshake",
           version: CONTRACT_VERSION,
           role: "agent",
+          capability_stream_v1: this.capabilityStreamEnabled,
         })
       );
+
+      if (this.capabilityStreamEnabled) {
+        this.requestCapabilitySnapshot("session_start");
+      }
     }
   }
 
@@ -105,7 +106,14 @@ export class AgentCoordinator {
 
   private handleCoreMessage(data: string): void {
     try {
-      const message = JSON.parse(data) as { type: string; payload?: ToolResponse };
+      const message = JSON.parse(data) as {
+        type: string;
+        payload?: ToolResponse;
+        seq?: number;
+        digest?: string;
+        entries?: CallabilityEntry[];
+        changed?: CallabilityEntry[];
+      };
 
       if (message.type === "tool_response" && message.payload) {
         const traceId = message.payload.traceId;
@@ -115,10 +123,101 @@ export class AgentCoordinator {
           this.pendingRequests.delete(traceId);
           pending.resolve(message.payload);
         }
+        return;
+      }
+
+      if (message.type === "capability_snapshot") {
+        if (!this.capabilityStreamEnabled) {
+          this.capabilityStale = true;
+          return;
+        }
+        const seq = typeof message.seq === "number" ? message.seq : 0;
+        const entries = Array.isArray(message.entries) ? message.entries : [];
+        this.applyCapabilitySnapshot(seq, message.digest ?? "", entries);
+        return;
+      }
+
+      if (message.type === "capability_delta") {
+        if (!this.capabilityStreamEnabled) {
+          this.capabilityStale = true;
+          return;
+        }
+        const seq = typeof message.seq === "number" ? message.seq : 0;
+        const changed = Array.isArray(message.changed) ? message.changed : [];
+        this.applyCapabilityDelta(seq, message.digest ?? "", changed);
       }
     } catch (error) {
       console.error("[AgentCoordinator] Failed to parse core message:", error);
     }
+  }
+
+  private requestCapabilitySnapshot(reason: string): void {
+    if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    this.coreSocket.send(
+      JSON.stringify({
+        type: "capability_request",
+        reason,
+      })
+    );
+  }
+
+  private applyCapabilitySnapshot(seq: number, digest: string, entries: CallabilityEntry[]): void {
+    if (seq <= 0) {
+      this.capabilityStale = true;
+      this.requestCapabilitySnapshot("invalid_snapshot_seq");
+      return;
+    }
+
+    this.capabilityMirror.clear();
+    for (const entry of entries) {
+      this.capabilityMirror.set(entry.id, entry);
+    }
+
+    this.capabilitySeq = seq;
+    this.capabilityDigest = digest;
+    this.capabilityStale = false;
+  }
+
+  private applyCapabilityDelta(seq: number, digest: string, changed: CallabilityEntry[]): void {
+    if (this.capabilitySeq > 0 && seq !== this.capabilitySeq + 1) {
+      this.capabilityStale = true;
+      this.requestCapabilitySnapshot("sequence_gap");
+      return;
+    }
+
+    if (seq <= 0) {
+      this.capabilityStale = true;
+      this.requestCapabilitySnapshot("invalid_delta_seq");
+      return;
+    }
+
+    for (const entry of changed) {
+      this.capabilityMirror.set(entry.id, entry);
+    }
+
+    this.capabilitySeq = seq;
+    this.capabilityDigest = digest;
+    this.capabilityStale = false;
+  }
+
+  private resolveInputSource(intent: Intent): "radio" | "ics" {
+    const capability = this.capabilityMirror.get(intent as string);
+    if (capability?.recipient_class === "Jester" || capability?.routing_category === "ground") {
+      return "ics";
+    }
+
+    const intentId = intent as string;
+    if (!capability && !this.unknownInputFallbackWarned.has(intentId)) {
+      this.unknownInputFallbackWarned.add(intentId);
+      console.warn(
+        `[AgentCoordinator] No capability metadata for intent '${intentId}', defaulting payload.input='radio'`
+      );
+    }
+
+    return "radio";
   }
 
   async sendToolRequest(
@@ -135,8 +234,35 @@ export class AgentCoordinator {
       };
     }
 
+    if (this.capabilityStreamEnabled) {
+      if (this.capabilityStale) {
+        if (!(intent as string).startsWith("SYS.")) {
+          return {
+            version: CONTRACT_VERSION,
+            executed: false,
+            blockedReason: "INTENT_NOT_ALLOWLISTED",
+            traceId: randomUUID(),
+            timestamp: new Date().toISOString(),
+          };
+        }
+      } else {
+        const capability = this.capabilityMirror.get(intent as string);
+        if (!capability || !capability.callable) {
+          return {
+            version: CONTRACT_VERSION,
+            executed: false,
+            blockedReason:
+              (capability?.blocked_reason as InternalToolResponse["blockedReason"]) ??
+              "INTENT_NOT_ALLOWLISTED",
+            traceId: randomUUID(),
+            timestamp: new Date().toISOString(),
+          };
+        }
+      }
+    }
+
     const traceId = randomUUID();
-    const inputSource = determineInputSource(intent);
+    const inputSource = this.resolveInputSource(intent);
     const payload = {
       ...args,
       input: inputSource,
@@ -227,5 +353,10 @@ export class AgentCoordinator {
       clearTimeout(pending.timeout);
     }
     this.pendingRequests.clear();
+    this.capabilityMirror.clear();
+    this.capabilitySeq = 0;
+    this.capabilityDigest = null;
+    this.capabilityStale = true;
+    this.unknownInputFallbackWarned.clear();
   }
 }

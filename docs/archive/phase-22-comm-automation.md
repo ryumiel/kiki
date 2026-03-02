@@ -297,8 +297,8 @@ export class CommExecutor {
 |------|--------|
 | `scripts/dcs/JarvisExport.lua` | Update (add comm handling) |
 | `core/src/dcs_lua/commands.rs` | Update (add CommSend command) |
-| `agent-service/src/agent/comm-executor.ts` | Create |
-| `shared/schemas/comm-mappings.json` | Create |
+| Legacy Agent comm executor path | Historical (removed; superseded by capability-driven dispatch in `agent-service/src/agent/coordinator.ts`) |
+| Legacy comm mappings schema | Historical (removed; metadata consolidated into `intent_definitions/*.json`) |
 
 ## Testing
 

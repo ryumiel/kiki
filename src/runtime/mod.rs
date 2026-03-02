@@ -17,6 +17,8 @@ use crate::api::{run_http_server, StreamBroadcaster};
 use crate::checklists::runner::ChecklistEngine;
 use crate::core::context_v2::{update_phase_v2, ContextSnapshotV2};
 use crate::core::intents::catalog::IntentCatalog;
+use crate::core::intents::capabilities::CallabilityEntry;
+use crate::core::intents::RecipientClass;
 use crate::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse};
 use crate::core::world_model::{ToolValidationContext, WorldModel};
 use crate::dcs_lua::{DcsCommand, TelemetryPayload};
@@ -285,6 +287,19 @@ impl CoreRuntime {
 
     pub fn get_snapshot(&self) -> &ContextSnapshotV2 {
         &self.snapshot
+    }
+
+    pub fn resolve_capabilities(
+        &self,
+        validation_ctx: &ToolValidationContext,
+        recipient_class_filter: Option<RecipientClass>,
+    ) -> Vec<CallabilityEntry> {
+        crate::core::intents::capabilities::resolve_capabilities(
+            &self.catalog,
+            validation_ctx,
+            &self.tool_bridge,
+            recipient_class_filter,
+        )
     }
 
     pub fn revision(&self) -> u64 {

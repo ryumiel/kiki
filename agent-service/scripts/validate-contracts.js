@@ -21,7 +21,7 @@ const validateFile = (schemaFile, dataFile) => {
 };
 
 const run = () => {
-  validateFile("intent-definitions.schema.json", "intent-definitions.json");
+  validateFile("intent-ux.schema.json", "intent-ux.json");
   validateFile("checklists.schema.json", "checklists.json");
   console.log("Contract validation passed.");
 };

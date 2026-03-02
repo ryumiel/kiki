@@ -1,0 +1,7 @@
+{
+  "version": "0.1.0",
+  "system": [
+    "SYS.RESET_SEAT_POSITION",
+    "SYS.TOGGLE_PERF_OVERLAY"
+  ]
+}

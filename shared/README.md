@@ -13,16 +13,17 @@ Do not restate these fields in other documentation.
 
 | File | Description |
 |------|-------------|
-| [blocked-reasons.json](contracts/blocked-reasons.json) | Valid reasons for tool request blockage. |
-| [checklists.json](contracts/checklists.json) | Definitions for checklist steps and IDs. |
-| [checklists.schema.json](contracts/checklists.schema.json) | Schema for validating checklist definitions. |
-| [intent-definitions.json](contracts/intent-definitions.json) | Intent triggers, gold lines, and slot requirements. |
-| [intent-definitions.schema.json](contracts/intent-definitions.schema.json) | Schema for validating intent definitions. |
-| [intents.json](contracts/intents.json) | Categorized list of all supported intent IDs. |
-| [overlay-payload.schema.json](contracts/overlay-payload.schema.json) | Schema for UI updates (subtitles, cards, widgets). |
-| [tool-contract.json](contracts/tool-contract.json) | High-level summary of IPC request/response pairs. |
-| [tool-request.schema.json](contracts/tool-request.schema.json) | Schema for Agent-to-Core tool requests. |
-| [tool-response.schema.json](contracts/tool-response.schema.json) | Schema for Core-to-Agent execution responses. |
+| [blocked-reasons.json](../contracts/blocked-reasons.json) | Valid reasons for tool request blockage. |
+| [checklists.json](../contracts/checklists.json) | Definitions for checklist steps and IDs. |
+| [checklists.schema.json](../contracts/checklists.schema.json) | Schema for validating checklist definitions. |
+| [intent-definition.schema.json](../contracts/intent-definition.schema.json) | Schema for `intent_definitions/*.json` catalog files. |
+| [intent-ux.json](../contracts/intent-ux.json) | Agent UX metadata (triggers, slots, gold lines). |
+| [intent-ux.schema.json](../contracts/intent-ux.schema.json) | Schema for validating intent UX metadata. |
+| [intent-export-metadata.json](../contracts/intent-export-metadata.json) | Static export metadata for non-catalog families (currently `SYS.*`). |
+| [overlay-payload.schema.json](../contracts/overlay-payload.schema.json) | Schema for UI updates (subtitles, cards, widgets). |
+| [tool-contract.json](../contracts/tool-contract.json) | High-level summary of IPC request/response pairs. |
+| [tool-request.schema.json](../contracts/tool-request.schema.json) | Schema for Agent-to-Core tool requests. |
+| [tool-response.schema.json](../contracts/tool-response.schema.json) | Schema for Core-to-Agent execution responses. |
 
 ## Public API
 - **Schemas**: `contracts/*.schema.json`

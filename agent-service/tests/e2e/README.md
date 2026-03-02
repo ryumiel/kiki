@@ -49,7 +49,7 @@ npm test -- ipc-chain.test.ts
 - Rust Core running (for context isolation)
 
 **Known Limitations**:
-- **xAI Enum Drift**: xAI's training data includes 6 phantom intents not in `contracts/intents.json`:
+- **xAI Enum Drift**: xAI's training data includes 6 phantom intents not in the generated Agent contract intents (`agent-service/src/contracts/index.ts`):
   - `COMMS.TANKER_REJOIN` (phantom)
   - `COMMS.AWACS_BOGEY_DOPE` (phantom)
   - `COMMS.MARSHAL_CHECKIN` (phantom)
@@ -58,7 +58,7 @@ npm test -- ipc-chain.test.ts
   - `COMMS.WINGMAN_TALLY` (phantom)
   - `COMMS.WINGMAN_VISUAL` (phantom)
   
-  Additionally, 7 intents from `contracts/intents.json` are missing from xAI's enum:
+  Additionally, 7 generated Agent contract intents are missing from xAI's enum:
   - `COMMS.TANKER_READY_PRECONTACT`
   - `COMMS.ATC_INBOUND`
   - `COMMS.CASE_I_INITIAL`
@@ -193,7 +193,7 @@ const scenarios = [
 ## Known Limitations
 
 ### xAI Enum Drift
-The xAI Grok Realtime API's training data includes intents not in the canonical `contracts/intents.json` and vice versa. This is expected and documented above. The test suite validates only the 12 intents that xAI reliably produces.
+The xAI Grok Realtime API's training data includes intents not in the generated Agent contract list and vice versa. This is expected and documented above. The test suite validates only the 12 intents that xAI reliably produces.
 
 ### Jester Intents
 Jester intents (RWR, radar, weapons, navigation, datalink, countermeasures) are not available in xAI's `NAVAL_AVIATION_TOOLS`. These intents can only be tested via:

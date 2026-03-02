@@ -25,6 +25,8 @@ pub struct IntentEntry {
     pub description: String,
     pub phrases: Vec<String>,
     pub vaicom_slug: Option<String>,
+    pub vaicom_message_key: Option<String>,
+    pub vaicom_message_id: Option<u32>,
     pub routing_category: Option<RoutingCategory>,
     pub triggers: Option<Vec<String>>,
     pub cooldown_seconds: Option<u64>,
@@ -36,6 +38,7 @@ pub struct IntentEntry {
     /// in to capture a parameter value such as a frequency or heading (stage 2).
     pub parameter_grammar: Option<Vec<String>>,
     pub sequence: Option<Vec<u8>>,
+    pub key_sequence: Option<Vec<u8>>,
     pub command_type: Option<String>,
     pub direct_command: Option<DirectCommand>,
     pub voice_feedback: Option<String>,
@@ -64,6 +67,10 @@ struct RawIntentEntry {
     #[serde(default)]
     vaicom_slug: Option<String>,
     #[serde(default)]
+    vaicom_message_key: Option<String>,
+    #[serde(default)]
+    vaicom_message_id: Option<u32>,
+    #[serde(default)]
     routing_category: Option<String>,
     /// Backward-compat: old JSON files may still use `"category"` per-intent.
     #[serde(default)]
@@ -78,6 +85,8 @@ struct RawIntentEntry {
     parameter_grammar: Option<Vec<String>>,
     #[serde(default)]
     sequence: Option<Vec<u8>>,
+    #[serde(default)]
+    key_sequence: Option<Vec<u8>>,
     #[serde(default)]
     command_type: Option<String>,
     #[serde(default)]
@@ -251,12 +260,15 @@ impl IntentCatalog {
                     description: raw.description,
                     phrases: raw.phrases,
                     vaicom_slug: raw.vaicom_slug,
+                    vaicom_message_key: raw.vaicom_message_key,
+                    vaicom_message_id: raw.vaicom_message_id,
                     routing_category: resolved_rc,
                     triggers: raw.triggers,
                     cooldown_seconds: raw.cooldown_seconds,
                     recipient_type: raw.recipient_type,
                     parameter_grammar: raw.parameter_grammar,
                     sequence: raw.sequence,
+                    key_sequence: raw.key_sequence,
                     command_type: raw.command_type,
                     direct_command: raw.direct_command,
                     voice_feedback: raw.voice_feedback,

@@ -5,104 +5,201 @@
     {
       "id": "COMMS.ATC_ABORT_INBOUND",
       "description": "Abort inbound approach",
-      "phrases": ["abort inbound", "cancel approach"],
-      "vaicom_slug": "wMsgLeaderAbortInbound"
+      "phrases": [
+        "abort inbound",
+        "cancel approach"
+      ],
+      "vaicom_slug": "wMsgLeaderAbortInbound",
+      "vaicom_message_key": "wMsgLeaderAbortInbound",
+      "vaicom_message_id": 4106
     },
     {
       "id": "COMMS.ATC_ABORT_TAKEOFF",
       "description": "Abort takeoff",
-      "phrases": ["abort takeoff", "cancel departure"],
-      "vaicom_slug": "wMsgLeaderAbortTakeoff"
+      "phrases": [
+        "abort takeoff",
+        "cancel departure"
+      ],
+      "vaicom_slug": "wMsgLeaderAbortTakeoff",
+      "vaicom_message_key": "wMsgLeaderAbortTakeoff",
+      "vaicom_message_id": 4103
     },
     {
       "id": "COMMS.ATC_APPROACH_INSTRUMENT",
       "description": "Request instrument approach",
-      "phrases": ["instrument approach"],
-      "vaicom_slug": "wMsgLeaderApproachInstrument"
+      "phrases": [
+        "instrument approach"
+      ],
+      "vaicom_slug": "wMsgLeaderApproachInstrument",
+      "vaicom_message_key": "wMsgLeaderApproachInstrument",
+      "vaicom_message_id": 4114
     },
     {
       "id": "COMMS.ATC_APPROACH_OVERHEAD",
       "description": "Request overhead approach",
-      "phrases": ["overhead approach"],
-      "vaicom_slug": "wMsgLeaderApproachOverhead"
+      "phrases": [
+        "overhead approach"
+      ],
+      "vaicom_slug": "wMsgLeaderApproachOverhead",
+      "vaicom_message_key": "wMsgLeaderApproachOverhead",
+      "vaicom_message_id": 4112
     },
     {
       "id": "COMMS.ATC_APPROACH_STRAIGHT",
       "description": "Request straight-in approach",
-      "phrases": ["straight approach"],
-      "vaicom_slug": "wMsgLeaderApproachStraight"
+      "phrases": [
+        "straight approach"
+      ],
+      "vaicom_slug": "wMsgLeaderApproachStraight",
+      "vaicom_message_key": "wMsgLeaderApproachStraight",
+      "vaicom_message_id": 4113
     },
     {
       "id": "COMMS.ATC_INBOUND",
       "description": "Inbound to airfield",
-      "phrases": ["inbound", "inbound for landing"],
-      "vaicom_slug": "wMsgLeaderInbound"
+      "phrases": [
+        "inbound",
+        "inbound for landing"
+      ],
+      "vaicom_slug": "wMsgLeaderInbound",
+      "vaicom_message_key": "wMsgLeaderInbound",
+      "vaicom_message_id": 4105,
+      "key_sequence": [
+        8,
+        3,
+        1
+      ],
+      "cooldown_seconds": 30,
+      "recipient_type": "atc"
     },
     {
       "id": "COMMS.ATC_INBOUND_STRAIGHT",
       "description": "Inbound straight-in approach",
-      "phrases": ["inbound straight"],
-      "vaicom_slug": "wMsgLeaderInboundStraight"
+      "phrases": [
+        "inbound straight"
+      ],
+      "vaicom_slug": "wMsgLeaderInboundStraight",
+      "vaicom_message_key": "wMsgLeaderInboundStraight",
+      "vaicom_message_id": 4111
     },
     {
       "id": "COMMS.ATC_REQUEST_AZIMUTH",
       "description": "Request azimuth to airfield",
-      "phrases": ["directions to final", "request vector", "vectors to final"],
-      "vaicom_slug": "wMsgLeaderRequestAzimuth"
+      "phrases": [
+        "directions to final",
+        "request vector",
+        "vectors to final"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestAzimuth",
+      "vaicom_message_key": "wMsgLeaderRequestAzimuth",
+      "vaicom_message_id": 4104
     },
     {
       "id": "COMMS.ATC_REQUEST_ENGINES_LAUNCH",
       "description": "Request engine start clearance",
-      "phrases": ["request engines start", "request startup"],
-      "vaicom_slug": "wMsgLeaderRequestEnginesLaunch"
+      "phrases": [
+        "request engines start",
+        "request startup"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestEnginesLaunch",
+      "vaicom_message_key": "wMsgLeaderRequestEnginesLaunch",
+      "vaicom_message_id": 4099
     },
     {
       "id": "COMMS.ATC_REQUEST_ENGINES_START",
       "description": "Request engines start",
-      "phrases": ["start engines", "engine start"],
-      "vaicom_slug": "wMsgLeaderRequestEnginesLaunch"
+      "phrases": [
+        "start engines",
+        "engine start"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestEnginesLaunch",
+      "vaicom_message_key": "wMsgLeaderRequestEnginesLaunch",
+      "vaicom_message_id": 4099
     },
     {
       "id": "COMMS.ATC_REQUEST_HOVER",
       "description": "Request hover",
-      "phrases": ["request hover"],
-      "vaicom_slug": "wMsgLeaderRequestControlHover"
+      "phrases": [
+        "request hover"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestControlHover",
+      "vaicom_message_key": "wMsgLeaderRequestControlHover",
+      "vaicom_message_id": 4100
     },
     {
       "id": "COMMS.ATC_REQUEST_LANDING",
       "description": "Request landing clearance",
-      "phrases": ["request landing"],
-      "vaicom_slug": "wMsgLeaderRequestLanding"
+      "phrases": [
+        "request landing"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestLanding",
+      "key_sequence": [
+        8,
+        3,
+        2
+      ],
+      "cooldown_seconds": 20,
+      "recipient_type": "atc",
+      "vaicom_message_key": "wMsgLeaderRequestLanding",
+      "vaicom_message_id": 4107
     },
     {
       "id": "COMMS.ATC_REQUEST_TAKEOFF",
       "description": "Request takeoff clearance",
-      "phrases": ["ready for departure", "ready for takeoff", "request departure", "request takeoff"],
-      "vaicom_slug": "wMsgLeaderRequestTakeOff"
+      "phrases": [
+        "ready for departure",
+        "ready for takeoff",
+        "request departure",
+        "request takeoff"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestTakeOff",
+      "vaicom_message_key": "wMsgLeaderRequestTakeOff",
+      "vaicom_message_id": 4102
     },
     {
       "id": "COMMS.ATC_REQUEST_TAXI_FOR_TAKEOFF",
       "description": "Request taxi for takeoff",
-      "phrases": ["taxi for departure", "ready to taxi"],
-      "vaicom_slug": "wMsgLeaderRequestTaxiForTakeoff"
+      "phrases": [
+        "taxi for departure",
+        "ready to taxi"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestTaxiForTakeoff",
+      "vaicom_message_key": "wMsgLeaderRequestTaxiForTakeoff",
+      "vaicom_message_id": 4108
     },
     {
       "id": "COMMS.ATC_REQUEST_TAXI_TO_PARKING",
       "description": "Request taxi to parking",
-      "phrases": ["for parking stand", "request taxi to parking"],
-      "vaicom_slug": "wMsgLeaderRequestTaxiToParking"
+      "phrases": [
+        "for parking stand",
+        "request taxi to parking"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestTaxiToParking",
+      "vaicom_message_key": "wMsgLeaderRequestTaxiToParking",
+      "vaicom_message_id": 4109
     },
     {
       "id": "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY",
       "description": "Request taxi to runway",
-      "phrases": ["request taxi for takeoff", "request taxi to runway", "taxi clearance"],
-      "vaicom_slug": "wMsgLeaderRequestTaxiToRunway"
+      "phrases": [
+        "request taxi for takeoff",
+        "request taxi to runway",
+        "taxi clearance"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestTaxiToRunway",
+      "vaicom_message_key": "wMsgLeaderRequestTaxiToRunway",
+      "vaicom_message_id": 4101
     },
     {
       "id": "COMMS.ATC_TOWER_REQUEST_TAKEOFF",
       "description": "Tower request takeoff clearance",
-      "phrases": ["ready", "tower request takeoff"],
-      "vaicom_slug": "wMsgLeaderTowerRequestTakeOff"
+      "phrases": [
+        "ready",
+        "tower request takeoff"
+      ],
+      "vaicom_slug": "wMsgLeaderTowerRequestTakeOff",
+      "vaicom_message_key": "wMsgLeaderTowerRequestTakeOff",
+      "vaicom_message_id": 4110
     }
   ]
 }

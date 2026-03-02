@@ -7,15 +7,58 @@ const __dirname = path.dirname(__filename);
 
 const rootDir = path.resolve(__dirname, "..");
 const contractsDir = path.join(rootDir, "contracts");
+const intentDefsDir = path.join(rootDir, "intent_definitions");
 
 const readJson = (file) =>
   JSON.parse(fs.readFileSync(path.join(contractsDir, file), "utf8"));
 
-const intents = readJson("intents.json");
+const readCatalogIntents = () => {
+  const files = fs
+    .readdirSync(intentDefsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("_"))
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+
+  const comms = [];
+  const jester = [];
+
+  for (const file of files) {
+    const doc = JSON.parse(fs.readFileSync(path.join(intentDefsDir, file), "utf8"));
+    for (const intent of doc.intents ?? []) {
+      if (typeof intent?.id !== "string") {
+        continue;
+      }
+      if (intent.id.startsWith("COMMS.")) {
+        comms.push(intent.id);
+      } else if (intent.id.startsWith("JESTER.")) {
+        jester.push(intent.id);
+      }
+    }
+  }
+
+  return {
+    comms,
+    jester,
+  };
+};
+
+const catalogIntents = readCatalogIntents();
+const exportMetadata = readJson("intent-export-metadata.json");
+const checklistDoc = readJson("checklists.json");
 const blockedReasons = readJson("blocked-reasons.json");
 const toolContract = readJson("tool-contract.json");
 
-const version = toolContract.version || intents.version || blockedReasons.version || "0.1.0";
+const version =
+  toolContract.version ||
+  exportMetadata.version ||
+  checklistDoc.version ||
+  blockedReasons.version ||
+  "0.1.0";
+
+const checklistIntents = (checklistDoc.checklists ?? [])
+  .map((checklist) => checklist?.id)
+  .filter((id) => typeof id === "string");
+const systemIntents = (exportMetadata.system ?? []).filter((id) => typeof id === "string");
 
 const toTsConst = (name, values) =>
   `export const ${name} = ${JSON.stringify(values, null, 2)} as const;`;
@@ -28,16 +71,16 @@ const tsLines = [
   toTsConst("BLOCKED_REASONS", blockedReasons.blockedReasons),
   "export type BlockedReason = (typeof BLOCKED_REASONS)[number];",
   "",
-  toTsConst("COMMS_INTENTS", intents.comms),
+  toTsConst("COMMS_INTENTS", catalogIntents.comms),
   "export type CommsIntent = (typeof COMMS_INTENTS)[number];",
   "",
-  toTsConst("CHECKLIST_INTENTS", intents.checklists),
+  toTsConst("CHECKLIST_INTENTS", checklistIntents),
   "export type ChecklistIntent = (typeof CHECKLIST_INTENTS)[number];",
   "",
-  toTsConst("SYSTEM_INTENTS", intents.system),
+  toTsConst("SYSTEM_INTENTS", systemIntents),
   "export type SystemIntent = (typeof SYSTEM_INTENTS)[number];",
   "",
-  toTsConst("JESTER_INTENTS", intents.jester || []),
+  toTsConst("JESTER_INTENTS", catalogIntents.jester),
   "export type JesterIntent = (typeof JESTER_INTENTS)[number];",
   "",
   "export type Intent = CommsIntent | ChecklistIntent | SystemIntent | JesterIntent;",
@@ -114,11 +157,11 @@ const rustLines = [
   "",
   toRustConstArray("BLOCKED_REASONS", blockedReasons.blockedReasons),
   "",
-  toRustConstArray("COMMS_INTENTS", intents.comms),
+  toRustConstArray("COMMS_INTENTS", catalogIntents.comms),
   "",
-  toRustConstArray("CHECKLIST_INTENTS", intents.checklists),
+  toRustConstArray("CHECKLIST_INTENTS", checklistIntents),
   "",
-  toRustConstArray("SYSTEM_INTENTS", intents.system),
+  toRustConstArray("SYSTEM_INTENTS", systemIntents),
   "",
   "#[derive(Debug, Clone, Serialize, Deserialize)]",
   "#[serde(rename_all = \"camelCase\")]",

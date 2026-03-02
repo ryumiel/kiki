@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import WebSocket from "ws";
-import { AgentCoordinator, determineInputSource } from "./coordinator";
+import { AgentCoordinator } from "./coordinator";
 import { CONTRACT_VERSION } from "../contracts/index";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
 
@@ -207,41 +207,25 @@ describe("AgentCoordinator", () => {
     });
   });
 
-  describe("determineInputSource", () => {
-    it("returns 'ics' for JESTER intents", () => {
-      expect(determineInputSource("JESTER.RADAR_TWS")).toBe("ics");
-      expect(determineInputSource("JESTER.WEAPON_PHOENIX")).toBe("ics");
-      expect(determineInputSource("JESTER.NAV_TACAN")).toBe("ics");
-    });
-
-    it("returns 'ics' for COMMS.GROUND_ intents", () => {
-      expect(determineInputSource("COMMS.GROUND_POWER_ON")).toBe("ics");
-      expect(determineInputSource("COMMS.GROUND_POWER_OFF")).toBe("ics");
-      expect(determineInputSource("COMMS.GROUND_CHOCKS_PLACE")).toBe("ics");
-      expect(determineInputSource("COMMS.GROUND_REARM")).toBe("ics");
-    });
-
-    it("returns 'radio' for other COMMS intents", () => {
-      expect(determineInputSource("COMMS.TANKER_REQUEST_REFUEL")).toBe("radio");
-      expect(determineInputSource("COMMS.AWACS_DECLARE")).toBe("radio");
-      expect(determineInputSource("COMMS.ATC_INBOUND")).toBe("radio");
-      expect(determineInputSource("COMMS.MARSHAL_CHECKIN")).toBe("radio");
-    });
-
-    it("returns 'radio' for CHECKLIST intents", () => {
-      expect(determineInputSource("CHK.STARTUP")).toBe("radio");
-      expect(determineInputSource("CHK.LANDING")).toBe("radio");
-    });
-
-    it("returns 'radio' for SYSTEM intents", () => {
-      expect(determineInputSource("SYS.RESET_SEAT_POSITION")).toBe("radio");
-      expect(determineInputSource("SYS.TOGGLE_PERF_OVERLAY")).toBe("radio");
-    });
-  });
-
   describe("sendToolRequest with payload.input", () => {
-    it("includes input='ics' for JESTER intents", async () => {
+    let warnSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      warnSpy.mockRestore();
+    });
+
+    it("includes input='ics' when capability recipient class is Jester", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
+      (coordinator as any).capabilityMirror.set("JESTER.RADAR_TWS", {
+        id: "JESTER.RADAR_TWS",
+        kind: "jester",
+        recipient_class: "Jester",
+        callable: true,
+      });
 
       const promise = coordinator.sendToolRequest("JESTER.RADAR_TWS", {});
 
@@ -254,8 +238,14 @@ describe("AgentCoordinator", () => {
       expect(parsed.payload.payload.input).toBe("ics");
     });
 
-    it("includes input='ics' for COMMS.GROUND_ intents", async () => {
+    it("includes input='ics' when capability routing category is ground", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
+      (coordinator as any).capabilityMirror.set("COMMS.GROUND_POWER_ON", {
+        id: "COMMS.GROUND_POWER_ON",
+        kind: "comms",
+        routing_category: "ground",
+        callable: true,
+      });
 
       const promise = coordinator.sendToolRequest("COMMS.GROUND_POWER_ON", { recipient: "Ground Crew" });
 
@@ -269,7 +259,7 @@ describe("AgentCoordinator", () => {
       expect(parsed.payload.payload.recipient).toBe("Ground Crew");
     });
 
-    it("includes input='radio' for other COMMS intents", async () => {
+    it("includes input='radio' when no capability entry exists", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
       const promise = coordinator.sendToolRequest("COMMS.TANKER_REQUEST_REFUEL", { recipient: "Texaco" });
@@ -301,6 +291,18 @@ describe("AgentCoordinator", () => {
       expect(parsed.payload.payload.recipient).toBe("Batumi Tower");
       expect(parsed.payload.payload.callsign).toBe("Enfield 1-1");
       expect(parsed.payload.payload.position).toBe("10 miles south");
+    });
+
+    it("warns once when input falls back to radio without capability metadata", () => {
+      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+
+      const first = (coordinator as any).resolveInputSource("COMMS.TANKER_REQUEST_REFUEL");
+      const second = (coordinator as any).resolveInputSource("COMMS.TANKER_REQUEST_REFUEL");
+
+      expect(first).toBe("radio");
+      expect(second).toBe("radio");
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0][0])).toContain("No capability metadata for intent");
     });
   });
 });

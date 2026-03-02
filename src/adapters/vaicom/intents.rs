@@ -205,6 +205,40 @@ mod tests {
     }
 
     #[test]
+    fn test_vaicom_mapping_parity_with_catalog_metadata() {
+        let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
+
+        for (id, expected_key, expected_msg_id) in INTENT_TO_VAICOM {
+            let entry = catalog
+                .find_by_id(id)
+                .unwrap_or_else(|| panic!("missing intent in catalog: {}", id));
+
+            let actual_key = entry.vaicom_message_key.as_deref();
+            assert_eq!(
+                actual_key,
+                Some(*expected_key),
+                "VAICOM key mismatch for {}",
+                id
+            );
+
+            assert_eq!(
+                entry.vaicom_message_id,
+                Some(*expected_msg_id),
+                "VAICOM message ID mismatch for {}",
+                id
+            );
+
+            if let Some(legacy_slug) = entry.vaicom_slug.as_deref() {
+                assert_eq!(
+                    legacy_slug, *expected_key,
+                    "Legacy VAICOM slug mismatch for {}",
+                    id
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_validation_freq_mismatch_blocks_comm() {
         let radio_state = make_radio_state(vec![251.0, 127.5]);
         let registry = make_registry_with_recipients(vec![("Texaco", Some(265.0))]);

@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::contracts::{
     OverlayPayload, ToolRequest, ToolResponse, ToolSchemaValidator, CONTRACT_VERSION,
 };
+use crate::core::intents::capabilities::CallabilityEntry;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -18,6 +19,8 @@ pub enum AgentEnvelope {
     Handshake {
         version: String,
         role: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capability_stream_v1: Option<bool>,
     },
     ToolRequest {
         payload: ToolRequest,
@@ -51,6 +54,19 @@ pub enum AgentEnvelope {
     },
     AgentStatus {
         state: String,
+    },
+    CapabilitySnapshot {
+        seq: u64,
+        digest: String,
+        entries: Vec<CallabilityEntry>,
+    },
+    CapabilityDelta {
+        seq: u64,
+        digest: String,
+        changed: Vec<CallabilityEntry>,
+    },
+    CapabilityRequest {
+        reason: String,
     },
 }
 
@@ -144,7 +160,11 @@ impl AgentClient {
         let server_handshake = read_envelope(&mut socket)?;
 
         match server_handshake {
-            AgentEnvelope::Handshake { version, role } => {
+            AgentEnvelope::Handshake {
+                version,
+                role,
+                capability_stream_v1: _,
+            } => {
                 if version != CONTRACT_VERSION {
                     return Err("Agent version mismatch".into());
                 }
@@ -158,6 +178,7 @@ impl AgentClient {
         let handshake = AgentEnvelope::Handshake {
             version: CONTRACT_VERSION.to_string(),
             role: "core".to_string(),
+            capability_stream_v1: Some(false),
         };
         write_envelope(&mut socket, &handshake)?;
 

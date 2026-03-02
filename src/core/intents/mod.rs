@@ -1,3 +1,4 @@
+pub mod capabilities;
 pub mod catalog;
 
-pub use catalog::{IntentCatalog, RoutingCategory};
+pub use catalog::{IntentCatalog, RecipientClass, RoutingCategory};

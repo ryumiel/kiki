@@ -168,7 +168,7 @@ if (xaiConfig) {
       case "run_checklist": {
         const checklistId = args.checklist_id as string;
         const action = args.action as string;
-        const intent = `CHECKLIST.${checklistId.toUpperCase()}` as Intent;
+        const intent = `CHK.${checklistId.toUpperCase()}` as Intent;
         const response = await coordinator.sendToolRequest(intent, { action });
 
         if (response.executed) {

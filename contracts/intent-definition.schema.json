@@ -48,6 +48,14 @@
              "type": "string",
              "description": "Optional VAICOM message key for traceability (e.g., wMsgLeaderRequestTakeOff)"
            },
+           "vaicom_message_key": {
+             "type": "string",
+             "description": "Canonical VAICOM message key"
+           },
+           "vaicom_message_id": {
+             "type": "integer",
+             "description": "Canonical VAICOM message numeric ID"
+           },
            "routing_category": {
              "type": "string",
              "enum": ["tanker", "awacs", "atc", "carrier", "wingman", "ground", "jtac", "jester"],
@@ -88,6 +96,15 @@
                "maximum": 255
              },
              "description": "Jester wheel menu sequence"
+           },
+           "key_sequence": {
+             "type": "array",
+             "items": {
+               "type": "integer",
+               "minimum": 0,
+               "maximum": 255
+             },
+             "description": "Optional DCS comm-menu key sequence metadata"
            },
            "direct_command": {
              "type": "object",

@@ -81,6 +81,9 @@ jobs:
       - name: Validate contracts
         run: npm run validate:contracts
 
+      - name: Validate intent contract drift
+        run: node ../scripts/validate-intent-contracts.mjs
+
       - name: Simulate transcripts
         run: npm run simulate:transcripts
 

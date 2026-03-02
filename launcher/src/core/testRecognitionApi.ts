@@ -27,6 +27,16 @@ export interface WavFixture {
   name: string;
 }
 
+export interface CallabilityEntry {
+  id: string;
+  kind: "comms" | "jester" | "checklist" | "system";
+  recipient_class?: RecipientClass;
+  routing_category?: string;
+  callable: boolean;
+  blocked_reason?: string;
+  cooldown_remaining_ms?: number;
+}
+
 // ── Commands ───────────────────────────────────────────────────────────────
 
 export async function listRecipientClasses(): Promise<RecipientClass[]> {
@@ -35,6 +45,12 @@ export async function listRecipientClasses(): Promise<RecipientClass[]> {
 
 export async function listIntentsForClass(recipientClass: RecipientClass): Promise<IntentEntry[]> {
   return invoke<IntentEntry[]>("list_intents_for_class", { class: recipientClass });
+}
+
+export async function listCapabilities(recipientClass?: RecipientClass): Promise<CallabilityEntry[]> {
+  return invoke<CallabilityEntry[]>("list_capabilities", {
+    class: recipientClass ?? null,
+  });
 }
 
 export async function startTestRecognition(recipientClass: RecipientClass): Promise<void> {

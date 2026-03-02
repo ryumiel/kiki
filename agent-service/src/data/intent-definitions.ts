@@ -23,7 +23,7 @@ type IntentDefinitionFile = {
 };
 
 const repoRoot = path.resolve(__dirname, "../../..");
-const intentsPath = path.join(repoRoot, "contracts", "intent-definitions.json");
+const intentsPath = path.join(repoRoot, "contracts", "intent-ux.json");
 
 export const loadIntentDefinitions = (): IntentDefinitionFile => {
   const raw = readFileSync(intentsPath, "utf8");

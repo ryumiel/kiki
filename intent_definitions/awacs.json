@@ -5,44 +5,94 @@
     {
       "id": "COMMS.AWACS_DECLARE",
       "description": "Request bogey dope or declare",
-      "phrases": ["declare", "declare contact"],
-      "vaicom_slug": "wMsgLeaderDeclareBogey"
+      "phrases": [
+        "declare",
+        "declare contact"
+      ],
+      "vaicom_slug": "wMsgLeaderDeclareBogey",
+      "vaicom_message_key": "wMsgLeaderDeclareBogey",
+      "vaicom_message_id": 4121,
+      "key_sequence": [
+        8,
+        2,
+        1
+      ],
+      "cooldown_seconds": 15,
+      "recipient_type": "awacs"
     },
     {
       "id": "COMMS.AWACS_PICTURE",
       "description": "Request tactical picture",
-      "phrases": ["request picture"],
-      "vaicom_slug": "wMsgLeaderRequestPicture"
+      "phrases": [
+        "request picture"
+      ],
+      "vaicom_slug": "wMsgLeaderRequestPicture",
+      "vaicom_message_key": "wMsgLeaderRequestPicture",
+      "vaicom_message_id": 4122,
+      "key_sequence": [
+        8,
+        2,
+        2
+      ],
+      "cooldown_seconds": 20,
+      "recipient_type": "awacs"
     },
     {
       "id": "COMMS.AWACS_REQUEST_PICTURE",
       "description": "Request picture",
-      "phrases": ["picture", "say picture"],
-      "vaicom_slug": "wMsgLeaderPicture"
+      "phrases": [
+        "picture",
+        "say picture"
+      ],
+      "vaicom_slug": "wMsgLeaderPicture",
+      "vaicom_message_key": "wMsgLeaderPicture",
+      "vaicom_message_id": 4122
     },
     {
       "id": "COMMS.AWACS_VECTOR_TO_BANDIT",
       "description": "Vector to bandit",
-      "phrases": ["bogey dope", "request bogey dope", "request vector to bandit"],
-      "vaicom_slug": "wMsgLeaderVectorToNearestBandit"
+      "phrases": [
+        "bogey dope",
+        "request bogey dope",
+        "request vector to bandit"
+      ],
+      "vaicom_slug": "wMsgLeaderVectorToNearestBandit",
+      "vaicom_message_key": "wMsgLeaderVectorToNearestBandit",
+      "vaicom_message_id": 4118
     },
     {
       "id": "COMMS.AWACS_VECTOR_TO_BASE",
       "description": "Vector to base",
-      "phrases": ["directions to base", "request directions to base", "request vector to base"],
-      "vaicom_slug": "wMsgLeaderVectorToHomeplate"
+      "phrases": [
+        "directions to base",
+        "request directions to base",
+        "request vector to base"
+      ],
+      "vaicom_slug": "wMsgLeaderVectorToHomeplate",
+      "vaicom_message_key": "wMsgLeaderVectorToHomeplate",
+      "vaicom_message_id": 4119
     },
     {
       "id": "COMMS.AWACS_VECTOR_TO_BULLSEYE",
       "description": "Vector to bullseye",
-      "phrases": ["request vector to bullseye"],
-      "vaicom_slug": "wMsgLeaderVectorToBullseye"
+      "phrases": [
+        "request vector to bullseye"
+      ],
+      "vaicom_slug": "wMsgLeaderVectorToBullseye",
+      "vaicom_message_key": "wMsgLeaderVectorToBullseye",
+      "vaicom_message_id": 4117
     },
     {
       "id": "COMMS.AWACS_VECTOR_TO_TANKER",
       "description": "Vector to tanker",
-      "phrases": ["directions to tanker", "request directions to tanker", "request vector to tanker"],
-      "vaicom_slug": "wMsgLeaderVectorToTanker"
+      "phrases": [
+        "directions to tanker",
+        "request directions to tanker",
+        "request vector to tanker"
+      ],
+      "vaicom_slug": "wMsgLeaderVectorToTanker",
+      "vaicom_message_key": "wMsgLeaderVectorToTanker",
+      "vaicom_message_id": 4120
     }
   ]
 }

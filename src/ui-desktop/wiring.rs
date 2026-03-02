@@ -730,7 +730,7 @@ impl RuntimeWiring {
             sfx_bank: self.sfx_bank,
             ptt_handler: self.ptt_handler,
             bridge_client: self.bridge_client,
-            _core_runtime: self.core_runtime,
+            core_runtime: self.core_runtime,
             world_model: self.world_model,
             agent_connected: self.agent_connected,
             speech_handle: self.speech_handle,

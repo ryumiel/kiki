@@ -22,6 +22,7 @@ use super::stream::{
 };
 use crate::context::FlightPhase;
 use crate::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
+use crate::core::intents::RecipientClass;
 use crate::core::speech::AudioHealthSnapshot;
 use crate::core::subscriptions::SubscriptionError;
 use crate::core::world_model::{SourceStatus, WorldModel};
@@ -123,6 +124,18 @@ struct SubscriptionUpdateRequest {
     unsubscribe: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct CapabilitiesQuery {
+    #[serde(rename = "recipientClass")]
+    recipient_class: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct CapabilitiesResponse {
+    version: String,
+    entries: Vec<crate::core::intents::capabilities::CallabilityEntry>,
+}
+
 pub async fn run_http_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
@@ -157,6 +170,7 @@ pub async fn run_http_server(
         .route("/v1/stream", get(stream_handler))
         .route("/v1/subscriptions", post(subscriptions_handler))
         .route("/v1/command", post(command_handler))
+        .route("/v1/capabilities", get(capabilities_handler))
         .route("/v1/transcripts", get(transcripts_handler))
         .route("/v1/briefing", get(briefing_handler))
         .route("/v1/debug/metrics", get(debug_metrics_handler))
@@ -380,6 +394,45 @@ async fn command_handler(
     let mut rt = state.runtime.write().await;
     let response = rt.process_tool_request(&validation_ctx, request);
     (StatusCode::OK, Json(response)).into_response()
+}
+
+async fn capabilities_handler(
+    State(state): State<HttpServerState>,
+    Query(query): Query<CapabilitiesQuery>,
+) -> Response {
+    let recipient_class = match query.recipient_class {
+        Some(value) => match value.parse::<RecipientClass>() {
+            Ok(parsed) => Some(parsed),
+            Err(_) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_RECIPIENT_CLASS",
+                    "Unknown recipientClass filter",
+                    Value::String(value),
+                );
+            }
+        },
+        None => None,
+    };
+
+    let validation_ctx = {
+        let wm = state.world_model.read().await;
+        wm.validation_context()
+    };
+
+    let entries = {
+        let rt = state.runtime.read().await;
+        rt.resolve_capabilities(&validation_ctx, recipient_class)
+    };
+
+    (
+        StatusCode::OK,
+        Json(CapabilitiesResponse {
+            version: CONTRACT_VERSION.to_string(),
+            entries,
+        }),
+    )
+        .into_response()
 }
 
 fn apply_defaults(payload: Value) -> Value {
