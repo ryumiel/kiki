@@ -2,6 +2,9 @@ mod lua_task;
 mod monitor_tasks;
 mod udp_task;
 mod vaicom_task;
+mod ws_capability_stream;
+mod ws_connection;
+mod ws_inbound;
 mod ws_task;
 
 use std::sync::{
