@@ -141,7 +141,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 2. **Property-based testing now present; coverage can still expand.** ✅ **Updated (2026-03-03).** `proptest` suites now exist in `command_parser.rs` (no-panic, normalisation idempotency, empty-config invariants), `universal_resolver.rs` (greedy-stem and resolve no-panic), and `callsign.rs` (normalize idempotency, reflexive equivalence, suffix consumption). Remaining gaps: `normalize_grammar_phrase()` has no property tests, and fuzz testing (e.g., `cargo-fuzz` / `libfuzzer`) is not yet set up.
 
-3. **Cross-language fallback contract has zero test coverage.** The Rust `AgentAudioSender` sends `{"type":"fallback_audio", ...}` metadata + binary audio frames. The Agent Service `audio-ws.ts` does not recognize or route this message type (see Risk Areas §5). No integration or contract test validates this boundary.
+3. **Cross-language fallback contract now has test coverage.** ✅ **Updated (2026-03-03).** The Rust `AgentAudioSender` sends `{"type":"fallback_audio", ...}` metadata + binary audio frames, and the Agent Service `audio-ws.ts` now handles this message type (see Risk Areas §5). Contract validation via `contracts/fallback-audio.schema.json` + `validate-contracts.js`. Unit tests: 7 in `audio-ws.test.ts` (handler, prompt, log, sentinel) + 8 in `index.test.ts` (filter, guards, two-frame lifecycle, state reset). Remaining gap: no true cross-process integration test — Rust and TS sides are tested independently.
 
 ---
 
@@ -231,7 +231,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 5. **Add grammar size monitoring.** Surface warning telemetry and pilot/developer feedback when dynamic grammar phrase count exceeds a practical threshold.
 
-6. **Deepen Agent Service boundary validation.** Add cross-language contract checks for Rust fallback payloads and TS ingestion/response mapping. The `fallback_audio` path (see #3) is the most critical gap.
+6. **Deepen Agent Service boundary validation.** ✅ **Partially completed (2026-03-03).** `contracts/fallback-audio.schema.json` + example fixture added, validated in `validate-contracts.js`. Unit tests cover both Rust sender (15 tests) and TS intake (15 tests) independently. Remaining: no cross-process integration test (Rust sender → live TS server), and other IPC boundaries (`tool_request`, `tool_response`, `audio_response`) lack similar contract-first validation.
 
 7. **Expand property-based testing coverage.** ✅ **Partially completed (2026-03-03).** Core `proptest` suites now cover `parse_command`, `resolve`, `callsigns_equivalent`, and `consume_spoken_suffix`. Remaining: `normalize_grammar_phrase()` property tests, and `cargo-fuzz` / `libfuzzer` setup.
 
@@ -239,7 +239,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 8. **Tighten actor↔orchestrator lifecycle contract.** Baseline documentation exists; formalize ownership and invariants for session state vs session timing/timeout transitions (including `session_active`, timeout finalization, and session-end payload semantics).
 
-9. **Update LiveKitVoiceAgent.md status to match implementation.** Change status from "Implemented" to "Stub / Planned" in `docs/design/LiveKitVoiceAgent.md`. `LiveKitClient.connect()` is currently a no-op state toggle.
+9. **Update LiveKitVoiceAgent.md status to match implementation.** ✅ **Completed (2026-03-03).** Status changed to "Stub / Planned" in `docs/design/LiveKitVoiceAgent.md`.
 
 10. **Event-loop modularization follow-through.** ✅ **Completed (2026-03-02).** `event_loop.rs` is now a thin orchestrator with lifecycle modules (`press`, `release`, `session`, `tasks`, `context`, `feedback`), integration invariants in `event_loop/integration_tests.rs`, and shared `#[cfg(test)]` scaffolding in `event_loop/test_support.rs`.
 
@@ -260,13 +260,13 @@ The intent recognition and audio pipeline remains **well-architected at the core
 
 Most previously flagged reliability foundations are now in place (Vosk startup checks, backpressure feedback, restart-path testability, release-to-completion latency instrumentation, timeout UX/config improvements, and the PTT event-loop modularization with explicit terminal-transition authority). Property-based testing has been added for the core parser/resolver/callsign paths (previously flagged as missing).
 
-**The highest-impact finding from the 2026-03-03 re-evaluation is the broken cross-language fallback boundary:** Rust sends `fallback_audio` frames on Vosk miss, but the Agent Service silently drops them — meaning fallback recovery provides zero pilot value. This is the single most impactful architectural gap remaining.
+The cross-language fallback boundary — previously the highest-impact gap — was **fixed on 2026-03-03**: `audio-ws.ts` now handles `fallback_audio`, Rust uses a two-frame protocol, `onAudio` accepts `is_fallback || SystemAgent`, and contract validation is in place. The LiveKit design doc status has been corrected to "Stub / Planned".
 
 Remaining high-value work:
 
-1. **Fix or remove** the agent-service fallback audio intake (silent data loss, High priority).
-2. Better disambiguation guidance when recipient resolution is ambiguous (candidates data exists but is not surfaced).
-3. Additional contract validation at the Rust ↔ Agent Service boundary.
-4. Update LiveKit design doc status to match stub implementation reality.
+1. Better disambiguation guidance when recipient resolution is ambiguous (candidates data exists but is not surfaced).
+2. Cross-process integration testing at the Rust ↔ Agent Service boundary (currently validated independently on each side).
+3. Graceful shutdown analysis (Vosk FFI resource freeing, circuit breaker state across restarts).
+4. Grammar size monitoring under high recipient counts.
 
-In short: the Rust-side architecture is mature and well-tested; the critical gap is now at the **cross-service boundary** where Rust sends data the Agent Service does not consume.
+In short: both the Rust-side architecture and the cross-service fallback boundary are now well-tested. The remaining gaps are operational hardening (disambiguation UX, shutdown safety) and deeper cross-process validation.
