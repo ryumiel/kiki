@@ -257,7 +257,8 @@
         "armor",
         "column",
         "movers",
-        "tanks"
+        "tanks",
+        "engage armor"
       ],
       "vaicom_slug": "wMsgLeaderEngageArmor"
     },
@@ -265,7 +266,8 @@
       "id": "COMMS.FLIGHT_ENGAGE_ARTILLERY",
       "description": "Engage Artillery",
       "phrases": [
-        "artillery"
+        "artillery",
+        "engage artillery"
       ],
       "vaicom_slug": "wMsgLeaderEngageArtillery"
     },
@@ -280,7 +282,8 @@
         "hostile",
         "hostiles",
         "outlaw",
-        "outlaws"
+        "outlaws",
+        "engage bandits"
       ],
       "vaicom_slug": "wMsgLeaderEngageBandits"
     },
@@ -316,7 +319,8 @@
       "phrases": [
         "infantry",
         "soldiers",
-        "troops"
+        "troops",
+        "engage infantry"
       ],
       "vaicom_slug": "wMsgLeaderEngageInfantry"
     },
@@ -347,7 +351,8 @@
         "skunk",
         "skunks",
         "vessel",
-        "vessels"
+        "vessels",
+        "engage ships"
       ],
       "vaicom_slug": "wMsgLeaderEngageNavalTargets"
     },
@@ -358,7 +363,8 @@
         "trucks",
         "utilities",
         "utility",
-        "vehicles"
+        "vehicles",
+        "engage utility vehicles"
       ],
       "vaicom_slug": "wMsgLeaderEngageUtilityVehicles"
     },
@@ -742,7 +748,8 @@
       "id": "COMMS.FLIGHT_PUMP",
       "description": "Pump",
       "phrases": [
-        "pump"
+        "pump",
+        "go pump"
       ],
       "vaicom_slug": "wMsgLeaderPump"
     },

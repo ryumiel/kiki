@@ -17,7 +17,7 @@
     {
       "id": "COMMS.CARRIER_AIRBORNE",
       "description": "Airborne",
-      "phrases": ["airborne"],
+      "phrases": ["airborne", "we are airborne"],
       "vaicom_slug": "wMsgLeaderAirborn"
     },
     {
@@ -59,7 +59,7 @@
     {
       "id": "COMMS.CARRIER_CONFIRM",
       "description": "Confirm",
-      "phrases": ["confirm"],
+      "phrases": ["confirm", "confirm copy"],
       "vaicom_slug": "wMsgLeaderConfirm"
     },
     {
@@ -83,7 +83,7 @@
     {
       "id": "COMMS.CARRIER_ESTABLISHED",
       "description": "Established",
-      "phrases": ["established"],
+      "phrases": ["established", "we are established"],
       "vaicom_slug": "wMsgLeaderEstablished"
     },
     {
@@ -95,7 +95,7 @@
     {
       "id": "COMMS.CARRIER_FUEL_STATE",
       "description": "Report fuel state to carrier",
-      "phrases": ["commencing"],
+      "phrases": ["commencing", "fuel state report"],
       "vaicom_slug": "wMsgLeaderFuelStateCarrier"
     },
     {

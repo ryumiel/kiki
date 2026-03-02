@@ -152,7 +152,8 @@
       "id": "COMMS.GROUND_SALUTE",
       "description": "Request ground crew salute",
       "phrases": [
-        "salute"
+        "salute",
+        "ground salute"
       ],
       "vaicom_slug": "wMsgLeaderGroundGestureSalut"
     }

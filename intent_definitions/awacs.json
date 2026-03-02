@@ -5,7 +5,7 @@
     {
       "id": "COMMS.AWACS_DECLARE",
       "description": "Request bogey dope or declare",
-      "phrases": ["declare"],
+      "phrases": ["declare", "declare contact"],
       "vaicom_slug": "wMsgLeaderDeclareBogey"
     },
     {

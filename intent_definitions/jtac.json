@@ -145,8 +145,7 @@
       "description": "Check Out",
       "phrases": [
         "check out",
-        "checking out",
-        "game over"
+        "checking out"
       ],
       "vaicom_slug": "wMsgLeaderCheckOut"
     },
@@ -216,7 +215,6 @@
       "id": "COMMS.JTAC_IP_INBOUND",
       "description": "IP Inbound",
       "phrases": [
-        "copy miss",
         "ip inbound"
       ],
       "vaicom_slug": "wMsgLeader_IP_INBOUND"
@@ -266,7 +264,8 @@
       "id": "COMMS.JTAC_PULSE",
       "description": "Pulse",
       "phrases": [
-        "pulse"
+        "pulse",
+        "pulse laser"
       ],
       "vaicom_slug": "wMsgLeader_PULSE"
     },
@@ -313,7 +312,8 @@
       "id": "COMMS.JTAC_RIFLE",
       "description": "Rifle",
       "phrases": [
-        "rifle"
+        "rifle",
+        "rifle away"
       ],
       "vaicom_slug": "wMsgLeaderRIFLE"
     },
@@ -321,7 +321,8 @@
       "id": "COMMS.JTAC_ROCKETS",
       "description": "Rockets",
       "phrases": [
-        "rockets"
+        "rockets",
+        "rockets away"
       ],
       "vaicom_slug": "wMsgLeaderRockets"
     },
@@ -329,7 +330,8 @@
       "id": "COMMS.JTAC_ROPE",
       "description": "Rope",
       "phrases": [
-        "rope"
+        "rope",
+        "rope mark"
       ],
       "vaicom_slug": "wMsgLeader_ROPE"
     },
@@ -345,7 +347,8 @@
       "id": "COMMS.JTAC_SNAKE",
       "description": "Snake",
       "phrases": [
-        "snake"
+        "snake",
+        "snake mark"
       ],
       "vaicom_slug": "wMsgLeader_SNAKE"
     },
@@ -353,7 +356,8 @@
       "id": "COMMS.JTAC_SPARKLE",
       "description": "Sparkle",
       "phrases": [
-        "sparkle"
+        "sparkle",
+        "sparkle mark"
       ],
       "vaicom_slug": "wMsgLeader_SPARKLE"
     },
@@ -373,7 +377,8 @@
       "id": "COMMS.JTAC_STEADY",
       "description": "Steady",
       "phrases": [
-        "steady"
+        "steady",
+        "steady laser"
       ],
       "vaicom_slug": "wMsgLeader_STEADY"
     },
@@ -381,7 +386,8 @@
       "id": "COMMS.JTAC_STOP",
       "description": "Stop",
       "phrases": [
-        "stop"
+        "stop",
+        "stop laser"
       ],
       "vaicom_slug": "wMsgLeader_STOP"
     },
@@ -397,7 +403,8 @@
       "id": "COMMS.JTAC_TERMINATE",
       "description": "Terminate",
       "phrases": [
-        "terminate"
+        "terminate",
+        "terminate laser"
       ],
       "vaicom_slug": "wMsgLeader_TERMINATE"
     },
@@ -405,8 +412,8 @@
       "id": "COMMS.JTAC_UNABLE_TO_COMPLY",
       "description": "Unable to Comply",
       "phrases": [
-        "showstopper",
-        "unable"
+        "unable",
+        "unable to comply"
       ],
       "vaicom_slug": "wMsgLeaderUnableToComply"
     },
