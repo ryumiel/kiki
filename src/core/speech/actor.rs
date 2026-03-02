@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::{info, warn};
 use tokio::runtime::Builder;
@@ -25,6 +25,23 @@ pub enum Dropped {
     NoSession,
     Overloaded,
     Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTerminalCause {
+    Timeout,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionTerminalEvent {
+    pub session_id: String,
+    pub terminal_cause: SessionTerminalCause,
+    /// Monotonic, in-process timestamp for latency/ordering checks.
+    ///
+    /// This value is intentionally not persisted or serialized across process
+    /// boundaries. It is only used by runtime components in the same process
+    /// (e.g., UI event-loop timeout UX propagation timing).
+    pub occurred_at: Instant,
 }
 
 enum ControlCommand {
@@ -58,6 +75,7 @@ pub struct SpeechHandle {
     control_tx: mpsc::Sender<ControlCommand>,
     audio_tx: mpsc::Sender<Vec<i16>>,
     partial_rx: watch::Receiver<Option<String>>,
+    terminal_rx: watch::Receiver<Option<SessionTerminalEvent>>,
     session_active: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
@@ -72,6 +90,7 @@ impl SpeechHandle {
         let (control_tx, control_rx) = mpsc::channel(32);
         let (audio_tx, audio_rx) = mpsc::channel(256);
         let (partial_tx, partial_rx) = watch::channel::<Option<String>>(None);
+        let (terminal_tx, terminal_rx) = watch::channel::<Option<SessionTerminalEvent>>(None);
         let session_active = Arc::new(AtomicBool::new(false));
         let session_active_for_actor = Arc::clone(&session_active);
 
@@ -89,6 +108,7 @@ impl SpeechHandle {
                     audio_rx,
                     audio_rx_16k,
                     partial_tx,
+                    terminal_tx,
                     session_active_for_actor,
                     session_timeout,
                 ));
@@ -99,6 +119,7 @@ impl SpeechHandle {
             control_tx,
             audio_tx,
             partial_rx,
+            terminal_rx,
             session_active,
             worker: Mutex::new(Some(worker)),
         }
@@ -198,6 +219,10 @@ impl SpeechHandle {
 
     pub fn subscribe_partials(&self) -> watch::Receiver<Option<String>> {
         self.partial_rx.clone()
+    }
+
+    pub fn subscribe_session_terminal_events(&self) -> watch::Receiver<Option<SessionTerminalEvent>> {
+        self.terminal_rx.clone()
     }
 
     pub fn is_session_active(&self) -> bool {
@@ -300,6 +325,7 @@ async fn run_actor(
     mut audio_rx: mpsc::Receiver<Vec<i16>>,
     mut audio_rx_16k: mpsc::Receiver<Vec<i16>>,
     partial_tx: watch::Sender<Option<String>>,
+    terminal_tx: watch::Sender<Option<SessionTerminalEvent>>,
     session_active: Arc<AtomicBool>,
     session_timeout: Duration,
 ) {
@@ -315,6 +341,8 @@ async fn run_actor(
     // The subsequent Release command will return this stored result instead of
     // calling `on_ptt_release_async` again, preventing silent result loss.
     let mut timeout_result: Option<RecognitionResult> = None;
+    // Session id tracked for authoritative terminal-cause signaling.
+    let mut active_session_id: Option<String> = None;
 
     while !control_rx.is_closed() || !audio_rx.is_closed() {
         // Build a sleep future from the deadline (or a far-future instant if no deadline).
@@ -374,6 +402,11 @@ async fn run_actor(
                         if matches!(outcome, PttPressOutcome::SessionStarted { .. }) {
                             timeout_deadline = Some(tokio::time::Instant::now() + session_timeout);
                             timeout_result = None;
+                            if let PttPressOutcome::SessionStarted { session_id, .. } = &outcome {
+                                active_session_id = Some(session_id.clone());
+                            }
+                        } else {
+                            active_session_id = None;
                         }
                         let _ = reply.send(outcome);
                     }
@@ -389,6 +422,7 @@ async fn run_actor(
                             let _ = partial_tx.send(None);
                             result
                         };
+                        active_session_id = None;
                         let _ = reply.send(outcome);
                     }
                     ControlCommand::SetCaptureDrops { count, count_16k } => {
@@ -404,13 +438,15 @@ async fn run_actor(
                                 grammar_json,
                             })
                             .await;
-                        if outcome.is_ok() {
+                        if let Ok(session_id) = &outcome {
                             session_active.store(true, Ordering::SeqCst);
                             let _ = partial_tx.send(None);
                             timeout_deadline = Some(tokio::time::Instant::now() + session_timeout);
+                            active_session_id = Some(session_id.clone());
                         } else {
                             orchestrator.set_agent_fallback_enabled(true);
                             session_active.store(false, Ordering::SeqCst);
+                            active_session_id = None;
                         }
                         let _ = reply.send(outcome.map(|_| ()));
                     }
@@ -424,6 +460,7 @@ async fn run_actor(
                             orchestrator.set_agent_fallback_enabled(true);
                             RecognitionResult::Error("no active recognition session".to_string())
                         };
+                        active_session_id = None;
                         let _ = partial_tx.send(None);
                         let _ = reply.send(result);
                     }
@@ -466,10 +503,18 @@ async fn run_actor(
                 // that stored result instead of calling `on_ptt_release_async` again.
                 if session_active.swap(false, Ordering::SeqCst) {
                     warn!("[speech::actor] session timeout after {:?} — auto-finalizing", session_timeout);
+                    if let Some(session_id) = active_session_id.clone() {
+                        let _ = terminal_tx.send(Some(SessionTerminalEvent {
+                            session_id,
+                            terminal_cause: SessionTerminalCause::Timeout,
+                            occurred_at: Instant::now(),
+                        }));
+                    }
                     let result = orchestrator.on_ptt_release_async(true).await;
                     let _ = partial_tx.send(None);
                     timeout_result = Some(result);
                 }
+                active_session_id = None;
                 timeout_deadline = None;
             }
             else => break,
@@ -482,7 +527,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use super::Dropped;
+    use super::{Dropped, SessionTerminalCause};
     use crate::core::speech::PttPressOutcome;
     use crate::core::speech::{RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig};
     use crate::core::speech::RecognitionResult;
@@ -882,6 +927,49 @@ mod tests {
         // Confirm one session was started via the capturing backend.
         let captured = sessions.lock().expect("sessions mutex poisoned");
         assert_eq!(captured.len(), 1, "expected exactly one captured session");
+
+        speech.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn timeout_emits_terminal_event_with_session_id() {
+        let backend: Box<dyn RecognizerBackend> =
+            Box::new(ConfigurableBackend::new(RecognitionOutcome::Timeout));
+        let speech = make_speech_handle_with_backend_and_timeout(
+            backend,
+            Duration::from_millis(120),
+        );
+
+        let press_outcome = speech
+            .press(RadioContext {
+                radio_index: 0,
+                radio_name: None,
+                frequency_mhz: None,
+                player_callsign: None,
+                recipient: None,
+                recipient_category: Some("Flight".to_string()),
+                recipients_on_frequency: vec![],
+                is_intercom: false,
+            })
+            .await;
+        let session_id = match press_outcome {
+            PttPressOutcome::SessionStarted { session_id, .. } => session_id,
+            other => panic!("expected SessionStarted, got {other:?}"),
+        };
+
+        let mut terminal_rx = speech.subscribe_session_terminal_events();
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        terminal_rx
+            .changed()
+            .await
+            .expect("timeout terminal event should be published");
+        let terminal_event = terminal_rx
+            .borrow()
+            .clone()
+            .expect("terminal event payload should be present");
+
+        assert_eq!(terminal_event.session_id, session_id);
+        assert_eq!(terminal_event.terminal_cause, SessionTerminalCause::Timeout);
 
         speech.shutdown().await;
     }

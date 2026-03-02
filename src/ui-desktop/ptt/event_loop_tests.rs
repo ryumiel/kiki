@@ -980,6 +980,10 @@ async fn test_press_clears_stale_session() {
         ptt_start_ms: 0,
         partials_task: stale_partials,
         backpressure_task: stale_backpressure,
+        timeout_feedback_task: tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }),
+        terminal_state: Arc::new(ParkingMutex::new(PttSessionTerminalState::Active)),
     });
 
     // Press should abort the stale task
@@ -1084,6 +1088,24 @@ async fn test_timeout_auto_finalization() {
     // Wait for the actor's timeout to fire (200ms + buffer)
     tokio::time::sleep(Duration::from_millis(350)).await;
 
+    // Timeout UX feedback should fire immediately from actor terminal signal.
+    let timeout_overlay_count_before_release = handles
+        .event_sink
+        .events()
+        .iter()
+        .filter(|(ch, payload)| {
+            ch == "overlay-trigger"
+                && payload
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|m| m.contains("Speech Timeout"))
+        })
+        .count();
+    assert_eq!(
+        timeout_overlay_count_before_release, 1,
+        "expected exactly one timeout overlay before release"
+    );
+
     // Release — actor should return the stored timeout result
     handle_ptt_released(
         &ctx,
@@ -1127,8 +1149,56 @@ async fn test_timeout_auto_finalization() {
         Some("ptt_session_end")
     );
 
+    // timeout classification must be truthful in ptt_session_end
+    let timed_out_flag = session_events
+        .last()
+        .and_then(|(_, payload)| payload.get("timedOut"))
+        .and_then(|v| v.as_bool());
+    assert_eq!(timed_out_flag, Some(true));
+
+    // Late release path must not emit a second timeout feedback cue.
+    let timeout_overlay_count_after_release = handles
+        .event_sink
+        .events()
+        .iter()
+        .filter(|(ch, payload)| {
+            ch == "overlay-trigger"
+                && payload
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|m| m.contains("Speech Timeout"))
+        })
+        .count();
+    assert_eq!(
+        timeout_overlay_count_after_release, 1,
+        "expected exactly one timeout overlay across timeout + release"
+    );
+
     // ActiveTx should be cleared
     assert_eq!(*ctx.active_tx_tx.borrow(), ActiveTx::None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_manual_release_session_end_not_timed_out() {
+    let (ctx, handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    handle_ptt_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+    let events = handles.event_sink.events();
+    let session_end = events.iter().find(|(ch, p)| {
+        ch == "ptt-session"
+            && p.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
+    });
+    assert!(session_end.is_some(), "expected ptt_session_end event");
+    let timed_out = session_end
+        .and_then(|(_, payload)| payload.get("timedOut"))
+        .and_then(|v| v.as_bool());
+    assert_eq!(timed_out, Some(false));
 }
 
 // ── Plan #6: PttPressOutcome::Error ─────────────────────────────────────

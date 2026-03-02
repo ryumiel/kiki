@@ -16,7 +16,7 @@ use crate::SessionOwner;
 use naval_aviation_core::{
     contracts::{CONTRACT_VERSION, OverlayPayload, OverlaySeverity},
     speech::{
-        actor::SpeechHandle,
+        actor::{SessionTerminalCause, SpeechHandle},
         ptt_dispatcher::PttDispatcher,
         PttPressOutcome,
     },
@@ -75,6 +75,22 @@ pub(crate) struct PttSession {
     pub(crate) partials_task: JoinHandle<()>,
     /// Background task polling audio drop counters for backpressure detection.
     pub(crate) backpressure_task: JoinHandle<()>,
+    /// Background task listening for authoritative speech terminal signals.
+    pub(crate) timeout_feedback_task: JoinHandle<()>,
+    /// Per-session terminal state machine (exactly-once semantics).
+    pub(crate) terminal_state: Arc<Mutex<PttSessionTerminalState>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PttSessionTerminalState {
+    /// Session is active and has not yet reached a terminal outcome.
+    Active,
+    /// Session timed out in speech actor and timeout feedback has been emitted.
+    TimedOutFinalized,
+    /// Session finalized via normal/manual release path.
+    ReleasedFinalized,
+    /// Session finalized due to an internal release-path error.
+    ErrorFinalized,
 }
 
 /// Bundles all the Arc-cloned handles that the PTT event loop captures.
@@ -160,6 +176,7 @@ async fn handle_ptt_pressed(
     if let Some(stale) = state.active_session.take() {
         stale.partials_task.abort();
         stale.backpressure_task.abort();
+        stale.timeout_feedback_task.abort();
     }
     // Guard: skip if a test session owns the pipeline
     {
@@ -350,6 +367,7 @@ async fn handle_ptt_pressed(
                     session_id.clone(),
                     channel_name,
                 );
+                let terminal_state = Arc::new(Mutex::new(PttSessionTerminalState::Active));
                 // Spawn background task that forwards partial transcripts to the frontend.
                 let mut partial_rx = ctx.speech_handle.subscribe_partials();
                 let event_sink = ctx.event_sink.clone();
@@ -402,12 +420,73 @@ async fn handle_ptt_pressed(
                     })
                 };
 
+                // Spawn timeout terminal monitor — listens for authoritative timeout
+                // signal from the speech actor and emits immediate timeout UX.
+                let timeout_feedback_task = {
+                    let mut terminal_rx = ctx.speech_handle.subscribe_session_terminal_events();
+                    let event_sink = ctx.event_sink.clone();
+                    let overlay_tx = ctx.overlay_tx.clone();
+                    let sfx_bank = ctx.sfx_bank.clone();
+                    let audio_mixer = ctx.audio_mixer.clone();
+                    let session_id_for_timeout = session_id.clone();
+                    let terminal_state_for_timeout = terminal_state.clone();
+
+                    tokio::spawn(async move {
+                        while let Ok(()) = terminal_rx.changed().await {
+                            let event_opt = terminal_rx.borrow().clone();
+                            let Some(event) = event_opt else {
+                                continue;
+                            };
+                            if event.session_id != session_id_for_timeout
+                                || event.terminal_cause != SessionTerminalCause::Timeout
+                            {
+                                continue;
+                            }
+
+                            let should_emit = {
+                                let mut state = terminal_state_for_timeout.lock();
+                                if *state == PttSessionTerminalState::Active {
+                                    *state = PttSessionTerminalState::TimedOutFinalized;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+
+                            if !should_emit {
+                                continue;
+                            }
+
+                            let propagation_delay = Instant::now()
+                                .saturating_duration_since(event.occurred_at);
+                            if propagation_delay > Duration::from_millis(150) {
+                                log::warn!(
+                                    "[ptt-timeout] delayed timeout UX propagation: {}ms session={}",
+                                    propagation_delay.as_millis(),
+                                    session_id_for_timeout
+                                );
+                            }
+
+                            emit_timeout_feedback(
+                                event_sink.as_ref(),
+                                &overlay_tx,
+                                &sfx_bank,
+                                &audio_mixer,
+                                Some(session_id_for_timeout.clone()),
+                            );
+                            break;
+                        }
+                    })
+                };
+
                 state.active_session = Some(PttSession {
                     session_state,
                     channel,
                     ptt_start_ms,
                     partials_task,
                     backpressure_task,
+                    timeout_feedback_task,
+                    terminal_state,
                 });
             }
             PttPressOutcome::UnmappedCategory { category } => {
@@ -537,10 +616,12 @@ async fn handle_ptt_released(
 ) {
     let release_start = Instant::now();
 
-    // Abort tasks immediately; handles remain in the session until `.take()` at session-end.
+    // Abort tasks immediately (tokio abort is cooperative but prompt); handles
+    // remain in the session until `.take()` at session-end.
     if let Some(ref session) = state.active_session {
         session.partials_task.abort();
         session.backpressure_task.abort();
+        session.timeout_feedback_task.abort();
     }
     // Capture release timestamp early for accuracy; emission is deferred
     // until after recognition/dispatch UX events so the frontend sees the
@@ -633,6 +714,7 @@ async fn handle_ptt_released(
 
     // Track release-to-completion latency for the radio voice pipeline.
     // TX4 (SystemAgent) sessions skip this — no voice pipeline.
+    let mut release_had_error = false;
     let total_release_ms = if let Some(radio_ctx) = release_ctx {
         // Report drain-thread chunk drops to the speech actor before release
         // so it is included in SessionMetrics.dropped_capture_chunks.
@@ -641,6 +723,7 @@ async fn handle_ptt_released(
         ctx.speech_handle.set_capture_drops(capture_drops, capture_drops_16k);
 
         let result = ctx.speech_handle.release().await;
+        release_had_error = matches!(result, naval_aviation_core::speech::RecognitionResult::Error(_));
         let t1 = release_start.elapsed(); // after vosk finalize
 
         let outcome = dispatcher.dispatch(&result, &radio_ctx).await;
@@ -714,12 +797,28 @@ async fn handle_ptt_released(
 
     // Emit ptt_session_end AFTER recognition/dispatch events so frontend
     // sees the correct ordering (session-end is the final event).
+    let timed_out = state
+        .active_session
+        .as_ref()
+        .is_some_and(|s| *s.terminal_state.lock() == PttSessionTerminalState::TimedOutFinalized);
+
+    if let Some(ref session) = state.active_session {
+        let mut terminal_state = session.terminal_state.lock();
+        if *terminal_state == PttSessionTerminalState::Active {
+            *terminal_state = if release_had_error {
+                PttSessionTerminalState::ErrorFinalized
+            } else {
+                PttSessionTerminalState::ReleasedFinalized
+            };
+        }
+    }
+
     if let Some(session) = state.active_session.take() {
         let mut payload = PttSessionEndPayload::new(
             &session.session_state.session_id,
             &session.session_state.channel,
             ptt_end_ms,
-            false,
+            timed_out,
             Some(ctx.audio_capture.dropped_drain_chunks()),
             Some(ctx.audio_capture.dropped_drain_chunks_16k()),
         );
@@ -850,6 +949,26 @@ async fn run_backpressure_monitor(
         if let Some(sfx) = sfx_bank.lock().get(SfxId::Error) {
             audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
         }
+    }
+}
+
+fn emit_timeout_feedback(
+    event_sink: &dyn UxEventSink,
+    overlay_tx: &broadcast::Sender<OverlayPayload>,
+    sfx_bank: &Arc<Mutex<SfxBank>>,
+    audio_mixer: &Arc<Mutex<AudioMixer>>,
+    trace_id: Option<String>,
+) {
+    let msg = "[Speech Timeout] Session timed out";
+    let _ = overlay_tx.send(OverlayPayload::Subtitle {
+        version: CONTRACT_VERSION.to_string(),
+        text: msg.to_string(),
+        severity: Some(OverlaySeverity::Warning),
+        trace_id,
+    });
+    event_sink.emit_overlay(msg, Some(3_000));
+    if let Some(sfx) = sfx_bank.lock().get(SfxId::Error) {
+        audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
     }
 }
 

@@ -24,6 +24,7 @@ use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, watch, Mutex as TokioMutex, RwLock};
 
 /// Holds every subsystem handle that can be constructed without Tauri.
@@ -227,13 +228,22 @@ impl RuntimeWiring {
             Arc::clone(&grammar_manager),
             recipient_resolver,
         );
+        let session_timeout_secs = settings::get_settings()
+            .map(|saved| settings::resolve_speech_session_timeout_secs(&saved))
+            .unwrap_or_else(|error| {
+                log::warn!(
+                    "[settings] failed to load speech_session_timeout_secs; using default: {}",
+                    error
+                );
+                settings::resolve_speech_session_timeout_secs(&settings::Settings::default())
+            });
         let audio_rx_16k = audio_capture
             .take_chunk_receiver_16k()
             .expect("AudioCapture must provide a 16 kHz chunk receiver");
         let speech_handle = Arc::new(SpeechHandle::new(
             orchestrator,
             grammar_manager.clone(),
-            std::time::Duration::from_secs(20),
+            Duration::from_secs(session_timeout_secs),
             audio_rx_16k,
         ));
 

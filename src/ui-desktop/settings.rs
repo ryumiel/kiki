@@ -7,7 +7,11 @@ use std::path::PathBuf;
 use crate::ptt::handler::PttTxSlot;
 use jarvis_vr::VrSettings;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+const DEFAULT_SPEECH_SESSION_TIMEOUT_SECS: u64 = 20;
+const MIN_SPEECH_SESSION_TIMEOUT_SECS: u64 = 5;
+const MAX_SPEECH_SESSION_TIMEOUT_SECS: u64 = 120;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub version: u32,
     pub settings_folder: Option<String>,
@@ -19,6 +23,75 @@ pub struct Settings {
     pub xai: XaiSettings,
     #[serde(default)]
     pub vr: VrSettings,
+    #[serde(default = "default_speech_session_timeout_secs")]
+    pub speech_session_timeout_secs: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            settings_folder: None,
+            audio: AudioSettings::default(),
+            ptt: PttSettings::default(),
+            dcs: DcsSettings::default(),
+            services: ServiceSettings::default(),
+            xai: XaiSettings::default(),
+            vr: VrSettings::default(),
+            speech_session_timeout_secs: default_speech_session_timeout_secs(),
+        }
+    }
+}
+
+fn default_speech_session_timeout_secs() -> u64 {
+    DEFAULT_SPEECH_SESSION_TIMEOUT_SECS
+}
+
+fn normalize_speech_session_timeout_secs(value: u64) -> u64 {
+    value.clamp(
+        MIN_SPEECH_SESSION_TIMEOUT_SECS,
+        MAX_SPEECH_SESSION_TIMEOUT_SECS,
+    )
+}
+
+pub(crate) fn resolve_speech_session_timeout_secs(settings: &Settings) -> u64 {
+    normalize_speech_session_timeout_secs(settings.speech_session_timeout_secs)
+}
+
+fn normalize_timeout_field_in_json(value: &mut serde_json::Value) {
+    let raw = value.get("speech_session_timeout_secs");
+    let normalized = match raw {
+        None => default_speech_session_timeout_secs(),
+        Some(v) => {
+            if let Some(parsed) = v.as_u64() {
+                let clamped = normalize_speech_session_timeout_secs(parsed);
+                if clamped != parsed {
+                    log::warn!(
+                        "[settings] speech_session_timeout_secs={} out of range; clamped to {} (bounds {}..={})",
+                        parsed,
+                        clamped,
+                        MIN_SPEECH_SESSION_TIMEOUT_SECS,
+                        MAX_SPEECH_SESSION_TIMEOUT_SECS,
+                    );
+                }
+                clamped
+            } else {
+                log::warn!(
+                    "[settings] malformed speech_session_timeout_secs={}; using default {}",
+                    v,
+                    DEFAULT_SPEECH_SESSION_TIMEOUT_SECS,
+                );
+                default_speech_session_timeout_secs()
+            }
+        }
+    };
+
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "speech_session_timeout_secs".to_string(),
+            serde_json::Value::from(normalized),
+        );
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -211,8 +284,10 @@ pub fn get_settings() -> Result<Settings, String> {
     let content =
         fs::read_to_string(&path).map_err(|e| format!("Failed to read settings: {}", e))?;
 
-    let json_value: serde_json::Value =
+    let mut json_value: serde_json::Value =
         serde_json::from_str(&content).map_err(|e| format!("Failed to parse settings: {}", e))?;
+
+    normalize_timeout_field_in_json(&mut json_value);
 
     let version = json_value
         .get("version")
@@ -269,6 +344,17 @@ pub fn save_settings(mut settings: Settings) -> Result<(), String> {
     }
 
     settings.version = 3;
+    let normalized_timeout = normalize_speech_session_timeout_secs(settings.speech_session_timeout_secs);
+    if normalized_timeout != settings.speech_session_timeout_secs {
+        log::warn!(
+            "[settings] speech_session_timeout_secs={} out of range; clamped to {} (bounds {}..={})",
+            settings.speech_session_timeout_secs,
+            normalized_timeout,
+            MIN_SPEECH_SESSION_TIMEOUT_SECS,
+            MAX_SPEECH_SESSION_TIMEOUT_SECS,
+        );
+    }
+    settings.speech_session_timeout_secs = normalized_timeout;
 
     let content = serde_json::to_string_pretty(&settings)
         .map_err(|e| format!("Failed to serialize settings: {}", e))?;
@@ -287,6 +373,7 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(settings.version, 0);
         assert!(settings.audio.input_volume == 1.0);
+        assert_eq!(settings.speech_session_timeout_secs, 20);
     }
 
     #[test]
@@ -666,5 +753,53 @@ mod tests {
         assert_eq!(audio.agent_volume, 1.0);
         assert_eq!(audio.sfx_volume, 1.0);
         assert_eq!(audio.system_volume, 1.0);
+    }
+
+    #[test]
+    fn test_timeout_normalization_clamps_bounds() {
+        assert_eq!(normalize_speech_session_timeout_secs(1), 5);
+        assert_eq!(normalize_speech_session_timeout_secs(20), 20);
+        assert_eq!(normalize_speech_session_timeout_secs(999), 120);
+    }
+
+    #[test]
+    fn test_timeout_json_missing_defaults() {
+        let mut json = serde_json::json!({
+            "version": 3,
+            "audio": {},
+            "ptt": {"enabled": true, "bindings": {}},
+            "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
+            "services": {"auto_start": true, "start_on_boot": false}
+        });
+
+        normalize_timeout_field_in_json(&mut json);
+        assert_eq!(
+            json.get("speech_session_timeout_secs").and_then(|v| v.as_u64()),
+            Some(20)
+        );
+    }
+
+    #[test]
+    fn test_timeout_json_malformed_defaults() {
+        let mut json = serde_json::json!({
+            "speech_session_timeout_secs": "abc"
+        });
+        normalize_timeout_field_in_json(&mut json);
+        assert_eq!(
+            json.get("speech_session_timeout_secs").and_then(|v| v.as_u64()),
+            Some(20)
+        );
+    }
+
+    #[test]
+    fn test_timeout_json_out_of_range_clamps() {
+        let mut json = serde_json::json!({
+            "speech_session_timeout_secs": 999
+        });
+        normalize_timeout_field_in_json(&mut json);
+        assert_eq!(
+            json.get("speech_session_timeout_secs").and_then(|v| v.as_u64()),
+            Some(120)
+        );
     }
 }
