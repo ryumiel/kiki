@@ -14,6 +14,7 @@ use super::*;
 use crate::audio::{AudioMixer, AudioSource, SfxBank};
 use crate::bridge::stream::BridgeClient;
 use crate::ux_events::CollectingEventSink;
+use crate::ux_events::PttSessionState;
 use crate::SessionOwner;
 
 use naval_aviation_core::{
@@ -1652,5 +1653,128 @@ async fn test_backpressure_monitor_no_alert_below_threshold() {
     assert_eq!(
         bp_count, 0,
         "expected 0 audio_backpressure events (below threshold), got {bp_count}"
+    );
+}
+
+// ── Deterministic terminal interleavings (timeout/release races) ───────────
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_deterministic_timeout_before_release_interleaving() {
+    let (ctx, handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    let terminal_state = state
+        .active_session
+        .as_ref()
+        .map(|s| s.terminal_state.clone())
+        .expect("session should start");
+
+    let transition = super::session::try_mark_timeout(&terminal_state);
+    assert!(
+        matches!(
+            transition,
+            super::session::TimeoutTransitionOutcome::MarkedTimedOut
+        ),
+        "manual timeout transition must win before release"
+    );
+
+    handle_ptt_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+    let events = handles.event_sink.events();
+    let end_events: Vec<_> = events
+        .iter()
+        .filter(|(ch, p)| {
+            ch == "ptt-session"
+                && p.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
+        })
+        .collect();
+    assert_eq!(
+        end_events.len(),
+        1,
+        "expected exactly one ptt_session_end after timeout-before-release"
+    );
+    assert_eq!(
+        end_events[0]
+            .1
+            .get("timedOut")
+            .and_then(|v| v.as_bool()),
+        Some(true),
+        "timeout-before-release must classify terminal session as timedOut"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_deterministic_release_before_timeout_interleaving() {
+    let (ctx, handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    let terminal_state = state
+        .active_session
+        .as_ref()
+        .map(|s| s.terminal_state.clone())
+        .expect("session should start");
+
+    handle_ptt_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+    let late_timeout = super::session::try_mark_timeout(&terminal_state);
+    assert!(
+        matches!(
+            late_timeout,
+            super::session::TimeoutTransitionOutcome::AlreadyTerminal
+        ),
+        "late timeout transition must be ignored after release"
+    );
+
+    let events = handles.event_sink.events();
+    let end_events: Vec<_> = events
+        .iter()
+        .filter(|(ch, p)| {
+            ch == "ptt-session"
+                && p.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
+        })
+        .collect();
+    assert_eq!(
+        end_events.len(),
+        1,
+        "expected exactly one ptt_session_end after release-before-timeout"
+    );
+    assert_eq!(
+        end_events[0]
+            .1
+            .get("timedOut")
+            .and_then(|v| v.as_bool()),
+        Some(false),
+        "release-before-timeout must remain non-timeout terminal classification"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_repeated_release_is_idempotent() {
+    let (ctx, handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+
+    handle_ptt_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    handle_ptt_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+    handle_ptt_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+    let events = handles.event_sink.events();
+    let end_events = events
+        .iter()
+        .filter(|(ch, p)| {
+            ch == "ptt-session"
+                && p.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
+        })
+        .count();
+    assert_eq!(
+        end_events, 1,
+        "repeated release calls must not emit duplicate ptt_session_end"
     );
 }

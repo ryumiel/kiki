@@ -1,0 +1,297 @@
+use crate::audio::{AudioLane, SfxId};
+use crate::bridge::stream::BridgeClient;
+use crate::ux_events::{AudioCaptureFailedPayload, PttSessionBeginPayload, PttSessionState};
+use crate::SessionOwner;
+
+use naval_aviation_core::{
+    speech::PttPressOutcome,
+    world_model::ActiveTx,
+};
+
+use super::context::{active_tx_for_slot, resolve_press_context};
+use super::feedback::emit_press_error_feedback_with_cooldown;
+use super::session::{abort_all_session_tasks, PttMutableState, PttSession, PttSessionTerminalState};
+use super::tasks::{spawn_backpressure_task, spawn_partials_task, spawn_timeout_feedback_task};
+use super::{utc_timestamp_epoch_ms, utc_timestamp_ms, PttEventLoopContext, PttTxSlot};
+
+pub(crate) async fn handle_pressed(
+    ctx: &PttEventLoopContext,
+    channel: PttTxSlot,
+    state: &mut PttMutableState,
+) {
+    if let Some(stale) = state.active_session.take() {
+        abort_all_session_tasks(&stale);
+    }
+
+    {
+        let owner = ctx.session_owner.lock();
+        if !matches!(*owner, SessionOwner::Idle) {
+            log::warn!(
+                "[{}] PTT Pressed: ignored — session owned by {:?}",
+                utc_timestamp_ms(),
+                *owner
+            );
+            return;
+        }
+    }
+
+    log::info!(
+        "[{}] PTT Pressed: begin channel={:?}",
+        utc_timestamp_ms(),
+        channel
+    );
+
+    log::debug!(
+        "[{}] PTT Pressed: audio_capture running={}",
+        utc_timestamp_ms(),
+        ctx.audio_capture.is_running()
+    );
+
+    if !ctx.audio_capture.is_running() {
+        match ctx.audio_capture.start(None) {
+            Ok(()) => {
+                log::info!(
+                    "[{}] PTT Pressed: audio capture started (default device)",
+                    utc_timestamp_ms()
+                );
+            }
+            Err(error) => {
+                log::warn!(
+                    "[{}] PTT Pressed: audio capture start failed: {}",
+                    utc_timestamp_ms(),
+                    error
+                );
+                ctx.event_sink.emit_ux_event(
+                    "ux-event",
+                    serde_json::to_value(AudioCaptureFailedPayload::new(error.to_string())).unwrap(),
+                );
+                return;
+            }
+        }
+    }
+
+    log::debug!(
+        "[{}] PTT Pressed: draining pending chunks...",
+        utc_timestamp_ms()
+    );
+    ctx.audio_capture.drain_pending_chunks();
+    log::debug!(
+        "[{}] PTT Pressed: drain complete, capturing preroll",
+        utc_timestamp_ms()
+    );
+
+    let preroll_samples = ctx.audio_capture.on_ptt_press();
+    let ptt_start_ms = utc_timestamp_epoch_ms();
+    let preroll: Vec<u8> = preroll_samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+
+    if let Some(ptt_sfx) = ctx.sfx_bank.lock().get(SfxId::PttPushed) {
+        ctx.audio_mixer.lock().play_oneshot(AudioLane::Sfx, ptt_sfx);
+    }
+
+    log::info!(
+        "[{}] PTT Pressed: on_ptt_press captured preroll_samples={}",
+        utc_timestamp_ms(),
+        preroll_samples.len()
+    );
+
+    let previous_active_tx = *ctx.active_tx_tx.borrow();
+    let next_active_tx: ActiveTx = active_tx_for_slot(channel);
+    if let Err(error) = ctx.active_tx_tx.send(next_active_tx) {
+        log::warn!(
+            "[{}] ActiveTx update failed {:?} -> {:?}: {}",
+            utc_timestamp_ms(),
+            previous_active_tx,
+            next_active_tx,
+            error
+        );
+    } else {
+        log::info!(
+            "[{}] ActiveTx: {:?} -> {:?}",
+            utc_timestamp_ms(),
+            previous_active_tx,
+            next_active_tx
+        );
+    }
+
+    let press_context = resolve_press_context(channel, ctx.world_model.as_ref()).await;
+    let bridge_context = press_context.bridge_context;
+    let radio_ctx = press_context.radio_ctx;
+    let has_listener = press_context.has_listener;
+
+    log::info!(
+        "[{}] PTT Pressed: context resolved channel={:?} freq={} listener={}",
+        utc_timestamp_ms(),
+        channel,
+        bridge_context
+            .frequency_mhz
+            .map(|f| format!("{:.3}", f))
+            .unwrap_or_else(|| "none".to_string()),
+        has_listener
+    );
+
+    if !has_listener {
+        ctx.event_sink
+            .emit_overlay("No listener on this frequency", Some(3000));
+        log::warn!(
+            "[{}] PTT Pressed: no listener on freq={}, skipping stream start",
+            utc_timestamp_ms(),
+            bridge_context
+                .frequency_mhz
+                .map(|f| format!("{:.3}", f))
+                .unwrap_or_else(|| "unknown".to_string())
+        );
+        return;
+    }
+
+    if let Some(ref rctx) = radio_ctx {
+        let press_outcome = ctx.speech_handle.press(rctx.clone()).await;
+        match press_outcome {
+            PttPressOutcome::SessionStarted {
+                recipient_class,
+                session_id,
+            } => {
+                log::info!(
+                    "[{}] Vosk session started class={recipient_class} session_id={session_id}",
+                    utc_timestamp_ms()
+                );
+
+                let channel_name = bridge_context
+                    .radio_name
+                    .clone()
+                    .unwrap_or_else(|| format!("{channel:?}"));
+                ctx.event_sink.emit_ux_event(
+                    "ptt-session",
+                    serde_json::to_value(PttSessionBeginPayload::new(
+                        &session_id,
+                        &channel_name,
+                        ptt_start_ms,
+                    ))
+                    .unwrap(),
+                );
+
+                let session_state = PttSessionState::new(session_id.clone(), channel_name);
+                let terminal_state = std::sync::Arc::new(parking_lot::Mutex::new(PttSessionTerminalState::Active));
+
+                let partials_task = spawn_partials_task(
+                    ctx.speech_handle.clone(),
+                    ctx.event_sink.clone(),
+                    ctx.overlay_tx.clone(),
+                    session_id.clone(),
+                );
+
+                let backpressure_task = spawn_backpressure_task(
+                    ctx.audio_capture.clone(),
+                    ctx.event_sink.clone(),
+                    ctx.overlay_tx.clone(),
+                    ctx.sfx_bank.clone(),
+                    ctx.audio_mixer.clone(),
+                    session_id.clone(),
+                    state.last_backpressure_feedback_at.clone(),
+                );
+
+                let timeout_feedback_task = spawn_timeout_feedback_task(
+                    ctx.speech_handle.clone(),
+                    ctx.event_sink.clone(),
+                    ctx.overlay_tx.clone(),
+                    ctx.sfx_bank.clone(),
+                    ctx.audio_mixer.clone(),
+                    session_id,
+                    terminal_state.clone(),
+                );
+
+                state.active_session = Some(PttSession {
+                    session_state,
+                    channel,
+                    ptt_start_ms,
+                    partials_task,
+                    backpressure_task,
+                    timeout_feedback_task,
+                    terminal_state,
+                });
+            }
+            PttPressOutcome::UnmappedCategory { category } => {
+                log::debug!(
+                    "[{}] Vosk skipped: unmapped category {category:?}",
+                    utc_timestamp_ms()
+                );
+            }
+            PttPressOutcome::Error(e) => {
+                log::warn!("[{}] Vosk start failed: {e}", utc_timestamp_ms());
+                emit_press_error_feedback_with_cooldown(
+                    ctx.event_sink.as_ref(),
+                    &ctx.overlay_tx,
+                    &ctx.sfx_bank,
+                    &ctx.audio_mixer,
+                    &mut state.last_error_feedback_at,
+                    &e,
+                );
+            }
+        }
+    }
+
+    if radio_ctx.is_some() && !preroll_samples.is_empty() {
+        let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
+    }
+
+    {
+        let mut client = ctx.bridge_client.lock().await;
+        client.start_capture();
+    }
+
+    let should_connect = {
+        let mut client = ctx.bridge_client.lock().await;
+        if client.is_connected_and_alive() {
+            false
+        } else {
+            client.mark_disconnected();
+            true
+        }
+    };
+
+    if should_connect {
+        log::info!(
+            "[Bridge] Not connected — initiating background connection to ws://localhost:8080/audio"
+        );
+        let bridge_for_ws = ctx.bridge_client.clone();
+        tokio::spawn(async move {
+            match BridgeClient::connect_ws("ws://localhost:8080/audio").await {
+                Ok((control_tx, audio_tx, writer_handle)) => {
+                    let mut client = bridge_for_ws.lock().await;
+                    if client.is_connected_and_alive() {
+                        writer_handle.abort();
+                    } else {
+                        client.install_writer(control_tx, audio_tx, writer_handle);
+                    }
+                }
+                Err(e) => log::warn!("[Bridge] Background WS connect failed: {e}"),
+            }
+        });
+    }
+
+    {
+        let mut client = ctx.bridge_client.lock().await;
+        if client.is_connected_and_alive() {
+            match client.prepare_start_audio_streaming(Some(bridge_context), preroll, ptt_start_ms) {
+                Ok((control_tx, command)) => {
+                    if let Err(error) = control_tx.try_send(command) {
+                        client.mark_disconnected();
+                        log::warn!(
+                            "[{}] BridgeClient: start_audio_streaming send failed: {}",
+                            utc_timestamp_ms(),
+                            error
+                        );
+                    } else {
+                        log::info!("[{}] PTT Pressed: WS streaming started", utc_timestamp_ms());
+                    }
+                }
+                Err(error) => {
+                    log::debug!(
+                        "[{}] BridgeClient: WS not ready, Vosk-only mode: {}",
+                        utc_timestamp_ms(),
+                        error
+                    );
+                }
+            }
+        }
+    }
+}

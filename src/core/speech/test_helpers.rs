@@ -438,6 +438,7 @@ impl RecognizerBackend for ConfigurableBackend {
 /// surfaces failures correctly, and that startup error composition works.
 pub struct FailingHealthBackend {
     pub reason: String,
+    #[allow(dead_code)]
     next_handle: AtomicU64,
 }
 

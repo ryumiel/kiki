@@ -32,6 +32,16 @@ Joystick PTT detection, channel mapping, and event production for the audio stre
 - Channel resolution (`channel.rs`) enriches events with frequency/recipient context
 - Joystick listener (`joystick.rs`) detects button state changes via gilrs
 
+### Event loop submodules
+
+- `event_loop.rs` — thin orchestrator + compatibility wrappers
+- `event_loop/press.rs` — press lifecycle orchestration (audio/session startup)
+- `event_loop/release.rs` — release lifecycle orchestration (finalize/dispatch/end)
+- `event_loop/session.rs` — session model + terminal-state transition authority
+- `event_loop/tasks.rs` — background worker loops (partials/backpressure/timeout)
+- `event_loop/feedback.rs` — UX/overlay/SFX feedback helpers
+- `event_loop/context.rs` — TX-slot/channel context resolution helpers
+
 ## Related
 
 - **Downstream**: [Launcher-Agent Audio IPC](../../../docs/ipc/launcher-agent-audio.md)
