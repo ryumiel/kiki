@@ -72,9 +72,15 @@ The pipeline follows a layered data-flow architecture with clear directionality:
 
    *Status: Acceptable (YAGNI).* Vosk runs locally at ~10 ms/chunk; cloud STT adds 200 ms+. Running them concurrently doesn't help — local results always arrive first in latency-critical scenarios. The `RecognizerBackend` trait already provides the seam for a future swap. No action needed.
 
-3. **PTT event loop is monolithic.** `handle_ptt_pressed` and `handle_ptt_released` in `event_loop.rs` are large async functions that handle audio capture, bridge streaming, speech session start, context resolution, and UX events. The actual complexity centers on three areas: (1) audio capture lifecycle, (2) context resolution + session start, (3) result → dispatch → overlay. Some listed sub-concerns (SFX playback, `ActiveTx` watch send, UX emission) are single-line delegations, not independent responsibilities.
+3. **PTT event loop refactor is complete, with residual orchestration complexity.** `event_loop.rs` is now a thin orchestrator with focused submodules under `src/ui-desktop/ptt/event_loop/`:
+   - `press.rs` (press lifecycle orchestration)
+   - `release.rs` (release lifecycle orchestration)
+   - `session.rs` (session model + terminal transition authority)
+   - `tasks.rs` (partials/backpressure/timeout workers)
+   - `context.rs` (TX/context resolution)
+   - `feedback.rs` (UX/overlay/SFX helpers)
 
-   *Current status:* `PttMutableState` and `PttSession` refactors are complete; the remaining code-organization frontier is sub-method extraction of the three core areas within the press/release handlers.
+   *Current status:* Behavior-preserving extraction is complete, including compatibility wrappers in `event_loop.rs` and deterministic timeout/release interleaving tests.
 
 4. **`RadioContext` is resolved twice on press/release.** The event loop reads the WorldModel on press to start the Vosk session, then reads it again on release for dispatch. If radio state changes mid-PTT (frequency swap during transmission), the two contexts may diverge.
 
@@ -141,18 +147,15 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 | `GrammarManager` | Grammar phrase construction + caching | **Yes** |
 | `VoskInProcess` | RecognizerBackend impl with OS-thread isolation | **Yes** |
 | `PttHandler` | Joystick button → PttEvent state machine | **Yes** |
-| `event_loop.rs` | PTT press/release orchestration across 3 core areas | **No** — see RnR Concerns below |
+| `event_loop.rs` | Thin orchestrator + compatibility wrappers over lifecycle modules | **Mostly** |
 
 ### RnR Concerns
 
-1. **`event_loop.rs` orchestrates too many concerns.** The actual complexity centers on three areas:
-   - Audio capture lifecycle (start/stop/preroll/drain)
-   - Context resolution + session start (WorldModel queries, SpeechHandle delegation)
-   - Result → dispatch → overlay (PttDispatcher, UX event emission)
+1. **`event_loop.rs` RnR hotspot is largely resolved.** Press/release orchestration has been extracted into dedicated lifecycle modules, with explicit session-transition authority in `session.rs` and worker ownership in `tasks.rs`.
 
-   Some sub-concerns are trivially delegated (SFX playback = 2 lines, ActiveTx = `watch::send()`, UX emission = `emit_recognition_ux_events()`), but the three core areas in two large functions remain the primary complexity hotspot.
+   Residual concern is now maintainability (cross-module ordering invariants), not monolithic handler bloat.
 
-   *Current status:* `PttMutableState` and `PttSession` improvements are complete; sub-method extraction of the three core areas within press/release handlers remains a code-organization improvement.
+   *Current status:* Completed on 2026-03-02 with preserved behavior/order and compatibility wrappers retained for existing tests/callers.
 
    *Note on `AudioCapture` drain thread:* The drain thread's core processing logic has been extracted into `DrainPipeline` (pure-computation struct with `process_raw()` method), tested by dedicated unit tests. The drain thread closure now focuses on SPSC drain, stop flag, park/unpark, flush-flag sync, and side-effectful dispatch.
 
@@ -177,7 +180,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 |------|----------|------------|
 | **PTT timeout UX/config drift** | **Low** | **Implemented (2026-03-02):** timeout now emits immediate overlay + SFX at timeout boundary via authoritative speech terminal signaling, `ptt_session_end.timedOut` reflects terminal cause truthfully, and session timeout is settings-backed (`speech_session_timeout_secs`, default `20`, min `5`, max `120`). Residual risk is only operator misconfiguration (handled by clamp/default normalization). |
 | **Thread scheduling under game load** | **Medium** | Drain thread uses `park_timeout(Duration::from_millis(5))` as fallback wake. DCS World is CPU-intensive; the OS scheduler may not wake the drain thread within 5 ms under high draw-call load, adding latency jitter to the audio pipeline. |
-| Double-finalization on timeout race | Low | AtomicBool swap guard on single-threaded runtime. Well-documented safety comment |
+| Double-finalization on timeout race | Low | Session terminal transitions centralized in `session.rs` (`try_mark_timeout`, `mark_released`) with deterministic interleaving/idempotency tests in `event_loop_tests.rs` |
 | Agent fallback latency | Low | Fire-and-forget via mpsc. Agent Service WS connect is async/non-blocking |
 | Grammar explosion with many recipients | Medium | Dynamic grammar generates O(recipients × phrases × templates) entries. Could hit Vosk limits with 10+ recipients |
 | `WorldModel` read lock contention during PTT | Low | Short-lived reads, documented lock ordering |
@@ -216,7 +219,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 7. **Tighten actor↔orchestrator lifecycle contract.** Baseline documentation exists; formalize ownership and invariants for session state vs session timing/timeout transitions (including `session_active`, timeout finalization, and session-end payload semantics).
 
-8. **Optional code organization pass in `event_loop.rs`.** Extract three press/release macro-concerns into helper methods for easier reasoning and maintenance.
+8. **Event-loop modularization follow-through.** ✅ **Completed (2026-03-02).** `event_loop.rs` is now a thin orchestrator with lifecycle modules (`press`, `release`, `session`, `tasks`, `context`, `feedback`) and deterministic interleaving coverage.
 
 ### Deferred / Not Recommended
 
@@ -231,7 +234,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 The intent recognition and audio pipeline remains **well-architected at the core**, with strong trait boundaries, actor isolation, and broad behavioral test coverage.
 
-Most previously flagged reliability foundations are now in place (Vosk startup checks, backpressure feedback, restart-path testability, release-to-completion latency instrumentation, and timeout UX/config improvements). The remaining high-value work is **boundary hardening**:
+Most previously flagged reliability foundations are now in place (Vosk startup checks, backpressure feedback, restart-path testability, release-to-completion latency instrumentation, timeout UX/config improvements, and the PTT event-loop modularization with explicit terminal-transition authority). The remaining high-value work is **boundary hardening**:
 
 1. Better disambiguation guidance when recipient resolution is ambiguous.
 2. Additional validation at the Rust ↔ Agent Service contract boundary.
