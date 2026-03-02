@@ -158,7 +158,7 @@ mod tests {
         let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
         let buf = bank.get(SfxId::PttPushed);
         assert!(buf.is_some());
-        assert!(buf.unwrap().len() > 0);
+        assert!(!buf.unwrap().is_empty());
     }
 
     #[test]
@@ -166,7 +166,7 @@ mod tests {
         let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
         let buf = bank.get(SfxId::PttReleased);
         assert!(buf.is_some());
-        assert!(buf.unwrap().len() > 0);
+        assert!(!buf.unwrap().is_empty());
     }
 
     #[test]
@@ -174,7 +174,7 @@ mod tests {
         let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
         let buf = bank.get(SfxId::Error);
         assert!(buf.is_some());
-        assert!(buf.unwrap().len() > 0);
+        assert!(!buf.unwrap().is_empty());
     }
 
     #[test]
@@ -182,7 +182,7 @@ mod tests {
         let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
         let buf = bank.get(SfxId::Confirmed);
         assert!(buf.is_some());
-        assert!(buf.unwrap().len() > 0);
+        assert!(!buf.unwrap().is_empty());
     }
 
     #[test]

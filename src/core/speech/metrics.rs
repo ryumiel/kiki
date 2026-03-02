@@ -86,10 +86,7 @@ mod tests {
 
     #[test]
     fn latency_budget_constants_are_ordered() {
-        assert!(
-            LATENCY_BUDGET_MS < LATENCY_CRITICAL_MS,
-            "budget ({LATENCY_BUDGET_MS}ms) must be less than critical ({LATENCY_CRITICAL_MS}ms)"
-        );
+        const { assert!(LATENCY_BUDGET_MS < LATENCY_CRITICAL_MS) };
     }
 }
 

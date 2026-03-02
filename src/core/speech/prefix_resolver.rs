@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(map.get("magic"), Some(&RecipientClass::AWACS));
         // The full multi-word form is also present.
         assert!(map.contains_key("magic one one") || map.contains_key("magic 1 1")
-            || map.get("magic").is_some());
+            || map.contains_key("magic"));
     }
 
     // ── resolve_prefix_class ────────────────────────────────────────────

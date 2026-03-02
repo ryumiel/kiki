@@ -113,15 +113,17 @@ mod tests {
 
     #[test]
     fn test_state_parsing_check_success() {
-        let mut state = VaicomState::default();
-        state.chunk1 = Some(Chunk1Payload {
-            theatre: Some("Caucasus".to_string()),
+        let mut state = VaicomState {
+            chunk1: Some(Chunk1Payload {
+                theatre: Some("Caucasus".to_string()),
+                ..Default::default()
+            }),
+            chunk2: Some(Chunk2Payload {
+                playercallsign: Some("Enfield 1-1".to_string()),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
-        state.chunk2 = Some(Chunk2Payload {
-            playercallsign: Some("Enfield 1-1".to_string()),
-            ..Default::default()
-        });
+        };
 
         let mut recipients = HashMap::new();
         recipients.insert(
@@ -156,15 +158,17 @@ mod tests {
 
     #[test]
     fn test_state_parsing_check_failure() {
-        let mut state = VaicomState::default();
-        state.chunk1 = Some(Chunk1Payload {
-            theatre: Some("Nevada".to_string()),
+        let state = VaicomState {
+            chunk1: Some(Chunk1Payload {
+                theatre: Some("Nevada".to_string()),
+                ..Default::default()
+            }),
+            chunk2: Some(Chunk2Payload {
+                playercallsign: Some("Viper 1-1".to_string()),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
-        state.chunk2 = Some(Chunk2Payload {
-            playercallsign: Some("Viper 1-1".to_string()),
-            ..Default::default()
-        });
+        };
 
         let expectations = LiveTestExpectations {
             metadata: ExpectationsMetadata {

@@ -549,8 +549,8 @@ F_14:defineFloatFromDrawArgument("EXT_HOOK", 1305, "External Aircraft Model", "H
         for control in &catalog.controls {
             assert!(!control.id.is_empty(), "control has empty id");
             assert!(!control.data_type.is_empty(), "control has empty dataType");
-            // read spec always present
-            assert!(control.read.address > 0 || control.read.address == 0);
+            // read spec always present — address is a u16, existence suffices
+            let _ = control.read.address;
         }
     }
 

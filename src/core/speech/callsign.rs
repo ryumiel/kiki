@@ -297,10 +297,8 @@ mod tests {
     use super::*;
 
     fn number_words() -> Vec<String> {
-        vec![
-            "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
-            "niner",
-        ]
+        ["zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
+            "niner"]
         .iter()
         .map(|s| s.to_string())
         .collect()

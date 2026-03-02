@@ -615,31 +615,32 @@ mod tests {
             "expected tanker session to start, got: {outcome:?}"
         );
 
-        let captured = sessions.lock().expect("sessions mutex poisoned");
-        let session_config = captured
-            .last()
-            .expect("expected one started session with captured grammar");
-        let grammar: Vec<String> = serde_json::from_str(&session_config.grammar_json)
-            .expect("captured grammar_json should be valid JSON array");
+        {
+            let captured = sessions.lock().expect("sessions mutex poisoned");
+            let session_config = captured
+                .last()
+                .expect("expected one started session with captured grammar");
+            let grammar: Vec<String> = serde_json::from_str(&session_config.grammar_json)
+                .expect("captured grammar_json should be valid JSON array");
 
-        assert!(
-            grammar.iter().any(|entry| entry == "approaching for refuel"),
-            "dynamic grammar should include base tanker phrase"
-        );
-        assert!(
-            grammar
-                .iter()
-                .any(|entry| entry == "arco approaching for refuel"),
-            "dynamic grammar should include recipient+message variant"
-        );
-        assert!(
-            grammar
-                .iter()
-                .any(|entry| entry == "arco colt approaching for refuel"),
-            "dynamic grammar should include recipient+sender+message variant"
-        );
+            assert!(
+                grammar.iter().any(|entry| entry == "approaching for refuel"),
+                "dynamic grammar should include base tanker phrase"
+            );
+            assert!(
+                grammar
+                    .iter()
+                    .any(|entry| entry == "arco approaching for refuel"),
+                "dynamic grammar should include recipient+message variant"
+            );
+            assert!(
+                grammar
+                    .iter()
+                    .any(|entry| entry == "arco colt approaching for refuel"),
+                "dynamic grammar should include recipient+sender+message variant"
+            );
+        }
 
-        drop(captured);
         let _ = speech.release().await;
         speech.shutdown().await;
     }
@@ -925,8 +926,10 @@ mod tests {
         );
 
         // Confirm one session was started via the capturing backend.
-        let captured = sessions.lock().expect("sessions mutex poisoned");
-        assert_eq!(captured.len(), 1, "expected exactly one captured session");
+        {
+            let captured = sessions.lock().expect("sessions mutex poisoned");
+            assert_eq!(captured.len(), 1, "expected exactly one captured session");
+        }
 
         speech.shutdown().await;
     }

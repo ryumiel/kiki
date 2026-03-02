@@ -143,6 +143,7 @@ pub(crate) async fn run_backpressure_monitor(
     .await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_backpressure_monitor_inner(
     audio_capture: Arc<dyn AudioSource>,
     event_sink: Arc<dyn UxEventSink>,
@@ -234,6 +235,7 @@ async fn run_backpressure_monitor_inner(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 async fn run_backpressure_monitor_with_signals(
     audio_capture: Arc<dyn AudioSource>,
     event_sink: Arc<dyn UxEventSink>,

@@ -2,7 +2,7 @@
 mod windows_spike {
     use std::fs;
     use std::os::windows::ffi::OsStrExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use windows::core::{w, Result, PCWSTR};
     use windows::Win32::Foundation::GENERIC_WRITE;
@@ -163,7 +163,7 @@ mod windows_spike {
         Ok(out_dir.join("hello_vr.png"))
     }
 
-    fn to_pcwstr(path: &PathBuf) -> Vec<u16> {
+    fn to_pcwstr(path: &Path) -> Vec<u16> {
         path.as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))

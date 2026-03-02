@@ -824,7 +824,7 @@ mod tests {
             return;
         }
 
-        for (_class, entries) in &catalog.entries {
+        for entries in catalog.entries.values() {
             for entry in entries {
                 for phrase in &entry.phrases {
                     assert_eq!(
@@ -1279,9 +1279,8 @@ mod tests {
         for variant in &all_variants {
             let variant_str = variant.to_string();
             let covered = class_keywords.values().any(|v| {
-                v.as_str().map_or(false, |s| {
-                    RecipientClass::from_category(s)
-                        .map_or(false, |rc| rc == *variant)
+                v.as_str().is_some_and(|s| {
+                    RecipientClass::from_category(s) == Some(*variant)
                 })
             });
             assert!(

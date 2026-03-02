@@ -374,8 +374,7 @@ mod tests {
 
     #[test]
     fn test_phase_v2_cold_dark_is_startup() {
-        let mut snapshot = ContextSnapshotV2::default();
-        snapshot.power_state = PowerState::Unpowered;
+        let mut snapshot = ContextSnapshotV2 { power_state: PowerState::Unpowered, ..Default::default() };
         snapshot.controls.gear = Some(GearState {
             lever_down: true,
             nose_down: true,
@@ -390,8 +389,7 @@ mod tests {
 
     #[test]
     fn test_phase_v2_approach_with_radar_alt() {
-        let mut snapshot = ContextSnapshotV2::default();
-        snapshot.power_state = PowerState::Running;
+        let mut snapshot = ContextSnapshotV2 { power_state: PowerState::Running, ..Default::default() };
         snapshot.kinematics.radar_alt_ft = Some(800.0);
         snapshot.kinematics.ias_kts = Some(150.0);
         snapshot.controls.gear = Some(GearState {
@@ -443,8 +441,7 @@ mod tests {
 
     #[test]
     fn test_update_phase_v2_returns_confidence() {
-        let mut snapshot = ContextSnapshotV2::default();
-        snapshot.power_state = PowerState::Running;
+        let mut snapshot = ContextSnapshotV2 { power_state: PowerState::Running, ..Default::default() };
         snapshot.kinematics.ias_kts = Some(150.0);
         snapshot.kinematics.radar_alt_ft = Some(800.0);
         snapshot.controls.gear = Some(GearState {
@@ -457,7 +454,7 @@ mod tests {
         let (phase, confidence) = update_phase_v2(&snapshot);
         assert_eq!(phase, FlightPhase::Approach);
         // Confidence should be between 0.0 and 1.0
-        assert!(confidence >= 0.0 && confidence <= 1.0);
+        assert!((0.0..=1.0).contains(&confidence));
     }
 
     #[test]

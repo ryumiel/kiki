@@ -28,27 +28,29 @@ async fn test_world_model_revision_increments_on_telemetry() {
 async fn test_world_model_vaicom_integration() {
     let mut model = WorldModel::default();
 
-    let mut state = VaicomState::default();
-    state.chunk1 = Some(Chunk1Payload {
-        theatre: Some("Caucasus".to_string()),
+    let state = VaicomState {
+        chunk1: Some(Chunk1Payload {
+            theatre: Some("Caucasus".to_string()),
+            ..Default::default()
+        }),
+        chunk2: Some(Chunk2Payload {
+            radios: Some(vec![RadioInfo {
+                name: "UHF".to_string(),
+                freq: 251_000_000.0,
+                modulation: Some("AM".to_string()),
+                volume: Some(1.0),
+                guard: Some(false),
+                on: Some(true),
+                intercom: Some(false),
+                deviceid: Some(1),
+                isavailable: Some(true),
+                am: Some(true),
+                fm: Some(false),
+            }]),
+            ..Default::default()
+        }),
         ..Default::default()
-    });
-    state.chunk2 = Some(Chunk2Payload {
-        radios: Some(vec![RadioInfo {
-            name: "UHF".to_string(),
-            freq: 251_000_000.0,
-            modulation: Some("AM".to_string()),
-            volume: Some(1.0),
-            guard: Some(false),
-            on: Some(true),
-            intercom: Some(false),
-            deviceid: Some(1),
-            isavailable: Some(true),
-            am: Some(true),
-            fm: Some(false),
-        }]),
-        ..Default::default()
-    });
+    };
 
     model.update_from_vaicom_state(&state);
 

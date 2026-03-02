@@ -537,7 +537,7 @@ fn universal_mode_class_keyword_resolves_intent() {
         result,
         RecognitionResult::DispatchedStructured {
             ref intent_id, resolved_class, ..
-        } if *intent_id == "COMMS.AWACS_PICTURE".to_string() && resolved_class == RecipientClass::AWACS
+        } if *intent_id == "COMMS.AWACS_PICTURE" && resolved_class == RecipientClass::AWACS
     ));
     assert!(
         fallback_rx.try_recv().is_err(),
@@ -574,7 +574,7 @@ fn universal_mode_callsign_overlord_resolves_awacs_intent() {
         result,
         RecognitionResult::DispatchedStructured {
             ref intent_id, resolved_class, ..
-        } if *intent_id == "COMMS.AWACS_BOGEY_DOPE".to_string() && resolved_class == RecipientClass::AWACS
+        } if *intent_id == "COMMS.AWACS_BOGEY_DOPE" && resolved_class == RecipientClass::AWACS
     ));
     assert!(fallback_rx.try_recv().is_err());
 }
@@ -637,7 +637,7 @@ fn universal_mode_falls_back_to_session_class_when_no_recipient_token() {
         result,
         RecognitionResult::DispatchedStructured {
             ref intent_id, resolved_class, ..
-        } if *intent_id == "COMMS.ATC_REQUEST_TAKEOFF".to_string() && resolved_class == RecipientClass::ATC
+        } if *intent_id == "COMMS.ATC_REQUEST_TAKEOFF" && resolved_class == RecipientClass::ATC
     ));
     assert!(fallback_rx.try_recv().is_err());
 }
@@ -709,7 +709,7 @@ fn universal_mode_greedy_stem_strips_appendix_words() {
         result,
         RecognitionResult::DispatchedStructured {
             ref intent_id, resolved_class, ..
-        } if *intent_id == "COMMS.AWACS_PICTURE".to_string() && resolved_class == RecipientClass::AWACS
+        } if *intent_id == "COMMS.AWACS_PICTURE" && resolved_class == RecipientClass::AWACS
     ));
     assert!(fallback_rx.try_recv().is_err());
 }

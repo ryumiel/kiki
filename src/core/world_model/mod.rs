@@ -141,8 +141,7 @@ impl WorldModel {
     #[cfg(test)]
     pub fn new_with_active_tx_sender() -> (Self, watch::Sender<ActiveTx>) {
         let (tx, rx) = watch::channel(ActiveTx::None);
-        let mut model = Self::default();
-        model.active_tx_rx = rx;
+        let model = Self { active_tx_rx: rx, ..Self::default() };
         (model, tx)
     }
 

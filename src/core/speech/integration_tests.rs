@@ -522,6 +522,7 @@ mod vosk_integration {
         orchestrator.on_ptt_release()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn recognize_wav_structured_dynamic(
         orchestrator: &mut RecognitionOrchestrator,
         fallback_class: RecipientClass,

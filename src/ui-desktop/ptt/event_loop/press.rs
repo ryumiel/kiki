@@ -417,16 +417,18 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(3600)).await;
         });
 
-        let mut state = PttMutableState::default();
-        state.active_session = Some(PttSession {
-            session_state: PttSessionState::new("stale-session".to_string(), "stale-channel".to_string()),
-            channel: PttTxSlot::TX1,
-            ptt_start_ms: 0,
-            partials_task: stale_partials,
-            backpressure_task: stale_backpressure,
-            timeout_feedback_task: stale_timeout,
-            terminal_state: Arc::new(ParkingMutex::new(PttSessionTerminalState::Active)),
-        });
+        let mut state = PttMutableState {
+            active_session: Some(PttSession {
+                session_state: PttSessionState::new("stale-session".to_string(), "stale-channel".to_string()),
+                channel: PttTxSlot::TX1,
+                ptt_start_ms: 0,
+                partials_task: stale_partials,
+                backpressure_task: stale_backpressure,
+                timeout_feedback_task: stale_timeout,
+                terminal_state: Arc::new(ParkingMutex::new(PttSessionTerminalState::Active)),
+            }),
+            ..Default::default()
+        };
 
         handle_pressed(&ctx, PttTxSlot::TX4, &mut state).await;
 

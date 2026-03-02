@@ -383,8 +383,7 @@ mod tests {
     fn test_validation_context_uses_v2() {
         let mut model = WorldModel::default();
 
-        let mut telemetry = F14Telemetry::default();
-        telemetry.weight_on_wheels = Some(true);
+        let telemetry = F14Telemetry { weight_on_wheels: Some(true), ..Default::default() };
 
         model.update_from_telemetry(&telemetry);
 
@@ -395,8 +394,7 @@ mod tests {
             "validation_context should read weight_on_wheels from v2 snapshot"
         );
 
-        let mut telemetry_gear_up = F14Telemetry::default();
-        telemetry_gear_up.weight_on_wheels = Some(false);
+        let telemetry_gear_up = F14Telemetry { weight_on_wheels: Some(false), ..Default::default() };
 
         model.update_from_telemetry(&telemetry_gear_up);
 
