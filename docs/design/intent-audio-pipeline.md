@@ -79,8 +79,10 @@ The pipeline follows a layered data-flow architecture with clear directionality:
    - `tasks.rs` (partials/backpressure/timeout workers)
    - `context.rs` (TX/context resolution)
    - `feedback.rs` (UX/overlay/SFX helpers)
+   - `integration_tests.rs` (orchestration invariants)
+   - `test_support.rs` (`#[cfg(test)]` fixtures/helpers)
 
-   *Current status:* Behavior-preserving extraction is complete, including compatibility wrappers in `event_loop.rs` and deterministic timeout/release interleaving tests.
+   *Current status:* Behavior-preserving extraction is complete and transitional compatibility wrappers have been removed from `event_loop.rs`; orchestration now calls module implementations directly.
 
 4. **`RadioContext` is resolved twice on press/release.** The event loop reads the WorldModel on press to start the Vosk session, then reads it again on release for dispatch. If radio state changes mid-PTT (frequency swap during transmission), the two contexts may diverge.
 
@@ -98,14 +100,14 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 |-----------|---------------|----------|
 | `RecognizerBackend` | `MockBackend`, `CapturingBackend`, `ConfigurableBackend`, `SlowBackend`, `FailingHealthBackend` | Full behavioral mock suite |
 | `IntentExecutor` | `MockIntentExecutor` | Captures dispatched requests |
-| `AudioSource` | `MockAudioSource` (in event_loop_tests) | Full capture mock |
+| `AudioSource` | `MockAudioSource` (in `event_loop/test_support.rs`) | Full capture mock |
 | `UxEventSink` | `CollectingEventSink` | Captures all emitted events |
 | `SpeechHandle` | `make_speech_handle*` factories | Parameterized construction |
 | `IntentCatalog` | `load_test_catalog*` factories (temp-dir JSON) | Isolated catalogs |
 | `SessionFinalizer` | `FinalizerHarness` | Borrowed-context test wrapper |
 | `PttDispatcher` | Direct unit tests with real `CoreRuntime` | Behavioral dispatch |
 | Orchestrator | Dedicated test module (`orchestrator_tests.rs`) | Comprehensive |
-| Event Loop | Dedicated test module (`event_loop_tests.rs`) | Full press/release flow |
+| Event Loop | Module-local tests + `event_loop/integration_tests.rs` | Full press/release + ordering/invariant flow |
 | Integration | Dedicated integration suite (`integration_tests.rs`, `#[ignore]` by default) | Real Vosk path |
 
 ### Testability Strengths
@@ -147,15 +149,15 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 | `GrammarManager` | Grammar phrase construction + caching | **Yes** |
 | `VoskInProcess` | RecognizerBackend impl with OS-thread isolation | **Yes** |
 | `PttHandler` | Joystick button → PttEvent state machine | **Yes** |
-| `event_loop.rs` | Thin orchestrator + compatibility wrappers over lifecycle modules | **Mostly** |
+| `event_loop.rs` | Thin orchestrator over lifecycle modules | **Mostly** |
 
 ### RnR Concerns
 
-1. **`event_loop.rs` RnR hotspot is largely resolved.** Press/release orchestration has been extracted into dedicated lifecycle modules, with explicit session-transition authority in `session.rs` and worker ownership in `tasks.rs`.
+1. **`event_loop.rs` RnR hotspot is resolved structurally; invariants remain cross-module.** Press/release orchestration has been extracted into dedicated lifecycle modules, with explicit session-transition authority in `session.rs` and worker ownership in `tasks.rs`.
 
    Residual concern is now maintainability (cross-module ordering invariants), not monolithic handler bloat.
 
-   *Current status:* Completed on 2026-03-02 with preserved behavior/order and compatibility wrappers retained for existing tests/callers.
+   *Current status:* Completed on 2026-03-02 with preserved behavior/order and no transitional wrappers.
 
    *Note on `AudioCapture` drain thread:* The drain thread's core processing logic has been extracted into `DrainPipeline` (pure-computation struct with `process_raw()` method), tested by dedicated unit tests. The drain thread closure now focuses on SPSC drain, stop flag, park/unpark, flush-flag sync, and side-effectful dispatch.
 
@@ -180,7 +182,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 |------|----------|------------|
 | **PTT timeout UX/config drift** | **Low** | **Implemented (2026-03-02):** timeout now emits immediate overlay + SFX at timeout boundary via authoritative speech terminal signaling, `ptt_session_end.timedOut` reflects terminal cause truthfully, and session timeout is settings-backed (`speech_session_timeout_secs`, default `20`, min `5`, max `120`). Residual risk is only operator misconfiguration (handled by clamp/default normalization). |
 | **Thread scheduling under game load** | **Medium** | Drain thread uses `park_timeout(Duration::from_millis(5))` as fallback wake. DCS World is CPU-intensive; the OS scheduler may not wake the drain thread within 5 ms under high draw-call load, adding latency jitter to the audio pipeline. |
-| Double-finalization on timeout race | Low | Session terminal transitions centralized in `session.rs` (`try_mark_timeout`, `mark_released`) with deterministic interleaving/idempotency tests in `event_loop_tests.rs` |
+| Double-finalization on timeout race | Low | Session terminal transitions centralized in `session.rs` (`try_mark_timeout`, `mark_released`) with deterministic interleaving/idempotency tests in `event_loop/integration_tests.rs` + module-local tests |
 | Agent fallback latency | Low | Fire-and-forget via mpsc. Agent Service WS connect is async/non-blocking |
 | Grammar explosion with many recipients | Medium | Dynamic grammar generates O(recipients × phrases × templates) entries. Could hit Vosk limits with 10+ recipients |
 | `WorldModel` read lock contention during PTT | Low | Short-lived reads, documented lock ordering |
@@ -219,7 +221,9 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 7. **Tighten actor↔orchestrator lifecycle contract.** Baseline documentation exists; formalize ownership and invariants for session state vs session timing/timeout transitions (including `session_active`, timeout finalization, and session-end payload semantics).
 
-8. **Event-loop modularization follow-through.** ✅ **Completed (2026-03-02).** `event_loop.rs` is now a thin orchestrator with lifecycle modules (`press`, `release`, `session`, `tasks`, `context`, `feedback`) and deterministic interleaving coverage.
+8. **Event-loop modularization follow-through.** ✅ **Completed (2026-03-02).** `event_loop.rs` is now a thin orchestrator with lifecycle modules (`press`, `release`, `session`, `tasks`, `context`, `feedback`), integration invariants in `event_loop/integration_tests.rs`, and shared `#[cfg(test)]` scaffolding in `event_loop/test_support.rs`.
+
+9. **Timing-sensitive test hardening (event loop tasks).** ✅ **Completed (2026-03-02).** Backpressure-monitor tests now use explicit `#[cfg(test)]` monitor signals (`Started`, `AlertEmitted`, `AlertSuppressedCooldown`) instead of event-poll loops and fixed sleeps, reducing flake risk while keeping production paths unchanged.
 
 ### Deferred / Not Recommended
 

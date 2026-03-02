@@ -14,6 +14,14 @@ use super::feedback::emit_timeout_feedback;
 use super::session::{try_mark_timeout, TimeoutTransitionOutcome};
 use super::session::PttSessionTerminalState;
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackpressureMonitorSignal {
+    Started,
+    AlertEmitted,
+    AlertSuppressedCooldown,
+}
+
 pub(crate) fn spawn_partials_task(
     speech_handle: Arc<SpeechHandle>,
     event_sink: Arc<dyn UxEventSink>,
@@ -121,12 +129,41 @@ pub(crate) async fn run_backpressure_monitor(
     session_id: String,
     last_feedback_at: Arc<Mutex<Option<Instant>>>,
 ) {
+    run_backpressure_monitor_inner(
+        audio_capture,
+        event_sink,
+        overlay_tx,
+        sfx_bank,
+        audio_mixer,
+        session_id,
+        last_feedback_at,
+        #[cfg(test)]
+        None,
+    )
+    .await;
+}
+
+async fn run_backpressure_monitor_inner(
+    audio_capture: Arc<dyn AudioSource>,
+    event_sink: Arc<dyn UxEventSink>,
+    overlay_tx: broadcast::Sender<OverlayPayload>,
+    sfx_bank: Arc<Mutex<SfxBank>>,
+    audio_mixer: Arc<Mutex<AudioMixer>>,
+    session_id: String,
+    last_feedback_at: Arc<Mutex<Option<Instant>>>,
+    #[cfg(test)] signal_tx: Option<tokio::sync::mpsc::UnboundedSender<BackpressureMonitorSignal>>,
+) {
     const BACKPRESSURE_DROP_THRESHOLD: u32 = 5;
     const POLL_INTERVAL: Duration = Duration::from_millis(200);
     const FEEDBACK_COOLDOWN: Duration = Duration::from_secs(10);
 
     let mut prev_drops = audio_capture.dropped_drain_chunks();
     let mut prev_drops_16k = audio_capture.dropped_drain_chunks_16k();
+
+    #[cfg(test)]
+    if let Some(signal_tx) = &signal_tx {
+        let _ = signal_tx.send(BackpressureMonitorSignal::Started);
+    }
 
     loop {
         tokio::time::sleep(POLL_INTERVAL).await;
@@ -147,6 +184,10 @@ pub(crate) async fn run_backpressure_monitor(
         {
             let mut last = last_feedback_at.lock();
             if last.is_some_and(|t| now.duration_since(t) < FEEDBACK_COOLDOWN) {
+                #[cfg(test)]
+                if let Some(signal_tx) = &signal_tx {
+                    let _ = signal_tx.send(BackpressureMonitorSignal::AlertSuppressedCooldown);
+                }
                 continue;
             }
             *last = Some(now);
@@ -184,5 +225,193 @@ pub(crate) async fn run_backpressure_monitor(
         if let Some(sfx) = sfx_bank.lock().get(SfxId::Error) {
             audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
         }
+
+        #[cfg(test)]
+        if let Some(signal_tx) = &signal_tx {
+            let _ = signal_tx.send(BackpressureMonitorSignal::AlertEmitted);
+        }
+    }
+}
+
+#[cfg(test)]
+async fn run_backpressure_monitor_with_signals(
+    audio_capture: Arc<dyn AudioSource>,
+    event_sink: Arc<dyn UxEventSink>,
+    overlay_tx: broadcast::Sender<OverlayPayload>,
+    sfx_bank: Arc<Mutex<SfxBank>>,
+    audio_mixer: Arc<Mutex<AudioMixer>>,
+    session_id: String,
+    last_feedback_at: Arc<Mutex<Option<Instant>>>,
+    signal_tx: tokio::sync::mpsc::UnboundedSender<BackpressureMonitorSignal>,
+) {
+    run_backpressure_monitor_inner(
+        audio_capture,
+        event_sink,
+        overlay_tx,
+        sfx_bank,
+        audio_mixer,
+        session_id,
+        last_feedback_at,
+        Some(signal_tx),
+    )
+    .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::test_support::{as_ux_sink, make_test_context, MockAudioSource};
+    use crate::audio::{AudioMixer, SfxBank};
+    use crate::ux_events::CollectingEventSink;
+    use parking_lot::Mutex as ParkingMutex;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn backpressure_fires_when_threshold_crossed() {
+        let (mock_audio, _sender) = MockAudioSource::new();
+        let sink = Arc::new(CollectingEventSink::new());
+        let (overlay_tx, _rx) = broadcast::channel::<OverlayPayload>(16);
+        let sfx_bank = Arc::new(ParkingMutex::new(SfxBank::empty()));
+        let audio_mixer = Arc::new(ParkingMutex::new(AudioMixer::new_test(48_000)));
+        let last_feedback = Arc::new(ParkingMutex::new(None));
+        let (signal_tx, mut signal_rx) = mpsc::unbounded_channel();
+
+        let handle = tokio::spawn(run_backpressure_monitor_with_signals(
+            mock_audio.clone(),
+            as_ux_sink(sink.clone()),
+            overlay_tx,
+            sfx_bank,
+            audio_mixer,
+            "bp-test-session".into(),
+            last_feedback,
+            signal_tx,
+        ));
+
+        let started = tokio::time::timeout(Duration::from_secs(1), signal_rx.recv())
+            .await
+            .expect("should observe monitor started")
+            .expect("signal channel should remain open");
+        assert_eq!(started, BackpressureMonitorSignal::Started);
+
+        mock_audio.dropped_chunks.store(10, Ordering::SeqCst);
+        mock_audio.dropped_chunks_16k.store(8, Ordering::SeqCst);
+
+        let emitted = tokio::time::timeout(Duration::from_secs(2), signal_rx.recv())
+            .await
+            .expect("should observe backpressure signal")
+            .expect("signal channel should remain open");
+        assert_eq!(emitted, BackpressureMonitorSignal::AlertEmitted);
+
+        handle.abort();
+
+        let bp_events: Vec<_> = sink
+            .events()
+            .into_iter()
+            .filter(|(ch, v)| ch == "ux-event" && v["kind"] == "audio_backpressure")
+            .collect();
+        assert!(!bp_events.is_empty());
+        assert_eq!(bp_events[0].1["sessionId"], "bp-test-session");
+        assert_eq!(bp_events[0].1["deltaDropped16kChunks"], 8);
+        assert_eq!(bp_events[0].1["deltaDroppedMs"], 160);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn backpressure_rate_limits_alerts() {
+        let (mock_audio, _sender) = MockAudioSource::new();
+        let sink = Arc::new(CollectingEventSink::new());
+        let (overlay_tx, _rx) = broadcast::channel::<OverlayPayload>(16);
+        let sfx_bank = Arc::new(ParkingMutex::new(SfxBank::empty()));
+        let audio_mixer = Arc::new(ParkingMutex::new(AudioMixer::new_test(48_000)));
+        let last_feedback = Arc::new(ParkingMutex::new(None));
+        let (signal_tx, mut signal_rx) = mpsc::unbounded_channel();
+
+        let handle = tokio::spawn(run_backpressure_monitor_with_signals(
+            mock_audio.clone(),
+            as_ux_sink(sink.clone()),
+            overlay_tx,
+            sfx_bank,
+            audio_mixer,
+            "bp-rate-limit-test".into(),
+            last_feedback,
+            signal_tx,
+        ));
+
+        let started = tokio::time::timeout(Duration::from_secs(1), signal_rx.recv())
+            .await
+            .expect("should observe monitor started")
+            .expect("signal channel should remain open");
+        assert_eq!(started, BackpressureMonitorSignal::Started);
+
+        mock_audio.dropped_chunks.store(10, Ordering::SeqCst);
+        mock_audio.dropped_chunks_16k.store(10, Ordering::SeqCst);
+
+        let first_emitted = tokio::time::timeout(Duration::from_secs(2), signal_rx.recv())
+            .await
+            .expect("should observe first backpressure signal")
+            .expect("signal channel should remain open");
+        assert_eq!(first_emitted, BackpressureMonitorSignal::AlertEmitted);
+
+        mock_audio.dropped_chunks.store(20, Ordering::SeqCst);
+        mock_audio.dropped_chunks_16k.store(20, Ordering::SeqCst);
+
+        let second_signal = tokio::time::timeout(Duration::from_secs(2), signal_rx.recv())
+            .await
+            .expect("should observe second backpressure signal")
+            .expect("signal channel should remain open");
+        assert_eq!(
+            second_signal,
+            BackpressureMonitorSignal::AlertSuppressedCooldown
+        );
+
+        handle.abort();
+
+        let bp_count = sink
+            .events()
+            .into_iter()
+            .filter(|(ch, v)| ch == "ux-event" && v["kind"] == "audio_backpressure")
+            .count();
+        assert_eq!(bp_count, 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn timeout_feedback_task_exits_when_channel_closes() {
+        let (ctx, handles) = make_test_context();
+        let session_id = "close-test".to_string();
+        let terminal_state = Arc::new(ParkingMutex::new(PttSessionTerminalState::Active));
+
+        let timeout_task = spawn_timeout_feedback_task(
+            ctx.speech_handle.clone(),
+            as_ux_sink(handles.event_sink.clone()),
+            ctx.overlay_tx.clone(),
+            ctx.sfx_bank.clone(),
+            ctx.audio_mixer.clone(),
+            session_id,
+            terminal_state,
+        );
+
+        ctx.speech_handle.shutdown().await;
+        let completed = tokio::time::timeout(Duration::from_secs(1), timeout_task).await;
+        assert!(completed.is_ok(), "timeout task should complete when channel closes");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_backpressure_task_reports_join_error() {
+        let (ctx, handles) = make_test_context();
+        let task = spawn_backpressure_task(
+            ctx.audio_capture.clone(),
+            as_ux_sink(handles.event_sink.clone()),
+            ctx.overlay_tx.clone(),
+            ctx.sfx_bank.clone(),
+            ctx.audio_mixer.clone(),
+            "cancel-test".to_string(),
+            Arc::new(ParkingMutex::new(None)),
+        );
+
+        task.abort();
+        let result = task.await;
+        assert!(result.is_err());
+        assert!(result.err().is_some_and(|error| error.is_cancelled()));
     }
 }

@@ -295,3 +295,172 @@ pub(crate) async fn handle_pressed(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::session::{PttMutableState, PttSession, PttSessionTerminalState};
+    use super::super::test_support::{
+        make_test_context, make_test_context_with_config, setup_comms_for_jester,
+        FailableStubBackend, TestContextConfig,
+    };
+    use crate::ux_events::PttSessionState;
+    use crate::SessionOwner;
+    use parking_lot::Mutex as ParkingMutex;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    struct DropSignal {
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn audio_start_failure_emits_audio_capture_failed() {
+        let (ctx, handles) = make_test_context();
+        let mut state = PttMutableState::default();
+        handles.audio_source.set_start_should_fail(true);
+
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+
+        let events = handles.event_sink.events();
+        assert!(!events.is_empty());
+        assert_eq!(events[0].0, "ux-event");
+        assert_eq!(
+            events[0].1.get("kind").and_then(|v| v.as_str()),
+            Some("audio_capture_failed")
+        );
+        assert!(state.active_session.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn no_listener_returns_early_with_overlay() {
+        let (ctx, handles) = make_test_context();
+        let mut state = PttMutableState::default();
+
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+
+        let overlay_events: Vec<_> = handles
+            .event_sink
+            .events()
+            .into_iter()
+            .filter(|(ch, _)| ch == "overlay-trigger")
+            .collect();
+        assert!(!overlay_events.is_empty());
+        assert!(overlay_events[0]
+            .1
+            .get("message")
+            .and_then(|v| v.as_str())
+            .is_some_and(|msg| msg.contains("No listener")));
+        assert!(state.active_session.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_owner_guard_rejects_press() {
+        let (ctx, handles) = make_test_context();
+        let mut state = PttMutableState::default();
+        {
+            let mut owner = ctx.session_owner.lock();
+            *owner = SessionOwner::Test(naval_aviation_core::speech::RecipientClass::Carrier);
+        }
+
+        handle_pressed(&ctx, PttTxSlot::TX4, &mut state).await;
+
+        assert!(handles.event_sink.events().is_empty());
+        assert!(state.active_session.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn tx1_press_starts_session_when_comms_are_present() {
+        let (ctx, _handles) = make_test_context();
+        setup_comms_for_jester(&ctx).await;
+        let mut state = PttMutableState::default();
+
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+
+        assert!(state.active_session.is_some());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stale_session_is_aborted_before_new_press() {
+        let (ctx, _handles) = make_test_context();
+        let partials_dropped = Arc::new(AtomicBool::new(false));
+        let backpressure_dropped = Arc::new(AtomicBool::new(false));
+        let timeout_dropped = Arc::new(AtomicBool::new(false));
+
+        let partials_guard = DropSignal {
+            dropped: partials_dropped.clone(),
+        };
+        let backpressure_guard = DropSignal {
+            dropped: backpressure_dropped.clone(),
+        };
+        let timeout_guard = DropSignal {
+            dropped: timeout_dropped.clone(),
+        };
+
+        let stale_partials = tokio::spawn(async {
+            let _guard = partials_guard;
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        });
+        let stale_backpressure = tokio::spawn(async {
+            let _guard = backpressure_guard;
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        });
+        let stale_timeout = tokio::spawn(async {
+            let _guard = timeout_guard;
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        });
+
+        let mut state = PttMutableState::default();
+        state.active_session = Some(PttSession {
+            session_state: PttSessionState::new("stale-session".to_string(), "stale-channel".to_string()),
+            channel: PttTxSlot::TX1,
+            ptt_start_ms: 0,
+            partials_task: stale_partials,
+            backpressure_task: stale_backpressure,
+            timeout_feedback_task: stale_timeout,
+            terminal_state: Arc::new(ParkingMutex::new(PttSessionTerminalState::Active)),
+        });
+
+        handle_pressed(&ctx, PttTxSlot::TX4, &mut state).await;
+
+        let observed = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if partials_dropped.load(Ordering::SeqCst)
+                    && backpressure_dropped.load(Ordering::SeqCst)
+                    && timeout_dropped.load(Ordering::SeqCst)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+
+        assert!(
+            observed.is_ok(),
+            "stale session tasks should be aborted and dropped"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn backend_press_error_does_not_start_session() {
+        let config = TestContextConfig {
+            backend: Box::new(FailableStubBackend::new(true)),
+            ..Default::default()
+        };
+        let (ctx, _handles) = make_test_context_with_config(config);
+        setup_comms_for_jester(&ctx).await;
+        let mut state = PttMutableState::default();
+
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+
+        assert!(state.active_session.is_none());
+    }
+}

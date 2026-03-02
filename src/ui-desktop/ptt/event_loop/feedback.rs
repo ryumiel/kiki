@@ -78,3 +78,78 @@ pub(crate) fn emit_press_error_feedback_with_cooldown(
         audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::AudioMixer;
+    use crate::ux_events::CollectingEventSink;
+    use naval_aviation_core::speech::ptt_dispatcher::DispatchOutcome;
+    use std::time::Duration;
+    use tokio::sync::broadcast;
+
+    #[test]
+    fn maps_dispatched_outcome_to_matched_info() {
+        let outcome = DispatchOutcome::Dispatched {
+            intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
+        };
+        let (text, severity) = overlay_for_outcome(&outcome);
+        assert_eq!(text, "[Matched] COMMS.TANKER_REQUEST_REFUEL");
+        assert!(matches!(severity, OverlaySeverity::Info));
+    }
+
+    #[test]
+    fn maps_no_match_to_warning() {
+        let (text, severity) = overlay_for_outcome(&DispatchOutcome::NoMatch);
+        assert_eq!(text, "[No Match]");
+        assert!(matches!(severity, OverlaySeverity::Warning));
+    }
+
+    #[test]
+    fn maps_error_to_error_overlay() {
+        let (text, severity) = overlay_for_outcome(&DispatchOutcome::Error("mic failure".to_string()));
+        assert_eq!(text, "[Error] mic failure");
+        assert!(matches!(severity, OverlaySeverity::Error));
+    }
+
+    #[test]
+    fn suppresses_second_press_error_within_cooldown() {
+        let sink = CollectingEventSink::new();
+        let (overlay_tx, _overlay_rx) = broadcast::channel(8);
+        let sfx_bank = Arc::new(Mutex::new(SfxBank::empty()));
+        let audio_mixer = Arc::new(Mutex::new(AudioMixer::new_test(48_000)));
+        let mut last_error_feedback_at = None;
+
+        emit_press_error_feedback_with_cooldown(
+            &sink,
+            &overlay_tx,
+            &sfx_bank,
+            &audio_mixer,
+            &mut last_error_feedback_at,
+            "first",
+        );
+        let first_count = sink.events().len();
+        assert!(first_count > 0);
+
+        emit_press_error_feedback_with_cooldown(
+            &sink,
+            &overlay_tx,
+            &sfx_bank,
+            &audio_mixer,
+            &mut last_error_feedback_at,
+            "second",
+        );
+        assert_eq!(sink.events().len(), first_count);
+
+        last_error_feedback_at = Some(Instant::now() - Duration::from_secs(31));
+        emit_press_error_feedback_with_cooldown(
+            &sink,
+            &overlay_tx,
+            &sfx_bank,
+            &audio_mixer,
+            &mut last_error_feedback_at,
+            "third",
+        );
+        assert!(sink.events().len() > first_count);
+    }
+}

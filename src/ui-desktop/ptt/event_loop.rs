@@ -25,10 +25,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
 
-#[cfg(not(test))]
 use session::PttMutableState;
-#[cfg(test)]
-pub(crate) use session::{PttMutableState, PttSession, PttSessionTerminalState};
 
 use super::{PttEvent, PttHandler, PttTxSlot};
 
@@ -90,59 +87,13 @@ pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
 
         match event {
             PttEvent::Pressed(channel) => {
-                handle_ptt_pressed(&ctx, channel, &mut state).await;
+                press::handle_pressed(&ctx, channel, &mut state).await;
             }
             PttEvent::Released(channel) => {
-                handle_ptt_released(&ctx, &dispatcher, channel, &mut state).await;
+                release::handle_released(&ctx, &dispatcher, channel, &mut state).await;
             }
         }
     }
-}
-
-async fn handle_ptt_pressed(
-    ctx: &PttEventLoopContext,
-    channel: PttTxSlot,
-    state: &mut PttMutableState,
-) {
-    press::handle_pressed(ctx, channel, state).await;
-}
-
-async fn handle_ptt_released(
-    ctx: &PttEventLoopContext,
-    dispatcher: &PttDispatcher,
-    channel: PttTxSlot,
-    state: &mut PttMutableState,
-) {
-    release::handle_released(ctx, dispatcher, channel, state).await;
-}
-
-#[allow(dead_code)]
-async fn run_backpressure_monitor(
-    audio_capture: Arc<dyn AudioSource>,
-    event_sink: Arc<dyn UxEventSink>,
-    overlay_tx: broadcast::Sender<OverlayPayload>,
-    sfx_bank: Arc<Mutex<SfxBank>>,
-    audio_mixer: Arc<Mutex<AudioMixer>>,
-    session_id: String,
-    last_feedback_at: Arc<Mutex<Option<Instant>>>,
-) {
-    tasks::run_backpressure_monitor(
-        audio_capture,
-        event_sink,
-        overlay_tx,
-        sfx_bank,
-        audio_mixer,
-        session_id,
-        last_feedback_at,
-    )
-    .await;
-}
-
-#[allow(dead_code)]
-pub(crate) fn overlay_for_outcome(
-    outcome: &naval_aviation_core::speech::ptt_dispatcher::DispatchOutcome,
-) -> (String, naval_aviation_core::contracts::OverlaySeverity) {
-    feedback::overlay_for_outcome(outcome)
 }
 
 fn utc_timestamp_ms() -> String {
@@ -154,131 +105,7 @@ fn utc_timestamp_epoch_ms() -> u64 {
 }
 
 #[cfg(test)]
-#[path = "event_loop_tests.rs"]
-mod event_loop_tests;
+mod integration_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use naval_aviation_core::contracts::{CONTRACT_VERSION, OverlayPayload, OverlaySeverity};
-    use naval_aviation_core::speech::ptt_dispatcher::DispatchOutcome;
-    use naval_aviation_core::speech::RecognitionResult;
-    use tokio::sync::broadcast;
-
-    #[test]
-    fn test_recognition_partial_emits_subtitle() {
-        let (overlay_tx, mut overlay_rx) = broadcast::channel::<OverlayPayload>(8);
-        let session_id = "sess-partial-001".to_string();
-        let text = "request refuel".to_string();
-
-        let _ = overlay_tx.send(OverlayPayload::Subtitle {
-            version: CONTRACT_VERSION.to_string(),
-            text: format!("[Recognizing] {}", text),
-            severity: Some(OverlaySeverity::Info),
-            trace_id: Some(session_id.clone()),
-        });
-
-        let received = overlay_rx.try_recv().expect("overlay must be sent");
-        match received {
-            OverlayPayload::Subtitle {
-                text: t,
-                severity,
-                trace_id,
-                ..
-            } => {
-                assert_eq!(t, "[Recognizing] request refuel");
-                assert!(matches!(severity, Some(OverlaySeverity::Info)));
-                assert_eq!(trace_id.as_deref(), Some("sess-partial-001"));
-            }
-            _ => panic!("expected Subtitle payload"),
-        }
-    }
-
-    #[test]
-    fn test_recognition_final_emits_subtitle_on_match() {
-        let (overlay_tx, mut overlay_rx) = broadcast::channel::<OverlayPayload>(8);
-        let result = RecognitionResult::Dispatched {
-            intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
-            raw_transcript: "request refuel".to_string(),
-            session_id: Some("sess-final-001".to_string()),
-        };
-        let outcome = DispatchOutcome::Dispatched {
-            intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
-        };
-
-        let session_id_for_overlay = match &result {
-            RecognitionResult::Dispatched { session_id, .. }
-            | RecognitionResult::DispatchedWithParameter { session_id, .. }
-            | RecognitionResult::DispatchedStructured { session_id, .. } => session_id.clone(),
-            RecognitionResult::Fallback | RecognitionResult::Error(_) => None,
-        };
-        let (overlay_text, overlay_severity) = overlay_for_outcome(&outcome);
-        let _ = overlay_tx.send(OverlayPayload::Subtitle {
-            version: CONTRACT_VERSION.to_string(),
-            text: overlay_text,
-            severity: Some(overlay_severity),
-            trace_id: session_id_for_overlay,
-        });
-
-        let received = overlay_rx.try_recv().expect("overlay must be sent");
-        match received {
-            OverlayPayload::Subtitle {
-                text,
-                severity,
-                trace_id,
-                ..
-            } => {
-                assert_eq!(text, "[Matched] COMMS.TANKER_REQUEST_REFUEL");
-                assert!(matches!(severity, Some(OverlaySeverity::Info)));
-                assert_eq!(trace_id.as_deref(), Some("sess-final-001"));
-            }
-            _ => panic!("expected Subtitle payload"),
-        }
-    }
-
-    #[test]
-    fn test_recognition_final_emits_subtitle_on_no_match() {
-        let (overlay_tx, mut overlay_rx) = broadcast::channel::<OverlayPayload>(8);
-        let outcome = DispatchOutcome::NoMatch;
-
-        let (overlay_text, overlay_severity) = overlay_for_outcome(&outcome);
-        let _ = overlay_tx.send(OverlayPayload::Subtitle {
-            version: CONTRACT_VERSION.to_string(),
-            text: overlay_text,
-            severity: Some(overlay_severity),
-            trace_id: None,
-        });
-
-        let received = overlay_rx.try_recv().expect("overlay must be sent");
-        match received {
-            OverlayPayload::Subtitle { text, severity, .. } => {
-                assert_eq!(text, "[No Match]");
-                assert!(matches!(severity, Some(OverlaySeverity::Warning)));
-            }
-            _ => panic!("expected Subtitle payload"),
-        }
-    }
-
-    #[test]
-    fn test_recognition_final_emits_subtitle_on_error() {
-        let (overlay_tx, mut overlay_rx) = broadcast::channel::<OverlayPayload>(8);
-        let outcome = DispatchOutcome::Error("mic failure".to_string());
-
-        let (overlay_text, overlay_severity) = overlay_for_outcome(&outcome);
-        let _ = overlay_tx.send(OverlayPayload::Subtitle {
-            version: CONTRACT_VERSION.to_string(),
-            text: overlay_text,
-            severity: Some(overlay_severity),
-            trace_id: None,
-        });
-
-        let received = overlay_rx.try_recv().expect("overlay must be sent");
-        match received {
-            OverlayPayload::Subtitle { text, severity, .. } => {
-                assert_eq!(text, "[Error] mic failure");
-                assert!(matches!(severity, Some(OverlaySeverity::Error)));
-            }
-            _ => panic!("expected Subtitle payload"),
-        }
-    }
-}
+mod test_support;

@@ -138,3 +138,71 @@ pub(super) fn abort_all_session_tasks(session: &PttSession) {
     session.backpressure_task.abort();
     session.timeout_feedback_task.abort();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parking_lot::Mutex;
+
+    #[test]
+    fn timeout_transition_is_exactly_once() {
+        let terminal_state = Arc::new(Mutex::new(PttSessionTerminalState::Active));
+        assert!(matches!(
+            try_mark_timeout(&terminal_state),
+            TimeoutTransitionOutcome::MarkedTimedOut
+        ));
+        assert!(matches!(
+            try_mark_timeout(&terminal_state),
+            TimeoutTransitionOutcome::AlreadyTerminal
+        ));
+    }
+
+    #[test]
+    fn release_after_timeout_preserves_timed_out_flag() {
+        let terminal_state = Arc::new(Mutex::new(PttSessionTerminalState::Active));
+        let _ = try_mark_timeout(&terminal_state);
+
+        let first_release = mark_released(&terminal_state, false);
+        assert!(matches!(
+            first_release,
+            ReleaseTransitionOutcome::NewlyReleased {
+                had_error: false,
+                timed_out: true
+            }
+        ));
+
+        let second_release = mark_released(&terminal_state, true);
+        assert!(matches!(
+            second_release,
+            ReleaseTransitionOutcome::AlreadyReleased {
+                had_error: false,
+                timed_out: true
+            }
+        ));
+    }
+
+    #[test]
+    fn release_from_active_then_late_timeout_stays_terminal() {
+        let terminal_state = Arc::new(Mutex::new(PttSessionTerminalState::Active));
+
+        let release = mark_released(&terminal_state, true);
+        assert!(matches!(
+            release,
+            ReleaseTransitionOutcome::NewlyReleased {
+                had_error: true,
+                timed_out: false
+            }
+        ));
+
+        let late_timeout = try_mark_timeout(&terminal_state);
+        assert!(matches!(late_timeout, TimeoutTransitionOutcome::AlreadyTerminal));
+
+        assert!(matches!(
+            *terminal_state.lock(),
+            PttSessionTerminalState::Released {
+                had_error: true,
+                timed_out: false
+            }
+        ));
+    }
+}

@@ -196,3 +196,45 @@ pub(crate) async fn handle_released(
         utc_timestamp_ms()
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::press::handle_pressed;
+    use super::super::test_support::{make_dispatcher, make_test_context, setup_comms_for_jester};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn release_without_prior_press_is_noop() {
+        let (ctx, _handles) = make_test_context();
+        let dispatcher = make_dispatcher(&ctx);
+        let mut state = PttMutableState::default();
+
+        handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+        assert_eq!(*ctx.active_tx_tx.borrow(), ActiveTx::None);
+        assert!(state.active_session.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn repeated_release_emits_single_session_end() {
+        let (ctx, handles) = make_test_context();
+        setup_comms_for_jester(&ctx).await;
+        let dispatcher = make_dispatcher(&ctx);
+        let mut state = PttMutableState::default();
+
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+        handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+        handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+        let end_events = handles
+            .event_sink
+            .events()
+            .into_iter()
+            .filter(|(ch, payload)| {
+                ch == "ptt-session"
+                    && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
+            })
+            .count();
+        assert_eq!(end_events, 1);
+    }
+}

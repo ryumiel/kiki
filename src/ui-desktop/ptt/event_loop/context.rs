@@ -122,3 +122,22 @@ pub(crate) fn has_listener_stub(context: &PttChannelContext) -> bool {
         RecipientType::Radio | RecipientType::Ics => context.recipient.is_some(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_tx_mapping_matches_slots() {
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX1), ActiveTx::Radio(0));
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX2), ActiveTx::Radio(1));
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX3), ActiveTx::Radio(2));
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX4), ActiveTx::None);
+    }
+
+    #[test]
+    fn stub_listener_is_true_for_system_agent() {
+        let stub = create_stub_channel_context(PttTxSlot::TX4);
+        assert!(has_listener_stub(&stub));
+    }
+}
