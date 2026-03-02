@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** February 22, 2026 (numbered callsign normalization + shared structured payload builder)
+> **Last Updated:** March 2, 2026 (timeout terminal UX signaling + configurable speech session timeout)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Jarvis".
 
@@ -114,13 +114,12 @@ DCS World                                     Jarvis App (Core Library)
 ```
 
 **Additional Data Paths:**
-- **DCS Lua TCP (port 44100)**: Optional high-fidelity telemetry/events feed from a DCS export script.
-    - The Core connects as a TCP **client** to `127.0.0.1:44100` (DCS hosts the TCP server).
-    - **Legacy note**: Older iterations used this channel for comm/Jester command control; current `vaicom_mode` uses VAICOM UDP for comm automation and Jester execution.
+- **DCS Lua TCP (port 44100)**: Optional high-fidelity telemetry/events feed from a DCS export script. The Core connects as a TCP **client** to `127.0.0.1:44100` (DCS hosts the TCP server). **Legacy note**: Older iterations used this channel for comm/Jester command control; current `vaicom_mode` uses VAICOM UDP for comm automation and Jester execution.
 - **Lua Telemetry Data Flow**: 
   - **Source**: DCS Lua TCP adapter → `TelemetryPayload` (`src/adapters/dcs_lua/protocol.rs`).
   - **Path**: `WorldModel::update_from_lua_telemetry()` → `update_lua_sections()` → `ContextSnapshotV2` fields.
   - **Source Mapping & Priority**:
+
     | Field Category | Source Priority | Notes |
     |----------------|-----------------|-------|
     | **Lua Exclusive** | Lua only | `afterburner_l/r`, engine actuals, identity, armament, fuel totals |
@@ -128,6 +127,7 @@ DCS World                                     Jarvis App (Core Library)
     | **Overwrites** | Lua > BIOS | `radar_alt_ft` (Lua always overwrites BIOS) |
     | **Fallbacks** | BIOS > Lua | `altitude_ft` (Lua `altitude_ft_fallback` only writes if BIOS is `None`) |
     | **Shared** | Last-writer-wins | `ias_kts`, `vs_fpm`, `mach_number` |
+
 - **VAICOM Integration**: State and event listeners on ports 33491-33492, 44111. Enables comm menu automation, message interception with enriched events, and terrain-specific radio presets (Sinai, Kola). See [VAICOM docs](../vaicom/README.md).
 - **V2 Data Flow**: The system has migrated to `ContextSnapshotV2` as the authoritative world model. It provides a logically sectioned model (Kinematics, Engine, Fuel, Controls, etc.) with improved multi-source reconciliation. The original `ContextSnapshot` (v1) is deprecated and used only for internal phase heuristics.
 
@@ -189,10 +189,10 @@ Key design decisions:
 - **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the speech actor; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
 - **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The launcher never imports backend types directly — this eliminates the layer violation.
 - **SpeechHandle actor** (`speech/actor.rs`): Owns live PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.
+- **Authoritative timeout terminal signaling** (`speech/actor.rs` → `ui-desktop/ptt/event_loop.rs`): When session timeout auto-finalizes, the actor publishes a terminal timeout event (`session_id`, cause, in-process monotonic timestamp). The PTT loop consumes this as the authoritative boundary for immediate timeout overlay/SFX feedback and exactly-once timeout classification.
+- **Configurable speech session timeout** (`ui-desktop/settings.rs`, `ui-desktop/wiring.rs`): Session timeout is settings-backed (`speech_session_timeout_secs`) with default `20`, min `5`, max `120`, applied during `SpeechHandle` construction.
 - **Dynamic radio session grammar** (`speech/radio_session.rs`): For radio contexts, core builds per-session structured grammar variants (`<message>`, `<recipient> <message>`, `<recipient> <sender> <message>`) and starts recognition via structured session API. The `build_radio_session_start_config()` orchestrator is decomposed into private helpers (`build_recipient_prefixes`, `build_sender_prefixes`, `build_class_grammar_phrases`, `build_require_explicit_recipient`). All addressing policy evaluation (template resolution, explicit-recipient requirements, sender-prefix filtering) is delegated to methods on `AddressingPolicy` in `speech/addressing_policy.rs` — `radio_session.rs` never pattern-matches on policy fields directly.
-- **Numbered callsign normalization** (`speech/callsign.rs`): Callsign parsing is centralized into `base_token + numeric_suffix` with shared helpers for grammar expansion and parser suffix consumption. ICAO/plain variants (for example, `tree/three`, `fife/five`, `niner/nine`) are normalized consistently.
--   - **Canonical suffix format**: Suffix comparisons use digits-only canonicalization so DCS variants like `uzi21`, `uzi 21`, and `uzi 2-1` match.
--   - **Risk note**: This intentionally treats `"2-1"` and `"21"` as equivalent; execution uses `payload.recipient` (real on-frequency callsign). See [.context/callsign-numbered-prefix-normalization.md](../../.context/callsign-numbered-prefix-normalization.md).
+- **Numbered callsign normalization** (`speech/callsign.rs`): Callsign parsing is centralized into `base_token + numeric_suffix` with shared helpers for grammar expansion and parser suffix consumption. ICAO/plain variants (for example, `tree/three`, `fife/five`, `niner/nine`) are normalized consistently. **Canonical suffix format**: Suffix comparisons use digits-only canonicalization so DCS variants like `uzi21`, `uzi 21`, and `uzi 2-1` match. **Risk note**: This intentionally treats `"2-1"` and `"21"` as equivalent; execution uses `payload.recipient` (real on-frequency callsign). See [.context/callsign-numbered-prefix-normalization.md](../../.context/callsign-numbered-prefix-normalization.md).
 - **Grammar/parser split for prefixes** (`speech/radio_session.rs`): Grammar prefixes include bounded numbered variants derived from the current radio context; parser-known prefixes remain base tokens and resolver tokens to avoid over-broad parsing.
 - **Shared structured payload assembly** (`speech/structured_payload.rs`): Core and launcher use one builder so `payload.recipient` remains the exact recipient callsign while `recipient_class` is carried separately. Ambiguous recipient matches are flagged for safe fallback.
 - **Ambiguity-safe recipient handling** (`src/core/world_model/types.rs`): Radio context tracks `recipients_on_frequency`; when more than one recipient matches, structured recognition requires explicit recipient token (no silent `.first()` targeting).

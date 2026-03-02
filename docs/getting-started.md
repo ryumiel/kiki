@@ -57,7 +57,7 @@ sudo usermod -aG input $USER
 dofile(lfs.writedir()..[[Scripts\DCS-BIOS\BIOS.lua]])
 ```
 
-4. Verify DCS-BIOS is working:
+1. Verify DCS-BIOS is working:
    - Start DCS World
    - Load a mission with F-14B
    - Check that UDP multicast is active on `239.255.50.10:5010`
@@ -167,6 +167,12 @@ cargo run --bin naval-aviation-core -- config get xai.api-key
 - Edit `<app-data>/config/settings.json` and set:
   - `xai.voice` (example: `"Ara"`)
   - `xai.model` (example: `"grok-2-realtime"`)
+
+**Configure PTT speech timeout** (stored in `settings.json`):
+
+- Edit `<app-data>/config/settings.json` and set:
+  - `speech_session_timeout_secs` (default `20`, min `5`, max `120`)
+- Out-of-range values are clamped to bounds; malformed values fall back to default.
 
 **Optional LiveKit configuration** (for voice streaming):
 

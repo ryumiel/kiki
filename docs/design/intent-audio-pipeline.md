@@ -175,7 +175,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
-| **20-second timeout UX gap** | **High** | When timeout fires, `partial_tx` is cleared to `None`, so the VR overlay can go blank mid-sentence with no immediate timeout-specific feedback. The hardcoded `Duration::from_secs(20)` in `wiring.rs` is not configurable, and `ptt_session_end.timedOut` is currently emitted as `false` on release. **Needs timeout UX feedback and configurable duration (plus correct timeout propagation to session-end payload).** |
+| **PTT timeout UX/config drift** | **Low** | **Implemented (2026-03-02):** timeout now emits immediate overlay + SFX at timeout boundary via authoritative speech terminal signaling, `ptt_session_end.timedOut` reflects terminal cause truthfully, and session timeout is settings-backed (`speech_session_timeout_secs`, default `20`, min `5`, max `120`). Residual risk is only operator misconfiguration (handled by clamp/default normalization). |
 | **Thread scheduling under game load** | **Medium** | Drain thread uses `park_timeout(Duration::from_millis(5))` as fallback wake. DCS World is CPU-intensive; the OS scheduler may not wake the drain thread within 5 ms under high draw-call load, adding latency jitter to the audio pipeline. |
 | Double-finalization on timeout race | Low | AtomicBool swap guard on single-threaded runtime. Well-documented safety comment |
 | Agent fallback latency | Low | Fire-and-forget via mpsc. Agent Service WS connect is async/non-blocking |
@@ -198,9 +198,9 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 ### High Priority (Operational Reliability)
 
-1. **Add timeout UX feedback path.** When session timeout triggers, emit explicit timeout messaging (overlay + SFX) at timeout time rather than only clearing partial text. `timed_out` is already present in `PttSessionEndPayload`, but immediate pilot feedback at timeout boundary is still the UX gap.
+1. **Add timeout UX feedback path.** ✅ **Completed (2026-03-02).** Session timeout now emits explicit timeout messaging (overlay + SFX) at timeout boundary via core actor terminal-cause signal consumed by the PTT event loop.
 
-2. **Make session timeout configurable.** Replace hardcoded `Duration::from_secs(20)` in `wiring.rs` with a settings-backed value (with sane bounds/default).
+2. **Make session timeout configurable.** ✅ **Completed (2026-03-02).** Replaced hardcoded `Duration::from_secs(20)` in `wiring.rs` with settings-backed `speech_session_timeout_secs` (default `20`, min `5`, max `120`).
 
 3. **Improve ambiguous-recipient pilot guidance.** For `DispatchOutcome::AmbiguousRecipient`, emit actionable guidance (e.g., “Say full callsign: Arco one one”).
 
@@ -231,11 +231,10 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 The intent recognition and audio pipeline remains **well-architected at the core**, with strong trait boundaries, actor isolation, and broad behavioral test coverage.
 
-Most previously flagged reliability foundations are now in place (Vosk startup checks, backpressure feedback, restart-path testability, and release-to-completion latency instrumentation). The remaining high-value work is **pilot-facing operational UX** and **boundary hardening**:
+Most previously flagged reliability foundations are now in place (Vosk startup checks, backpressure feedback, restart-path testability, release-to-completion latency instrumentation, and timeout UX/config improvements). The remaining high-value work is **boundary hardening**:
 
-1. Explicit timeout feedback and configurable timeout duration.
-2. Better disambiguation guidance when recipient resolution is ambiguous.
-3. Additional validation at the Rust ↔ Agent Service contract boundary.
-4. Property-based testing for parser/resolver robustness.
+1. Better disambiguation guidance when recipient resolution is ambiguous.
+2. Additional validation at the Rust ↔ Agent Service contract boundary.
+3. Property-based testing for parser/resolver robustness.
 
 In short: the architecture is mature; the next gains come from making failure modes more visible/actionable in-cockpit and tightening cross-service correctness guarantees.
