@@ -2,6 +2,25 @@ use crate::core::intents::catalog::IntentCatalog;
 use crate::core::speech::RecipientClass;
 use crate::vaicom::jester::commands::JesterCommand;
 
+fn tokenize(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+fn keyword_matches(normalized_input: &str, input_tokens: &[&str], keyword: &str) -> bool {
+    let normalized_keyword = keyword.trim().to_lowercase();
+    if normalized_keyword.is_empty() {
+        return false;
+    }
+
+    if normalized_keyword.contains(char::is_whitespace) {
+        return normalized_input.contains(normalized_keyword.as_str());
+    }
+
+    input_tokens.contains(&normalized_keyword.as_str())
+}
+
 #[derive(Debug, Clone)]
 pub struct OwnedIntentPattern {
     pub command: JesterCommand,
@@ -60,6 +79,7 @@ impl IntentMatcher {
         if normalized.is_empty() {
             return None;
         }
+        let tokens = tokenize(&normalized);
 
         let mut best_match: Option<IntentMatch> = None;
 
@@ -97,7 +117,7 @@ impl IntentMatcher {
                 && pattern
                     .keywords
                     .iter()
-                    .any(|kw| normalized.contains(kw.as_str()))
+                    .any(|kw| keyword_matches(&normalized, &tokens, kw))
             {
                 candidate = Some(IntentMatch {
                     command: pattern.command,
@@ -141,10 +161,10 @@ mod tests {
     #[test]
     fn test_exact_match_confidence() {
         let m = make_matcher();
-        let result = m.match_intent("tws").expect("Expected match");
+        let result = m.match_intent("t w s").expect("Expected match");
         assert_eq!(result.command, JesterCommand::RadarTws);
         assert_eq!(result.confidence, 1.0);
-        assert_eq!(result.matched_phrase, Some("tws".to_string()));
+        assert_eq!(result.matched_phrase, Some("t w s".to_string()));
     }
 
     #[test]
@@ -221,7 +241,7 @@ mod tests {
     #[test]
     fn test_rws_match() {
         let m = make_matcher();
-        let result = m.match_intent("range while search").expect("Expected match");
+        let result = m.match_intent("r w s").expect("Expected match");
         assert_eq!(result.command, JesterCommand::RadarRws);
         assert_eq!(result.confidence, 1.0);
     }
@@ -229,7 +249,7 @@ mod tests {
     #[test]
     fn test_stubbed_weapon_match() {
         let m = make_matcher();
-        let result = m.match_intent("aim-7").expect("Expected match");
+        let result = m.match_intent("select sparrow").expect("Expected match");
         assert_eq!(result.command, JesterCommand::WeaponSparrow);
         assert_eq!(result.confidence, 1.0);
     }
@@ -261,7 +281,7 @@ mod tests {
         let result = m.match_intent("pulse stt").expect("pulse stt match");
         assert_eq!(result.command, JesterCommand::RadarPulseStt);
 
-        let result = m.match_intent("pd stt").expect("pd stt match");
+        let result = m.match_intent("p d stt").expect("p d stt match");
         assert_eq!(result.command, JesterCommand::RadarPdStt);
 
         let result = m.match_intent("spotlight").expect("spotlight match");
@@ -271,33 +291,33 @@ mod tests {
     #[test]
     fn test_new_weapon_intent() {
         let m = make_matcher();
-        let result = m.match_intent("gun").expect("gun match");
+        let result = m.match_intent("select gun").expect("gun match");
         assert_eq!(result.command, JesterCommand::WeaponGun);
 
-        let result = m.match_intent("vulcan").expect("vulcan match");
+        let result = m.match_intent("vulcan cannon").expect("vulcan match");
         assert_eq!(result.command, JesterCommand::WeaponGun);
     }
 
     #[test]
     fn test_navigation_intents() {
         let m = make_matcher();
-        let result = m.match_intent("tacan").expect("tacan match");
+        let result = m.match_intent("tack on").expect("tacan match");
         assert_eq!(result.command, JesterCommand::NavTacan);
 
-        let result = m.match_intent("next waypoint").expect("next wp match");
+        let result = m.match_intent("next way point").expect("next wp match");
         assert_eq!(result.command, JesterCommand::NavWptNext);
 
-        let result = m.match_intent("previous waypoint").expect("prev wp match");
+        let result = m.match_intent("previous way point").expect("prev wp match");
         assert_eq!(result.command, JesterCommand::NavWptPrev);
     }
 
     #[test]
     fn test_datalink_intents() {
         let m = make_matcher();
-        let result = m.match_intent("datalink on").expect("dl on match");
+        let result = m.match_intent("data link on").expect("dl on match");
         assert_eq!(result.command, JesterCommand::DatalinkOn);
 
-        let result = m.match_intent("datalink off").expect("dl off match");
+        let result = m.match_intent("data link off").expect("dl off match");
         assert_eq!(result.command, JesterCommand::DatalinkOff);
     }
 
@@ -321,10 +341,10 @@ mod tests {
     #[test]
     fn test_unsilence_intent() {
         let m = make_matcher();
-        let result = m.match_intent("speak").expect("speak match");
+        let result = m.match_intent("talk to me").expect("talk to me match");
         assert_eq!(result.command, JesterCommand::Unsilence);
 
-        let result = m.match_intent("talk").expect("talk match");
+        let result = m.match_intent("you can speak").expect("you can speak match");
         assert_eq!(result.command, JesterCommand::Unsilence);
     }
 
@@ -354,14 +374,18 @@ mod tests {
             .iter()
             .find(|p| p.intent_id == "JESTER.DATALINK_ON")
             .expect("DatalinkOn pattern should exist");
-        // Explicit catalog keywords: ["datalink", "on"] — should NOT have "data" (auto-generated word split)
+        // Explicit catalog keywords: ["data", "link", "on"] from realistic phrase set.
         assert!(
-            !datalink_on.keywords.contains(&"data".to_string()),
-            "Keywords should come from catalog, not auto-generated word split"
+            datalink_on.keywords.contains(&"data".to_string()),
+            "Should have explicit 'data' keyword from catalog"
         );
         assert!(
-            datalink_on.keywords.contains(&"datalink".to_string()),
-            "Should have explicit 'datalink' keyword from catalog"
+            datalink_on.keywords.contains(&"link".to_string()),
+            "Should have explicit 'link' keyword from catalog"
+        );
+        assert!(
+            !datalink_on.keywords.contains(&"datalink".to_string()),
+            "Keywords should come from catalog, not inferred merged word variants"
         );
     }
 }
