@@ -21,7 +21,7 @@ use naval_aviation_core::{
     CoreRuntime, CoreRuntimeConfig,
 };
 use parking_lot::Mutex;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,34 +62,122 @@ pub(crate) struct RuntimeWiring {
     pub startup_speech_error: Option<String>,
 }
 
+#[cfg(test)]
+mod test_stage_metadata {
+    pub(super) const STAGE_BOOTSTRAP: &str = "BOOTSTRAP";
+    pub(super) const STAGE_CONTEXT: &str = "CONTEXT";
+    pub(super) const STAGE_SERVICES: &str = "SERVICES";
+    pub(super) const STAGE_SPEECH_PIPELINE: &str = "SPEECH_PIPELINE";
+    pub(super) const STAGE_SPEECH_HEALTH: &str = "SPEECH_HEALTH";
+    pub(super) const STAGE_INTEGRATION: &str = "INTEGRATION";
+    pub(super) const STAGE_UI_ATTACH: &str = "UI_ATTACH";
+
+    pub(super) const STAGE_OWNER_NEW: &str = "new";
+    pub(super) const STAGE_OWNER_WIRE_TAURI: &str = "wire_tauri";
+
+    pub(super) const NEW_STAGE_SEQUENCE: [&str; 6] = [
+        STAGE_BOOTSTRAP,
+        STAGE_CONTEXT,
+        STAGE_SERVICES,
+        STAGE_SPEECH_PIPELINE,
+        STAGE_SPEECH_HEALTH,
+        STAGE_INTEGRATION,
+    ];
+
+    pub(super) const STAGE_OWNER_BOUNDARY: [(&str, &str); 7] = [
+        (STAGE_BOOTSTRAP, STAGE_OWNER_NEW),
+        (STAGE_CONTEXT, STAGE_OWNER_NEW),
+        (STAGE_SERVICES, STAGE_OWNER_NEW),
+        (STAGE_SPEECH_PIPELINE, STAGE_OWNER_NEW),
+        (STAGE_SPEECH_HEALTH, STAGE_OWNER_NEW),
+        (STAGE_INTEGRATION, STAGE_OWNER_NEW),
+        (STAGE_UI_ATTACH, STAGE_OWNER_WIRE_TAURI),
+    ];
+
+    pub(super) const CRITICAL_OPERATION_ORDER: [&str; 4] = [
+        "active_tx_receiver_wiring",
+        "take_chunk_receiver_16k",
+        "chunk_observer_wiring",
+        "playback_sink_wiring",
+    ];
+}
+
+#[cfg(test)]
+static STARTUP_SPEECH_EMISSION_INVOCATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+struct BootstrapStageOutputs {
+    shutdown_tx: broadcast::Sender<()>,
+    core_runtime: Arc<RwLock<CoreRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
+    agent_connected: Arc<AtomicBool>,
+    overlay_tx: broadcast::Sender<naval_aviation_core::contracts::OverlayPayload>,
+    transcript_tx: broadcast::Sender<naval_aviation_core::runtime::TranscriptEvent>,
+    agent_status_tx: broadcast::Sender<String>,
+}
+
+struct ContextStageOutputs {
+    workspace_path: PathBuf,
+    intent_dir: PathBuf,
+    active_tx_tx: watch::Sender<ActiveTx>,
+}
+
+struct ServicesStageOutputs {
+    process_manager: Arc<ProcessManager>,
+    audio_capture: Arc<AudioCapture>,
+    audio_mixer: Arc<Mutex<AudioMixer>>,
+    sfx_bank: Arc<Mutex<SfxBank>>,
+    ptt_handler: Arc<PttHandler>,
+}
+
+struct SpeechPipelineStageOutputs {
+    speech_handle: Arc<SpeechHandle>,
+    intent_catalog: Arc<IntentCatalog>,
+    grammar_manager: Arc<GrammarManager>,
+}
+
 impl RuntimeWiring {
     /// Build every subsystem that does **not** require a Tauri `AppHandle`.
     ///
-    /// # Initialization Dependency Graph
+    /// # Runtime Wiring Stages (Canonical)
     ///
-    /// Construction follows a strict phase ordering. Each phase may only
-    /// reference outputs from earlier phases. The ASCII DAG below shows the
+    /// Source of truth: `src/ui-desktop/wiring.rs`
+    ///
+    /// | Stage Label | Owner Boundary |
+    /// |---|---|
+    /// | Stage BOOTSTRAP — Runtime Bootstrap | `RuntimeWiring::new()` |
+    /// | Stage CONTEXT — Workspace and Model Context | `RuntimeWiring::new()` |
+    /// | Stage SERVICES — Independent Device and Process Services | `RuntimeWiring::new()` |
+    /// | Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new()` |
+    /// | Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new()` |
+    /// | Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new()` |
+    /// | Stage UI_ATTACH — UI Runtime Attachment (Tauri) | `RuntimeWiring::wire_tauri()` |
+    ///
+    /// Speech health is detected in new() and emitted in wire_tauri().
+    ///
+    /// Construction follows a strict stage ordering. Each stage may only
+    /// reference outputs from earlier stages. The ASCII DAG below shows the
     /// fan-in/fan-out structure:
     ///
     /// ```text
-    /// Phase 1 ─ Core Runtime (async, blocking)
+    /// Stage BOOTSTRAP ─ Runtime Bootstrap
     /// │  shutdown_tx/rx → CoreRuntime::start_with_runtime()
     /// │  Produces: core_runtime, world_model, agent_connected,
     /// │            overlay_tx, transcript_tx, agent_status_tx
     /// │
-    /// Phase 2 ─ Workspace & WorldModel wiring
+    /// Stage CONTEXT ─ Workspace and Model Context
     /// │  cwd → workspace_path (walk up to find agent-service/)
     /// │  active_tx channel → world_model.set_active_tx_receiver()
     /// │  Produces: workspace_path, intent_dir, active_tx_tx
     /// │
-    /// Phase 3 ─ Standalone subsystems (no inter-dependencies)
+    /// Stage SERVICES ─ Independent Device and Process Services
     /// │  ProcessManager  ←── workspace_path
     /// │  AudioCapture    ←── (standalone)
     /// │  AudioMixer      ←── (standalone, default device)
     /// │  SfxBank         ←── sfx_dir + AudioMixer.device_sample_rate()
     /// │  PttHandler      ←── (standalone)
     /// │
-    /// Phase 4 ─ Speech pipeline (strict internal ordering)
+    /// Stage SPEECH_PIPELINE ─ Speech Recognition Pipeline
     /// │  IntentCatalog      ←── intent_dir
     /// │  GrammarTokens      ←── intent_dir
     /// │  RecipientResolver  ←── intent_dir
@@ -100,32 +188,34 @@ impl RuntimeWiring {
     /// │  SpeechHandle       ←── Orchestrator + GrammarManager
     /// │                       + AudioCapture.take_chunk_receiver_16k()
     /// │
-    /// Phase 5 ─ Health pre-flight (depends on Phase 4 SpeechHandle)
+    /// Stage SPEECH_HEALTH ─ Speech Health Gate
+    /// │  (depends on Stage SPEECH_PIPELINE SpeechHandle)
     /// │  Vosk pre-flight   ←── workspace_path (filesystem validation)
     /// │  Health probe      ←── SpeechHandle.health_check() (5 s timeout)
     /// │  Produces: startup_speech_error
     /// │
-    /// Phase 6 ─ Cross-subsystem wiring
+    /// Stage INTEGRATION ─ Cross-Service Integration
     /// │  BridgeClient      ←── AudioCapture (as dyn AudioSource)
     /// │  Chunk observer    ←── BridgeClient + SpeechHandle
     /// │                        (bridge audio → speech actor forwarding)
     /// │  MixerHandle       ←── AudioMixer
     /// │                    └─→ CoreRuntime.set_audio_playback()
     /// │
-    /// Phase 7 ─ wire_tauri() (requires AppHandle, not in this method)
+    /// Stage UI_ATTACH ─ UI Runtime Attachment (Tauri)
+    /// │  (requires AppHandle, not in this method)
     /// ```
     ///
     /// **Invariants:**
     /// - `AudioCapture.take_chunk_receiver_16k()` must be called **once**
-    ///   (during Phase 4, before `SpeechHandle::new()`).
+    ///   (during Stage SPEECH_PIPELINE, before `SpeechHandle::new()`).
     /// - BridgeClient chunk observer must be wired **after** SpeechHandle
-    ///   exists (Phase 6 after Phase 4).
+    ///   exists (Stage INTEGRATION after Stage SPEECH_PIPELINE).
     /// - `CoreRuntime.set_audio_playback()` must be wired **after**
-    ///   AudioMixer exists (Phase 6 after Phase 3).
+    ///   AudioMixer exists (Stage INTEGRATION after Stage SERVICES).
     /// - `world_model.set_active_tx_receiver()` must be wired **before**
-    ///   the PTT event loop starts (Phase 2, before Phase 7).
+    ///   the PTT event loop starts (Stage CONTEXT, before Stage UI_ATTACH).
     ///
-    /// When modifying this method, keep this DAG and the phase comments in
+    /// When modifying this method, keep this DAG and the stage comments in
     /// the body in sync. `architecture.md` references this doc comment as
     /// the single source of truth for initialization order.
     ///
@@ -134,7 +224,64 @@ impl RuntimeWiring {
     ///   In production pass `tauri::async_runtime::handle()` (or `Handle::current()`);
     ///   in tests create a standalone `tokio::runtime::Runtime` and pass its handle.
     pub fn new(rt: tokio::runtime::Handle) -> Result<Self, Box<dyn std::error::Error>> {
-        // ── Phase 1: Core Runtime (async, blocking) ─────────────────────
+        // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
+        let bootstrap = Self::build_stage_bootstrap(&rt);
+
+        // ── Stage CONTEXT — Workspace and Model Context ─────────────
+        let context = Self::build_stage_context(&rt, &bootstrap.world_model);
+
+        // ── Stage SERVICES — Independent Device and Process Services ─
+        let services = Self::build_stage_services(&context.workspace_path)?;
+
+        // ── Stage SPEECH_PIPELINE — Speech Recognition Pipeline ─────
+        let speech_pipeline = Self::build_stage_speech_pipeline(
+            &rt,
+            &context.intent_dir,
+            &context.workspace_path,
+            &services.audio_capture,
+        )?;
+
+        // ── Stage SPEECH_HEALTH — Speech Health Gate ────────────────
+        let startup_speech_error = Self::build_stage_speech_health(
+            &rt,
+            &context.workspace_path,
+            &speech_pipeline.speech_handle,
+        );
+
+        // ── Stage INTEGRATION — Cross-Service Integration ───────────
+        let bridge_client = Self::build_stage_integration(
+            &rt,
+            &services.audio_capture,
+            &speech_pipeline.speech_handle,
+            &services.audio_mixer,
+            &bootstrap.core_runtime,
+        );
+
+        Ok(RuntimeWiring {
+            process_manager: services.process_manager,
+            shutdown_tx: bootstrap.shutdown_tx,
+            audio_capture: services.audio_capture,
+            audio_mixer: services.audio_mixer,
+            sfx_bank: services.sfx_bank,
+            ptt_handler: services.ptt_handler,
+            bridge_client,
+            core_runtime: bootstrap.core_runtime,
+            world_model: bootstrap.world_model,
+            agent_connected: bootstrap.agent_connected,
+            speech_handle: speech_pipeline.speech_handle,
+            intent_catalog: speech_pipeline.intent_catalog,
+            session_owner: Arc::new(Mutex::new(SessionOwner::Idle)),
+            workspace_path: context.workspace_path,
+            overlay_tx: bootstrap.overlay_tx,
+            transcript_tx: bootstrap.transcript_tx,
+            agent_status_tx: bootstrap.agent_status_tx,
+            active_tx_tx: context.active_tx_tx,
+            grammar_manager: speech_pipeline.grammar_manager,
+            startup_speech_error,
+        })
+    }
+
+    fn build_stage_bootstrap(rt: &tokio::runtime::Handle) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let runtime_handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
@@ -143,18 +290,32 @@ impl RuntimeWiring {
             )
             .await
         });
-        let core_runtime = runtime_handles.core_runtime;
-        let world_model = runtime_handles.world_model;
-        let agent_connected = runtime_handles.agent_connected;
-        let overlay_tx = runtime_handles.overlay_tx;
-        let transcript_tx = runtime_handles.transcript_tx;
-        let agent_status_tx = runtime_handles.agent_status_tx;
 
-        // ── Phase 2: Workspace discovery & WorldModel wiring ────────
-        // Walk up from cwd to find the workspace root (directory containing agent-service/).
+        BootstrapStageOutputs {
+            shutdown_tx,
+            core_runtime: runtime_handles.core_runtime,
+            world_model: runtime_handles.world_model,
+            agent_connected: runtime_handles.agent_connected,
+            overlay_tx: runtime_handles.overlay_tx,
+            transcript_tx: runtime_handles.transcript_tx,
+            agent_status_tx: runtime_handles.agent_status_tx,
+        }
+    }
+
+    fn build_stage_context(
+        rt: &tokio::runtime::Handle,
+        world_model: &Arc<RwLock<WorldModel>>,
+    ) -> ContextStageOutputs {
         let workspace_path = {
-            let cwd =
-                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let cwd = match std::env::current_dir() {
+                Ok(path) => path,
+                Err(error) => {
+                    log::warn!(
+                        "Failed to resolve current working directory: {error}. Falling back to current directory marker '.'"
+                    );
+                    std::path::PathBuf::from(".")
+                }
+            };
             let mut candidate = cwd.as_path();
             loop {
                 if candidate.join("agent-service").is_dir() {
@@ -180,34 +341,54 @@ impl RuntimeWiring {
             model.set_active_tx_receiver(active_tx_rx);
         });
 
-        // ── Phase 3: Standalone subsystems (no inter-dependencies) ──
-        let intent_dir = workspace_path.join("intent_definitions");
-        let process_manager = Arc::new(ProcessManager::new(workspace_path.clone())?);
-        let audio_capture = Arc::new(AudioCapture::new());
-        let initial_mixer = AudioMixer::new(None)
-            .map_err(|e| std::io::Error::other(format!("Failed to create lane-based audio mixer: {e}")))?;
-        let initial_sfx_bank =
-            SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
-                .map_err(|e| std::io::Error::other(format!("Failed to load sound effect bank: {e}")))?;
-        let audio_mixer = Arc::new(Mutex::new(initial_mixer));
-        let sfx_bank = Arc::new(Mutex::new(initial_sfx_bank));
-        let ptt_handler = Arc::new(PttHandler::new());
+        ContextStageOutputs {
+            intent_dir: workspace_path.join("intent_definitions"),
+            workspace_path,
+            active_tx_tx,
+        }
+    }
 
-        // ── Phase 4: Speech pipeline (strict internal ordering) ────────
-        //    catalog → tokens → resolver → grammar_manager → orchestrator
-        //    → speech_handle
-        let catalog = Arc::new(IntentCatalog::load(&intent_dir).map_err(|error| {
+    fn build_stage_services(
+        workspace_path: &Path,
+    ) -> Result<ServicesStageOutputs, Box<dyn std::error::Error>> {
+        let process_manager = Arc::new(ProcessManager::new(workspace_path.to_path_buf())?);
+        let audio_capture = Arc::new(AudioCapture::new());
+        let initial_mixer = AudioMixer::new(None).map_err(|error| {
+            std::io::Error::other(format!(
+                "Failed to create lane-based audio mixer: {error}"
+            ))
+        })?;
+        let initial_sfx_bank = SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
+            .map_err(|error| {
+                std::io::Error::other(format!("Failed to load sound effect bank: {error}"))
+            })?;
+
+        Ok(ServicesStageOutputs {
+            process_manager,
+            audio_capture,
+            audio_mixer: Arc::new(Mutex::new(initial_mixer)),
+            sfx_bank: Arc::new(Mutex::new(initial_sfx_bank)),
+            ptt_handler: Arc::new(PttHandler::new()),
+        })
+    }
+
+    fn build_stage_speech_pipeline(
+        rt: &tokio::runtime::Handle,
+        intent_dir: &Path,
+        workspace_path: &Path,
+        audio_capture: &Arc<AudioCapture>,
+    ) -> Result<SpeechPipelineStageOutputs, Box<dyn std::error::Error>> {
+        let catalog = Arc::new(IntentCatalog::load(intent_dir).map_err(|error| {
             std::io::Error::other(format!("Failed to load intent catalog: {error}"))
         })?);
-        let catalog_for_state = Arc::clone(&catalog);
-        let tokens = GrammarTokens::load(&intent_dir).map_err(|error| {
+        let intent_catalog = Arc::clone(&catalog);
+        let tokens = GrammarTokens::load(intent_dir).map_err(|error| {
             std::io::Error::other(format!("Failed to load grammar tokens: {error}"))
         })?;
-        let recipient_resolver = RecipientResolver::load(&intent_dir).map_err(|error| {
+        let recipient_resolver = RecipientResolver::load(intent_dir).map_err(|error| {
             std::io::Error::other(format!("Failed to load recipient resolver: {error}"))
         })?;
-        let grammar_manager =
-            Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
+        let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
         let fallback_sender = AgentAudioSender::new(DEFAULT_AGENT_URL.to_string());
 
@@ -223,11 +404,12 @@ impl RuntimeWiring {
 
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
-            naval_aviation_core::speech::create_default_backend(&workspace_path),
+            naval_aviation_core::speech::create_default_backend(workspace_path),
             fallback_tx,
             Arc::clone(&grammar_manager),
             recipient_resolver,
         );
+
         let session_timeout_secs = settings::get_settings()
             .map(|saved| settings::resolve_speech_session_timeout_secs(&saved))
             .unwrap_or_else(|error| {
@@ -242,62 +424,59 @@ impl RuntimeWiring {
             .expect("AudioCapture must provide a 16 kHz chunk receiver");
         let speech_handle = Arc::new(SpeechHandle::new(
             orchestrator,
-            grammar_manager.clone(),
+            Arc::clone(&grammar_manager),
             Duration::from_secs(session_timeout_secs),
             audio_rx_16k,
         ));
 
-        // ── Phase 5: Health pre-flight ──────────────────────────────
-        // 5a. Pre-flight filesystem check────
-        let model_path = naval_aviation_core::speech::resolve_model_path(&workspace_path);
-        let preflight_error = naval_aviation_core::speech::vosk_preflight::validate_vosk_prerequisites(&model_path).err();
-        if let Some(ref e) = preflight_error {
-            log::warn!("[startup] Vosk pre-flight: {e}");
+        Ok(SpeechPipelineStageOutputs {
+            speech_handle,
+            intent_catalog,
+            grammar_manager,
+        })
+    }
+
+    fn build_stage_speech_health(
+        rt: &tokio::runtime::Handle,
+        workspace_path: &Path,
+        speech_handle: &Arc<SpeechHandle>,
+    ) -> Option<String> {
+        let model_path = naval_aviation_core::speech::resolve_model_path(workspace_path);
+        let preflight_error =
+            naval_aviation_core::speech::vosk_preflight::validate_vosk_prerequisites(&model_path)
+                .err();
+        if let Some(ref error) = preflight_error {
+            log::warn!("[startup] Vosk pre-flight: {error}");
         }
 
-        // 5b. FFI health probe────
-        let startup_speech_error = {
-            let health = rt.block_on(async {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    speech_handle.health_check(),
-                )
-                .await
-            });
-            match health {
-                Ok(Ok(BackendHealthStatus::Healthy)) => {
-                    // FFI succeeded — ignore any pre-flight advisory.
-                    None
-                }
-                Ok(Ok(BackendHealthStatus::Unavailable { reason })) => {
-                    if let Some(ref detail) = preflight_error {
-                        Some(format!("{reason} ({detail}). Restart the app to retry."))
-                    } else {
-                        Some(format!("{reason}. Restart the app to retry."))
-                    }
-                }
-                Ok(Err(e)) => {
-                    Some(format!("Speech actor failed to start: {e}"))
-                }
-                Err(_timeout) => {
-                    if let Some(ref detail) = preflight_error {
-                        Some(format!("Speech engine startup timed out (>5 s). Pre-flight: {detail}."))
-                    } else {
-                        Some("Speech engine startup timed out (>5 s). It may still be loading.".to_string())
-                    }
-                }
-            }
-        };
-        if let Some(ref e) = startup_speech_error {
-            log::error!("[startup] Speech engine unhealthy: {e}");
+        let health_result = rt.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                speech_handle.health_check(),
+            )
+            .await
+        });
+        let startup_speech_error = Self::derive_startup_speech_error(preflight_error, health_result);
+
+        if let Some(ref error) = startup_speech_error {
+            log::error!("[startup] Speech engine unhealthy: {error}");
         }
+        startup_speech_error
+    }
 
-        // ── Phase 6: Cross-subsystem wiring ─────────────────────────
-        let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone() as Arc<dyn crate::audio::AudioSource>)));
+    fn build_stage_integration(
+        rt: &tokio::runtime::Handle,
+        audio_capture: &Arc<AudioCapture>,
+        speech_handle: &Arc<SpeechHandle>,
+        audio_mixer: &Arc<Mutex<AudioMixer>>,
+        core_runtime: &Arc<RwLock<CoreRuntime>>,
+    ) -> Arc<TokioMutex<BridgeClient>> {
+        let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(
+            Arc::clone(audio_capture) as Arc<dyn crate::audio::AudioSource>,
+        )));
 
-        // 6a. Wire chunk observer so bridge audio is forwarded to speech actor
         {
-            let speech_handle_for_observer = speech_handle.clone();
+            let speech_handle_for_observer = Arc::clone(speech_handle);
             rt.block_on(async {
                 let mut client = bridge_client.lock().await;
                 client.set_chunk_observer(Some(Arc::new(move |samples: &[i16]| {
@@ -306,9 +485,7 @@ impl RuntimeWiring {
                         Ok(()) => {}
                         Err(SpeechDropped::NoSession) => {}
                         Err(SpeechDropped::Overloaded) => {
-                            log::warn!(
-                                "[speech] actor audio queue overloaded; dropping chunk"
-                            );
+                            log::warn!("[speech] actor audio queue overloaded; dropping chunk");
                         }
                         Err(SpeechDropped::Closed) => {
                             log::warn!("[speech] actor offline; dropping chunk");
@@ -318,9 +495,8 @@ impl RuntimeWiring {
             });
         }
 
-        // 6b. Wire audio playback into CoreRuntime
         let playback_handle = Arc::new(MixerHandle {
-            mixer: audio_mixer.clone(),
+            mixer: Arc::clone(audio_mixer),
         });
         rt.block_on(async {
             let mut core_rt: tokio::sync::RwLockWriteGuard<'_, CoreRuntime> =
@@ -328,31 +504,78 @@ impl RuntimeWiring {
             core_rt.set_audio_playback(Some(playback_handle));
         });
 
-        Ok(RuntimeWiring {
-            process_manager,
-            shutdown_tx,
-            audio_capture,
-            audio_mixer,
-            sfx_bank,
-            ptt_handler,
-            bridge_client,
-            core_runtime,
-            world_model,
-            agent_connected,
-            speech_handle,
-            intent_catalog: catalog_for_state,
-            session_owner: Arc::new(Mutex::new(SessionOwner::Idle)),
-            workspace_path,
-            overlay_tx,
-            transcript_tx,
-            agent_status_tx,
-            active_tx_tx,
-            grammar_manager,
-            startup_speech_error,
-        })
+        bridge_client
     }
 
-    /// Phase 7: Connect Tauri-dependent wiring — settings restoration, VR
+    fn derive_startup_speech_error(
+        preflight_error: Option<String>,
+        health: Result<Result<BackendHealthStatus, String>, tokio::time::error::Elapsed>,
+    ) -> Option<String> {
+        match health {
+            Ok(Ok(BackendHealthStatus::Healthy)) => None,
+            Ok(Ok(BackendHealthStatus::Unavailable { reason })) => {
+                if let Some(detail) = preflight_error {
+                    Some(format!("{reason} ({detail}). Restart the app to retry."))
+                } else {
+                    Some(format!("{reason}. Restart the app to retry."))
+                }
+            }
+            Ok(Err(error)) => Some(format!("Speech actor failed to start: {error}")),
+            Err(_timeout) => {
+                if let Some(detail) = preflight_error {
+                    Some(format!(
+                        "Speech engine startup timed out (>5 s). Pre-flight: {detail}."
+                    ))
+                } else {
+                    Some("Speech engine startup timed out (>5 s). It may still be loading.".to_string())
+                }
+            }
+        }
+    }
+
+    fn startup_speech_error_for_ui(startup_speech_error: &Option<String>) -> Option<String> {
+        startup_speech_error
+            .as_ref()
+            .map(|error| format!("[Speech Offline] {error}"))
+    }
+
+    fn emit_startup_speech_error(
+        app: &tauri::App,
+        overlay_tx: &broadcast::Sender<naval_aviation_core::contracts::OverlayPayload>,
+        sfx_bank: &Arc<Mutex<SfxBank>>,
+        audio_mixer: &Arc<Mutex<AudioMixer>>,
+        msg: &str,
+    ) {
+        #[cfg(test)]
+        STARTUP_SPEECH_EMISSION_INVOCATIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+        let event_sink: Arc<dyn crate::ux_events::UxEventSink> = Arc::new(app.handle().clone());
+        event_sink.emit_overlay(msg, Some(10_000));
+
+        let _ = overlay_tx.send(naval_aviation_core::contracts::OverlayPayload::Subtitle {
+            version: naval_aviation_core::contracts::CONTRACT_VERSION.to_string(),
+            text: msg.to_string(),
+            severity: Some(naval_aviation_core::contracts::OverlaySeverity::Error),
+            trace_id: None,
+        });
+
+        if let Some(sfx) = sfx_bank.lock().get(SfxId::Error) {
+            audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
+        }
+    }
+
+    #[cfg(test)]
+    fn startup_speech_emission_invocations() -> usize {
+        STARTUP_SPEECH_EMISSION_INVOCATIONS.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn reset_startup_speech_emission_invocations() {
+        STARTUP_SPEECH_EMISSION_INVOCATIONS.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Stage UI_ATTACH — UI Runtime Attachment (Tauri): connect
+    /// Tauri-dependent wiring — settings restoration, VR
     /// overlay, background WS connect, PTT event loop, joystick listener,
     /// and event forwarding to the frontend.
     ///
@@ -405,29 +628,14 @@ impl RuntimeWiring {
             });
         }
 
-        // ── Step 6: Emit startup speech error (after VR wiring) ─────────
-        if let Some(ref error) = self.startup_speech_error {
-            let msg = format!("[Speech Offline] {error}");
-
-            // Desktop overlay (Tauri frontend)
-            let event_sink: Arc<dyn crate::ux_events::UxEventSink> =
-                Arc::new(app.handle().clone());
-            event_sink.emit_overlay(&msg, Some(10_000));
-
-            // VR overlay (broadcast channel → VrOverlayHandle)
-            let _ = self.overlay_tx.send(naval_aviation_core::contracts::OverlayPayload::Subtitle {
-                version: naval_aviation_core::contracts::CONTRACT_VERSION.to_string(),
-                text: msg.clone(),
-                severity: Some(naval_aviation_core::contracts::OverlaySeverity::Error),
-                trace_id: None,
-            });
-
-            // Audible error tone
-            if let Some(sfx) = self.sfx_bank.lock().get(SfxId::Error) {
-                self.audio_mixer
-                    .lock()
-                    .play_oneshot(AudioLane::Sfx, sfx);
-            }
+        if let Some(msg) = Self::startup_speech_error_for_ui(&self.startup_speech_error) {
+            Self::emit_startup_speech_error(
+                app,
+                &self.overlay_tx,
+                &self.sfx_bank,
+                &self.audio_mixer,
+                &msg,
+            );
         }
 
         // Background WS connect
@@ -540,6 +748,9 @@ impl RuntimeWiring {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::test_stage_metadata::{
+        CRITICAL_OPERATION_ORDER, NEW_STAGE_SEQUENCE, STAGE_OWNER_BOUNDARY,
+    };
     use crate::ptt::PttTxSlot;
 
     /// Helper: build a tokio runtime for tests.
@@ -548,6 +759,88 @@ mod tests {
             .enable_all()
             .build()
             .expect("Failed to build tokio runtime for test")
+    }
+
+    #[test]
+    fn new_stage_sequence_is_exact() {
+        assert_eq!(
+            NEW_STAGE_SEQUENCE,
+            [
+                "BOOTSTRAP",
+                "CONTEXT",
+                "SERVICES",
+                "SPEECH_PIPELINE",
+                "SPEECH_HEALTH",
+                "INTEGRATION",
+            ]
+        );
+    }
+
+    #[test]
+    fn stage_owner_boundary_is_exact() {
+        assert_eq!(
+            STAGE_OWNER_BOUNDARY,
+            [
+                ("BOOTSTRAP", "new"),
+                ("CONTEXT", "new"),
+                ("SERVICES", "new"),
+                ("SPEECH_PIPELINE", "new"),
+                ("SPEECH_HEALTH", "new"),
+                ("INTEGRATION", "new"),
+                ("UI_ATTACH", "wire_tauri"),
+            ]
+        );
+    }
+
+    #[test]
+    fn speech_health_handoff_boundary_is_preserved() {
+        RuntimeWiring::reset_startup_speech_emission_invocations();
+
+        let startup_state = RuntimeWiring::derive_startup_speech_error(
+            Some("missing model files".to_string()),
+            Ok(Ok(BackendHealthStatus::Unavailable {
+                reason: "Speech backend unavailable".to_string(),
+            })),
+        );
+        assert!(
+            startup_state.is_some(),
+            "new() path must be able to produce startup speech-health error state"
+        );
+        assert_eq!(
+            RuntimeWiring::startup_speech_emission_invocations(),
+            0,
+            "new() path must not invoke emission-facing path"
+        );
+
+        let none_ui_message = RuntimeWiring::startup_speech_error_for_ui(&None);
+        assert!(
+            none_ui_message.is_none(),
+            "wire_tauri() path must not emit when no startup state is present"
+        );
+
+        let some_ui_message = RuntimeWiring::startup_speech_error_for_ui(&startup_state);
+        assert!(
+            some_ui_message.is_some(),
+            "wire_tauri() path must consume and emit when startup state exists"
+        );
+        assert_eq!(
+            RuntimeWiring::startup_speech_emission_invocations(),
+            0,
+            "only the wire_tauri() emission path should increment emission invocation counter"
+        );
+    }
+
+    #[test]
+    fn critical_operation_order_is_preserved() {
+        assert_eq!(
+            CRITICAL_OPERATION_ORDER,
+            [
+                "active_tx_receiver_wiring",
+                "take_chunk_receiver_16k",
+                "chunk_observer_wiring",
+                "playback_sink_wiring",
+            ]
+        );
     }
 
     // ── Subsystem smoke tests ───────────────────────────────────────────

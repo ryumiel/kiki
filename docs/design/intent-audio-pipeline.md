@@ -32,6 +32,20 @@ The pipeline follows a layered data-flow architecture with clear directionality:
 
 **Data flow:** PTT press → audio capture (cpal) → dual-rate drain (24 kHz + 16 kHz) → SpeechHandle actor → Orchestrator → Vosk → Finalizer → Resolver → PttDispatcher → CoreRuntime.execute()
 
+## Runtime Wiring Stages (Canonical)
+
+Source of truth for canonical stage labels: `src/ui-desktop/wiring.rs`.
+
+| Stage Label | Owner Boundary |
+|---|---|
+| Stage BOOTSTRAP — Runtime Bootstrap | `RuntimeWiring::new()` |
+| Stage CONTEXT — Workspace and Model Context | `RuntimeWiring::new()` |
+| Stage SERVICES — Independent Device and Process Services | `RuntimeWiring::new()` |
+| Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new()` |
+| Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new()` |
+| Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new()` |
+| Stage UI_ATTACH — UI Runtime Attachment (Tauri) | `RuntimeWiring::wire_tauri()` |
+
 ### Strengths
 
 1. **Trait-based pluggability.** `RecognizerBackend`, `IntentExecutor`, `AudioSource`, and `UxEventSink` are trait boundaries that enable full mock substitution. This is the single strongest architectural decision in the pipeline — it makes the speech core testable without Vosk, audio hardware, or Tauri.

@@ -77,9 +77,23 @@ Overlay (Windows)
 This is inherent complexity — many subsystems, many Arc clones — but the
 constructor runs exactly once at startup.
 
-The full 7-phase dependency DAG and ordering invariants are documented in the
+The full stage dependency DAG and ordering invariants are documented in the
 `RuntimeWiring::new()` doc comment in [`wiring.rs`](wiring.rs). That is the
 single source of truth — consult it when modifying initialization order.
+
+## Runtime Wiring Stages (Canonical)
+
+Source of truth for canonical stage labels: `src/ui-desktop/wiring.rs`.
+
+| Stage Label | Owner Boundary |
+|---|---|
+| Stage BOOTSTRAP — Runtime Bootstrap | `RuntimeWiring::new()` |
+| Stage CONTEXT — Workspace and Model Context | `RuntimeWiring::new()` |
+| Stage SERVICES — Independent Device and Process Services | `RuntimeWiring::new()` |
+| Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new()` |
+| Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new()` |
+| Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new()` |
+| Stage UI_ATTACH — UI Runtime Attachment (Tauri) | `RuntimeWiring::wire_tauri()` |
 
 **Design choice:** The dependency graph is documented via phase comments and a
 doc-comment DAG rather than a builder pattern. A builder would add indirection
