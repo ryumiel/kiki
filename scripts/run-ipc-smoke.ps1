@@ -34,6 +34,11 @@ try {
   # --- Start CORE first so it binds the WS port before the agent connects ---
   Write-Host "Starting core on port $coreWsPort..."
   $env:CORE_WS_PORT = "$coreWsPort"
+  # Ensure vosk DLLs are on PATH for the core binary
+  $voskDir = Join-Path (Join-Path $repoRoot "third_party") "vosk-win64-0.3.45"
+  if (Test-Path $voskDir) {
+    $env:PATH = "$voskDir;$env:PATH"
+  }
   if ($BinaryPath -and (Test-Path $BinaryPath)) {
     Write-Host "Using pre-built binary: $BinaryPath"
     $coreProcess = Start-Process -FilePath $BinaryPath -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
@@ -99,10 +104,11 @@ try {
   Write-Error "IPC smoke test failed: no IPC handshake detected within ${TimeoutSeconds}s."
   exit 1
 } finally {
-  if ($coreProcess -and !$coreProcess.HasExited) {
-    Stop-Process -Id $coreProcess.Id -Force
+  # Use taskkill /T to kill entire process trees (npm spawns child node processes)
+  if ($coreProcess) {
+    taskkill /F /T /PID $coreProcess.Id 2>$null
   }
-  if ($agentProcess -and !$agentProcess.HasExited) {
-    Stop-Process -Id $agentProcess.Id -Force
+  if ($agentProcess) {
+    taskkill /F /T /PID $agentProcess.Id 2>$null
   }
 }
