@@ -5,4 +5,5 @@
 pub mod backup;
 pub mod live_test;
 pub mod patcher;
+pub mod terrain_presets;
 pub mod vaicom;

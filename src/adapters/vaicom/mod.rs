@@ -22,7 +22,7 @@ pub use jester::execute_jester_command;
 pub use jester::{
     execute_command as execute_jester, IntentMatcher, JesterCommand, JesterError, JesterState,
 };
-pub use presets::{parse_terrain_radio_lua, ChannelPreset};
+pub use presets::ChannelPreset;
 pub use radio::VaicomRadioState;
 pub use recipients::RecipientRegistry;
 pub use state::{StateBuffer, VaicomState, VaicomStateListener};

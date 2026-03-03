@@ -3031,6 +3031,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "naval-aviation-core",
+ "regex",
  "serde",
  "serde_json",
  "serde_yaml",
