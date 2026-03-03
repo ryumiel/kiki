@@ -268,7 +268,7 @@ CORE_WS_URL=ws://127.0.0.1:7200
 
 ## References
 
-- [IPC Protocol](../../docs/ipc/core-agent.md)
-- [Intent Specifications](../../docs/specs/comms-intents.md)
-- [Tool Contracts](../../contracts/)
+- [IPC Protocol](../../../docs/ipc/core-agent.md)
+- [Intent Specifications](../../../docs/specs/comms-intents.md)
+- [Tool Contracts](../../../contracts/)
 - [xAI Realtime API](https://docs.xai.com/api/realtime)

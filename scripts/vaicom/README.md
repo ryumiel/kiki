@@ -188,4 +188,3 @@ Check the debug output for chunk format. See [INTEGRATION-REPORT.md](../../docs/
 
 - [VAICOM Integration Report](../../docs/vaicom/INTEGRATION-REPORT.md) - Comprehensive technical documentation
 - [Protocol and Ports](../../docs/vaicom/architecture/protocol-and-ports.md) - Port architecture details
-- [Wire Format](../../docs/vaicom/architecture/wire-format.md) - JSON structure specifications

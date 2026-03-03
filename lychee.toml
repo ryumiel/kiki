@@ -11,6 +11,12 @@ exclude_path = [
   "\\.pkg-config/"
 ]
 
+# Exclude external URLs that are unreliable or not in our control
+exclude = [
+  "https://www\\.vaicompro\\.com/",
+  "https://docs\\.xai\\.com/"
+]
+
 # Accept these HTTP status codes
 accept = [200, 429]
 

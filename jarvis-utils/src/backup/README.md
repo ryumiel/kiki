@@ -100,7 +100,7 @@ match backup_scripts(&config) {
 
 ### As a CLI Tool
 
-See [docs/tools/dcs-backup-cli.md](../../docs/tools/dcs-backup-cli.md) for CLI usage.
+See [docs/tools/dcs-backup-cli.md](../../../docs/tools/dcs-backup-cli.md) for CLI usage.
 
 ## Architecture
 
@@ -118,4 +118,3 @@ Run integration tests:
 cargo test -p jarvis-utils --test backup_integration
 ```
 
-See [tests/README.md](../../tests/README.md) for test coverage details.

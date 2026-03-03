@@ -20,10 +20,7 @@ const verbose = process.argv.includes("--verbose");
 // Known broken links that are tracked issues, not false positives.
 // Format: "relative/file.md:lineNumber" → reason
 // Remove entries as they get fixed.
-const KNOWN_BROKEN = new Map([
-  // wire-format.md was planned but never created; link kept for future reference
-  ["scripts/vaicom/README.md:191", "wire-format.md planned but not yet created"],
-]);
+const KNOWN_BROKEN = new Map([]);
 
 // ── Markdown file collection ─────────────────────────────────────────────────
 

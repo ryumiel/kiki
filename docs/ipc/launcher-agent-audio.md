@@ -134,7 +134,7 @@ The Context Bridge uses a persistent writer actor pattern to eliminate deadlocks
 - **Session-Based Routing**: Monotonic session IDs ensure stale chunks from previous PTT presses are discarded
 - **Timeout Guards**: 5s per WS send, 10s for connection handshake
 
-See `.context/ptt-audio-concurrency.md` for detailed concurrency analysis.
+See [ptt-audio-concurrency.md](../../.context/ptt-audio-concurrency.md) for detailed concurrency analysis.
 
 ## Failure Modes
 
