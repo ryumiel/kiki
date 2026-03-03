@@ -7,6 +7,7 @@ import {
   decodeBinaryAudioFrame,
   MSG_TYPE_AUDIO_CAPTURE,
 } from "./binary-audio";
+import type { FallbackAudioMessage } from "./audio-ws";
 
 // Fixtures live at contracts/fixtures/ relative to workspace root.
 // __dirname = agent-service/src/transport/ → go up 3 levels to reach workspace root,
@@ -148,7 +149,7 @@ describe("Binary Audio Wire Contract Tests", () => {
     const metadataPath = join(fixturesDir, "fallback-metadata.json");
     const schemaPath = join(contractsDir, "fallback-audio.schema.json");
 
-    const metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
+    const metadata: FallbackAudioMessage = JSON.parse(readFileSync(metadataPath, "utf8"));
     const schema = JSON.parse(readFileSync(schemaPath, "utf8"));
 
     const ajv = new Ajv2020({ allErrors: true });

@@ -157,6 +157,7 @@ describe("audio-ws", () => {
         frequency_mhz: null,
         recipient: null,
         recipient_type: "SystemAgent",
+        recipient_category: null,
       },
     });
     messageHandlers.message?.(pttStart);
@@ -192,6 +193,7 @@ describe("audio-ws", () => {
         frequency_mhz: 264.0,
         recipient: "Texaco",
         recipient_type: "Radio",
+        recipient_category: "Tanker",
       },
     });
     messageHandlers.message?.(pttStart);
@@ -215,6 +217,7 @@ describe("audio-ws", () => {
       frequency_mhz: 264.0,
       recipient: "Texaco",
       recipient_type: "Radio",
+      recipient_category: "Tanker",
     });
 
     expect(isLastArg).toBe(false);
@@ -247,6 +250,7 @@ describe("audio-ws", () => {
         frequency_mhz: null,
         recipient: null,
         recipient_type: "SystemAgent",
+        recipient_category: null,
       },
     }));
 

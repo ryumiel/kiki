@@ -220,6 +220,7 @@ describe("XaiRealtimeClient", () => {
          frequency_mhz: 251.0,
          recipient: "Tower",
          recipient_type: "Radio",
+         recipient_category: null,
        });
 
       expect(mockSend).toHaveBeenCalledTimes(1);
@@ -244,6 +245,7 @@ describe("XaiRealtimeClient", () => {
          frequency_mhz: 251.0,
          recipient: "AWACS",
          recipient_type: "Radio",
+         recipient_category: null,
        });
 
       const sent = JSON.parse(mockSend.mock.calls[0][0]);

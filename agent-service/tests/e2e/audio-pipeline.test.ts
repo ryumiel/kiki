@@ -44,11 +44,12 @@ function createAudioMessage(
   return {
     audio: Array.from(samples),
     ptt_channel: channel || {
-      channel: "SystemAgent",
+      channel: "TX4",
       radio_name: null,
       frequency_mhz: null,
       recipient: null,
       recipient_type: "SystemAgent",
+      recipient_category: null,
     },
     is_last: isLast,
   };
