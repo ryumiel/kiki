@@ -101,7 +101,22 @@ Three bugs discovered during live DCS testing, all fixed:
 
 ## In Progress
 
-_No active work items._
+### UX Overhaul (Phases 0–5)
+
+VR-first UX improvement across desktop launcher and VR overlay. Architecture and tech debt
+prioritized over features. See [`ux-overhaul.md`](ux-overhaul.md) for the full roadmap.
+
+Design analysis: [`../design/ux-improvement-report.md`](../design/ux-improvement-report.md),
+[`../design/ux-improvement-report-addendum.md`](../design/ux-improvement-report-addendum.md)
+
+**Phase summary:**
+- **Phase 0 — Correctness Fixes**: Fix lying dashboard status, hide broken style overrides UI, remove dead buttons, log channel drops, fix status pill states
+- **Phase 1A — Data Flow Core**: Poll→push (4 new event channels), zustand state stores
+- **Phase 1B — Persistence & UX Polish**: Backend session event log (stub), save standardization, error toasts, connection retry
+- **Phase 2 — VR Overlay Polish**: Wire style overrides, flight-phase DND, widget animations, overlay profiles, urgency-based opacity, overlay health check (2.1 and 2.3 can start after Phase 0)
+- **Phase 3 — VR Overlay Expansion**: Audio earcons, VR accessibility (shape coding), FOV zone visualizer, widget extensibility trait
+- **Phase 4 — Desktop Reorganization**: Sidebar grouping, launch readiness home screen, unified session timeline, callability panel
+- **Phase 5 — Long-Term Architecture**: Headless core mode, multi-consumer SHM, onboarding wizard
 
 ---
 
