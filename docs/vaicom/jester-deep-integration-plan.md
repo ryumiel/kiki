@@ -711,7 +711,7 @@ Root Menu (Options 1-8)
 2. **VAICOM Source**: `third_party/VAICOM-Community/` (local submodule)
    - `VAICOM/RIO/Atoms.cs` -- Direct command IDs
    - `VAICOM/Server/ServerStateUpdate.cs` -- Chunk 10 RIO state
-3. **Jester SET Commands**: https://forum.dcs.world/topic/311033-jester-set-commands-full-list/
+3. **Jester SET Commands**: <https://forum.dcs.world/topic/311033-jester-set-commands-full-list/>
 4. **VAICOM Integration Report**: [INTEGRATION-REPORT.md](INTEGRATION-REPORT.md)
 5. **Protocol & Ports**: [architecture/protocol-and-ports.md](architecture/protocol-and-ports.md)
 6. **Intent Definition Schema**: [contracts/intent-definition.schema.json](../../contracts/intent-definition.schema.json)

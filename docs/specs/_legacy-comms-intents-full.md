@@ -100,7 +100,7 @@ The following ATC intents are implemented in `src/core/comms/intents.rs` and map
 
 > **Source**: All wmsg_ids from `third_party/VAICOM-Community/VAICOM/Database/DcsMessageTable.cs`
 
-# Part A — Comms Intents
+## Part A — Comms Intents
 
 ### Air-to-air / ATC intents (11)
 
@@ -132,9 +132,9 @@ Ground crew commands use VAICOM's `Crew` recipient category, `insert: false` (no
 | `COMMS.GROUND_CAT_LAUNCH` | `wMsgLeaderGroundRequestLaunch` | `[true]` | No (needs carrier) |
 
 **Key conventions** (confirmed by VAICOM C# source + live testing):
-- `reccat: "Crew"` — NOT `"Ground"` (which crashes the Lua scripts)
-- `insert: false` — Crew category has no recipients, so no communicator to insert
-- Toggle commands use `parameters: [true]` for ON/place/open/connect, `[false]` for OFF/remove/close/disconnect
+* `reccat: "Crew"` — NOT `"Ground"` (which crashes the Lua scripts)
+* `insert: false` — Crew category has no recipients, so no communicator to insert
+* Toggle commands use `parameters: [true]` for ON/place/open/connect, `[false]` for OFF/remove/close/disconnect
 
 ---
 
@@ -643,7 +643,7 @@ Command wingman/element to engage.
 
 ---
 
-# Part B — Checklist Specs (4 total)
+## Part B — Checklist Specs (4 total)
 
 > Checklist specs are intentionally **DCS-practical** and designed to be customizable per user preference.
 > Each checklist supports voice commands and VR widget display.
@@ -840,7 +840,7 @@ Reduce workload during AAR: config reminders and comm prompts.
 
 ---
 
-# Part C — Appendix: Minimal phase detection (starter draft)
+## Part C — Appendix: Minimal phase detection (starter draft)
 
 > This is a **draft heuristic** to help gate coaching/checklists. Adjust based on what signals you can reliably observe.
 
@@ -868,7 +868,7 @@ If phase detection confidence is low:
 
 ---
 
-# Part D — What’s next (if you want to keep going)
+## Part D — What’s next (if you want to keep going)
 
 1. Turn these specs into **machine-readable definitions** (TOML/JSON) for:
 

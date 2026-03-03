@@ -18,11 +18,11 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
   - **Verification and smoke tests:** [Verification](docs/getting-started.md#verification)
 - **Intent Testing Tab** (launcher-only): open the app and navigate to "Intent Testing" to browse recipient classes and test recognition with the live Vosk pipeline.
 - **Intent Testing (Tauri Commands)**: Available via the Intent Testing tab in the launcher GUI:
-     - `list_recipient_classes` — Returns a sorted list of all recipient classes with loaded intents.
-     - `list_intents_for_class(class)` — Returns all intents for a given recipient class.
-     - `start_test_recognition(class)` — Starts a test recognition session with the real Vosk pipeline for a recipient class.
-     - `stop_test_recognition()` — Stops the test session and returns the matched intent (if any).
-     - **Event**: `test-recognition-partial` — Emitted during test recognition with partial transcript text (approximately every 200ms).
+  - `list_recipient_classes` — Returns a sorted list of all recipient classes with loaded intents.
+  - `list_intents_for_class(class)` — Returns all intents for a given recipient class.
+  - `start_test_recognition(class)` — Starts a test recognition session with the real Vosk pipeline for a recipient class.
+  - `stop_test_recognition()` — Stops the test session and returns the matched intent (if any).
+  - **Event**: `test-recognition-partial` — Emitted during test recognition with partial transcript text (approximately every 200ms).
 - **Environment**: Set `CORE_BIND_ADDR=0.0.0.0` for WSL/Linux cross-network access if needed. See [App Data Directories](docs/getting-started.md#app-data-directories) for `JARVIS_DATA_DIR` and `JARVIS_DEV`.
 
 ## How to test
@@ -48,9 +48,9 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
   - `ux_events.rs`: UX event payload types and fire-and-forget emission helpers for Tauri IPC. Payload structs mirror `contracts/ui-event-*.schema.json`.
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
-    - `core/`: Typed SDK modules wrapping all Tauri `invoke()` calls — `coreApi.ts`, `audioApi.ts`, `pttApi.ts`, `processApi.ts`, `settingsApi.ts`, `testRecognitionApi.ts`, `vrApi.ts`. No raw `invoke()` outside this directory.
-    - `hooks/`: React hooks for Tauri event subscriptions — `useUxEvents.ts` (ux-event channel), `usePttSession.ts` (ptt-session channel), `useRecognitionPartials.ts` (recognition-partial channel). Hooks are called at App.tsx level so subscriptions survive tab switches.
-    - `types/ux-events.ts`: Discriminated union types for UX events matching `contracts/ui-event-*.schema.json`.
+  - `core/`: Typed SDK modules wrapping all Tauri `invoke()` calls — `coreApi.ts`, `audioApi.ts`, `pttApi.ts`, `processApi.ts`, `settingsApi.ts`, `testRecognitionApi.ts`, `vrApi.ts`. No raw `invoke()` outside this directory.
+  - `hooks/`: React hooks for Tauri event subscriptions — `useUxEvents.ts` (ux-event channel), `usePttSession.ts` (ptt-session channel), `useRecognitionPartials.ts` (recognition-partial channel). Hooks are called at App.tsx level so subscriptions survive tab switches.
+  - `types/ux-events.ts`: Discriminated union types for UX events matching `contracts/ui-event-*.schema.json`.
     - `components/views/`: Pilot-facing dashboard views — `VoiceHudView` (PTT + live transcript + recognition), `RadioPanelView` (radio grid + contact roster), `ActionFeedbackView` (tool dispatch correlation by traceId), `SystemHealthView` (process/audio/PTT polling).
     - `components/intents/`: Intent Testing UI for browsing recipient classes and testing speech recognition end-to-end.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing). VAICOM types are re-exported from `naval-aviation-core` — no local copies.
@@ -87,10 +87,10 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - Avoid adding unrelated dependencies.
 - Update relevant documentation when making significant changes.
 - **Documentation Process**:
-    - Keep `docs/arch/overview.md` as the living system architecture document.
-    - Create `docs/design/*.md` for each major feature before implementation.
-    - Update `docs/roadmap/README.md` when phases are completed.
-    - Archive completed planning docs to `docs/archive/`.
+  - Keep `docs/arch/overview.md` as the living system architecture document.
+  - Create `docs/design/*.md` for each major feature before implementation.
+  - Update `docs/roadmap/README.md` when phases are completed.
+  - Archive completed planning docs to `docs/archive/`.
 - **Docs are contract-first**: link to `contracts/` schemas; do not restate fields.
 - **Relative Links**: All markdown links must be relative to the source file; do not add links that start with a leading slash.
 

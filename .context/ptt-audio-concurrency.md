@@ -15,8 +15,8 @@ We eliminated the shared mutex by moving WS ownership to a dedicated **Writer Ac
 
 - **Single Ownership**: Only the `writer_loop` owns the WS sink.
 - **Dual Channels**:
-    - `control_tx`: High-priority commands (Start, FinalFrame).
-    - `audio_tx`: Low-priority data (AudioChunks).
+  - `control_tx`: High-priority commands (Start, FinalFrame).
+  - `audio_tx`: Low-priority data (AudioChunks).
 - **Biased Select**: The actor uses `tokio::select! { biased; ... }` to ensure control commands are processed before pending audio chunks.
 
 ## Session ID Pattern

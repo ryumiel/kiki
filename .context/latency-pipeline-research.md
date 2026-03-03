@@ -125,7 +125,7 @@ Real-time backpressure info with delta/cumulative drop counts.
 
 ## 4. Data Structures That Could Carry Latency Info
 
-### Best candidates for extension:
+### Best candidates for extension
 
 1. **`SessionMetrics`** — natural home for per-hop timing breakdown. Add fields like:
    - `press_to_session_start_ms: u64` (PTT press → Vosk session opened)

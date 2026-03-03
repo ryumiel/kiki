@@ -79,8 +79,8 @@ The PROXY device uses the DCS Lua `listen_command` system. When a command in its
 
 When implementing new Jester or RIO features in Jarvis, developers must choose the correct Device ID based on the command range:
 
-*   **Use `PROXY_DEVICE_ID` (1)** for any command ≥ 10000. These are generally faster and more reliable as they don't depend on the state of the radial menu.
-*   **Use `JESTER_DEVICE_ID` (62)** for radial menu navigation (sequences) or direct radar commands (e.g., 3589 for TWS mode).
+* **Use `PROXY_DEVICE_ID` (1)** for any command ≥ 10000. These are generally faster and more reliable as they don't depend on the state of the radial menu.
+* **Use `JESTER_DEVICE_ID` (62)** for radial menu navigation (sequences) or direct radar commands (e.g., 3589 for TWS mode).
 
 **Note**: Sending a PROXY command to the JESTER device (or vice versa) results in a silent failure where DCS ignores the command without logging an error.
 
@@ -88,7 +88,7 @@ When implementing new Jester or RIO features in Jarvis, developers must choose t
 
 Technical details in this document are derived from analysis of the following DCS F-14 module files (found in the DCS installation directory):
 
-*   `Scripts/Aircrafts/F-14/Cockpit/devices.lua`: Defines device ID constants.
-*   `Scripts/Aircrafts/F-14/Cockpit/command_defs.lua`: Defines command ranges and names.
-*   `Scripts/Aircrafts/F-14/Cockpit/proxy_device.lua`: Implementation of the command bridge.
-*   `Scripts/Aircrafts/F-14/Cockpit/RIO/Atoms.cs`: (VAICOM Community Source) Reference for AIRIO command mappings.
+* `Scripts/Aircrafts/F-14/Cockpit/devices.lua`: Defines device ID constants.
+* `Scripts/Aircrafts/F-14/Cockpit/command_defs.lua`: Defines command ranges and names.
+* `Scripts/Aircrafts/F-14/Cockpit/proxy_device.lua`: Implementation of the command bridge.
+* `Scripts/Aircrafts/F-14/Cockpit/RIO/Atoms.cs`: (VAICOM Community Source) Reference for AIRIO command mappings.

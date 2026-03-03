@@ -203,6 +203,7 @@ Each item includes a **Transport** annotation and a **Cardinality** for proposed
 - `rare`: on state change only.
 
 ### Catalog Overview
+
 | Category | Signal | Status | Audience | Transport |
 |---|---|---|---|---|
 | **Comms & Radio** | In-game radio messages | Implemented | UX/Tooling | Tauri Event / SSE / REST |

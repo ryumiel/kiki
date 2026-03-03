@@ -51,6 +51,7 @@ naval-aviation-core acts as a drop-in replacement for the VAICOM Pro Application
 | 44111 | UDP | DCS → Core | Radio events |
 
 Internal DCS relay:
+
 | Port | Environment | Role |
 |------|-------------|------|
 | 33334 | GameGUI (internal) | RadioCommandDialogsPanel receives forwarded commands |

@@ -31,7 +31,7 @@ The Agent Service runs two WebSocket servers:
 3. Configure xAI preferences in `<app-data>/config/settings.json`:
    - `xai.voice` (e.g., `"Ara"`)
    - `xai.model` (e.g., `"grok-2-realtime"`)
-3. Run:
+4. Run:
    ```bash
    npm install
    npm run dev

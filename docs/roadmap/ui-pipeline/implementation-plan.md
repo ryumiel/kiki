@@ -39,7 +39,7 @@ session correlation.*
 - Do **1.3** before **1.1** (session correlation is easier before refactoring the composition root — threading `session_id` through existing call sites is safer before those call sites move).
 
 **Rollback strategy for 1.1 (highest-risk refactor):**
-- Write smoke tests against the _existing_ monolithic `main.rs` before extraction begins, so there is a regression baseline.
+- Write smoke tests against the *existing* monolithic `main.rs` before extraction begins, so there is a regression baseline.
 - Keep the extraction behind a feature gate or in a long-lived branch until smoke tests pass equivalently on the extracted `RuntimeWiring` path.
 - Define a minimum smoke-test set: CoreRuntime init, SpeechHandle construction, PttEventLoop spawn, VR handle creation (Windows), BridgeClient observer setup.
 
@@ -116,7 +116,7 @@ To avoid ambiguity between *"dispatched"*, *"executed"*, and *"responded"*, defi
 
 ### Verification Strategy (Phase 2)
 
-The plan must verify that events are emitted _correctly_ and _in the right order_, not just that they compile:
+The plan must verify that events are emitted *correctly* and *in the right order*, not just that they compile:
 
 - **Event sequence integration test:** Construct a mock PTT press → inject a Vosk `RecognitionResult` → run through `PttDispatcher::dispatch()` → assert that the emitted UX event sequence matches `[ptt_session_begin, recognition_partial*, recognition_final, tool_dispatched, tool_completed|tool_blocked, ptt_session_end]` with correct `sessionId`/`traceId` correlation.
 - **Test harness:** Record emitted Tauri events via a test `AppHandle` mock or channel collector. Assert event ordering, required field presence, and `kind` discriminator values.
@@ -148,7 +148,7 @@ The plan must verify that events are emitted _correctly_ and _in the right order
 | 3.1a | `coreApi.ts` migration strategy | (Review addition) | ~0.5 day | Decide: incremental migration (per-component, with lint rule) vs. big-bang. Audit ~53 `invoke()` call sites across 7+ component files and ~15 test files with direct `invoke()` mocks. Determine whether TS types are hand-authored or generated from Rust command signatures (hand-authored = another drift surface; generator = upfront tooling cost). |
 | 3.1b | Expand `coreApi.ts` typed SDK | [Arch #6](arch-review.md#6-launcher-frontend-has-thin-api-abstraction) | ~2–3 days | Wrap all Tauri commands into a typed API layer with consistent error handling. Migrate components per the strategy from 3.1a. Update test mocks to use the API layer. |
 | 3.2 | Frontend Views A–D | [Signal UX Views](signal-catalog.md#user-facing-ux-views-the-pilots-perspective) | ~3–4 days | Build the four pilot-facing views consuming Phase 2 signals: Voice HUD, Radio Panel, Action Feedback, System Health. |
-| 3.3 | Trait-gate `Atlas` rendering | [Arch #3–4](arch-review.md#3-vr-compositor-atlas-depends-on-windows-apis) | ~2 days | Introduce `trait AtlasRenderer` with Direct2D impl + headless stub. Extract `VrBridgeState` from `VrBridge`. Note: 13 of 21 VrBridge tests are _already_ cross-platform (zone state, widget conversion, mappings). This unlocks the remaining ~8 bridge-level tests that construct `VrBridge::new()`/`with_settings()` (which require Atlas COM + ShmProducer) for Linux CI. |
+| 3.3 | Trait-gate `Atlas` rendering | [Arch #3–4](arch-review.md#3-vr-compositor-atlas-depends-on-windows-apis) | ~2 days | Introduce `trait AtlasRenderer` with Direct2D impl + headless stub. Extract `VrBridgeState` from `VrBridge`. Note: 13 of 21 VrBridge tests are *already* cross-platform (zone state, widget conversion, mappings). This unlocks the remaining ~8 bridge-level tests that construct `VrBridge::new()`/`with_settings()` (which require Atlas COM + ShmProducer) for Linux CI. |
 
 **Exit criteria:**
 - No `invoke()` calls outside `coreApi.ts` (enforced by lint rule or code review checklist)

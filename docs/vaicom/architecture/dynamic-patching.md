@@ -6,7 +6,7 @@ VAICOM Pro uses a **dynamic patching system** that modifies DCS core scripts at 
 
 ## How It Works
 
-### 1. When VAICOM Pro App (VoiceAttack plugin) launches:
+### 1. When VAICOM Pro App (VoiceAttack plugin) launches
 
 - Patches DCS scripts by appending ~1500 lines of VAICOM Lua code to:
   - `C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Scripts\UI\RadioCommandDialogPanel\RadioCommandDialogsPanel.lua`
@@ -14,12 +14,12 @@ VAICOM Pro uses a **dynamic patching system** that modifies DCS core scripts at 
 - Binds UDP ports 33491, 33492, 44111
 - The patched Lua code adds `base.vaicom.*` namespace with state management, `sendupdateall()`, and protocol handling
 
-### 2. When VAICOM Pro App terminates:
+### 2. When VAICOM Pro App terminates
 
 - Reverts all patched scripts to vanilla DCS versions
 - Releases UDP ports
 
-### 3. The patched code enables:
+### 3. The patched code enables
 
 - `RequestUpdate` command handling (`mission.player.requestupdate`)
 - State broadcasting via `sendupdateall()` (chunks 1-11 on port 33492)

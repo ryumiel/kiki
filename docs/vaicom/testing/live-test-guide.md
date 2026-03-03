@@ -151,6 +151,7 @@ cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test
 ```
 
 **Commands**:
+
 | Key | Command | Description |
 |-----|---------|-------------|
 | 1 | `connection` | Check VAICOM heartbeat |
