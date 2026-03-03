@@ -179,7 +179,7 @@ Preferred: add a `kind` discriminator in [stream-frame.schema.json](../../../con
 "payload": {
   "type": "object",
   "properties": {
-    "kind": { "type": "string", "enum": ["radio_message", "recognition_final", "tool_dispatched", "tool_blocked", "fallback_engaged"] }
+    "kind": { "type": "string", "enum": ["radio_message", "recognition_final", "tool_dispatched", "tool_blocked", "fallback_engaged", "ambiguous_recipient"] }
   },
   "required": ["kind"],
   "additionalProperties": true
@@ -283,8 +283,10 @@ Each item includes a **Transport** annotation and a **Cardinality** for proposed
 ### Fallback & Agent Health
 - **Agent connected status** (**Implemented**) — the Core exposes agent connectivity via [Unified State](../../../contracts/unified-state.schema.json) `status`.
   - Transport: Tauri Command: `get_core_state` | Tauri Event: `agent-status` | SSE `state` lane
-- **Fallback engaged** (**Proposed**, **UX-facing**, per-action) — explicit UI signal when the system chooses agent fallback (and why), so the UI can communicate "local recognition failed; escalating to agent".
-  - Transport: Tauri Event | SSE `event` lane `kind: "fallback_engaged"` (planned)
+- **Fallback engaged** (**Implemented**, **UX-facing**, per-action) — explicit UI signal when the system chooses agent fallback (and why), so the UI can communicate "local recognition failed; escalating to agent".
+  - Transport: Tauri Event `ux-event` `kind: "fallback_engaged"` | SSE `event` lane (planned)
+- **Ambiguous recipient** (**Implemented**, **UX-facing**, per-action) — dedicated signal when the dispatcher matches a recipient stem but multiple callsigns are on frequency. Surfaces candidate list so the pilot can say the full callsign.
+  - Transport: Tauri Event `ux-event` `kind: "ambiguous_recipient"` | SSE `event` lane (planned)
 - **Agent round-trip / last transcript time** (**Proposed**, **UX-facing**, rare) — minimal freshness indicators to detect "agent is connected but not responding".
   - Transport: Tauri Command: `get_core_state` | SSE `state` lane (planned)
 

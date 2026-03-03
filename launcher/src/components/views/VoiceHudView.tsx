@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { PttSessionState } from "../../hooks/usePttSession";
-import type { RecognitionFinalEvent, FallbackEngagedEvent, UxEvent } from "../../types/ux-events";
+import type { RecognitionFinalEvent, FallbackEngagedEvent, AmbiguousRecipientEvent, UxEvent } from "../../types/ux-events";
 
 interface VoiceHudViewProps {
   uxEvents: UxEvent[];
@@ -52,6 +52,12 @@ export const VoiceHudView: React.FC<VoiceHudViewProps> = ({ uxEvents, pttSession
     () => uxEvents.filter((e): e is FallbackEngagedEvent => e.kind === "fallback_engaged"),
     [uxEvents]
   );
+
+  const ambiguousRecipients = useMemo(
+    () => uxEvents.filter((e): e is AmbiguousRecipientEvent => e.kind === "ambiguous_recipient"),
+    [uxEvents]
+  );
+  const lastAmbiguous = ambiguousRecipients[ambiguousRecipients.length - 1] ?? null;
 
   const lastFinal = recognitionFinals[recognitionFinals.length - 1] ?? null;
   const lastFallback = fallbacks[fallbacks.length - 1] ?? null;
@@ -140,6 +146,28 @@ export const VoiceHudView: React.FC<VoiceHudViewProps> = ({ uxEvents, pttSession
             <div className="status-item">
               <span className="label">Reason</span>
               <span className="value warning">{lastFallback.reason}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {lastAmbiguous && (
+        <div className="panel">
+          <h2>Ambiguous Recipient</h2>
+          <div className="status-grid">
+            <div className="status-item">
+              <span className="label">Recipient Class</span>
+              <span className="value">{lastAmbiguous.recipientClass}</span>
+            </div>
+            <div className="status-item">
+              <span className="label">Candidates</span>
+              <span className="value warning">
+                {lastAmbiguous.candidates.join(", ")}
+              </span>
+            </div>
+            <div className="status-item">
+              <span className="label">Guidance</span>
+              <span className="value">Say full callsign to disambiguate</span>
             </div>
           </div>
         </div>

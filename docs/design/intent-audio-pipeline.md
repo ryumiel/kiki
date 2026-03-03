@@ -175,8 +175,8 @@ The test infrastructure is well-developed for the core pipeline, and former reli
    *Note on `AudioCapture` drain thread:* The drain thread's core processing logic has been extracted into `DrainPipeline` (pure-computation struct with `process_raw()` method), tested by dedicated unit tests. The drain thread closure now focuses on SPSC drain, stop flag, park/unpark, flush-flag sync, and side-effectful dispatch.
 
 2. **`RecognitionOrchestrator` vs `SpeechHandle` actor — overlapping lifecycle concerns.** The actor manages session timeouts, the `session_active` AtomicBool, and partial forwarding. The orchestrator manages session start/audio/release. The boundary is somewhat blurred:
-   - Actor decides _when_ to start (press command) → calls orchestrator's `on_ptt_start_async`
-   - Actor decides _when_ to release (release command or timeout) → calls orchestrator's `on_ptt_release_async`  
+   - Actor decides *when* to start (press command) → calls orchestrator's `on_ptt_start_async`
+   - Actor decides *when* to release (release command or timeout) → calls orchestrator's `on_ptt_release_async`
    - Actor forwards 16 kHz and 24 kHz audio → orchestrator pushes to backend
 
    The orchestrator is stateful (owns `active_session`) but doesn't control its own lifecycle — the actor does. This is an intentional design (actor owns the thread, orchestrator owns the algorithm), but it means reasoning about session state requires reading both files.
@@ -225,25 +225,25 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 3. **Fix agent-service fallback audio intake.** ✅ **Completed (2026-03-03).** Added `fallback_audio` message handling in `audio-ws.ts`, Rust two-frame protocol in `AgentAudioSender`, `is_fallback` filter in `onAudio`, `fallbackInProgress` session guard, and contract schema at `contracts/fallback-audio.schema.json`.
 
-4. **Improve ambiguous-recipient pilot guidance.** `DispatchOutcome::AmbiguousRecipient` carries `candidates: Vec<String>` from the dispatcher, but `feedback.rs` collapses it to generic `[No Match]` and `ux_events.rs` emits only `reason="ambiguous_recipient"` without candidate details. Surface the candidate list in overlay text (e.g., "Ambiguous: Arco, Shell — say full callsign") and in the UX event payload.
+4. **Improve ambiguous-recipient pilot guidance.** ✅ **Completed (2026-03-04).** `ambiguous_recipient` is now a first-class event kind with `AmbiguousRecipientPayload` (Rust), `AmbiguousRecipientEvent` (TS), and a dedicated HUD panel. Candidates flow end-to-end from `DispatchOutcome::AmbiguousRecipient` through overlay text and the UX event payload.
 
 ### Medium Priority
 
-5. **Add grammar size monitoring.** Surface warning telemetry and pilot/developer feedback when dynamic grammar phrase count exceeds a practical threshold.
+1. **Add grammar size monitoring.** Surface warning telemetry and pilot/developer feedback when dynamic grammar phrase count exceeds a practical threshold.
 
-6. **Deepen Agent Service boundary validation.** ✅ **Completed (2026-03-03).** `contracts/fallback-audio.schema.json` + example fixture added, validated in `validate-contracts.js`. Unit tests cover both Rust sender (15 tests) and TS intake (15 tests) independently. **Cross-process wire contract tests added (2026-03-03):** shared golden binary fixtures in `contracts/fixtures/` are consumed by both Rust (`binary_audio.rs` fixture tests) and TS (`binary-audio.contract.test.ts`) to verify byte-for-byte codec agreement. Manifest-driven validation, encode/decode roundtrips, and `isJsonBuffer()` dispatch safety assertions ensure wire format drift is caught on either side. Remaining: other IPC boundaries (`tool_request`, `tool_response`, `audio_response`) lack similar contract-first validation.
+2. **Deepen Agent Service boundary validation.** ✅ **Completed (2026-03-03).** `contracts/fallback-audio.schema.json` + example fixture added, validated in `validate-contracts.js`. Unit tests cover both Rust sender (15 tests) and TS intake (15 tests) independently. **Cross-process wire contract tests added (2026-03-03):** shared golden binary fixtures in `contracts/fixtures/` are consumed by both Rust (`binary_audio.rs` fixture tests) and TS (`binary-audio.contract.test.ts`) to verify byte-for-byte codec agreement. Manifest-driven validation, encode/decode roundtrips, and `isJsonBuffer()` dispatch safety assertions ensure wire format drift is caught on either side. Remaining: other IPC boundaries (`tool_request`, `tool_response`, `audio_response`) lack similar contract-first validation.
 
-7. **Expand property-based testing coverage.** ✅ **Partially completed (2026-03-03).** Core `proptest` suites now cover `parse_command`, `resolve`, `callsigns_equivalent`, and `consume_spoken_suffix`. Remaining: `normalize_grammar_phrase()` property tests, and `cargo-fuzz` / `libfuzzer` setup.
+3. **Expand property-based testing coverage.** ✅ **Partially completed (2026-03-03).** Core `proptest` suites now cover `parse_command`, `resolve`, `callsigns_equivalent`, and `consume_spoken_suffix`. Remaining: `normalize_grammar_phrase()` property tests, and `cargo-fuzz` / `libfuzzer` setup.
 
 ### Low Priority
 
-8. **Tighten actor↔orchestrator lifecycle contract.** Baseline documentation exists; formalize ownership and invariants for session state vs session timing/timeout transitions (including `session_active`, timeout finalization, and session-end payload semantics).
+1. **Tighten actor↔orchestrator lifecycle contract.** Baseline documentation exists; formalize ownership and invariants for session state vs session timing/timeout transitions (including `session_active`, timeout finalization, and session-end payload semantics).
 
-9. **Update LiveKitVoiceAgent.md status to match implementation.** ✅ **Completed (2026-03-03).** Status changed to "Stub / Planned" in `docs/design/LiveKitVoiceAgent.md`.
+2. **Update LiveKitVoiceAgent.md status to match implementation.** ✅ **Completed (2026-03-03).** Status changed to "Stub / Planned" in `docs/design/LiveKitVoiceAgent.md`.
 
-10. **Event-loop modularization follow-through.** ✅ **Completed (2026-03-02).** `event_loop.rs` is now a thin orchestrator with lifecycle modules (`press`, `release`, `session`, `tasks`, `context`, `feedback`), integration invariants in `event_loop/integration_tests.rs`, and shared `#[cfg(test)]` scaffolding in `event_loop/test_support.rs`.
+3. **Event-loop modularization follow-through.** ✅ **Completed (2026-03-02).** `event_loop.rs` is now a thin orchestrator with lifecycle modules (`press`, `release`, `session`, `tasks`, `context`, `feedback`), integration invariants in `event_loop/integration_tests.rs`, and shared `#[cfg(test)]` scaffolding in `event_loop/test_support.rs`.
 
-11. **Timing-sensitive test hardening (event loop tasks).** ✅ **Completed (2026-03-02).** Backpressure-monitor tests now use explicit `#[cfg(test)]` monitor signals (`Started`, `AlertEmitted`, `AlertSuppressedCooldown`) instead of event-poll loops and fixed sleeps, reducing flake risk while keeping production paths unchanged.
+4. **Timing-sensitive test hardening (event loop tasks).** ✅ **Completed (2026-03-02).** Backpressure-monitor tests now use explicit `#[cfg(test)]` monitor signals (`Started`, `AlertEmitted`, `AlertSuppressedCooldown`) instead of event-poll loops and fixed sleeps, reducing flake risk while keeping production paths unchanged.
 
 ### Deferred / Not Recommended
 

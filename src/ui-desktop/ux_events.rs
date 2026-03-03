@@ -261,6 +261,34 @@ impl FallbackEngagedPayload {
 }
 
 #[derive(Serialize, Clone, Debug)]
+pub(crate) struct AmbiguousRecipientPayload {
+    pub kind: &'static str,
+    #[serde(rename = "observedAt")]
+    pub observed_at: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    #[serde(rename = "recipientClass")]
+    pub recipient_class: String,
+    pub candidates: Vec<String>,
+}
+
+impl AmbiguousRecipientPayload {
+    pub fn new(
+        session_id: impl Into<String>,
+        recipient_class: impl Into<String>,
+        candidates: Vec<String>,
+    ) -> Self {
+        Self {
+            kind: "ambiguous_recipient",
+            observed_at: utc_now_rfc3339(),
+            session_id: session_id.into(),
+            recipient_class: recipient_class.into(),
+            candidates,
+        }
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
 pub(crate) struct ToolDispatchedPayload {
     pub kind: &'static str,
     #[serde(rename = "observedAt")]
@@ -420,8 +448,8 @@ impl AudioBackpressurePayload {
 /// - `Dispatched`  → recognition_final + tool_dispatched + tool_completed
 /// - `Blocked`     → recognition_final + tool_dispatched + tool_blocked
 /// - `NoMatch`/`Fallback` → fallback_engaged
+/// - `AmbiguousRecipient` → ambiguous_recipient (with candidates)
 /// - `Error`       → fallback_engaged (reason = error message)
-/// - `AmbiguousRecipient` → fallback_engaged (reason = ambiguous)
 pub(crate) fn emit_recognition_ux_events(
     sink: &dyn UxEventSink,
     result: &naval_aviation_core::speech::RecognitionResult,
@@ -499,13 +527,13 @@ pub(crate) fn emit_recognition_ux_events(
                 serde_json::to_value(FallbackEngagedPayload::new(&session_id, &recipient_class, "no_match")).unwrap(),
             );
         }
-        DispatchOutcome::AmbiguousRecipient { .. } => {
+        DispatchOutcome::AmbiguousRecipient { candidates } => {
             sink.emit_ux_event(
                 "ux-event",
-                serde_json::to_value(FallbackEngagedPayload::new(
+                serde_json::to_value(AmbiguousRecipientPayload::new(
                     &session_id,
                     &recipient_class,
-                    "ambiguous_recipient",
+                    candidates.clone(),
                 )).unwrap(),
             );
         }
@@ -673,5 +701,72 @@ mod tests {
         let v = serde_json::to_value(&p).unwrap();
         assert!(v.get("releaseToCompletionMs").is_none());
         assert!(v.get("latencyBudgetExceeded").is_none());
+    }
+
+    #[test]
+    fn emit_ambiguous_recipient_emits_correct_event() {
+        use naval_aviation_core::speech::ptt_dispatcher::DispatchOutcome;
+        use naval_aviation_core::speech::RecognitionResult;
+        use naval_aviation_core::world_model::RadioContext;
+
+        let sink = CollectingEventSink::new();
+        let result = RecognitionResult::Fallback;
+        let outcome = DispatchOutcome::AmbiguousRecipient {
+            candidates: vec!["Arco 1-1".to_string(), "Arco 1-2".to_string()],
+        };
+        let radio_ctx = RadioContext {
+            radio_index: 0,
+            radio_name: None,
+            frequency_mhz: None,
+            player_callsign: None,
+            recipient: None,
+            recipient_category: Some("Tanker".to_string()),
+            recipients_on_frequency: vec![],
+            is_intercom: false,
+        };
+
+        emit_recognition_ux_events(&sink, &result, &outcome, &radio_ctx);
+
+        let events = sink.events.lock().unwrap();
+        assert_eq!(events.len(), 1, "should emit exactly one event");
+        let (channel, payload) = &events[0];
+        assert_eq!(channel, "ux-event");
+        assert_eq!(payload["kind"], "ambiguous_recipient");
+        assert_eq!(payload["recipientClass"], "Tanker");
+        let candidates = payload["candidates"].as_array().expect("candidates array");
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0], "Arco 1-1");
+        assert_eq!(candidates[1], "Arco 1-2");
+    }
+
+    #[test]
+    fn ambiguous_recipient_payload_has_correct_kind() {
+        let p = AmbiguousRecipientPayload::new(
+            "sess-10",
+            "Tanker",
+            vec!["Arco 1-1".to_string(), "Arco 1-2".to_string()],
+        );
+        assert_eq!(p.kind, "ambiguous_recipient");
+        assert_eq!(p.session_id, "sess-10");
+        assert_eq!(p.recipient_class, "Tanker");
+        assert_eq!(p.candidates, vec!["Arco 1-1", "Arco 1-2"]);
+    }
+
+    #[test]
+    fn ambiguous_recipient_payload_schema_fields() {
+        let p = AmbiguousRecipientPayload::new(
+            "sess-10",
+            "Tanker",
+            vec!["Arco 1-1".to_string(), "Arco 1-2".to_string()],
+        );
+        let json = serde_json::to_value(&p).expect("must serialize");
+        assert_eq!(json["kind"], "ambiguous_recipient");
+        assert!(json["observedAt"].is_string());
+        assert_eq!(json["sessionId"], "sess-10");
+        assert_eq!(json["recipientClass"], "Tanker");
+        let candidates = json["candidates"].as_array().expect("candidates must be array");
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0], "Arco 1-1");
+        assert_eq!(candidates[1], "Arco 1-2");
     }
 }

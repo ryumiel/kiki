@@ -37,8 +37,15 @@ pub(crate) fn overlay_for_outcome(outcome: &DispatchOutcome) -> (String, Overlay
         DispatchOutcome::Blocked { intent_id, .. } => {
             (format!("[Matched] {}", intent_id), OverlaySeverity::Info)
         }
-        DispatchOutcome::NoMatch | DispatchOutcome::AmbiguousRecipient { .. } => {
+        DispatchOutcome::NoMatch => {
             ("[No Match]".to_string(), OverlaySeverity::Warning)
+        }
+        DispatchOutcome::AmbiguousRecipient { candidates } => {
+            let names = candidates.join(", ");
+            (
+                format!("[Ambiguous] {} \u{2014} say full callsign", names),
+                OverlaySeverity::Warning,
+            )
         }
         DispatchOutcome::Error(msg) => {
             (format!("[Error] {}", msg), OverlaySeverity::Error)
@@ -100,6 +107,26 @@ mod tests {
 
     #[test]
     fn maps_no_match_to_warning() {
+        let (text, severity) = overlay_for_outcome(&DispatchOutcome::NoMatch);
+        assert_eq!(text, "[No Match]");
+        assert!(matches!(severity, OverlaySeverity::Warning));
+    }
+
+    #[test]
+    fn maps_ambiguous_recipient_to_ambiguous_overlay() {
+        let outcome = DispatchOutcome::AmbiguousRecipient {
+            candidates: vec!["Arco 1-1".to_string(), "Arco 1-2".to_string()],
+        };
+        let (text, severity) = overlay_for_outcome(&outcome);
+        assert!(text.starts_with("[Ambiguous]"));
+        assert!(text.contains("Arco 1-1"));
+        assert!(text.contains("Arco 1-2"));
+        assert!(text.contains("say full callsign"));
+        assert!(matches!(severity, OverlaySeverity::Warning));
+    }
+
+    #[test]
+    fn no_match_still_returns_no_match_after_ambiguous_separation() {
         let (text, severity) = overlay_for_outcome(&DispatchOutcome::NoMatch);
         assert_eq!(text, "[No Match]");
         assert!(matches!(severity, OverlaySeverity::Warning));

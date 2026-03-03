@@ -103,6 +103,7 @@ To avoid ambiguity between *"dispatched"*, *"executed"*, and *"responded"*, defi
 | `ptt-session` | `ptt_session_end` | `sessionId`, `channel`, `pttEndMs`, `timedOut` | End event; `timedOut` indicates forced release path. | `contracts/ui-event-ptt-session.schema.json` |
 | `ux-event` | `recognition_final` | `sessionId`, `rawTranscript`, `recipientClass`, `intentId` | Persist separately via transcript extensibility (2.6). | `contracts/ui-event-ux.schema.json` |
 | `ux-event` | `fallback_engaged` | `sessionId`, `recipientClass`, `reason` | Reason is human-readable (or a stable enum if one exists). | `contracts/ui-event-ux.schema.json` |
+| `ux-event` | `ambiguous_recipient` | `sessionId`, `recipientClass`, `candidates` | Recipient stem matched multiple callsigns on frequency. `candidates` is `string[]` (minItems: 2). | `contracts/ui-event-ux.schema.json` |
 | `ux-event` | `tool_dispatched` | `traceId`, `intentId` | Emitted when ToolRequest is handed to executor/bridge. | `contracts/ui-event-ux.schema.json` |
 | `ux-event` | `tool_blocked` | `traceId`, `intentId`, `blockedReason` | Emitted when `ToolResponse.executed == false`. | `contracts/ui-event-ux.schema.json` |
 | `ux-event` | `tool_completed` | `traceId`, `intentId` | Emitted when `ToolResponse.executed == true` (executed locally). | `contracts/ui-event-ux.schema.json` |

@@ -53,6 +53,14 @@ export interface FallbackEngagedEvent extends UxEventEnvelope {
   reason: string;
 }
 
+/** Recipient stem matched multiple callsigns on frequency. */
+export interface AmbiguousRecipientEvent extends UxEventEnvelope {
+  kind: "ambiguous_recipient";
+  sessionId: string;
+  recipientClass: string;
+  candidates: string[];
+}
+
 /** Tool call dispatched for execution. */
 export interface ToolDispatchedEvent extends UxEventEnvelope {
   kind: "tool_dispatched";
@@ -98,6 +106,7 @@ export type PttSessionEvent = PttSessionBeginEvent | PttSessionEndEvent;
 export type UxEvent =
   | RecognitionFinalEvent
   | FallbackEngagedEvent
+  | AmbiguousRecipientEvent
   | ToolDispatchedEvent
   | ToolBlockedEvent
   | ToolCompletedEvent
