@@ -10,6 +10,8 @@ on:
       - 'agent-service/src/**/*.ts'
       - 'contracts/**'
       - 'scripts/validate-doc-*.mjs'
+      - 'lychee.toml'
+      - '.markdownlint.json'
   pull_request:
     paths:
       - 'docs/**'
@@ -18,6 +20,8 @@ on:
       - 'agent-service/src/**/*.ts'
       - 'contracts/**'
       - 'scripts/validate-doc-*.mjs'
+      - 'lychee.toml'
+      - '.markdownlint.json'
 
 jobs:
   link-check:
