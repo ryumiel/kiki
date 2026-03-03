@@ -1,5 +1,5 @@
 Param(
-  [int]$TimeoutSeconds = 20,
+  [int]$TimeoutSeconds = 30,
   [string]$AgentLog = "logs/agent.log",
   [string]$BinaryPath = ""
 )
@@ -11,7 +11,9 @@ $agentDir = Join-Path $repoRoot "agent-service"
 $logDir = Join-Path $repoRoot "logs"
 $agentLogPath = Join-Path $repoRoot $AgentLog
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$agentPort = Get-Random -Minimum 7200 -Maximum 7299
+
+# Pick a random port for core WS to avoid conflicts
+$coreWsPort = Get-Random -Minimum 7300 -Maximum 7399
 
 if (-not (Test-Path $logDir)) {
   New-Item -ItemType Directory -Path $logDir | Out-Null
@@ -21,38 +23,62 @@ if (Test-Path $agentLogPath) {
   $agentLogPath = Join-Path $logDir "agent-$timestamp.log"
 }
 
-Write-Host "Starting agent service..."
-$agentErrorPath = Join-Path $logDir "agent-error.log"
-$agentProcess = Start-Process -FilePath "cmd.exe" -ArgumentList "/c set AGENT_WS_PORT=$agentPort&& npm run dev" -WorkingDirectory $agentDir -RedirectStandardOutput $agentLogPath -RedirectStandardError $agentErrorPath -PassThru -NoNewWindow
-
 $coreProcess = $null
+$agentProcess = $null
 
 try {
   $startTime = Get-Date
   $coreLog = Join-Path $logDir "core-smoke-$timestamp.log"
   $coreErrorLog = Join-Path $logDir "core-smoke-error-$timestamp.log"
 
-  $readyDeadline = $startTime.AddSeconds(10)
+  # --- Start CORE first so it binds the WS port before the agent connects ---
+  Write-Host "Starting core on port $coreWsPort..."
+  $env:CORE_WS_PORT = "$coreWsPort"
+  if ($BinaryPath -and (Test-Path $BinaryPath)) {
+    Write-Host "Using pre-built binary: $BinaryPath"
+    $coreProcess = Start-Process -FilePath $BinaryPath -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
+  } else {
+    Write-Host "Building and running core via cargo..."
+    $coreProcess = Start-Process -FilePath "cargo" -ArgumentList "run -p naval-aviation-core --bin naval-aviation-core" -WorkingDirectory $repoRoot -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
+  }
+
+  # Wait for core WS server to be ready
+  $readyDeadline = $startTime.AddSeconds(15)
+  $coreReady = $false
   while ((Get-Date) -lt $readyDeadline) {
-    if (Test-Path $agentLogPath) {
-      $ready = Select-String -Path $agentLogPath -Pattern "Agent WS server listening" -Quiet
+    if (Test-Path $coreLog) {
+      $ready = Select-String -Path $coreLog -Pattern "Server listening on ws://" -Quiet
       if ($ready) {
+        Write-Host "Core WS server ready."
+        $coreReady = $true
         break
       }
+    }
+    # Check for early exit (build/startup failure)
+    if ($coreProcess.HasExited) {
+      $errContent = ""
+      if (Test-Path $coreErrorLog) { $errContent = Get-Content $coreErrorLog -Raw }
+      Write-Error "Core process exited prematurely (code $($coreProcess.ExitCode)). Stderr: $errContent"
+      exit 1
     }
     Start-Sleep -Milliseconds 500
   }
 
-   Write-Host "Starting core..."
-   $env:AGENT_WS_PORT = $agentPort
-   if ($BinaryPath -and (Test-Path $BinaryPath)) {
-     Write-Host "Using pre-built binary: $BinaryPath"
-     $coreProcess = Start-Process -FilePath $BinaryPath -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
-   } else {
-     Write-Host "Building and running core via cargo..."
-     $coreProcess = Start-Process -FilePath "cmd.exe" -ArgumentList "/c cargo run -p naval-aviation-core" -WorkingDirectory $repoRoot -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
-   }
+  if (-not $coreReady) {
+    $errContent = ""
+    if (Test-Path $coreErrorLog) { $errContent = Get-Content $coreErrorLog -Raw }
+    Write-Error "Core WS server did not start within 15s. Stderr: $errContent"
+    exit 1
+  }
 
+  # --- Start agent, pointing it at the core's random port ---
+  Write-Host "Starting agent service (connecting to core on port $coreWsPort)..."
+  $agentErrorPath = Join-Path $logDir "agent-error.log"
+  $env:CORE_WS_URL = "ws://127.0.0.1:$coreWsPort"
+  $env:CORE_HTTP_URL = "http://127.0.0.1:0"
+  $agentProcess = Start-Process -FilePath "npm.cmd" -ArgumentList "run dev" -WorkingDirectory $agentDir -RedirectStandardOutput $agentLogPath -RedirectStandardError $agentErrorPath -PassThru -NoNewWindow
+
+  # Wait for the bidirectional handshake
   $deadline = $startTime.AddSeconds($TimeoutSeconds)
   while ((Get-Date) -lt $deadline) {
     $agentMatch = $false
@@ -73,10 +99,10 @@ try {
   Write-Error "IPC smoke test failed: no IPC handshake detected within ${TimeoutSeconds}s."
   exit 1
 } finally {
-  if ($agentProcess -and !$agentProcess.HasExited) {
-    Stop-Process -Id $agentProcess.Id -Force
-  }
   if ($coreProcess -and !$coreProcess.HasExited) {
     Stop-Process -Id $coreProcess.Id -Force
+  }
+  if ($agentProcess -and !$agentProcess.HasExited) {
+    Stop-Process -Id $agentProcess.Id -Force
   }
 }

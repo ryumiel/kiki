@@ -11,7 +11,7 @@ use crate::contracts::OverlayPayload;
 use crate::core::world_model::WorldModel;
 
 use super::ws_connection::{handle_agent_connection, WsConnectionDeps};
-use super::{CoreRuntime, TranscriptEvent, WS_SERVER_PORT};
+use super::{CoreRuntime, TranscriptEvent, ws_server_port};
 
 pub async fn run_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
@@ -23,7 +23,7 @@ pub async fn run_ws_server(
     agent_connected: Arc<AtomicBool>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
-    let addr: SocketAddr = format!("{}:{}", bind_host, WS_SERVER_PORT).parse().unwrap();
+    let addr: SocketAddr = format!("{}:{}", bind_host, ws_server_port()).parse().unwrap();
 
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,

@@ -56,7 +56,14 @@ pub(crate) struct RadioMessage {
 
 const DCS_BIOS_MULTICAST: &str = "239.255.50.10";
 const DCS_BIOS_PORT: u16 = 5010;
-const WS_SERVER_PORT: u16 = 7200;
+const WS_SERVER_PORT_DEFAULT: u16 = 7200;
+
+fn ws_server_port() -> u16 {
+    std::env::var("CORE_WS_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(WS_SERVER_PORT_DEFAULT)
+}
 const RULE_EVAL_INTERVAL_MS: u64 = 100;
 const DCS_STALE_TIMEOUT_SECS: u64 = 2;
 

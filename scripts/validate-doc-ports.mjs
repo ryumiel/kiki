@@ -47,7 +47,7 @@ function extractPorts() {
     { re: /const\s+HTTP_SERVER_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "HTTP_SERVER_PORT" },
   ]);
   extract("src/runtime/mod.rs", [
-    { re: /const\s+WS_SERVER_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "WS_SERVER_PORT" },
+    { re: /const\s+WS_SERVER_PORT(?:_DEFAULT)?\s*:\s*u16\s*=\s*(\d+)/, name: "WS_SERVER_PORT" },
     { re: /const\s+DCS_BIOS_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "DCS_BIOS_PORT" },
   ]);
   extract("src/adapters/dcs_lua/mod.rs", [
