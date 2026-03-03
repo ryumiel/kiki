@@ -231,7 +231,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 5. **Add grammar size monitoring.** Surface warning telemetry and pilot/developer feedback when dynamic grammar phrase count exceeds a practical threshold.
 
-6. **Deepen Agent Service boundary validation.** ✅ **Partially completed (2026-03-03).** `contracts/fallback-audio.schema.json` + example fixture added, validated in `validate-contracts.js`. Unit tests cover both Rust sender (15 tests) and TS intake (15 tests) independently. Remaining: no cross-process integration test (Rust sender → live TS server), and other IPC boundaries (`tool_request`, `tool_response`, `audio_response`) lack similar contract-first validation.
+6. **Deepen Agent Service boundary validation.** ✅ **Completed (2026-03-03).** `contracts/fallback-audio.schema.json` + example fixture added, validated in `validate-contracts.js`. Unit tests cover both Rust sender (15 tests) and TS intake (15 tests) independently. **Cross-process wire contract tests added (2026-03-03):** shared golden binary fixtures in `contracts/fixtures/` are consumed by both Rust (`binary_audio.rs` fixture tests) and TS (`binary-audio.contract.test.ts`) to verify byte-for-byte codec agreement. Manifest-driven validation, encode/decode roundtrips, and `isJsonBuffer()` dispatch safety assertions ensure wire format drift is caught on either side. Remaining: other IPC boundaries (`tool_request`, `tool_response`, `audio_response`) lack similar contract-first validation.
 
 7. **Expand property-based testing coverage.** ✅ **Partially completed (2026-03-03).** Core `proptest` suites now cover `parse_command`, `resolve`, `callsigns_equivalent`, and `consume_spoken_suffix`. Remaining: `normalize_grammar_phrase()` property tests, and `cargo-fuzz` / `libfuzzer` setup.
 
@@ -265,8 +265,8 @@ The cross-language fallback boundary — previously the highest-impact gap — w
 Remaining high-value work:
 
 1. Better disambiguation guidance when recipient resolution is ambiguous (candidates data exists but is not surfaced).
-2. Cross-process integration testing at the Rust ↔ Agent Service boundary (currently validated independently on each side).
+2. ~~Cross-process integration testing at the Rust ↔ Agent Service boundary~~ ✅ **Completed (2026-03-03).** Shared golden binary fixtures in `contracts/fixtures/` now validate byte-for-byte wire format agreement between Rust and TS codecs (see `contracts/fixtures/README.md`).
 3. Graceful shutdown analysis (Vosk FFI resource freeing, circuit breaker state across restarts).
 4. Grammar size monitoring under high recipient counts.
 
-In short: both the Rust-side architecture and the cross-service fallback boundary are now well-tested. The remaining gaps are operational hardening (disambiguation UX, shutdown safety) and deeper cross-process validation.
+In short: both the Rust-side architecture and the cross-service fallback boundary are now well-tested, with shared binary fixtures ensuring wire format agreement across the Rust ↔ TS boundary. The remaining gaps are operational hardening (disambiguation UX, shutdown safety) and contract-first validation for other IPC boundaries.

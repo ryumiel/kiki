@@ -17,6 +17,7 @@
 - Where is the VR compositor module documented? → [vr-compositor/README.md](vr-compositor/README.md)
 - How do I run the VR compositor preview window? → [vr-compositor/README.md](vr-compositor/README.md)
 - Where are the authoritative IPC message schemas? → [contracts/](contracts/)
+- Where are the binary wire contract test fixtures? → [contracts/fixtures/](contracts/fixtures/) (shared `.bin` fixtures consumed by both Rust and TS test suites)
 - Where is the Unified World Model state schema? → [contracts/unified-state.schema.json](contracts/unified-state.schema.json)
 - Where is the UI recognition-partial event schema? → [contracts/ui-event-recognition-partial.schema.json](contracts/ui-event-recognition-partial.schema.json)
 - Where is the UI PTT session event schema? → [contracts/ui-event-ptt-session.schema.json](contracts/ui-event-ptt-session.schema.json)

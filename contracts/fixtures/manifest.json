@@ -1,0 +1,49 @@
+{
+  "dispatch_safe_first_bytes_must_not_be": [123, 91],
+  "fixtures": [
+    {
+      "file": "data-frame-4samples.bin",
+      "description": "Audio capture frame with 4 PCM16 samples [i16::MIN, 0, i16::MAX, 42], is_final=false",
+      "expected": {
+        "msgType": 2,
+        "sampleRate": 24000,
+        "isFinal": false,
+        "payloadLength": 8,
+        "samples": [-32768, 0, 32767, 42]
+      }
+    },
+    {
+      "file": "data-frame-empty.bin",
+      "description": "Audio capture frame with empty payload, is_final=false",
+      "expected": {
+        "msgType": 2,
+        "sampleRate": 24000,
+        "isFinal": false,
+        "payloadLength": 0,
+        "samples": []
+      }
+    },
+    {
+      "file": "sentinel-frame.bin",
+      "description": "Audio capture sentinel frame with empty payload, is_final=true",
+      "expected": {
+        "msgType": 2,
+        "sampleRate": 24000,
+        "isFinal": true,
+        "payloadLength": 0,
+        "samples": []
+      }
+    },
+    {
+      "file": "data-frame-single-sample.bin",
+      "description": "Audio capture frame with 1 PCM16 sample [12345], is_final=false",
+      "expected": {
+        "msgType": 2,
+        "sampleRate": 24000,
+        "isFinal": false,
+        "payloadLength": 2,
+        "samples": [12345]
+      }
+    }
+  ]
+}

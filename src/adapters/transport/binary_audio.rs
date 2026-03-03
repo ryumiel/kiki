@@ -250,6 +250,152 @@ mod tests {
         assert_eq!(recovered_samples, samples);
     }
 
+    // ========== WIRE CONTRACT FIXTURE TESTS ==========
+
+    /// MSG_TYPE_AUDIO_CAPTURE must not equal 0x7B ('{') or 0x5B ('[').
+    /// The TS receiver's isJsonBuffer() routes frames whose first byte is 0x7B or 0x5B
+    /// to the JSON parser, which would silently misroute binary audio frames.
+    #[test]
+    fn test_msg_type_audio_capture_is_dispatch_safe() {
+        // Use const block as clippy::assertions_on_constants requires for compile-time values.
+        const { assert!(
+            MSG_TYPE_AUDIO_CAPTURE != 0x7B && MSG_TYPE_AUDIO_CAPTURE != 0x5B,
+            "MSG_TYPE_AUDIO_CAPTURE must not equal 0x7B or 0x5B \
+             the TS receiver uses isJsonBuffer() which checks the first byte against these values \
+             and would silently misroute binary frames to the JSON parser"
+        ) };
+    }
+
+    fn fixtures_dir() -> String {
+        format!("{}/contracts/fixtures", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    #[test]
+    fn test_fixture_data_frame_4samples_matches_committed() {
+        let path = format!("{}/data-frame-4samples.bin", fixtures_dir());
+        let committed = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+
+        // Decode the committed bytes
+        let frame = decode(&committed)
+            .unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
+
+        assert_eq!(frame.msg_type, MSG_TYPE_AUDIO_CAPTURE, "msgType mismatch");
+        assert_eq!(frame.sample_rate, 24000, "sampleRate mismatch");
+        assert!(!frame.is_final, "isFinal should be false");
+        assert_eq!(frame.payload.len(), 8, "payloadLength mismatch");
+
+        // Verify exact sample values: [i16::MIN, 0, i16::MAX, 42]
+        let samples: Vec<i16> = frame
+            .payload
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(samples, vec![i16::MIN, 0, i16::MAX, 42], "sample values mismatch");
+
+        // Re-encode and assert byte-for-byte equality with committed fixture
+        let reencoded = encode(&frame);
+        assert_eq!(
+            reencoded, committed,
+            "re-encoded bytes differ from committed fixture — wire format has drifted"
+        );
+    }
+
+    #[test]
+    fn test_fixture_data_frame_empty_matches_committed() {
+        let path = format!("{}/data-frame-empty.bin", fixtures_dir());
+        let committed = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+
+        let frame = decode(&committed)
+            .unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
+
+        assert_eq!(frame.msg_type, MSG_TYPE_AUDIO_CAPTURE, "msgType mismatch");
+        assert_eq!(frame.sample_rate, 24000, "sampleRate mismatch");
+        assert!(!frame.is_final, "isFinal should be false");
+        assert!(frame.payload.is_empty(), "payload should be empty");
+
+        let reencoded = encode(&frame);
+        assert_eq!(
+            reencoded, committed,
+            "re-encoded bytes differ from committed fixture — wire format has drifted"
+        );
+    }
+
+    #[test]
+    fn test_fixture_sentinel_frame_matches_committed() {
+        let path = format!("{}/sentinel-frame.bin", fixtures_dir());
+        let committed = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+
+        let frame = decode(&committed)
+            .unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
+
+        assert_eq!(frame.msg_type, MSG_TYPE_AUDIO_CAPTURE, "msgType mismatch");
+        assert_eq!(frame.sample_rate, 24000, "sampleRate mismatch");
+        assert!(frame.is_final, "isFinal should be true");
+        assert!(frame.payload.is_empty(), "sentinel payload should be empty");
+
+        let reencoded = encode(&frame);
+        assert_eq!(
+            reencoded, committed,
+            "re-encoded bytes differ from committed fixture — wire format has drifted"
+        );
+    }
+
+    #[test]
+    fn test_fixture_data_frame_single_sample_matches_committed() {
+        let path = format!("{}/data-frame-single-sample.bin", fixtures_dir());
+        let committed = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+
+        let frame = decode(&committed)
+            .unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
+
+        assert_eq!(frame.msg_type, MSG_TYPE_AUDIO_CAPTURE, "msgType mismatch");
+        assert_eq!(frame.sample_rate, 24000, "sampleRate mismatch");
+        assert!(!frame.is_final, "isFinal should be false");
+        assert_eq!(frame.payload.len(), 2, "payloadLength should be 2 bytes for 1 sample");
+
+        let samples: Vec<i16> = frame
+            .payload
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(samples, vec![12345_i16], "sample value mismatch");
+
+        let reencoded = encode(&frame);
+        assert_eq!(
+            reencoded, committed,
+            "re-encoded bytes differ from committed fixture — wire format has drifted"
+        );
+    }
+
+    #[test]
+    fn test_fixture_metadata_json_matches_committed() {
+        let path = format!("{}/fallback-metadata.json", fixtures_dir());
+        let committed = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+
+        // Expected exact bytes from build_metadata_json() with fixed test values.
+        // This is the exact compact JSON format emitted by build_metadata_json() in agent_audio_sender.rs:
+        //   format!(r#"{{"type":"fallback_audio","session_id":"{}","recipient_class":"{}"}}"#, ...)
+        let expected = r#"{"type":"fallback_audio","session_id":"550e8400-e29b-41d4-a716-446655440000","recipient_class":"Tanker"}"#;
+
+        assert_eq!(
+            committed.trim(),
+            expected,
+            "fallback-metadata.json content differs from expected wire format"
+        );
+
+        // Also verify it parses as valid JSON with correct field values
+        let parsed: serde_json::Value =
+            serde_json::from_str(&committed).expect("fallback-metadata.json must be valid JSON");
+        assert_eq!(parsed["type"], "fallback_audio");
+        assert_eq!(parsed["session_id"], "550e8400-e29b-41d4-a716-446655440000");
+        assert_eq!(parsed["recipient_class"], "Tanker");
+    }
+
     #[test]
     fn test_json_tool_request_still_works_after_binary_audio() {
         // Regression test: Ensure JSON serialization unaffected by binary audio changes

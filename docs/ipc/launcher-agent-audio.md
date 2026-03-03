@@ -10,6 +10,8 @@ This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). Th
 
 - **PTT Start**: `contracts/ptt-start.schema.json`
 - **Audio Capture**: Binary frame layout (no JSON schema, see [Message Format](#message-format))
+- **Fallback Audio Metadata**: `contracts/fallback-audio.schema.json`
+- **Wire Contract Fixtures**: `contracts/fixtures/` — shared binary `.bin` fixtures + `manifest.json` consumed by both Rust and TS test suites to verify byte-for-byte codec agreement (see `contracts/fixtures/README.md`)
 
 ## Transport
 

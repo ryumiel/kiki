@@ -4,6 +4,7 @@ const Ajv2020 = require("ajv/dist/2020");
 
 const rootDir = path.resolve(__dirname, "../..");
 const contractsDir = path.join(rootDir, "contracts");
+const fixturesDir = path.join(contractsDir, "fixtures");
 
 const loadJson = (file) => JSON.parse(fs.readFileSync(path.join(contractsDir, file), "utf8"));
 
@@ -20,10 +21,62 @@ const validateFile = (schemaFile, dataFile) => {
   }
 };
 
+// Inline binary header decode: 6-byte header (no TS module import needed at CJS/ESM boundary)
+// Byte 0: msgType, Bytes 1-4: sampleRate LE uint32, Byte 5: isFinal flag (0x01 = true)
+const decodeBinaryHeader = (buf) => {
+  if (buf.length < 6) {
+    throw new Error(`Buffer too short: ${buf.length} bytes (minimum 6)`);
+  }
+  return {
+    msgType: buf[0],
+    sampleRate: buf.readUInt32LE(1),
+    isFinal: (buf[5] & 0x01) !== 0,
+    payloadLength: buf.length - 6,
+  };
+};
+
+const validateBinaryFixtures = () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(fixturesDir, "manifest.json"), "utf8"));
+  let count = 0;
+
+  for (const fixture of manifest.fixtures) {
+    const filePath = path.join(fixturesDir, fixture.file);
+    const bytes = fs.readFileSync(filePath);
+    const decoded = decodeBinaryHeader(bytes);
+    const exp = fixture.expected;
+
+    if (decoded.msgType !== exp.msgType) {
+      throw new Error(
+        `${fixture.file}: msgType mismatch — expected ${exp.msgType}, got ${decoded.msgType}`
+      );
+    }
+    if (decoded.sampleRate !== exp.sampleRate) {
+      throw new Error(
+        `${fixture.file}: sampleRate mismatch — expected ${exp.sampleRate}, got ${decoded.sampleRate}`
+      );
+    }
+    if (decoded.isFinal !== exp.isFinal) {
+      throw new Error(
+        `${fixture.file}: isFinal mismatch — expected ${exp.isFinal}, got ${decoded.isFinal}`
+      );
+    }
+    if (decoded.payloadLength !== exp.payloadLength) {
+      throw new Error(
+        `${fixture.file}: payloadLength mismatch — expected ${exp.payloadLength}, got ${decoded.payloadLength}`
+      );
+    }
+
+    count++;
+  }
+
+  console.log(`Binary fixture validation passed: ${count} fixtures`);
+};
+
 const run = () => {
   validateFile("intent-ux.schema.json", "intent-ux.json");
   validateFile("checklists.schema.json", "checklists.json");
   validateFile("fallback-audio.schema.json", "fallback-audio-example.json");
+  validateBinaryFixtures();
   console.log("Contract validation passed.");
 };
 
