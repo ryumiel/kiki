@@ -264,9 +264,9 @@ The cross-language fallback boundary — previously the highest-impact gap — w
 
 Remaining high-value work:
 
-1. Better disambiguation guidance when recipient resolution is ambiguous (candidates data exists but is not surfaced).
+1. ~~Better disambiguation guidance when recipient resolution is ambiguous~~ ✅ **Completed (2026-03-04).** `ambiguous_recipient` is now a first-class event kind with candidates surfaced end-to-end (overlay + HUD panel).
 2. ~~Cross-process integration testing at the Rust ↔ Agent Service boundary~~ ✅ **Completed (2026-03-03).** Shared golden binary fixtures in `contracts/fixtures/` now validate byte-for-byte wire format agreement between Rust and TS codecs (see `contracts/fixtures/README.md`).
 3. Graceful shutdown analysis (Vosk FFI resource freeing, circuit breaker state across restarts).
 4. Grammar size monitoring under high recipient counts.
 
-In short: both the Rust-side architecture and the cross-service fallback boundary are now well-tested, with shared binary fixtures ensuring wire format agreement across the Rust ↔ TS boundary. The remaining gaps are operational hardening (disambiguation UX, shutdown safety) and contract-first validation for other IPC boundaries.
+In short: both the Rust-side architecture and the cross-service fallback boundary are now well-tested, with shared binary fixtures ensuring wire format agreement across the Rust ↔ TS boundary. The remaining gaps are operational hardening (shutdown safety, grammar size monitoring) and contract-first validation for other IPC boundaries.
