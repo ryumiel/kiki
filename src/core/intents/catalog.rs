@@ -1170,7 +1170,7 @@ mod tests {
             .iter()
             .collect();
 
-        assert_eq!(jester_intents.len(), 22, "Jester.json should have 22 intents");
+        assert_eq!(jester_intents.len(), 22, "jester.json should have 22 intents");
 
         for intent in &jester_intents {
             assert!(

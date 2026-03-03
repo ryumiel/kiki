@@ -47,7 +47,7 @@ Example sequences (from `src/adapters/vaicom/jester/sequences.rs`):
 - `CM_CHAFF`: `[5, 1]`
 - `CM_FLARE`: `[5, 2]`
 
-Menu sequences are defined in `Jester.json` as JSON arrays (e.g., `"sequence": [2, 1]`) and loaded
+Menu sequences are defined in `jester.json` as JSON arrays (e.g., `"sequence": [2, 1]`) and loaded
 by `IntentCatalog` as `Vec<u8>`. The `JesterCommand::command_type()` method returns `CommandType::MenuSequence(&[u8])`
 for each command variant.
 
@@ -140,15 +140,15 @@ built from `IntentCatalog` at startup via `IntentMatcher::from_catalog(&catalog)
 `Vec<OwnedIntentPattern>` with `Vec<String>` phrases and keywords (no `&'static` references).
 
 The matching algorithm uses three confidence tiers:
-- **1.0 (exact phrase)**: Input exactly matches a phrase from `Jester.json`
+- **1.0 (exact phrase)**: Input exactly matches a phrase from `jester.json`
 - **0.9 (contained phrase)**: A catalog phrase is found within the input
-- **0.7 (keyword)**: A keyword from `Jester.json` matches within the input
+- **0.7 (keyword)**: A keyword from `jester.json` matches within the input
 
-Keywords are hand-curated in `Jester.json` (not auto-generated from phrase splitting) to avoid
+Keywords are hand-curated in `jester.json` (not auto-generated from phrase splitting) to avoid
 false positives from common short words like "be", "up", "way", "data".
 
 Adding a new intent requires:
-1. A `Jester.json` entry (id, phrases, keywords, command_type, execution data)
+1. A `jester.json` entry (id, phrases, keywords, command_type, execution data)
 2. A `JesterCommand` enum variant in `commands.rs`
 3. A `from_intent_id()` match arm in `commands.rs`
 

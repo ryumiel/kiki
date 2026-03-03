@@ -5,9 +5,9 @@
 
 ## Canonical intent definitions
 
-- Flight intents: [../../../intent_definitions/Flight.json](../../../intent_definitions/Flight.json)
-- Ground Crew intents: [../../../intent_definitions/GroundCrew.json](../../../intent_definitions/GroundCrew.json)
-- Jester intents: [../../../intent_definitions/Jester.json](../../../intent_definitions/Jester.json)
+- Flight intents: [../../../intent_definitions/flight.json](../../../intent_definitions/flight.json)
+- Ground Crew intents: [../../../intent_definitions/groundcrew.json](../../../intent_definitions/groundcrew.json)
+- Jester intents: [../../../intent_definitions/jester.json](../../../intent_definitions/jester.json)
 - JTAC intents: [../../../intent_definitions/jtac.json](../../../intent_definitions/jtac.json)
 
 ## Input model references

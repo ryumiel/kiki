@@ -297,8 +297,8 @@ This document is contract-first; exact field names can be finalized later, but t
     speakable address tokens appear in the grammar.
 
 - Intent definition files:
-  - `intent_definitions/GroundCrew.json` (or equivalent): ground crew intents only
-  - `intent_definitions/Jester.json`: cockpit AI intents
+  - `intent_definitions/groundcrew.json` (or equivalent): ground crew intents only
+  - `intent_definitions/jester.json`: cockpit AI intents
   - `intent_definitions/atc.json`: add per-intent allowed ATC roles
 
 ## Open questions

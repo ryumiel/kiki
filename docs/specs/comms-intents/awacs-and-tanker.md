@@ -6,7 +6,7 @@
 ## Canonical intent definitions
 
 - AWACS intents: [../../../intent_definitions/awacs.json](../../../intent_definitions/awacs.json)
-- Tanker intents: [../../../intent_definitions/Tanker.json](../../../intent_definitions/Tanker.json)
+- Tanker intents: [../../../intent_definitions/tanker.json](../../../intent_definitions/tanker.json)
 
 ## Runtime behavior references
 
