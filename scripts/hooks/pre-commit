@@ -21,6 +21,34 @@ fi
 # Run validators if relevant files are staged
 VALIDATION_FAILED=0
 
+# Case-sensitivity check: detect files where the working tree name differs
+# in case from the git index name. These pass on Windows (case-insensitive)
+# but break on Linux CI (case-sensitive).
+CASE_MISMATCHES=""
+for file in $STAGED_FILES; do
+  if [ ! -e "$file" ]; then
+    continue
+  fi
+  # Get the git-tracked name from the index
+  dir=$(dirname "$file")
+  base=$(basename "$file")
+  # Find actual filesystem name by listing the directory
+  if [ -d "$dir" ]; then
+    actual=$(ls -1 "$dir" 2>/dev/null | grep -ix "$base" | head -1)
+    if [ -n "$actual" ] && [ "$actual" != "$base" ]; then
+      CASE_MISMATCHES="${CASE_MISMATCHES}\n  git: ${dir}/${base} → disk: ${dir}/${actual}"
+    fi
+  fi
+done
+
+if [ -n "$CASE_MISMATCHES" ]; then
+  echo "❌ Case-sensitivity mismatch detected (will break Linux CI):"
+  echo -e "$CASE_MISMATCHES"
+  echo ""
+  echo "Fix with: git mv <git-name> <temp> && git mv <temp> <correct-name>"
+  VALIDATION_FAILED=1
+fi
+
 # Run cargo clippy if Rust files are staged
 if [ -n "$HAS_RUST" ]; then
   if ! cargo clippy --workspace -- -D warnings 2>/dev/null; then
