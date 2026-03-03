@@ -11,10 +11,12 @@ exclude_path = [
   "\\.pkg-config/"
 ]
 
-# Exclude external URLs that are unreliable or not in our control
+# Exclude unreliable external URLs and local non-document files
+# (local .json/.schema links are validated by validate-doc-paths.mjs)
 exclude = [
   "https://www\\.vaicompro\\.com/",
-  "https://docs\\.xai\\.com/"
+  "https://docs\\.xai\\.com/",
+  "\\.json$"
 ]
 
 # Accept these HTTP status codes
