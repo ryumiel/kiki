@@ -1,7 +1,7 @@
 # UX Overhaul Roadmap
 
 > **Date:** 2026-03-04
-> **Status:** Planned
+> **Status:** In Progress (Phase 0 complete)
 > **Target:** VR-first experience; architecture before features
 > **Source:** [ux-improvement-report.md](../design/ux-improvement-report.md),
 > [ux-improvement-report-addendum.md](../design/ux-improvement-report-addendum.md)
@@ -26,7 +26,7 @@
 
 | Phase | Name | Focus | Effort | Blocking |
 |-------|------|-------|--------|----------|
-| 0 | Correctness Fixes | Fix broken promises and lying UI | Small | Nothing |
+| 0 | Correctness Fixes | Fix broken promises and lying UI | Small | **Complete** |
 | 1A | Data Flow Core | Poll → push, state stores | Medium-Large | Phase 0 |
 | 1B | Persistence & UX Polish | Event log, save patterns, toasts, retry | Medium | 1.5 before 1.4; otherwise independent of 1A |
 | 2 | VR Overlay Polish | Style overrides, DND, animations, profiles | Medium-Large | 2.1/2.3 need only Phase 0; rest needs 1A |
@@ -51,11 +51,11 @@ Phase 0 ──┬──► Phase 1A ──┬──► Phase 2 (remaining) ─�
 
 ---
 
-## Phase 0 — Correctness Fixes
+## Phase 0 — Correctness Fixes (Complete)
 
 > Fix broken promises. No new features — just stop lying to the user.
 >
-> **Effort:** Small | **Impact:** High (trust)
+> **Effort:** Small | **Impact:** High (trust) | **Completed:** 2026-03-04
 
 ### 0.1 Fix DashboardView "Always OK" Core Service Bug
 

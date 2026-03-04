@@ -110,7 +110,7 @@ Design analysis: [`../design/ux-improvement-report.md`](../design/ux-improvement
 [`../design/ux-improvement-report-addendum.md`](../design/ux-improvement-report-addendum.md)
 
 **Phase summary:**
-- **Phase 0 — Correctness Fixes**: Fix lying dashboard status, hide broken style overrides UI, remove dead buttons, log channel drops, fix status pill states
+- **Phase 0 — Correctness Fixes** *(complete)*: Fixed dashboard status bug, hid broken style overrides UI, removed dead Preview Config button, added channel drop logging, added three-state status pills (waiting/ok/error)
 - **Phase 1A — Data Flow Core**: Poll→push (4 new event channels), zustand state stores
 - **Phase 1B — Persistence & UX Polish**: Backend session event log (stub), save standardization, error toasts, connection retry
 - **Phase 2 — VR Overlay Polish**: Wire style overrides, flight-phase DND, widget animations, overlay profiles, urgency-based opacity, overlay health check (2.1 and 2.3 can start after Phase 0)
@@ -188,6 +188,10 @@ precisely. Currently safe but imprecise; a hook point is already marked in
 (jarvis-vr, generic: `padding_px`, `bg_color`, `opacity`) and `StyleOverridesJson`
 (vr-compositor, per-widget: `subtitle_font_size`, `card_padding`) needs resolution before
 style overrides can be wired through.
+
+> **Partial mitigation (Phase 0.2):** The Advanced Styling UI that collected unused
+> `style_overrides` data has been hidden. The data model is preserved for Phase 2.1, which
+> wires `style_overrides` through `VrBridge::with_components()` and unhides the UI.
 
 ### SPSC Triple Buffer: Preview and OpenXR Layer Cannot Run Simultaneously
 
