@@ -106,3 +106,45 @@ export async function getHealth(): Promise<HealthResponse> {
 export async function getState(): Promise<UnifiedState> {
   return invoke<UnifiedState>("get_core_state");
 }
+
+/**
+ * A persisted session event from the JSONL event log.
+ *
+ * NOTE: Only ToolExecuted and Error events are persisted to JSONL.
+ * Voice, PTT, transcript, and agent-status data is available ONLY in the
+ * live useSessionStore ring buffer (current session only).
+ */
+export interface SessionEventRecord {
+  timestamp_ms: number;
+  kind: "ToolExecuted" | "Error";
+  /** ToolExecuted only */
+  intent?: string;
+  /** ToolExecuted only */
+  executed?: boolean;
+  /** ToolExecuted only — links to UX events by traceId */
+  trace_id?: string | null;
+  /** Error only */
+  message?: string;
+}
+
+/**
+ * Query persisted session events from the JSONL event log.
+ *
+ * @param filter  - Optional kind filter: "ToolExecuted" or "Error"
+ * @param search  - Optional case-insensitive text search (intent, message, trace_id)
+ * @param offset  - Pagination offset (default 0)
+ * @param limit   - Max events to return (default 100, capped at 500 server-side)
+ */
+export async function getSessionEvents(
+  filter?: string,
+  search?: string,
+  offset?: number,
+  limit?: number,
+): Promise<SessionEventRecord[]> {
+  return invoke<SessionEventRecord[]>("get_session_events", {
+    filter: filter ?? null,
+    search: search ?? null,
+    offset: offset ?? 0,
+    limit: limit ?? 100,
+  });
+}

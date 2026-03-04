@@ -1,19 +1,38 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { SettingsTab } from '../settings/SettingsTab';
 import { AudioPttTab } from '../audio/AudioPttTab';
+import { useUiStore } from '../../stores/uiStore';
 
 interface SettingsViewProps {
   onAgentRestart: () => Promise<void>;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ onAgentRestart }) => {
-  return (
-    <div className="tab-content settings-view">
-      <SettingsTab onAgentRestart={onAgentRestart} />
+  const settingsScrollTarget = useUiStore((s) => s.settingsScrollTarget);
+  const setSettingsScrollTarget = useUiStore((s) => s.setSettingsScrollTarget);
+  const containerRef = useRef<HTMLDivElement>(null);
 
-      <div style={{ marginTop: '2rem' }}>
+  useEffect(() => {
+    if (!settingsScrollTarget) return;
+    const el = document.getElementById(`settings-${settingsScrollTarget}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    setSettingsScrollTarget(null);
+  }, [settingsScrollTarget, setSettingsScrollTarget]);
+
+  return (
+    <div className="tab-content settings-view" ref={containerRef}>
+      <div id="settings-agent">
+        <SettingsTab onAgentRestart={onAgentRestart} />
+      </div>
+
+      <div id="settings-audio" style={{ marginTop: '2rem' }}>
         <AudioPttTab />
       </div>
+
+      {/* PTT section anchor — AudioPttTab renders both audio and PTT controls */}
+      <div id="settings-ptt" style={{ marginTop: 0 }} />
     </div>
   );
 };

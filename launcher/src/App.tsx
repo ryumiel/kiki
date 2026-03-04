@@ -16,6 +16,9 @@ import { VoiceHudView } from "./components/views/VoiceHudView";
 import { RadioPanelView } from "./components/views/RadioPanelView";
 import { ActionFeedbackView } from "./components/views/ActionFeedbackView";
 import { SystemHealthView } from "./components/views/SystemHealthView";
+import { LaunchReadinessView } from "./components/views/LaunchReadinessView";
+import { SessionTimelineView } from "./components/views/SessionTimelineView";
+import { CallabilityView } from "./components/views/CallabilityView";
 import { useWorldStore } from "./stores/worldStore";
 import { useSessionStore } from "./stores/sessionStore";
 import { useUiStore } from "./stores/uiStore";
@@ -112,6 +115,9 @@ function App() {
       {activeTab === "radio-panel" && <RadioPanelView />}
       {activeTab === "action-feedback" && <ActionFeedbackView />}
       {activeTab === "system-health" && <SystemHealthView />}
+      {activeTab === "launch-readiness" && <LaunchReadinessView />}
+      {activeTab === "session-timeline" && <SessionTimelineView />}
+      {activeTab === "callability" && <CallabilityView />}
       {activeTab === "intents" && <IntentTestingTab />}
 
       <ToastContainer />

@@ -1,5 +1,17 @@
 import { test, expect } from '../fixtures';
 
+/** Expand the Monitor & Debug sidebar section if it is collapsed. */
+async function expandMonitorSection(tauriPage: import('@playwright/test').Page) {
+  const monitorHeader = tauriPage.locator('.sidebar-section-collapsible');
+  if (await monitorHeader.count() > 0) {
+    const isExpanded = await monitorHeader.getAttribute('aria-expanded');
+    if (isExpanded === 'false') {
+      await monitorHeader.click();
+      await tauriPage.waitForTimeout(100);
+    }
+  }
+}
+
 /**
  * Dismiss any open modal and navigate to a clean tab state.
  * The tauriPage fixture reuses a singleton page across all tests,
@@ -21,11 +33,14 @@ test.describe('Debug Overlay Crash Regression', () => {
   });
 
   test('full tab navigation cycle without crash', async ({ tauriPage }) => {
+    await expandMonitorSection(tauriPage);
     const tabs = ['Dashboard', 'Settings', 'Comms & Transcripts', 'Telemetry'];
     for (const tab of tabs) {
+      await expandMonitorSection(tauriPage);
       await tauriPage.getByRole('button', { name: tab }).click();
       await expect(tauriPage.locator('h2').first()).toBeVisible({ timeout: 3000 });
     }
+    await expandMonitorSection(tauriPage);
     await tauriPage.getByRole('button', { name: 'Dashboard' }).click();
     await expect(tauriPage.getByRole('heading', { name: 'System Status' })).toBeVisible();
   });
@@ -34,6 +49,7 @@ test.describe('Debug Overlay Crash Regression', () => {
 test.describe('State Viewer Modal', () => {
   test.beforeEach(async ({ tauriPage }) => {
     await resetPageState(tauriPage);
+    await expandMonitorSection(tauriPage);
     await tauriPage.getByRole('button', { name: 'Telemetry' }).click();
   });
 
@@ -97,6 +113,7 @@ test.describe('State Viewer Modal', () => {
 test.describe('Copy JSON', () => {
   test('Copy JSON button shows Copied feedback', async ({ tauriPage }) => {
     await resetPageState(tauriPage);
+    await expandMonitorSection(tauriPage);
     await tauriPage.getByRole('button', { name: 'Telemetry' }).click();
     const copyBtn = tauriPage.getByRole('button', { name: 'Copy JSON' });
     const isVisible = await copyBtn.isVisible();

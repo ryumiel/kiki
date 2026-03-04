@@ -1,7 +1,20 @@
 import { test, expect } from '../fixtures';
 
+/** Expand the Monitor & Debug sidebar section if it is collapsed. */
+async function expandMonitorSection(tauriPage: import('@playwright/test').Page) {
+  const monitorHeader = tauriPage.locator('.sidebar-section-collapsible');
+  if (await monitorHeader.count() > 0) {
+    const isExpanded = await monitorHeader.getAttribute('aria-expanded');
+    if (isExpanded === 'false') {
+      await monitorHeader.click();
+      await tauriPage.waitForTimeout(100);
+    }
+  }
+}
+
 test.describe('Jarvis Launcher - Services Control', () => {
   test.beforeEach(async ({ tauriPage }) => {
+    await expandMonitorSection(tauriPage);
     const dashboardButton = tauriPage.getByRole('button', { name: 'Dashboard' });
     await dashboardButton.click();
   });

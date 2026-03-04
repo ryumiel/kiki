@@ -1,0 +1,225 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { LaunchReadinessView } from "../components/views/LaunchReadinessView";
+import { useWorldStore } from "../stores/worldStore";
+import { useUiStore } from "../stores/uiStore";
+import type { UnifiedState } from "../core/coreApi";
+import type { AudioHealthPayload } from "../stores/types";
+
+// Mock Tauri window API
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ hide: vi.fn(), minimize: vi.fn() }),
+}));
+
+// Mock VR API (unavailable in tests)
+vi.mock("../core/vrApi", () => ({
+  getVrHealth: vi.fn().mockRejectedValue(new Error("VR unavailable")),
+}));
+
+// Mock audio API
+vi.mock("../core/audioApi", () => ({
+  startAudioCapture: vi.fn().mockResolvedValue(undefined),
+  stopAudioCapture: vi.fn().mockResolvedValue(undefined),
+}));
+
+function makeState(overrides: Partial<UnifiedState> = {}): UnifiedState {
+  return {
+    version: "1.0",
+    revision: 1,
+    status: {
+      dcsBios: { connected: false, stale: false, epoch: 0 },
+      vaicomState: { connected: false, stale: false, epoch: 0 },
+      vaicomEvents: { connected: false, stale: false, epoch: 0 },
+      dcsLua: { connected: false, stale: false, epoch: 0 },
+      agent: { connected: false, stale: false, epoch: 0 },
+    },
+    snapshot: { kinematics: {}, phase: "startup", phase_confidence: 0 },
+    audio: undefined,
+    engine: {},
+    fuel: {},
+    controls: {},
+    systems: {},
+    warnings: {},
+    armament: {},
+    identity: {},
+    power_state: {},
+    ...overrides,
+  };
+}
+
+function makeAudioHealth(overrides: Partial<AudioHealthPayload> = {}): AudioHealthPayload {
+  return {
+    is_running: false,
+    is_ptt_active: false,
+    device_name: null,
+    rms_level: 0,
+    capture_active: false,
+    dropped_drain_chunks: 0,
+    dropped_drain_chunks_16k: 0,
+    error_flag: false,
+    last_error: null,
+    ...overrides,
+  };
+}
+
+function setup(coreState: UnifiedState | null = null, audioHealth: AudioHealthPayload | null = null) {
+  useWorldStore.setState({
+    coreState,
+    coreConnected: coreState !== null,
+    processStatus: [],
+    pttState: null,
+    audioHealth,
+  });
+  useUiStore.setState({
+    settingsScrollTarget: null,
+    activeTab: "launch-readiness",
+  });
+}
+
+beforeEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("LaunchReadinessView — rendering", () => {
+  it("renders loading state when no data", () => {
+    setup(null, null);
+    render(<LaunchReadinessView />);
+    expect(screen.getByText("Waiting for data...")).toBeDefined();
+  });
+
+  it("renders all checks when coreState present", () => {
+    setup(makeState(), makeAudioHealth());
+    render(<LaunchReadinessView />);
+    expect(screen.getByText("Core API")).toBeDefined();
+    expect(screen.getByText("Audio Capture")).toBeDefined();
+    expect(screen.getByText("PTT Bindings")).toBeDefined();
+  });
+
+  it("shows 'All Systems Go' when all checks pass", () => {
+    setup(
+      makeState({
+        status: {
+          dcsBios: { connected: true, stale: false, epoch: 0 },
+          vaicomState: { connected: true, stale: false, epoch: 0 },
+          vaicomEvents: { connected: true, stale: false, epoch: 0 },
+          dcsLua: { connected: true, stale: false, epoch: 0 },
+          agent: { connected: true, stale: false, epoch: 0 },
+        },
+      }),
+      makeAudioHealth({ is_running: true, capture_active: true, rms_level: 0.5 })
+    );
+    useWorldStore.setState({
+      pttState: { bindings: { TX1: "Space", TX2: null, TX3: null, TX4: null } } as any,
+    });
+    render(<LaunchReadinessView />);
+    expect(screen.getByText("All Systems Go")).toBeDefined();
+  });
+
+  it("shows failure count when checks fail", () => {
+    setup(makeState(), makeAudioHealth());
+    render(<LaunchReadinessView />);
+    const summary = screen.getByText(/issue.*detected/);
+    expect(summary).toBeDefined();
+  });
+});
+
+describe("LaunchReadinessView — Go Fly button", () => {
+  it("Go Fly button is hidden when not allOk", () => {
+    setup(makeState(), makeAudioHealth());
+    render(<LaunchReadinessView />);
+    expect(screen.queryByText(/Go Fly/)).toBeNull();
+  });
+
+  it("Go Fly button appears when allOk", () => {
+    setup(
+      makeState({
+        status: {
+          dcsBios: { connected: true, stale: false, epoch: 0 },
+          vaicomState: { connected: true, stale: false, epoch: 0 },
+          vaicomEvents: { connected: true, stale: false, epoch: 0 },
+          dcsLua: { connected: true, stale: false, epoch: 0 },
+          agent: { connected: true, stale: false, epoch: 0 },
+        },
+      }),
+      makeAudioHealth({ is_running: true, capture_active: true, rms_level: 0.5 })
+    );
+    useWorldStore.setState({
+      pttState: { bindings: { TX1: "Space", TX2: null, TX3: null, TX4: null } } as any,
+    });
+    render(<LaunchReadinessView />);
+    expect(screen.getByText(/Go Fly/)).toBeDefined();
+  });
+});
+
+describe("LaunchReadinessView — click handlers (deep-link)", () => {
+  it("clicking Audio Capture navigates to settings with audio scroll target", () => {
+    const setActiveTab = vi.fn();
+    const setSettingsScrollTarget = vi.fn();
+    useUiStore.setState({ setActiveTab, setSettingsScrollTarget });
+    setup(makeState(), makeAudioHealth());
+    render(<LaunchReadinessView />);
+    const audioCapture = screen.getByText("Audio Capture").closest(".launch-readiness-check-item");
+    expect(audioCapture).toBeDefined();
+    fireEvent.click(audioCapture!);
+    expect(setSettingsScrollTarget).toHaveBeenCalledWith("audio");
+    expect(setActiveTab).toHaveBeenCalledWith("settings");
+  });
+
+  it("clicking PTT Bindings navigates to settings with ptt scroll target", () => {
+    const setActiveTab = vi.fn();
+    const setSettingsScrollTarget = vi.fn();
+    useUiStore.setState({ setActiveTab, setSettingsScrollTarget });
+    setup(makeState(), makeAudioHealth());
+    render(<LaunchReadinessView />);
+    const pttItem = screen.getByText("PTT Bindings").closest(".launch-readiness-check-item");
+    expect(pttItem).toBeDefined();
+    fireEvent.click(pttItem!);
+    expect(setSettingsScrollTarget).toHaveBeenCalledWith("ptt");
+    expect(setActiveTab).toHaveBeenCalledWith("settings");
+  });
+
+  it("clicking DCS-BIOS navigates to telemetry tab", () => {
+    const setActiveTab = vi.fn();
+    useUiStore.setState({ setActiveTab });
+    setup(makeState(), makeAudioHealth());
+    render(<LaunchReadinessView />);
+    const dcsItem = screen.getByText("DCS-BIOS").closest(".launch-readiness-check-item");
+    fireEvent.click(dcsItem!);
+    expect(setActiveTab).toHaveBeenCalledWith("telemetry");
+  });
+});
+
+describe("LaunchReadinessView — mic test button", () => {
+  it("renders Test Mic button", () => {
+    setup(makeState(), makeAudioHealth());
+    render(<LaunchReadinessView />);
+    expect(screen.getByText("Test Mic")).toBeDefined();
+  });
+
+  it("shows recording indicator when mic test active", async () => {
+    setup(makeState(), makeAudioHealth());
+    render(<LaunchReadinessView />);
+    const btn = screen.getByText("Test Mic");
+    fireEvent.click(btn);
+    expect(screen.getByText(/Recording/)).toBeDefined();
+  });
+});
+
+describe("SettingsView — scroll-to behavior", () => {
+  it("scrolls to settings section when settingsScrollTarget is set", async () => {
+    // Mock getElementById
+    const mockEl = { scrollIntoView: vi.fn() };
+    const getSpy = vi.spyOn(document, "getElementById").mockReturnValue(mockEl as any);
+
+    const { SettingsView } = await import("../components/views/SettingsView");
+    useUiStore.setState({ settingsScrollTarget: "audio" });
+
+    render(<SettingsView onAgentRestart={async () => {}} />);
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(getSpy).toHaveBeenCalledWith("settings-audio");
+    expect(mockEl.scrollIntoView).toHaveBeenCalled();
+    getSpy.mockRestore();
+  });
+});

@@ -1,12 +1,28 @@
 import { test, expect } from '../fixtures';
 
+/** Expand the Monitor & Debug sidebar section if it is collapsed. */
+async function expandMonitorSection(tauriPage: import('@playwright/test').Page) {
+  const monitorHeader = tauriPage.locator('.sidebar-section-collapsible');
+  if (await monitorHeader.count() > 0) {
+    const isExpanded = await monitorHeader.getAttribute('aria-expanded');
+    if (isExpanded === 'false') {
+      await monitorHeader.click();
+      await tauriPage.waitForTimeout(100);
+    }
+  }
+}
+
 test.describe('Jarvis Launcher - Tab Navigation', () => {
-  test('should display the Dashboard tab by default', async ({ tauriPage }) => {
+  test('should navigate to Launch Readiness tab', async ({ tauriPage }) => {
+    const launchTab = tauriPage.locator('.sidebar-nav button', { hasText: 'Launch Readiness' });
+    await launchTab.click();
+    await expect(launchTab).toHaveClass(/active/);
+  });
+
+  test('should navigate to Dashboard tab (Monitor section)', async ({ tauriPage }) => {
+    await expandMonitorSection(tauriPage);
     const dashboardTab = tauriPage.locator('.sidebar-nav button', { hasText: 'Dashboard' });
     await dashboardTab.click();
-
-    const header = tauriPage.locator('h1');
-    await expect(header).toHaveText('Jarvis');
 
     const systemStatusHeader = tauriPage.locator('h2', { hasText: 'System Status' });
     await expect(systemStatusHeader).toBeVisible();
@@ -35,6 +51,7 @@ test.describe('Jarvis Launcher - Tab Navigation', () => {
   });
 
   test('should navigate to Telemetry tab', async ({ tauriPage }) => {
+    await expandMonitorSection(tauriPage);
     const telemetryButton = tauriPage.getByRole('button', { name: 'Telemetry' });
     await telemetryButton.click();
 
@@ -44,14 +61,11 @@ test.describe('Jarvis Launcher - Tab Navigation', () => {
     await expect(telemetryButton).toHaveClass(/active/);
   });
 
-  test('should return to Dashboard tab', async ({ tauriPage }) => {
-    const dashboardButton = tauriPage.getByRole('button', { name: 'Dashboard' });
-    await dashboardButton.click();
+  test('should return to Launch Readiness tab', async ({ tauriPage }) => {
+    const launchButton = tauriPage.getByRole('button', { name: 'Launch Readiness' });
+    await launchButton.click();
 
-    const systemStatusHeader = tauriPage.locator('h2', { hasText: 'System Status' });
-    await expect(systemStatusHeader).toBeVisible();
-
-    await expect(dashboardButton).toHaveClass(/active/);
+    await expect(launchButton).toHaveClass(/active/);
   });
 
   test('should display version tag', async ({ tauriPage }) => {

@@ -22,6 +22,7 @@ export interface UiState {
   stateViewerData: Record<string, unknown> | null;
   copyFeedback: string;
   devPttOverrides: Record<PttTxSlot, boolean>;
+  settingsScrollTarget: string | null;
 
   // Actions
   setActiveTab: (tab: ViewTab) => void;
@@ -30,12 +31,13 @@ export interface UiState {
   setStateViewerOpen: (open: boolean) => void;
   setStateViewerData: (data: Record<string, unknown> | null) => void;
   setCopyFeedback: (msg: string) => void;
+  setSettingsScrollTarget: (target: string | null) => void;
   toggleDevPtt: (channel: PttTxSlot) => Promise<void>;
   initialize: () => Promise<void>;
 }
 
 export const useUiStore = create<UiState>((set, get) => ({
-  activeTab: "dashboard",
+  activeTab: "launch-readiness",
   loading: true,
   inputDevices: [],
   selectedDevice: null,
@@ -47,6 +49,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   stateViewerData: null,
   copyFeedback: "Copy JSON",
   devPttOverrides: { TX1: false, TX2: false, TX3: false, TX4: false },
+  settingsScrollTarget: null,
 
   setActiveTab: (tab: ViewTab) => set({ activeTab: tab }),
   setSelectedDevice: (id) => set({ selectedDevice: id }),
@@ -54,6 +57,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   setStateViewerOpen: (open) => set({ stateViewerOpen: open }),
   setStateViewerData: (data) => set({ stateViewerData: data }),
   setCopyFeedback: (msg) => set({ copyFeedback: msg }),
+  setSettingsScrollTarget: (target) => set({ settingsScrollTarget: target }),
 
   toggleDevPtt: async (channel) => {
     const current = get().devPttOverrides[channel];

@@ -330,6 +330,7 @@ fn main() {
             env_config::set_env_value,
             env_config::get_all_env_values,
             env_config::get_all_config_keys,
+            commands::session_events::get_session_events,
             commands::test_recognition::list_recipient_classes,
             commands::test_recognition::list_intents_for_class,
             commands::test_recognition::list_capabilities,

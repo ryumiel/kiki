@@ -1,7 +1,7 @@
 # UX Overhaul Roadmap
 
 > **Date:** 2026-03-05
-> **Status:** In Progress (Phases 0, 1A, 1B, 2, 3 complete)
+> **Status:** In Progress (Phases 0, 1A, 1B, 2, 3, 4 complete)
 > **Target:** VR-first experience; architecture before features
 > **Source:** [ux-improvement-report.md](../design/ux-improvement-report.md),
 > [ux-improvement-report-addendum.md](../design/ux-improvement-report-addendum.md)
@@ -31,7 +31,7 @@
 | 1B | Persistence & UX Polish | Event log, save patterns, toasts, retry | Medium | **Complete** |
 | 2 | VR Overlay Polish | Style overrides, DND, animations, profiles | Medium-Large | **Complete** |
 | 3 | VR Overlay Expansion | Audio earcons, accessibility, widget extensibility | Medium-Large | **Complete** |
-| 4 | Desktop Reorganization | Sidebar, launch readiness, timeline | Medium | Phase 1A |
+| 4 | Desktop Reorganization | Sidebar, launch readiness, timeline | Medium | **Complete** |
 | 5 | Long-Term Architecture | Headless core, multi-consumer SHM | Large | Phase 2 |
 
 Phase 1A and 1B can run in parallel. Phases 2 and 4 can run in parallel after Phase 1A.
@@ -422,11 +422,11 @@ renderer, bridge, and layout engine.
 
 ---
 
-## Phase 4 — Desktop Reorganization
+## Phase 4 — Desktop Reorganization (Complete)
 
 > Improve the desktop experience for settings and debugging. Lower priority than VR.
 >
-> **Effort:** Medium | **Impact:** Medium (desktop is secondary)
+> **Effort:** Medium | **Impact:** Medium (desktop is secondary) | **Completed:** 2026-03-05
 
 ### 4.1 Sidebar Grouping with Section Headers
 
