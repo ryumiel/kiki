@@ -1,14 +1,13 @@
 import React, { useRef } from 'react';
-import { UnifiedState } from '../../core/coreApi';
+import { useWorldStore } from '../../stores/worldStore';
+import { useUiStore } from '../../stores/uiStore';
 
-interface GlobalHeaderProps {
-  appVersion: string;
-  appMode: string;
-  coreConnected: boolean;
-  coreState: UnifiedState | null;
-}
+export const GlobalHeader: React.FC = () => {
+  const coreState = useWorldStore((s) => s.coreState);
+  const coreConnected = useWorldStore((s) => s.coreConnected);
+  const appVersion = useUiStore((s) => s.appVersion);
+  const appMode = useUiStore((s) => s.appMode);
 
-export const GlobalHeader: React.FC<GlobalHeaderProps> = ({ appVersion, appMode, coreConnected, coreState }) => {
   const dcsConnected = coreState?.status?.dcsBios?.connected ?? false;
   const vaicomConnected = coreState?.status?.vaicomState?.connected ?? false;
   const agentConnected = coreState?.status?.agent?.connected ?? false;

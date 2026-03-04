@@ -1,40 +1,29 @@
 import React, { useState, useEffect } from 'react';
-import { LogMessage } from '../../lib/transcript-dedup';
 import type { PttTxSlot, PttSlotInfo } from '../../core/pttApi';
 import * as pttApi from '../../core/pttApi';
+import { useSessionStore } from '../../stores/sessionStore';
+import { useWorldStore } from '../../stores/worldStore';
+import { useUiStore } from '../../stores/uiStore';
 
-interface TranscriptViewProps {
-  messages: LogMessage[];
-  agentConnected: boolean;
-  agentStatus: "idle" | "listening" | "processing" | "responding";
-  devPttOverrides: Record<PttTxSlot, boolean>;
-  toggleDevPtt: (channel: PttTxSlot) => Promise<void>;
-}
-
-export const TranscriptView: React.FC<TranscriptViewProps> = ({
-  messages,
-  agentConnected,
-  agentStatus,
-  devPttOverrides,
-  toggleDevPtt
-}) => {
+export const TranscriptView: React.FC = () => {
+  const messages = useSessionStore((s) => s.messages);
+  const agentStatus = useSessionStore((s) => s.agentStatus);
+  const coreState = useWorldStore((s) => s.coreState);
+  const agentConnected = coreState?.status?.agent?.connected ?? false;
+  const devPttOverrides = useUiStore((s) => s.devPttOverrides);
+  const toggleDevPtt = useUiStore((s) => s.toggleDevPtt);
   const [showDevControls, setShowDevControls] = useState(false);
   const [slotInfos, setSlotInfos] = useState<PttSlotInfo[]>([]);
   const pttChannels: PttTxSlot[] = ["TX1", "TX2", "TX3", "TX4"];
 
-  // Poll slot info when dev controls are visible
+  // Fetch slot info once when dev controls become visible
   useEffect(() => {
     if (!showDevControls) return;
     let cancelled = false;
-    const poll = async () => {
-      try {
-        const infos = await pttApi.getPttSlotInfo();
-        if (!cancelled) setSlotInfos(infos);
-      } catch (e) { console.error('get_ptt_slot_info failed:', e); }
-    };
-    poll();
-    const id = setInterval(poll, 2000);
-    return () => { cancelled = true; clearInterval(id); };
+    pttApi.getPttSlotInfo()
+      .then((infos) => { if (!cancelled) setSlotInfos(infos); })
+      .catch((e) => console.error('get_ptt_slot_info failed:', e));
+    return () => { cancelled = true; };
   }, [showDevControls]);
 
   return (

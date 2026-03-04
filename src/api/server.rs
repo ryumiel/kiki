@@ -39,68 +39,68 @@ struct HttpServerState {
     started_at: Arc<Instant>,
 }
 
-#[derive(Debug, Serialize)]
-struct SourceStatusResponse {
-    connected: bool,
-    stale: bool,
-    epoch: u64,
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceStatusResponse {
+    pub connected: bool,
+    pub stale: bool,
+    pub epoch: u64,
 }
 
-#[derive(Debug, Serialize)]
-struct CommsRadioResponse {
-    name: String,
-    frequency_mhz: f64,
-    modulation: Option<String>,
-    volume: Option<f64>,
-    guard: Option<bool>,
+#[derive(Debug, Clone, Serialize)]
+pub struct CommsRadioResponse {
+    pub name: String,
+    pub frequency_mhz: f64,
+    pub modulation: Option<String>,
+    pub volume: Option<f64>,
+    pub guard: Option<bool>,
 }
 
-#[derive(Debug, Serialize)]
-struct CommsResponseData {
-    mission: serde_json::Value,
-    player: serde_json::Value,
-    radios: Vec<CommsRadioResponse>,
-    recipients: serde_json::Value,
+#[derive(Debug, Clone, Serialize)]
+pub struct CommsResponseData {
+    pub mission: serde_json::Value,
+    pub player: serde_json::Value,
+    pub radios: Vec<CommsRadioResponse>,
+    pub recipients: serde_json::Value,
 }
 
-#[derive(Debug, Serialize)]
-struct SnapshotResponse {
-    kinematics: serde_json::Value,
-    phase: String,
-    phase_confidence: f64,
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapshotResponse {
+    pub kinematics: serde_json::Value,
+    pub phase: String,
+    pub phase_confidence: f64,
 }
 
-#[derive(Debug, Serialize)]
-struct StatusResponse {
+#[derive(Debug, Clone, Serialize)]
+pub struct StatusResponse {
     #[serde(rename = "dcsBios")]
-    dcs_bios: SourceStatusResponse,
+    pub dcs_bios: SourceStatusResponse,
     #[serde(rename = "vaicomState")]
-    vaicom_state: SourceStatusResponse,
+    pub vaicom_state: SourceStatusResponse,
     #[serde(rename = "vaicomEvents")]
-    vaicom_events: SourceStatusResponse,
+    pub vaicom_events: SourceStatusResponse,
     #[serde(rename = "dcsLua")]
-    dcs_lua: SourceStatusResponse,
-    agent: SourceStatusResponse,
+    pub dcs_lua: SourceStatusResponse,
+    pub agent: SourceStatusResponse,
 }
 
-#[derive(Debug, Serialize)]
-struct UnifiedStateResponse {
-    version: String,
-    revision: u64,
-    status: StatusResponse,
-    snapshot: SnapshotResponse,
+#[derive(Debug, Clone, Serialize)]
+pub struct UnifiedStateResponse {
+    pub version: String,
+    pub revision: u64,
+    pub status: StatusResponse,
+    pub snapshot: SnapshotResponse,
     #[serde(skip_serializing_if = "Option::is_none")]
-    comms: Option<CommsResponseData>,
+    pub comms: Option<CommsResponseData>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    audio: Option<AudioHealthSnapshot>,
-    engine: serde_json::Value,
-    fuel: serde_json::Value,
-    controls: serde_json::Value,
-    systems: serde_json::Value,
-    warnings: serde_json::Value,
-    armament: serde_json::Value,
-    identity: serde_json::Value,
-    power_state: serde_json::Value,
+    pub audio: Option<AudioHealthSnapshot>,
+    pub engine: serde_json::Value,
+    pub fuel: serde_json::Value,
+    pub controls: serde_json::Value,
+    pub systems: serde_json::Value,
+    pub warnings: serde_json::Value,
+    pub armament: serde_json::Value,
+    pub identity: serde_json::Value,
+    pub power_state: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -200,13 +200,12 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {
     Json(build_unified_state(&world_model, agent_connected, None))
 }
 
-/// Build the full unified state response as a JSON value.
+/// Build the full unified state response as a typed struct.
 ///
-/// Shared by both the HTTP `/v1/state` handler and the Tauri IPC command.
-/// Pass `Some(snapshot)` from the Tauri command side where `AudioCapture` is
-/// accessible; the HTTP handler passes `None` (audio capture runs in the
-/// desktop process, not the core HTTP server process).
-pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool, audio: Option<AudioHealthSnapshot>) -> Value {
+/// Shared by `build_unified_state()` (HTTP path) and the Tauri event watcher.
+/// Pass `Some(snapshot)` from the Tauri side where `AudioCapture` is
+/// accessible; the HTTP handler passes `None`.
+pub fn build_unified_state_typed(world_model: &WorldModel, agent_connected: bool, audio: Option<AudioHealthSnapshot>) -> UnifiedStateResponse {
     let snapshot = &world_model.snapshot_v2;
     let revision = world_model.revision;
 
@@ -245,7 +244,7 @@ pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool, audi
         recipients: serde_json::to_value(&c.recipients).unwrap_or(json!({})),
     });
 
-    let response = UnifiedStateResponse {
+    UnifiedStateResponse {
         version: CONTRACT_VERSION.to_string(),
         revision,
         status,
@@ -260,9 +259,17 @@ pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool, audi
         armament: serde_json::to_value(&snapshot.armament).unwrap_or_default(),
         identity: serde_json::to_value(&snapshot.identity).unwrap_or_default(),
         power_state: serde_json::to_value(&snapshot.power_state).unwrap_or_default(),
-    };
+    }
+}
 
-    serde_json::to_value(&response).unwrap_or_default()
+/// Build the full unified state response as a JSON value.
+///
+/// Shared by both the HTTP `/v1/state` handler and the Tauri IPC command.
+/// Pass `Some(snapshot)` from the Tauri command side where `AudioCapture` is
+/// accessible; the HTTP handler passes `None` (audio capture runs in the
+/// desktop process, not the core HTTP server process).
+pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool, audio: Option<AudioHealthSnapshot>) -> Value {
+    serde_json::to_value(build_unified_state_typed(world_model, agent_connected, audio)).unwrap_or_default()
 }
 
 async fn stream_handler(

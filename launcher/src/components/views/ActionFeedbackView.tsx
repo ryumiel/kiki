@@ -3,12 +3,8 @@ import type {
   ToolDispatchedEvent,
   ToolCompletedEvent,
   ToolBlockedEvent,
-  UxEvent,
 } from "../../types/ux-events";
-
-interface ActionFeedbackViewProps {
-  uxEvents: UxEvent[];
-}
+import { useSessionStore } from "../../stores/sessionStore";
 
 const MAX_ENTRIES = 50;
 
@@ -69,7 +65,8 @@ function actionReducer(state: ActionState, action: ActionAction): ActionState {
  * View C: Action Feedback — correlates ToolDispatched/Completed/Blocked events
  * by traceId with timing display and status indicators.
  */
-export const ActionFeedbackView: React.FC<ActionFeedbackViewProps> = ({ uxEvents }) => {
+export const ActionFeedbackView: React.FC = () => {
+  const uxEvents = useSessionStore((s) => s.uxEvents);
   const [actions, dispatch] = useReducer(actionReducer, []);
   const lastObservedAt = useRef<string>("");
 

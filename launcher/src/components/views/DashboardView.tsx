@@ -1,25 +1,16 @@
 import React from 'react';
-import { UnifiedState } from '../../core/coreApi';
 import { asRecord } from '../../lib/state-viewer-utils';
-import { LogMessage } from '../../lib/transcript-dedup';
-import type { ProcessStatus } from '../../core/processApi';
+import { getNextMsgId } from '../../lib/transcript-dedup';
 import * as processApi from '../../core/processApi';
+import { useWorldStore } from '../../stores/worldStore';
+import { useSessionStore } from '../../stores/sessionStore';
 
-interface DashboardViewProps {
-  coreState: UnifiedState | null;
-  coreConnected: boolean;
-  processStatus: ProcessStatus[];
-  setMessages: React.Dispatch<React.SetStateAction<LogMessage[]>>;
-  getNextMsgId: () => number;
-}
+export const DashboardView: React.FC = () => {
+  const coreState = useWorldStore((s) => s.coreState);
+  const coreConnected = useWorldStore((s) => s.coreConnected);
+  const processStatus = useWorldStore((s) => s.processStatus);
+  const addMessage = useSessionStore((s) => s.addMessage);
 
-export const DashboardView: React.FC<DashboardViewProps> = ({
-  coreState,
-  coreConnected,
-  processStatus,
-  setMessages,
-  getNextMsgId
-}) => {
   const dcsConnected = coreState?.status?.dcsBios?.connected ?? false;
   const vaicomConnected = coreState?.status?.vaicomState?.connected ?? false;
   const dcsStatusLabel = coreConnected ? (dcsConnected ? "Connected" : "Disconnected") : "Unknown";
@@ -170,17 +161,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     await processApi.startAgent();
                   } catch (e) {
                     console.error("Failed to start agent:", e);
-                    setMessages(prev => {
-                      const msg: LogMessage = {
-                        id: getNextMsgId(),
-                        timestamp: Date.now(),
-                        speaker: "System",
-                        text: `Agent start failed: ${e}`,
-                        isFinal: true,
-                      };
-                      const updated = [...prev, msg];
-                      if (updated.length > 100) updated.shift();
-                      return updated;
+                    addMessage({
+                      id: getNextMsgId(),
+                      timestamp: Date.now(),
+                      speaker: "System",
+                      text: `Agent start failed: ${e}`,
+                      isFinal: true,
                     });
                   }
                 }}

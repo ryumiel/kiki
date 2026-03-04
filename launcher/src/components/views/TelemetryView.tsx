@@ -1,21 +1,19 @@
 import React from 'react';
-import { UnifiedState } from '../../core/coreApi';
+import { useWorldStore } from '../../stores/worldStore';
 
 interface TelemetryViewProps {
-  coreState: UnifiedState | null;
-  coreConnected: boolean;
   openStateViewer: () => void;
   copyStateToClipboard: () => void;
   copyFeedback: string;
 }
 
 export const TelemetryView: React.FC<TelemetryViewProps> = ({
-  coreState,
-  coreConnected,
   openStateViewer,
   copyStateToClipboard,
   copyFeedback
 }) => {
+  const coreState = useWorldStore((s) => s.coreState);
+  const coreConnected = useWorldStore((s) => s.coreConnected);
   return (
     <div className="tab-content status-tab">
       <div className="panel state-panel">

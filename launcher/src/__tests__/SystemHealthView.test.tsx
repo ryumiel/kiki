@@ -1,39 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, cleanup } from "@testing-library/react";
+import { describe, it, expect, beforeEach } from "vitest";
+import { render, screen, cleanup } from "@testing-library/react";
 import { SystemHealthView } from "../components/views/SystemHealthView";
-
-// ── Mocks ─────────────────────────────────────────────────────────────────
-
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(),
-}));
-
-vi.mock("../core/processApi", () => ({
-  getProcessStatus: vi.fn(),
-}));
-
-vi.mock("../core/audioApi", () => ({
-  getAudioCaptureStatus: vi.fn(),
-}));
-
-vi.mock("../core/pttApi", () => ({
-  getPttState: vi.fn(),
-}));
-
-vi.mock("../core/coreApi", () => ({
-  getState: vi.fn(),
-}));
-
-import * as processApi from "../core/processApi";
-import * as audioApi from "../core/audioApi";
-import * as pttApi from "../core/pttApi";
-import * as coreApi from "../core/coreApi";
+import { useWorldStore } from "../stores/worldStore";
 import type { UnifiedState, AudioHealthSnapshot } from "../core/coreApi";
-
-const mockedProcessApi = vi.mocked(processApi);
-const mockedAudioApi = vi.mocked(audioApi);
-const mockedPttApi = vi.mocked(pttApi);
-const mockedCoreApi = vi.mocked(coreApi);
+import type { AudioHealthPayload } from "../stores/types";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -76,14 +46,29 @@ function defaultAudio(overrides: Partial<AudioHealthSnapshot> = {}): AudioHealth
   };
 }
 
+function audioHealthPayload(audio: AudioHealthSnapshot): AudioHealthPayload {
+  return {
+    is_running: audio.capture_active,
+    is_ptt_active: audio.ptt_active,
+    device_name: audio.device_name ?? null,
+    rms_level: audio.rms_level,
+    capture_active: audio.capture_active,
+    dropped_drain_chunks: audio.dropped_drain_chunks,
+    dropped_drain_chunks_16k: audio.dropped_drain_chunks_16k,
+    error_flag: audio.error_flag,
+    last_error: audio.last_error ?? null,
+  };
+}
+
 function setupDefaults(coreState: UnifiedState | null = null) {
-  mockedProcessApi.getProcessStatus.mockResolvedValue([]);
-  // `null as never` signals to the type system that this mock intentionally
-  // returns null to simulate an unloaded state; the component handles null
-  // gracefully and this avoids widening the production return type to include null.
-  mockedAudioApi.getAudioCaptureStatus.mockResolvedValue(null as never);
-  mockedPttApi.getPttState.mockResolvedValue(null as never);
-  mockedCoreApi.getState.mockResolvedValue(coreState as never);
+  const audio = coreState?.audio;
+  useWorldStore.setState({
+    coreState,
+    coreConnected: coreState != null,
+    processStatus: [],
+    pttState: null,
+    audioHealth: audio ? audioHealthPayload(audio) : null,
+  });
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────
@@ -91,51 +76,39 @@ function setupDefaults(coreState: UnifiedState | null = null) {
 describe("SystemHealthView — Audio Level check", () => {
   beforeEach(() => {
     cleanup();
-    vi.clearAllMocks();
+    useWorldStore.setState({ coreState: null, coreConnected: false, processStatus: [], pttState: null, audioHealth: null });
   });
 
-  it("shows Audio Level ok when capture inactive", async () => {
+  it("shows Audio Level ok when capture inactive", () => {
     setupDefaults(makeUnifiedState(defaultAudio({ capture_active: false, rms_level: 0 })));
     render(<SystemHealthView />);
-    await waitFor(() => {
-      expect(screen.getByText("Audio Level")).toBeDefined();
-    });
+    expect(screen.getByText("Audio Level")).toBeDefined();
     const row = screen.getByText("Audio Level").closest(".system-health-check-item");
     expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✔");
   });
 
-  it("shows Audio Level ok when capture active and rms > 0", async () => {
-    setupDefaults(
-      makeUnifiedState(defaultAudio({ capture_active: true, rms_level: 0.42 })),
-    );
+  it("shows Audio Level ok when capture active and rms > 0", () => {
+    setupDefaults(makeUnifiedState(defaultAudio({ capture_active: true, rms_level: 0.42 })));
     render(<SystemHealthView />);
-    await waitFor(() => {
-      expect(screen.getByText("Audio Level")).toBeDefined();
-    });
+    expect(screen.getByText("Audio Level")).toBeDefined();
     const row = screen.getByText("Audio Level").closest(".system-health-check-item");
     expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✔");
     expect(row?.textContent).toContain("42.0%");
   });
 
-  it("shows Audio Level error when capture active but rms is 0", async () => {
-    setupDefaults(
-      makeUnifiedState(defaultAudio({ capture_active: true, rms_level: 0 })),
-    );
+  it("shows Audio Level error when capture active but rms is 0", () => {
+    setupDefaults(makeUnifiedState(defaultAudio({ capture_active: true, rms_level: 0 })));
     render(<SystemHealthView />);
-    await waitFor(() => {
-      expect(screen.getByText("Audio Level")).toBeDefined();
-    });
+    expect(screen.getByText("Audio Level")).toBeDefined();
     const row = screen.getByText("Audio Level").closest(".system-health-check-item");
     expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✖");
     expect(row?.textContent).toContain("No signal detected");
   });
 
-  it("shows Audio Level ok when audio field absent from coreState", async () => {
+  it("shows Audio Level ok when audio field absent from coreState", () => {
     setupDefaults(makeUnifiedState(undefined));
     render(<SystemHealthView />);
-    await waitFor(() => {
-      expect(screen.getByText("Audio Level")).toBeDefined();
-    });
+    expect(screen.getByText("Audio Level")).toBeDefined();
     const row = screen.getByText("Audio Level").closest(".system-health-check-item");
     expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✔");
   });
@@ -144,37 +117,31 @@ describe("SystemHealthView — Audio Level check", () => {
 describe("SystemHealthView — Audio Drops check", () => {
   beforeEach(() => {
     cleanup();
-    vi.clearAllMocks();
+    useWorldStore.setState({ coreState: null, coreConnected: false, processStatus: [], pttState: null, audioHealth: null });
   });
 
-  it("shows Audio Drops ok when dropped_drain_chunks is 0", async () => {
+  it("shows Audio Drops ok when dropped_drain_chunks is 0", () => {
     setupDefaults(makeUnifiedState(defaultAudio({ dropped_drain_chunks: 0 })));
     render(<SystemHealthView />);
-    await waitFor(() => {
-      expect(screen.getByText("Audio Drops")).toBeDefined();
-    });
+    expect(screen.getByText("Audio Drops")).toBeDefined();
     const row = screen.getByText("Audio Drops").closest(".system-health-check-item");
     expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✔");
     expect(row?.textContent).toContain("No drops");
   });
 
-  it("shows Audio Drops error when dropped_drain_chunks > 0", async () => {
+  it("shows Audio Drops error when dropped_drain_chunks > 0", () => {
     setupDefaults(makeUnifiedState(defaultAudio({ dropped_drain_chunks: 7 })));
     render(<SystemHealthView />);
-    await waitFor(() => {
-      expect(screen.getByText("Audio Drops")).toBeDefined();
-    });
+    expect(screen.getByText("Audio Drops")).toBeDefined();
     const row = screen.getByText("Audio Drops").closest(".system-health-check-item");
     expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✖");
     expect(row?.textContent).toContain("7 chunk(s) dropped");
   });
 
-  it("shows Audio Drops ok when audio field absent", async () => {
+  it("shows Audio Drops ok when audio field absent", () => {
     setupDefaults(makeUnifiedState(undefined));
     render(<SystemHealthView />);
-    await waitFor(() => {
-      expect(screen.getByText("Audio Drops")).toBeDefined();
-    });
+    expect(screen.getByText("Audio Drops")).toBeDefined();
     const row = screen.getByText("Audio Drops").closest(".system-health-check-item");
     expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✔");
   });

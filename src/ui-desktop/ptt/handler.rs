@@ -2,7 +2,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex as TokioMutex};
+use tokio::sync::{broadcast, mpsc, Mutex as TokioMutex};
 
 /// Identifies which TX slot a PTT binding controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -80,12 +80,16 @@ pub struct PttHandler {
     event_rx: Arc<TokioMutex<mpsc::Receiver<PttEvent>>>,
     captured_binding_tx: mpsc::Sender<CapturedBinding>,
     captured_binding_rx: Arc<Mutex<mpsc::Receiver<CapturedBinding>>>,
+    state_notify_tx: broadcast::Sender<PttState>,
+    captured_notify_tx: broadcast::Sender<CapturedBinding>,
 }
 
 impl PttHandler {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel(32);
         let (cap_tx, cap_rx) = mpsc::channel(1);
+        let (state_tx, _) = broadcast::channel(16);
+        let (captured_notify_tx, _) = broadcast::channel(4);
         Self {
             state: Arc::new(Mutex::new(PttInnerState {
                 active_channel: None,
@@ -96,20 +100,37 @@ impl PttHandler {
             event_rx: Arc::new(TokioMutex::new(rx)),
             captured_binding_tx: cap_tx,
             captured_binding_rx: Arc::new(Mutex::new(cap_rx)),
+            state_notify_tx: state_tx,
+            captured_notify_tx,
         }
+    }
+
+    pub fn subscribe_state(&self) -> broadcast::Receiver<PttState> {
+        self.state_notify_tx.subscribe()
+    }
+
+    pub fn subscribe_captured_binding(&self) -> broadcast::Receiver<CapturedBinding> {
+        self.captured_notify_tx.subscribe()
+    }
+
+    fn notify_state_change(&self) {
+        let _ = self.state_notify_tx.send(self.get_state());
     }
 
     /// Set a binding for a specific channel slot.
     pub fn set_binding(&self, channel: PttTxSlot, binding: Option<PttBinding>) {
-        let mut state = self.state.lock();
-        match binding {
-            Some(b) => {
-                state.bindings.insert(channel, b);
-            }
-            None => {
-                state.bindings.remove(&channel);
+        {
+            let mut state = self.state.lock();
+            match binding {
+                Some(b) => {
+                    state.bindings.insert(channel, b);
+                }
+                None => {
+                    state.bindings.remove(&channel);
+                }
             }
         }
+        self.notify_state_change();
     }
 
     /// Get the binding for a specific channel.
@@ -129,11 +150,13 @@ impl PttHandler {
     pub fn start_listening(&self, channel: PttTxSlot) {
         let _ = self.captured_binding_rx.lock().try_recv();
         self.state.lock().listening_channel = Some(channel);
+        self.notify_state_change();
     }
 
     /// Stop listening mode.
     pub fn stop_listening(&self) {
         self.state.lock().listening_channel = None;
+        self.notify_state_change();
     }
 
     /// Whether currently in listening mode.
@@ -180,9 +203,11 @@ impl PttHandler {
                     },
                 };
                 drop(state);
+                let _ = self.captured_notify_tx.send(captured.clone());
                 if let Err(e) = self.captured_binding_tx.try_send(captured) {
                     eprintln!("[PTT] Failed to send captured binding: {e}");
                 }
+                self.notify_state_change();
                 return Ok(None);
             }
         }
@@ -215,6 +240,7 @@ impl PttHandler {
         if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
             eprintln!("[PTT] Failed to send press event: {e}");
         }
+        self.notify_state_change();
         Ok(Some(channel))
     }
 
@@ -242,6 +268,7 @@ impl PttHandler {
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
                 eprintln!("[PTT] Failed to send release event: {e}");
             }
+            self.notify_state_change();
         }
     }
 
@@ -258,6 +285,7 @@ impl PttHandler {
         if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
             eprintln!("[PTT] Failed to send simulated press event: {e}");
         }
+        self.notify_state_change();
         Ok(())
     }
 
@@ -268,6 +296,7 @@ impl PttHandler {
         if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
             eprintln!("[PTT] Failed to send simulated release event: {e}");
         }
+        self.notify_state_change();
     }
 
     /// Force-release any active channel (e.g. on joystick disconnect).
@@ -278,6 +307,7 @@ impl PttHandler {
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
                 eprintln!("[PTT] Failed to send release event in release_all: {e}");
             }
+            self.notify_state_change();
         }
     }
 
@@ -785,5 +815,65 @@ mod tests {
             Some(PttEvent::Released(PttTxSlot::TX2))
         ));
         assert!(handler.active_channel().is_none());
+    }
+
+    // ── State notification channel ──
+
+    #[test]
+    fn test_state_notification_on_binding_change() {
+        let handler = PttHandler::new();
+        let mut rx = handler.subscribe_state();
+
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+
+        let result = rx.try_recv();
+        assert!(result.is_ok(), "Should receive state notification on binding change");
+        let state = result.unwrap();
+        assert_eq!(state.bindings.len(), 1);
+    }
+
+    #[test]
+    fn test_state_notification_on_simulate_press_release() {
+        let handler = PttHandler::new();
+        let mut rx = handler.subscribe_state();
+
+        let _ = handler.simulate_press(PttTxSlot::TX1);
+        let press_state = rx.try_recv().unwrap();
+        assert_eq!(press_state.active_channel, Some(PttTxSlot::TX1));
+
+        handler.simulate_release(PttTxSlot::TX1);
+        let release_state = rx.try_recv().unwrap();
+        assert!(release_state.active_channel.is_none());
+    }
+
+    #[test]
+    fn test_state_notification_on_listen_start_stop() {
+        let handler = PttHandler::new();
+        let mut rx = handler.subscribe_state();
+
+        handler.start_listening(PttTxSlot::TX2);
+        let state = rx.try_recv().unwrap();
+        assert!(state.is_listening);
+        assert_eq!(state.listening_channel, Some(PttTxSlot::TX2));
+
+        handler.stop_listening();
+        let state = rx.try_recv().unwrap();
+        assert!(!state.is_listening);
+    }
+
+    #[test]
+    fn test_captured_binding_notification() {
+        let handler = PttHandler::new();
+        let mut rx = handler.subscribe_captured_binding();
+
+        handler.start_listening(PttTxSlot::TX3);
+        let button = make_button("Warthog", 7);
+        let _ = handler.on_joystick_button_down(&button);
+
+        let captured = rx.try_recv();
+        assert!(captured.is_ok(), "Should receive captured binding notification");
+        let captured = captured.unwrap();
+        assert_eq!(captured.channel, PttTxSlot::TX3);
+        assert_eq!(captured.binding.button.button_code, 7);
     }
 }

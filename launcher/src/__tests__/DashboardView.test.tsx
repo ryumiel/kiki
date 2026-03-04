@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 import { DashboardView } from "../components/views/DashboardView";
 import type { ProcessStatus } from "../core/processApi";
+import { useWorldStore } from "../stores/worldStore";
+import { useSessionStore } from "../stores/sessionStore";
 
 // ── Mocks ─────────────────────────────────────────────────────────────────
 
@@ -20,15 +22,9 @@ vi.mock("../core/processApi", () => ({
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 function renderDashboard(processStatus: ProcessStatus[]) {
-  return render(
-    <DashboardView
-      coreState={null}
-      coreConnected={false}
-      processStatus={processStatus}
-      setMessages={vi.fn()}
-      getNextMsgId={vi.fn(() => 1)}
-    />
-  );
+  useWorldStore.setState({ coreState: null, coreConnected: false, processStatus });
+  useSessionStore.setState({ messages: [] });
+  return render(<DashboardView />);
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────

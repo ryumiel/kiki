@@ -1,18 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { PttSessionState } from "../../hooks/usePttSession";
-import type { RecognitionFinalEvent, FallbackEngagedEvent, AmbiguousRecipientEvent, UxEvent } from "../../types/ux-events";
-
-interface VoiceHudViewProps {
-  uxEvents: UxEvent[];
-  pttSession: PttSessionState;
-  partialText: string;
-}
+import type { RecognitionFinalEvent, FallbackEngagedEvent, AmbiguousRecipientEvent } from "../../types/ux-events";
+import { useSessionStore } from "../../stores/sessionStore";
 
 /**
  * View A: Voice HUD — real-time PTT feedback, live partial transcripts,
  * recognition results, and fallback indicators.
  */
-export const VoiceHudView: React.FC<VoiceHudViewProps> = ({ uxEvents, pttSession, partialText }) => {
+export const VoiceHudView: React.FC = () => {
+  const uxEvents = useSessionStore((s) => s.uxEvents);
+  const pttSession = useSessionStore((s) => s.pttSession);
+  const partialText = useSessionStore((s) => s.partialText);
   const ptt = pttSession;
 
   // PTT elapsed timer

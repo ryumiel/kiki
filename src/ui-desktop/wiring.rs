@@ -27,6 +27,111 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, watch, Mutex as TokioMutex, RwLock};
 
+/// Watches process status for changes and emits snapshots.
+/// Polls at 2Hz (500ms) and only emits when state actually changes.
+/// Extracted for testability — writes to broadcast::Sender instead of app.emit().
+async fn watch_process_status(
+    process_manager: Arc<ProcessManager>,
+    tx: broadcast::Sender<Vec<crate::supervisor::process::ProcessStatus>>,
+) {
+    let mut last_status: Vec<crate::supervisor::process::ProcessStatus> = Vec::new();
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let status = process_manager.get_status();
+        if status != last_status {
+            let _ = tx.send(status.clone());
+            last_status = status;
+        }
+    }
+}
+
+/// Watches WorldModel.revision for changes and emits state snapshots.
+/// Extracted for testability — writes to a broadcast::Sender instead of app.emit().
+async fn watch_world_model(
+    world_model: Arc<RwLock<WorldModel>>,
+    agent_connected: Arc<AtomicBool>,
+    audio_capture: Arc<AudioCapture>,
+    tx: broadcast::Sender<naval_aviation_core::api::UnifiedStateResponse>,
+) {
+    let mut last_revision: u64 = 0;
+    let mut last_reconciliation = tokio::time::Instant::now();
+    let reconciliation_interval = Duration::from_secs(30);
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let wm = world_model.read().await;
+        let current_revision = wm.revision;
+        let should_reconcile = last_reconciliation.elapsed() >= reconciliation_interval;
+        if current_revision == last_revision && !should_reconcile {
+            drop(wm);
+            continue;
+        }
+        last_revision = current_revision;
+        let connected = agent_connected.load(std::sync::atomic::Ordering::SeqCst);
+        let audio = Some(audio_capture.health_snapshot());
+        let state = naval_aviation_core::api::build_unified_state_typed(&wm, connected, audio);
+        drop(wm);
+        let _ = tx.send(state);
+        if should_reconcile {
+            last_reconciliation = tokio::time::Instant::now();
+        }
+    }
+}
+
+/// Combined audio health + level payload for push-based frontend updates.
+/// Replaces both  (200ms poll) and
+///  (50ms poll) with a single adaptive-rate push.
+#[derive(Clone, PartialEq, serde::Serialize)]
+pub(crate) struct AudioHealthPayload {
+    pub is_running: bool,
+    pub is_ptt_active: bool,
+    pub device_name: Option<String>,
+    pub rms_level: f32,
+    pub capture_active: bool,
+    pub dropped_drain_chunks: u64,
+    pub dropped_drain_chunks_16k: u64,
+    pub error_flag: bool,
+    pub last_error: Option<String>,
+}
+
+/// Watches audio health at adaptive rate: 10Hz when capture active, 1Hz when idle.
+/// Extracted for testability — writes to broadcast::Sender instead of app.emit().
+async fn watch_audio_health(
+    audio_capture: Arc<AudioCapture>,
+    ptt_handler: Arc<PttHandler>,
+    tx: broadcast::Sender<AudioHealthPayload>,
+) {
+    let mut last_payload: Option<AudioHealthPayload> = None;
+    loop {
+        let is_running = audio_capture.is_running();
+        let sleep_duration = if is_running {
+            Duration::from_millis(100) // 10Hz when active
+        } else {
+            Duration::from_secs(1) // 1Hz when idle
+        };
+
+        let health = audio_capture.health_snapshot();
+        let ptt_state = ptt_handler.get_state();
+
+        let payload = AudioHealthPayload {
+            is_running,
+            is_ptt_active: ptt_state.active_channel.is_some(),
+            device_name: health.device_name,
+            rms_level: health.rms_level,
+            capture_active: health.capture_active,
+            dropped_drain_chunks: health.dropped_drain_chunks,
+            dropped_drain_chunks_16k: health.dropped_drain_chunks_16k,
+            error_flag: health.error_flag,
+            last_error: health.last_error,
+        };
+
+        if last_payload.as_ref() != Some(&payload) {
+            let _ = tx.send(payload.clone());
+            last_payload = Some(payload);
+        }
+        tokio::time::sleep(sleep_duration).await;
+    }
+}
+
 /// Holds every subsystem handle that can be constructed without Tauri.
 ///
 /// `RuntimeWiring::new()` is callable in a unit test — no `AppHandle` required.
@@ -722,6 +827,89 @@ impl RuntimeWiring {
             }
         });
 
+        // Subscribe to world model changes and emit to Tauri frontend
+        {
+            let (world_tx, _) = broadcast::channel::<naval_aviation_core::api::UnifiedStateResponse>(16);
+            let mut world_rx = world_tx.subscribe();
+            tauri::async_runtime::spawn(watch_world_model(
+                self.world_model.clone(),
+                self.agent_connected.clone(),
+                self.audio_capture.clone(),
+                world_tx,
+            ));
+            let app_for_world = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(state) = world_rx.recv().await {
+                    if let Err(e) = app_for_world.emit("world-model-changed", &state) {
+                        eprintln!("[Tauri] Failed to emit world-model-changed event: {}", e);
+                    }
+                }
+            });
+        }
+
+        // Subscribe to process status changes and emit to Tauri frontend
+        {
+            let (process_tx, _) = broadcast::channel::<Vec<crate::supervisor::process::ProcessStatus>>(16);
+            let mut process_rx = process_tx.subscribe();
+            tauri::async_runtime::spawn(watch_process_status(
+                self.process_manager.clone(),
+                process_tx,
+            ));
+            let app_for_process = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(status) = process_rx.recv().await {
+                    if let Err(e) = app_for_process.emit("process-status-changed", &status) {
+                        eprintln!("[Tauri] Failed to emit process-status-changed event: {}", e);
+                    }
+                }
+            });
+        }
+
+        // Subscribe to PTT state changes and emit to Tauri frontend
+        {
+            let mut ptt_state_rx = self.ptt_handler.subscribe_state();
+            let app_for_ptt = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(state) = ptt_state_rx.recv().await {
+                    if let Err(e) = app_for_ptt.emit("ptt-state-changed", &state) {
+                        eprintln!("[Tauri] Failed to emit ptt-state-changed event: {}", e);
+                    }
+                }
+            });
+        }
+
+        // Subscribe to captured PTT binding notifications and emit to Tauri frontend
+        {
+            let mut captured_rx = self.ptt_handler.subscribe_captured_binding();
+            let app_for_captured = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(captured) = captured_rx.recv().await {
+                    if let Err(e) = app_for_captured.emit("ptt-binding-captured", &captured) {
+                        eprintln!("[Tauri] Failed to emit ptt-binding-captured event: {}", e);
+                    }
+                }
+            });
+        }
+
+        // Subscribe to audio health changes and emit to Tauri frontend
+        {
+            let (audio_health_tx, _) = broadcast::channel::<AudioHealthPayload>(16);
+            let mut audio_health_rx = audio_health_tx.subscribe();
+            tauri::async_runtime::spawn(watch_audio_health(
+                self.audio_capture.clone(),
+                self.ptt_handler.clone(),
+                audio_health_tx,
+            ));
+            let app_for_audio = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(payload) = audio_health_rx.recv().await {
+                    if let Err(e) = app_for_audio.emit("audio-health", &payload) {
+                        eprintln!("[Tauri] Failed to emit audio-health event: {}", e);
+                    }
+                }
+            });
+        }
+
         // Register AppState
         app.manage(AppState {
             process_manager: self.process_manager,
@@ -958,5 +1146,85 @@ mod tests {
             matches!(owner, SessionOwner::Idle),
             "Default SessionOwner must be Idle"
         );
+    }
+
+    #[tokio::test]
+    async fn watch_process_status_emits_initial_state() {
+        let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let mut candidate = workspace.as_path();
+        let workspace_path = loop {
+            if candidate.join("agent-service").is_dir() {
+                break candidate.to_path_buf();
+            }
+            match candidate.parent() {
+                Some(p) => candidate = p,
+                None => break workspace.clone(),
+            }
+        };
+
+        let process_manager = Arc::new(
+            ProcessManager::new(workspace_path).expect("ProcessManager should construct"),
+        );
+        let (tx, mut rx) = broadcast::channel(16);
+
+        let handle = tokio::spawn(watch_process_status(process_manager, tx));
+
+        // Should receive first event within 500ms + some margin
+        let result = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(result.is_ok(), "Should receive process status event within 2s");
+        let _status = result.unwrap().unwrap();
+        // The meaningful assertion is receiving the event within the timeout above.
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn watch_world_model_emits_on_revision_change() {
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let agent_connected = Arc::new(AtomicBool::new(false));
+        let audio_capture = Arc::new(AudioCapture::new());
+        let (tx, mut rx) = broadcast::channel(16);
+
+        let wm_clone = world_model.clone();
+        let handle = tokio::spawn(watch_world_model(
+            wm_clone,
+            agent_connected,
+            audio_capture,
+            tx,
+        ));
+
+        // Bump revision so the watcher detects a change
+        {
+            let mut model = world_model.write().await;
+            model.revision = 1;
+        }
+
+        let result = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await;
+        assert!(result.is_ok(), "Should receive event after revision change");
+        let state = result.unwrap().unwrap();
+        assert_eq!(state.revision, 1);
+
+        handle.abort();
+    }
+    #[tokio::test]
+    async fn watch_audio_health_emits_at_idle_rate() {
+        let audio_capture = Arc::new(AudioCapture::new());
+        let ptt_handler = Arc::new(PttHandler::new());
+        let (tx, mut rx) = broadcast::channel(16);
+
+        let handle = tokio::spawn(watch_audio_health(
+            audio_capture,
+            ptt_handler,
+            tx,
+        ));
+
+        // Should receive first payload quickly (within idle rate of 1s)
+        let result = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(result.is_ok(), "Should receive audio health event");
+        let payload = result.unwrap().unwrap();
+        assert!(!payload.is_running, "AudioCapture should not be running in test");
+        assert!(!payload.is_ptt_active, "PTT should not be active in test");
+
+        handle.abort();
     }
 }

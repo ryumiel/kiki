@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 import { GlobalHeader } from "../components/layout/GlobalHeader";
+import { useWorldStore } from "../stores/worldStore";
+import { useUiStore } from "../stores/uiStore";
 import type { UnifiedState } from "../core/coreApi";
 
 function makeState(overrides: {
@@ -35,6 +37,19 @@ function makeState(overrides: {
   };
 }
 
+function seedStores(opts: {
+  coreConnected?: boolean;
+  dcsConnected?: boolean;
+  vaicomConnected?: boolean;
+  agentConnected?: boolean;
+  appVersion?: string;
+  appMode?: string;
+}) {
+  const { coreConnected, coreState } = makeState(opts);
+  useWorldStore.setState({ coreConnected, coreState });
+  useUiStore.setState({ appVersion: opts.appVersion ?? "1.0", appMode: opts.appMode ?? "prod" });
+}
+
 function getPillEl(label: string): Element {
   return screen.getByText(new RegExp(`${label}:`)).closest(".status-pill")!;
 }
@@ -42,18 +57,14 @@ function getPillEl(label: string): Element {
 describe("GlobalHeader status pills", () => {
   beforeEach(() => {
     cleanup();
+    // Reset stores to initial state
+    useWorldStore.setState({ coreConnected: false, coreState: null });
+    useUiStore.setState({ appVersion: "", appMode: "" });
   });
 
   it("all disconnected on mount → all pills have waiting class", () => {
-    const { coreConnected, coreState } = makeState();
-    render(
-      <GlobalHeader
-        appVersion="1.0"
-        appMode="prod"
-        coreConnected={coreConnected}
-        coreState={coreState}
-      />,
-    );
+    seedStores({});
+    render(<GlobalHeader />);
     expect(getPillEl("Core").classList.contains("waiting")).toBe(true);
     expect(getPillEl("DCS").classList.contains("waiting")).toBe(true);
     expect(getPillEl("VAICOM").classList.contains("waiting")).toBe(true);
@@ -61,20 +72,13 @@ describe("GlobalHeader status pills", () => {
   });
 
   it("all connected → all pills have ok class", () => {
-    const { coreConnected, coreState } = makeState({
+    seedStores({
       coreConnected: true,
       dcsConnected: true,
       vaicomConnected: true,
       agentConnected: true,
     });
-    render(
-      <GlobalHeader
-        appVersion="1.0"
-        appMode="prod"
-        coreConnected={coreConnected}
-        coreState={coreState}
-      />,
-    );
+    render(<GlobalHeader />);
     expect(getPillEl("Core").classList.contains("ok")).toBe(true);
     expect(getPillEl("DCS").classList.contains("ok")).toBe(true);
     expect(getPillEl("VAICOM").classList.contains("ok")).toBe(true);
@@ -82,23 +86,11 @@ describe("GlobalHeader status pills", () => {
   });
 
   it("coreConnected true then false → Core pill has error, others waiting", () => {
-    const { rerender } = render(
-      <GlobalHeader
-        appVersion="1.0"
-        appMode="prod"
-        coreConnected={true}
-        coreState={makeState({ coreConnected: true }).coreState}
-      />,
-    );
+    seedStores({ coreConnected: true });
+    const { rerender } = render(<GlobalHeader />);
     // Now disconnect core
-    rerender(
-      <GlobalHeader
-        appVersion="1.0"
-        appMode="prod"
-        coreConnected={false}
-        coreState={makeState().coreState}
-      />,
-    );
+    useWorldStore.setState({ coreConnected: false, coreState: makeState().coreState });
+    rerender(<GlobalHeader />);
     expect(getPillEl("Core").classList.contains("error")).toBe(true);
     expect(getPillEl("DCS").classList.contains("waiting")).toBe(true);
     expect(getPillEl("VAICOM").classList.contains("waiting")).toBe(true);
@@ -106,23 +98,11 @@ describe("GlobalHeader status pills", () => {
   });
 
   it("VAICOM disconnected after connection → warning class (not error)", () => {
-    const { rerender } = render(
-      <GlobalHeader
-        appVersion="1.0"
-        appMode="prod"
-        coreConnected={false}
-        coreState={makeState({ vaicomConnected: true }).coreState}
-      />,
-    );
+    seedStores({ vaicomConnected: true });
+    const { rerender } = render(<GlobalHeader />);
     // Now disconnect VAICOM
-    rerender(
-      <GlobalHeader
-        appVersion="1.0"
-        appMode="prod"
-        coreConnected={false}
-        coreState={makeState().coreState}
-      />,
-    );
+    useWorldStore.setState({ coreConnected: false, coreState: makeState().coreState });
+    rerender(<GlobalHeader />);
     const pill = getPillEl("VAICOM");
     expect(pill.classList.contains("warning")).toBe(true);
     expect(pill.classList.contains("error")).toBe(false);

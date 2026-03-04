@@ -1,16 +1,11 @@
 import React from "react";
-import type { UnifiedState } from "../../core/coreApi";
-
-
-interface RadioPanelViewProps {
-  coreState: UnifiedState | null;
-}
+import { useWorldStore } from "../../stores/worldStore";
 
 /**
  * View B: Radio Panel — radio state grid, contact roster, and comms summary.
- * Receives coreState as a prop from App.tsx.
  */
-export const RadioPanelView: React.FC<RadioPanelViewProps> = ({ coreState }) => {
+export const RadioPanelView: React.FC = () => {
+  const coreState = useWorldStore((s) => s.coreState);
   const comms = coreState?.comms ?? null;
   const radios = comms?.radios ?? [];
   const recipients = comms?.recipients ?? {};

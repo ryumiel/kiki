@@ -35,7 +35,7 @@ pub enum ProcessState {
     Failed(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProcessStatus {
     pub name: String,
     pub state: ProcessState,

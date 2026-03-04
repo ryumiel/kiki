@@ -1,18 +1,17 @@
 import React from 'react';
-import type { PttState } from '../../core/pttApi';
+import { useWorldStore } from '../../stores/worldStore';
+import { useSessionStore } from '../../stores/sessionStore';
 
-interface GlobalStatusBarProps {
-  pttState: PttState | null;
-  agentStatus: "idle" | "listening" | "processing" | "responding";
-}
+export const GlobalStatusBar: React.FC = () => {
+  const pttState = useWorldStore((s) => s.pttState);
+  const agentStatus = useSessionStore((s) => s.agentStatus);
 
-export const GlobalStatusBar: React.FC<GlobalStatusBarProps> = ({ pttState, agentStatus }) => {
   const isTx = !!pttState?.active_channel;
   const isListening = pttState?.is_listening;
-  
+
   let pttClass = "idle";
   let pttText = "Idle";
-  
+
   if (isTx) {
     pttClass = "tx";
     pttText = `TX: ${pttState.active_channel}`;

@@ -2,21 +2,9 @@ import React, { useState, useEffect } from "react";
 import * as audioApi from "../../core/audioApi";
 import * as pttApi from "../../core/pttApi";
 import * as settingsApi from "../../core/settingsApi";
-import type { AudioDevice, AudioCaptureStatus } from "../../core/audioApi";
-import type { PttTxSlot, PttState } from "../../core/pttApi";
-
-interface AudioPttTabProps {
-  inputDevices: AudioDevice[];
-  outputDevices: AudioDevice[];
-  selectedDevice: string | null;
-  setSelectedDevice: (device: string | null) => void;
-  selectedOutputDevice: string | null;
-  setSelectedOutputDevice: (device: string | null) => void;
-  audioCaptureStatus: AudioCaptureStatus | null;
-  pttState: PttState | null;
-  setPttState: (state: PttState | null) => void;
-  devPttOverrides: Record<PttTxSlot, boolean>;
-}
+import type { PttTxSlot } from "../../core/pttApi";
+import { useWorldStore } from "../../stores/worldStore";
+import { useUiStore } from "../../stores/uiStore";
 
 interface Settings {
   audio: {
@@ -33,24 +21,26 @@ interface Settings {
   };
 }
 
-export function AudioPttTab({
-  inputDevices,
-  outputDevices,
-  selectedDevice,
-  setSelectedDevice,
-  selectedOutputDevice,
-  setSelectedOutputDevice,
-  audioCaptureStatus,
-  pttState,
-  setPttState,
-  devPttOverrides,
-}: AudioPttTabProps) {
+export function AudioPttTab() {
+  const pttState = useWorldStore((s) => s.pttState);
+  const audioHealth = useWorldStore((s) => s.audioHealth);
+  const inputDevices = useUiStore((s) => s.inputDevices);
+  const outputDevices = useUiStore((s) => s.outputDevices);
+  const selectedDevice = useUiStore((s) => s.selectedDevice);
+  const setSelectedDevice = useUiStore((s) => s.setSelectedDevice);
+  const selectedOutputDevice = useUiStore((s) => s.selectedOutputDevice);
+  const setSelectedOutputDevice = useUiStore((s) => s.setSelectedOutputDevice);
+  const devPttOverrides = useUiStore((s) => s.devPttOverrides);
+
+  // Derive AudioCaptureStatus from audioHealth push events
+  const audioCaptureStatus = audioHealth
+    ? { is_running: audioHealth.is_running, is_ptt_active: audioHealth.is_ptt_active, device_name: audioHealth.device_name }
+    : null;
   const [inputVolume, setInputVolume] = useState(70);
   const [outputVolume, setOutputVolume] = useState(80);
   const [agentVolume, setAgentVolume] = useState(100);
   const [sfxVolume, setSfxVolume] = useState(100);
   const [systemVolume, setSystemVolume] = useState(100);
-  const [audioLevel, setAudioLevel] = useState(0);
   const [sampleError, setSampleError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -69,19 +59,8 @@ export function AudioPttTab({
     }).catch(e => console.error("Failed to load settings:", e));
   }, []);
 
-  useEffect(() => {
-    if (!audioCaptureStatus?.is_running) return;
-    
-    const interval = setInterval(async () => {
-      try {
-        const level = await audioApi.getAudioInputLevel();
-        setAudioLevel(level);
-      } catch (e) {
-      }
-    }, 50);
-    
-    return () => clearInterval(interval);
-  }, [audioCaptureStatus?.is_running]);
+  // Audio level is pushed via audio-health event (10Hz when active) — no polling needed
+  const audioLevel = audioHealth?.rms_level ?? 0;
 
   const handlePlaySample = async () => {
     setSampleError(null);
@@ -151,8 +130,7 @@ export function AudioPttTab({
   const handleClearBinding = async (channel: PttTxSlot) => {
     try {
       await pttApi.setPttBinding(channel, null);
-      const updatedPtt = await pttApi.getPttState();
-      setPttState(updatedPtt);
+      // ptt-state-changed push event will update the store automatically
     } catch (e) {
       console.error("Failed to clear PTT binding:", e);
     }
