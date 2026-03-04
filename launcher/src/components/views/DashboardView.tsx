@@ -53,15 +53,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           statusText = "Running (in-process)";
           statusClass = "ok";
         } else if (proc.state === "Stopped") {
-          statusText = "Running (in-process)";
-          statusClass = "ok";
-        } else {
-          statusText = "Running (in-process)";
-          statusClass = "ok";
+          statusText = "Stopped";
+          statusClass = "warning";
+        } else if (proc.state === "Starting") {
+          statusText = "Starting...";
+          statusClass = "warning";
+        } else if (proc.state === "Stopping") {
+          statusText = "Stopping...";
+          statusClass = "warning";
         }
       } else if ('Failed' in proc.state) {
-        statusText = "Running (in-process)";
-        statusClass = "ok";
+        statusText = `Failed: ${proc.state.Failed}`;
+        statusClass = "error";
       }
     }
 

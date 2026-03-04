@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { useDebouncedCallback } from "../../hooks/useDebounce";
 import * as settingsApi from "../../core/settingsApi";
 import * as vrApi from "../../core/vrApi";
-import type { VrSettings, ZoneConfig, StyleOverridesConfig } from "../../core/vrApi";
+import type { VrSettings, ZoneConfig } from "../../core/vrApi";
 
 interface FullSettings {
   vr?: VrSettings;
@@ -26,7 +26,6 @@ export function VrOverlaySettings() {
   const [loading, setLoading] = useState(true);
   const [fullSettings, setFullSettings] = useState<FullSettings | null>(null);
   const [saving, setSaving] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [isLivePreview, setIsLivePreview] = useState(false);
   const savedSettingsRef = useRef<VrSettings | null>(null);
   const isLivePreviewRef = useRef(false);
@@ -136,14 +135,6 @@ export function VrOverlaySettings() {
     }
   };
 
-  const launchPreviewConfig = async () => {
-    try {
-      await vrApi.launchPreviewConfig();
-    } catch (e) {
-      console.error("Failed to launch config preview", e);
-    }
-  };
-
   const debouncedPreviewUpdate = useDebouncedCallback(
     (currentSettings: VrSettings) => {
       vrApi.updateVrPreview(currentSettings).catch(
@@ -172,14 +163,6 @@ export function VrOverlaySettings() {
   const updateGlobal = (updates: Partial<VrSettings>) => {
     if (!settings) return;
     setSettings({ ...settings, ...updates });
-  };
-
-  const updateStyleOverrides = (updates: Partial<StyleOverridesConfig>) => {
-    if (!settings) return;
-    setSettings({
-      ...settings,
-      style_overrides: { ...settings.style_overrides, ...updates }
-    });
   };
 
   // Compute unsaved changes by comparing current settings with last-saved
@@ -330,170 +313,6 @@ export function VrOverlaySettings() {
     );
   };
 
-  const renderStyleOverrides = () => {
-    if (!settings) return null;
-    const overrides = settings.style_overrides;
-
-    const handleOverrideChange = (key: keyof StyleOverridesConfig, rawValue: string) => {
-        let value: number | string | null = rawValue;
-  
-        if (rawValue === "") {
-            value = null;
-        } else if (["subtitle_font_size", "comms_font_size", "checklist_font_size", "padding_px", "opacity"].includes(key)) {
-            value = parseFloat(rawValue);
-            if (isNaN(value)) value = null;
-        }
-  
-        updateStyleOverrides({ [key]: value as any });
-    };
-
-    return (
-        <div style={{ 
-            backgroundColor: "rgba(255,255,255,0.03)", 
-            borderRadius: "8px", 
-            padding: "16px",
-            marginTop: "20px"
-        }}>
-            <div 
-                style={{ 
-                    display: "flex", 
-                    justifyContent: "space-between", 
-                    alignItems: "center", 
-                    cursor: "pointer",
-                    userSelect: "none"
-                }}
-                onClick={() => setShowAdvanced(!showAdvanced)}
-            >
-                <h3 style={{ margin: 0, fontSize: "0.9rem", color: "var(--accent)", textTransform: "uppercase" }}>
-                    Advanced Styling {showAdvanced ? "▼" : "▶"}
-                </h3>
-            </div>
-
-            {showAdvanced && (
-                <div style={{ marginTop: "16px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
-                    {/* NOTE: Style overrides are persisted but not yet applied at runtime. See VrBridge::with_settings(). */}
-                    
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Subtitle Font Size (12-60)</label>
-                        <input 
-                            type="number" min="12" max="60" step="1"
-                            value={overrides.subtitle_font_size ?? ""} 
-                            placeholder="Theme Default"
-                            onChange={e => handleOverrideChange("subtitle_font_size", e.target.value)}
-                            style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
-                        />
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Comms Font Size (12-60)</label>
-                        <input 
-                            type="number" min="12" max="60" step="1"
-                            value={overrides.comms_font_size ?? ""} 
-                            placeholder="Theme Default"
-                            onChange={e => handleOverrideChange("comms_font_size", e.target.value)}
-                            style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
-                        />
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Checklist Font Size (12-60)</label>
-                        <input 
-                            type="number" min="12" max="60" step="1"
-                            value={overrides.checklist_font_size ?? ""} 
-                            placeholder="Theme Default"
-                            onChange={e => handleOverrideChange("checklist_font_size", e.target.value)}
-                            style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
-                        />
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Padding (0-50px)</label>
-                        <input 
-                            type="number" min="0" max="50" step="1"
-                            value={overrides.padding_px ?? ""} 
-                            placeholder="Theme Default"
-                            onChange={e => handleOverrideChange("padding_px", e.target.value)}
-                            style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
-                        />
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Background Color</label>
-                        <div style={{ display: "flex", gap: "8px" }}>
-                            <input 
-                                type="color"
-                                value={overrides.bg_color ?? "#000000"} 
-                                onChange={e => handleOverrideChange("bg_color", e.target.value)}
-                                style={{ height: "30px", width: "40px", border: "none", padding: 0, backgroundColor: "transparent", cursor: "pointer" }}
-                            />
-                            <input 
-                                type="text"
-                                value={overrides.bg_color ?? ""} 
-                                placeholder="Theme Default"
-                                onChange={e => handleOverrideChange("bg_color", e.target.value)}
-                                style={{ flex: 1, padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
-                            />
-                        </div>
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Text Color</label>
-                        <div style={{ display: "flex", gap: "8px" }}>
-                            <input 
-                                type="color"
-                                value={overrides.text_color ?? "#FFFFFF"} 
-                                onChange={e => handleOverrideChange("text_color", e.target.value)}
-                                style={{ height: "30px", width: "40px", border: "none", padding: 0, backgroundColor: "transparent", cursor: "pointer" }}
-                            />
-                            <input 
-                                type="text"
-                                value={overrides.text_color ?? ""} 
-                                placeholder="Theme Default"
-                                onChange={e => handleOverrideChange("text_color", e.target.value)}
-                                style={{ flex: 1, padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
-                            />
-                        </div>
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Border Color</label>
-                        <div style={{ display: "flex", gap: "8px" }}>
-                            <input 
-                                type="color"
-                                value={overrides.border_color ?? "#FFFFFF"} 
-                                onChange={e => handleOverrideChange("border_color", e.target.value)}
-                                style={{ height: "30px", width: "40px", border: "none", padding: 0, backgroundColor: "transparent", cursor: "pointer" }}
-                            />
-                            <input 
-                                type="text"
-                                value={overrides.border_color ?? ""} 
-                                placeholder="Theme Default"
-                                onChange={e => handleOverrideChange("border_color", e.target.value)}
-                                style={{ flex: 1, padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
-                            />
-                        </div>
-                    </div>
-
-                    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Opacity (0.0 - 1.0)</label>
-                        <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                            <input 
-                                type="range" min="0" max="1" step="0.05"
-                                value={overrides.opacity ?? 1} 
-                                onChange={e => handleOverrideChange("opacity", e.target.value)}
-                                style={{ flex: 1 }}
-                            />
-                            <span style={{ fontSize: "0.8rem", width: "30px", textAlign: "right" }}>
-                                {overrides.opacity !== null ? overrides.opacity.toFixed(2) : "Def"}
-                            </span>
-                        </div>
-                    </div>
-                </div>
-            )}
-        </div>
-    );
-  };
-
   return (
     <div style={{ paddingBottom: "40px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
@@ -526,20 +345,7 @@ export function VrOverlaySettings() {
                 >
                     Launch Preview
                 </button>
-                <button 
-                    onClick={launchPreviewConfig}
-                    style={{ 
-                        padding: "8px 16px", 
-                        borderRadius: "4px", 
-                        backgroundColor: "var(--bg-secondary)", 
-                        color: "var(--text-primary)", 
-                        border: "1px solid var(--border-color, #555)",
-                        cursor: "pointer" 
-                    }}
-                >
-                    Preview Config
-                </button>
-                <button 
+                <button
                     onClick={handleSave}
                     disabled={saving}
                     style={{ 
@@ -647,7 +453,7 @@ export function VrOverlaySettings() {
                 {renderWidgetControl("Subtitle", "subtitle", settings.subtitle)}
                 {renderWidgetControl("Comms Card", "comms_card", settings.comms_card)}
                 {renderWidgetControl("Checklist", "checklist", settings.checklist)}
-                {renderStyleOverrides()}
+                {/* TODO(Phase 2): Re-enable style overrides UI once VrBridge::with_components() applies settings.style_overrides. See roadmap task 2.1. */}
             </div>
         </div>
     </div>

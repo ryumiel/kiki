@@ -76,6 +76,7 @@ body {
 .status-pill.ok { color: var(--success); }
 .status-pill.error { color: var(--error); }
 .status-pill.warning { color: var(--warning); }
+.status-pill.waiting { color: var(--text-secondary); opacity: 0.6; }
 
 .version-tag {
   background-color: var(--bg-secondary);

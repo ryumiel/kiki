@@ -47,7 +47,3 @@ export async function launchPreview(): Promise<void> {
 export async function stopPreview(): Promise<void> {
   await invoke("stop_preview");
 }
-
-export async function launchPreviewConfig(): Promise<void> {
-  await invoke("launch_preview_config");
-}

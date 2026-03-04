@@ -50,7 +50,6 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - `update_vr_preview(settings: VrSettings)` — Send overlay config
 - `launch_preview()` — Start vr-compositor preview
 - `stop_preview()` — Terminate preview
-- `launch_preview_config()` — Deprecated (always returns Err)
 
 ### Core Runtime
 - `start_core()` — N/A (core auto-starts in setup)

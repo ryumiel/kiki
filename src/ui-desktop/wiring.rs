@@ -616,6 +616,7 @@ impl RuntimeWiring {
                 loop {
                     match overlay_rx.recv().await {
                         Ok(payload) => {
+                            // Intentional: send() logs internally on Full/Disconnected (see handle.rs).
                             let _ = vr_handle
                                 .send(jarvis_vr::handle::VrCommand::Payload(payload));
                         }

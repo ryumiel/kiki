@@ -291,7 +291,6 @@ fn main() {
             settings::get_settings,
             settings::save_settings,
             commands::vr::launch_preview,
-            commands::vr::launch_preview_config,
             commands::vr::stop_preview,
             commands::vr::update_vr_preview,
             audio::devices::get_input_devices,

@@ -76,13 +76,6 @@ pub fn stop_preview(state: State<'_, PreviewProcess>) -> Result<(), String> {
 }
 
 
-#[tauri::command]
-pub fn launch_preview_config(_app: AppHandle) -> Result<(), String> {
-    // Deprecated: config-preview mode was removed in favor of Live Preview toggle (T9).
-    // Use launch_preview() with --standalone mode instead.
-    Err("launch_preview_config is deprecated. Use Live Preview toggle instead.".to_string())
-}
-
 #[cfg(windows)]
 #[tauri::command]
 pub fn update_vr_preview(

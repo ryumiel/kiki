@@ -80,6 +80,33 @@ mod send_sync_check {
 }
 
 #[cfg(test)]
+mod send_full_tests {
+    use super::*;
+
+    #[test]
+    fn send_returns_full_error_when_channel_saturated() {
+        let (tx, _rx) = mpsc::sync_channel::<VrCommand>(1);
+        let handle = VrOverlayHandle {
+            tx,
+            thread: None,
+        };
+
+        // Fill the channel
+        let settings = VrSettings::default();
+        let first = handle.send(VrCommand::UpdateSettings(settings.clone()));
+        assert!(first.is_ok(), "first send should succeed");
+
+        // Next send must return Full
+        let second = handle.send(VrCommand::UpdateSettings(settings));
+        assert!(
+            matches!(second, Err(mpsc::TrySendError::Full(_))),
+            "expected TrySendError::Full, got {:?}",
+            second
+        );
+    }
+}
+
+#[cfg(test)]
 mod vr_command_tests {
     use super::*;
     use naval_aviation_core::contracts::{OverlayPayload, OverlaySeverity};
@@ -165,9 +192,26 @@ impl VrOverlayHandle {
     /// Send a VR command to the VrOverlay thread.
     ///
     /// Returns an error if the channel is full or the thread has exited.
+    /// Logs a warning on Full or Disconnected so callers may safely discard the result.
     #[allow(clippy::result_large_err)]
     pub fn send(&self, command: VrCommand) -> Result<(), mpsc::TrySendError<VrCommand>> {
-        self.tx.try_send(command)
+        let result = self.tx.try_send(command);
+        if let Err(ref e) = result {
+            match e {
+                mpsc::TrySendError::Full(_) => {
+                    log::warn!(
+                        "[VrOverlay] Channel full (capacity: 64). Dropping command. \
+                         This may indicate the VR overlay thread is stalled."
+                    );
+                }
+                mpsc::TrySendError::Disconnected(_) => {
+                    log::warn!(
+                        "[VrOverlay] Channel disconnected. VR overlay thread has exited."
+                    );
+                }
+            }
+        }
+        result
     }
 }
 
