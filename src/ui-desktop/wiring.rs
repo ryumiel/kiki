@@ -748,11 +748,48 @@ impl RuntimeWiring {
                 }
             });
 
+            let earcon_mixer = self.audio_mixer.clone();
+            let earcon_sfx = self.sfx_bank.clone();
             let mut overlay_rx = self.overlay_tx.subscribe();
             tauri::async_runtime::spawn(async move {
                 loop {
                     match overlay_rx.recv().await {
                         Ok(payload) => {
+                            // Re-read earcon config on each event so settings changes take effect
+                            // without requiring a restart.
+                            let earcon_cfg = settings::get_settings()
+                                .map(|s| s.vr.earcons.clone())
+                                .unwrap_or_default();
+                            // Play earcon for overlay event before forwarding to VR handle.
+                            if earcon_cfg.enabled {
+                                use naval_aviation_core::contracts::{
+                                    OverlayPayload as P, OverlayStatus, OverlaySeverity,
+                                };
+                                let sfx_id = match &payload {
+                                    P::CommsCard { status: OverlayStatus::Executed, .. } => {
+                                        Some(SfxId::EarconConfirmed)
+                                    }
+                                    P::CommsCard { status: OverlayStatus::Blocked, .. } => {
+                                        Some(SfxId::EarconBlocked)
+                                    }
+                                    P::Subtitle { severity: Some(OverlaySeverity::Warning), .. }
+                                    | P::Subtitle { severity: Some(OverlaySeverity::Error), .. } => {
+                                        Some(SfxId::EarconWarning)
+                                    }
+                                    P::Subtitle { .. } => Some(SfxId::EarconConfirmed),
+                                    P::Checklist { .. } => Some(SfxId::EarconConfirmed),
+                                };
+                                if let Some(id) = sfx_id {
+                                    if let Some(buf) = earcon_sfx.lock().get(id) {
+                                        let volume = earcon_cfg.volume.clamp(0.0, 1.0);
+                                        let scaled: Vec<f32> =
+                                            buf.iter().map(|s| s * volume).collect();
+                                        earcon_mixer
+                                            .lock()
+                                            .play_oneshot(AudioLane::Sfx, &scaled);
+                                    }
+                                }
+                            }
                             // Intentional: send() logs internally on Full/Disconnected (see handle.rs).
                             let _ = vr_handle
                                 .send(jarvis_vr::handle::VrCommand::Payload(payload));

@@ -14,6 +14,9 @@ pub enum SfxId {
     PttReleased,
     Error,
     Confirmed,
+    EarconConfirmed,
+    EarconBlocked,
+    EarconWarning,
 }
 
 /// Pre-loaded sound effects bank
@@ -60,6 +63,30 @@ impl SfxBank {
         let confirmed_pcm16 = decode_ogg_opus_pcm16_mono_48khz(confirmed_file)?;
         let confirmed_f32 = resample_to_device_rate(&confirmed_pcm16, 48_000, device_sample_rate);
         buffers.insert(SfxId::Confirmed, confirmed_f32);
+
+        // Load earcon_confirmed.opus
+        let ec_confirmed_path = sfx_dir.join("earcon_confirmed.opus");
+        let ec_confirmed_file = File::open(&ec_confirmed_path)
+            .map_err(|e| format!("Failed to open earcon_confirmed.opus: {}", e))?;
+        let ec_confirmed_pcm16 = decode_ogg_opus_pcm16_mono_48khz(ec_confirmed_file)?;
+        let ec_confirmed_f32 = resample_to_device_rate(&ec_confirmed_pcm16, 48_000, device_sample_rate);
+        buffers.insert(SfxId::EarconConfirmed, ec_confirmed_f32);
+
+        // Load earcon_blocked.opus
+        let ec_blocked_path = sfx_dir.join("earcon_blocked.opus");
+        let ec_blocked_file = File::open(&ec_blocked_path)
+            .map_err(|e| format!("Failed to open earcon_blocked.opus: {}", e))?;
+        let ec_blocked_pcm16 = decode_ogg_opus_pcm16_mono_48khz(ec_blocked_file)?;
+        let ec_blocked_f32 = resample_to_device_rate(&ec_blocked_pcm16, 48_000, device_sample_rate);
+        buffers.insert(SfxId::EarconBlocked, ec_blocked_f32);
+
+        // Load earcon_warning.opus
+        let ec_warning_path = sfx_dir.join("earcon_warning.opus");
+        let ec_warning_file = File::open(&ec_warning_path)
+            .map_err(|e| format!("Failed to open earcon_warning.opus: {}", e))?;
+        let ec_warning_pcm16 = decode_ogg_opus_pcm16_mono_48khz(ec_warning_file)?;
+        let ec_warning_f32 = resample_to_device_rate(&ec_warning_pcm16, 48_000, device_sample_rate);
+        buffers.insert(SfxId::EarconWarning, ec_warning_f32);
 
         Ok(SfxBank {
             buffers,
@@ -183,6 +210,44 @@ mod tests {
         let buf = bank.get(SfxId::Confirmed);
         assert!(buf.is_some());
         assert!(!buf.unwrap().is_empty());
+    }
+
+    #[test]
+    fn sfx_bank_get_earcon_confirmed_returns_buffer() {
+        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
+        let buf = bank.get(SfxId::EarconConfirmed);
+        assert!(buf.is_some());
+        assert!(!buf.unwrap().is_empty());
+    }
+
+    #[test]
+    fn sfx_bank_get_earcon_blocked_returns_buffer() {
+        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
+        let buf = bank.get(SfxId::EarconBlocked);
+        assert!(buf.is_some());
+        assert!(!buf.unwrap().is_empty());
+    }
+
+    #[test]
+    fn sfx_bank_get_earcon_warning_returns_buffer() {
+        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
+        let buf = bank.get(SfxId::EarconWarning);
+        assert!(buf.is_some());
+        assert!(!buf.unwrap().is_empty());
+    }
+
+    #[test]
+    fn sfx_bank_earcon_buffers_under_100ms() {
+        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
+        let max_samples = 4800; // 100ms at 48kHz
+        for id in [SfxId::EarconConfirmed, SfxId::EarconBlocked, SfxId::EarconWarning] {
+            let buf = bank.get(id).unwrap();
+            assert!(
+                buf.len() <= max_samples,
+                "{:?} buffer has {} samples (>{} limit)",
+                id, buf.len(), max_samples
+            );
+        }
     }
 
     #[test]

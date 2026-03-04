@@ -18,6 +18,34 @@ pub fn is_valid_anchor(anchor: &str) -> bool {
     VALID_ANCHORS.contains(&anchor)
 }
 
+// ── EarconConfig ────────────────────────────────────────────────
+
+/// Audio earcon configuration for VR overlay feedback sounds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EarconConfig {
+    /// Whether earcon sounds are played on overlay events.
+    pub enabled: bool,
+    /// Volume multiplier applied to earcon playback (0.0–1.0).
+    pub volume: f32,
+}
+
+impl EarconConfig {
+    /// Clamps `volume` to the valid range `[0.0, 1.0]`.
+    pub fn clamp_volume(&mut self) {
+        self.volume = self.volume.clamp(0.0, 1.0);
+    }
+}
+
+impl Default for EarconConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            volume: 1.0,
+        }
+    }
+}
+
 // ── VrSettings ──────────────────────────────────────────────────
 
 /// Top-level VR overlay configuration persisted in `settings.json`.
@@ -44,6 +72,11 @@ pub struct VrSettings {
     /// Overlays received during DND are queued (cap 16) and replayed on phase exit.
     /// Default: ["Approach", "Landing"].
     pub dnd_phases: Vec<String>,
+    /// Audio earcon configuration for overlay event feedback.
+    pub earcons: EarconConfig,
+    /// Accessibility configuration (shape coding, font size preset).
+    #[serde(default)]
+    pub accessibility: vr_compositor::config::AccessibilityConfig,
 }
 
 impl VrSettings {
@@ -65,6 +98,8 @@ impl Default for VrSettings {
             comms_card: ZoneConfig::default_comms_card(),
             checklist: ZoneConfig::default_checklist(),
             dnd_phases: vec!["Approach".to_string(), "Landing".to_string()],
+            earcons: EarconConfig::default(),
+            accessibility: vr_compositor::config::AccessibilityConfig::default(),
         }
     }
 }
@@ -573,5 +608,38 @@ mod tests {
         let vr: VrSettings = serde_json::from_str("{}").unwrap();
         assert!(vr.is_dnd_phase("Approach"));
         assert!(vr.is_dnd_phase("Landing"));
+    }
+
+    // ── EarconConfig ─────────────────────────────────────────────
+
+    #[test]
+    fn earcon_config_default_is_enabled_full_volume() {
+        let cfg = EarconConfig::default();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.volume, 1.0);
+    }
+
+    #[test]
+    fn earcon_config_roundtrip_serialization() {
+        let cfg = EarconConfig { enabled: false, volume: 0.5 };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let restored: EarconConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(cfg.enabled, restored.enabled);
+        assert_eq!(cfg.volume, restored.volume);
+    }
+
+    #[test]
+    fn vr_settings_empty_json_earcons_defaults() {
+        let vr: VrSettings = serde_json::from_str("{}").unwrap();
+        assert!(vr.earcons.enabled);
+        assert_eq!(vr.earcons.volume, 1.0);
+    }
+
+    #[test]
+    fn vr_settings_earcons_partial_json_fills_defaults() {
+        let json = r#"{"earcons": {"enabled": false}}"#;
+        let vr: VrSettings = serde_json::from_str(json).unwrap();
+        assert!(!vr.earcons.enabled);
+        assert_eq!(vr.earcons.volume, 1.0);
     }
 }

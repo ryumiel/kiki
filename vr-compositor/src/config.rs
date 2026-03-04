@@ -4,7 +4,7 @@
 //! so the preview binary can load a `settings.json` without depending on
 //! `naval-aviation-core`.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::layout::CylinderConfig;
 use crate::theme::{StyleConfig, StyleOverrides, ThemePreset};
@@ -18,6 +18,25 @@ pub struct SettingsFile {
     pub vr: VrPreviewConfig,
 }
 
+/// Accessibility settings stored in `settings.json` under `vr.accessibility`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccessibilityConfig {
+    /// Enable shape coding: prepend a shape indicator before severity-coloured text.
+    pub shape_coding: bool,
+    /// Font size preset: `"glance"`, `"readable"`, `"fine"`, or `"custom"`.
+    pub font_size_preset: String,
+}
+
+impl Default for AccessibilityConfig {
+    fn default() -> Self {
+        Self {
+            shape_coding: false,
+            font_size_preset: "readable".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct VrPreviewConfig {
@@ -29,6 +48,7 @@ pub struct VrPreviewConfig {
     pub subtitle: ZoneConfigJson,
     pub comms_card: ZoneConfigJson,
     pub checklist: ZoneConfigJson,
+    pub accessibility: AccessibilityConfig,
 }
 
 impl Default for VrPreviewConfig {
@@ -42,6 +62,7 @@ impl Default for VrPreviewConfig {
             subtitle: ZoneConfigJson::default_subtitle(),
             comms_card: ZoneConfigJson::default_comms_card(),
             checklist: ZoneConfigJson::default_checklist(),
+            accessibility: AccessibilityConfig::default(),
         }
     }
 }

@@ -23,6 +23,21 @@ export interface StyleOverridesConfig {
   opacity: number | null;
 }
 
+export interface EarconConfig {
+  enabled: boolean;
+  volume: number;
+}
+
+export interface AccessibilityConfig {
+  /** Enable shape coding: prepend a shape indicator before severity-coloured text. */
+  shape_coding: boolean;
+  /**
+   * Font size preset: "glance" (~24 arcmin), "readable" (~18 arcmin),
+   * "fine" (~12 arcmin), or "custom".
+   */
+  font_size_preset: string;
+}
+
 export interface VrSettings {
   safe_zone_deg: number;
   cylinder_radius_m: number;
@@ -34,6 +49,10 @@ export interface VrSettings {
   checklist: ZoneConfig;
   /** Flight phases during which non-warning overlays are suppressed (DND mode). */
   dnd_phases: string[];
+  /** Audio earcon configuration for overlay event feedback. */
+  earcons: EarconConfig;
+  /** Accessibility settings: shape coding and angular font sizing. */
+  accessibility: AccessibilityConfig;
 }
 
 // ── Commands ───────────────────────────────────────────────────────────────

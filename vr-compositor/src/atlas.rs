@@ -2,7 +2,176 @@ use std::cmp;
 
 use crate::protocol::{AtlasHeader, ATLAS_BYTES_PER_PIXEL, ATLAS_HEIGHT, ATLAS_WIDTH};
 use crate::theme::StyleConfig;
-use crate::widgets::{ChecklistStatus, CommsStatus, Severity};
+use crate::widgets::{severity_to_shape, ChecklistStatus, CommsStatus, Severity, ShapeIndicator, WidgetRenderer};
+
+// ── CPU shape rasterization ──────────────────────────────────────────────────
+
+/// Render a filled circle in a `size×size` BGRA bitmap.
+///
+/// Pixels inside the circle radius get `color`; pixels outside are transparent.
+pub fn render_circle_bgra(size: u32, color: [u8; 4]) -> Vec<u8> {
+    let mut buf = vec![0u8; size as usize * size as usize * 4];
+    if size == 0 {
+        return buf;
+    }
+    let cx = (size as f32 - 1.0) / 2.0;
+    let cy = cx;
+    let r = (size as f32 / 2.0) - 0.5;
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            if dx * dx + dy * dy <= r * r {
+                let idx = (y as usize * size as usize + x as usize) * 4;
+                buf[idx] = color[0];
+                buf[idx + 1] = color[1];
+                buf[idx + 2] = color[2];
+                buf[idx + 3] = color[3];
+            }
+        }
+    }
+    buf
+}
+
+/// Render a filled equilateral triangle (pointing up) in a `size×size` BGRA bitmap.
+pub fn render_triangle_bgra(size: u32, color: [u8; 4]) -> Vec<u8> {
+    let mut buf = vec![0u8; size as usize * size as usize * 4];
+    if size == 0 {
+        return buf;
+    }
+    let sz = size as f32;
+    // Apex at top-center, base at bottom
+    let apex_x = sz / 2.0;
+    let apex_y = 0.5;
+    let base_y = sz - 0.5;
+    for y in 0..size {
+        let t = (y as f32 - apex_y) / (base_y - apex_y);
+        if !(0.0..=1.0).contains(&t) {
+            continue;
+        }
+        let half_width = t * (sz / 2.0);
+        let left = (apex_x - half_width).ceil() as u32;
+        let right = (apex_x + half_width).floor() as u32;
+        for x in left..=right.min(size - 1) {
+            let idx = (y as usize * size as usize + x as usize) * 4;
+            buf[idx] = color[0];
+            buf[idx + 1] = color[1];
+            buf[idx + 2] = color[2];
+            buf[idx + 3] = color[3];
+        }
+    }
+    buf
+}
+
+/// Render an X-mark with thick strokes in a `size×size` BGRA bitmap.
+pub fn render_xmark_bgra(size: u32, color: [u8; 4]) -> Vec<u8> {
+    let mut buf = vec![0u8; size as usize * size as usize * 4];
+    if size == 0 {
+        return buf;
+    }
+    let stroke = ((size as f32 * 0.2).round() as u32).max(1);
+    let half_stroke = stroke as f32 / 2.0;
+    let sz = size as f32;
+    for y in 0..size {
+        for x in 0..size {
+            let xf = x as f32;
+            let yf = y as f32;
+            // Distance from main diagonal (top-left to bottom-right)
+            let d1 = ((yf - xf) / std::f32::consts::SQRT_2).abs();
+            // Distance from anti-diagonal (top-right to bottom-left)
+            let d2 = ((yf - (sz - 1.0 - xf)) / std::f32::consts::SQRT_2).abs();
+            if d1 <= half_stroke || d2 <= half_stroke {
+                let idx = (y as usize * size as usize + x as usize) * 4;
+                buf[idx] = color[0];
+                buf[idx + 1] = color[1];
+                buf[idx + 2] = color[2];
+                buf[idx + 3] = color[3];
+            }
+        }
+    }
+    buf
+}
+
+/// Alpha-composite `src` (BGRA, `src_w × src_h`) onto `dst` (BGRA, `dst_w × dst_h`)
+/// starting at pixel offset `(off_x, off_y)` in `dst`.
+///
+/// `dst_dims` is `(dst_w, dst_h)`.
+fn alpha_composite_bgra(
+    dst: &mut [u8],
+    dst_dims: (u32, u32),
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    off_x: u32,
+    off_y: u32,
+) {
+    let (dst_w, dst_h) = dst_dims;
+    for sy in 0..src_h {
+        let dy = off_y + sy;
+        if dy >= dst_h {
+            break;
+        }
+        for sx in 0..src_w {
+            let dx = off_x + sx;
+            if dx >= dst_w {
+                break;
+            }
+            let s = (sy as usize * src_w as usize + sx as usize) * 4;
+            let d = (dy as usize * dst_w as usize + dx as usize) * 4;
+            let sa = src[s + 3] as f32 / 255.0;
+            if sa <= 0.0 {
+                continue;
+            }
+            let da = dst[d + 3] as f32 / 255.0;
+            let out_a = sa + da * (1.0 - sa);
+            if out_a <= 0.0 {
+                dst[d + 3] = 0;
+                continue;
+            }
+            for c in 0..3 {
+                let sc = src[s + c] as f32 / 255.0;
+                let dc = dst[d + c] as f32 / 255.0;
+                dst[d + c] = ((sc * sa + dc * da * (1.0 - sa)) / out_a * 255.0).round() as u8;
+            }
+            dst[d + 3] = (out_a * 255.0).round() as u8;
+        }
+    }
+}
+
+/// Render the shape indicator for `severity` into `bitmap` (BGRA, `bmp_w × bmp_h`).
+///
+/// The shape is placed at `(off_x, off_y)` and vertically centered within `bmp_h`.
+/// Returns the total horizontal space consumed (shape_size + shape_padding).
+fn blit_shape_indicator(
+    bitmap: &mut [u8],
+    bmp_w: u32,
+    bmp_h: u32,
+    severity: Severity,
+    config: &StyleConfig,
+) -> u32 {
+    let shape = severity_to_shape(severity);
+    let sz = config.shape_size;
+    let color_f = match severity {
+        Severity::Info => config.text_info,
+        Severity::Warning => config.text_warning,
+        Severity::Error => config.text_error,
+    };
+    let color = [
+        (color_f[0] * 255.0) as u8,
+        (color_f[1] * 255.0) as u8,
+        (color_f[2] * 255.0) as u8,
+        (color_f[3] * 255.0) as u8,
+    ];
+    let shape_bitmap = match shape {
+        ShapeIndicator::Circle => render_circle_bgra(sz, color),
+        ShapeIndicator::Triangle => render_triangle_bgra(sz, color),
+        ShapeIndicator::XMark => render_xmark_bgra(sz, color),
+    };
+    let off_x = 0;
+    let off_y = if bmp_h > sz { (bmp_h - sz) / 2 } else { 0 };
+    alpha_composite_bgra(bitmap, (bmp_w, bmp_h), &shape_bitmap, sz, sz, off_x, off_y);
+    sz + config.shape_padding
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AtlasRect {
@@ -147,7 +316,11 @@ impl AtlasRenderer for HeadlessAtlasRenderer {
         severity: Severity,
         config: &StyleConfig,
     ) -> Result<Vec<u8>, AtlasError> {
-        Ok(fill_solid_bgra(width, height, severity_color(severity, config)))
+        let mut bitmap = fill_solid_bgra(width, height, severity_color(severity, config));
+        if config.shape_coding_enabled {
+            blit_shape_indicator(&mut bitmap, width, height, severity, config);
+        }
+        Ok(bitmap)
     }
 
     fn render_comms_card_styled(
@@ -285,13 +458,8 @@ impl Atlas {
         severity: Severity,
         config: &StyleConfig,
     ) -> AtlasRect {
-        let text_len = text.chars().count() as u32;
-        let char_width = (config.subtitle_font_size * 0.41).ceil() as u32; // ~14px at 34pt
-        let base_width = (config.subtitle_padding * 2.0).ceil() as u32 + 324;
-        let width = (base_width + text_len * char_width).min(config.subtitle_max_width);
-        let height =
-            (config.subtitle_font_size + 16.0 + config.subtitle_padding * 2.0).ceil() as u32;
-        let height = (height as f32 * config.line_height_factor).ceil() as u32;
+        let widget = crate::widgets::SubtitleWidget { text: text.to_string(), sev: severity };
+        let (width, height) = widget.measure(config);
         let rect = match self.packer.allocate(self.width, self.height, width, height) {
             Some(rect) => rect,
             None => return AtlasRect::default(),
@@ -316,19 +484,15 @@ impl Atlas {
         blocked_reason: Option<&str>,
         config: &StyleConfig,
     ) -> AtlasRect {
-        let line_h = (config.body_font_size + 16.0) * config.line_height_factor;
-        let title_h = (config.title_font_size + 16.0) * config.line_height_factor;
-        let label_h = (config.label_font_size + 18.0) * config.line_height_factor;
-        let mut height = config.card_padding * 2.0 + title_h + line_h;
-        if corrected_line.is_some() {
-            height += line_h;
-        }
-        if blocked_reason.is_some() {
-            height += label_h;
-        }
-        let height = height.ceil() as u32;
-
-        let width = config.card_max_width;
+        let widget = crate::widgets::CommsCardWidget {
+            recipient: recipient.to_string(),
+            intent: intent.to_string(),
+            status,
+            sev: crate::widgets::Severity::Info,
+            corrected_line: corrected_line.map(str::to_string),
+            blocked_reason: blocked_reason.map(str::to_string),
+        };
+        let (width, height) = widget.measure(config);
         let rect = match self.packer.allocate(self.width, self.height, width, height) {
             Some(rect) => rect,
             None => return AtlasRect::default(),
@@ -358,15 +522,14 @@ impl Atlas {
         next_step: Option<&str>,
         config: &StyleConfig,
     ) -> AtlasRect {
-        let width = config.checklist_max_width;
-        let title_h = (config.title_font_size + 16.0) * config.line_height_factor;
-        let step_h = (config.body_font_size + 16.0) * config.line_height_factor;
-        let gap = 16.0 * config.line_height_factor;
-        let mut height = config.checklist_padding * 2.0 + title_h + gap + step_h;
-        if next_step.is_some() {
-            height += step_h;
-        }
-        let height = height.ceil() as u32;
+        let widget = crate::widgets::ChecklistWidget {
+            title: title.to_string(),
+            status,
+            sev: crate::widgets::Severity::Info,
+            current_step: current_step.to_string(),
+            next_step: next_step.map(str::to_string),
+        };
+        let (width, height) = widget.measure(config);
         let rect = match self.packer.allocate(self.width, self.height, width, height) {
             Some(rect) => rect,
             None => return AtlasRect::default(),
@@ -381,6 +544,28 @@ impl Atlas {
             next_step,
             config,
         ) {
+            self.blit_bgra_to_rgba(&rect, &bitmap);
+        }
+
+        rect
+    }
+
+    // ── Generic WidgetRenderer dispatch ─────────────────────────────
+
+    /// Measure, allocate, render, and blit a widget using its `WidgetRenderer`
+    /// implementation. Returns the atlas rectangle (empty on packer exhaustion).
+    pub fn render_widget(
+        &mut self,
+        widget: &dyn crate::widgets::WidgetRenderer,
+        config: &StyleConfig,
+    ) -> AtlasRect {
+        let (width, height) = widget.measure(config);
+        let rect = match self.packer.allocate(self.width, self.height, width, height) {
+            Some(rect) => rect,
+            None => return AtlasRect::default(),
+        };
+
+        if let Ok(bitmap) = widget.render(width, height, config, self.renderer.as_ref()) {
             self.blit_bgra_to_rgba(&rect, &bitmap);
         }
 
@@ -867,8 +1052,13 @@ mod windows_impl {
             severity: Severity,
             config: &StyleConfig,
         ) -> std::result::Result<Vec<u8>, super::AtlasError> {
-            self.render_subtitle_styled(width, height, text, severity, config)
-                .map_err(super::AtlasError::Windows)
+            let mut bitmap = self
+                .render_subtitle_styled(width, height, text, severity, config)
+                .map_err(super::AtlasError::Windows)?;
+            if config.shape_coding_enabled {
+                super::blit_shape_indicator(&mut bitmap, width, height, severity, config);
+            }
+            Ok(bitmap)
         }
 
         fn render_comms_card_styled(
@@ -1276,5 +1466,114 @@ mod tests {
         atlas.clear_rect(AtlasRect::default());
 
         assert_eq!(atlas.pixels, before);
+    }
+
+    /// Enabling shape coding increases subtitle width by exactly shape_size + shape_padding.
+    #[test]
+    fn shape_coding_widens_subtitle_by_shape_size_plus_padding() {
+        let shape_size = 32u32;
+        let shape_padding = 8u32;
+
+        let cfg_off = StyleConfig {
+            shape_coding_enabled: false,
+            shape_size,
+            shape_padding,
+            ..StyleConfig::default()
+        };
+        let cfg_on = StyleConfig {
+            shape_coding_enabled: true,
+            shape_size,
+            shape_padding,
+            ..StyleConfig::default()
+        };
+
+        let mut atlas_off = Atlas::new().expect("atlas should initialize");
+        let mut atlas_on = Atlas::new().expect("atlas should initialize");
+
+        let rect_off = atlas_off.render_subtitle_styled("Test", Severity::Warning, &cfg_off);
+        let rect_on = atlas_on.render_subtitle_styled("Test", Severity::Warning, &cfg_on);
+
+        assert!(!rect_off.is_empty(), "shape_coding=off rect must not be empty");
+        assert!(!rect_on.is_empty(), "shape_coding=on rect must not be empty");
+
+        let expected_diff = shape_size + shape_padding;
+        assert_eq!(
+            rect_on.width.saturating_sub(rect_off.width),
+            expected_diff,
+            "shape_coding on width ({}) - off width ({}) should equal shape_size+padding ({})",
+            rect_on.width,
+            rect_off.width,
+            expected_diff
+        );
+    }
+
+    // ── Open-closed principle: custom widget via WidgetRenderer ──────
+
+    /// A test-only widget type that proves the WidgetRenderer trait is open
+    /// for extension without modifying the Atlas or existing widget code.
+    use crate::widgets::WidgetRenderer;
+
+    #[derive(Debug)]
+    struct TestWidget {
+        _label: String,
+    }
+
+    impl crate::widgets::WidgetRenderer for TestWidget {
+        fn kind(&self) -> &str {
+            "test"
+        }
+        fn kind_id(&self) -> u8 {
+            255
+        }
+        fn measure(&self, _config: &crate::theme::StyleConfig) -> (u32, u32) {
+            (64, 32)
+        }
+        fn render(
+            &self,
+            width: u32,
+            height: u32,
+            _config: &crate::theme::StyleConfig,
+            _renderer: &dyn AtlasRenderer,
+        ) -> Result<Vec<u8>, AtlasError> {
+            Ok(vec![0xFF; width as usize * height as usize * 4])
+        }
+        fn severity(&self) -> Severity {
+            Severity::Info
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn custom_widget_renders_via_trait() {
+        let mut atlas = Atlas::new().expect("atlas should initialize");
+        let config = crate::theme::StyleConfig::default();
+        let widget = TestWidget {
+            _label: "hello".to_string(),
+        };
+
+        let rect = atlas.render_widget(&widget, &config);
+
+        assert!(!rect.is_empty(), "TestWidget should allocate a non-empty rect");
+        assert_eq!(rect.width, 64);
+        assert_eq!(rect.height, 32);
+        assert_eq!(widget.kind(), "test");
+        assert_eq!(widget.kind_id(), 255);
+        assert_eq!(widget.severity(), Severity::Info);
+    }
+
+    #[test]
+    fn custom_widget_boxed_is_object_safe() {
+        let widget: Box<dyn crate::widgets::WidgetRenderer> = Box::new(TestWidget {
+            _label: "boxed".to_string(),
+        });
+        assert_eq!(widget.kind(), "test");
+        assert_eq!(widget.kind_id(), 255);
+
+        let mut atlas = Atlas::new().expect("atlas should initialize");
+        let config = crate::theme::StyleConfig::default();
+        let rect = atlas.render_widget(widget.as_ref(), &config);
+        assert!(!rect.is_empty());
     }
 }

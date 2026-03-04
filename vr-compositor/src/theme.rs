@@ -31,6 +31,13 @@ pub struct StyleConfig {
     pub text_blocked: Rgba,
 
     pub line_height_factor: f32,
+
+    /// When `true`, a shape indicator is blitted before severity-coloured text.
+    pub shape_coding_enabled: bool,
+    /// Size (px) of the shape indicator square when `shape_coding_enabled`.
+    pub shape_size: u32,
+    /// Horizontal gap (px) between shape indicator and text when `shape_coding_enabled`.
+    pub shape_padding: u32,
 }
 
 impl Default for StyleConfig {
@@ -61,6 +68,10 @@ impl Default for StyleConfig {
             text_blocked: [1.0, 0.53, 0.53, 1.0],
 
             line_height_factor: 1.0,
+
+            shape_coding_enabled: false,
+            shape_size: 32,
+            shape_padding: 8,
         }
     }
 }
@@ -100,6 +111,11 @@ impl StyleConfig {
             text_blocked: merge!(self.text_blocked, overrides.text_blocked),
 
             line_height_factor: merge!(self.line_height_factor, overrides.line_height_factor),
+
+            // shape_coding fields are not part of StyleOverrides — preserved from self
+            shape_coding_enabled: self.shape_coding_enabled,
+            shape_size: self.shape_size,
+            shape_padding: self.shape_padding,
         }
     }
 }

@@ -1,7 +1,7 @@
 //! VR bridge for translating OverlayPayload to VR widgets.
 //!
 //! Provides a bridge between the Core's overlay events and the VR compositor,
-//! translating OverlayPayload variants into VrWidget instances and publishing
+//! translating OverlayPayload variants into WidgetRenderer instances and publishing
 //! them to shared memory for consumption by the VR overlay renderer.
 //!
 //! ## Multi-widget state management
@@ -24,14 +24,15 @@ use naval_aviation_core::contracts::{
     ChecklistStatus, OverlayPayload, OverlaySeverity, OverlayStatus,
 };
 use vr_compositor::{
+    angular_sizing::FontSizePreset,
     atlas::{Atlas, AtlasError, AtlasRect},
     layout::CylinderConfig,
     protocol::{LayoutDescriptor, WidgetEntry},
     publisher::OverlayPublisher,
-    theme::{StyleConfig, ThemePreset},
+    theme::{StyleConfig, StyleOverrides, ThemePreset},
     widgets::{
-        ChecklistStatus as VrChecklistStatus, CommsStatus, Severity, VrWidget,
-        WIDGET_KIND_CHECKLIST, WIDGET_KIND_COMMS_CARD, WIDGET_KIND_SUBTITLE,
+        ChecklistStatus as VrChecklistStatus, ChecklistWidget, CommsCardWidget, CommsStatus,
+        Severity, SubtitleWidget, WidgetRenderer,
     },
     zone_layout::{compute_zone_placements, AnchorZone},
 };
@@ -69,14 +70,14 @@ enum AnimState {
 /// A widget slot holding a widget and its animation state.
 #[derive(Debug)]
 struct WidgetSlot {
-    widget: VrWidget,
+    widget: Box<dyn WidgetRenderer>,
     /// Time the widget was inserted (used for auto-dismiss TTL).
     inserted_at: Instant,
     state: AnimState,
 }
 
 impl WidgetSlot {
-    fn new(widget: VrWidget, now: Instant) -> Self {
+    fn new(widget: Box<dyn WidgetRenderer>, now: Instant) -> Self {
         Self {
             widget,
             inserted_at: now,
@@ -156,7 +157,7 @@ impl ZoneState {
 
     /// Push a widget, evicting the oldest if at capacity.
     /// Returns `true` if a widget was evicted.
-    fn push(&mut self, widget: VrWidget, now: Instant) -> bool {
+    fn push(&mut self, widget: Box<dyn WidgetRenderer>, now: Instant) -> bool {
         let evicted = if self.widgets.len() >= self.zone_cfg.max_stack as usize {
             self.widgets.pop_front();
             true
@@ -226,6 +227,42 @@ impl ZoneState {
 
 // ── VrBridge ────────────────────────────────────────────────────────
 
+/// Build a [`StyleConfig`] from [`VrSettings`], applying theme, style overrides,
+/// and accessibility options (shape coding + font size preset).
+fn style_from_settings(settings: &VrSettings) -> StyleConfig {
+    let preset = ThemePreset::from_settings_str(&settings.theme_preset);
+    let base = preset.base_config();
+
+    // Apply font size preset first (lowest priority), then style_overrides win on top.
+    // Only apply when the preset is non-default (not "readable") and non-"custom" so that
+    // existing theme defaults and explicit style_overrides are not silently clobbered.
+    let mut style = if settings.accessibility.font_size_preset != "custom"
+        && settings.accessibility.font_size_preset != "readable"
+    {
+        let font_preset =
+            FontSizePreset::from_settings_str(&settings.accessibility.font_size_preset);
+        if let Some(px) = font_preset.to_px(settings.cylinder_radius_m, 96.0) {
+            let font_overrides = StyleOverrides {
+                subtitle_font_size: Some(px),
+                body_font_size: Some(px),
+                label_font_size: Some(px),
+                ..StyleOverrides::default()
+            };
+            base.with_overrides(&font_overrides)
+                .with_overrides(&settings.style_overrides.to_style_overrides())
+        } else {
+            base.with_overrides(&settings.style_overrides.to_style_overrides())
+        }
+    } else {
+        base.with_overrides(&settings.style_overrides.to_style_overrides())
+    };
+
+    // Apply shape coding flag.
+    style.shape_coding_enabled = settings.accessibility.shape_coding;
+
+    style
+}
+
 /// VR bridge that translates OverlayPayload to VR widgets.
 pub struct VrBridge {
     publisher: Box<dyn OverlayPublisher>,
@@ -278,10 +315,7 @@ impl VrBridge {
             vertical_offset_m: settings.cylinder_vertical_offset_m,
         };
 
-        let preset = ThemePreset::from_settings_str(&settings.theme_preset);
-        let style = preset
-            .base_config()
-            .with_overrides(&settings.style_overrides.to_style_overrides());
+        let style = style_from_settings(settings);
 
         Ok(Self {
             publisher,
@@ -307,10 +341,7 @@ impl VrBridge {
             center_yaw: 0.0,
             vertical_offset_m: settings.cylinder_vertical_offset_m,
         };
-        let preset = ThemePreset::from_settings_str(&settings.theme_preset);
-        self.style = preset
-            .base_config()
-            .with_overrides(&settings.style_overrides.to_style_overrides());
+        self.style = style_from_settings(settings);
         self.safe_zone_deg = settings.safe_zone_deg;
 
         self.subtitle_zone = ZoneState::new(settings.subtitle.clone());
@@ -322,20 +353,23 @@ impl VrBridge {
             let now = Instant::now();
             for payload in crate::mock_data::mock_widgets() {
                 let widget = payload_to_widget(payload);
-                match &widget {
-                    VrWidget::Subtitle { .. } if self.subtitle_zone.is_enabled() => {
+                let kind = widget.kind();
+                match kind {
+                    "subtitle" if self.subtitle_zone.is_enabled() => {
                         self.enforce_global_cap();
                         self.subtitle_zone.push(widget, now);
                     }
-                    VrWidget::CommsCard { .. } if self.comms_zone.is_enabled() => {
+                    "comms_card" if self.comms_zone.is_enabled() => {
                         self.enforce_global_cap();
                         self.comms_zone.push(widget, now);
                     }
-                    VrWidget::Checklist { .. } if self.checklist_zone.is_enabled() => {
+                    "checklist" if self.checklist_zone.is_enabled() => {
                         self.enforce_global_cap();
                         self.checklist_zone.push(widget, now);
                     }
-                    _ => {}
+                    _ => {
+                        log::warn!("Unknown widget kind: {}", kind);
+                    }
                 }
             }
         }
@@ -350,7 +384,7 @@ impl VrBridge {
 
     /// Update the VR overlay with a new payload.
     ///
-    /// Translates the payload to a VrWidget, pushes it into the appropriate
+    /// Translates the payload to a widget, pushes it into the appropriate
     /// zone (with FIFO eviction), then performs a full re-render.
     pub fn update(&mut self, payload: OverlayPayload) {
         self.last_payload_time = Some(Instant::now());
@@ -358,27 +392,31 @@ impl VrBridge {
         let now = Instant::now();
 
         // Determine target zone and push
-        match &widget {
-            VrWidget::Subtitle { .. } => {
+        let kind = widget.kind();
+        match kind {
+            "subtitle" => {
                 if !self.subtitle_zone.is_enabled() {
                     return;
                 }
                 self.enforce_global_cap();
                 self.subtitle_zone.push(widget, now);
             }
-            VrWidget::CommsCard { .. } => {
+            "comms_card" => {
                 if !self.comms_zone.is_enabled() {
                     return;
                 }
                 self.enforce_global_cap();
                 self.comms_zone.push(widget, now);
             }
-            VrWidget::Checklist { .. } => {
+            "checklist" => {
                 if !self.checklist_zone.is_enabled() {
                     return;
                 }
                 self.enforce_global_cap();
                 self.checklist_zone.push(widget, now);
+            }
+            _ => {
+                log::warn!("Unknown widget kind: {}", kind);
             }
         }
 
@@ -444,7 +482,7 @@ impl VrBridge {
                     break;
                 }
                 let anim_opacity = slot.opacity_u8(now);
-                let urgency = severity_to_opacity(widget_severity(&slot.widget));
+                let urgency = severity_to_opacity(slot.widget.severity());
                 let opacity = if anim_opacity == 0 {
                     0
                 } else {
@@ -547,7 +585,7 @@ impl VrBridge {
                     zone_state.anchor,
                     zi,
                     wi,
-                    widget_kind(&slot.widget),
+                    slot.widget.kind_id(),
                     zone_state.zone_cfg.clone(),
                 ));
             }
@@ -564,9 +602,9 @@ impl VrBridge {
                 _ => &self.checklist_zone,
             };
             let slot = &zone_ref.widgets[*wi];
-            let rect = render_widget_to_atlas(&mut self.atlas, &slot.widget, &self.style);
+            let rect = self.atlas.render_widget(slot.widget.as_ref(), &self.style);
             let anim_opacity = slot.opacity_u8(now);
-            let urgency = severity_to_opacity(widget_severity(&slot.widget));
+            let urgency = severity_to_opacity(slot.widget.severity());
             // Combine animation fade with urgency: scale anim_opacity by urgency factor.
             // Preserve the visibility=0 skip sentinel: if anim_opacity is 0 (dismiss complete),
             // keep it 0; otherwise apply urgency multiplier and clamp to minimum 1.
@@ -650,37 +688,6 @@ impl VrBridge {
     }
 }
 
-fn render_widget_to_atlas(atlas: &mut Atlas, widget: &VrWidget, style: &StyleConfig) -> AtlasRect {
-    match widget {
-        VrWidget::Subtitle { text, severity } => {
-            atlas.render_subtitle_styled(text, *severity, style)
-        }
-        VrWidget::CommsCard {
-            recipient,
-            intent,
-            status,
-            corrected_line,
-            blocked_reason,
-            ..
-        } => atlas.render_comms_card_styled(
-            recipient,
-            intent,
-            *status,
-            corrected_line.as_deref(),
-            blocked_reason.as_deref(),
-            style,
-        ),
-        VrWidget::Checklist {
-            title,
-            status,
-            current_step,
-            next_step,
-            ..
-        } => {
-            atlas.render_checklist_styled(title, *status, current_step, next_step.as_deref(), style)
-        }
-    }
-}
 
 /// Error type for VR bridge operations.
 #[derive(Debug)]
@@ -711,12 +718,12 @@ pub struct VrHealthStatus {
 
 // ── Conversion helpers ──────────────────────────────────────────────
 
-fn payload_to_widget(payload: OverlayPayload) -> VrWidget {
+fn payload_to_widget(payload: OverlayPayload) -> Box<dyn WidgetRenderer> {
     match payload {
-        OverlayPayload::Subtitle { text, severity, .. } => VrWidget::Subtitle {
+        OverlayPayload::Subtitle { text, severity, .. } => Box::new(SubtitleWidget {
             text,
-            severity: severity.map(severity_to_vr).unwrap_or(Severity::Info),
-        },
+            sev: severity.map(severity_to_vr).unwrap_or(Severity::Info),
+        }),
         OverlayPayload::CommsCard {
             recipient,
             intent,
@@ -724,27 +731,27 @@ fn payload_to_widget(payload: OverlayPayload) -> VrWidget {
             corrected_line,
             blocked_reason,
             ..
-        } => VrWidget::CommsCard {
+        } => Box::new(CommsCardWidget {
             recipient,
             intent,
-            severity: comms_status_to_severity(&status),
+            sev: comms_status_to_severity(&status),
             status: status_to_vr(status),
             corrected_line,
             blocked_reason,
-        },
+        }),
         OverlayPayload::Checklist {
             title,
             status,
             current_step,
             next_step,
             ..
-        } => VrWidget::Checklist {
+        } => Box::new(ChecklistWidget {
             title,
-            severity: checklist_status_to_severity(&status),
+            sev: checklist_status_to_severity(&status),
             status: checklist_status_to_vr(status),
             current_step,
             next_step,
-        },
+        }),
     }
 }
 
@@ -806,22 +813,6 @@ fn severity_to_opacity(severity: Severity) -> f32 {
     }
 }
 
-/// Extract severity from any VrWidget variant.
-fn widget_severity(widget: &VrWidget) -> Severity {
-    match widget {
-        VrWidget::Subtitle { severity, .. } => *severity,
-        VrWidget::CommsCard { severity, .. } => *severity,
-        VrWidget::Checklist { severity, .. } => *severity,
-    }
-}
-
-fn widget_kind(widget: &VrWidget) -> u8 {
-    match widget {
-        VrWidget::Subtitle { .. } => WIDGET_KIND_SUBTITLE,
-        VrWidget::CommsCard { .. } => WIDGET_KIND_COMMS_CARD,
-        VrWidget::Checklist { .. } => WIDGET_KIND_CHECKLIST,
-    }
-}
 
 // ── Tests ───────────────────────────────────────────────────────────
 
@@ -851,14 +842,8 @@ mod tests {
         };
 
         let widget = payload_to_widget(payload);
-
-        match widget {
-            VrWidget::Subtitle { text, severity } => {
-                assert_eq!(text, "Test message");
-                assert_eq!(severity, Severity::Warning);
-            }
-            _ => panic!("Expected Subtitle variant"),
-        }
+        assert_eq!(widget.kind(), "subtitle");
+        assert_eq!(widget.severity(), Severity::Warning);
     }
 
     #[test]
@@ -874,27 +859,21 @@ mod tests {
         };
 
         let widget = payload_to_widget(payload);
+        assert_eq!(widget.kind(), "comms_card");
+        assert_eq!(widget.kind_id(), vr_compositor::widgets::WIDGET_KIND_COMMS_CARD);
 
-        match widget {
-            VrWidget::CommsCard {
-                recipient,
-                intent,
-                status,
-                severity: _,
-                corrected_line,
-                blocked_reason,
-            } => {
-                assert_eq!(recipient, "Tower");
-                assert_eq!(intent, "request_landing");
-                assert_eq!(status, CommsStatus::Executed);
-                assert_eq!(
-                    corrected_line,
-                    Some("Tower, Tomcat 101, request landing".to_string())
-                );
-                assert_eq!(blocked_reason, None);
-            }
-            _ => panic!("Expected CommsCard variant"),
-        }
+        let concrete = widget
+            .as_any()
+            .downcast_ref::<CommsCardWidget>()
+            .expect("expected CommsCardWidget");
+        assert_eq!(concrete.recipient, "Tower");
+        assert_eq!(concrete.intent, "request_landing");
+        assert_eq!(concrete.status, CommsStatus::Executed);
+        assert_eq!(
+            concrete.corrected_line.as_deref(),
+            Some("Tower, Tomcat 101, request landing")
+        );
+        assert_eq!(concrete.blocked_reason, None);
     }
 
     #[test]
@@ -909,22 +888,20 @@ mod tests {
         };
 
         let widget = payload_to_widget(payload);
+        assert_eq!(widget.kind(), "checklist");
+        assert_eq!(widget.kind_id(), vr_compositor::widgets::WIDGET_KIND_CHECKLIST);
 
-        match widget {
-            VrWidget::Checklist {
-                title,
-                status,
-                severity: _,
-                current_step,
-                next_step,
-            } => {
-                assert_eq!(title, "Startup");
-                assert_eq!(status, VrChecklistStatus::Active);
-                assert_eq!(current_step, "Battery switch ON");
-                assert_eq!(next_step, Some("Generator switches ON".to_string()));
-            }
-            _ => panic!("Expected Checklist variant"),
-        }
+        let concrete = widget
+            .as_any()
+            .downcast_ref::<ChecklistWidget>()
+            .expect("expected ChecklistWidget");
+        assert_eq!(concrete.title, "Startup");
+        assert_eq!(concrete.status, VrChecklistStatus::Active);
+        assert_eq!(concrete.current_step, "Battery switch ON");
+        assert_eq!(
+            concrete.next_step.as_deref(),
+            Some("Generator switches ON")
+        );
     }
 
     #[test]
@@ -1080,11 +1057,11 @@ mod tests {
 
     // ── ZoneState unit tests ────────────────────────────────────────
 
-    fn make_subtitle(text: &str) -> VrWidget {
-        VrWidget::Subtitle {
+    fn make_subtitle(text: &str) -> Box<dyn WidgetRenderer> {
+        Box::new(SubtitleWidget {
             text: text.to_string(),
-            severity: Severity::Info,
-        }
+            sev: Severity::Info,
+        })
     }
 
     fn make_subtitle_payload(text: &str) -> OverlayPayload {
@@ -1096,25 +1073,25 @@ mod tests {
         }
     }
 
-    fn make_comms(recipient: &str) -> VrWidget {
-        VrWidget::CommsCard {
+    fn make_comms(recipient: &str) -> Box<dyn WidgetRenderer> {
+        Box::new(CommsCardWidget {
             recipient: recipient.to_string(),
             intent: "test".to_string(),
             status: CommsStatus::Executed,
-            severity: Severity::Info,
+            sev: Severity::Info,
             corrected_line: None,
             blocked_reason: None,
-        }
+        })
     }
 
-    fn make_checklist(title: &str) -> VrWidget {
-        VrWidget::Checklist {
+    fn make_checklist(title: &str) -> Box<dyn WidgetRenderer> {
+        Box::new(ChecklistWidget {
             title: title.to_string(),
             status: VrChecklistStatus::Active,
-            severity: Severity::Info,
+            sev: Severity::Info,
             current_step: "step".to_string(),
             next_step: None,
-        }
+        })
     }
 
     #[test]
@@ -1140,14 +1117,12 @@ mod tests {
         assert_eq!(zone.len(), 2);
 
         // Verify FIFO order: "b" is front, "c" is back
-        match &zone.widgets.front().unwrap().widget {
-            VrWidget::Subtitle { text, .. } => assert_eq!(text, "b"),
-            _ => panic!("expected subtitle"),
-        }
-        match &zone.widgets.back().unwrap().widget {
-            VrWidget::Subtitle { text, .. } => assert_eq!(text, "c"),
-            _ => panic!("expected subtitle"),
-        }
+        let front = zone.widgets.front().unwrap().widget.as_any()
+            .downcast_ref::<SubtitleWidget>().expect("expected subtitle");
+        assert_eq!(front.text, "b");
+        let back = zone.widgets.back().unwrap().widget.as_any()
+            .downcast_ref::<SubtitleWidget>().expect("expected subtitle");
+        assert_eq!(back.text, "c");
     }
 
     #[test]
@@ -1181,10 +1156,9 @@ mod tests {
         assert_eq!(removed2, 1);
         assert_eq!(zone.len(), 1);
 
-        match &zone.widgets.front().unwrap().widget {
-            VrWidget::Subtitle { text, .. } => assert_eq!(text, "new"),
-            _ => panic!("expected subtitle"),
-        }
+        let front = zone.widgets.front().unwrap().widget.as_any()
+            .downcast_ref::<SubtitleWidget>().expect("expected subtitle");
+        assert_eq!(front.text, "new");
     }
 
     #[test]
@@ -1293,9 +1267,11 @@ mod tests {
         let names: Vec<&str> = zone
             .widgets
             .iter()
-            .map(|slot| match &slot.widget {
-                VrWidget::CommsCard { recipient, .. } => recipient.as_str(),
-                _ => "",
+            .map(|slot| {
+                slot.widget.as_any()
+                    .downcast_ref::<CommsCardWidget>()
+                    .map(|w| w.recipient.as_str())
+                    .unwrap_or("")
             })
             .collect();
         assert_eq!(names, vec!["charlie", "delta", "echo"]);
@@ -1347,10 +1323,9 @@ mod tests {
         assert_eq!(removed2, 2);
         assert_eq!(zone.len(), 1);
 
-        match &zone.widgets.front().unwrap().widget {
-            VrWidget::Subtitle { text, .. } => assert_eq!(text, "c"),
-            _ => panic!("expected subtitle"),
-        }
+        let front = zone.widgets.front().unwrap().widget.as_any()
+            .downcast_ref::<SubtitleWidget>().expect("expected subtitle");
+        assert_eq!(front.text, "c");
     }
 
     #[test]
@@ -1512,13 +1487,10 @@ mod tests {
         assert_eq!(bridge.subtitle_zone.len(), 1);
         assert_eq!(bridge.comms_zone.len(), 0);
 
-        match &bridge.subtitle_zone.widgets.front().unwrap().widget {
-            VrWidget::Subtitle { text, severity } => {
-                assert_eq!(text, "[Recognizing] request refuel");
-                assert_eq!(severity, &Severity::Info);
-            }
-            _ => panic!("expected Subtitle widget"),
-        }
+        let w = bridge.subtitle_zone.widgets.front().unwrap().widget.as_any()
+            .downcast_ref::<SubtitleWidget>().expect("expected SubtitleWidget");
+        assert_eq!(w.text, "[Recognizing] request refuel");
+        assert_eq!(w.sev, Severity::Info);
     }
 
     /// An OverlayPayload::Subtitle with Warning severity routes to Warning VR severity.
@@ -1536,13 +1508,10 @@ mod tests {
         bridge.update(payload);
 
         assert_eq!(bridge.subtitle_zone.len(), 1);
-        match &bridge.subtitle_zone.widgets.front().unwrap().widget {
-            VrWidget::Subtitle { text, severity } => {
-                assert_eq!(text, "[No Match]");
-                assert_eq!(severity, &Severity::Warning);
-            }
-            _ => panic!("expected Subtitle widget"),
-        }
+        let w = bridge.subtitle_zone.widgets.front().unwrap().widget.as_any()
+            .downcast_ref::<SubtitleWidget>().expect("expected SubtitleWidget");
+        assert_eq!(w.text, "[No Match]");
+        assert_eq!(w.sev, Severity::Warning);
     }
 
     /// An OverlayPayload::Subtitle with Error severity routes to Error VR severity.
@@ -1560,13 +1529,10 @@ mod tests {
         bridge.update(payload);
 
         assert_eq!(bridge.subtitle_zone.len(), 1);
-        match &bridge.subtitle_zone.widgets.front().unwrap().widget {
-            VrWidget::Subtitle { text, severity } => {
-                assert_eq!(text, "[Error] mic failure");
-                assert_eq!(severity, &Severity::Error);
-            }
-            _ => panic!("expected Subtitle widget"),
-        }
+        let w = bridge.subtitle_zone.widgets.front().unwrap().widget.as_any()
+            .downcast_ref::<SubtitleWidget>().expect("expected SubtitleWidget");
+        assert_eq!(w.text, "[Error] mic failure");
+        assert_eq!(w.sev, Severity::Error);
     }
 
     // ── style override integration tests ────────────────────────
@@ -1579,6 +1545,11 @@ mod tests {
                 subtitle_font_size: Some(42.0),
                 ..Default::default()
             },
+            // Use "custom" font_size_preset so angular sizing does not override the explicit value.
+            accessibility: vr_compositor::config::AccessibilityConfig {
+                font_size_preset: "custom".to_string(),
+                ..Default::default()
+            },
             ..VrSettings::default()
         };
         let bridge = test_bridge(&settings);
@@ -1588,8 +1559,16 @@ mod tests {
     #[test]
     fn style_overrides_applied_in_update_settings() {
         use crate::vr_settings::StyleOverridesConfig;
-        let mut bridge = test_bridge(&VrSettings::default());
-        // Default subtitle font size from Dark preset
+        // Use "custom" so the angular-sizing override is bypassed and we test raw theme defaults.
+        let custom_a11y = vr_compositor::config::AccessibilityConfig {
+            font_size_preset: "custom".to_string(),
+            ..Default::default()
+        };
+        let mut bridge = test_bridge(&VrSettings {
+            accessibility: custom_a11y.clone(),
+            ..VrSettings::default()
+        });
+        // Default subtitle font size from Dark preset (no angular override)
         assert_eq!(bridge.style.subtitle_font_size, 34.0);
 
         let new_settings = VrSettings {
@@ -1597,6 +1576,7 @@ mod tests {
                 subtitle_font_size: Some(50.0),
                 ..Default::default()
             },
+            accessibility: custom_a11y,
             ..VrSettings::default()
         };
         bridge.update_settings(&new_settings);
@@ -1608,6 +1588,11 @@ mod tests {
         let settings = VrSettings {
             theme_preset: "dark".to_string(),
             style_overrides: Default::default(),
+            // Use "custom" so the angular-sizing override is bypassed and we get raw theme value.
+            accessibility: vr_compositor::config::AccessibilityConfig {
+                font_size_preset: "custom".to_string(),
+                ..Default::default()
+            },
             ..VrSettings::default()
         };
         let bridge = test_bridge(&settings);

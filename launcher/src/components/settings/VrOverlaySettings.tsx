@@ -81,6 +81,8 @@ export function VrOverlaySettings() {
         comms_card: { enabled: true, anchor: "bottom-left", max_stack: 2, dismiss_ms: 8000, width_m: 0.95, depth_m: 0.34, slice_count: 8 },
         checklist: { enabled: true, anchor: "middle-right", max_stack: 1, dismiss_ms: 0, width_m: 0.95, depth_m: 0.36, slice_count: 8 },
         dnd_phases: ["Approach", "Landing"],
+        earcons: { enabled: true, volume: 1.0 },
+        accessibility: { shape_coding: false, font_size_preset: "readable" },
       };
 
       setSettings(vrSettings);
@@ -210,49 +212,290 @@ export function VrOverlaySettings() {
 
   // --- Render Helpers ---
 
+  // FOV math replicating vr-compositor/src/zone_layout.rs
+  const computeFovLayout = () => {
+    const DEFAULT_FOV_DEG = 90.0;
+    const MAX_SAFE_ZONE_DEG = 20.0;
+    const clampedSz = Math.max(0, Math.min(MAX_SAFE_ZONE_DEG, settings.safe_zone_deg));
+    const usableHalfDeg = (DEFAULT_FOV_DEG - 2 * clampedSz) / 2;
+    const radiusFactor = settings.cylinder_radius_m / 1.5;
+    const heightHalfDeg = 0.3 * radiusFactor * (180 / Math.PI) * (1 / settings.cylinder_radius_m);
+    // For display: project degrees to 16:9 canvas (480x270)
+    // Horizontal: ±45deg maps to half-width (240px)
+    const hScale = 240 / 45; // px per degree
+    // Vertical: ±25deg maps to half-height (135px)
+    const vScale = 135 / 25; // px per degree
+    return { usableHalfDeg, heightHalfDeg, hScale, vScale, clampedSz };
+  };
+
   const renderGrid = () => {
+    const VW = 480;
+    const VH = 270;
+    const cx = VW / 2;
+
+    const { usableHalfDeg, heightHalfDeg, hScale, vScale, clampedSz } = computeFovLayout();
+
+    // Row heights in pixels (proportional to FOV regions):
+    // Top row: 28% of height (peripheral), Middle row: 44% (primary gaze), Bottom row: 28%
+    const topH = Math.round(VH * 0.28);
+    const midH = Math.round(VH * 0.44);
+    const botH = VH - topH - midH;
+
+    // Column widths: left/right = usable zone, center = safe zone fill
+    const edgeW = Math.round(usableHalfDeg * hScale);
+    const centerW = VW - 2 * edgeW;
+
+    // Safe zone boundary in degrees (±clampedSz from edge = at usableHalfDeg from center)
+    const safeZonePxH = Math.round(clampedSz * hScale);
+
+    // Zone click handler: update widget anchor by clicking the zone cell
+    const handleZoneClick = (zoneId: string) => {
+      // Cycle through widgets: assign first unassigned widget to this zone
+      const widgetKeys: ("subtitle" | "comms_card" | "checklist")[] = ["subtitle", "comms_card", "checklist"];
+      for (const key of widgetKeys) {
+        if (settings[key].enabled && settings[key].anchor !== zoneId) {
+          updateWidget(key, { anchor: zoneId });
+          return;
+        }
+      }
+    };
+
+    // Build 3x3 grid cells with pixel positions
+    const rows = [
+      { zones: ["top-left", "top-center", "top-right"], height: topH, y: 0 },
+      { zones: ["middle-left", "center", "middle-right"], height: midH, y: topH },
+      { zones: ["bottom-left", "bottom-center", "bottom-right"], height: botH, y: topH + midH },
+    ];
+
+    const colWidths = [edgeW, centerW, edgeW];
+    const colXs = [0, edgeW, edgeW + centerW];
+
     return (
-      <div style={{ 
-          display: "grid", 
-          gridTemplateColumns: "1fr 1fr 1fr", 
-          gap: "8px", 
-          width: "300px", 
-          aspectRatio: "1/1",
-          margin: "0 auto"
-      }}>
-        {ZONES.map(zone => {
-            const isCenter = zone === "center";
-            // Check usage
-            const usedBy: string[] = [];
-            if (settings.subtitle.enabled && settings.subtitle.anchor === zone) usedBy.push("Subtitle");
-            if (settings.comms_card.enabled && settings.comms_card.anchor === zone) usedBy.push("Comms");
-            if (settings.checklist.enabled && settings.checklist.anchor === zone) usedBy.push("Checklist");
+      <div style={{ position: "relative", width: "100%", maxWidth: `${VW}px`, margin: "0 auto" }}>
+        {/* 16:9 viewport container */}
+        <div style={{
+          position: "relative",
+          width: "100%",
+          paddingTop: `${(VH / VW) * 100}%`,
+          backgroundColor: "rgba(0,0,0,0.4)",
+          border: "1px solid rgba(255,255,255,0.15)",
+          borderRadius: "4px",
+          overflow: "hidden",
+        }}>
+          <div style={{ position: "absolute", inset: 0 }}>
+            {/* Grid cells */}
+            {rows.map(({ zones: rowZones, height, y }) =>
+              rowZones.map((zoneId, colIdx) => {
+                const colW = colWidths[colIdx];
+                const colX = colXs[colIdx];
+                const usedBy: string[] = [];
+                if (settings.subtitle.enabled && settings.subtitle.anchor === zoneId) usedBy.push("Sub");
+                if (settings.comms_card.enabled && settings.comms_card.anchor === zoneId) usedBy.push("Comms");
+                if (settings.checklist.enabled && settings.checklist.anchor === zoneId) usedBy.push("CL");
+                const isOccupied = usedBy.length > 0;
+                const hasConflict = usedBy.length > 1;
+                const isCenter = zoneId === "center";
+                const isWarning = isCenter && isOccupied;
 
-            const isOccupied = usedBy.length > 0;
-            const hasConflict = usedBy.length > 1;
-            const isWarning = isCenter && isOccupied;
+                const bgColor = hasConflict
+                  ? "rgba(255,50,50,0.35)"
+                  : isWarning
+                    ? "rgba(255,165,0,0.25)"
+                    : isOccupied
+                      ? "rgba(99,179,237,0.2)"
+                      : isCenter
+                        ? "rgba(255,255,255,0.03)"
+                        : "rgba(255,255,255,0.04)";
 
-            return (
-                <div key={zone} style={{
-                    backgroundColor: isOccupied 
-                        ? (hasConflict ? "rgba(255, 50, 50, 0.3)" : (isWarning ? "rgba(255, 165, 0, 0.2)" : "var(--accent-dim)")) 
-                        : "rgba(255, 255, 255, 0.05)",
-                    border: `1px solid ${isOccupied ? "var(--accent)" : "rgba(255, 255, 255, 0.1)"}`,
-                    borderRadius: "4px",
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontSize: "0.7rem",
-                    color: isOccupied ? "var(--text-primary)" : "var(--text-secondary)",
-                    textAlign: "center",
-                    padding: "4px"
-                }}>
-                    {usedBy.map(u => <div key={u}>{u}</div>)}
-                    {isWarning && <div style={{color: "orange", marginTop: "2px"}}>⚠️ Blocked</div>}
-                </div>
-            );
-        })}
+                const borderColor = hasConflict
+                  ? "rgba(255,80,80,0.6)"
+                  : isWarning
+                    ? "rgba(255,165,0,0.5)"
+                    : isOccupied
+                      ? "var(--accent)"
+                      : "rgba(255,255,255,0.08)";
+
+                return (
+                  <div
+                    key={zoneId}
+                    onClick={() => handleZoneClick(zoneId)}
+                    title={zoneId}
+                    style={{
+                      position: "absolute",
+                      left: `${(colX / VW) * 100}%`,
+                      top: `${(y / VH) * 100}%`,
+                      width: `${(colW / VW) * 100}%`,
+                      height: `${(height / VH) * 100}%`,
+                      backgroundColor: bgColor,
+                      border: `1px solid ${borderColor}`,
+                      boxSizing: "border-box",
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: "0.6rem",
+                      color: isOccupied ? "var(--text-primary)" : "var(--text-secondary)",
+                      textAlign: "center",
+                      cursor: "pointer",
+                      gap: "1px",
+                      padding: "2px",
+                      overflow: "hidden",
+                    }}
+                  >
+                    {usedBy.map(u => (
+                      <div key={u} style={{ lineHeight: 1.2, whiteSpace: "nowrap" }}>{u}</div>
+                    ))}
+                    {isWarning && (
+                      <div style={{ color: "orange", fontSize: "0.55rem" }}>Blocked</div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+
+            {/* Horizon line */}
+            <div style={{
+              position: "absolute",
+              left: 0, right: 0,
+              top: `${((topH + midH / 2) / VH) * 100}%`,
+              height: "1px",
+              backgroundColor: "rgba(255,255,255,0.12)",
+              pointerEvents: "none",
+            }} />
+
+            {/* Vertical center line */}
+            <div style={{
+              position: "absolute",
+              top: 0, bottom: 0,
+              left: "50%",
+              width: "1px",
+              backgroundColor: "rgba(255,255,255,0.08)",
+              pointerEvents: "none",
+            }} />
+
+            {/* Gaze anchor crosshair at center */}
+            <div style={{
+              position: "absolute",
+              left: `calc(50% - 6px)`,
+              top: `${((topH + midH / 2) / VH) * 100}%`,
+              transform: "translateY(-50%)",
+              width: "12px",
+              height: "12px",
+              pointerEvents: "none",
+            }}>
+              {/* Horizontal bar */}
+              <div style={{
+                position: "absolute",
+                top: "50%", left: 0, right: 0,
+                height: "1px",
+                backgroundColor: "rgba(255,255,255,0.5)",
+                transform: "translateY(-50%)",
+              }} />
+              {/* Vertical bar */}
+              <div style={{
+                position: "absolute",
+                left: "50%", top: 0, bottom: 0,
+                width: "1px",
+                backgroundColor: "rgba(255,255,255,0.5)",
+                transform: "translateX(-50%)",
+              }} />
+              {/* Center dot */}
+              <div style={{
+                position: "absolute",
+                top: "50%", left: "50%",
+                width: "3px", height: "3px",
+                borderRadius: "50%",
+                backgroundColor: "rgba(255,255,255,0.8)",
+                transform: "translate(-50%,-50%)",
+              }} />
+            </div>
+
+            {/* Safe zone exclusion overlay (left) */}
+            {safeZonePxH > 0 && (
+              <div style={{
+                position: "absolute",
+                left: 0, top: 0, bottom: 0,
+                width: `${(safeZonePxH / VW) * 100}%`,
+                backgroundColor: "rgba(255,200,0,0.06)",
+                borderRight: "1px dashed rgba(255,200,0,0.3)",
+                pointerEvents: "none",
+              }} />
+            )}
+            {/* Safe zone exclusion overlay (right) */}
+            {safeZonePxH > 0 && (
+              <div style={{
+                position: "absolute",
+                right: 0, top: 0, bottom: 0,
+                width: `${(safeZonePxH / VW) * 100}%`,
+                backgroundColor: "rgba(255,200,0,0.06)",
+                borderLeft: "1px dashed rgba(255,200,0,0.3)",
+                pointerEvents: "none",
+              }} />
+            )}
+
+            {/* Degree annotations — horizontal */}
+            {([-45, -usableHalfDeg, 0, usableHalfDeg, 45] as number[])
+              .filter((v, i, a) => a.indexOf(v) === i) // deduplicate
+              .map(deg => {
+                const x = cx + deg * hScale;
+                if (x < 0 || x > VW) return null;
+                return (
+                  <div key={`h${deg}`} style={{
+                    position: "absolute",
+                    left: `${(x / VW) * 100}%`,
+                    bottom: "2px",
+                    transform: "translateX(-50%)",
+                    fontSize: "0.5rem",
+                    color: "rgba(255,255,255,0.35)",
+                    pointerEvents: "none",
+                    whiteSpace: "nowrap",
+                  }}>
+                    {deg > 0 ? `+${deg.toFixed(0)}°` : `${deg.toFixed(0)}°`}
+                  </div>
+                );
+              })}
+
+            {/* Degree annotations — vertical */}
+            {([-25, -Math.round(heightHalfDeg), 0, Math.round(heightHalfDeg), 25] as number[])
+              .filter((v, i, a) => a.indexOf(v) === i)
+              .map(deg => {
+                // Map vertical deg: horizon is at topH + midH/2 in pixels
+                // +deg = upward = lower y value
+                const y = (topH + midH / 2) - deg * vScale;
+                if (y < 0 || y > VH) return null;
+                return (
+                  <div key={`v${deg}`} style={{
+                    position: "absolute",
+                    top: `${(y / VH) * 100}%`,
+                    left: "2px",
+                    transform: "translateY(-50%)",
+                    fontSize: "0.5rem",
+                    color: "rgba(255,255,255,0.35)",
+                    pointerEvents: "none",
+                    whiteSpace: "nowrap",
+                  }}>
+                    {deg > 0 ? `+${deg.toFixed(0)}°` : `${deg.toFixed(0)}°`}
+                  </div>
+                );
+              })}
+
+            {/* Safe zone label */}
+            {clampedSz > 0 && (
+              <div style={{
+                position: "absolute",
+                top: "4px",
+                left: "50%",
+                transform: "translateX(-50%)",
+                fontSize: "0.5rem",
+                color: "rgba(255,200,0,0.6)",
+                pointerEvents: "none",
+                whiteSpace: "nowrap",
+              }}>
+                Safe: {clampedSz.toFixed(1)}°
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     );
   };
@@ -668,6 +911,83 @@ export function VrOverlaySettings() {
                             >
                                 Reset to default
                             </button>
+                        </div>
+                    </div>
+                </div>
+                {/* Audio Earcons */}
+                <div style={{
+                    backgroundColor: "rgba(255,255,255,0.03)",
+                    padding: "16px",
+                    borderRadius: "8px",
+                    marginBottom: "16px",
+                    borderLeft: `3px solid ${(settings.earcons ?? { enabled: true }).enabled ? "var(--accent)" : "transparent"}`
+                }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+                        <h3 style={{ margin: 0, fontSize: "0.9rem", color: "var(--accent)", textTransform: "uppercase" }}>Audio Earcons</h3>
+                        <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", cursor: "pointer" }}>
+                            <input
+                                type="checkbox"
+                                checked={(settings.earcons ?? { enabled: true }).enabled}
+                                onChange={e => updateGlobal({ earcons: { ...(settings.earcons ?? { enabled: true, volume: 1.0 }), enabled: e.target.checked } })}
+                            />
+                            Enabled
+                        </label>
+                    </div>
+                    {(settings.earcons ?? { enabled: true }).enabled && (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                            <label style={{ display: "flex", justifyContent: "space-between", fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+                                <span>Volume</span>
+                                <span>{((settings.earcons ?? { volume: 1.0 }).volume ?? 1.0).toFixed(2)}</span>
+                            </label>
+                            <input
+                                type="range" min="0" max="1" step="0.05"
+                                value={(settings.earcons ?? { volume: 1.0 }).volume ?? 1.0}
+                                onChange={e => updateGlobal({ earcons: { ...(settings.earcons ?? { enabled: true, volume: 1.0 }), volume: parseFloat(e.target.value) } })}
+                                style={{ width: "100%" }}
+                            />
+                        </div>
+                    )}
+                </div>
+                {/* Accessibility */}
+                <div style={{
+                    backgroundColor: "rgba(255,255,255,0.03)",
+                    padding: "16px",
+                    borderRadius: "8px",
+                    marginBottom: "16px",
+                    borderLeft: "3px solid var(--accent)"
+                }}>
+                    <h3 style={{ marginTop: 0, fontSize: "0.9rem", color: "var(--accent)", textTransform: "uppercase" }}>Accessibility</h3>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                        <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", cursor: "pointer" }}>
+                            <input
+                                type="checkbox"
+                                checked={(settings.accessibility ?? { shape_coding: false }).shape_coding}
+                                onChange={e => updateGlobal({
+                                    accessibility: {
+                                        ...(settings.accessibility ?? { shape_coding: false, font_size_preset: "readable" }),
+                                        shape_coding: e.target.checked
+                                    }
+                                })}
+                            />
+                            Shape coding (colour-independent severity indicators)
+                        </label>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                            <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Font Size Preset</label>
+                            <select
+                                value={(settings.accessibility ?? { font_size_preset: "readable" }).font_size_preset}
+                                onChange={e => updateGlobal({
+                                    accessibility: {
+                                        ...(settings.accessibility ?? { shape_coding: false, font_size_preset: "readable" }),
+                                        font_size_preset: e.target.value
+                                    }
+                                })}
+                                style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                            >
+                                <option value="glance">Readable at a glance (~24 arcmin)</option>
+                                <option value="readable">Standard (~18 arcmin)</option>
+                                <option value="fine">Fine print (~12 arcmin)</option>
+                                <option value="custom">Custom (use Style Overrides)</option>
+                            </select>
                         </div>
                     </div>
                 </div>

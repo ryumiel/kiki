@@ -325,6 +325,9 @@ pub fn get_settings() -> Result<Settings, String> {
     migrate_settings_to_v2(&mut settings);
     migrate_settings_to_v3(&mut settings);
 
+    // Clamp volume fields that may be out-of-range in hand-edited settings files.
+    settings.vr.earcons.clamp_volume();
+
     Ok(settings)
 }
 

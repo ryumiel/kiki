@@ -101,6 +101,8 @@ impl ProfileStore {
                 cylinder_radius_m: base.cylinder_radius_m,
                 cylinder_vertical_offset_m: base.cylinder_vertical_offset_m,
                 dnd_phases: base.dnd_phases.clone(),
+                earcons: base.earcons.clone(),
+                accessibility: base.accessibility.clone(),
             },
 
             ProfileId::Standard => VrSettings {
@@ -132,6 +134,8 @@ impl ProfileStore {
                 cylinder_radius_m: base.cylinder_radius_m,
                 cylinder_vertical_offset_m: base.cylinder_vertical_offset_m,
                 dnd_phases: base.dnd_phases.clone(),
+                earcons: base.earcons.clone(),
+                accessibility: base.accessibility.clone(),
             },
 
             ProfileId::FullHud => VrSettings {
@@ -168,6 +172,8 @@ impl ProfileStore {
                 cylinder_radius_m: base.cylinder_radius_m,
                 cylinder_vertical_offset_m: base.cylinder_vertical_offset_m,
                 dnd_phases: base.dnd_phases.clone(),
+                earcons: base.earcons.clone(),
+                accessibility: base.accessibility.clone(),
             },
 
             // Custom: return base unchanged
