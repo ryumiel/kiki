@@ -15,6 +15,8 @@ This crate is intentionally **standalone** and does not depend on `naval-aviatio
 - `vr_compositor::zone_layout` - 3x3 anchor zone logic and widget stacking
 - `vr_compositor::theme` - visual styling (colors, fonts, transparency)
 - `vr_compositor::config` - configuration types for zones and styles
+- `vr_compositor::widgets` - widget types and `WidgetRenderer` trait for open-closed extensibility
+- `vr_compositor::angular_sizing` - angular font sizing (arcminutes to pixels, FontSizePreset)
 - `vr_compositor::protocol` - `#[repr(C)]` shared-memory structs and constants (layout + atlas)
 - `vr_compositor::shmem` (Windows) - `ShmProducer`/`ShmConsumer` for named shared memory
 - `vr_compositor::preview` - egui preview UI (2D atlas view + 3D cylindrical simulation)
@@ -55,7 +57,7 @@ The launcher does not use `vr-compositor` directly. Instead, the `jarvis-vr` cra
 - Overlay: `jarvis-vr/src/vr_overlay.rs` (high-level VrOverlay wrapper over VrBridge)
 - Handle: `jarvis-vr/src/handle.rs` (Send+Sync `VrOverlayHandle` — spawns dedicated thread)
 
-Data flow: Core broadcasts `OverlayPayload` → Launcher subscribes and forwards to `VrOverlayHandle` (bounded `sync_channel(64)`) → dedicated thread calls `VrOverlay::update()` → `VrBridge` renders to atlas and publishes via `ShmProducer` → OpenXR layer reads SHM.
+Data flow: Core broadcasts `OverlayPayload` → Launcher subscribes and forwards to `VrOverlayHandle` (bounded `sync_channel(64)`) → dedicated thread calls `VrOverlay::update()` → `VrBridge` renders via `WidgetRenderer` trait objects to atlas and publishes via `ShmProducer` → OpenXR layer reads SHM. Earcon audio cues are dispatched at `overlay_rx.recv()` in `wiring.rs`.
 
 ## Architecture
 

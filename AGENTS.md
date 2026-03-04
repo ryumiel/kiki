@@ -44,7 +44,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
 - `src/cli/`: Headless CLI entry point.
 - `src/ui-desktop/`: Tauri GUI shell — desktop integration (Audio, PTT, VR wiring). PTT session lifecycle delegates to `src/core/speech/actor` (`SpeechHandle`) with core-owned dynamic radio grammar session setup. Intent dispatch delegates to `src/core/speech/ptt_dispatcher::PttDispatcher` (no business logic in UI layer). Audio capture is decoupled from the Agent Service WebSocket — `BridgeClient.start_capture()` feeds audio to local Vosk recognition independently, while WS streaming is optional and connects in the background. All PTT TX slots (Radio, ICS, System+Agent) use Vosk-first recognition.
   - `commands/`: Tauri command handlers extracted by domain (audio, ptt, status, vr, process, test_recognition).
-  - `audio/`: Audio subsystem (capture, codec, devices, mixer, sfx).
+  - `audio/`: Audio subsystem (capture, codec, devices, mixer, sfx). SfxBank includes earcon assets (confirmed/blocked/warning).
   - `ptt/`: PTT subsystem (event_loop, handler, joystick, channel). Intent dispatch delegates to src/core/speech/ptt_dispatcher::PttDispatcher (no business logic in UI layer).
   - `wiring.rs`: `RuntimeWiring` struct — Tauri-independent subsystem initialization (CoreRuntime, Speech, Audio, PTT, Bridge). `new(Handle)` is testable without Tauri; `wire_tauri()` handles AppHandle-dependent wiring. Includes push-event watchers: `watch_world_model` (revision-gated, 100ms + 30s reconciliation), `watch_process_status` (change-detected, 500ms), `watch_audio_health` (adaptive 10Hz/1Hz), `core-heartbeat` (10s interval, shutdown-aware via `tokio::select!`). PTT state changes are pushed via `broadcast` channels in `ptt/handler.rs`.
   - `ux_events.rs`: UX event payload types and fire-and-forget emission helpers for Tauri IPC. Payload structs mirror `contracts/ui-event-*.schema.json`.
@@ -59,8 +59,8 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
     - `components/views/`: Pilot-facing dashboard views — `VoiceHudView` (PTT + live transcript + recognition), `RadioPanelView` (radio grid + contact roster), `ActionFeedbackView` (tool dispatch correlation by traceId), `SystemHealthView` (process/audio/PTT polling).
     - `components/intents/`: Intent Testing UI for browsing recipient classes and testing speech recognition end-to-end.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing). VAICOM types are re-exported from `naval-aviation-core` — no local copies.
-- `jarvis-vr/`: VR runtime wrapper (VrOverlayHandle, VrOverlay, VrBridge, VrSettings, VrProfiles). Includes DND flight-phase gating, widget animations, urgency-based opacity, profile presets, and bidirectional health monitoring.
-- `vr-compositor/`: Standalone VR overlay compositor (atlas + layout + shared memory + preview).
+- `jarvis-vr/`: VR runtime wrapper (VrOverlayHandle, VrOverlay, VrBridge, VrSettings, VrProfiles). Includes DND flight-phase gating, widget animations, urgency-based opacity, profile presets, bidirectional health monitoring, earcon configuration, and accessibility settings.
+- `vr-compositor/`: Standalone VR overlay compositor (atlas + layout + shared memory + preview). Includes `WidgetRenderer` trait for open-closed widget extensibility, angular font sizing (`angular_sizing.rs`), and CPU-rasterized shape indicators for accessibility.
 - `openxr-layer/`: OpenXR implicit API layer DLL (C++/CMake) — injects VR overlays into DCS World
 - `contracts/`: Authoritative JSON schemas for IPC ([contracts/](contracts/)).
 - `docs/arch/`: Architecture diagrams and design principles ([docs/arch/](docs/arch/)).

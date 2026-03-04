@@ -1,7 +1,7 @@
 # UX Overhaul Roadmap
 
 > **Date:** 2026-03-05
-> **Status:** In Progress (Phases 0, 1A, 1B, 2 complete)
+> **Status:** In Progress (Phases 0, 1A, 1B, 2, 3 complete)
 > **Target:** VR-first experience; architecture before features
 > **Source:** [ux-improvement-report.md](../design/ux-improvement-report.md),
 > [ux-improvement-report-addendum.md](../design/ux-improvement-report-addendum.md)
@@ -30,7 +30,7 @@
 | 1A | Data Flow Core | Poll → push, state stores | Medium-Large | **Complete** |
 | 1B | Persistence & UX Polish | Event log, save patterns, toasts, retry | Medium | **Complete** |
 | 2 | VR Overlay Polish | Style overrides, DND, animations, profiles | Medium-Large | **Complete** |
-| 3 | VR Overlay Expansion | Audio earcons, accessibility, widget extensibility | Medium-Large | Phase 2 |
+| 3 | VR Overlay Expansion | Audio earcons, accessibility, widget extensibility | Medium-Large | **Complete** |
 | 4 | Desktop Reorganization | Sidebar, launch readiness, timeline | Medium | Phase 1A |
 | 5 | Long-Term Architecture | Headless core, multi-consumer SHM | Large | Phase 2 |
 
@@ -368,11 +368,11 @@ whether a consumer exists.
 
 ---
 
-## Phase 3 — VR Overlay Expansion
+## Phase 3 — VR Overlay Expansion (Complete)
 
 > New VR capabilities after the foundation is solid.
 >
-> **Effort:** Medium-Large | **Impact:** Medium
+> **Effort:** Medium-Large | **Impact:** Medium | **Completed:** 2026-03-05
 
 ### 3.1 Audio Earcons for VR Feedback
 

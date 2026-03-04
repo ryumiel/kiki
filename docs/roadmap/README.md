@@ -111,10 +111,10 @@ Design analysis: [`../design/ux-improvement-report.md`](../design/ux-improvement
 
 **Phase summary:**
 - **Phase 0 — Correctness Fixes** *(complete)*: Fixed dashboard status bug, hid broken style overrides UI, removed dead Preview Config button, added channel drop logging, added three-state status pills (waiting/ok/error)
-- **Phase 1A — Data Flow Core**: Poll→push (4 new event channels), zustand state stores
-- **Phase 1B — Persistence & UX Polish**: Backend session event log (stub), save standardization, error toasts, connection retry
-- **Phase 2 — VR Overlay Polish**: Wire style overrides, flight-phase DND, widget animations, overlay profiles, urgency-based opacity, overlay health check (2.1 and 2.3 can start after Phase 0)
-- **Phase 3 — VR Overlay Expansion**: Audio earcons, VR accessibility (shape coding), FOV zone visualizer, widget extensibility trait
+- **Phase 1A — Data Flow Core** *(complete)*: Poll→push (4 new event channels), zustand state stores
+- **Phase 1B — Persistence & UX Polish** *(complete)*: Backend session event log (stub), save standardization, error toasts, connection retry
+- **Phase 2 — VR Overlay Polish** *(complete)*: Wire style overrides, flight-phase DND, widget animations, overlay profiles, urgency-based opacity, overlay health check
+- **Phase 3 — VR Overlay Expansion** *(complete)*: Audio earcons (3 opus assets), VR accessibility (shape coding + angular font sizing), FOV zone visualizer (16:9 viewport), WidgetRenderer trait (open-closed extensibility)
 - **Phase 4 — Desktop Reorganization**: Sidebar grouping, launch readiness home screen, unified session timeline, callability panel
 - **Phase 5 — Long-Term Architecture**: Headless core mode, multi-consumer SHM, onboarding wizard
 
@@ -180,18 +180,6 @@ precisely. Currently safe but imprecise; a hook point is already marked in
 ---
 
 ## Known Issues
-
-### StyleOverrides Not Applied in VrBridge
-
-`VrBridge` currently reads `theme_preset` but ignores `style_overrides` entirely
-(`StyleOverridesConfig` fields are unused). The schema mismatch between `StyleOverridesConfig`
-(jarvis-vr, generic: `padding_px`, `bg_color`, `opacity`) and `StyleOverridesJson`
-(vr-compositor, per-widget: `subtitle_font_size`, `card_padding`) needs resolution before
-style overrides can be wired through.
-
-> **Partial mitigation (Phase 0.2):** The Advanced Styling UI that collected unused
-> `style_overrides` data has been hidden. The data model is preserved for Phase 2.1, which
-> wires `style_overrides` through `VrBridge::with_components()` and unhides the UI.
 
 ### SPSC Triple Buffer: Preview and OpenXR Layer Cannot Run Simultaneously
 
