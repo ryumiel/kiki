@@ -126,6 +126,7 @@
 - How is the Intent Testing panel structured? → [launcher/src/components/intents/IntentTestingTab.tsx](launcher/src/components/intents/IntentTestingTab.tsx)
 - Where are the TypeScript UX event discriminated union types? → [launcher/src/types/ux-events.ts](launcher/src/types/ux-events.ts)
 - Where is the typed Tauri SDK (invoke wrappers)? → [launcher/src/core/](launcher/src/core/) (`coreApi.ts`, `audioApi.ts`, `pttApi.ts`, `processApi.ts`, `settingsApi.ts`, `testRecognitionApi.ts`, `vrApi.ts`)
+- Where are the zustand state stores? → [launcher/src/stores/](launcher/src/stores/) (`worldStore.ts` — push-event server state, `sessionStore.ts` — event streams, `uiStore.ts` — local UI state)
 - Where are the UX event hooks? → [launcher/src/hooks/](launcher/src/hooks/) (`useUxEvents.ts`, `usePttSession.ts`, `useRecognitionPartials.ts`)
 - Where are the pilot-facing dashboard views? → [launcher/src/components/views/](launcher/src/components/views/) (`VoiceHudView`, `RadioPanelView`, `ActionFeedbackView`, `SystemHealthView`)
 - Where are the Intent Testing panel styles? → [launcher/src/components/intents/IntentTestingTab.css](launcher/src/components/intents/IntentTestingTab.css)

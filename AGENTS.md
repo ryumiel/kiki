@@ -44,11 +44,12 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
   - `commands/`: Tauri command handlers extracted by domain (audio, ptt, status, vr, process, test_recognition).
   - `audio/`: Audio subsystem (capture, codec, devices, mixer, sfx).
   - `ptt/`: PTT subsystem (event_loop, handler, joystick, channel). Intent dispatch delegates to src/core/speech/ptt_dispatcher::PttDispatcher (no business logic in UI layer).
-  - `wiring.rs`: `RuntimeWiring` struct — Tauri-independent subsystem initialization (CoreRuntime, Speech, Audio, PTT, Bridge). `new(Handle)` is testable without Tauri; `wire_tauri()` handles AppHandle-dependent wiring.
+  - `wiring.rs`: `RuntimeWiring` struct — Tauri-independent subsystem initialization (CoreRuntime, Speech, Audio, PTT, Bridge). `new(Handle)` is testable without Tauri; `wire_tauri()` handles AppHandle-dependent wiring. Includes push-event watchers: `watch_world_model` (revision-gated, 100ms + 30s reconciliation), `watch_process_status` (change-detected, 500ms), `watch_audio_health` (adaptive 10Hz/1Hz). PTT state changes are pushed via `broadcast` channels in `ptt/handler.rs`.
   - `ux_events.rs`: UX event payload types and fire-and-forget emission helpers for Tauri IPC. Payload structs mirror `contracts/ui-event-*.schema.json`.
 - `agent-service/`: Node/TypeScript service for AI orchestration and voice.
 - `launcher/`: Tauri frontend (React) and configuration.
   - `core/`: Typed SDK modules wrapping all Tauri `invoke()` calls — `coreApi.ts`, `audioApi.ts`, `pttApi.ts`, `processApi.ts`, `settingsApi.ts`, `testRecognitionApi.ts`, `vrApi.ts`. No raw `invoke()` outside this directory.
+  - `stores/`: Zustand state stores replacing prop drilling. `worldStore.ts` (server-authoritative push state: coreState, processStatus, pttState, audioHealth), `sessionStore.ts` (event streams: messages, agentStatus, overlayState, uxEvents, pttSession), `uiStore.ts` (local UI: activeTab, devices, devPttOverrides). All server state arrives via Tauri push events — zero polling.
   - `hooks/`: React hooks for Tauri event subscriptions — `useUxEvents.ts` (ux-event channel), `usePttSession.ts` (ptt-session channel), `useRecognitionPartials.ts` (recognition-partial channel). Hooks are called at App.tsx level so subscriptions survive tab switches.
   - `types/ux-events.ts`: Discriminated union types for UX events matching `contracts/ui-event-*.schema.json`.
     - `components/views/`: Pilot-facing dashboard views — `VoiceHudView` (PTT + live transcript + recognition), `RadioPanelView` (radio grid + contact roster), `ActionFeedbackView` (tool dispatch correlation by traceId), `SystemHealthView` (process/audio/PTT polling).

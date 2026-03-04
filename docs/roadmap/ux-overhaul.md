@@ -27,7 +27,7 @@
 | Phase | Name | Focus | Effort | Blocking |
 |-------|------|-------|--------|----------|
 | 0 | Correctness Fixes | Fix broken promises and lying UI | Small | **Complete** |
-| 1A | Data Flow Core | Poll → push, state stores | Medium-Large | Phase 0 |
+| 1A | Data Flow Core | Poll → push, state stores | Medium-Large | **Complete** |
 | 1B | Persistence & UX Polish | Event log, save patterns, toasts, retry | Medium | 1.5 before 1.4; otherwise independent of 1A |
 | 2 | VR Overlay Polish | Style overrides, DND, animations, profiles | Medium-Large | 2.1/2.3 need only Phase 0; rest needs 1A |
 | 3 | VR Overlay Expansion | Audio earcons, accessibility, widget extensibility | Medium-Large | Phase 2 |
@@ -107,12 +107,12 @@ ignore the status bar entirely. This is the same class of trust-erosion bug as 0
 
 ---
 
-## Phase 1A — Data Flow Core
+## Phase 1A — Data Flow Core (Complete)
 
 > Convert polling to push. Extract state stores. This is architecture work that benefits both
 > desktop and VR surfaces equally — foundational plumbing, not VR-specific.
 >
-> **Effort:** Medium-Large | **Impact:** High (foundational)
+> **Effort:** Medium-Large | **Impact:** High (foundational) | **Completed:** 2026-03-04
 >
 > **Parallelism:** 1.1 and 1.2 are loosely coupled — 1.2 can begin structurally (create stores,
 > move existing hook-based state) before 1.1 is complete, then wire push events into stores.
