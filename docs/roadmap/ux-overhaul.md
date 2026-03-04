@@ -1,7 +1,7 @@
 # UX Overhaul Roadmap
 
-> **Date:** 2026-03-04
-> **Status:** In Progress (Phases 0, 1A, 1B complete)
+> **Date:** 2026-03-05
+> **Status:** In Progress (Phases 0, 1A, 1B, 2 complete)
 > **Target:** VR-first experience; architecture before features
 > **Source:** [ux-improvement-report.md](../design/ux-improvement-report.md),
 > [ux-improvement-report-addendum.md](../design/ux-improvement-report-addendum.md)
@@ -29,7 +29,7 @@
 | 0 | Correctness Fixes | Fix broken promises and lying UI | Small | **Complete** |
 | 1A | Data Flow Core | Poll → push, state stores | Medium-Large | **Complete** |
 | 1B | Persistence & UX Polish | Event log, save patterns, toasts, retry | Medium | **Complete** |
-| 2 | VR Overlay Polish | Style overrides, DND, animations, profiles | Medium-Large | 2.1/2.3 need only Phase 0; rest needs 1A |
+| 2 | VR Overlay Polish | Style overrides, DND, animations, profiles | Medium-Large | **Complete** |
 | 3 | VR Overlay Expansion | Audio earcons, accessibility, widget extensibility | Medium-Large | Phase 2 |
 | 4 | Desktop Reorganization | Sidebar, launch readiness, timeline | Medium | Phase 1A |
 | 5 | Long-Term Architecture | Headless core, multi-consumer SHM | Large | Phase 2 |
@@ -239,12 +239,12 @@ Toasts (1.5) are fire-and-forget notifications. Connection loss needs a persiste
 
 ---
 
-## Phase 2 — VR Overlay Polish
+## Phase 2 — VR Overlay Polish (Complete)
 
 > Fix VR experience: wire broken plumbing, add immersion features, introduce profiles.
 > This is the primary product work.
 >
-> **Effort:** Medium-Large | **Impact:** High (core product)
+> **Effort:** Medium-Large | **Impact:** High (core product) | **Completed:** 2026-03-05
 >
 > **Early starts:** 2.1 (style overrides) and 2.3 (animations) depend only on Phase 0.2,
 > not on Phase 1. They can start as soon as Phase 0 is complete, delivering visible VR

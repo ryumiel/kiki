@@ -14,13 +14,19 @@ Generated consumer header (for C/C++):
 
 Schema/header definitions are authoritative. Prose in this document is behavioral guidance.
 
-## Protocol Version 2
+## Protocol Version 3
 
-This document describes **Protocol Version 2** (active from Phase 21+).
+This document describes **Protocol Version 3** (active from Phase 2).
 
-### Key Changes from v1
+### Key Changes from v2
 
-- **Version bump**: protocol version is `2`.
+- **Version bump**: protocol version is `3`.
+- **Bidirectional heartbeat**: `ShmHeader` now includes a `consumer_heartbeat` field (u64) written by the C++ OpenXR layer, enabling the producer to detect consumer liveness.
+- **Header size**: `ShmHeader` is now 48 bytes (added `consumer_heartbeat` + `_pad` for alignment).
+- **Health check**: `VrBridge` tracks consumer heartbeat changes with a 5-second staleness timeout, surfaced via `VrHealthStatus` in the System Health UI.
+
+### Key Changes from v1 (retained in v2+)
+
 - **Layout radius support**: layout includes cylinder radius semantics.
 - **Placement semantics**: placement tuple semantics were updated for cylinder layout.
 - **Radius sentinel**: `0.0` radius is treated as fallback/default behavior by consumers.
@@ -34,6 +40,7 @@ The shared memory protocol is strictly versioned and does not support backward c
 This IPC is a shared-memory block (not JSON messages). It exposes three conceptual streams:
 
 - `heartbeat`: monotonically increasing counter written by the producer
+- `consumer_heartbeat`: monotonically increasing counter written by the consumer (OpenXR layer), used by the producer for liveness detection
 - `layout`: `LayoutDescriptor` published via a triple-buffer
 - `atlas`: `AtlasSlot` published via a triple-buffer
 
@@ -62,7 +69,7 @@ In the launcher, this is implemented by `jarvis-vr/src/vr_bridge.rs` using `vr_c
 | Live | `Local\JarvisVROverlay` | VrBridge | Real-time overlay during DCS session |
 | Config preview | `Local\JarvisVROverlayConfigPreview` | Preview binary (`--config-preview`) | Previews saved settings with mock content |
 
-The config-preview segment uses the same protocol (v2) and layout format. It is isolated from the live segment so both can coexist without interference.
+The config-preview segment uses the same protocol (v3) and layout format. It is isolated from the live segment so both can coexist without interference.
 
 ### Config preview sequence
 
@@ -77,4 +84,5 @@ The config-preview segment uses the same protocol (v2) and layout format. It is 
 - **Fail closed on mismatch**: if magic/version do not match, treat the mapping as invalid.
 - **Producer restart**: mapping contents may be reset on producer start; consumers must tolerate sudden resets.
 - **Heartbeat semantics**: heartbeat is a liveness signal only; it is not a timestamp.
+- **Consumer heartbeat**: the OpenXR layer writes `consumer_heartbeat` each frame. The producer detects consumer death by tracking changes — if no change is observed for 5 seconds, the consumer is considered dead. This is surfaced in the System Health UI as "VR Overlay: connected / disconnected".
 - **Config preview isolation**: the config-preview segment is independent of the live segment; running both simultaneously is safe.

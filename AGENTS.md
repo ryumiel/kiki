@@ -59,7 +59,7 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
     - `components/views/`: Pilot-facing dashboard views — `VoiceHudView` (PTT + live transcript + recognition), `RadioPanelView` (radio grid + contact roster), `ActionFeedbackView` (tool dispatch correlation by traceId), `SystemHealthView` (process/audio/PTT polling).
     - `components/intents/`: Intent Testing UI for browsing recipient classes and testing speech recognition end-to-end.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing). VAICOM types are re-exported from `naval-aviation-core` — no local copies.
-- `jarvis-vr/`: VR runtime wrapper (VrOverlayHandle, VrOverlay, VrBridge, VrSettings).
+- `jarvis-vr/`: VR runtime wrapper (VrOverlayHandle, VrOverlay, VrBridge, VrSettings, VrProfiles). Includes DND flight-phase gating, widget animations, urgency-based opacity, profile presets, and bidirectional health monitoring.
 - `vr-compositor/`: Standalone VR overlay compositor (atlas + layout + shared memory + preview).
 - `openxr-layer/`: OpenXR implicit API layer DLL (C++/CMake) — injects VR overlays into DCS World
 - `contracts/`: Authoritative JSON schemas for IPC ([contracts/](contracts/)).
