@@ -10,15 +10,16 @@ import {
   RECOGNITION_PARTIAL_CHANNEL,
 } from "../types/ux-events";
 import type { PttSessionEvent } from "../types/ux-events";
+import { useToastStore } from "./toastStore";
+import { pushToRing } from "../lib/ringBuffer";
 
-const MAX_EVENTS = 100;
-const MAX_MESSAGES = 100;
+const MAX_EVENTS = 1000;
+const MAX_MESSAGES = 1000;
 
 export interface SessionState {
   // Event stream state
   messages: LogMessage[];
   agentStatus: "idle" | "listening" | "processing" | "responding";
-  overlayState: { message: string; timestamp: number; duration?: number } | null;
   uxEvents: UxEvent[];
   pttSession: PttSessionState;
   partialText: string;
@@ -38,17 +39,14 @@ const INITIAL_PTT_SESSION: PttSessionState = {
 export const useSessionStore = create<SessionState>((set) => ({
   messages: [],
   agentStatus: "idle",
-  overlayState: null,
   uxEvents: [],
   pttSession: INITIAL_PTT_SESSION,
   partialText: "",
 
   addMessage: (msg: LogMessage) => {
-    set((state) => {
-      const updated = [...state.messages, msg];
-      if (updated.length > MAX_MESSAGES) updated.shift();
-      return { messages: updated };
-    });
+    set((state) => ({
+      messages: pushToRing(state.messages, msg, MAX_MESSAGES),
+    }));
   },
 
   initialize: async () => {
@@ -59,6 +57,7 @@ export const useSessionStore = create<SessionState>((set) => ({
       "overlay-trigger",
       (event) => {
         const { message, duration } = event.payload;
+        useToastStore.getState().addToast({ severity: "info", message, duration });
         set((state) => {
           const newMsg: LogMessage = {
             id: getNextMsgId(),
@@ -67,12 +66,7 @@ export const useSessionStore = create<SessionState>((set) => ({
             text: message,
             isFinal: true,
           };
-          const updated = [...state.messages, newMsg];
-          if (updated.length > MAX_MESSAGES) updated.shift();
-          return {
-            overlayState: { message, duration, timestamp: Date.now() },
-            messages: updated,
-          };
+          return { messages: pushToRing(state.messages, newMsg, MAX_MESSAGES) };
         });
       }
     );
@@ -128,8 +122,10 @@ export const useSessionStore = create<SessionState>((set) => ({
             }
           }
 
-          if (updated.length > MAX_MESSAGES) updated.shift();
-          return { agentStatus, messages: updated };
+          const trimmed = updated.length > MAX_MESSAGES
+            ? updated.slice(updated.length - MAX_MESSAGES)
+            : updated;
+          return { agentStatus, messages: trimmed };
         });
       }
     );
@@ -138,10 +134,7 @@ export const useSessionStore = create<SessionState>((set) => ({
     // ux-event
     const unlistenUxEvent = await listen<UxEvent>(UX_EVENT_CHANNEL, (event) => {
       set((state) => ({
-        uxEvents:
-          state.uxEvents.length >= MAX_EVENTS
-            ? [...state.uxEvents.slice(1), event.payload]
-            : [...state.uxEvents, event.payload],
+        uxEvents: pushToRing(state.uxEvents, event.payload, MAX_EVENTS),
       }));
     });
     unlisteners.push(unlistenUxEvent);

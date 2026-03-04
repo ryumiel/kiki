@@ -72,7 +72,8 @@ describe("VrOverlaySettings", () => {
     await waitFor(() => {
       expect(screen.getByText("VR Overlay Config")).toBeTruthy();
       expect(screen.getByText("Launch Preview")).toBeTruthy();
-      expect(screen.getByText(/Save Settings/)).toBeTruthy();
+      // Save button replaced by auto-save with inline indicator
+      expect(screen.getByText(/✓ Saved|Saving\.\.\./)).toBeTruthy();
     });
   });
 });

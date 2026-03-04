@@ -3,6 +3,8 @@ import { useDebouncedCallback } from "../../hooks/useDebounce";
 import * as settingsApi from "../../core/settingsApi";
 import * as vrApi from "../../core/vrApi";
 import type { VrSettings, ZoneConfig } from "../../core/vrApi";
+import { useAutoSave } from "../../hooks/useAutoSave";
+import { showToast } from "../../stores/toastStore";
 
 interface FullSettings {
   vr?: VrSettings;
@@ -24,9 +26,9 @@ const PRESETS = [
 export function VrOverlaySettings() {
   const [settings, setSettings] = useState<VrSettings | null>(null);
   const [loading, setLoading] = useState(true);
-  const [fullSettings, setFullSettings] = useState<FullSettings | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [isLoaded, setIsLoaded] = useState(false);
   const [isLivePreview, setIsLivePreview] = useState(false);
+  const fullSettingsRef = useRef<FullSettings | null>(null);
   const savedSettingsRef = useRef<VrSettings | null>(null);
   const isLivePreviewRef = useRef(false);
 
@@ -53,7 +55,7 @@ export function VrOverlaySettings() {
   const loadSettings = async () => {
     try {
       const s = await settingsApi.getSettings<FullSettings>();
-      setFullSettings(s);
+      fullSettingsRef.current = s;
       if (s.vr) {
         setSettings(s.vr);
         savedSettingsRef.current = s.vr;
@@ -76,26 +78,27 @@ export function VrOverlaySettings() {
         savedSettingsRef.current = defaultVr;
       }
       setLoading(false);
+      setIsLoaded(true);
     } catch (e) {
       console.error("Failed to load settings", e);
+      showToast("error", "Failed to load VR overlay settings");
       setLoading(false);
     }
   };
 
-  const handleSave = async () => {
-    if (!fullSettings || !settings) return;
-    setSaving(true);
-    try {
-      const updated = { ...fullSettings, vr: settings };
+  // Auto-save: fires 500ms after settings change (once loaded)
+  const { saving } = useAutoSave(
+    async (currentSettings: VrSettings) => {
+      const fs = fullSettingsRef.current;
+      if (!fs) return;
+      const updated = { ...fs, vr: currentSettings };
       await settingsApi.saveSettings(updated);
-      setFullSettings(updated);
-      savedSettingsRef.current = settings;
-    } catch (e) {
-      console.error("Failed to save settings", e);
-    } finally {
-        setSaving(false);
-    }
-  };
+      fullSettingsRef.current = updated;
+      savedSettingsRef.current = currentSettings;
+    },
+    settings as VrSettings,
+    { enabled: isLoaded && settings !== null, debounceMs: 500 }
+  );
 
 
   const handleToggleLivePreview = async () => {
@@ -104,16 +107,18 @@ export function VrOverlaySettings() {
       setIsLivePreview(true);
       // Send current settings immediately
       if (settings) {
-        vrApi.updateVrPreview(settings).catch(
-          (e) => console.error("[LivePreview] initial update failed:", e)
-        );
+        vrApi.updateVrPreview(settings).catch((e) => {
+          console.error("[LivePreview] initial update failed:", e);
+          showToast("error", "Failed to update live preview");
+        });
       }
       // Launch preview window if not already running
       if (!isLivePreviewRef.current) {
-        // Note: isLivePreviewRef is synced via effect, but we set it here optimisticly to avoid race
+        // Note: isLivePreviewRef is synced via effect, but we set it here optimistically to avoid race
         isLivePreviewRef.current = true;
         vrApi.launchPreview().catch((e) => {
           console.error("[LivePreview] launch_preview failed:", e);
+          showToast("error", "Failed to launch live preview");
           isLivePreviewRef.current = false;
         });
       }
@@ -121,9 +126,10 @@ export function VrOverlaySettings() {
       // Turning OFF
       setIsLivePreview(false);
       // isLivePreviewRef will be updated by effect, but we can stop immediately
-      vrApi.stopPreview().catch(
-        (e) => console.error("[LivePreview] stop_preview failed:", e)
-      );
+      vrApi.stopPreview().catch((e) => {
+        console.error("[LivePreview] stop_preview failed:", e);
+        showToast("error", "Failed to stop live preview");
+      });
     }
   };
 
@@ -132,14 +138,16 @@ export function VrOverlaySettings() {
       await vrApi.launchPreview();
     } catch (e) {
       console.error("Failed to launch preview", e);
+      showToast("error", "Failed to launch preview window");
     }
   };
 
   const debouncedPreviewUpdate = useDebouncedCallback(
     (currentSettings: VrSettings) => {
-      vrApi.updateVrPreview(currentSettings).catch(
-        (e) => console.error("[LivePreview] update_vr_preview failed:", e)
-      );
+      vrApi.updateVrPreview(currentSettings).catch((e) => {
+        console.error("[LivePreview] update_vr_preview failed:", e);
+        showToast("error", "Failed to update live preview");
+      });
     },
     300
   );
@@ -165,9 +173,6 @@ export function VrOverlaySettings() {
     setSettings({ ...settings, ...updates });
   };
 
-  // Compute unsaved changes by comparing current settings with last-saved
-  const hasUnsavedChanges = settings !== null && savedSettingsRef.current !== null &&
-    JSON.stringify(settings) !== JSON.stringify(savedSettingsRef.current);
 
   if (loading || !settings) {
     return (
@@ -345,26 +350,14 @@ export function VrOverlaySettings() {
                 >
                     Launch Preview
                 </button>
-                <button
-                    onClick={handleSave}
-                    disabled={saving}
-                    style={{ 
-                        padding: "8px 16px", 
-                        borderRadius: "4px", 
-                        backgroundColor: "var(--accent)", 
-                        color: "white", 
-                        border: "none", 
-                        cursor: saving ? "wait" : "pointer",
-                        opacity: saving ? 0.7 : 1
-                    }}
-                >
-                    {saving ? "Saving..." : "Save Settings"}
-                </button>
-                {hasUnsavedChanges ? (
-                    <span style={{ color: '#f59e0b', fontSize: '12px', fontWeight: 'bold', whiteSpace: 'nowrap' }}>● Draft</span>
-                ) : (
-                    <span style={{ color: '#22c55e', fontSize: '12px', whiteSpace: 'nowrap' }}>✓ Saved</span>
-                )}
+                <span style={{
+                    fontSize: '12px',
+                    whiteSpace: 'nowrap',
+                    color: saving ? 'var(--text-secondary)' : '#22c55e',
+                    minWidth: '60px',
+                }}>
+                    {saving ? 'Saving...' : '✓ Saved'}
+                </span>
             </div>
         </div>
 

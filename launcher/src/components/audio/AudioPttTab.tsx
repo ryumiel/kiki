@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import * as audioApi from "../../core/audioApi";
 import * as pttApi from "../../core/pttApi";
 import * as settingsApi from "../../core/settingsApi";
 import type { PttTxSlot } from "../../core/pttApi";
 import { useWorldStore } from "../../stores/worldStore";
 import { useUiStore } from "../../stores/uiStore";
+import { useAutoSave } from "../../hooks/useAutoSave";
+import { showToast } from "../../stores/toastStore";
 
 interface Settings {
   audio: {
@@ -36,12 +38,15 @@ export function AudioPttTab() {
   const audioCaptureStatus = audioHealth
     ? { is_running: audioHealth.is_running, is_ptt_active: audioHealth.is_ptt_active, device_name: audioHealth.device_name }
     : null;
+
   const [inputVolume, setInputVolume] = useState(70);
   const [outputVolume, setOutputVolume] = useState(80);
   const [agentVolume, setAgentVolume] = useState(100);
   const [sfxVolume, setSfxVolume] = useState(100);
   const [systemVolume, setSystemVolume] = useState(100);
   const [sampleError, setSampleError] = useState<string | null>(null);
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [fullSettings, setFullSettings] = useState<Settings | null>(null);
 
   useEffect(() => {
     settingsApi.getSettings<Settings>().then(settings => {
@@ -56,8 +61,46 @@ export function AudioPttTab() {
         setSfxVolume(Math.round((settings.audio.sfx_volume ?? 1.0) * 100));
         setSystemVolume(Math.round((settings.audio.system_volume ?? 1.0) * 100));
       }
-    }).catch(e => console.error("Failed to load settings:", e));
+      setFullSettings(settings);
+      setIsLoaded(true);
+    }).catch(e => {
+      console.error("Failed to load settings:", e);
+      showToast("error", "Failed to load audio settings");
+    });
   }, []);
+
+  // Build auto-save data object from current state
+  const autoSaveData = useMemo(() => ({
+    inputVolume,
+    outputVolume,
+    agentVolume,
+    sfxVolume,
+    systemVolume,
+    selectedDevice,
+    selectedOutputDevice,
+  }), [inputVolume, outputVolume, agentVolume, sfxVolume, systemVolume, selectedDevice, selectedOutputDevice]);
+
+  useAutoSave(
+    async (_data) => {
+      const settings = fullSettings ?? await settingsApi.getSettings<Settings>();
+      const updated: Settings = {
+        ...settings,
+        audio: {
+          input_device: selectedDevice,
+          output_device: selectedOutputDevice,
+          input_volume: inputVolume / 100,
+          output_volume: outputVolume / 100,
+          agent_volume: agentVolume / 100,
+          sfx_volume: sfxVolume / 100,
+          system_volume: systemVolume / 100,
+        },
+      };
+      await settingsApi.saveSettings(updated);
+      setFullSettings(updated);
+    },
+    autoSaveData,
+    { enabled: isLoaded, debounceMs: 1000 }
+  );
 
   // Audio level is pushed via audio-health event (10Hz when active) — no polling needed
   const audioLevel = audioHealth?.rms_level ?? 0;
@@ -75,39 +118,12 @@ export function AudioPttTab() {
     }
   };
 
-  const handleSaveAudioSettings = async () => {
-    try {
-      const settings = await settingsApi.getSettings<Settings>();
-      if (!settings.audio) {
-        settings.audio = {
-            input_device: selectedDevice,
-            output_device: selectedOutputDevice,
-            input_volume: inputVolume / 100,
-            output_volume: outputVolume / 100,
-            agent_volume: agentVolume / 100,
-            sfx_volume: sfxVolume / 100,
-            system_volume: systemVolume / 100
-        };
-      } else {
-        settings.audio.input_device = selectedDevice;
-        settings.audio.output_device = selectedOutputDevice;
-        settings.audio.input_volume = inputVolume / 100;
-        settings.audio.output_volume = outputVolume / 100;
-        settings.audio.agent_volume = agentVolume / 100;
-        settings.audio.sfx_volume = sfxVolume / 100;
-        settings.audio.system_volume = systemVolume / 100;
-      }
-      await settingsApi.saveSettings(settings);
-    } catch (e) {
-      console.error("Failed to save settings:", e);
-    }
-  };
-
   const handleStartCapture = async () => {
     try {
       await audioApi.startAudioCapture(selectedDevice);
     } catch (e) {
       console.error("Failed to start audio capture:", e);
+      showToast("error", "Failed to start audio capture");
     }
   };
 
@@ -116,6 +132,7 @@ export function AudioPttTab() {
       await audioApi.stopAudioCapture();
     } catch (e) {
       console.error("Failed to stop audio capture:", e);
+      showToast("error", "Failed to stop audio capture");
     }
   };
 
@@ -124,6 +141,7 @@ export function AudioPttTab() {
       await pttApi.startPttListening(channel);
     } catch (e) {
       console.error("Failed to start PTT listening:", e);
+      showToast("error", "Failed to start PTT listening");
     }
   };
 
@@ -133,6 +151,7 @@ export function AudioPttTab() {
       // ptt-state-changed push event will update the store automatically
     } catch (e) {
       console.error("Failed to clear PTT binding:", e);
+      showToast("error", "Failed to clear PTT binding");
     }
   };
 
@@ -142,6 +161,7 @@ export function AudioPttTab() {
       await audioApi.setOutputDevice(deviceId);
     } catch (e) {
       console.error("Failed to set output device:", e);
+      showToast("error", "Failed to set output device");
     }
   };
 
@@ -154,6 +174,7 @@ export function AudioPttTab() {
       await audioApi.setLaneVolume(lane, value / 100.0);
     } catch (e) {
       console.error(`Failed to set ${lane} volume:`, e);
+      showToast("error", `Failed to update ${lane} volume`);
     }
   };
 
@@ -252,9 +273,9 @@ export function AudioPttTab() {
             />
             <span style={{ minWidth: '40px', textAlign: 'right' }}>{outputVolume}%</span>
           </div>
-          <button 
+          <button
             className="control-btn"
-            onClick={handlePlaySample} 
+            onClick={handlePlaySample}
             disabled={!selectedOutputDevice}
             style={{ marginTop: '8px', width: '100%', padding: '6px', cursor: 'pointer' }}
           >
@@ -269,7 +290,7 @@ export function AudioPttTab() {
 
         <div style={{ marginTop: "20px", marginBottom: "20px", padding: "15px", backgroundColor: "#252525", borderRadius: "8px" }}>
           <h3 style={{ marginTop: 0, marginBottom: "15px" }}>Volume</h3>
-          
+
           <div style={{ marginBottom: "15px" }}>
             <label style={{ display: 'block', marginBottom: '5px' }}>Agent Voice</label>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -355,12 +376,6 @@ export function AudioPttTab() {
             Stop Capture
           </button>
         </div>
-
-        <div style={{ marginTop: '15px' }}>
-           <button className="control-btn" onClick={handleSaveAudioSettings} style={{ width: '100%', padding: '10px', cursor: 'pointer' }}>
-             Save Audio Settings
-           </button>
-        </div>
       </div>
 
       <div className="panel" style={{ marginTop: '20px' }}>
@@ -388,7 +403,7 @@ export function AudioPttTab() {
             const binding = pttState?.bindings?.[channel];
             const isListening = pttState?.listening_channel === channel;
             const isActive = pttState?.active_channel === channel || devPttOverrides[channel];
-            
+
             return (
               <React.Fragment key={channel}>
                 <div className={`channel-label ${isActive ? 'active-channel' : ''}`} style={{
@@ -397,8 +412,8 @@ export function AudioPttTab() {
                 }}>
                   {pttChannelLabels[channel]} {isActive && '(TX)'}
                 </div>
-                <div className="channel-binding" style={{ 
-                  fontFamily: 'monospace', 
+                <div className="channel-binding" style={{
+                  fontFamily: 'monospace',
                   color: binding ? '#fff' : '#666',
                   fontStyle: binding ? 'normal' : 'italic'
                 }}>
@@ -406,7 +421,7 @@ export function AudioPttTab() {
                 </div>
                 <div className="channel-actions" style={{ display: 'flex', gap: '5px' }}>
                   {!binding ? (
-                    <button 
+                    <button
                       className="control-btn small"
                       onClick={() => handleStartListening(channel)}
                       disabled={pttState?.is_listening}
@@ -415,7 +430,7 @@ export function AudioPttTab() {
                       Bind
                     </button>
                   ) : (
-                    <button 
+                    <button
                       className="control-btn small stop"
                       onClick={() => handleClearBinding(channel)}
                       style={{ padding: '2px 8px', fontSize: '12px' }}

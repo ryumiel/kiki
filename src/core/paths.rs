@@ -15,6 +15,7 @@ pub struct AppPaths {
     pub logs: PathBuf,
     pub dcs_backups: PathBuf,
     pub runtime: PathBuf,
+    pub sessions: PathBuf,
     pub mode: AppMode,
 }
 
@@ -56,6 +57,7 @@ impl AppPaths {
         std::fs::create_dir_all(&self.logs)?;
         std::fs::create_dir_all(&self.dcs_backups)?;
         std::fs::create_dir_all(&self.runtime)?;
+        std::fs::create_dir_all(&self.sessions)?;
         Ok(())
     }
 
@@ -73,6 +75,7 @@ impl AppPaths {
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
             root,
             mode,
         }
@@ -311,6 +314,7 @@ mod tests {
         assert!(resolved.logs.exists());
         assert!(resolved.dcs_backups.exists());
         assert!(resolved.runtime.exists());
+        assert!(resolved.sessions.exists());
     }
 
     #[test]

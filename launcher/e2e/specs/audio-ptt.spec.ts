@@ -77,9 +77,10 @@ test.describe('Jarvis Launcher - Audio & PTT', () => {
     await expect(playSampleButton).toBeVisible();
   });
 
-  test('should display Save Audio Settings button', async ({ tauriPage }) => {
+  test('should auto-save audio settings (no manual save button)', async ({ tauriPage }) => {
+    // Save button was removed in Phase 1B — AudioPttTab now uses auto-save with debounce
     const saveButton = tauriPage.locator('button', { hasText: 'Save Audio Settings' });
-    await expect(saveButton).toBeVisible();
+    await expect(saveButton).not.toBeVisible();
   });
 
   test('should display audio capture controls', async ({ tauriPage }) => {

@@ -63,29 +63,31 @@ test.describe('Jarvis Launcher - VR Overlay Settings', () => {
     expect(await rangeInputs.count()).toBeGreaterThanOrEqual(3);
   });
 
-  test('should persist changes after save', async ({ tauriPage }) => {
+  test('should auto-save and persist changes', async ({ tauriPage }) => {
+    // Phase 1B: Save button removed — VrOverlaySettings now uses auto-save with debounce
     const themeSelect = tauriPage.locator('select').filter({ has: tauriPage.locator('option[value="dark"]') });
-    
+
     await themeSelect.selectOption('cockpit');
-    
-    const saveButton = tauriPage.getByRole('button', { name: 'Save Settings' });
-    await saveButton.click();
-    
-    await expect(saveButton).not.toBeDisabled();
-    
+
+    // Wait for auto-save to complete: allow debounce (500ms) to fire, then wait
+    // until 'Saving...' is no longer visible (save cycle finished).
+    await tauriPage.waitForTimeout(600);
+    await expect(tauriPage.locator('span', { hasText: 'Saving...' })).not.toBeVisible({ timeout: 3000 });
+
     // Reload: General -> VR Overlay
     const generalTab = tauriPage.getByRole('button', { name: 'General' });
     await generalTab.click();
-    
+
     const vrOverlayTab = tauriPage.getByRole('button', { name: 'VR Overlay' });
     await vrOverlayTab.click();
-    
+
     const themeSelectAfter = tauriPage.locator('select').filter({ has: tauriPage.locator('option[value="dark"]') });
     await expect(themeSelectAfter).toHaveValue('cockpit');
-    
+
     // Cleanup
     await themeSelectAfter.selectOption('dark');
-    await saveButton.click();
+    await tauriPage.waitForTimeout(600);
+    await expect(tauriPage.locator('span', { hasText: 'Saving...' })).not.toBeVisible({ timeout: 3000 });
   });
 
   test('should display Launch Preview button', async ({ tauriPage }) => {

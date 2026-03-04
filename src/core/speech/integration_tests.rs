@@ -973,7 +973,7 @@ mod vosk_integration {
         let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::channel(8);
         let (overlay_tx, _) = tokio::sync::broadcast::channel(8);
         let runtime = Arc::new(tokio::sync::RwLock::new(CoreRuntime::new(
-            cmd_tx, false, overlay_tx,
+            cmd_tx, false, overlay_tx, None,
         )));
         let (world_model_inner, _tx) = WorldModel::new_with_active_tx_sender();
         let world_model = Arc::new(tokio::sync::RwLock::new(world_model_inner));

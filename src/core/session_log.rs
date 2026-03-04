@@ -1,0 +1,167 @@
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::logging::SessionEvent;
+
+pub struct SessionLog {
+    file: Mutex<File>,
+}
+
+impl SessionLog {
+    /// Create a new session log file in `dir`.
+    ///
+    /// Filename: `{timestamp_ms}-{random_hex_4}.jsonl`
+    /// If the file already exists (extremely unlikely), a counter suffix is appended.
+    pub fn create(dir: &Path) -> io::Result<Self> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let timestamp_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+
+        let rand_bytes: [u8; 2] = {
+            // Use the low bytes of a new UUID as a cheap random source.
+            // uuid::Uuid::new_v4() is available via the uuid crate in Cargo.toml.
+            let u = uuid::Uuid::new_v4();
+            let b = u.as_bytes();
+            [b[0], b[1]]
+        };
+        let rand_hex = hex::encode(rand_bytes);
+
+        let base_name = format!("{timestamp_ms}-{rand_hex}");
+        let file = open_unique(dir, &base_name)?;
+
+        Ok(Self {
+            file: Mutex::new(file),
+        })
+    }
+
+    /// Append a single event as a JSON line.
+    pub fn append(&self, event: &SessionEvent) -> io::Result<()> {
+        let json = serde_json::to_string(event)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let mut file = self.file.lock().unwrap_or_else(|p| p.into_inner());
+        file.write_all(json.as_bytes())?;
+        file.write_all(b"\n")?;
+        Ok(())
+    }
+}
+
+/// Open a file with `create_new`, falling back to a counter suffix on collision.
+fn open_unique(dir: &Path, base_name: &str) -> io::Result<File> {
+    let primary = dir.join(format!("{base_name}.jsonl"));
+    match OpenOptions::new().write(true).create_new(true).open(&primary) {
+        Ok(f) => return Ok(f),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+
+    // Collision fallback: append counter suffix
+    for i in 1u32..=9 {
+        let path: PathBuf = dir.join(format!("{base_name}-{i}.jsonl"));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => return Ok(f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("Could not create unique session log file for base name: {base_name}"),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::logging::SessionEventKind;
+    use std::io::BufRead;
+
+    fn make_temp_dir() -> PathBuf {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("jarvis-session-log-test-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn append_writes_valid_jsonl_to_temp_file() {
+        let dir = make_temp_dir();
+        let log = SessionLog::create(&dir).unwrap();
+
+        let event = SessionEvent::now(SessionEventKind::ToolExecuted {
+            intent: "COMMS.FOO".to_string(),
+            executed: true,
+            trace_id: Some("abc123".to_string()),
+        });
+        log.append(&event).unwrap();
+
+        // Find the file written
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(files.len(), 1, "exactly one file should be created");
+
+        let file = File::open(files[0].path()).unwrap();
+        let lines: Vec<String> = io::BufReader::new(file)
+            .lines()
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(lines.len(), 1);
+        let parsed: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert!(parsed.get("timestamp_ms").is_some());
+        assert_eq!(parsed["kind"], "ToolExecuted");
+    }
+
+    #[test]
+    fn append_100_events_produces_100_lines() {
+        let dir = make_temp_dir();
+        let log = SessionLog::create(&dir).unwrap();
+
+        for i in 0..100 {
+            let event = SessionEvent::now(SessionEventKind::Error {
+                message: format!("error {i}"),
+            });
+            log.append(&event).unwrap();
+        }
+
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(files.len(), 1);
+
+        let content = std::fs::read_to_string(files[0].path()).unwrap();
+        let line_count = content.lines().count();
+        assert_eq!(line_count, 100);
+
+        // Verify each line is valid JSON
+        for line in content.lines() {
+            serde_json::from_str::<serde_json::Value>(line).unwrap();
+        }
+    }
+
+    #[test]
+    fn create_new_uses_suffix_on_collision() {
+        let dir = make_temp_dir();
+
+        // Pre-create a file with the primary name we'll try
+        let dummy_name = "9999999999999-aabb";
+        let primary = dir.join(format!("{dummy_name}.jsonl"));
+        File::create(&primary).unwrap();
+
+        // open_unique should fall back to -1 suffix
+        let file = open_unique(&dir, dummy_name).unwrap();
+        drop(file);
+
+        assert!(dir.join(format!("{dummy_name}-1.jsonl")).exists());
+    }
+}

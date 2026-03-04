@@ -5,6 +5,9 @@ import { useUiStore } from '../../stores/uiStore';
 export const GlobalHeader: React.FC = () => {
   const coreState = useWorldStore((s) => s.coreState);
   const coreConnected = useWorldStore((s) => s.coreConnected);
+  const reconnecting = useWorldStore((s) => s.reconnecting);
+  const reconnectAttempt = useWorldStore((s) => s.reconnectAttempt);
+  const retryNow = useWorldStore((s) => s.retryNow);
   const appVersion = useUiStore((s) => s.appVersion);
   const appMode = useUiStore((s) => s.appMode);
 
@@ -33,26 +36,42 @@ export const GlobalHeader: React.FC = () => {
   const agentLabel = agentConnected ? 'OK' : wasAgentSeen.current ? 'ERR' : '...';
 
   return (
-    <header className="global-header">
-      <div className="header-brand">
-        <h1>Jarvis</h1>
-        {appVersion && <span className="version-tag">v{appVersion}</span>}
-        {appMode === "dev" && <span className="dev-badge">DEV</span>}
-      </div>
-      <div className="header-status-pills">
-        <div className={`status-pill ${corePill}`}>
-          Core: {coreLabel}
+    <>
+      <header className="global-header">
+        <div className="header-brand">
+          <h1>Jarvis</h1>
+          {appVersion && <span className="version-tag">v{appVersion}</span>}
+          {appMode === "dev" && <span className="dev-badge">DEV</span>}
         </div>
-        <div className={`status-pill ${dcsPill}`}>
-          DCS: {dcsLabel}
+        <div className="header-status-pills">
+          <div className={`status-pill ${corePill}`}>
+            Core: {coreLabel}
+          </div>
+          <div className={`status-pill ${dcsPill}`}>
+            DCS: {dcsLabel}
+          </div>
+          <div className={`status-pill ${vaicomPill}`}>
+            VAICOM: {vaicomLabel}
+          </div>
+          <div className={`status-pill ${agentPill}`}>
+            Agent: {agentLabel}
+          </div>
         </div>
-        <div className={`status-pill ${vaicomPill}`}>
-          VAICOM: {vaicomLabel}
+      </header>
+      {reconnecting && (
+        <div className="reconnecting-banner" role="alert" aria-live="assertive">
+          <span className="reconnecting-message">
+            Reconnecting... (attempt {reconnectAttempt})
+          </span>
+          <button
+            className="reconnecting-retry-btn"
+            onClick={retryNow}
+            type="button"
+          >
+            Retry Now
+          </button>
         </div>
-        <div className={`status-pill ${agentPill}`}>
-          Agent: {agentLabel}
-        </div>
-      </div>
-    </header>
+      )}
+    </>
   );
 };

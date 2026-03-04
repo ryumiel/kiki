@@ -1,7 +1,7 @@
 # UX Overhaul Roadmap
 
 > **Date:** 2026-03-04
-> **Status:** In Progress (Phase 0 complete)
+> **Status:** In Progress (Phases 0, 1A, 1B complete)
 > **Target:** VR-first experience; architecture before features
 > **Source:** [ux-improvement-report.md](../design/ux-improvement-report.md),
 > [ux-improvement-report-addendum.md](../design/ux-improvement-report-addendum.md)
@@ -28,7 +28,7 @@
 |-------|------|-------|--------|----------|
 | 0 | Correctness Fixes | Fix broken promises and lying UI | Small | **Complete** |
 | 1A | Data Flow Core | Poll → push, state stores | Medium-Large | **Complete** |
-| 1B | Persistence & UX Polish | Event log, save patterns, toasts, retry | Medium | 1.5 before 1.4; otherwise independent of 1A |
+| 1B | Persistence & UX Polish | Event log, save patterns, toasts, retry | Medium | **Complete** |
 | 2 | VR Overlay Polish | Style overrides, DND, animations, profiles | Medium-Large | 2.1/2.3 need only Phase 0; rest needs 1A |
 | 3 | VR Overlay Expansion | Audio earcons, accessibility, widget extensibility | Medium-Large | Phase 2 |
 | 4 | Desktop Reorganization | Sidebar, launch readiness, timeline | Medium | Phase 1A |
@@ -174,12 +174,12 @@ useUiStore       — local UI (activeTab, loading, modals, devPttOverrides)
 
 ---
 
-## Phase 1B — Persistence & UX Polish
+## Phase 1B — Persistence & UX Polish (Complete)
 
 > Backend event persistence, consistent save UX, and user-visible error surfacing.
 > Can run in parallel with Phase 1A.
 >
-> **Effort:** Medium | **Impact:** Medium
+> **Effort:** Medium | **Impact:** Medium | **Completed:** 2026-03-04
 >
 > **Internal dependency:** 1.4 requires 1.5. All other items are independent.
 

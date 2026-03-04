@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import * as settingsApi from "../../core/settingsApi";
 import { VrOverlaySettings } from "./VrOverlaySettings";
+import { showToast } from "../../stores/toastStore";
 
 interface SettingsTabProps {
   onAgentRestart: () => void;
@@ -308,8 +309,10 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
       setEditingKey(null);
       setEditValue("");
       await loadConfig();
+      showToast("success", "Setting saved");
     } catch (e) {
       console.error("Failed to save:", e);
+      showToast("error", "Failed to save setting");
     }
   };
 

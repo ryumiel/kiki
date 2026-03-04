@@ -15,6 +15,7 @@ pub mod overlay;
 pub mod paths;
 pub mod routing;
 pub mod rules;
+pub mod session_log;
 pub mod speech;
 pub mod subscriptions;
 pub mod tool_bridge;

@@ -103,13 +103,15 @@ pub struct CoreRuntime {
 
 pub struct CoreRuntimeConfig {
     pub vaicom_mode: bool,
+    pub session_dir: Option<std::path::PathBuf>,
 }
 
 impl CoreRuntime {
     pub fn new(
         command_tx: mpsc::Sender<DcsCommand>,
         vaicom_mode: bool,
-    overlay_tx: broadcast::Sender<OverlayPayload>,
+        overlay_tx: broadcast::Sender<OverlayPayload>,
+        session_dir: Option<std::path::PathBuf>,
     ) -> Self {
         let ingest = IngestCoordinator::new();
         let telemetry = ingest.current_telemetry();
@@ -154,7 +156,7 @@ impl CoreRuntime {
             checklist_engine: ChecklistEngine::new(),
             overlay,
             audio_playback: None,
-            logger: EventLogger::new(),
+            logger: EventLogger::new(session_dir),
             snapshot,
             last_rule_eval: Instant::now(),
             command_tx,
@@ -341,6 +343,7 @@ impl CoreRuntime {
             command_tx,
             config.vaicom_mode,
             overlay_tx.clone(),
+            config.session_dir,
         )));
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         let stream_broadcaster = StreamBroadcaster::new();
@@ -526,7 +529,7 @@ impl CoreRuntime {
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("[Core] Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
-    let handles = CoreRuntime::start(CoreRuntimeConfig { vaicom_mode: true }, shutdown_rx).await;
+    let handles = CoreRuntime::start(CoreRuntimeConfig { vaicom_mode: true, session_dir: None }, shutdown_rx).await;
 
     println!("[Core] Ready. Press Ctrl+C to stop.");
 
@@ -599,9 +602,59 @@ mod tests {
     fn runtime_snapshot_accessor_is_v2() {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel(1);
-        let runtime = CoreRuntime::new(command_tx, false, overlay_tx);
+        let runtime = CoreRuntime::new(command_tx, false, overlay_tx, None);
 
         let snapshot: &ContextSnapshotV2 = runtime.get_snapshot();
         assert_eq!(snapshot.phase, FlightPhase::Startup);
+    }
+
+    #[test]
+    fn process_tool_request_writes_jsonl_to_session_dir() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        use crate::contracts::ToolRequest;
+        use crate::core::world_model::WorldModel;
+
+        // Create a temp dir for the session log
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let session_dir = std::env::temp_dir()
+            .join(format!("jarvis-runtime-jsonl-test-{nanos}"));
+        std::fs::create_dir_all(&session_dir).unwrap();
+
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(1);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, Some(session_dir.clone()));
+
+        // Build a minimal ToolValidationContext from a default WorldModel
+        let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
+        let validation_ctx = world_model.validation_context();
+
+        let request = ToolRequest {
+            version: "1".to_string(),
+            intent: "TEST.NOOP".to_string(),
+            payload: None,
+            context_id: "test-ctx-001".to_string(),
+            trace_id: Some("test-trace-001".to_string()),
+            timestamp: None,
+        };
+        runtime.process_tool_request(&validation_ctx, request);
+
+        // Verify JSONL file was created with at least one valid line
+        let files: Vec<_> = std::fs::read_dir(&session_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(!files.is_empty(), "session log file should be created");
+
+        let content = std::fs::read_to_string(files[0].path()).unwrap();
+        assert!(!content.is_empty(), "session log should have content");
+        let first_line = content.lines().next().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(first_line).unwrap();
+        assert!(parsed.get("timestamp_ms").is_some());
+        assert_eq!(parsed["kind"], "ToolExecuted");
+        // With flatten+tag serde, intent is at the top level
+        assert!(parsed.get("intent").is_some());
     }
 }

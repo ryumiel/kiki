@@ -267,7 +267,7 @@ mod tests {
     fn test_runtime_and_world_model() -> (Arc<RwLock<CoreRuntime>>, Arc<RwLock<WorldModel>>) {
         let (command_tx, _command_rx) = mpsc::channel(8);
         let (overlay_tx, _overlay_rx) = broadcast::channel(256);
-        let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, false, overlay_tx)));
+        let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, false, overlay_tx, None)));
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         (runtime, world_model)
     }

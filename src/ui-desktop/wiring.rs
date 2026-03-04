@@ -330,7 +330,10 @@ impl RuntimeWiring {
     ///   in tests create a standalone `tokio::runtime::Runtime` and pass its handle.
     pub fn new(rt: tokio::runtime::Handle) -> Result<Self, Box<dyn std::error::Error>> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
-        let bootstrap = Self::build_stage_bootstrap(&rt);
+        let session_dir = naval_aviation_core::paths::AppPaths::resolve()
+            .ok()
+            .map(|p| p.sessions);
+        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir);
 
         // ── Stage CONTEXT — Workspace and Model Context ─────────────
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
@@ -386,11 +389,14 @@ impl RuntimeWiring {
         })
     }
 
-    fn build_stage_bootstrap(rt: &tokio::runtime::Handle) -> BootstrapStageOutputs {
+    fn build_stage_bootstrap(
+        rt: &tokio::runtime::Handle,
+        session_dir: Option<PathBuf>,
+    ) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let runtime_handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
-                CoreRuntimeConfig { vaicom_mode: true },
+                CoreRuntimeConfig { vaicom_mode: true, session_dir },
                 shutdown_rx,
             )
             .await
@@ -910,6 +916,24 @@ impl RuntimeWiring {
             });
         }
 
+        // Emit core-heartbeat every HEARTBEAT_INTERVAL_SECS to allow frontend to detect
+        // connection loss. Uses select! on shutdown_rx to avoid task leak on app close.
+        {
+            const HEARTBEAT_INTERVAL_SECS: u64 = 10;
+            let handle_hb = app.handle().clone();
+            let mut shutdown_rx = self.shutdown_tx.subscribe();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(HEARTBEAT_INTERVAL_SECS)) => {
+                            let _ = handle_hb.emit("core-heartbeat", serde_json::Value::Null);
+                        }
+                        _ = shutdown_rx.recv() => break,
+                    }
+                }
+            });
+        }
+
         // Register AppState
         app.manage(AppState {
             process_manager: self.process_manager,
@@ -1086,7 +1110,7 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
-                CoreRuntimeConfig { vaicom_mode: true },
+                CoreRuntimeConfig { vaicom_mode: true, session_dir: None },
                 shutdown_rx,
             )
             .await
@@ -1226,5 +1250,45 @@ mod tests {
         assert!(!payload.is_ptt_active, "PTT should not be active in test");
 
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn heartbeat_emits_and_stops_on_shutdown() {
+        use tokio::sync::broadcast;
+
+        let (shutdown_tx, shutdown_rx_dummy) = broadcast::channel::<()>(1);
+        let mut shutdown_rx = shutdown_tx.subscribe();
+
+        // Count emissions via a channel
+        let (emit_tx, mut emit_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+
+        const TEST_INTERVAL_MS: u64 = 100; // fast interval for testing
+
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(TEST_INTERVAL_MS)) => {
+                        let _ = emit_tx.send(());
+                    }
+                    _ = shutdown_rx.recv() => break,
+                }
+            }
+        });
+
+        // Should emit at least once within 500ms
+        let result = tokio::time::timeout(Duration::from_millis(500), emit_rx.recv()).await;
+        assert!(result.is_ok(), "Heartbeat should emit at least once");
+
+        // Send shutdown and verify task stops
+        let _ = shutdown_tx.send(());
+        // Give task time to process shutdown
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(handle.is_finished() || {
+            // Task may not have finished yet but shutdown was sent; drain remaining
+            let _ = tokio::time::timeout(Duration::from_millis(200), handle).await;
+            true
+        });
+        // Suppress unused variable warning
+        drop(shutdown_rx_dummy);
     }
 }

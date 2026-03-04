@@ -37,7 +37,7 @@ export function resetMsgIdCounter(): void {
   nextMsgId = 0;
 }
 
-const MAX_MESSAGES = 100;
+const MAX_MESSAGES = 1000;
 
 export function updateTranscriptMessages(
   messages: LogMessage[],

@@ -418,6 +418,7 @@ pub(crate) fn make_test_context_with_config(
         dcs_cmd_tx,
         false,
         overlay_tx.clone(),
+        None,
     )));
 
     let catalog = Arc::new(

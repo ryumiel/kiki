@@ -74,7 +74,7 @@ mod tests {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) =
             broadcast::channel::<crate::contracts::OverlayPayload>(1);
-        CoreRuntime::new(command_tx, false, overlay_tx)
+        CoreRuntime::new(command_tx, false, overlay_tx, None)
     }
 
     fn test_validation_ctx() -> ToolValidationContext {

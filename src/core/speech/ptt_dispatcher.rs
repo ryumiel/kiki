@@ -161,7 +161,7 @@ mod tests {
     fn test_runtime() -> Arc<RwLock<CoreRuntime>> {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel::<crate::contracts::OverlayPayload>(1);
-        Arc::new(RwLock::new(CoreRuntime::new(command_tx, false, overlay_tx)))
+        Arc::new(RwLock::new(CoreRuntime::new(command_tx, false, overlay_tx, None)))
     }
 
     fn test_world_model() -> Arc<RwLock<WorldModel>> {

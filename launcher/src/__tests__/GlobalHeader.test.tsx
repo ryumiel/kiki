@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 import { GlobalHeader } from "../components/layout/GlobalHeader";
 import { useWorldStore } from "../stores/worldStore";
@@ -107,5 +107,75 @@ describe("GlobalHeader status pills", () => {
     expect(pill.classList.contains("warning")).toBe(true);
     expect(pill.classList.contains("error")).toBe(false);
     expect(pill.textContent).toContain("LOST");
+  });
+});
+
+describe("GlobalHeader reconnection banner", () => {
+  beforeEach(() => {
+    cleanup();
+    useWorldStore.setState({
+      coreConnected: false,
+      coreState: null,
+      reconnecting: false,
+      reconnectAttempt: 0,
+      retryController: null,
+    });
+    useUiStore.setState({ appVersion: "1.0", appMode: "prod" });
+  });
+
+  it("does not render banner when reconnecting=false", () => {
+    useWorldStore.setState({ reconnecting: false });
+    render(<GlobalHeader />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/Reconnecting/)).toBeNull();
+  });
+
+  it("renders amber banner when reconnecting=true", () => {
+    useWorldStore.setState({ reconnecting: true, reconnectAttempt: 1 });
+    render(<GlobalHeader />);
+    const banner = screen.getByRole("alert");
+    expect(banner).toBeTruthy();
+    expect(banner.textContent).toContain("Reconnecting");
+    expect(banner.textContent).toContain("1");
+  });
+
+  it("shows attempt count in banner", () => {
+    useWorldStore.setState({ reconnecting: true, reconnectAttempt: 5 });
+    render(<GlobalHeader />);
+    expect(screen.getByRole("alert").textContent).toContain("5");
+  });
+
+  it("renders Retry Now button when reconnecting=true", () => {
+    useWorldStore.setState({ reconnecting: true, reconnectAttempt: 1 });
+    render(<GlobalHeader />);
+    expect(screen.getByRole("button", { name: /retry now/i })).toBeTruthy();
+  });
+
+  it("Retry Now button calls retryNow action", async () => {
+    const retryNow = vi.fn();
+    useWorldStore.setState((s) => ({ ...s, reconnecting: true, reconnectAttempt: 1, retryNow }));
+    render(<GlobalHeader />);
+    const btn = screen.getByRole("button", { name: /retry now/i });
+    btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(retryNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("banner disappears when reconnecting transitions to false", () => {
+    useWorldStore.setState({ reconnecting: true, reconnectAttempt: 2 });
+    const { rerender } = render(<GlobalHeader />);
+    expect(screen.getByRole("alert")).toBeTruthy();
+
+    useWorldStore.setState({ reconnecting: false });
+    rerender(<GlobalHeader />);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("banner is outside <header> DOM element", () => {
+    useWorldStore.setState({ reconnecting: true, reconnectAttempt: 1 });
+    const { container } = render(<GlobalHeader />);
+    const header = container.querySelector("header");
+    const banner = screen.getByRole("alert");
+    expect(header).toBeTruthy();
+    expect(header!.contains(banner)).toBe(false);
   });
 });

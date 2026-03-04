@@ -116,16 +116,16 @@ describe("updateTranscriptMessages", () => {
 
   it("100+ messages — oldest trimmed", () => {
     let msgs: LogMessage[] = [];
-    for (let i = 0; i < 101; i++) {
+    for (let i = 0; i < 1001; i++) {
       msgs = updateTranscriptMessages(
         msgs,
         makeEvent({ text: `msg-${i}`, is_final: true, speaker: "Pilot" }),
       );
     }
 
-    expect(msgs).toHaveLength(100);
+    expect(msgs).toHaveLength(1000);
     expect(msgs[0].text).toBe("msg-1");
-    expect(msgs[99].text).toBe("msg-100");
+    expect(msgs[999].text).toBe("msg-1000");
   });
 
   it("null speaker defaults to Unknown", () => {

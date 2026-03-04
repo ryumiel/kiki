@@ -1,5 +1,6 @@
 import { useEffect } from "react";
-import { Overlay } from "./components/overlay";
+import { ToastContainer } from "./components/toast/ToastContainer";
+import { showToast } from "./stores/toastStore";
 import { IntentTestingTab } from "./components/intents/IntentTestingTab";
 import { StateViewerModal } from "./components/StateViewerModal";
 import * as processApi from "./core/processApi";
@@ -22,7 +23,7 @@ import "./App.css";
 
 function App() {
   const { initialize: initWorld, coreState } = useWorldStore();
-  const { initialize: initSession, overlayState } = useSessionStore();
+  const { initialize: initSession } = useSessionStore();
   const {
     activeTab,
     setActiveTab,
@@ -42,10 +43,16 @@ function App() {
 
     initWorld().then((cleanup) => {
       if (cancelled) { cleanup(); } else { unlisteners.push(cleanup); }
-    }).catch((e) => console.error("Failed to initialize world store:", e));
+    }).catch((e) => {
+      console.error("Failed to initialize world store:", e);
+      showToast("error", "Failed to initialize world store");
+    });
     initSession().then((cleanup) => {
       if (cancelled) { cleanup(); } else { unlisteners.push(cleanup); }
-    }).catch((e) => console.error("Failed to initialize session store:", e));
+    }).catch((e) => {
+      console.error("Failed to initialize session store:", e);
+      showToast("error", "Failed to initialize session store");
+    });
     initUi();
 
     return () => {
@@ -88,6 +95,7 @@ function App() {
               await processApi.restartAgent();
             } catch (e) {
               console.error("Failed to restart agent:", e);
+              showToast("error", "Failed to restart agent");
             }
           }}
         />
@@ -106,13 +114,7 @@ function App() {
       {activeTab === "system-health" && <SystemHealthView />}
       {activeTab === "intents" && <IntentTestingTab />}
 
-      {overlayState && (
-        <Overlay
-          message={overlayState.message}
-          duration={overlayState.duration}
-          timestamp={overlayState.timestamp}
-        />
-      )}
+      <ToastContainer />
       <StateViewerModal
         isOpen={stateViewerOpen}
         onClose={() => setStateViewerOpen(false)}

@@ -6,6 +6,7 @@ import * as pttApi from "../core/pttApi";
 import type { AudioDevice } from "../core/audioApi";
 import type { PttTxSlot } from "../core/pttApi";
 import type { ViewTab } from "../components/layout/Sidebar";
+import { showToast } from "./toastStore";
 
 export interface UiState {
   // Local UI state
@@ -64,6 +65,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       await pttApi.simulatePtt(channel, newState);
     } catch (e) {
       console.error("Failed to simulate PTT:", e);
+      showToast("error", "Failed to simulate PTT");
       set((state) => ({
         devPttOverrides: { ...state.devPttOverrides, [channel]: current },
       }));
@@ -88,6 +90,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       });
     } catch (e) {
       console.error("Failed to load audio devices:", e);
+      showToast("error", "Failed to load audio devices");
     } finally {
       set({ loading: false });
     }
@@ -97,6 +100,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       set({ appVersion: version });
     } catch (e) {
       console.error("Failed to get app version:", e);
+      showToast("error", "Failed to get app version");
     }
 
     try {
@@ -104,6 +108,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       set({ appMode: mode });
     } catch (e) {
       console.error("Failed to get app mode:", e);
+      showToast("error", "Failed to get app mode");
     }
   },
 }));
