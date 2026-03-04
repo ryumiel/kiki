@@ -14,6 +14,11 @@ pub trait OverlayPublisher: Send {
     fn write_atlas(&self, pixels: &[u8], header: &AtlasHeader);
     fn write_layout(&self, layout: &LayoutDescriptor);
     fn update_heartbeat(&self);
+    /// Read the consumer heartbeat counter (written by C++ renderer).
+    /// Returns 0 if the consumer has never written.
+    fn consumer_heartbeat(&self) -> u64 {
+        0
+    }
 }
 
 /// No-op publisher for headless / test use. Always available on all platforms.

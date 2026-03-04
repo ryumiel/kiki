@@ -1,4 +1,5 @@
 pub mod mock_data;
+pub mod vr_profiles;
 pub mod vr_settings;
 
 #[cfg(windows)]
@@ -7,6 +8,8 @@ pub mod vr_bridge;
 #[cfg(windows)]
 pub mod vr_overlay;
 
+pub use vr_profiles::{ActiveProfile, ProfileId, ProfileInfo, ProfileStore};
+pub use vr_bridge::VrHealthStatus;
 pub use vr_settings::{StyleOverridesConfig, VrSettings, ZoneConfig};
 
 #[cfg(windows)]

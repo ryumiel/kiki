@@ -47,12 +47,99 @@ const MAX_WIDGETS: usize = vr_compositor::protocol::MAX_WIDGETS;
 /// Default spacing between stacked widgets (metres).
 const ZONE_SPACING_M: f32 = 0.02;
 
+/// Fade-in duration: widget ramps from near-zero to full opacity.
+const FADE_IN_MS: u64 = 200;
+
+/// Dismiss fade-out duration: widget ramps from full to zero opacity.
+const DISMISS_MS: u64 = 100;
+
+// ── Animation state ─────────────────────────────────────────────────
+
+/// Per-widget animation state machine.
+#[derive(Debug, Clone)]
+enum AnimState {
+    /// Fading in from near-zero opacity. Started at `start`.
+    FadingIn { start: Instant },
+    /// Fully visible.
+    Visible,
+    /// Fading out before removal. Started at `start`.
+    Dismissing { start: Instant },
+}
+
+/// A widget slot holding a widget and its animation state.
+#[derive(Debug)]
+struct WidgetSlot {
+    widget: VrWidget,
+    /// Time the widget was inserted (used for auto-dismiss TTL).
+    inserted_at: Instant,
+    state: AnimState,
+}
+
+impl WidgetSlot {
+    fn new(widget: VrWidget, now: Instant) -> Self {
+        Self {
+            widget,
+            inserted_at: now,
+            state: AnimState::FadingIn { start: now },
+        }
+    }
+
+    /// Current opacity as a `u8` (0–255).
+    ///
+    /// - `FadingIn`: ramps 1→255 over `FADE_IN_MS`.
+    ///   Returns minimum 1 (never 0 — the C++ renderer uses 0 as "skip sentinel").
+    /// - `Visible`: returns 255.
+    /// - `Dismissing`: ramps 255→0 over `DISMISS_MS`.
+    fn opacity_u8(&self, now: Instant) -> u8 {
+        match &self.state {
+            AnimState::FadingIn { start } => {
+                let elapsed = now.duration_since(*start).as_millis() as u64;
+                let t = (elapsed as f32 / FADE_IN_MS as f32).clamp(0.0, 1.0);
+                // Start at 1/255 (~0.004) so C++ never sees visibility=0.
+                let opacity = (1.0 / 255.0) + t * (1.0 - 1.0 / 255.0);
+                let v = (opacity * 255.0).round() as u8;
+                v.max(1)
+            }
+            AnimState::Visible => 255,
+            AnimState::Dismissing { start } => {
+                let elapsed = now.duration_since(*start).as_millis() as u64;
+                let t = (elapsed as f32 / DISMISS_MS as f32).clamp(0.0, 1.0);
+                let opacity = 1.0 - t;
+                (opacity * 255.0).round() as u8
+            }
+        }
+    }
+
+    /// Returns `true` if the dismiss animation has completed and the slot
+    /// should be removed.
+    fn is_dismiss_complete(&self, now: Instant) -> bool {
+        match &self.state {
+            AnimState::Dismissing { start } => {
+                now.duration_since(*start) >= Duration::from_millis(DISMISS_MS)
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns `true` if any animation is still running (opacity != 255 and
+    /// not yet removed).
+    fn is_animating(&self, now: Instant) -> bool {
+        match &self.state {
+            AnimState::FadingIn { start } => {
+                now.duration_since(*start) < Duration::from_millis(FADE_IN_MS)
+            }
+            AnimState::Visible => false,
+            AnimState::Dismissing { .. } => true,
+        }
+    }
+}
+
 // ── Zone state ──────────────────────────────────────────────────────
 
-/// Per-zone FIFO buffer of `(widget, insertion_time)`.
+/// Per-zone FIFO buffer of [`WidgetSlot`] entries.
 #[derive(Debug)]
 struct ZoneState {
-    widgets: VecDeque<(VrWidget, Instant)>,
+    widgets: VecDeque<WidgetSlot>,
     zone_cfg: ZoneConfig,
     anchor: AnchorZone,
 }
@@ -76,21 +163,56 @@ impl ZoneState {
         } else {
             false
         };
-        self.widgets.push_back((widget, now));
+        self.widgets.push_back(WidgetSlot::new(widget, now));
         evicted
     }
 
-    /// Remove widgets whose elapsed time exceeds `dismiss_ms`.
-    /// Returns the number of expired widgets removed.
-    fn expire(&mut self, now: Instant) -> usize {
+    /// Transition expired (TTL-elapsed) `Visible` or `FadingIn` widgets to
+    /// `Dismissing`, and remove any `Dismissing` widgets whose animation is
+    /// complete.
+    ///
+    /// Returns `(started_dismiss, removed)` counts.
+    fn expire(&mut self, now: Instant) -> (usize, usize) {
         if self.zone_cfg.dismiss_ms == 0 {
-            return 0; // sticky — never auto-dismiss
+            return (0, 0); // sticky — never auto-dismiss
         }
         let ttl = Duration::from_millis(u64::from(self.zone_cfg.dismiss_ms));
+
+        let mut started_dismiss = 0usize;
+        for slot in &mut self.widgets {
+            if matches!(slot.state, AnimState::Visible | AnimState::FadingIn { .. })
+                && now.duration_since(slot.inserted_at) >= ttl
+            {
+                slot.state = AnimState::Dismissing { start: now };
+                started_dismiss += 1;
+            }
+        }
+
         let before = self.widgets.len();
         self.widgets
-            .retain(|(_, inserted)| now.duration_since(*inserted) < ttl);
-        before - self.widgets.len()
+            .retain(|slot| !slot.is_dismiss_complete(now));
+        let removed = before - self.widgets.len();
+
+        (started_dismiss, removed)
+    }
+
+    /// Advance FadingIn → Visible transitions. Returns number transitioned.
+    fn advance_fade_in(&mut self, now: Instant) -> usize {
+        let mut count = 0usize;
+        for slot in &mut self.widgets {
+            if let AnimState::FadingIn { start } = slot.state {
+                if now.duration_since(start) >= Duration::from_millis(FADE_IN_MS) {
+                    slot.state = AnimState::Visible;
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    /// Returns `true` if any widget in this zone has an active animation.
+    fn has_active_animation(&self, now: Instant) -> bool {
+        self.widgets.iter().any(|s| s.is_animating(now))
     }
 
     fn len(&self) -> usize {
@@ -112,6 +234,12 @@ pub struct VrBridge {
     style: StyleConfig,
     safe_zone_deg: f32,
     last_payload_time: Option<Instant>,
+    /// Last full layout — used by `update_layout_only()` to patch visibility.
+    last_layout: LayoutDescriptor,
+    /// Tracks the last-seen consumer heartbeat for change-detection liveness.
+    last_consumer_hb: u64,
+    /// When the consumer heartbeat was last observed to change.
+    consumer_hb_changed_at: Option<Instant>,
 
     subtitle_zone: ZoneState,
     comms_zone: ZoneState,
@@ -151,7 +279,9 @@ impl VrBridge {
         };
 
         let preset = ThemePreset::from_settings_str(&settings.theme_preset);
-        let style = preset.base_config();
+        let style = preset
+            .base_config()
+            .with_overrides(&settings.style_overrides.to_style_overrides());
 
         Ok(Self {
             publisher,
@@ -160,6 +290,9 @@ impl VrBridge {
             style,
             safe_zone_deg: settings.safe_zone_deg,
             last_payload_time: None,
+            last_layout: LayoutDescriptor::default(),
+            last_consumer_hb: 0,
+            consumer_hb_changed_at: None,
             subtitle_zone: ZoneState::new(settings.subtitle.clone()),
             comms_zone: ZoneState::new(settings.comms_card.clone()),
             checklist_zone: ZoneState::new(settings.checklist.clone()),
@@ -175,7 +308,9 @@ impl VrBridge {
             vertical_offset_m: settings.cylinder_vertical_offset_m,
         };
         let preset = ThemePreset::from_settings_str(&settings.theme_preset);
-        self.style = preset.base_config();
+        self.style = preset
+            .base_config()
+            .with_overrides(&settings.style_overrides.to_style_overrides());
         self.safe_zone_deg = settings.safe_zone_deg;
 
         self.subtitle_zone = ZoneState::new(settings.subtitle.clone());
@@ -250,26 +385,110 @@ impl VrBridge {
         self.full_render();
     }
 
-    /// Tick auto-dismiss timers.  Call periodically (e.g. every 250 ms).
+    /// Tick auto-dismiss timers and animations.  Call periodically (e.g. every 16–50 ms).
     ///
-    /// Returns `true` if any widget was removed (and a re-render occurred).
+    /// - Transitions `FadingIn` → `Visible` after `FADE_IN_MS`.
+    /// - Transitions TTL-expired widgets to `Dismissing`.
+    /// - Removes `Dismissing` widgets whose fade-out is complete, triggering
+    ///   a full re-render to rebuild the atlas.
+    /// - If only opacity values changed (no structural change), calls the
+    ///   cheap `update_layout_only()` instead.
+    ///
+    /// Returns `true` if any update was published.
     pub fn tick(&mut self) -> bool {
         let now = Instant::now();
-        let removed = self.subtitle_zone.expire(now)
-            + self.comms_zone.expire(now)
-            + self.checklist_zone.expire(now);
 
-        if removed > 0 {
+        // Advance FadingIn → Visible transitions
+        let faded = self.subtitle_zone.advance_fade_in(now)
+            + self.comms_zone.advance_fade_in(now)
+            + self.checklist_zone.advance_fade_in(now);
+
+        // Expire TTL-elapsed widgets (starts Dismissing) and remove completed dismiss
+        let (started_s, removed_s) = self.subtitle_zone.expire(now);
+        let (started_c, removed_c) = self.comms_zone.expire(now);
+        let (started_k, removed_k) = self.checklist_zone.expire(now);
+
+        let structural_change = removed_s + removed_c + removed_k > 0;
+        let anim_change = faded > 0
+            || started_s + started_c + started_k > 0
+            || self.subtitle_zone.has_active_animation(now)
+            || self.comms_zone.has_active_animation(now)
+            || self.checklist_zone.has_active_animation(now);
+
+        if structural_change {
             self.full_render();
+            true
+        } else if anim_change {
+            self.update_layout_only(now);
             true
         } else {
             false
         }
     }
 
+    /// Write only the visibility (opacity) bytes of the last layout without
+    /// rebuilding the atlas.  Much cheaper than `full_render()`.
+    ///
+    /// Iterates active widgets in the same order as `full_render()` and
+    /// patches each `WidgetEntry::visibility` from the current `AnimState`.
+    fn update_layout_only(&mut self, now: Instant) {
+        let mut idx = 0usize;
+        let zones: [&ZoneState; 3] = [&self.subtitle_zone, &self.comms_zone, &self.checklist_zone];
+
+        for zone in &zones {
+            if !zone.is_enabled() {
+                continue;
+            }
+            for slot in &zone.widgets {
+                if idx >= MAX_WIDGETS {
+                    break;
+                }
+                let anim_opacity = slot.opacity_u8(now);
+                let urgency = severity_to_opacity(widget_severity(&slot.widget));
+                let opacity = if anim_opacity == 0 {
+                    0
+                } else {
+                    let final_opacity = (anim_opacity as f32 / 255.0) * urgency;
+                    ((final_opacity * 255.0).round() as u8).max(1)
+                };
+                self.last_layout.widgets[idx].visibility = opacity;
+                idx += 1;
+            }
+        }
+
+        self.publisher.write_layout(&self.last_layout);
+        self.publisher.update_heartbeat();
+    }
+
     /// Total number of active widgets across all zones.
     pub fn total_widgets(&self) -> usize {
         self.subtitle_zone.len() + self.comms_zone.len() + self.checklist_zone.len()
+    }
+
+    /// Returns the current health status of the VR overlay system.
+    ///
+    /// - `producer_alive`: true if the Rust producer has sent at least one heartbeat.
+    /// - `consumer_alive`: true if the C++ overlay renderer heartbeat has changed
+    ///   within the last 5 seconds (change-detection, not just `> 0`).
+    pub fn health_status(&mut self) -> VrHealthStatus {
+        let consumer_hb = self.publisher.consumer_heartbeat();
+        let now = Instant::now();
+
+        // Track when the consumer heartbeat last changed
+        if consumer_hb != self.last_consumer_hb {
+            self.last_consumer_hb = consumer_hb;
+            self.consumer_hb_changed_at = Some(now);
+        }
+
+        let consumer_alive = self
+            .consumer_hb_changed_at
+            .map(|t| t.elapsed() < Duration::from_secs(5))
+            .unwrap_or(false);
+
+        VrHealthStatus {
+            producer_alive: self.last_payload_time.is_some(),
+            consumer_alive,
+        }
     }
 
     // ── internals ───────────────────────────────────────────────────
@@ -317,23 +536,26 @@ impl VrBridge {
 
         let zones: [&ZoneState; 3] = [&self.subtitle_zone, &self.comms_zone, &self.checklist_zone];
 
+        let now = Instant::now();
+
         for (zi, zone_state) in zones.iter().enumerate() {
             if !zone_state.is_enabled() {
                 continue;
             }
-            for (wi, (widget, _)) in zone_state.widgets.iter().enumerate() {
+            for (wi, slot) in zone_state.widgets.iter().enumerate() {
                 render_plan.push((
                     zone_state.anchor,
                     zi,
                     wi,
-                    widget_kind(widget),
+                    widget_kind(&slot.widget),
                     zone_state.zone_cfg.clone(),
                 ));
             }
         }
 
         // Render each widget to the atlas
-        let mut rendered: Vec<(AnchorZone, AtlasRect, u8, ZoneConfig)> = Vec::new();
+        let mut rendered: Vec<(AnchorZone, AtlasRect, u8, ZoneConfig, u8)> = Vec::new();
+        //                                                              opacity_u8
 
         for (anchor, zi, wi, kind, cfg) in &render_plan {
             let zone_ref = match zi {
@@ -341,13 +563,24 @@ impl VrBridge {
                 1 => &self.comms_zone,
                 _ => &self.checklist_zone,
             };
-            let (widget, _) = &zone_ref.widgets[*wi];
-            let rect = render_widget_to_atlas(&mut self.atlas, widget, &self.style);
+            let slot = &zone_ref.widgets[*wi];
+            let rect = render_widget_to_atlas(&mut self.atlas, &slot.widget, &self.style);
+            let anim_opacity = slot.opacity_u8(now);
+            let urgency = severity_to_opacity(widget_severity(&slot.widget));
+            // Combine animation fade with urgency: scale anim_opacity by urgency factor.
+            // Preserve the visibility=0 skip sentinel: if anim_opacity is 0 (dismiss complete),
+            // keep it 0; otherwise apply urgency multiplier and clamp to minimum 1.
+            let opacity = if anim_opacity == 0 {
+                0
+            } else {
+                let final_opacity = (anim_opacity as f32 / 255.0) * urgency;
+                ((final_opacity * 255.0).round() as u8).max(1)
+            };
             if rect.is_empty() {
                 eprintln!("[VrBridge] Widget rendering failed (atlas full or zero-size)");
                 continue;
             }
-            rendered.push((*anchor, rect, *kind, cfg.clone()));
+            rendered.push((*anchor, rect, *kind, cfg.clone(), opacity));
         }
 
         if rendered.is_empty() {
@@ -361,7 +594,7 @@ impl VrBridge {
 
         let placement_input: Vec<(AnchorZone, f32, f32)> = rendered
             .iter()
-            .map(|(anchor, _rect, _kind, cfg)| (*anchor, cfg.width_m, cfg.depth_m))
+            .map(|(anchor, _rect, _kind, cfg, _opacity)| (*anchor, cfg.width_m, cfg.depth_m))
             .collect();
 
         let placements = compute_zone_placements(
@@ -383,7 +616,7 @@ impl VrBridge {
         layout.widget_count = count as u32;
 
         for i in 0..count {
-            let (_anchor, rect, kind, cfg) = &rendered[i];
+            let (_anchor, rect, kind, cfg, opacity) = &rendered[i];
             let placement = &placements[i];
 
             let uv_rect = [
@@ -404,14 +637,15 @@ impl VrBridge {
                 ],
                 slice_count: cfg.slice_count,
                 widget_kind: *kind,
-                visibility: 1,
+                visibility: *opacity,
                 reserved: 0,
             };
         }
 
+        self.last_layout = layout;
         self.publisher
             .write_atlas(self.atlas.pixels(), &atlas_header);
-        self.publisher.write_layout(&layout);
+        self.publisher.write_layout(&self.last_layout);
         self.publisher.update_heartbeat();
     }
 }
@@ -427,6 +661,7 @@ fn render_widget_to_atlas(atlas: &mut Atlas, widget: &VrWidget, style: &StyleCon
             status,
             corrected_line,
             blocked_reason,
+            ..
         } => atlas.render_comms_card_styled(
             recipient,
             intent,
@@ -440,6 +675,7 @@ fn render_widget_to_atlas(atlas: &mut Atlas, widget: &VrWidget, style: &StyleCon
             status,
             current_step,
             next_step,
+            ..
         } => {
             atlas.render_checklist_styled(title, *status, current_step, next_step.as_deref(), style)
         }
@@ -464,6 +700,15 @@ impl std::fmt::Display for VrBridgeError {
 
 impl std::error::Error for VrBridgeError {}
 
+/// Health status of the VR overlay system.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct VrHealthStatus {
+    /// Whether the shared memory producer (Rust side) is active.
+    pub producer_alive: bool,
+    /// Whether the shared memory consumer (C++ overlay renderer) is alive.
+    pub consumer_alive: bool,
+}
+
 // ── Conversion helpers ──────────────────────────────────────────────
 
 fn payload_to_widget(payload: OverlayPayload) -> VrWidget {
@@ -482,6 +727,7 @@ fn payload_to_widget(payload: OverlayPayload) -> VrWidget {
         } => VrWidget::CommsCard {
             recipient,
             intent,
+            severity: comms_status_to_severity(&status),
             status: status_to_vr(status),
             corrected_line,
             blocked_reason,
@@ -494,6 +740,7 @@ fn payload_to_widget(payload: OverlayPayload) -> VrWidget {
             ..
         } => VrWidget::Checklist {
             title,
+            severity: checklist_status_to_severity(&status),
             status: checklist_status_to_vr(status),
             current_step,
             next_step,
@@ -521,6 +768,50 @@ fn checklist_status_to_vr(status: ChecklistStatus) -> VrChecklistStatus {
         ChecklistStatus::Active => VrChecklistStatus::Active,
         ChecklistStatus::Completed => VrChecklistStatus::Completed,
         ChecklistStatus::Aborted => VrChecklistStatus::Aborted,
+    }
+}
+
+/// Derive severity from CommsCard overlay status.
+/// Blocked = Warning (attention needed), Executed = Info (routine confirmation).
+fn comms_status_to_severity(status: &OverlayStatus) -> Severity {
+    match status {
+        OverlayStatus::Blocked => Severity::Warning,
+        OverlayStatus::Executed => Severity::Info,
+    }
+}
+
+/// Derive severity from Checklist status.
+/// Aborted = Warning (action required), Active/Completed = Info.
+fn checklist_status_to_severity(status: &ChecklistStatus) -> Severity {
+    match status {
+        ChecklistStatus::Aborted => Severity::Warning,
+        ChecklistStatus::Active | ChecklistStatus::Completed => Severity::Info,
+    }
+}
+
+/// Map widget severity to an urgency opacity multiplier.
+///
+/// This multiplier is applied on top of the animation opacity so urgent
+/// widgets stay fully opaque while ambient ones fade to 30%.
+///
+/// | Severity  | Opacity |
+/// |-----------|---------|
+/// | Error     | 1.0     |
+/// | Warning   | 1.0     |
+/// | Info      | 0.5     |
+fn severity_to_opacity(severity: Severity) -> f32 {
+    match severity {
+        Severity::Error | Severity::Warning => 1.0,
+        Severity::Info => 0.5,
+    }
+}
+
+/// Extract severity from any VrWidget variant.
+fn widget_severity(widget: &VrWidget) -> Severity {
+    match widget {
+        VrWidget::Subtitle { severity, .. } => *severity,
+        VrWidget::CommsCard { severity, .. } => *severity,
+        VrWidget::Checklist { severity, .. } => *severity,
     }
 }
 
@@ -589,6 +880,7 @@ mod tests {
                 recipient,
                 intent,
                 status,
+                severity: _,
                 corrected_line,
                 blocked_reason,
             } => {
@@ -622,6 +914,7 @@ mod tests {
             VrWidget::Checklist {
                 title,
                 status,
+                severity: _,
                 current_step,
                 next_step,
             } => {
@@ -663,6 +956,128 @@ mod tests {
         );
     }
 
+    // ── urgency opacity ─────────────────────────────────────────────
+
+    #[test]
+    fn severity_to_opacity_error_is_full() {
+        assert_eq!(severity_to_opacity(Severity::Error), 1.0);
+    }
+
+    #[test]
+    fn severity_to_opacity_warning_is_full() {
+        assert_eq!(severity_to_opacity(Severity::Warning), 1.0);
+    }
+
+    #[test]
+    fn severity_to_opacity_info_is_half() {
+        assert_eq!(severity_to_opacity(Severity::Info), 0.5);
+    }
+
+    #[test]
+    fn comms_blocked_maps_to_warning_severity() {
+        assert_eq!(comms_status_to_severity(&OverlayStatus::Blocked), Severity::Warning);
+    }
+
+    #[test]
+    fn comms_executed_maps_to_info_severity() {
+        assert_eq!(comms_status_to_severity(&OverlayStatus::Executed), Severity::Info);
+    }
+
+    #[test]
+    fn checklist_aborted_maps_to_warning_severity() {
+        assert_eq!(
+            checklist_status_to_severity(&ChecklistStatus::Aborted),
+            Severity::Warning
+        );
+    }
+
+    #[test]
+    fn checklist_active_maps_to_info_severity() {
+        assert_eq!(
+            checklist_status_to_severity(&ChecklistStatus::Active),
+            Severity::Info
+        );
+    }
+
+    #[test]
+    fn checklist_completed_maps_to_info_severity() {
+        assert_eq!(
+            checklist_status_to_severity(&ChecklistStatus::Completed),
+            Severity::Info
+        );
+    }
+
+    #[test]
+    fn full_render_info_widget_visibility_is_half_of_anim_opacity() {
+        // An Info widget at full animation opacity (255) should get visibility ~128 (50%)
+        let settings = VrSettings::default();
+        let mut bridge = test_bridge(&settings);
+        let payload = OverlayPayload::Subtitle {
+            version: "1".to_string(),
+            text: "Info subtitle".to_string(),
+            severity: Some(OverlaySeverity::Info),
+            trace_id: None,
+        };
+        bridge.update(payload);
+
+        // Force the slot to Visible (full anim opacity = 255)
+        bridge.subtitle_zone.widgets[0].state = AnimState::Visible;
+        bridge.full_render();
+
+        let vis = bridge.last_layout.widgets[0].visibility;
+        // 255 * 0.5 = 127.5 -> rounds to 128
+        assert_eq!(vis, 128, "Info widget at full anim opacity should have visibility=128, got {vis}");
+    }
+
+    #[test]
+    fn full_render_warning_widget_visibility_is_full_anim_opacity() {
+        // A Warning widget at full animation opacity (255) should stay at 255
+        let settings = VrSettings::default();
+        let mut bridge = test_bridge(&settings);
+        let payload = OverlayPayload::CommsCard {
+            version: "1".to_string(),
+            recipient: "Tower".to_string(),
+            intent: "request_landing".to_string(),
+            status: OverlayStatus::Blocked,
+            corrected_line: None,
+            blocked_reason: Some("Runway occupied".to_string()),
+            trace_id: None,
+        };
+        bridge.update(payload);
+
+        // Force the slot to Visible (full anim opacity = 255)
+        bridge.comms_zone.widgets[0].state = AnimState::Visible;
+        bridge.full_render();
+
+        let vis = bridge.last_layout.widgets[0].visibility;
+        assert_eq!(vis, 255, "Warning widget at full anim opacity should have visibility=255, got {vis}");
+    }
+
+    #[test]
+    fn update_layout_only_applies_urgency_opacity() {
+        // An Info widget in Visible state should get visibility ~128 from update_layout_only
+        let settings = VrSettings::default();
+        let mut bridge = test_bridge(&settings);
+        let payload = OverlayPayload::Subtitle {
+            version: "1".to_string(),
+            text: "Info subtitle".to_string(),
+            severity: Some(OverlaySeverity::Info),
+            trace_id: None,
+        };
+        bridge.update(payload);
+
+        bridge.subtitle_zone.widgets[0].state = AnimState::Visible;
+        // Pre-populate last_layout with one widget entry
+        bridge.full_render();
+
+        // Now call update_layout_only and check the urgency is applied
+        let now = Instant::now();
+        bridge.update_layout_only(now);
+
+        let vis = bridge.last_layout.widgets[0].visibility;
+        assert_eq!(vis, 128, "update_layout_only Info widget visibility should be 128, got {vis}");
+    }
+
     // ── ZoneState unit tests ────────────────────────────────────────
 
     fn make_subtitle(text: &str) -> VrWidget {
@@ -686,6 +1101,7 @@ mod tests {
             recipient: recipient.to_string(),
             intent: "test".to_string(),
             status: CommsStatus::Executed,
+            severity: Severity::Info,
             corrected_line: None,
             blocked_reason: None,
         }
@@ -695,6 +1111,7 @@ mod tests {
         VrWidget::Checklist {
             title: title.to_string(),
             status: VrChecklistStatus::Active,
+            severity: Severity::Info,
             current_step: "step".to_string(),
             next_step: None,
         }
@@ -723,11 +1140,11 @@ mod tests {
         assert_eq!(zone.len(), 2);
 
         // Verify FIFO order: "b" is front, "c" is back
-        match &zone.widgets.front().unwrap().0 {
+        match &zone.widgets.front().unwrap().widget {
             VrWidget::Subtitle { text, .. } => assert_eq!(text, "b"),
             _ => panic!("expected subtitle"),
         }
-        match &zone.widgets.back().unwrap().0 {
+        match &zone.widgets.back().unwrap().widget {
             VrWidget::Subtitle { text, .. } => assert_eq!(text, "c"),
             _ => panic!("expected subtitle"),
         }
@@ -752,12 +1169,19 @@ mod tests {
         let t1 = t0 + Duration::from_millis(200);
         zone.push(make_subtitle("new"), t1);
 
-        // Expire at t1 — "old" (inserted at t0) has elapsed 200ms > 100ms
-        let removed = zone.expire(t1);
-        assert_eq!(removed, 1);
+        // Expire at t1 — "old" (inserted at t0) has elapsed 200ms > 100ms → starts Dismissing
+        let (started, removed) = zone.expire(t1);
+        assert_eq!(started, 1); // one widget started dismissing
+        assert_eq!(removed, 0); // not yet removed (fade-out in progress)
+        assert_eq!(zone.len(), 2); // still present during fade-out
+
+        // After DISMISS_MS the dismissing widget is removed
+        let t2 = t1 + Duration::from_millis(DISMISS_MS + 1);
+        let (_, removed2) = zone.expire(t2);
+        assert_eq!(removed2, 1);
         assert_eq!(zone.len(), 1);
 
-        match &zone.widgets.front().unwrap().0 {
+        match &zone.widgets.front().unwrap().widget {
             VrWidget::Subtitle { text, .. } => assert_eq!(text, "new"),
             _ => panic!("expected subtitle"),
         }
@@ -779,7 +1203,7 @@ mod tests {
         zone.push(make_checklist("startup"), t0);
 
         // Even far in the future, sticky widgets don't expire
-        let removed = zone.expire(t0 + Duration::from_secs(3600));
+        let (_, removed) = zone.expire(t0 + Duration::from_secs(3600));
         assert_eq!(removed, 0);
         assert_eq!(zone.len(), 1);
     }
@@ -869,7 +1293,7 @@ mod tests {
         let names: Vec<&str> = zone
             .widgets
             .iter()
-            .map(|(w, _)| match w {
+            .map(|slot| match &slot.widget {
                 VrWidget::CommsCard { recipient, .. } => recipient.as_str(),
                 _ => "",
             })
@@ -910,12 +1334,20 @@ mod tests {
         zone.push(make_subtitle("b"), t0);
         zone.push(make_subtitle("c"), t0 + Duration::from_millis(100));
 
-        // At t0 + 80ms: a and b expired (80ms > 50ms), c not yet
-        let removed = zone.expire(t0 + Duration::from_millis(80));
-        assert_eq!(removed, 2);
+        // At t0 + 80ms: a and b TTL-expired (80ms > 50ms) → start Dismissing
+        let t_expire = t0 + Duration::from_millis(80);
+        let (started, removed) = zone.expire(t_expire);
+        assert_eq!(started, 2); // a and b started dismiss animation
+        assert_eq!(removed, 0); // not yet removed (fade-out in progress)
+        assert_eq!(zone.len(), 3); // all still present during fade-out
+
+        // After DISMISS_MS the dismissing widgets are removed
+        let t_done = t_expire + Duration::from_millis(DISMISS_MS + 1);
+        let (_, removed2) = zone.expire(t_done);
+        assert_eq!(removed2, 2);
         assert_eq!(zone.len(), 1);
 
-        match &zone.widgets.front().unwrap().0 {
+        match &zone.widgets.front().unwrap().widget {
             VrWidget::Subtitle { text, .. } => assert_eq!(text, "c"),
             _ => panic!("expected subtitle"),
         }
@@ -1080,10 +1512,10 @@ mod tests {
         assert_eq!(bridge.subtitle_zone.len(), 1);
         assert_eq!(bridge.comms_zone.len(), 0);
 
-        match &bridge.subtitle_zone.widgets.front().unwrap().0 {
+        match &bridge.subtitle_zone.widgets.front().unwrap().widget {
             VrWidget::Subtitle { text, severity } => {
                 assert_eq!(text, "[Recognizing] request refuel");
-                assert_eq!(*severity, Severity::Info);
+                assert_eq!(severity, &Severity::Info);
             }
             _ => panic!("expected Subtitle widget"),
         }
@@ -1104,10 +1536,10 @@ mod tests {
         bridge.update(payload);
 
         assert_eq!(bridge.subtitle_zone.len(), 1);
-        match &bridge.subtitle_zone.widgets.front().unwrap().0 {
+        match &bridge.subtitle_zone.widgets.front().unwrap().widget {
             VrWidget::Subtitle { text, severity } => {
                 assert_eq!(text, "[No Match]");
-                assert_eq!(*severity, Severity::Warning);
+                assert_eq!(severity, &Severity::Warning);
             }
             _ => panic!("expected Subtitle widget"),
         }
@@ -1128,12 +1560,201 @@ mod tests {
         bridge.update(payload);
 
         assert_eq!(bridge.subtitle_zone.len(), 1);
-        match &bridge.subtitle_zone.widgets.front().unwrap().0 {
+        match &bridge.subtitle_zone.widgets.front().unwrap().widget {
             VrWidget::Subtitle { text, severity } => {
                 assert_eq!(text, "[Error] mic failure");
-                assert_eq!(*severity, Severity::Error);
+                assert_eq!(severity, &Severity::Error);
             }
             _ => panic!("expected Subtitle widget"),
         }
+    }
+
+    // ── style override integration tests ────────────────────────
+
+    #[test]
+    fn style_overrides_applied_in_with_components() {
+        use crate::vr_settings::StyleOverridesConfig;
+        let settings = VrSettings {
+            style_overrides: StyleOverridesConfig {
+                subtitle_font_size: Some(42.0),
+                ..Default::default()
+            },
+            ..VrSettings::default()
+        };
+        let bridge = test_bridge(&settings);
+        assert_eq!(bridge.style.subtitle_font_size, 42.0);
+    }
+
+    #[test]
+    fn style_overrides_applied_in_update_settings() {
+        use crate::vr_settings::StyleOverridesConfig;
+        let mut bridge = test_bridge(&VrSettings::default());
+        // Default subtitle font size from Dark preset
+        assert_eq!(bridge.style.subtitle_font_size, 34.0);
+
+        let new_settings = VrSettings {
+            style_overrides: StyleOverridesConfig {
+                subtitle_font_size: Some(50.0),
+                ..Default::default()
+            },
+            ..VrSettings::default()
+        };
+        bridge.update_settings(&new_settings);
+        assert_eq!(bridge.style.subtitle_font_size, 50.0);
+    }
+
+    #[test]
+    fn style_overrides_no_overrides_uses_theme_defaults() {
+        let settings = VrSettings {
+            theme_preset: "dark".to_string(),
+            style_overrides: Default::default(),
+            ..VrSettings::default()
+        };
+        let bridge = test_bridge(&settings);
+        // Dark preset subtitle font size is 34.0
+        assert_eq!(bridge.style.subtitle_font_size, 34.0);
+    }
+
+    // -- Animation tests -------------------------------------------------------
+
+    /// At t=0 a FadingIn widget must have opacity >= 1 (never 0, because the
+    /// C++ renderer uses visibility==0 as a "skip rendering" sentinel).
+    #[test]
+    fn fading_in_opacity_never_zero_at_t0() {
+        let now = Instant::now();
+        let slot = WidgetSlot::new(make_subtitle("fade-test"), now);
+        let opacity = slot.opacity_u8(now);
+        assert!(
+            opacity >= 1,
+            "FadingIn opacity at t=0 must be >= 1 (got {opacity})"
+        );
+    }
+
+    /// At t=200ms (FADE_IN_MS elapsed) the fade-in must have reached full opacity (255).
+    #[test]
+    fn fading_in_opacity_is_255_at_200ms() {
+        let t0 = Instant::now();
+        let slot = WidgetSlot::new(make_subtitle("fade-test"), t0);
+        let at_200ms = t0 + Duration::from_millis(FADE_IN_MS);
+        let opacity = slot.opacity_u8(at_200ms);
+        assert_eq!(opacity, 255, "FadingIn opacity at t=200ms must be 255");
+    }
+
+    /// After full_render(), the cached layout's visibility byte must be >= 1
+    /// for a freshly-added widget (which is in FadingIn state at t=0).
+    #[test]
+    fn widget_entry_visibility_nonzero_at_t0() {
+        let settings = VrSettings::default();
+        let mut bridge = test_bridge(&settings);
+        bridge.update(make_subtitle_payload("anim-test"));
+
+        // last_layout is populated by full_render() inside update()
+        let vis = bridge.last_layout.widgets[0].visibility;
+        assert!(vis >= 1, "WidgetEntry.visibility must be >= 1 at t=0 (got {vis})");
+    }
+
+    /// update_layout_only() must write the layout without calling write_atlas.
+    #[test]
+    fn update_layout_only_writes_visibility_without_atlas() {
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingPublisher {
+            atlas_calls: Arc<Mutex<usize>>,
+            layout_calls: Arc<Mutex<usize>>,
+        }
+        impl OverlayPublisher for RecordingPublisher {
+            fn write_atlas(&self, _p: &[u8], _h: &vr_compositor::protocol::AtlasHeader) {
+                *self.atlas_calls.lock().unwrap() += 1;
+            }
+            fn write_layout(&self, _l: &LayoutDescriptor) {
+                *self.layout_calls.lock().unwrap() += 1;
+            }
+            fn update_heartbeat(&self) {}
+        }
+
+        let atlas_calls = Arc::new(Mutex::new(0usize));
+        let layout_calls = Arc::new(Mutex::new(0usize));
+        let atlas = Atlas::with_renderer(Box::new(HeadlessAtlasRenderer))
+            .expect("headless atlas");
+        let pub_ = Box::new(RecordingPublisher {
+            atlas_calls: atlas_calls.clone(),
+            layout_calls: layout_calls.clone(),
+        });
+        let settings = VrSettings::default();
+        let mut bridge =
+            VrBridge::with_components(pub_, atlas, &settings).expect("bridge creation");
+
+        bridge.update(make_subtitle_payload("opacity-test"));
+        let atlas_before = *atlas_calls.lock().unwrap();
+        let layout_before = *layout_calls.lock().unwrap();
+
+        let now = Instant::now();
+        bridge.update_layout_only(now);
+
+        assert_eq!(
+            *atlas_calls.lock().unwrap(),
+            atlas_before,
+            "update_layout_only() must NOT call write_atlas"
+        );
+        assert!(
+            *layout_calls.lock().unwrap() > layout_before,
+            "update_layout_only() must call write_layout"
+        );
+    }
+
+    /// Dismissing state ramps from 255 to 0 over DISMISS_MS.
+    #[test]
+    fn dismissing_opacity_ramps_from_255_to_0() {
+        let t0 = Instant::now();
+        let mut slot = WidgetSlot::new(make_subtitle("dismiss-test"), t0);
+        slot.state = AnimState::Dismissing { start: t0 };
+
+        assert_eq!(slot.opacity_u8(t0), 255, "at start opacity should be 255");
+
+        let at_half = t0 + Duration::from_millis(DISMISS_MS / 2);
+        let mid = slot.opacity_u8(at_half);
+        assert!(
+            mid > 100 && mid < 155,
+            "at half dismiss, expected ~127, got {mid}"
+        );
+
+        let at_end = t0 + Duration::from_millis(DISMISS_MS);
+        assert_eq!(slot.opacity_u8(at_end), 0, "at DISMISS_MS opacity should be 0");
+    }
+
+    /// tick() transitions TTL-expired Visible widgets to Dismissing (not immediately removed).
+    #[test]
+    fn tick_transitions_expired_to_dismissing_not_immediate_remove() {
+        let cfg = ZoneConfig {
+            enabled: true,
+            anchor: "bottom-center".to_string(),
+            max_stack: 2,
+            dismiss_ms: 50,
+            width_m: 1.0,
+            depth_m: 0.2,
+            slice_count: 8,
+        };
+        let mut zone = ZoneState::new(cfg);
+
+        // Insert widget far enough in the past that TTL has elapsed
+        let t0 = Instant::now();
+        zone.push(make_subtitle("expire-me"), t0 - Duration::from_millis(100));
+        zone.widgets.front_mut().unwrap().state = AnimState::Visible;
+
+        // First expire: TTL elapsed, widget starts Dismissing
+        let (started, removed) = zone.expire(t0);
+        assert_eq!(started, 1, "one widget should start dismissing");
+        assert_eq!(removed, 0, "widget not removed yet (fade-out in progress)");
+        assert_eq!(zone.len(), 1, "widget still present during dismiss");
+
+        match &zone.widgets.front().unwrap().state {
+            AnimState::Dismissing { .. } => {}
+            other => panic!("expected Dismissing, got {:?}", other),
+        }
+
+        // After DISMISS_MS: widget is fully dismissed and removed
+        let (_, removed2) = zone.expire(t0 + Duration::from_millis(DISMISS_MS + 1));
+        assert_eq!(removed2, 1, "widget removed after dismiss animation");
+        assert_eq!(zone.len(), 0);
     }
 }

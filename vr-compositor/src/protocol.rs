@@ -1,7 +1,7 @@
 use crate::triple_buffer::TripleBuffer;
 
 pub const SHM_MAGIC: u32 = 0x4F52_564A;
-pub const SHM_VERSION: u32 = 2;
+pub const SHM_VERSION: u32 = 3;
 
 pub const MAX_WIDGETS: usize = 32;
 pub const ATLAS_WIDTH: usize = 2048;
@@ -27,6 +27,8 @@ pub struct ShmHeader {
     pub heartbeat: u64,
     pub layout_indices: TripleBufferMetadata,
     pub atlas_indices: TripleBufferMetadata,
+    pub consumer_heartbeat: u64,
+    pub _pad: u64,
 }
 
 #[repr(C)]
@@ -108,7 +110,7 @@ mod tests {
 
     #[test]
     fn protocol_shm_header_size_matches_expected() {
-        assert_eq!(size_of::<ShmHeader>(), 32);
+        assert_eq!(size_of::<ShmHeader>(), 48);
     }
 
     #[test]
@@ -124,6 +126,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(ShmHeader, heartbeat), 16);
         assert_eq!(std::mem::offset_of!(ShmHeader, layout_indices), 24);
         assert_eq!(std::mem::offset_of!(ShmHeader, atlas_indices), 28);
+        assert_eq!(std::mem::offset_of!(ShmHeader, consumer_heartbeat), 32);
     }
 
     #[test]
@@ -159,7 +162,7 @@ mod tests {
 
     #[test]
     fn protocol_shm_block_size_matches_expected() {
-        let header = 32;
+        let header = 48;
         let layout_buffer = triple_buffer_size(
             size_of::<LayoutDescriptor>(),
             align_of::<LayoutDescriptor>(),

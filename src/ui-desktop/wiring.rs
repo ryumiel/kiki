@@ -719,8 +719,34 @@ impl RuntimeWiring {
             let vr_settings = settings::get_settings()
                 .map(|s| s.vr.clone())
                 .unwrap_or_default();
-            let vr_handle = Arc::new(jarvis_vr::VrOverlayHandle::new(&vr_settings));
+
+            // Create a watch channel for flight-phase updates.
+            // The receiver is polled lock-free by the VrOverlay thread.
+            let initial_phase = {
+                let wm = tauri::async_runtime::block_on(self.world_model.read());
+                wm.snapshot_v2.phase
+            };
+            let (phase_tx, phase_rx) = watch::channel(initial_phase);
+
+            let vr_handle = Arc::new(jarvis_vr::VrOverlayHandle::new(&vr_settings, Some(phase_rx)));
             app.manage(VrHandleState(vr_handle.clone()));
+
+            // Spawn a task to feed phase changes from the world model into the watch channel.
+            let world_model_for_phase = self.world_model.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut last_phase = initial_phase;
+                loop {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let phase = {
+                        let wm = world_model_for_phase.read().await;
+                        wm.snapshot_v2.phase
+                    };
+                    if phase != last_phase {
+                        last_phase = phase;
+                        let _ = phase_tx.send(phase);
+                    }
+                }
+            });
 
             let mut overlay_rx = self.overlay_tx.subscribe();
             tauri::async_runtime::spawn(async move {

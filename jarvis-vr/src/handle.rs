@@ -4,28 +4,33 @@
 //! This handle spawns a dedicated thread to manage VrOverlay and communicates
 //! via bounded mpsc channel, allowing VrOverlay to be used from async contexts.
 
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::vr_bridge::VrHealthStatus;
 use crate::vr_overlay::VrOverlay;
 use crate::vr_settings::VrSettings;
 use naval_aviation_core::contracts::OverlayPayload;
+use naval_aviation_core::context::FlightPhase;
 
 #[derive(Debug)]
 pub enum VrCommand {
     Payload(OverlayPayload),
     UpdateSettings(VrSettings),
+    UpdatePhase(FlightPhase),
 }
 
 fn handle_command(vr_overlay: &mut VrOverlay, command: VrCommand, rx: &mpsc::Receiver<VrCommand>) {
     match command {
         VrCommand::Payload(payload) => vr_overlay.update(payload),
+        VrCommand::UpdatePhase(phase) => vr_overlay.update_phase(phase),
         VrCommand::UpdateSettings(mut latest_settings) => {
             while let Ok(cmd) = rx.try_recv() {
                 match cmd {
                     VrCommand::UpdateSettings(newer) => latest_settings = newer,
                     VrCommand::Payload(payload) => vr_overlay.update(payload),
+                    VrCommand::UpdatePhase(phase) => vr_overlay.update_phase(phase),
                 }
             }
             vr_overlay.update_settings(latest_settings);
@@ -45,6 +50,8 @@ pub struct VrOverlayHandle {
     tx: mpsc::SyncSender<VrCommand>,
     /// Thread handle. Dropped after tx to signal shutdown.
     thread: Option<JoinHandle<()>>,
+    /// Latest health status, written by VR thread on each tick.
+    health: Arc<Mutex<VrHealthStatus>>,
 }
 
 // Verify Send+Sync at compile time.
@@ -89,6 +96,7 @@ mod send_full_tests {
         let handle = VrOverlayHandle {
             tx,
             thread: None,
+            health: Arc::new(Mutex::new(VrHealthStatus { producer_alive: false, consumer_alive: false })),
         };
 
         // Fill the channel
@@ -134,26 +142,47 @@ mod vr_command_tests {
 impl VrOverlayHandle {
     /// Create a new VrOverlayHandle from VrSettings.
     ///
+    /// `phase_rx` is an optional watch channel receiver for flight-phase updates.
+    /// The dedicated thread polls `phase_rx.borrow()` on every loop iteration
+    /// (lock-free, zero overhead) and forwards phase changes as `UpdatePhase` commands.
+    ///
     /// Spawns a dedicated thread that:
     /// 1. Creates VrOverlay inside the thread (never crosses Send boundary)
     /// 2. Runs a loop that:
     ///    - Blocks on recv_timeout(50ms) for payloads
     ///    - Drains remaining messages after each timeout
+    ///    - Polls phase_rx for phase changes (borrow, lock-free)
     ///    - Calls vr_overlay.update(payload) for each received payload
     ///    - Calls vr_overlay.tick() every 250ms
     ///    - Exits gracefully when channel disconnects
-    pub fn new(settings: &VrSettings) -> Self {
+    pub fn new(settings: &VrSettings, phase_rx: Option<tokio::sync::watch::Receiver<FlightPhase>>) -> Self {
         let settings = settings.clone();
 
         // Bounded channel: 64 matches broadcast channel capacity;
         // ~16s of stall at 250ms ticks before drops
         let (tx, rx) = mpsc::sync_channel::<VrCommand>(64);
 
+        let health = Arc::new(Mutex::new(VrHealthStatus {
+            producer_alive: false,
+            consumer_alive: false,
+        }));
+        let health_writer = Arc::clone(&health);
+
         let thread = std::thread::spawn(move || {
             let mut vr_overlay = VrOverlay::with_settings(&settings);
             let mut last_tick = std::time::Instant::now();
+            let mut last_phase: Option<FlightPhase> = None;
 
             loop {
+                // Poll phase watch receiver (lock-free borrow, zero overhead)
+                if let Some(ref phase_receiver) = phase_rx {
+                    let current = *phase_receiver.borrow();
+                    if last_phase != Some(current) {
+                        vr_overlay.update_phase(current);
+                        last_phase = Some(current);
+                    }
+                }
+
                 // Block on recv_timeout(50ms) to avoid busy-waiting
                 match rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(command) => {
@@ -175,10 +204,16 @@ impl VrOverlayHandle {
                     }
                 }
 
-                // Tick every 250ms
+                // Tick every 250ms; update health status
                 if last_tick.elapsed() >= Duration::from_millis(250) {
                     vr_overlay.tick();
                     last_tick = std::time::Instant::now();
+
+                    // Update shared health status
+                    let status = vr_overlay.health_status();
+                    if let Ok(mut guard) = health_writer.lock() {
+                        *guard = status;
+                    }
                 }
             }
         });
@@ -186,7 +221,18 @@ impl VrOverlayHandle {
         Self {
             tx,
             thread: Some(thread),
+            health,
         }
+    }
+
+    /// Returns the latest health status of the VR overlay system.
+    ///
+    /// Reads from shared memory written by the VR thread on each tick (~250ms).
+    pub fn health_status(&self) -> VrHealthStatus {
+        self.health
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or(VrHealthStatus { producer_alive: false, consumer_alive: false })
     }
 
     /// Send a VR command to the VrOverlay thread.

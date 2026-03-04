@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { useDebouncedCallback } from "../../hooks/useDebounce";
 import * as settingsApi from "../../core/settingsApi";
 import * as vrApi from "../../core/vrApi";
-import type { VrSettings, ZoneConfig } from "../../core/vrApi";
+import type { VrSettings, ZoneConfig, ProfileId, ProfileInfo } from "../../core/vrApi";
 import { useAutoSave } from "../../hooks/useAutoSave";
 import { showToast } from "../../stores/toastStore";
 
@@ -23,11 +23,18 @@ const PRESETS = [
   { id: "high-contrast", label: "High Contrast" },
 ];
 
+const FLIGHT_PHASES = [
+  "Startup", "Taxi", "Takeoff", "Enroute",
+  "Bfm", "Refuel", "Approach", "Landing", "Shutdown",
+];
+
 export function VrOverlaySettings() {
   const [settings, setSettings] = useState<VrSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [isLoaded, setIsLoaded] = useState(false);
   const [isLivePreview, setIsLivePreview] = useState(false);
+  const [profiles, setProfiles] = useState<ProfileInfo[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<ProfileId>("custom");
   const fullSettingsRef = useRef<FullSettings | null>(null);
   const savedSettingsRef = useRef<VrSettings | null>(null);
   const isLivePreviewRef = useRef(false);
@@ -54,35 +61,54 @@ export function VrOverlaySettings() {
 
   const loadSettings = async () => {
     try {
-      const s = await settingsApi.getSettings<FullSettings>();
+      const [s, profileList] = await Promise.all([
+        settingsApi.getSettings<FullSettings>(),
+        vrApi.listVrProfiles().catch(() => [] as vrApi.ProfileInfo[]),
+      ]);
       fullSettingsRef.current = s;
-      if (s.vr) {
-        setSettings(s.vr);
-        savedSettingsRef.current = s.vr;
-      } else {
-        // Fallback default if missing
-        const defaultVr: VrSettings = {
-            safe_zone_deg: 5.0,
-            cylinder_radius_m: 1.5,
-            cylinder_vertical_offset_m: 0.0,
-            theme_preset: "dark",
-            style_overrides: {
-                subtitle_font_size: null, comms_font_size: null, checklist_font_size: null,
-                padding_px: null, bg_color: null, text_color: null, border_color: null, opacity: null
-            },
-            subtitle: { enabled: true, anchor: "bottom-center", max_stack: 1, dismiss_ms: 5000, width_m: 1.05, depth_m: 0.20, slice_count: 8 },
-            comms_card: { enabled: true, anchor: "bottom-left", max_stack: 2, dismiss_ms: 8000, width_m: 0.95, depth_m: 0.34, slice_count: 8 },
-            checklist: { enabled: true, anchor: "middle-right", max_stack: 1, dismiss_ms: 0, width_m: 0.95, depth_m: 0.36, slice_count: 8 }
-        };
-        setSettings(defaultVr);
-        savedSettingsRef.current = defaultVr;
-      }
+      setProfiles(profileList);
+
+      const vrSettings = s.vr ?? {
+        safe_zone_deg: 5.0,
+        cylinder_radius_m: 1.5,
+        cylinder_vertical_offset_m: 0.0,
+        theme_preset: "dark",
+        style_overrides: {
+          subtitle_font_size: null, comms_font_size: null, checklist_font_size: null,
+          padding_px: null, bg_color: null, text_color: null, border_color: null, opacity: null
+        },
+        subtitle: { enabled: true, anchor: "bottom-center", max_stack: 1, dismiss_ms: 5000, width_m: 1.05, depth_m: 0.20, slice_count: 8 },
+        comms_card: { enabled: true, anchor: "bottom-left", max_stack: 2, dismiss_ms: 8000, width_m: 0.95, depth_m: 0.34, slice_count: 8 },
+        checklist: { enabled: true, anchor: "middle-right", max_stack: 1, dismiss_ms: 0, width_m: 0.95, depth_m: 0.36, slice_count: 8 },
+        dnd_phases: ["Approach", "Landing"],
+      };
+
+      setSettings(vrSettings);
+      savedSettingsRef.current = vrSettings;
+
+      // Detect active profile
+      vrApi.getActiveVrProfile(vrSettings)
+        .then(ap => setActiveProfileId(ap.id))
+        .catch(() => setActiveProfileId("custom"));
+
       setLoading(false);
       setIsLoaded(true);
     } catch (e) {
       console.error("Failed to load settings", e);
       showToast("error", "Failed to load VR overlay settings");
       setLoading(false);
+    }
+  };
+
+  const handleApplyProfile = async (profileId: ProfileId) => {
+    if (!settings) return;
+    try {
+      const newSettings = await vrApi.applyVrProfile(profileId, settings);
+      setSettings(newSettings);
+      setActiveProfileId(profileId);
+    } catch (e) {
+      console.error("Failed to apply profile", e);
+      showToast("error", "Failed to apply VR profile");
     }
   };
 
@@ -380,10 +406,49 @@ export function VrOverlaySettings() {
                     </div>
                 </div>
 
-                <div style={{ 
-                    backgroundColor: "rgba(255,255,255,0.03)", 
-                    borderRadius: "8px", 
-                    padding: "16px" 
+                {/* Profile Selector */}
+                {profiles.length > 0 && (
+                    <div style={{
+                        backgroundColor: "rgba(255,255,255,0.03)",
+                        borderRadius: "8px",
+                        padding: "16px",
+                        marginBottom: "16px",
+                    }}>
+                        <h3 style={{ marginTop: 0, fontSize: "0.9rem", color: "var(--accent)", textTransform: "uppercase" }}>Profile</h3>
+                        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                            {profiles.map(p => (
+                                <button
+                                    key={p.id}
+                                    onClick={() => handleApplyProfile(p.id)}
+                                    style={{
+                                        padding: "6px 14px",
+                                        borderRadius: "4px",
+                                        border: `1px solid ${activeProfileId === p.id ? "var(--accent)" : "rgba(255,255,255,0.15)"}`,
+                                        backgroundColor: activeProfileId === p.id ? "var(--accent-dim)" : "rgba(0,0,0,0.2)",
+                                        color: activeProfileId === p.id ? "var(--accent)" : "var(--text-secondary)",
+                                        cursor: p.id === "custom" ? "default" : "pointer",
+                                        fontSize: "0.8rem",
+                                        fontWeight: activeProfileId === p.id ? "bold" : "normal",
+                                        opacity: p.id === "custom" && activeProfileId !== "custom" ? 0.5 : 1,
+                                    }}
+                                    disabled={p.id === "custom"}
+                                    title={p.id === "custom" ? "Custom: modify zones directly" : `Apply ${p.label} profile`}
+                                >
+                                    {p.label}
+                                    {activeProfileId === p.id && " ✓"}
+                                </button>
+                            ))}
+                        </div>
+                        <div style={{ marginTop: "8px", fontSize: "0.7rem", color: "var(--text-secondary)", fontStyle: "italic" }}>
+                            Profiles configure zone layout. Your theme, colours, and cylinder settings are preserved.
+                        </div>
+                    </div>
+                )}
+
+                <div style={{
+                    backgroundColor: "rgba(255,255,255,0.03)",
+                    borderRadius: "8px",
+                    padding: "16px"
                 }}>
                     <h3 style={{ marginTop: 0, fontSize: "0.9rem", color: "var(--accent)", textTransform: "uppercase" }}>Global Settings</h3>
                     
@@ -431,12 +496,48 @@ export function VrOverlaySettings() {
                             <span>Vertical Offset</span>
                             <span>{settings.cylinder_vertical_offset_m.toFixed(2)}m</span>
                         </label>
-                        <input 
+                        <input
                             type="range" min="-1.2" max="1.2" step="0.05"
-                            value={settings.cylinder_vertical_offset_m} 
+                            value={settings.cylinder_vertical_offset_m}
                             onChange={e => updateGlobal({ cylinder_vertical_offset_m: parseFloat(e.target.value) })}
                             style={{ width: "100%" }}
                         />
+                    </div>
+                </div>
+
+                {/* DND Phase Gating */}
+                <div style={{
+                    backgroundColor: "rgba(255,255,255,0.03)",
+                    borderRadius: "8px",
+                    padding: "16px",
+                    marginTop: "16px",
+                }}>
+                    <h3 style={{ marginTop: 0, fontSize: "0.9rem", color: "var(--accent)", textTransform: "uppercase" }}>
+                        DND Phases
+                    </h3>
+                    <div style={{ fontSize: "0.75rem", color: "var(--text-secondary)", marginBottom: "10px" }}>
+                        Non-warning overlays are suppressed and queued during selected phases.
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                        {FLIGHT_PHASES.map(phase => {
+                            const checked = (settings.dnd_phases ?? []).includes(phase);
+                            return (
+                                <label key={phase} style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "0.85rem", cursor: "pointer" }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => {
+                                            const current = settings.dnd_phases ?? [];
+                                            const updated = checked
+                                                ? current.filter(p => p !== phase)
+                                                : [...current, phase];
+                                            updateGlobal({ dnd_phases: updated });
+                                        }}
+                                    />
+                                    {phase}
+                                </label>
+                            );
+                        })}
                     </div>
                 </div>
             </div>
@@ -446,7 +547,130 @@ export function VrOverlaySettings() {
                 {renderWidgetControl("Subtitle", "subtitle", settings.subtitle)}
                 {renderWidgetControl("Comms Card", "comms_card", settings.comms_card)}
                 {renderWidgetControl("Checklist", "checklist", settings.checklist)}
-                {/* TODO(Phase 2): Re-enable style overrides UI once VrBridge::with_components() applies settings.style_overrides. See roadmap task 2.1. */}
+                {/* Style Overrides */}
+                <div style={{
+                    backgroundColor: "rgba(255,255,255,0.03)",
+                    padding: "16px",
+                    borderRadius: "8px",
+                    marginBottom: "16px",
+                    borderLeft: "3px solid var(--accent)"
+                }}>
+                    <h3 style={{ marginTop: 0, fontSize: "0.9rem", color: "var(--accent)", textTransform: "uppercase" }}>Style Overrides</h3>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                            <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Subtitle Font Size (px)</label>
+                            <input
+                                type="number" min="10" max="72" step="1"
+                                value={settings.style_overrides.subtitle_font_size ?? ""}
+                                placeholder="default"
+                                onChange={e => {
+                                    const v = e.target.value === "" ? null : parseFloat(e.target.value);
+                                    updateGlobal({ style_overrides: { ...settings.style_overrides, subtitle_font_size: v } });
+                                }}
+                                style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                            />
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                            <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Comms Font Size (px)</label>
+                            <input
+                                type="number" min="10" max="72" step="1"
+                                value={settings.style_overrides.comms_font_size ?? ""}
+                                placeholder="default"
+                                onChange={e => {
+                                    const v = e.target.value === "" ? null : parseFloat(e.target.value);
+                                    updateGlobal({ style_overrides: { ...settings.style_overrides, comms_font_size: v } });
+                                }}
+                                style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                            />
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                            <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Checklist Font Size (px)</label>
+                            <input
+                                type="number" min="10" max="72" step="1"
+                                value={settings.style_overrides.checklist_font_size ?? ""}
+                                placeholder="default"
+                                onChange={e => {
+                                    const v = e.target.value === "" ? null : parseFloat(e.target.value);
+                                    updateGlobal({ style_overrides: { ...settings.style_overrides, checklist_font_size: v } });
+                                }}
+                                style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                            />
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                            <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Padding (px)</label>
+                            <input
+                                type="number" min="0" max="60" step="1"
+                                value={settings.style_overrides.padding_px ?? ""}
+                                placeholder="default"
+                                onChange={e => {
+                                    const v = e.target.value === "" ? null : parseFloat(e.target.value);
+                                    updateGlobal({ style_overrides: { ...settings.style_overrides, padding_px: v } });
+                                }}
+                                style={{ padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                            />
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                            <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Background Color (#RRGGBB or #RRGGBBAA)</label>
+                            <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                                <input
+                                    type="color"
+                                    value={settings.style_overrides.bg_color?.slice(0, 7) ?? "#000000"}
+                                    onChange={e => updateGlobal({ style_overrides: { ...settings.style_overrides, bg_color: e.target.value } })}
+                                    style={{ width: "36px", height: "32px", border: "none", cursor: "pointer", backgroundColor: "transparent" }}
+                                />
+                                <input
+                                    type="text"
+                                    value={settings.style_overrides.bg_color ?? ""}
+                                    placeholder="default"
+                                    onChange={e => {
+                                        const v = e.target.value === "" ? null : e.target.value;
+                                        updateGlobal({ style_overrides: { ...settings.style_overrides, bg_color: v } });
+                                    }}
+                                    style={{ flex: 1, padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                                />
+                            </div>
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                            <label style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>Text Color (#RRGGBB)</label>
+                            <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                                <input
+                                    type="color"
+                                    value={settings.style_overrides.text_color ?? "#ffffff"}
+                                    onChange={e => updateGlobal({ style_overrides: { ...settings.style_overrides, text_color: e.target.value } })}
+                                    style={{ width: "36px", height: "32px", border: "none", cursor: "pointer", backgroundColor: "transparent" }}
+                                />
+                                <input
+                                    type="text"
+                                    value={settings.style_overrides.text_color ?? ""}
+                                    placeholder="default"
+                                    onChange={e => {
+                                        const v = e.target.value === "" ? null : e.target.value;
+                                        updateGlobal({ style_overrides: { ...settings.style_overrides, text_color: v } });
+                                    }}
+                                    style={{ flex: 1, padding: "6px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.2)", color: "var(--text-primary)", border: "1px solid rgba(255,255,255,0.1)" }}
+                                />
+                            </div>
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px", gridColumn: "1 / -1" }}>
+                            <label style={{ display: "flex", justifyContent: "space-between", fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+                                <span>Opacity</span>
+                                <span>{settings.style_overrides.opacity !== null ? (settings.style_overrides.opacity ?? 1).toFixed(2) : "default"}</span>
+                            </label>
+                            <input
+                                type="range" min="0" max="1" step="0.01"
+                                value={settings.style_overrides.opacity ?? 1}
+                                onChange={e => updateGlobal({ style_overrides: { ...settings.style_overrides, opacity: parseFloat(e.target.value) } })}
+                                style={{ width: "100%" }}
+                            />
+                            <button
+                                onClick={() => updateGlobal({ style_overrides: { ...settings.style_overrides, opacity: null } })}
+                                style={{ fontSize: "0.7rem", padding: "2px 8px", borderRadius: "4px", backgroundColor: "rgba(0,0,0,0.3)", color: "var(--text-secondary)", border: "1px solid rgba(255,255,255,0.1)", cursor: "pointer", alignSelf: "flex-start" }}
+                            >
+                                Reset to default
+                            </button>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>

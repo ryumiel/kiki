@@ -32,6 +32,8 @@ export interface VrSettings {
   subtitle: ZoneConfig;
   comms_card: ZoneConfig;
   checklist: ZoneConfig;
+  /** Flight phases during which non-warning overlays are suppressed (DND mode). */
+  dnd_phases: string[];
 }
 
 // ── Commands ───────────────────────────────────────────────────────────────
@@ -46,4 +48,43 @@ export async function launchPreview(): Promise<void> {
 
 export async function stopPreview(): Promise<void> {
   await invoke("stop_preview");
+}
+
+// ── Profile types ───────────────────────────────────────────────────────────
+
+export type ProfileId = "minimal" | "standard" | "full_hud" | "custom";
+
+export interface ProfileInfo {
+  id: ProfileId;
+  label: string;
+}
+
+export interface ActiveProfile {
+  id: ProfileId;
+  label: string;
+}
+
+// ── Profile commands ────────────────────────────────────────────────────────
+
+export async function listVrProfiles(): Promise<ProfileInfo[]> {
+  return await invoke("list_vr_profiles");
+}
+
+export async function getActiveVrProfile(settings: VrSettings): Promise<ActiveProfile> {
+  return await invoke("get_active_vr_profile", { settings });
+}
+
+export async function applyVrProfile(profileId: ProfileId, settings: VrSettings): Promise<VrSettings> {
+  return await invoke("apply_vr_profile", { profileId, settings });
+}
+
+// ── Health ──────────────────────────────────────────────────────────────────
+
+export interface VrHealthStatus {
+  producer_alive: boolean;
+  consumer_alive: boolean;
+}
+
+export async function getVrHealth(): Promise<VrHealthStatus> {
+  return await invoke("get_vr_health");
 }

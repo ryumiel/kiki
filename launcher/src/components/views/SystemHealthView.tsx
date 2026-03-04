@@ -1,5 +1,6 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useEffect, useState } from "react";
 import { useWorldStore } from "../../stores/worldStore";
+import { getVrHealth, type VrHealthStatus } from "../../core/vrApi";
 
 interface CheckItem {
   label: string;
@@ -17,6 +18,25 @@ export const SystemHealthView: React.FC = () => {
   const processStatus = useWorldStore((s) => s.processStatus);
   const pttState = useWorldStore((s) => s.pttState);
   const audioHealth = useWorldStore((s) => s.audioHealth);
+  const [vrHealth, setVrHealth] = useState<VrHealthStatus | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const status = await getVrHealth();
+        if (!cancelled) setVrHealth(status);
+      } catch {
+        // VR health unavailable (non-Windows or command not registered)
+      }
+    };
+    poll();
+    const id = setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, []);
 
   const checks = useMemo<CheckItem[]>(() => {
     const items: CheckItem[] = [];
@@ -113,8 +133,24 @@ export const SystemHealthView: React.FC = () => {
       });
     }
 
+    // VR overlay producer (Rust compositor)
+    if (vrHealth !== null) {
+      items.push({
+        label: "VR Compositor",
+        ok: vrHealth.producer_alive,
+        detail: vrHealth.producer_alive ? "Active" : "Not active",
+      });
+
+      // VR overlay consumer (C++ OpenXR layer)
+      items.push({
+        label: "VR Overlay Renderer",
+        ok: vrHealth.consumer_alive,
+        detail: vrHealth.consumer_alive ? "Connected" : "Not connected",
+      });
+    }
+
     return items;
-  }, [coreState, coreConnected, processStatus, pttState, audioHealth]);
+  }, [coreState, coreConnected, processStatus, pttState, audioHealth, vrHealth]);
 
   const loading = coreState === null && !coreConnected && audioHealth === null;
   const allOk = checks.length > 0 && checks.every((c) => c.ok);

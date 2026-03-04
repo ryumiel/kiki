@@ -12,7 +12,8 @@ ShmReader::ShmReader(ShmReader&& other) noexcept
       m_lastLayoutReadyIndex(other.m_lastLayoutReadyIndex),
       m_lastAtlasReadyIndex(other.m_lastAtlasReadyIndex),
       m_layoutChanged(other.m_layoutChanged),
-      m_atlasChanged(other.m_atlasChanged) {
+      m_atlasChanged(other.m_atlasChanged),
+      m_lastHeartbeat(other.m_lastHeartbeat) {
   other.m_hMapFile = nullptr;
   other.m_shmBlock = nullptr;
 }
@@ -26,6 +27,7 @@ ShmReader& ShmReader::operator=(ShmReader&& other) noexcept {
     m_lastAtlasReadyIndex = other.m_lastAtlasReadyIndex;
     m_layoutChanged = other.m_layoutChanged;
     m_atlasChanged = other.m_atlasChanged;
+    m_lastHeartbeat = other.m_lastHeartbeat;
     other.m_hMapFile = nullptr;
     other.m_shmBlock = nullptr;
   }
@@ -77,6 +79,7 @@ bool ShmReader::open(const char* name) {
   m_lastAtlasReadyIndex = 0xFF;
   m_layoutChanged = false;
   m_atlasChanged = false;
+  m_lastHeartbeat = 0;
 
   return true;
 }
@@ -94,6 +97,7 @@ void ShmReader::close() {
   m_lastAtlasReadyIndex = 0xFF;
   m_layoutChanged = false;
   m_atlasChanged = false;
+  m_lastHeartbeat = 0;
 }
 
 const LayoutDescriptor* ShmReader::read_layout() {
@@ -151,20 +155,27 @@ std::pair<const AtlasHeader*, const uint8_t*> ShmReader::read_atlas() {
   return {&buffer.slots[slot].header, buffer.slots[slot].pixels};
 }
 
-bool ShmReader::is_alive() const {
+bool ShmReader::is_alive() {
   if (m_shmBlock == nullptr) {
     return false;
   }
 
   std::atomic_ref<uint64_t> heartbeat_ref(
       const_cast<uint64_t&>(m_shmBlock->header.heartbeat));
-  uint64_t last_heartbeat = heartbeat_ref.load(std::memory_order_acquire);
+  uint64_t current = heartbeat_ref.load(std::memory_order_acquire);
 
-  auto now = std::chrono::system_clock::now();
-  auto now_ms = static_cast<uint64_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          now.time_since_epoch())
-          .count());
+  bool alive = (current != m_lastHeartbeat);
+  m_lastHeartbeat = current;
+  return alive;
+}
 
-  return (now_ms - last_heartbeat) < 5000; // 5 second timeout
+void ShmReader::write_consumer_heartbeat() {
+  if (m_shmBlock == nullptr) {
+    return;
+  }
+
+  std::atomic_ref<uint64_t> consumer_hb_ref(
+      const_cast<uint64_t&>(m_shmBlock->header.consumer_heartbeat));
+  uint64_t current = consumer_hb_ref.load(std::memory_order_relaxed);
+  consumer_hb_ref.store(current + 1, std::memory_order_release);
 }

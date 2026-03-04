@@ -94,3 +94,51 @@ pub fn update_vr_preview(settings: jarvis_vr::VrSettings) -> Result<(), String> 
     let _ = settings;
     Err("VR overlay is only supported on Windows".to_string())
 }
+
+// ── Profile commands ────────────────────────────────────────────
+
+/// List all available VR overlay profiles.
+#[tauri::command]
+pub fn list_vr_profiles() -> Vec<jarvis_vr::ProfileInfo> {
+    jarvis_vr::ProfileStore::list()
+        .into_iter()
+        .map(|(id, label)| jarvis_vr::ProfileInfo { id, label })
+        .collect()
+}
+
+/// Detect which profile best matches the given settings.
+#[tauri::command]
+pub fn get_active_vr_profile(settings: jarvis_vr::VrSettings) -> jarvis_vr::ActiveProfile {
+    let id = jarvis_vr::ProfileStore::detect(&settings);
+    jarvis_vr::ActiveProfile {
+        id,
+        label: id.label(),
+    }
+}
+
+/// Apply a profile to the given settings and return the updated settings.
+///
+/// The caller is responsible for persisting the returned settings.
+#[tauri::command]
+pub fn apply_vr_profile(
+    profile_id: jarvis_vr::ProfileId,
+    settings: jarvis_vr::VrSettings,
+) -> jarvis_vr::VrSettings {
+    jarvis_vr::ProfileStore::apply(profile_id, &settings)
+}
+
+/// Returns the current VR overlay health status.
+///
+/// - `producer_alive`: true if the Rust compositor has written at least one frame.
+/// - `consumer_alive`: true if the C++ OpenXR overlay renderer is reading frames.
+#[cfg(windows)]
+#[tauri::command]
+pub fn get_vr_health(state: State<'_, crate::VrHandleState>) -> jarvis_vr::VrHealthStatus {
+    state.0.health_status()
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+pub fn get_vr_health() -> jarvis_vr::VrHealthStatus {
+    jarvis_vr::VrHealthStatus { producer_alive: false, consumer_alive: false }
+}

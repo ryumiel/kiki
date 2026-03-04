@@ -40,6 +40,17 @@ pub struct VrSettings {
     pub comms_card: ZoneConfig,
     /// Checklist widget zone configuration.
     pub checklist: ZoneConfig,
+    /// Flight phases during which non-warning overlays are suppressed (DND mode).
+    /// Overlays received during DND are queued (cap 16) and replayed on phase exit.
+    /// Default: ["Approach", "Landing"].
+    pub dnd_phases: Vec<String>,
+}
+
+impl VrSettings {
+    /// Returns `true` if the given phase name is a configured DND phase.
+    pub fn is_dnd_phase(&self, phase: &str) -> bool {
+        self.dnd_phases.iter().any(|p| p == phase)
+    }
 }
 
 impl Default for VrSettings {
@@ -53,6 +64,7 @@ impl Default for VrSettings {
             subtitle: ZoneConfig::default_subtitle(),
             comms_card: ZoneConfig::default_comms_card(),
             checklist: ZoneConfig::default_checklist(),
+            dnd_phases: vec!["Approach".to_string(), "Landing".to_string()],
         }
     }
 }
@@ -141,6 +153,90 @@ pub struct StyleOverridesConfig {
     pub text_color: Option<String>,
     pub border_color: Option<String>,
     pub opacity: Option<f32>,
+}
+
+impl StyleOverridesConfig {
+    /// Convert to the compositor's [`vr_compositor::theme::StyleOverrides`].
+    ///
+    /// Hex colours are parsed with [`hex_to_rgba`]; if a colour string is
+    /// malformed the field is silently ignored (treated as `None`).
+    /// `opacity` modulates the alpha channel of `background_panel` and
+    /// `background_panel_alt` independently of any explicit `bg_color`.
+    pub fn to_style_overrides(&self) -> vr_compositor::theme::StyleOverrides {
+        let bg = self
+            .bg_color
+            .as_deref()
+            .and_then(hex_to_rgba);
+
+        let text = self
+            .text_color
+            .as_deref()
+            .and_then(hex_to_rgba);
+
+        // Apply opacity override to background colours when present.
+        let apply_opacity = |rgba: Option<[f32; 4]>| -> Option<[f32; 4]> {
+            match (rgba, self.opacity) {
+                (Some([r, g, b, _a]), Some(op)) => Some([r, g, b, op.clamp(0.0, 1.0)]),
+                (Some(c), None) => Some(c),
+                (None, Some(op)) => Some([0.0, 0.0, 0.0, op.clamp(0.0, 1.0)]),
+                (None, None) => None,
+            }
+        };
+
+        vr_compositor::theme::StyleOverrides {
+            subtitle_font_size: self.subtitle_font_size,
+            // comms_font_size maps to body_font_size (used for comms card body text)
+            body_font_size: self.comms_font_size,
+            // checklist_font_size maps to label_font_size (used for checklist items)
+            label_font_size: self.checklist_font_size,
+            // padding_px applies uniformly across all widget padding fields
+            subtitle_padding: self.padding_px,
+            card_padding: self.padding_px,
+            checklist_padding: self.padding_px,
+            background_panel: apply_opacity(bg),
+            background_panel_alt: apply_opacity(bg),
+            text_primary: text,
+            // All remaining fields left as None (use theme preset values).
+            ..Default::default()
+        }
+    }
+}
+
+/// Parse a CSS hex colour string (`#RGB`, `#RRGGBB`, `#RRGGBBAA`) to `[f32; 4]`.
+///
+/// Returns `None` if the string cannot be parsed.
+pub fn hex_to_rgba(hex: &str) -> Option<[f32; 4]> {
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    let parse_byte = |s: &str| u8::from_str_radix(s, 16).ok();
+
+    match hex.len() {
+        3 => {
+            // #RGB → #RRGGBB
+            let r = parse_byte(&hex[0..1].repeat(2))?;
+            let g = parse_byte(&hex[1..2].repeat(2))?;
+            let b = parse_byte(&hex[2..3].repeat(2))?;
+            Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0])
+        }
+        6 => {
+            let r = parse_byte(&hex[0..2])?;
+            let g = parse_byte(&hex[2..4])?;
+            let b = parse_byte(&hex[4..6])?;
+            Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0])
+        }
+        8 => {
+            let r = parse_byte(&hex[0..2])?;
+            let g = parse_byte(&hex[2..4])?;
+            let b = parse_byte(&hex[4..6])?;
+            let a = parse_byte(&hex[6..8])?;
+            Some([
+                r as f32 / 255.0,
+                g as f32 / 255.0,
+                b as f32 / 255.0,
+                a as f32 / 255.0,
+            ])
+        }
+        _ => None,
+    }
 }
 
 // ── Tests ───────────────────────────────────────────────────────
@@ -298,5 +394,184 @@ mod tests {
         assert_eq!(vr.subtitle.max_stack, 3);
         assert_eq!(vr.subtitle.dismiss_ms, 5000);
         assert_eq!(vr.comms_card.anchor, "bottom-left");
+    }
+
+    // ── hex_to_rgba ─────────────────────────────────────────────
+
+    #[test]
+    fn hex_to_rgba_parses_six_digit() {
+        let c = hex_to_rgba("#FF8000").unwrap();
+        assert!((c[0] - 1.0).abs() < 0.005);
+        assert!((c[1] - (128.0 / 255.0)).abs() < 0.005);
+        assert!((c[2] - 0.0).abs() < 0.005);
+        assert_eq!(c[3], 1.0);
+    }
+
+    #[test]
+    fn hex_to_rgba_parses_eight_digit_with_alpha() {
+        let c = hex_to_rgba("#000000CC").unwrap();
+        assert_eq!(c[0], 0.0);
+        assert_eq!(c[1], 0.0);
+        assert_eq!(c[2], 0.0);
+        assert!((c[3] - (0xCCu8 as f32 / 255.0)).abs() < 0.005);
+    }
+
+    #[test]
+    fn hex_to_rgba_parses_three_digit_shorthand() {
+        let c = hex_to_rgba("#FFF").unwrap();
+        assert_eq!(c[0], 1.0);
+        assert_eq!(c[1], 1.0);
+        assert_eq!(c[2], 1.0);
+        assert_eq!(c[3], 1.0);
+    }
+
+    #[test]
+    fn hex_to_rgba_without_hash_prefix() {
+        let c = hex_to_rgba("FFFFFF").unwrap();
+        assert_eq!(c, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn hex_to_rgba_invalid_returns_none() {
+        assert!(hex_to_rgba("").is_none());
+        assert!(hex_to_rgba("#GGGGGG").is_none());
+        assert!(hex_to_rgba("not-a-color").is_none());
+        assert!(hex_to_rgba("#12345").is_none()); // 5 digits — invalid length
+    }
+
+    // ── StyleOverridesConfig::to_style_overrides ────────────────
+
+    #[test]
+    fn style_overrides_all_none_produces_empty_overrides() {
+        let cfg = StyleOverridesConfig::default();
+        let so = cfg.to_style_overrides();
+        assert!(so.subtitle_font_size.is_none());
+        assert!(so.body_font_size.is_none());
+        assert!(so.label_font_size.is_none());
+        assert!(so.background_panel.is_none());
+        assert!(so.text_primary.is_none());
+    }
+
+    #[test]
+    fn style_overrides_font_sizes_propagate() {
+        let cfg = StyleOverridesConfig {
+            subtitle_font_size: Some(40.0),
+            comms_font_size: Some(28.0),
+            checklist_font_size: Some(22.0),
+            ..Default::default()
+        };
+        let so = cfg.to_style_overrides();
+        assert_eq!(so.subtitle_font_size, Some(40.0));
+        assert_eq!(so.body_font_size, Some(28.0));
+        assert_eq!(so.label_font_size, Some(22.0));
+    }
+
+    #[test]
+    fn style_overrides_padding_applies_to_all_zones() {
+        let cfg = StyleOverridesConfig {
+            padding_px: Some(12.0),
+            ..Default::default()
+        };
+        let so = cfg.to_style_overrides();
+        assert_eq!(so.subtitle_padding, Some(12.0));
+        assert_eq!(so.card_padding, Some(12.0));
+        assert_eq!(so.checklist_padding, Some(12.0));
+    }
+
+    #[test]
+    fn style_overrides_bg_color_parsed_correctly() {
+        let cfg = StyleOverridesConfig {
+            bg_color: Some("#000000".to_string()),
+            ..Default::default()
+        };
+        let so = cfg.to_style_overrides();
+        assert_eq!(so.background_panel, Some([0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(so.background_panel_alt, Some([0.0, 0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn style_overrides_opacity_overrides_alpha() {
+        let cfg = StyleOverridesConfig {
+            bg_color: Some("#FFFFFF".to_string()),
+            opacity: Some(0.5),
+            ..Default::default()
+        };
+        let so = cfg.to_style_overrides();
+        let panel = so.background_panel.unwrap();
+        assert_eq!(panel[3], 0.5);
+    }
+
+    #[test]
+    fn style_overrides_opacity_without_bg_color() {
+        let cfg = StyleOverridesConfig {
+            opacity: Some(0.8),
+            ..Default::default()
+        };
+        let so = cfg.to_style_overrides();
+        let panel = so.background_panel.unwrap();
+        assert_eq!(panel[3], 0.8);
+    }
+
+    #[test]
+    fn style_overrides_invalid_hex_ignored() {
+        let cfg = StyleOverridesConfig {
+            bg_color: Some("not-a-color".to_string()),
+            ..Default::default()
+        };
+        let so = cfg.to_style_overrides();
+        assert!(so.background_panel.is_none());
+    }
+
+    #[test]
+    fn style_overrides_text_color_maps_to_text_primary() {
+        let cfg = StyleOverridesConfig {
+            text_color: Some("#FFFFFF".to_string()),
+            ..Default::default()
+        };
+        let so = cfg.to_style_overrides();
+        assert_eq!(so.text_primary, Some([1.0, 1.0, 1.0, 1.0]));
+    }
+
+    // ── dnd_phases ───────────────────────────────────────────────
+
+    #[test]
+    fn dnd_phases_default_contains_approach_and_landing() {
+        let vr = VrSettings::default();
+        assert!(vr.dnd_phases.contains(&"Approach".to_string()));
+        assert!(vr.dnd_phases.contains(&"Landing".to_string()));
+        assert_eq!(vr.dnd_phases.len(), 2);
+    }
+
+    #[test]
+    fn is_dnd_phase_matches_configured_phases() {
+        let vr = VrSettings::default();
+        assert!(vr.is_dnd_phase("Approach"));
+        assert!(vr.is_dnd_phase("Landing"));
+        assert!(!vr.is_dnd_phase("Enroute"));
+        assert!(!vr.is_dnd_phase("Startup"));
+        assert!(!vr.is_dnd_phase(""));
+    }
+
+    #[test]
+    fn dnd_phases_empty_means_no_dnd() {
+        let vr = VrSettings { dnd_phases: vec![], ..VrSettings::default() };
+        assert!(!vr.is_dnd_phase("Approach"));
+        assert!(!vr.is_dnd_phase("Landing"));
+    }
+
+    #[test]
+    fn dnd_phases_deserializes_from_json() {
+        let json = r#"{"dnd_phases": ["Approach", "Bfm"]}"#;
+        let vr: VrSettings = serde_json::from_str(json).unwrap();
+        assert!(vr.is_dnd_phase("Approach"));
+        assert!(vr.is_dnd_phase("Bfm"));
+        assert!(!vr.is_dnd_phase("Landing"));
+    }
+
+    #[test]
+    fn dnd_phases_empty_json_produces_default() {
+        let vr: VrSettings = serde_json::from_str("{}").unwrap();
+        assert!(vr.is_dnd_phase("Approach"));
+        assert!(vr.is_dnd_phase("Landing"));
     }
 }

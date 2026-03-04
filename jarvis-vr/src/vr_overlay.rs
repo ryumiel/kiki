@@ -3,12 +3,34 @@
 //! Provides a high-level interface for VR overlay management,
 //! wrapping the VrBridge implementation.
 
-use crate::vr_bridge::VrBridge;
+use std::collections::VecDeque;
+
+use crate::vr_bridge::{VrBridge, VrHealthStatus};
 use crate::vr_settings::VrSettings;
-use naval_aviation_core::contracts::OverlayPayload;
+use naval_aviation_core::context::FlightPhase;
+use naval_aviation_core::contracts::{OverlayPayload, OverlaySeverity};
+
+/// Maximum number of payloads held in the DND queue.
+const DND_QUEUE_CAP: usize = 16;
 
 pub struct VrOverlay {
     bridge: Option<VrBridge>,
+    settings: VrSettings,
+    /// Current flight phase (updated via `update_phase`).
+    current_phase: FlightPhase,
+    /// Payloads buffered while in a DND phase, replayed on exit.
+    dnd_queue: VecDeque<OverlayPayload>,
+}
+
+/// Returns `true` if the payload is a warning/error severity that bypasses DND.
+fn is_warning_payload(payload: &OverlayPayload) -> bool {
+    match payload {
+        OverlayPayload::Subtitle { severity, .. } => matches!(
+            severity,
+            Some(OverlaySeverity::Warning) | Some(OverlaySeverity::Error)
+        ),
+        _ => false,
+    }
 }
 
 impl VrOverlay {
@@ -28,7 +50,12 @@ impl VrOverlay {
             None
         };
 
-        Self { bridge }
+        Self {
+            bridge,
+            settings: VrSettings::default(),
+            current_phase: FlightPhase::Startup,
+            dnd_queue: VecDeque::new(),
+        }
     }
 
     /// Create a VrOverlay from persisted VR settings.
@@ -39,7 +66,12 @@ impl VrOverlay {
             settings.subtitle.enabled || settings.comms_card.enabled || settings.checklist.enabled;
 
         if !enabled {
-            return Self { bridge: None };
+            return Self {
+                bridge: None,
+                settings: settings.clone(),
+                current_phase: FlightPhase::Startup,
+                dnd_queue: VecDeque::new(),
+            };
         }
 
         let bridge = match VrBridge::with_settings(settings) {
@@ -53,16 +85,57 @@ impl VrOverlay {
             }
         };
 
-        Self { bridge }
+        Self {
+            bridge,
+            settings: settings.clone(),
+            current_phase: FlightPhase::Startup,
+            dnd_queue: VecDeque::new(),
+        }
     }
 
+    /// Update the current flight phase.
+    ///
+    /// When transitioning *out* of a DND phase, queued payloads are replayed
+    /// in order. When transitioning *into* a DND phase, future non-warning
+    /// payloads will be queued rather than displayed.
+    pub fn update_phase(&mut self, new_phase: FlightPhase) {
+        let was_dnd = self.settings.is_dnd_phase(self.current_phase_str());
+        let will_be_dnd = self.settings.is_dnd_phase(phase_as_str(new_phase));
+
+        self.current_phase = new_phase;
+
+        if was_dnd && !will_be_dnd {
+            // Exiting DND — replay queued payloads
+            let queued: Vec<OverlayPayload> = self.dnd_queue.drain(..).collect();
+            for payload in queued {
+                if let Some(bridge) = &mut self.bridge {
+                    bridge.update(payload);
+                }
+            }
+        } else if !was_dnd && will_be_dnd {
+            // Entering DND — clear any stale queue from previous DND
+            self.dnd_queue.clear();
+        }
+    }
+
+    /// Dispatch a payload, suppressing non-warnings during DND phases.
     pub fn update(&mut self, payload: OverlayPayload) {
-        if let Some(bridge) = &mut self.bridge {
+        let in_dnd = self.settings.is_dnd_phase(self.current_phase_str());
+
+        if in_dnd && !is_warning_payload(&payload) {
+            // Queue with overflow: drop oldest when at capacity
+            if self.dnd_queue.len() >= DND_QUEUE_CAP {
+                self.dnd_queue.pop_front();
+                log::debug!("[VrOverlay] DND queue full; dropping oldest payload");
+            }
+            self.dnd_queue.push_back(payload);
+        } else if let Some(bridge) = &mut self.bridge {
             bridge.update(payload);
         }
     }
 
     pub fn update_settings(&mut self, settings: VrSettings) {
+        self.settings = settings.clone();
         if let Some(bridge) = &mut self.bridge {
             bridge.update_settings(&settings);
         }
@@ -75,6 +148,32 @@ impl VrOverlay {
 
     pub fn is_enabled(&self) -> bool {
         self.bridge.is_some()
+    }
+
+    /// Returns health status of the VR overlay system.
+    pub fn health_status(&mut self) -> VrHealthStatus {
+        match &mut self.bridge {
+            Some(bridge) => bridge.health_status(),
+            None => VrHealthStatus { producer_alive: false, consumer_alive: false },
+        }
+    }
+
+    fn current_phase_str(&self) -> &str {
+        phase_as_str(self.current_phase)
+    }
+}
+
+fn phase_as_str(phase: FlightPhase) -> &'static str {
+    match phase {
+        FlightPhase::Startup => "Startup",
+        FlightPhase::Taxi => "Taxi",
+        FlightPhase::Takeoff => "Takeoff",
+        FlightPhase::Enroute => "Enroute",
+        FlightPhase::Bfm => "Bfm",
+        FlightPhase::Refuel => "Refuel",
+        FlightPhase::Approach => "Approach",
+        FlightPhase::Landing => "Landing",
+        FlightPhase::Shutdown => "Shutdown",
     }
 }
 
@@ -105,4 +204,109 @@ mod send_sync_check {
     //     assert_send::<super::VrOverlay>();
     //     assert_sync::<super::VrOverlay>();
     // }
+}
+
+#[cfg(test)]
+mod dnd_tests {
+    use super::*;
+    use naval_aviation_core::contracts::{OverlayPayload, OverlaySeverity};
+
+    fn make_info_payload(text: &str) -> OverlayPayload {
+        OverlayPayload::Subtitle {
+            version: "1".to_string(),
+            text: text.to_string(),
+            severity: Some(OverlaySeverity::Info),
+            trace_id: None,
+        }
+    }
+
+    fn make_warning_payload(text: &str) -> OverlayPayload {
+        OverlayPayload::Subtitle {
+            version: "1".to_string(),
+            text: text.to_string(),
+            severity: Some(OverlaySeverity::Warning),
+            trace_id: None,
+        }
+    }
+
+    /// Build a VrOverlay with bridge disabled but DND configured.
+    fn make_overlay_with_dnd(dnd_phases: Vec<String>) -> VrOverlay {
+        let settings = VrSettings { dnd_phases, ..VrSettings::default() };
+        VrOverlay {
+            bridge: None,
+            settings,
+            current_phase: FlightPhase::Startup,
+            dnd_queue: VecDeque::new(),
+        }
+    }
+
+    #[test]
+    fn dnd_queues_non_warning_during_approach() {
+        let mut overlay = make_overlay_with_dnd(vec!["Approach".to_string()]);
+        overlay.update_phase(FlightPhase::Approach);
+
+        overlay.update(make_info_payload("queued message"));
+        assert_eq!(overlay.dnd_queue.len(), 1);
+    }
+
+    #[test]
+    fn warnings_bypass_dnd_queue() {
+        let mut overlay = make_overlay_with_dnd(vec!["Approach".to_string()]);
+        overlay.update_phase(FlightPhase::Approach);
+
+        overlay.update(make_warning_payload("urgent warning"));
+        // Warning bypasses queue — queue stays empty
+        assert_eq!(overlay.dnd_queue.len(), 0);
+    }
+
+    #[test]
+    fn queue_replays_on_phase_exit() {
+        let mut overlay = make_overlay_with_dnd(vec!["Approach".to_string()]);
+        overlay.update_phase(FlightPhase::Approach);
+        overlay.update(make_info_payload("msg1"));
+        overlay.update(make_info_payload("msg2"));
+        assert_eq!(overlay.dnd_queue.len(), 2);
+
+        // Transition out of DND phase — queue should drain
+        overlay.update_phase(FlightPhase::Enroute);
+        assert_eq!(overlay.dnd_queue.len(), 0);
+    }
+
+    #[test]
+    fn overflow_drops_oldest() {
+        let mut overlay = make_overlay_with_dnd(vec!["Approach".to_string()]);
+        overlay.update_phase(FlightPhase::Approach);
+
+        // Fill beyond cap
+        for i in 0..=DND_QUEUE_CAP {
+            overlay.update(make_info_payload(&format!("msg{i}")));
+        }
+        // Queue stays at cap
+        assert_eq!(overlay.dnd_queue.len(), DND_QUEUE_CAP);
+        // Oldest (msg0) was dropped; front is now msg1
+        if let Some(OverlayPayload::Subtitle { text, .. }) = overlay.dnd_queue.front() {
+            assert_eq!(text, "msg1");
+        } else {
+            panic!("unexpected front payload");
+        }
+    }
+
+    #[test]
+    fn non_dnd_phase_passes_through() {
+        let mut overlay = make_overlay_with_dnd(vec!["Approach".to_string()]);
+        // Startup is not a DND phase
+        overlay.update(make_info_payload("pass-through"));
+        assert_eq!(overlay.dnd_queue.len(), 0);
+    }
+
+    #[test]
+    fn entering_dnd_clears_stale_queue() {
+        let mut overlay = make_overlay_with_dnd(vec!["Approach".to_string(), "Landing".to_string()]);
+        // Manually put something stale in queue (simulating leftover)
+        overlay.dnd_queue.push_back(make_info_payload("stale"));
+
+        // Entering DND from non-DND clears queue
+        overlay.update_phase(FlightPhase::Approach);
+        assert_eq!(overlay.dnd_queue.len(), 0);
+    }
 }

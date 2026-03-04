@@ -33,7 +33,7 @@
 
 #define SHM_MAGIC 1330796106
 
-#define SHM_VERSION 2
+#define SHM_VERSION 3
 
 #define MAX_WIDGETS 32
 
@@ -91,6 +91,8 @@ typedef struct ShmHeader {
   uint64_t heartbeat;
   struct TripleBufferMetadata layout_indices;
   struct TripleBufferMetadata atlas_indices;
+  uint64_t consumer_heartbeat;
+  uint64_t _pad;
 } ShmHeader;
 
 typedef struct WidgetEntry {
@@ -147,7 +149,7 @@ typedef struct ShmBlock {
 
 
 /* Compile-time size verification using typedef trick */
-typedef char ShmHeader_size_check[(sizeof(struct ShmHeader) == 32) ? 1 : -1];
+typedef char ShmHeader_size_check[(sizeof(struct ShmHeader) == 48) ? 1 : -1];
 typedef char TripleBufferMetadata_size_check[(sizeof(struct TripleBufferMetadata) == 4) ? 1 : -1];
 typedef char WidgetEntry_size_check[(sizeof(struct WidgetEntry) == 40) ? 1 : -1];
 typedef char LayoutDescriptor_size_check[(sizeof(struct LayoutDescriptor) == 1288) ? 1 : -1];
@@ -160,7 +162,7 @@ typedef char AtlasSlot_size_check[(sizeof(struct AtlasSlot) == 16777232) ? 1 : -
  * Usage Notes:
  * 
  * 1. Struct Sizes:
- *    - ShmHeader: 32 bytes
+ *    - ShmHeader: 48 bytes
  *    - WidgetEntry: 40 bytes
  *    - LayoutDescriptor: 4 + 4 + (40 * 32) = 1288 bytes
  *    - AtlasHeader: 16 bytes

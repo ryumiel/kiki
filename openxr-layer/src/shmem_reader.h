@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <utility>
 
@@ -16,7 +15,7 @@
 #include "protocol.h"
 
 // C++ static_asserts matching protocol.h size checks
-static_assert(sizeof(ShmHeader) == 32, "ShmHeader size mismatch");
+static_assert(sizeof(ShmHeader) == 48, "ShmHeader size mismatch");
 static_assert(sizeof(WidgetEntry) == 40, "WidgetEntry size mismatch");
 static_assert(sizeof(LayoutDescriptor) == 1288, "LayoutDescriptor size mismatch");
 static_assert(sizeof(AtlasHeader) == 16, "AtlasHeader size mismatch");
@@ -58,8 +57,13 @@ public:
   /// Returns {nullptr, nullptr} if not open.
   std::pair<const AtlasHeader*, const uint8_t*> read_atlas();
 
-  /// Checks if the producer heartbeat is recent (within 5 seconds).
-  bool is_alive() const;
+  /// Checks if the producer heartbeat counter has changed since the last call.
+  /// Returns false if the counter has not incremented (producer stalled/gone).
+  bool is_alive();
+
+  /// Increments the consumer heartbeat counter so the Rust producer can detect
+  /// that the C++ overlay renderer is still alive.
+  void write_consumer_heartbeat();
 
   /// Returns true if the layout ready_index changed since last read_layout().
   bool layout_changed() const { return m_layoutChanged; }
@@ -75,4 +79,5 @@ private:
   uint8_t m_lastAtlasReadyIndex{0xFF};
   bool m_layoutChanged{false};
   bool m_atlasChanged{false};
+  uint64_t m_lastHeartbeat{0};
 };

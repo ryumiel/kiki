@@ -99,6 +99,20 @@ impl ShmProducer {
             std::ptr::write_volatile(hb, current.wrapping_add(1));
         }
     }
+
+    /// Read the consumer heartbeat counter written by the C++ overlay renderer.
+    pub fn consumer_heartbeat(&self) -> u64 {
+        unsafe {
+            std::ptr::read_volatile(std::ptr::addr_of!((*self.ptr).header.consumer_heartbeat))
+        }
+    }
+
+    /// Returns true if the consumer (C++ overlay renderer) has ever written a
+    /// heartbeat. For proper change-detection liveness (detecting consumer death),
+    /// use `VrBridge::health_status()` which tracks heartbeat changes over time.
+    pub fn is_consumer_alive(&self) -> bool {
+        self.consumer_heartbeat() > 0
+    }
 }
 
 impl OverlayPublisher for ShmProducer {
@@ -112,6 +126,10 @@ impl OverlayPublisher for ShmProducer {
 
     fn update_heartbeat(&self) {
         self.update_heartbeat();
+    }
+
+    fn consumer_heartbeat(&self) -> u64 {
+        self.consumer_heartbeat()
     }
 }
 

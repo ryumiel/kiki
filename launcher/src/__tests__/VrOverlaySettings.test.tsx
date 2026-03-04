@@ -17,6 +17,14 @@ vi.mock("../core/vrApi", () => ({
   updateVrPreview: vi.fn(),
   launchPreview: vi.fn(),
   stopPreview: vi.fn(),
+  listVrProfiles: vi.fn().mockResolvedValue([
+    { id: "minimal", label: "Minimal" },
+    { id: "standard", label: "Standard" },
+    { id: "full_hud", label: "Full HUD" },
+    { id: "custom", label: "Custom" },
+  ]),
+  getActiveVrProfile: vi.fn().mockResolvedValue("standard"),
+  applyVrProfile: vi.fn(),
 }));
 
 import * as settingsApi from "../core/settingsApi";
@@ -41,6 +49,7 @@ const defaultVrSettings = {
   subtitle: { enabled: true, anchor: "bottom-center", max_stack: 1, dismiss_ms: 5000, width_m: 1.05, depth_m: 0.20, slice_count: 8 },
   comms_card: { enabled: true, anchor: "bottom-left", max_stack: 2, dismiss_ms: 8000, width_m: 0.95, depth_m: 0.34, slice_count: 8 },
   checklist: { enabled: true, anchor: "middle-right", max_stack: 1, dismiss_ms: 0, width_m: 0.95, depth_m: 0.36, slice_count: 8 },
+  dnd_phases: ["Approach", "Landing"],
 };
 
 beforeEach(() => {
