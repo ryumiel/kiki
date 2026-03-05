@@ -1,6 +1,3 @@
-// Re-export from jarvis-platform — the real types and helpers live there now.
-pub use jarvis_platform::ux_events::*;
-
 use tauri::{AppHandle, Emitter};
 
 /// Newtype wrapper around `AppHandle` to satisfy the orphan rule

@@ -12,6 +12,8 @@ pub mod ptt;
 pub mod settings;
 pub mod supervisor;
 pub mod ux_events;
+pub mod headless;
+pub mod wiring;
 
 use naval_aviation_core::speech::RecipientClass;
 

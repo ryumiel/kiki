@@ -190,10 +190,9 @@ fn main() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
 
             let rt = tokio::runtime::Handle::current();
-            let wiring = wiring::RuntimeWiring::new(rt)
+            let wiring = jarvis_platform::wiring::RuntimeWiring::new(rt)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
-            wiring
-                .wire_tauri(app)
+            wiring::wire_tauri(wiring, app)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
 
             // On Linux: handle tray setup with fallback for environments without system tray
