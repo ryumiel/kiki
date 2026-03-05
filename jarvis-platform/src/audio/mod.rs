@@ -1,14 +1,79 @@
+#[cfg(feature = "audio-hardware")]
 pub mod capture;
+#[cfg(feature = "audio-hardware")]
 pub mod codec;
+#[cfg(feature = "audio-hardware")]
 pub mod devices;
+#[cfg(feature = "audio-hardware")]
 pub mod mixer;
+#[cfg(feature = "audio-hardware")]
 pub mod sfx;
 
+#[cfg(not(feature = "audio-hardware"))]
+pub mod null_capture;
+#[cfg(not(feature = "audio-hardware"))]
+pub mod null_mixer;
+
+#[cfg(feature = "audio-hardware")]
 pub use capture::{AudioCapture, AudioCaptureStatus};
+#[cfg(feature = "audio-hardware")]
 #[allow(unused_imports)]
 pub use devices::{get_input_devices, get_output_devices, AudioDevice};
+#[cfg(feature = "audio-hardware")]
 pub use mixer::{AudioLane, AudioMixer};
+#[cfg(feature = "audio-hardware")]
 pub use sfx::{resample_to_device_rate, SfxBank, SfxId};
+
+#[cfg(not(feature = "audio-hardware"))]
+pub use null_capture::NullAudioCapture as AudioCapture;
+#[cfg(not(feature = "audio-hardware"))]
+pub use null_mixer::{AudioLane, NullAudioMixer as AudioMixer};
+
+/// When audio-hardware is disabled, provide a default `AudioCaptureStatus`.
+#[cfg(not(feature = "audio-hardware"))]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AudioCaptureStatus {
+    pub is_running: bool,
+    pub is_ptt_active: bool,
+    pub device_name: Option<String>,
+}
+
+// ── Null SFX stubs when audio-hardware is disabled ──
+
+/// Sound effect identifiers (always available for PTT event loop references).
+#[cfg(not(feature = "audio-hardware"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SfxId {
+    PttPushed,
+    PttReleased,
+    Error,
+    Confirmed,
+    EarconConfirmed,
+    EarconBlocked,
+    EarconWarning,
+}
+
+/// Null SFX bank — `get()` always returns `None`.
+#[cfg(not(feature = "audio-hardware"))]
+pub struct SfxBank;
+
+#[cfg(not(feature = "audio-hardware"))]
+impl SfxBank {
+    pub fn get(&self, _id: SfxId) -> Option<&[f32]> {
+        None
+    }
+
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        Self
+    }
+}
+
+/// No-op resample when audio-hardware is disabled.
+#[cfg(not(feature = "audio-hardware"))]
+pub fn resample_to_device_rate(_pcm16: &[u8], _source_rate: u32, _target_rate: u32) -> Vec<f32> {
+    Vec::new()
+}
 
 /// Abstraction over audio capture for testability.
 ///

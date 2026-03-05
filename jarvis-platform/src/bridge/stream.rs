@@ -550,7 +550,7 @@ impl BridgeClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::capture::AudioCapture;
+    use crate::audio::AudioCapture;
     use futures_util::task::{Context, Poll};
     use naval_aviation_core::transport::binary_audio::{decode, MSG_TYPE_AUDIO_CAPTURE};
     use std::pin::Pin;
