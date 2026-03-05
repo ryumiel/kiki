@@ -739,3 +739,231 @@ body {
   border-radius: 4px;
   transition: width 0.2s ease, background-color 0.2s ease;
 }
+
+/* ── Session Timeline ── */
+
+.session-timeline-tab {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.timeline-ptt-banner {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+  background: var(--accent);
+  color: #000;
+  padding: 6px 12px;
+  border-radius: 4px;
+  font-weight: bold;
+}
+
+.timeline-ptt-partial {
+  font-weight: normal;
+  margin-left: 12px;
+}
+
+.timeline-controls {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+}
+
+.timeline-search-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+  align-items: center;
+}
+
+.timeline-search-input {
+  flex: 1;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-primary);
+  padding: 4px 8px;
+  font-size: 0.85rem;
+}
+
+.timeline-toolbar-btn {
+  background: transparent;
+  border: 1px solid var(--accent);
+  color: var(--text-secondary);
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.timeline-filter-row {
+  display: flex;
+  gap: 6px;
+}
+
+.timeline-filter-chip {
+  padding: 3px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: normal;
+  text-transform: capitalize;
+}
+
+.timeline-filter-chip.active {
+  background: var(--accent);
+  color: #000;
+  font-weight: bold;
+}
+
+.timeline-filter-count {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  align-self: center;
+}
+
+.timeline-dev-ptt-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.timeline-dev-ptt-label {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.timeline-historical-notice {
+  flex-shrink: 0;
+  padding: 4px 12px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+
+.timeline-list {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.timeline-error {
+  padding: 8px 12px;
+  color: var(--error, #f44);
+  font-size: 0.82rem;
+}
+
+.timeline-empty {
+  padding: 24px 12px;
+  color: var(--text-secondary);
+  text-align: center;
+  font-size: 0.9rem;
+}
+
+.timeline-entry {
+  display: flex;
+  gap: 8px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+  align-items: flex-start;
+  border-left: 3px solid transparent;
+}
+
+.timeline-entry--historical {
+  opacity: 0.75;
+}
+
+.timeline-entry--trace {
+  border-left: 3px solid var(--accent);
+}
+
+.timeline-badge {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  font-weight: bold;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  margin-top: 2px;
+  letter-spacing: 0.04em;
+}
+
+.timeline-ts {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline-summary {
+  flex: 1;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.timeline-trace-badge {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  color: var(--text-secondary);
+  margin-top: 3px;
+}
+
+.timeline-load-more-wrap {
+  padding: 10px;
+  text-align: center;
+}
+
+.timeline-load-more-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  padding: 4px 16px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.timeline-loading {
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.timeline-jump-latest {
+  flex-shrink: 0;
+  text-align: center;
+  padding: 4px;
+  cursor: pointer;
+  font-size: 0.75rem;
+  color: var(--accent);
+  background: var(--bg-secondary);
+}
+
+.timeline-dev-ptt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.timeline-dev-ptt-btn {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 4px;
+  color: white;
+  cursor: pointer;
+  font-size: 0.8rem;
+  background-color: #333;
+}
+
+.timeline-dev-ptt-btn--active {
+  background-color: #4caf50;
+}
+}

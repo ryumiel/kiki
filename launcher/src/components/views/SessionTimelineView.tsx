@@ -52,20 +52,16 @@ function formatTime(ts: number): string {
 }
 
 
-let _entryId = 0;
-function nextId(): string {
-  return `tl-${++_entryId}`;
-}
-
 // ── Converters: live events → TimelineEntry ───────────────────────────────
 
-function uxEventToEntry(evt: UxEvent): TimelineEntry | null {
+// IDs assume uxEvents is append-only. If store prepends/rotates, idx-based IDs would shift.
+function uxEventToEntry(evt: UxEvent, idx: number): TimelineEntry | null {
   const ts = new Date(evt.observedAt).getTime();
   switch (evt.kind) {
     case "recognition_final": {
       const e = evt as RecognitionFinalEvent;
       return {
-        id: nextId(),
+        id: `ux-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "voice",
         kind: "recognition_final",
@@ -79,7 +75,7 @@ function uxEventToEntry(evt: UxEvent): TimelineEntry | null {
     case "fallback_engaged": {
       const e = evt as FallbackEngagedEvent;
       return {
-        id: nextId(),
+        id: `ux-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "voice",
         kind: "fallback_engaged",
@@ -90,7 +86,7 @@ function uxEventToEntry(evt: UxEvent): TimelineEntry | null {
     }
     case "ambiguous_recipient": {
       return {
-        id: nextId(),
+        id: `ux-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "voice",
         kind: "ambiguous_recipient",
@@ -102,7 +98,7 @@ function uxEventToEntry(evt: UxEvent): TimelineEntry | null {
     case "tool_dispatched": {
       const e = evt as ToolDispatchedEvent;
       return {
-        id: nextId(),
+        id: `ux-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "actions",
         kind: "tool_dispatched",
@@ -115,7 +111,7 @@ function uxEventToEntry(evt: UxEvent): TimelineEntry | null {
     case "tool_completed": {
       const e = evt as ToolCompletedEvent;
       return {
-        id: nextId(),
+        id: `ux-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "actions",
         kind: "tool_completed",
@@ -128,7 +124,7 @@ function uxEventToEntry(evt: UxEvent): TimelineEntry | null {
     case "tool_blocked": {
       const e = evt as ToolBlockedEvent;
       return {
-        id: nextId(),
+        id: `ux-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "actions",
         kind: "tool_blocked",
@@ -140,7 +136,7 @@ function uxEventToEntry(evt: UxEvent): TimelineEntry | null {
     }
     case "audio_backpressure": {
       return {
-        id: nextId(),
+        id: `ux-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "system",
         kind: "audio_backpressure",
@@ -166,13 +162,13 @@ function messageToEntry(msg: LogMessage): TimelineEntry {
   };
 }
 
-function historicalToEntry(rec: SessionEventRecord): TimelineEntry {
+function historicalToEntry(rec: SessionEventRecord, idx: number): TimelineEntry {
   const summary =
     rec.kind === "ToolExecuted"
       ? `[Historical] ${rec.executed ? "Executed" : "Blocked"}: ${rec.intent ?? "?"}`
       : `[Historical] Error: ${rec.message ?? ""}`;
   return {
-    id: nextId(),
+    id: `hist-${rec.timestamp_ms}-${rec.kind}-${idx}`,
     timestamp: rec.timestamp_ms,
     category: rec.kind === "ToolExecuted" ? "actions" : "system",
     kind: rec.kind,
@@ -233,17 +229,8 @@ const DevPttControls: React.FC = () => {
         return (
           <button
             key={channel}
-            className={`control-btn${active ? " start" : ""}`}
+            className={`timeline-dev-ptt-btn${active ? " timeline-dev-ptt-btn--active" : ""}`}
             onClick={() => toggleDevPtt(channel)}
-            style={{
-              backgroundColor: active ? "#4caf50" : "#333",
-              padding: "6px 12px",
-              border: "none",
-              borderRadius: "4px",
-              color: "white",
-              cursor: "pointer",
-              fontSize: "0.8rem",
-            }}
           >
             {active ? `Release ${label}` : `Press ${label}`}
           </button>
@@ -329,7 +316,7 @@ export const SessionTimelineView: React.FC = () => {
   // Convert live ux events to timeline entries
   const liveUxEntries = useMemo<TimelineEntry[]>(() => {
     return uxEvents
-      .map(uxEventToEntry)
+      .map((evt, idx) => uxEventToEntry(evt, idx))
       .filter((e): e is TimelineEntry => e !== null);
   }, [uxEvents]);
 
@@ -342,7 +329,7 @@ export const SessionTimelineView: React.FC = () => {
 
   // Convert historical to entries
   const historicalEntries = useMemo<TimelineEntry[]>(() => {
-    return historicalEvents.map(historicalToEntry);
+    return historicalEvents.map((rec, idx) => historicalToEntry(rec, idx));
   }, [historicalEvents]);
 
   // Merge and sort all entries
@@ -409,96 +396,62 @@ export const SessionTimelineView: React.FC = () => {
   };
 
   return (
-    <div className="tab-content session-timeline-tab" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+    <div className="tab-content session-timeline-tab">
 
       {/* PTT Status Banner (sticky) */}
       {pttSession.active && (
-        <div className="panel timeline-ptt-banner" style={{ flexShrink: 0, marginBottom: 8, background: "var(--accent)", color: "#000", padding: "6px 12px", borderRadius: 4, fontWeight: "bold" }}>
+        <div className="panel timeline-ptt-banner">
           TRANSMITTING — channel {pttSession.channel ?? "?"}
-          {partialText && <span style={{ fontWeight: "normal", marginLeft: 12 }}>"{partialText}"</span>}
+          {partialText && <span className="timeline-ptt-partial">"{partialText}"</span>}
         </div>
       )}
 
       {/* Controls */}
-      <div className="panel" style={{ flexShrink: 0, marginBottom: 8, padding: "10px 12px" }}>
+      <div className="panel timeline-controls">
         {/* Search */}
-        <div style={{ display: "flex", gap: 8, marginBottom: 8, alignItems: "center" }}>
+        <div className="timeline-search-row">
           <input
             type="text"
             placeholder="Search timeline..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            style={{
-              flex: 1,
-              background: "var(--bg-secondary)",
-              border: "1px solid var(--border)",
-              borderRadius: 4,
-              color: "var(--text-primary)",
-              padding: "4px 8px",
-              fontSize: "0.85rem",
-            }}
+            className="timeline-search-input"
           />
           <button
             onClick={handleExport}
             disabled={exporting}
-            style={{
-              background: "transparent",
-              border: "1px solid var(--accent)",
-              color: "var(--text-secondary)",
-              padding: "4px 10px",
-              borderRadius: 4,
-              cursor: "pointer",
-              fontSize: "0.8rem",
-            }}
+            className="timeline-toolbar-btn"
           >
             {exporting ? "Exporting..." : "Export JSON"}
           </button>
           <button
             onClick={() => setShowDevPtt((v) => !v)}
-            style={{
-              background: "transparent",
-              border: "1px solid var(--accent)",
-              color: "var(--text-secondary)",
-              padding: "4px 10px",
-              borderRadius: 4,
-              cursor: "pointer",
-              fontSize: "0.8rem",
-            }}
+            className="timeline-toolbar-btn"
           >
             {showDevPtt ? "Hide Dev PTT" : "Dev PTT"}
           </button>
         </div>
 
         {/* Filter chips */}
-        <div style={{ display: "flex", gap: 6 }}>
+        <div className="timeline-filter-row">
           {(["voice", "comms", "actions", "system"] as EventCategory[]).map((cat) => (
             <button
               key={cat}
               onClick={() => toggleFilter(cat)}
-              style={{
-                padding: "3px 10px",
-                borderRadius: 12,
-                border: "1px solid var(--border)",
-                background: filters[cat] ? "var(--accent)" : "transparent",
-                color: filters[cat] ? "#000" : "var(--text-secondary)",
-                cursor: "pointer",
-                fontSize: "0.78rem",
-                fontWeight: filters[cat] ? "bold" : "normal",
-                textTransform: "capitalize",
-              }}
+              className={`timeline-filter-chip${filters[cat] ? " active" : ""}`}
             >
               {cat}
             </button>
           ))}
-          <span style={{ marginLeft: "auto", fontSize: "0.75rem", color: "var(--text-secondary)", alignSelf: "center" }}>
+          <span className="timeline-filter-count">
             {filteredEntries.length} event{filteredEntries.length !== 1 ? "s" : ""}
           </span>
         </div>
 
         {/* Dev PTT Controls (collapsible) */}
         {showDevPtt && (
-          <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
-            <div style={{ fontSize: "0.8rem", color: "var(--text-secondary)", marginBottom: 4 }}>Dev PTT</div>
+          <div className="timeline-dev-ptt-section">
+            <div className="timeline-dev-ptt-label">Dev PTT</div>
             <DevPttControls />
           </div>
         )}
@@ -506,7 +459,7 @@ export const SessionTimelineView: React.FC = () => {
 
       {/* Historical data notice */}
       {historicalEntries.length > 0 && (
-        <div style={{ flexShrink: 0, padding: "4px 12px", fontSize: "0.75rem", color: "var(--text-secondary)", borderBottom: "1px solid var(--border)", marginBottom: 4 }}>
+        <div className="timeline-historical-notice">
           Showing {historicalEntries.length} historical event{historicalEntries.length !== 1 ? "s" : ""} (ToolExecuted + Error only — voice/PTT data is live-session only)
         </div>
       )}
@@ -514,7 +467,6 @@ export const SessionTimelineView: React.FC = () => {
       {/* Timeline list */}
       <div
         className="timeline-list"
-        style={{ flex: 1, overflowY: "auto", minHeight: 0 }}
         onScroll={(e) => {
           const el = e.currentTarget;
           const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
@@ -522,63 +474,47 @@ export const SessionTimelineView: React.FC = () => {
         }}
       >
         {historicalError && (
-          <div style={{ padding: "8px 12px", color: "var(--error, #f44)", fontSize: "0.82rem" }}>
+          <div className="timeline-error">
             Failed to load historical events: {historicalError}
           </div>
         )}
 
         {filteredEntries.length === 0 && !loadingHistorical && (
-          <div style={{ padding: "24px 12px", color: "var(--text-secondary)", textAlign: "center", fontSize: "0.9rem" }}>
+          <div className="timeline-empty">
             {debouncedSearch ? "No events match your search." : "No session events yet."}
           </div>
         )}
 
         {filteredEntries.map((entry) => {
           const isInTrace = entry.traceId && (traceGroups.get(entry.traceId)?.length ?? 0) > 1;
+          const entryClass = [
+            "timeline-entry",
+            isInTrace ? "timeline-trace-member timeline-entry--trace" : "",
+            entry.isHistorical ? "timeline-entry--historical" : "",
+          ].filter(Boolean).join(" ");
           return (
             <div
               key={entry.id}
-              className={`timeline-entry${isInTrace ? " timeline-trace-member" : ""}`}
-              style={{
-                display: "flex",
-                gap: 8,
-                padding: "5px 12px",
-                borderBottom: "1px solid var(--border)",
-                alignItems: "flex-start",
-                opacity: entry.isHistorical ? 0.75 : 1,
-                borderLeft: isInTrace ? "3px solid var(--accent)" : "3px solid transparent",
-              }}
+              className={entryClass}
             >
               {/* Category badge */}
-              <span
-                style={{
-                  flexShrink: 0,
-                  fontSize: "0.65rem",
-                  fontWeight: "bold",
-                  padding: "2px 5px",
-                  borderRadius: 3,
-                  background: "var(--bg-secondary)",
-                  color: "var(--text-secondary)",
-                  marginTop: 2,
-                  letterSpacing: "0.04em",
-                }}
-              >
+              <span className="timeline-badge">
                 {categoryIcon(entry.category)}
               </span>
 
               {/* Timestamp */}
-              <span style={{ flexShrink: 0, fontSize: "0.75rem", color: "var(--text-secondary)", marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+              <span className="timeline-ts">
                 {formatTime(entry.timestamp)}
               </span>
 
               {/* Summary */}
-              <span className={`timeline-summary ${kindClass(entry)}`} style={{ flex: 1, fontSize: "0.85rem", lineHeight: 1.4 }}>
+              <span className={`timeline-summary ${kindClass(entry)}`}>
                 {entry.summary}
               </span>
 
               {/* Trace badge */}
               {entry.traceId && (
-                <span style={{ flexShrink: 0, fontSize: "0.65rem", color: "var(--text-secondary)", marginTop: 3 }} title={`trace: ${entry.traceId}`}>
+                <span className="timeline-trace-badge" title={`trace: ${entry.traceId}`}>
                   #{entry.traceId.slice(-6)}
                 </span>
               )}
@@ -588,18 +524,10 @@ export const SessionTimelineView: React.FC = () => {
 
         {/* Load more historical */}
         {hasMore && !loadingHistorical && historicalEvents.length > 0 && (
-          <div style={{ padding: "10px", textAlign: "center" }}>
+          <div className="timeline-load-more-wrap">
             <button
               onClick={() => loadHistorical(historicalOffset, false)}
-              style={{
-                background: "transparent",
-                border: "1px solid var(--border)",
-                color: "var(--text-secondary)",
-                padding: "4px 16px",
-                borderRadius: 4,
-                cursor: "pointer",
-                fontSize: "0.8rem",
-              }}
+              className="timeline-load-more-btn"
             >
               Load more historical events
             </button>
@@ -607,7 +535,7 @@ export const SessionTimelineView: React.FC = () => {
         )}
 
         {loadingHistorical && (
-          <div style={{ padding: "8px 12px", color: "var(--text-secondary)", fontSize: "0.8rem" }}>
+          <div className="timeline-loading">
             Loading historical events...
           </div>
         )}
@@ -618,7 +546,7 @@ export const SessionTimelineView: React.FC = () => {
       {/* Auto-scroll indicator */}
       {!autoScroll && (
         <div
-          style={{ flexShrink: 0, textAlign: "center", padding: "4px", cursor: "pointer", fontSize: "0.75rem", color: "var(--accent)", background: "var(--bg-secondary)" }}
+          className="timeline-jump-latest"
           onClick={() => {
             setAutoScroll(true);
             bottomRef.current?.scrollIntoView({ behavior: "smooth" });

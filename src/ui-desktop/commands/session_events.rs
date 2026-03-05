@@ -30,6 +30,8 @@ pub struct SessionEventDto {
 /// - `search`: optional case-insensitive text search applied to intent, message, trace_id.
 /// - `offset`: skip the first N matching events (0-based).
 /// - `limit`: max events to return (capped at 500).
+/// - `session_id`: optional JSONL filename stem (e.g. "1709654321000-a1b2") to restrict
+///   results to a single session file. `None` queries all sessions.
 #[tauri::command]
 pub fn get_session_events(
     state: State<AppState>,
@@ -37,6 +39,7 @@ pub fn get_session_events(
     search: Option<String>,
     offset: u32,
     limit: u32,
+    session_id: Option<String>,
 ) -> Result<Vec<SessionEventDto>, String> {
     let limit = limit.min(500) as usize;
     let offset = offset as usize;
@@ -69,8 +72,14 @@ pub fn get_session_events(
     // Sort by filename descending (newest session first)
     jsonl_files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
 
+    // When session_id is provided, restrict to the matching file only
+    if let Some(ref sid) = session_id {
+        jsonl_files.retain(|p| p.file_stem().and_then(|s| s.to_str()) == Some(sid.as_str()));
+    }
+
     let filter_kind = filter.as_deref();
-    let mut matched: Vec<SessionEventDto> = Vec::new();
+    let mut result: Vec<SessionEventDto> = Vec::new();
+    let mut skipped: usize = 0;
 
     'outer: for path in &jsonl_files {
         let file = match std::fs::File::open(path) {
@@ -129,7 +138,13 @@ pub fn get_session_events(
                 }
             }
 
-            matched.push(SessionEventDto {
+            // Skip-then-collect: increment skipped until offset reached
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+
+            result.push(SessionEventDto {
                 timestamp_ms,
                 kind,
                 intent,
@@ -138,18 +153,11 @@ pub fn get_session_events(
                 message,
             });
 
-            if matched.len() >= offset + limit {
+            if result.len() >= limit {
                 break 'outer;
             }
         }
     }
-
-    // Apply offset/limit
-    let result = matched
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .collect();
 
     Ok(result)
 }
@@ -185,6 +193,17 @@ mod tests {
         offset: u32,
         limit: u32,
     ) -> Vec<SessionEventDto> {
+        parse_events_with_session(session_logs_dir, filter, search, offset, limit, None)
+    }
+
+    fn parse_events_with_session(
+        session_logs_dir: &std::path::Path,
+        filter: Option<&str>,
+        search: Option<&str>,
+        offset: u32,
+        limit: u32,
+        session_id: Option<&str>,
+    ) -> Vec<SessionEventDto> {
         // Replicate the core logic without AppState for unit testing
         let filter_kind = filter;
         let search_lower = search.map(|s| s.to_lowercase());
@@ -209,7 +228,12 @@ mod tests {
             .collect();
         jsonl_files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
 
-        let mut matched: Vec<SessionEventDto> = Vec::new();
+        if let Some(sid) = session_id {
+            jsonl_files.retain(|p| p.file_stem().and_then(|s| s.to_str()) == Some(sid));
+        }
+
+        let mut result: Vec<SessionEventDto> = Vec::new();
+        let mut skipped: usize = 0;
 
         'outer: for path in &jsonl_files {
             let file = std::fs::File::open(path).unwrap();
@@ -249,7 +273,12 @@ mod tests {
                         continue;
                     }
                 }
-                matched.push(SessionEventDto {
+                // Skip-then-collect: increment skipped until offset reached
+                if skipped < offset_usize {
+                    skipped += 1;
+                    continue;
+                }
+                result.push(SessionEventDto {
                     timestamp_ms,
                     kind,
                     intent,
@@ -257,13 +286,13 @@ mod tests {
                     trace_id,
                     message,
                 });
-                if matched.len() >= offset_usize + limit_usize {
+                if result.len() >= limit_usize {
                     break 'outer;
                 }
             }
         }
 
-        matched.into_iter().skip(offset_usize).take(limit_usize).collect()
+        result
     }
 
     #[test]
@@ -403,5 +432,87 @@ mod tests {
         );
         let result = parse_events(&logs_dir, None, None, 0, 50);
         assert_eq!(result.len(), 1);
+    }
+
+    #[test]
+    fn test_skip_then_collect_pagination() {
+        // Verifies skip-then-collect: offset skips exactly N matched events,
+        // then collects up to limit without over-reading.
+        let dir = make_temp_dir();
+        let logs_dir = dir.join("session-logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        // 20 events in a single file
+        let lines: Vec<String> = (0..20_u64)
+            .map(|i| {
+                format!(
+                    r#"{{"timestamp_ms":{i},"kind":"ToolExecuted","intent":"INTENT.{i}","executed":true,"trace_id":null}}"#
+                )
+            })
+            .collect();
+        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        write_jsonl(&logs_dir, "2000000-hh.jsonl", &line_refs);
+
+        // offset=5, limit=5 should return events at positions 5..9
+        let page = parse_events(&logs_dir, None, None, 5, 5);
+        assert_eq!(page.len(), 5);
+        assert_eq!(page[0].timestamp_ms, 5);
+        assert_eq!(page[4].timestamp_ms, 9);
+
+        // offset=18, limit=5 — only 2 events remain
+        let tail = parse_events(&logs_dir, None, None, 18, 5);
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].timestamp_ms, 18);
+        assert_eq!(tail[1].timestamp_ms, 19);
+    }
+
+    #[test]
+    fn test_session_id_filter() {
+        // Verifies that session_id restricts results to the matching JSONL file only.
+        let dir = make_temp_dir();
+        let logs_dir = dir.join("session-logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+
+        write_jsonl(
+            &logs_dir,
+            "1709654321000-a1b2.jsonl",
+            &[r#"{"timestamp_ms":100,"kind":"ToolExecuted","intent":"COMMS.SESSION_A","executed":true,"trace_id":null}"#],
+        );
+        write_jsonl(
+            &logs_dir,
+            "1709654322000-c3d4.jsonl",
+            &[r#"{"timestamp_ms":200,"kind":"ToolExecuted","intent":"COMMS.SESSION_B","executed":true,"trace_id":null}"#],
+        );
+
+        // Without session_id: both events returned (sorted newest-first)
+        let all = parse_events(&logs_dir, None, None, 0, 50);
+        assert_eq!(all.len(), 2);
+
+        // With session_id matching first file: only that session's event
+        let scoped = parse_events_with_session(
+            &logs_dir,
+            None,
+            None,
+            0,
+            50,
+            Some("1709654321000-a1b2"),
+        );
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].intent.as_deref(), Some("COMMS.SESSION_A"));
+
+        // With session_id matching second file
+        let scoped2 = parse_events_with_session(
+            &logs_dir,
+            None,
+            None,
+            0,
+            50,
+            Some("1709654322000-c3d4"),
+        );
+        assert_eq!(scoped2.len(), 1);
+        assert_eq!(scoped2[0].intent.as_deref(), Some("COMMS.SESSION_B"));
+
+        // Non-existent session_id returns empty
+        let none = parse_events_with_session(&logs_dir, None, None, 0, 50, Some("nonexistent"));
+        assert!(none.is_empty());
     }
 }
