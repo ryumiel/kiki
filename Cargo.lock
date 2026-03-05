@@ -3026,6 +3026,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92ecc6618181def0457392ccd0ee51198e065e016d1d527a7ac1b6dc7c1f09d2"
 
 [[package]]
+name = "jarvis-platform"
+version = "0.1.0"
+dependencies = [
+ "base64 0.21.7",
+ "chrono",
+ "cpal",
+ "futures-util",
+ "gilrs",
+ "jarvis-vr",
+ "log",
+ "naval-aviation-core",
+ "ogg",
+ "opusic-c",
+ "parking_lot",
+ "ringbuf",
+ "rubato",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "jarvis-utils"
 version = "0.1.0"
 dependencies = [
