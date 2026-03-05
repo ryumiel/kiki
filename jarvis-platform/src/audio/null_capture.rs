@@ -83,3 +83,76 @@ impl AudioSource for NullAudioCapture {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_capture_start_succeeds() {
+        let cap = NullAudioCapture::new();
+        assert!(cap.start(None).is_ok());
+        assert!(cap.start(Some("fake-device".into())).is_ok());
+    }
+
+    #[test]
+    fn null_capture_reports_inactive() {
+        let cap = NullAudioCapture::new();
+        assert!(!cap.is_running());
+        assert!(!cap.is_active());
+    }
+
+    #[test]
+    fn null_capture_ptt_returns_empty() {
+        let cap = NullAudioCapture::new();
+        assert!(cap.on_ptt_press().is_empty());
+        assert!(cap.on_ptt_release().is_empty());
+    }
+
+    #[test]
+    fn null_capture_drain_is_noop() {
+        let cap = NullAudioCapture::new();
+        cap.drain_pending_chunks(); // should not panic
+    }
+
+    #[test]
+    fn null_capture_chunk_receivers_are_none() {
+        let cap = NullAudioCapture::new();
+        assert!(cap.take_chunk_receiver().is_none());
+        assert!(cap.take_chunk_receiver_16k().is_none());
+    }
+
+    #[test]
+    fn null_capture_counters_are_zero() {
+        let cap = NullAudioCapture::new();
+        assert_eq!(cap.dropped_drain_chunks(), 0);
+        assert_eq!(cap.dropped_drain_chunks_16k(), 0);
+        assert_eq!(cap.get_rms_level(), 0.0);
+    }
+
+    #[test]
+    fn null_capture_status_reflects_inactive() {
+        let cap = NullAudioCapture::new();
+        let status = cap.get_status();
+        assert!(!status.is_running);
+        assert!(!status.is_ptt_active);
+        assert!(status.device_name.is_none());
+    }
+
+    #[test]
+    fn null_capture_health_snapshot_all_defaults() {
+        let cap = NullAudioCapture::new();
+        let snap = cap.health_snapshot();
+        assert!(!snap.capture_active);
+        assert!(!snap.ptt_active);
+        assert!(!snap.error_flag);
+        assert!(snap.last_error.is_none());
+        assert_eq!(snap.rms_level, 0.0);
+    }
+
+    #[test]
+    fn null_audio_capture_is_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<NullAudioCapture>();
+    }
+}

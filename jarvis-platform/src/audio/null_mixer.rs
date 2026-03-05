@@ -48,3 +48,67 @@ impl NullAudioMixer {
         self.device_sample_rate
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_mixer_new_succeeds() {
+        let mixer = NullAudioMixer::new(None).unwrap();
+        assert_eq!(mixer.device_sample_rate(), 48_000);
+    }
+
+    #[test]
+    fn null_mixer_new_with_device_name() {
+        let mixer = NullAudioMixer::new(Some("fake")).unwrap();
+        assert_eq!(mixer.device_sample_rate(), 48_000);
+    }
+
+    #[test]
+    fn null_mixer_write_samples_noop() {
+        let mixer = NullAudioMixer::new(None).unwrap();
+        assert!(mixer.write_samples(AudioLane::Agent, &[0u8; 32]).is_ok());
+        assert!(mixer.write_samples(AudioLane::Sfx, &[]).is_ok());
+        assert!(mixer.write_samples(AudioLane::System, &[1, 2, 3]).is_ok());
+    }
+
+    #[test]
+    fn null_mixer_write_f32_noop() {
+        let mixer = NullAudioMixer::new(None).unwrap();
+        mixer.write_f32_samples(AudioLane::Agent, &[0.0, 0.5, -0.5]);
+    }
+
+    #[test]
+    fn null_mixer_play_oneshot_noop() {
+        let mixer = NullAudioMixer::new(None).unwrap();
+        mixer.play_oneshot(AudioLane::Sfx, &[0.1, 0.2]);
+    }
+
+    #[test]
+    fn null_mixer_finish_flush_noop() {
+        let mixer = NullAudioMixer::new(None).unwrap();
+        mixer.finish(AudioLane::Agent);
+        mixer.flush(AudioLane::Sfx);
+    }
+
+    #[test]
+    fn null_mixer_set_volume_noop() {
+        let mixer = NullAudioMixer::new(None).unwrap();
+        mixer.set_volume(AudioLane::Agent, 0.5);
+        mixer.set_volume(AudioLane::Sfx, 0.0);
+        mixer.set_volume(AudioLane::System, 1.0);
+    }
+
+    #[test]
+    fn null_mixer_test_constructor() {
+        let mixer = NullAudioMixer::new_test(44_100);
+        assert_eq!(mixer.device_sample_rate(), 44_100);
+    }
+
+    #[test]
+    fn null_audio_mixer_is_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<NullAudioMixer>();
+    }
+}

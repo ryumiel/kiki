@@ -17,9 +17,9 @@
 //! | SPEECH_HEALTH      | `RuntimeWiring::new()`      |
 //! | INTEGRATION        | `RuntimeWiring::new()`      |
 
-use crate::audio::{
-    AudioCapture, AudioLane, AudioMixer, AudioSource, MixerHandle, SfxBank, SfxId, resolve_sfx_dir,
-};
+use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank, SfxId};
+#[cfg(feature = "audio-hardware")]
+use crate::audio::{resolve_sfx_dir, MixerHandle};
 use crate::bridge::stream::BridgeClient;
 use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
 use crate::ptt::PttHandler;
@@ -399,10 +399,13 @@ impl RuntimeWiring {
                 "Failed to create lane-based audio mixer: {error}"
             ))
         })?;
+        #[cfg(feature = "audio-hardware")]
         let initial_sfx_bank = SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
             .map_err(|error| {
                 std::io::Error::other(format!("Failed to load sound effect bank: {error}"))
             })?;
+        #[cfg(not(feature = "audio-hardware"))]
+        let initial_sfx_bank = SfxBank;
 
         Ok(ServicesStageOutputs {
             process_manager,
@@ -505,6 +508,7 @@ impl RuntimeWiring {
         startup_speech_error
     }
 
+    #[allow(unused_variables)]
     fn build_stage_integration(
         rt: &tokio::runtime::Handle,
         audio_capture: &Arc<AudioCapture>,
@@ -536,12 +540,15 @@ impl RuntimeWiring {
             });
         }
 
-        let playback_handle = Arc::new(MixerHandle::new(Arc::clone(audio_mixer)));
-        rt.block_on(async {
-            let mut core_rt: tokio::sync::RwLockWriteGuard<'_, CoreRuntime> =
-                core_runtime.write().await;
-            core_rt.set_audio_playback(Some(playback_handle));
-        });
+        #[cfg(feature = "audio-hardware")]
+        {
+            let playback_handle = Arc::new(MixerHandle::new(Arc::clone(audio_mixer)));
+            rt.block_on(async {
+                let mut core_rt: tokio::sync::RwLockWriteGuard<'_, CoreRuntime> =
+                    core_runtime.write().await;
+                core_rt.set_audio_playback(Some(playback_handle));
+            });
+        }
 
         bridge_client
     }
@@ -986,6 +993,7 @@ mod tests {
     // ── Subsystem smoke tests ───────────────────────────────────────────────
 
     #[test]
+    #[cfg(feature = "audio-hardware")]
     fn smoke_audio_capture_constructs() {
         let capture = AudioCapture::new();
         // The capture should provide a 16 kHz chunk receiver exactly once.
@@ -1003,6 +1011,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "audio-hardware")]
     fn smoke_sfx_bank_loads() {
         let mixer = AudioMixer::new(None).unwrap();
         let sfx_dir = resolve_sfx_dir();

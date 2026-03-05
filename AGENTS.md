@@ -59,6 +59,16 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
     - `components/views/`: Pilot-facing dashboard views — `LaunchReadinessView` (pre-flight checklist with deep-links and mic test), `SessionTimelineView` (live + historical event timeline with filters and search), `CallabilityView` (capability availability with cooldown timers and recipient class grouping), `VoiceHudView` (PTT + live transcript + recognition), `RadioPanelView` (radio grid + contact roster), `ActionFeedbackView` (tool dispatch correlation by traceId), `SystemHealthView` (process/audio/PTT polling).
     - `components/layout/Sidebar.tsx`: Three-section sidebar (Pre-Flight, In-Flight, Monitor & Debug). Monitor section auto-collapses after first health cycle. Keyboard shortcuts: Ctrl+H/T/K (semantic), Ctrl+1-9 (positional). Default tab: `launch-readiness`.
     - `components/intents/`: Intent Testing UI for browsing recipient classes and testing speech recognition end-to-end.
+- `jarvis-platform/`: Runtime services extracted from launcher — audio, PTT, bridge, settings, supervisor, wiring. Compiles without Tauri. Feature-gated: `audio-hardware` (cpal/opus), `gamepad` (gilrs). Contains `RuntimeWiring`, `RuntimeEventBus`, `UxEventSink` trait, `VrSettingsCompat`.
+  - `audio/`: Audio capture, mixer, codec, SFX (feature-gated), null impls.
+  - `ptt/`: PTT handler, joystick listener, event loop.
+  - `bridge/`: WebSocket bridge client for Agent Service audio streaming.
+  - `settings.rs`: Settings I/O, `VrSettingsCompat`, PTT binding restoration.
+  - `wiring.rs`: `RuntimeWiring` — multi-stage subsystem initialization.
+  - `event_bus.rs`: `RuntimeEventBus` trait + `LoggingEventBus` (headless).
+  - `headless.rs`: `NullUxEventSink` for headless mode.
+  - `supervisor/`: Process management for agent-service and DCS integrations.
+- `jarvis-headless/`: Headless binary — full flight assistant (core + audio + PTT + speech + VR) without desktop UI. Depends on `jarvis-platform` and `naval-aviation-core`.
 - `jarvis-utils/`: Rust utilities (VAICOM patcher, DCS backup tool, live testing). VAICOM types are re-exported from `naval-aviation-core` — no local copies.
 - `jarvis-vr/`: VR runtime wrapper (VrOverlayHandle, VrOverlay, VrBridge, VrSettings, VrProfiles). Includes DND flight-phase gating, widget animations, urgency-based opacity, profile presets, bidirectional health monitoring, earcon configuration, and accessibility settings.
 - `vr-compositor/`: Standalone VR overlay compositor (atlas + layout + shared memory + preview). Includes `WidgetRenderer` trait for open-closed widget extensibility, angular font sizing (`angular_sizing.rs`), and CPU-rasterized shape indicators for accessibility.

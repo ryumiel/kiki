@@ -246,7 +246,7 @@ JARVIS_DATA_DIR=/mnt/data/jarvis cargo run --bin naval-aviation-core
 
 Start all three services in separate terminals:
 
-### Terminal 1: Core Service (Headless)
+### Terminal 1: Core Service (CLI)
 
 ```bash
 cargo run --bin naval-aviation-core
@@ -258,6 +258,35 @@ cargo run --bin naval-aviation-core
 [INFO] DCS-BIOS listener bound to 239.255.50.10:5010
 [INFO] WebSocket server listening on ws://127.0.0.1:7200
 [INFO] Waiting for agent connection...
+```
+
+### Alternative: Headless Runtime (Full Mode)
+
+For VR-only pilots or deployments without a desktop UI, use the headless binary which runs the full flight assistant (audio capture, PTT, speech recognition, VR overlay) without Tauri:
+
+```bash
+cargo run --bin jarvis-headless
+```
+
+**Expected output:**
+```
+[INFO] Headless mode ready. Press Ctrl+C to stop.
+```
+
+The headless binary provides:
+- Full audio capture and PTT handling
+- Local Vosk speech recognition
+- VR overlay (Windows, when OpenXR runtime is available)
+- HTTP API on port 7201 and WebSocket server on port 7200
+- Graceful shutdown via Ctrl+C
+
+**Feature flags** (`jarvis-platform`):
+- `audio-hardware` (default): Enables cpal/opus audio capture and playback
+- `gamepad` (default): Enables gilrs joystick/gamepad PTT input
+
+Build without audio hardware (e.g., for testing):
+```bash
+cargo build -p jarvis-headless --no-default-features
 ```
 
 ### Terminal 2: Agent Service
@@ -427,13 +456,18 @@ jarvis/
 │   ├── api/            # HTTP/WS servers
 │   ├── adapters/       # External integrations
 │   ├── cli/            # Headless CLI
-│   └── ui-desktop/     # Tauri GUI
+│   └── ui-desktop/     # Tauri GUI shell
+├── jarvis-platform/    # Runtime services (audio, PTT, bridge, settings, wiring)
+├── jarvis-headless/    # Headless binary (full runtime without Tauri)
+├── jarvis-vr/          # VR overlay runtime (Windows)
+├── vr-compositor/      # VR atlas rendering and layout
+├── jarvis-utils/       # CLI tools (VAICOM patcher, DCS backup)
 ├── agent-service/      # Node/TypeScript agent
 ├── launcher/           # Tauri frontend and build config
 ├── contracts/          # JSON schemas and contracts
 ├── scripts/            # Build and run scripts
 ├── tests/              # Integration tests and scenarios
-├── shared/             # Common utilities and contracts
+├── shared/             # Shared JSON schemas (comm mappings, Jester intents)
 ├── test-data/          # Test fixtures
 └── docs/               # Documentation
 ```

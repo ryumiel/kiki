@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** March 2, 2026 (timeout terminal UX signaling + configurable speech session timeout)
+> **Last Updated:** March 6, 2026 (Phase 5.1: headless core mode via jarvis-platform extraction)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Jarvis".
 
@@ -14,9 +14,42 @@ The system follows a **Library + wrappers architecture** with a separate AI orch
 1. **Unified Core Library** (`src/`) - Authoritative local logic handling DCS telemetry, context management, rule evaluation, and tool execution.
    - Wrapped by **Jarvis App** (Tauri GUI in `src/ui-desktop/`).
    - Wrapped by **Headless CLI** (binary in `src/cli/`).
-2. **Agent Service** (`agent-service/`) - Node/TypeScript service handling voice agent, intent recognition, and AI orchestration.
+   - Wrapped by **Headless Runtime** (`jarvis-headless/`) — full flight assistant without desktop UI.
+2. **Platform Services** (`jarvis-platform/`) - Runtime services (audio, PTT, speech wiring, bridge, settings, supervisor) extracted from the launcher. Compiles without Tauri. Used by both the launcher and headless binary.
+3. **Agent Service** (`agent-service/`) - Node/TypeScript service handling voice agent, intent recognition, and AI orchestration.
 
 On Windows, the `jarvis-vr` crate provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread. It receives overlay payloads from the Core via the launcher, renders them to an atlas using `vr-compositor`, and publishes the result to named shared memory for the OpenXR API layer (`openxr-layer/`).
+
+### Crate Roles & Responsibilities
+
+| Crate | Role | Key Dependencies |
+|-------|------|-----------------|
+| `naval-aviation-core` (lib+bin) | Domain logic, context, rules, speech recognition, CLI | None from platform layer |
+| `jarvis-platform` | Runtime services: audio, PTT, bridge, settings, wiring | `naval-aviation-core`, `jarvis-vr` (Windows) |
+| `launcher` (Tauri) | Desktop GUI shell, Tauri command wrappers | `jarvis-platform`, `naval-aviation-core` |
+| `jarvis-headless` | Headless binary — full runtime without desktop UI | `jarvis-platform`, `naval-aviation-core` |
+| `jarvis-vr` | VR overlay handle, bridge, settings, profiles | `vr-compositor` |
+| `vr-compositor` | Atlas rendering, zone layout, shared memory | None |
+| `jarvis-utils` | CLI tools (VAICOM patcher, DCS backup) | `naval-aviation-core` |
+
+### Crate Dependency Graph
+
+```
+naval-aviation-core (lib+bin)   jarvis-vr        vr-compositor    jarvis-utils
+        ^           ^              ^                  ^
+        |           |              |                  |
+        |           +---+----------+------------------+
+        |               |
+        |        jarvis-platform
+        |           ^          ^
+        |           |          |
+        |      launcher    jarvis-headless
+        |      (Tauri)     (headless binary)
+        |
+        +--- CLI binary stays here (no jarvis-platform dep)
+```
+
+Key invariant: `naval-aviation-core` never depends on `jarvis-platform`. See [ADR-005](adr-005-headless-core-mode.md) for rationale.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
