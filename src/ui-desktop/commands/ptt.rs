@@ -1,6 +1,6 @@
 use crate::AppState;
 use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
-use crate::settings;
+use jarvis_platform::settings;
 use std::time::{Duration, Instant};
 use tauri::State;
 

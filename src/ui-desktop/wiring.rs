@@ -1,12 +1,11 @@
 use crate::audio::{AudioCapture, AudioLane, AudioMixer, SfxBank, SfxId};
 use crate::bridge::stream::BridgeClient;
 use crate::ptt::PttHandler;
-use crate::settings;
 use crate::supervisor::ProcessManager;
-use crate::{
-    load_saved_ptt_bindings_into_handler, resolve_sfx_dir, AppState, MixerHandle, PreviewProcess,
-    SessionOwner,
-};
+use crate::{AppState, PreviewProcess};
+use jarvis_platform::audio::{MixerHandle, resolve_sfx_dir};
+use jarvis_platform::settings;
+use jarvis_platform::SessionOwner;
 use naval_aviation_core::{
     intents::catalog::IntentCatalog,
     speech::{
@@ -606,9 +605,7 @@ impl RuntimeWiring {
             });
         }
 
-        let playback_handle = Arc::new(MixerHandle {
-            mixer: Arc::clone(audio_mixer),
-        });
+        let playback_handle = Arc::new(MixerHandle::new(Arc::clone(audio_mixer)));
         rt.block_on(async {
             let mut core_rt: tokio::sync::RwLockWriteGuard<'_, CoreRuntime> =
                 core_runtime.write().await;
@@ -698,7 +695,7 @@ impl RuntimeWiring {
         // Restore saved PTT bindings + audio volumes
         match settings::get_settings() {
             Ok(saved_settings) => {
-                load_saved_ptt_bindings_into_handler(&self.ptt_handler, &saved_settings);
+                settings::restore_ptt_bindings(&self.ptt_handler, &saved_settings);
                 {
                     let mixer = self.audio_mixer.lock();
                     mixer.set_volume(AudioLane::Agent, saved_settings.audio.agent_volume);
@@ -717,7 +714,7 @@ impl RuntimeWiring {
             use crate::VrHandleState;
 
             let vr_settings = settings::get_settings()
-                .map(|s| s.vr.clone())
+                .map(|s| jarvis_vr::VrSettings::from(s.vr))
                 .unwrap_or_default();
 
             // Create a watch channel for flight-phase updates.

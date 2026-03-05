@@ -20,7 +20,11 @@ pub use capture::{AudioCapture, AudioCaptureStatus};
 #[allow(unused_imports)]
 pub use devices::{get_input_devices, get_output_devices, AudioDevice};
 #[cfg(feature = "audio-hardware")]
+pub mod mixer_handle;
+#[cfg(feature = "audio-hardware")]
 pub use mixer::{AudioLane, AudioMixer};
+#[cfg(feature = "audio-hardware")]
+pub use mixer_handle::MixerHandle;
 #[cfg(feature = "audio-hardware")]
 pub use sfx::{resample_to_device_rate, SfxBank, SfxId};
 
@@ -110,4 +114,10 @@ pub struct AudioHealthPayload {
     pub dropped_drain_chunks_16k: u64,
     pub error_flag: bool,
     pub last_error: Option<String>,
+}
+
+/// Resolves the path to the sound effects directory.
+pub fn resolve_sfx_dir() -> std::path::PathBuf {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir.join("../sound_effect_source")
 }

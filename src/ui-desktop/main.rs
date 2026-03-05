@@ -13,11 +13,10 @@ mod supervisor;
 mod ux_events;
 mod wiring;
 
-use audio::{AudioCapture, AudioLane, AudioMixer, SfxBank};
+use audio::{AudioCapture, AudioMixer, SfxBank};
 use bridge::stream::BridgeClient;
 use naval_aviation_core::{
     intents::catalog::IntentCatalog,
-    runtime::AudioPlaybackSink,
     speech::actor::SpeechHandle,
     world_model::WorldModel,
     CoreRuntime,
@@ -38,27 +37,6 @@ use tauri::{
 use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
 
 pub(crate) use jarvis_platform::SessionOwner;
-
-pub(crate) struct MixerHandle {
-    mixer: Arc<Mutex<AudioMixer>>,
-}
-
-impl AudioPlaybackSink for MixerHandle {
-    fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        let mixer = self.mixer.lock();
-        mixer.write_samples(AudioLane::Agent, pcm16_bytes)
-    }
-
-    fn finish(&self) {
-        let mixer = self.mixer.lock();
-        mixer.finish(AudioLane::Agent);
-    }
-
-    fn flush(&self) {
-        let mixer = self.mixer.lock();
-        mixer.flush(AudioLane::Agent);
-    }
-}
 
 pub(crate) struct AppState {
     pub(crate) process_manager: Arc<ProcessManager>,
@@ -91,31 +69,6 @@ pub(crate) struct VrHandleState(pub(crate) Arc<jarvis_vr::VrOverlayHandle>);
 
 pub(crate) struct PreviewProcess(pub(crate) Mutex<Option<std::process::Child>>);
 
-pub(crate) fn resolve_sfx_dir() -> PathBuf {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir.join("../../sound_effect_source")
-}
-
-fn ptt_binding_to_config(binding: PttBinding) -> PttBindingConfig {
-    PttBindingConfig {
-        device_uuid: binding.button.device_uuid,
-        device_name: binding.button.device_name,
-        button_code: binding.button.button_code,
-        display_name: binding.display_name,
-    }
-}
-
-fn ptt_binding_config_to_binding(config: PttBindingConfig) -> PttBinding {
-    PttBinding {
-        button: ptt::JoystickButton {
-            device_uuid: config.device_uuid,
-            device_name: config.device_name,
-            button_code: config.button_code,
-        },
-        display_name: config.display_name,
-    }
-}
-
 pub(crate) fn apply_ptt_binding_to_settings(
     settings: &mut settings::Settings,
     channel: PttTxSlot,
@@ -126,20 +79,16 @@ pub(crate) fn apply_ptt_binding_to_settings(
             settings
                 .ptt
                 .bindings
-                .insert(channel, ptt_binding_to_config(binding));
+                .insert(channel, PttBindingConfig {
+                    device_uuid: binding.button.device_uuid,
+                    device_name: binding.button.device_name,
+                    button_code: binding.button.button_code,
+                    display_name: binding.display_name,
+                });
         }
         None => {
             settings.ptt.bindings.remove(&channel);
         }
-    }
-}
-
-fn load_saved_ptt_bindings_into_handler(ptt_handler: &PttHandler, settings: &settings::Settings) {
-    for (channel, binding) in &settings.ptt.bindings {
-        ptt_handler.set_binding(
-            *channel,
-            Some(ptt_binding_config_to_binding(binding.clone())),
-        );
     }
 }
 
@@ -389,7 +338,7 @@ mod tests {
         let reloaded_settings: settings::Settings = serde_json::from_str(&json).unwrap();
 
         let handler = PttHandler::new();
-        load_saved_ptt_bindings_into_handler(&handler, &reloaded_settings);
+        jarvis_platform::settings::restore_ptt_bindings(&handler, &reloaded_settings);
 
         let loaded = handler.get_binding(PttTxSlot::TX1).unwrap();
         assert_eq!(loaded.button.device_uuid, binding.button.device_uuid);

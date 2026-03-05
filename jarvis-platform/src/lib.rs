@@ -9,6 +9,7 @@ pub mod audio;
 pub mod bridge;
 pub mod event_bus;
 pub mod ptt;
+pub mod settings;
 pub mod supervisor;
 pub mod ux_events;
 
