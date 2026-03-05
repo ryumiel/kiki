@@ -36,7 +36,7 @@ enum AudioCommand {
 }
 
 #[derive(Clone)]
-pub(crate) enum WriterControl {
+pub enum WriterControl {
     Start {
         session_id: u64,
         context: Option<PttChannelContext>,
@@ -50,7 +50,7 @@ pub(crate) enum WriterControl {
 }
 
 #[derive(Clone)]
-pub(crate) struct AudioChunk {
+pub struct AudioChunk {
     session_id: u64,
     data: Vec<u8>,
 }
@@ -324,14 +324,14 @@ impl BridgeClient {
         }
     }
 
-    pub(crate) fn set_chunk_observer(
+    pub fn set_chunk_observer(
         &mut self,
         observer: ChunkObserver,
     ) {
         self.chunk_observer = observer;
     }
 
-    pub(crate) async fn connect_ws(
+    pub async fn connect_ws(
         url: &str,
     ) -> Result<
         (
@@ -354,7 +354,7 @@ impl BridgeClient {
         Ok((control_tx, audio_tx, handle))
     }
 
-    pub(crate) fn is_connected_and_alive(&self) -> bool {
+    pub fn is_connected_and_alive(&self) -> bool {
         self.control_tx.is_some()
             && self
                 .writer_handle
@@ -371,7 +371,7 @@ impl BridgeClient {
         // Do NOT abort producer_handle or set streaming=false
     }
 
-    pub(crate) fn install_writer(
+    pub fn install_writer(
         &mut self,
         control_tx: mpsc::Sender<WriterControl>,
         audio_tx: mpsc::Sender<AudioChunk>,
@@ -466,7 +466,7 @@ impl BridgeClient {
         ));
     }
 
-    pub(crate) fn prepare_start_audio_streaming(
+    pub fn prepare_start_audio_streaming(
         &mut self,
         channel_context: Option<PttChannelContext>,
         preroll: Vec<u8>,

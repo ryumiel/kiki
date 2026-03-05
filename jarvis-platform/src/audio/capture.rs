@@ -477,6 +477,7 @@ pub struct AudioCapture {
     drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
+#[allow(clippy::new_without_default)]
 impl AudioCapture {
     pub fn new() -> Self {
         let (chunk_tx, chunk_rx) = mpsc::channel(100);

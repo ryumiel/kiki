@@ -38,6 +38,7 @@ rubato = "0.14"
 opusic-c = "1.5"
 ogg = "0.9"
 naval_aviation_core = { package = "naval-aviation-core", path = "../../" }
+jarvis-platform = { path = "../../jarvis-platform" }
 jarvis-utils = { path = "../../jarvis-utils" }
 
 [target.'cfg(windows)'.dependencies.jarvis-vr]

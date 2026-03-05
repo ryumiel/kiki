@@ -50,7 +50,7 @@ pub enum PttEvent {
 }
 
 /// Serializable snapshot of the PTT subsystem state.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PttState {
     pub active_channel: Option<PttTxSlot>,
     pub bindings: HashMap<PttTxSlot, PttBinding>,
@@ -84,6 +84,7 @@ pub struct PttHandler {
     captured_notify_tx: broadcast::Sender<CapturedBinding>,
 }
 
+#[allow(clippy::new_without_default)]
 impl PttHandler {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel(32);

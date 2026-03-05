@@ -5,10 +5,20 @@
 //! It compiles without any Tauri dependency so it can be used by both
 //! the `launcher` (Tauri GUI) and `jarvis-headless` (headless binary).
 
-pub mod event_bus;
-
-// Stub modules — populated in Step 2 (module moves).
 pub mod audio;
 pub mod bridge;
+pub mod event_bus;
 pub mod ptt;
 pub mod supervisor;
+pub mod ux_events;
+
+use naval_aviation_core::speech::RecipientClass;
+
+/// Tracks who currently owns the PTT / test session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionOwner {
+    Idle,
+    #[allow(dead_code)]
+    Ptt(ptt::PttTxSlot),
+    Test(RecipientClass),
+}

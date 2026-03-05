@@ -18,7 +18,7 @@ use bridge::stream::BridgeClient;
 use naval_aviation_core::{
     intents::catalog::IntentCatalog,
     runtime::AudioPlaybackSink,
-    speech::{actor::SpeechHandle, RecipientClass},
+    speech::actor::SpeechHandle,
     world_model::WorldModel,
     CoreRuntime,
 };
@@ -37,13 +37,7 @@ use tauri::{
 };
 use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SessionOwner {
-    Idle,
-    #[allow(dead_code)] // Reserved for future PTT event loop guard integration
-    Ptt(PttTxSlot),
-    Test(RecipientClass),
-}
+pub(crate) use jarvis_platform::SessionOwner;
 
 pub(crate) struct MixerHandle {
     mixer: Arc<Mutex<AudioMixer>>,
@@ -297,8 +291,8 @@ fn main() {
             commands::vr::get_active_vr_profile,
             commands::vr::apply_vr_profile,
             commands::vr::get_vr_health,
-            audio::devices::get_input_devices,
-            audio::devices::get_output_devices,
+            audio::tauri_commands::get_input_devices,
+            audio::tauri_commands::get_output_devices,
             commands::process::show_window,
             commands::process::hide_window,
             commands::process::start_core,

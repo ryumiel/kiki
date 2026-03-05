@@ -85,8 +85,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
   - `mixer.rs` — Lane-based mixing (agent, sfx, system)
   - `sfx.rs` — Sound effect playback + resampling
 
-- **`bridge/`** — WebSocket client to Agent Service audio endpoint
-  - See [`bridge/README.md`](./bridge/README.md)
+- **`bridge.rs`** — Re-export shim for `jarvis_platform::bridge` (WebSocket client)
 
 - **`commands/`** — Tauri command handlers extracted by domain
   - `audio.rs` — Audio capture/playback commands
@@ -102,7 +101,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
   - `handler.rs` — Joystick button → PTT event production
   - `joystick.rs` — gilrs joystick listener (dedicated thread)
   - `event_loop_tests.rs` — Integration tests for PTT event loop
-  - See [`ptt/README.md`](./ptt/README.md)
+  - See [`jarvis-platform/src/ptt/`](../../jarvis-platform/src/ptt/) for implementation
 
 - **`overlay_bridge.rs`** — Helper for emitting overlay messages to frontend
 
@@ -160,7 +159,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 
 ## Related Documentation
 
-- [`bridge/README.md`](./bridge/README.md)
-- [`ptt/README.md`](./ptt/README.md)
+- [`jarvis-platform/src/bridge/`](../../jarvis-platform/src/bridge/) (bridge implementation)
+- [`jarvis-platform/src/ptt/`](../../jarvis-platform/src/ptt/) (PTT implementation)
 - [Speech Pipeline (Core)](../core/speech/README.md)
 - [Architecture Overview](../../docs/arch/overview.md)

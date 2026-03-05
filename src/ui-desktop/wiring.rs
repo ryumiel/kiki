@@ -660,7 +660,7 @@ impl RuntimeWiring {
         #[cfg(test)]
         STARTUP_SPEECH_EMISSION_INVOCATIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
-        let event_sink: Arc<dyn crate::ux_events::UxEventSink> = Arc::new(app.handle().clone());
+        let event_sink: Arc<dyn crate::ux_events::UxEventSink> = Arc::new(crate::ux_events::TauriEventSink(app.handle().clone()));
         event_sink.emit_overlay(msg, Some(10_000));
 
         let _ = overlay_tx.send(naval_aviation_core::contracts::OverlayPayload::Subtitle {
@@ -838,7 +838,7 @@ impl RuntimeWiring {
             audio_capture: self.audio_capture.clone() as Arc<dyn crate::audio::AudioSource>,
             audio_mixer: self.audio_mixer.clone(),
             sfx_bank: self.sfx_bank.clone(),
-            event_sink: Arc::new(app.handle().clone()) as Arc<dyn crate::ux_events::UxEventSink>,
+            event_sink: Arc::new(crate::ux_events::TauriEventSink(app.handle().clone())) as Arc<dyn crate::ux_events::UxEventSink>,
             world_model: self.world_model.clone(),
             core_runtime: self.core_runtime.clone(),
             active_tx_tx: self.active_tx_tx,

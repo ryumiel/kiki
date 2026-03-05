@@ -30,6 +30,18 @@ opusic-c = { version = "1.5", optional = true }
 ogg = { version = "0.9", optional = true }
 gilrs = { version = "0.11", optional = true }
 
+# Unix-only
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.28", features = ["signal", "process"] }
+
 # Windows-only
 [target.'cfg(windows)'.dependencies]
 jarvis-vr = { path = "../jarvis-vr" }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+async-trait = "0.1"

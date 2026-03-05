@@ -8,7 +8,6 @@ pub struct AudioDevice {
     pub is_default: bool,
 }
 
-#[tauri::command]
 pub fn get_input_devices() -> Result<Vec<AudioDevice>, String> {
     let host = cpal::default_host();
     let default_input = host.default_input_device();
@@ -33,7 +32,6 @@ pub fn get_input_devices() -> Result<Vec<AudioDevice>, String> {
     Ok(devices)
 }
 
-#[tauri::command]
 pub fn get_output_devices() -> Result<Vec<AudioDevice>, String> {
     let host = cpal::default_host();
     let default_output = host.default_output_device();

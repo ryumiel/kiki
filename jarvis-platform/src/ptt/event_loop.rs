@@ -29,7 +29,7 @@ use session::PttMutableState;
 
 use super::{PttEvent, PttHandler, PttTxSlot};
 
-pub(crate) struct PttEventLoopContext {
+pub struct PttEventLoopContext {
     pub ptt_handler: Arc<PttHandler>,
     pub bridge_client: Arc<TokioMutex<BridgeClient>>,
     pub audio_capture: Arc<dyn AudioSource>,
@@ -44,7 +44,7 @@ pub(crate) struct PttEventLoopContext {
     pub overlay_tx: broadcast::Sender<OverlayPayload>,
 }
 
-pub(crate) async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
+pub async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
     let ptt_events = ctx.ptt_handler.get_event_rx();
     let dispatcher = PttDispatcher::new(ctx.core_runtime.clone(), ctx.world_model.clone(), "cli");
     let mut state = PttMutableState::default();

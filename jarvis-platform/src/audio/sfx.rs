@@ -171,7 +171,7 @@ mod tests {
 
     fn sfx_dir() -> PathBuf {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        manifest_dir.join("../../sound_effect_source")
+        manifest_dir.join("../sound_effect_source")
     }
 
     #[test]
