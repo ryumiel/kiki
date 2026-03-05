@@ -115,12 +115,22 @@ Design analysis: [`../design/ux-improvement-report.md`](../design/ux-improvement
 - **Phase 1B — Persistence & UX Polish** *(complete)*: Backend session event log (stub), save standardization, error toasts, connection retry
 - **Phase 2 — VR Overlay Polish** *(complete)*: Wire style overrides, flight-phase DND, widget animations, overlay profiles, urgency-based opacity, overlay health check
 - **Phase 3 — VR Overlay Expansion** *(complete)*: Audio earcons (3 opus assets), VR accessibility (shape coding + angular font sizing), FOV zone visualizer (16:9 viewport), WidgetRenderer trait (open-closed extensibility)
-- **Phase 4 — Desktop Reorganization**: Sidebar grouping, launch readiness home screen, unified session timeline, callability panel
-- **Phase 5 — Long-Term Architecture**: Headless core mode, multi-consumer SHM, onboarding wizard
+- **Phase 4 — Desktop Reorganization** *(complete)*: Sidebar grouping, launch readiness home screen, unified session timeline, callability panel
+- **Phase 5 — Long-Term Architecture** *(5.1 complete)*: Headless core mode ([ADR-005](../arch/adr-005-headless-core-mode.md)), multi-consumer SHM, onboarding wizard
 
 ---
 
 ## Recently Completed
+
+### Phase 5.1: Headless Core Mode — Complete
+
+Extracted runtime services from `launcher` into `jarvis-platform` crate with feature-gated
+hardware dependencies. Created `jarvis-headless` binary for full flight assistant without
+desktop UI. Key deliverables: `RuntimeEventBus` trait, `VrSettingsCompat` cross-platform type,
+`NullAudioCapture`/`NullAudioMixer` null implementations, thin Tauri command wrappers.
+
+See [ADR-005](../arch/adr-005-headless-core-mode.md) and
+[ux-overhaul.md Phase 5.1](ux-overhaul.md#51-headless-core-mode-complete).
 
 ### Audio Pipeline Hardening — Complete
 

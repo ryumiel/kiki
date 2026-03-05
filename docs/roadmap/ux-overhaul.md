@@ -1,7 +1,7 @@
 # UX Overhaul Roadmap
 
 > **Date:** 2026-03-05
-> **Status:** In Progress (Phases 0, 1A, 1B, 2, 3, 4 complete)
+> **Status:** In Progress (Phases 0, 1A, 1B, 2, 3, 4, 5.1 complete)
 > **Target:** VR-first experience; architecture before features
 > **Source:** [ux-improvement-report.md](../design/ux-improvement-report.md),
 > [ux-improvement-report-addendum.md](../design/ux-improvement-report-addendum.md)
@@ -32,7 +32,7 @@
 | 2 | VR Overlay Polish | Style overrides, DND, animations, profiles | Medium-Large | **Complete** |
 | 3 | VR Overlay Expansion | Audio earcons, accessibility, widget extensibility | Medium-Large | **Complete** |
 | 4 | Desktop Reorganization | Sidebar, launch readiness, timeline | Medium | **Complete** |
-| 5 | Long-Term Architecture | Headless core, multi-consumer SHM | Large | Phase 2 |
+| 5 | Long-Term Architecture | Headless core, multi-consumer SHM | Large | 5.1 Complete |
 
 Phase 1A and 1B can run in parallel. Phases 2 and 4 can run in parallel after Phase 1A.
 Phase 2.1 and 2.3 only depend on Phase 0 (not Phase 1) and can start early for quick VR wins.
@@ -482,16 +482,21 @@ commands, blocked commands with reasons, and cooldown timers.
 >
 > **Effort:** Large | **Impact:** Medium (unlocks future)
 
-### 5.1 Headless Core Mode
+### 5.1 Headless Core Mode (Complete)
 
 Separate "running the flight assistant" from "displaying the UI." A pilot in VR-only mode
 should not need the desktop window.
 
-- **Work:** Add `--headless` flag to CLI binary. Core exposes its existing WebSocket API.
-  Tauri shell connects to running core if available, or embeds in-process otherwise.
-  `CoreRuntime::start_with_runtime()` already spawns all subsystems without requiring
-  `AppHandle` — the `run()` function is essentially a headless entry point already
-- **Acceptance:** `jarvis --headless` runs core + VR overlay without a desktop window
+- **Work:** Extracted runtime services (audio, PTT, bridge, settings, supervisor, wiring) from
+  the `launcher` crate into a new `jarvis-platform` crate with feature-gated hardware
+  dependencies (`audio-hardware`, `gamepad`). Created a separate `jarvis-headless` crate for
+  the headless binary, avoiding a Cargo dependency cycle. `RuntimeEventBus` trait with unified
+  `RuntimeEvent` enum provides headless observability via `LoggingEventBus`. `VrSettingsCompat`
+  gives stable cross-platform type shape. See [ADR-005](../arch/adr-005-headless-core-mode.md)
+- **Acceptance:** `jarvis-headless` runs core + audio + PTT + speech + VR overlay without a
+  desktop window. `cargo check -p jarvis-platform --no-default-features` compiles without
+  native C libraries. `naval-aviation-core` has zero new dependencies
+- **Completed:** 2026-03-06
 
 ### 5.2 Multi-Consumer SHM
 
