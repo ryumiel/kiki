@@ -29,7 +29,7 @@ test.describe('Debug Overlay Crash Regression', () => {
 
   test('navigating to Comms & Transcripts does not crash', async ({ tauriPage }) => {
     await tauriPage.getByRole('button', { name: 'Comms & Transcripts' }).click();
-    await expect(tauriPage.getByRole('heading', { name: 'Jarvis Message Log' })).toBeVisible({ timeout: 5000 });
+    await expect(tauriPage.getByRole('heading', { name: 'Kiki Message Log' })).toBeVisible({ timeout: 5000 });
   });
 
   test('full tab navigation cycle without crash', async ({ tauriPage }) => {

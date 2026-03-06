@@ -1,21 +1,21 @@
 --[=[
-    Jarvis Export - DCS Telemetry Export Script
-    
+    Kiki Export - DCS Telemetry Export Script
+
     PURPOSE:
-    Sends real-time flight telemetry from DCS World to the Jarvis Core via TCP.
+    Sends real-time flight telemetry from DCS World to the Kiki Core via TCP.
     Uses wall-clock throttling (socket.gettime) for stable 10Hz regardless of FPS.
     Supports MP-aware capability gating for ownship-restricted APIs.
     
     INSTALLATION:
-    1. Copy this file to: <DCS Saved Games>\Scripts\JarvisExport.lua
+    1. Copy this file to: <DCS Saved Games>\Scripts\KikiExport.lua
     2. Add to your Scripts/Export.lua:
-    
+
        local lfs = require('lfs')
-       dofile(lfs.writedir() .. [[Scripts\JarvisExport.lua]])
-    
+       dofile(lfs.writedir() .. [[Scripts\KikiExport.lua]])
+
     PROTOCOL:
-    - Listens on :44100 (Jarvis Core DCS Lua adapter connects to this server)
-    - Accepts connection from 127.0.0.1:44100 (Jarvis Core DCS Lua adapter)
+    - Listens on :44100 (Kiki Core DCS Lua adapter connects to this server)
+    - Accepts connection from 127.0.0.1:44100 (Kiki Core DCS Lua adapter)
     - Sends hello handshake on accept: {"type":"hello","version":"1.0.0","source":"dcs_export"}
     - Sends telemetry every ~100ms (10Hz): {"type":"telemetry","payload":{...}}
     
@@ -139,7 +139,7 @@ local JSON = (function()
     return json
 end)()
 
-local jarvis = {
+local kiki = {
     host = "127.0.0.1",
     port = 44100,
     server = nil,
@@ -167,9 +167,9 @@ local function checkCapabilities()
     end
 end
 
-local function jarvisLog(level, message)
+local function kikiLog(level, message)
     if log and log.write then
-        log.write("JARVIS_EXPORT", level, message)
+        log.write("KIKI_EXPORT", level, message)
     end
 end
 
@@ -183,63 +183,63 @@ local function jsonEncode(data)
     return nil, "JSON encode failed"
 end
 
-function jarvis.send(msg)
-    if not jarvis.connected or not jarvis.client then
+function kiki.send(msg)
+    if not kiki.connected or not kiki.client then
         return false, "Not connected"
     end
 
     local json, err = jsonEncode(msg)
     if not json then
-        jarvisLog(log.WARNING, "JSON encode failed: " .. tostring(err))
+        kikiLog(log.WARNING, "JSON encode failed: " .. tostring(err))
         return false, err
     end
 
-    local ok, sendErr = jarvis.client:send(json .. "\n")
+    local ok, sendErr = kiki.client:send(json .. "\n")
     if not ok then
-        jarvisLog(log.WARNING, "Send failed: " .. tostring(sendErr))
-        jarvis.client:close()
-        jarvis.client = nil
-        jarvis.connected = false
+        kikiLog(log.WARNING, "Send failed: " .. tostring(sendErr))
+        kiki.client:close()
+        kiki.client = nil
+        kiki.connected = false
         return false, sendErr
     end
 
     return true
 end
 
-function jarvis.startServer()
-    jarvis.server = socket.tcp()
+function kiki.startServer()
+    kiki.server = socket.tcp()
 
-    local ok, err = jarvis.server:bind("*", jarvis.port)
+    local ok, err = kiki.server:bind("*", kiki.port)
     if not ok then
-        jarvisLog(log.ERROR, "Failed to bind port " .. jarvis.port .. ": " .. tostring(err))
-        jarvis.server:close()
-        jarvis.server = nil
+        kikiLog(log.ERROR, "Failed to bind port " .. kiki.port .. ": " .. tostring(err))
+        kiki.server:close()
+        kiki.server = nil
         return false
     end
 
-    ok, err = jarvis.server:listen(1)
+    ok, err = kiki.server:listen(1)
     if not ok then
-        jarvisLog(log.ERROR, "Failed to listen on port " .. jarvis.port .. ": " .. tostring(err))
-        jarvis.server:close()
-        jarvis.server = nil
+        kikiLog(log.ERROR, "Failed to listen on port " .. kiki.port .. ": " .. tostring(err))
+        kiki.server:close()
+        kiki.server = nil
         return false
     end
 
-    jarvis.server:settimeout(0)
-    jarvisLog(log.INFO, "JarvisExport TCP server listening on port " .. jarvis.port)
+    kiki.server:settimeout(0)
+    kikiLog(log.INFO, "KikiExport TCP server listening on port " .. kiki.port)
     return true
 end
 
-function jarvis.disconnect()
-    if jarvis.client then
-        jarvis.client:close()
-        jarvis.client = nil
+function kiki.disconnect()
+    if kiki.client then
+        kiki.client:close()
+        kiki.client = nil
     end
-    jarvis.connected = false
-    jarvisLog(log.INFO, "Disconnected from Jarvis Core")
+    kiki.connected = false
+    kikiLog(log.INFO, "Disconnected from Kiki Core")
 end
 
-function jarvis.sendTelemetry()
+function kiki.sendTelemetry()
     local ias_ms = LoGetIndicatedAirSpeed()
     local vs_ms = LoGetVerticalVelocity()
     local mach = LoGetMachNumber()
@@ -347,25 +347,25 @@ function jarvis.sendTelemetry()
         end
     end
 
-    return jarvis.send({ type = "telemetry", payload = payload })
+    return kiki.send({ type = "telemetry", payload = payload })
 end
 
 function LuaExportAfterNextFrame()
     -- Always try accept — handles initial connect AND reconnect after Core restart
-    if jarvis.server then
-        local newclient = jarvis.server:accept()
+    if kiki.server then
+        local newclient = kiki.server:accept()
         if newclient then
             -- Close any old client
-            if jarvis.client then
-                jarvis.client:close()
+            if kiki.client then
+                kiki.client:close()
             end
-            jarvis.client = newclient
-            jarvis.client:settimeout(0)
-            jarvis.connected = true
-            jarvisLog(log.INFO, "Client connected to JarvisExport server")
+            kiki.client = newclient
+            kiki.client:settimeout(0)
+            kiki.connected = true
+            kikiLog(log.INFO, "Client connected to KikiExport server")
 
             -- Send hello handshake
-            jarvis.send({
+            kiki.send({
                 type = "hello",
                 version = "1.0.0",
                 source = "dcs_export"
@@ -373,7 +373,7 @@ function LuaExportAfterNextFrame()
         end
     end
 
-    if not jarvis.connected then return end
+    if not kiki.connected then return end
 
     local now = socket.gettime()
     if now - last_send_time < SEND_INTERVAL_S then return end
@@ -381,24 +381,24 @@ function LuaExportAfterNextFrame()
 
     if mp_caps.ownship == nil then checkCapabilities() end
 
-    local ok, err = jarvis.sendTelemetry()
+    local ok, err = kiki.sendTelemetry()
     if not ok then
-        jarvisLog(log.WARNING, "Telemetry send failed: " .. tostring(err))
+        kikiLog(log.WARNING, "Telemetry send failed: " .. tostring(err))
     end
 end
 
 function LuaExportStop()
-    if jarvis.client then
-        jarvis.client:close()
-        jarvis.client = nil
+    if kiki.client then
+        kiki.client:close()
+        kiki.client = nil
     end
-    if jarvis.server then
-        jarvis.server:close()
-        jarvis.server = nil
+    if kiki.server then
+        kiki.server:close()
+        kiki.server = nil
     end
-    jarvis.connected = false
-    jarvisLog(log.INFO, "JarvisExport stopped")
+    kiki.connected = false
+    kikiLog(log.INFO, "KikiExport stopped")
 end
 
 -- Start server on load
-jarvis.startServer()
+kiki.startServer()

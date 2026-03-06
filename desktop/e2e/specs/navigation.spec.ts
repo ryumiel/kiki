@@ -12,7 +12,7 @@ async function expandMonitorSection(tauriPage: import('@playwright/test').Page) 
   }
 }
 
-test.describe('Jarvis Launcher - Tab Navigation', () => {
+test.describe('Kiki Launcher - Tab Navigation', () => {
   test('should navigate to Launch Readiness tab', async ({ tauriPage }) => {
     const launchTab = tauriPage.locator('.sidebar-nav button', { hasText: 'Launch Readiness' });
     await launchTab.click();
@@ -44,7 +44,7 @@ test.describe('Jarvis Launcher - Tab Navigation', () => {
     const commsButton = tauriPage.getByRole('button', { name: 'Comms & Transcripts' });
     await commsButton.click();
 
-    const logHeader = tauriPage.locator('h2', { hasText: 'Jarvis Message Log' });
+    const logHeader = tauriPage.locator('h2', { hasText: 'Kiki Message Log' });
     await expect(logHeader).toBeVisible();
 
     await expect(commsButton).toHaveClass(/active/);

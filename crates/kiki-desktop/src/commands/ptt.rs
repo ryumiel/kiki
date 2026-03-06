@@ -69,7 +69,7 @@ pub async fn get_ptt_slot_info(state: State<'_, AppState>) -> Result<Vec<PttSlot
             radio_name: None,
             frequency_mhz: None,
             recipients: vec![SlotRecipient {
-                callsign: "Jarvis".to_string(),
+                callsign: "Kiki".to_string(),
                 category: "System".to_string(),
             }],
         },

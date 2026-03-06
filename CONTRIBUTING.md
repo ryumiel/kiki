@@ -1,4 +1,4 @@
-# Contributing to Jarvis
+# Contributing to Kiki
 
 Thank you for contributing! This project follows the AFDS v1 governance rules.
 

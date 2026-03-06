@@ -4,8 +4,8 @@
  * xAI sends 4 events per voice interaction:
  *   1. delta  (pilot, partial)   — is_final=false
  *   2. completed (pilot, final)  — is_final=true
- *   3. delta  (jarvis, partial)  — is_final=false
- *   4. done   (jarvis, final)    — is_final=true
+ *   3. delta  (kiki, partial)  — is_final=false
+ *   4. done   (kiki, final)    — is_final=true
  *
  * Delta → find last non-final for same speaker, replace text (or append new).
  * Final → find last non-final for same speaker, replace + mark final (or append new).
@@ -14,7 +14,7 @@
 export interface LogMessage {
   id: number;
   timestamp: number;
-  speaker: "Pilot" | "Jarvis" | "System";
+  speaker: "Pilot" | "Kiki" | "System";
   text: string;
   isFinal: boolean;
   isStatus?: boolean;

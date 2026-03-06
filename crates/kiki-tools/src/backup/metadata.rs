@@ -82,7 +82,7 @@ mod tests {
     fn setup_test_dir(name: &str) -> PathBuf {
         let mut path = std::env::temp_dir();
         path.push(format!(
-            "jarvis_test_{}_{}",
+            "kiki_test_{}_{}",
             name,
             SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

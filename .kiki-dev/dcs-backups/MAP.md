@@ -5,7 +5,7 @@ Versioned backups of DCS World Lua sources, managed by the `dcs-backup` CLI (`ca
 ## Directory Structure
 
 ```
-.jarvis-dev/dcs-backups/
+.kiki-dev/dcs-backups/
 ├── MAP.md                              # This file
 ├── .lock                               # Lockfile (auto-managed, prevents concurrent ops)
 └── {version}_{branch}/                 # e.g. 2.9.24.20232_openbeta
@@ -68,7 +68,7 @@ Versioned backups of DCS World Lua sources, managed by the `dcs-backup` CLI (`ca
 - `source_type`: `"dcs-scripts"` | `"saved-games"` | `"f14-module"` (empty string in legacy backups)
 - `state`: `"original"` / `"patched"` for DCS Scripts; `"snapshot"` for Saved Games and F-14
 
-## Key F-14 Files for Jarvis
+## Key F-14 Files for Kiki
 
 | File | Purpose |
 |------|---------|

@@ -143,7 +143,7 @@ async fn test_command_capture_aicomms() {
         selectrecipient: "Batumi Tower".to_string(),
         insert: true,
         parameters: vec![],
-        client: "JARVIS".to_string(),
+        client: "KIKI".to_string(),
     };
     let json = serde_json::to_vec(&cmd).expect("Failed to serialize command");
     sender_socket
@@ -176,7 +176,7 @@ async fn test_command_capture_aicomms() {
             assert_eq!(*selectunit, 16777472);
             assert_eq!(selectrecipient, "Batumi Tower");
             assert!(*insert);
-            assert_eq!(client, "JARVIS");
+            assert_eq!(client, "KIKI");
         }
         _ => panic!("Expected AiComms command, got {:?}", received[0]),
     }

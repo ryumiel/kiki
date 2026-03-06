@@ -12,7 +12,7 @@ echo "original content" > "$DCS_ROOT/Scripts/test.lua"
 echo "-- Original DCS file" > "$DCS_ROOT/Scripts/UI/RadioCommandDialogPanel/RadioCommandDialogsPanel.lua"
 
 # Build the tool
-cargo build -p jarvis-utils --bin dcs-backup
+cargo build -p kiki-utils --bin dcs-backup
 
 DCS_BACKUP="./target/debug/dcs-backup"
 

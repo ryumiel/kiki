@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Toggles the Jarvis VR Overlay OpenXR layer between enabled and disabled states.
+    Toggles the Kiki VR Overlay OpenXR layer between enabled and disabled states.
 
 .DESCRIPTION
     This script:
@@ -27,9 +27,9 @@ param(
 )
 
 # Configuration
-$installPath = "$env:ProgramFiles\JarvisVROverlay"
+$installPath = "$env:ProgramFiles\KikiVROverlay"
 $registryPath = "HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"
-$manifestPath = "$installPath\JarvisVROverlay.json"
+$manifestPath = "$installPath\KikiVROverlay.json"
 
 # Verify admin privileges
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)

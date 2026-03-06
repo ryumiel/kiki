@@ -85,7 +85,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
   - `mixer.rs` — Lane-based mixing (agent, sfx, system)
   - `sfx.rs` — Sound effect playback + resampling
 
-- **`bridge.rs`** — Re-export shim for `jarvis_platform::bridge` (WebSocket client)
+- **`bridge.rs`** — Re-export shim for `kiki_platform::bridge` (WebSocket client)
 
 - **`commands/`** — Tauri command handlers extracted by domain
   - `audio.rs` — Audio capture/playback commands
@@ -101,7 +101,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
   - `handler.rs` — Joystick button → PTT event production
   - `joystick.rs` — gilrs joystick listener (dedicated thread)
   - `event_loop_tests.rs` — Integration tests for PTT event loop
-  - See [`jarvis-platform/src/ptt/`](../../jarvis-platform/src/ptt/) for implementation
+  - See [`kiki-runtime/src/ptt/`](../../kiki-runtime/src/ptt/) for implementation
 
 - **`overlay_bridge.rs`** — Helper for emitting overlay messages to frontend
 
@@ -125,8 +125,8 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 
 - `tauri` (v2) — Desktop app framework, IPC
 - `naval_aviation_core` — `CoreRuntime`, `SpeechHandle`, `PttDispatcher`, `WorldModel`, `IntentCatalog`, `GrammarManager`
-- `jarvis-vr` — VR overlay (Windows, !Send COM types)
-- `jarvis-utils` — DCS installation detection
+- `kiki-vr` — VR overlay (Windows, !Send COM types)
+- `kiki-utils` — DCS installation detection
 - `gilrs` — Joystick input
 - `cpal` — Audio device enumeration and capture/playback streams
 - `tokio` — Async runtime
@@ -159,7 +159,7 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 
 ## Related Documentation
 
-- [`jarvis-platform/src/bridge/`](../../jarvis-platform/src/bridge/) (bridge implementation)
-- [`jarvis-platform/src/ptt/`](../../jarvis-platform/src/ptt/) (PTT implementation)
+- [`kiki-runtime/src/bridge/`](../../kiki-runtime/src/bridge/) (bridge implementation)
+- [`kiki-runtime/src/ptt/`](../../kiki-runtime/src/ptt/) (PTT implementation)
 - [Speech Pipeline](../../kiki-speech/README.md)
 - [Architecture Overview](../../docs/arch/overview.md)

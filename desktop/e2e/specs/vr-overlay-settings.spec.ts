@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures';
 
-test.describe('Jarvis Launcher - VR Overlay Settings', () => {
+test.describe('Kiki Launcher - VR Overlay Settings', () => {
   
   test.beforeEach(async ({ tauriPage }) => {
     // Navigation: Settings -> VR Overlay

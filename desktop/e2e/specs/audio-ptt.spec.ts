@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures';
 
-test.describe('Jarvis Launcher - Audio & PTT', () => {
+test.describe('Kiki Launcher - Audio & PTT', () => {
   test.beforeEach(async ({ tauriPage }) => {
     const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();

@@ -15,7 +15,7 @@ mod producer_consumer_roundtrip {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let tid = std::thread::current().id();
-        format!("Local\\JarvisIntegTest_{id}_{tid:?}")
+        format!("Local\\KikiIntegTest_{id}_{tid:?}")
     }
 
     #[test]

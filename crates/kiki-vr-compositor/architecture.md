@@ -8,14 +8,14 @@ High-level goal: publish the latest VR overlay visual state as **(atlas pixels +
 OverlayPayload (Core event)
   │
   ▼
-jarvis-vr VrBridge (jarvis-vr/src/vr_bridge.rs)
+kiki-vr VrBridge (kiki-vr/src/vr_bridge.rs)
   │  - fetch current VrSettings (zones, themes)
   │  - resolve widget -> ZoneConfig
   │  - compute layouts using zone_layout.rs
   │  - apply theme from theme.rs
   │  - render widget -> atlas
   ▼
-Windows named shared memory (Local\JarvisVROverlay)
+Windows named shared memory (Local\KikiVROverlay)
   │  - triple-buffered atlas slot
   │  - triple-buffered layout slot
   ▼
@@ -29,9 +29,9 @@ Consumers
 
 The Preview binary supports three modes:
 
-- **SHM consumer** (default): reads live data from `Local\JarvisVROverlay` published by VrBridge.
+- **SHM consumer** (default): reads live data from `Local\KikiVROverlay` published by VrBridge.
 - **Standalone** (`--standalone`): builds a local atlas with sample data, no SHM dependency.
-- **Config preview** (`--config-preview --config <path>`): loads saved `settings.json`, renders realistic mock content using the real widget pipeline (DirectWrite/Direct2D), writes to a separate SHM segment (`Local\JarvisVROverlayConfigPreview`), then consumes it in the same process. The producer is kept alive for the window lifetime. This mode never conflicts with a live VrBridge session.
+- **Config preview** (`--config-preview --config <path>`): loads saved `settings.json`, renders realistic mock content using the real widget pipeline (DirectWrite/Direct2D), writes to a separate SHM segment (`Local\KikiVROverlayConfigPreview`), then consumes it in the same process. The producer is kept alive for the window lifetime. This mode never conflicts with a live VrBridge session.
 
 ## Shared Memory Protocol
 

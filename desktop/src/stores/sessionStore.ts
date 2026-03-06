@@ -103,18 +103,18 @@ export const useSessionStore = create<SessionState>((set) => ({
             updated.push({
               id: getNextMsgId(),
               timestamp: Date.now(),
-              speaker: "Jarvis",
+              speaker: "Kiki",
               text: "Thinking...",
               isFinal: false,
               isStatus: true,
             });
           } else if (agentStatus === "responding") {
             const currentLast = updated[updated.length - 1];
-            if (!currentLast || currentLast.speaker !== "Jarvis" || currentLast.isStatus) {
+            if (!currentLast || currentLast.speaker !== "Kiki" || currentLast.isStatus) {
               updated.push({
                 id: getNextMsgId(),
                 timestamp: Date.now(),
-                speaker: "Jarvis",
+                speaker: "Kiki",
                 text: "Responding...",
                 isFinal: false,
                 isStatus: true,

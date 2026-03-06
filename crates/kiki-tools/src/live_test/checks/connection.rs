@@ -29,7 +29,7 @@ impl ConnectionCheck {
             .map_err(|e| format!("Failed to bind command socket: {}", e))?;
 
         let cmd = VaicomCommand::RequestUpdate {
-            client: "JARVIS".to_string(),
+            client: "KIKI".to_string(),
             debug: false,
         };
         let json = serde_json::to_vec(&cmd)

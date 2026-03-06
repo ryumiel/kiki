@@ -13,15 +13,15 @@ export interface AppPaths {
 }
 
 export function resolveAppPaths(): AppPaths {
-  const customRoot = process.env.JARVIS_DATA_DIR?.trim();
+  const customRoot = process.env.KIKI_DATA_DIR?.trim();
   if (customRoot) {
     return fromRoot(customRoot, "custom");
   }
 
-  if (process.env.JARVIS_DEV === "1") {
+  if (process.env.KIKI_DEV === "1") {
     const repoRoot = findRepoRoot(__dirname);
     if (repoRoot) {
-      const devRoot = path.join(repoRoot, ".jarvis-dev");
+      const devRoot = path.join(repoRoot, ".kiki-dev");
       return fromRoot(devRoot, "dev");
     }
   }
@@ -101,14 +101,14 @@ function findRepoRoot(startDir: string): string | null {
 function getInstalledRoot(): string {
   if (process.platform === "win32") {
     const appData = process.env.APPDATA || ".";
-    return path.join(appData, "Jarvis");
+    return path.join(appData, "Kiki");
   }
 
   const xdgDataHome = process.env.XDG_DATA_HOME?.trim();
   if (xdgDataHome) {
-    return path.join(xdgDataHome, "jarvis");
+    return path.join(xdgDataHome, "kiki");
   }
 
   const home = process.env.HOME || os.homedir();
-  return path.join(home, ".local", "share", "jarvis");
+  return path.join(home, ".local", "share", "kiki");
 }

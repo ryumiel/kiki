@@ -8,7 +8,7 @@
 # After running, check for state chunks on port 33492 or use listen-vaicom-33492.ps1
 
 $udp = New-Object System.Net.Sockets.UdpClient
-$msg = '{"type":"mission.player.requestupdate","client":"JARVIS-TEST"}'
+$msg = '{"type":"mission.player.requestupdate","client":"KIKI-TEST"}'
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($msg)
 
 try {

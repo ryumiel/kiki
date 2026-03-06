@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn test_replay_from_captured_data() {
-        let test_path = "D:/workspace/jarvis/test-data/dcs-bios/dcsbios_data.json";
+        let test_path = "D:/workspace/kiki/test-data/dcs-bios/dcsbios_data.json";
         if !Path::new(test_path).exists() {
             println!("Skipping test: {} not found", test_path);
             return;

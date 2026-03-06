@@ -19,7 +19,7 @@ Write-Host "Sending directly to $Address`:$Port (bypassing Export.lua relay)"
 Write-Host ""
 
 $udpClient = New-Object System.Net.Sockets.UdpClient
-$message = '{"type":"mission.player.requestupdate","client":"JARVIS-DIRECT"}'
+$message = '{"type":"mission.player.requestupdate","client":"KIKI-DIRECT"}'
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
 
 Write-Host "Sending: $message" -ForegroundColor Yellow
@@ -36,7 +36,7 @@ $udpClient.Close()
 Write-Host ""
 Write-Host "If RadioCommandDialogsPanel receives this (with debug logging), you'll see in dcs.log:" -ForegroundColor Cyan
 Write-Host "  [VAICOM-DEBUG] RemoteInputs RECEIVED: ..."
-Write-Host "  [VAICOM-DEBUG] Message type=mission.player.requestupdate client=JARVIS-DIRECT"
+Write-Host "  [VAICOM-DEBUG] Message type=mission.player.requestupdate client=KIKI-DIRECT"
 Write-Host ""
 Write-Host "Check with:" -ForegroundColor Yellow
 Write-Host '  Get-Content "$env:USERPROFILE\Saved Games\DCS.openbeta\Logs\dcs.log" -Tail 50 | Select-String "VAICOM"'

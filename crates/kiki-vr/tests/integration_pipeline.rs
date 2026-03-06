@@ -119,7 +119,7 @@ fn get_layout(captured: &Arc<Mutex<Option<LayoutDescriptor>>>) -> LayoutDescript
 fn test_subtitle_payload_produces_layout_with_one_widget() {
     let (mut bridge, captured) = make_test_bridge();
 
-    bridge.update(subtitle_payload("Tower, Jarvis 101, request landing"));
+    bridge.update(subtitle_payload("Tower, Kiki 101, request landing"));
 
     let layout = get_layout(&captured);
     assert_eq!(
@@ -170,7 +170,7 @@ fn test_multiple_payloads_produce_multi_widget_layout() {
     // Subtitle zone: max_stack=1 (default), dismiss_ms=5000 (sticky for test)
     // Comms zone:    max_stack=2 (default)
     // Checklist zone: max_stack=1 (default)
-    bridge.update(subtitle_payload("Jarvis 101, cleared to land"));
+    bridge.update(subtitle_payload("Kiki 101, cleared to land"));
     bridge.update(comms_payload("Tower", "COMMS.ATC_REQUEST_LANDING"));
     bridge.update(checklist_payload("Startup"));
 

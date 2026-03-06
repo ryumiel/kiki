@@ -12,8 +12,8 @@
 #include <cstdio>
 #include <cstring>
 
-static constexpr const wchar_t* TEST_SHM_NAME = L"Local\\JarvisVROverlayTest";
-static constexpr const char* TEST_SHM_NAME_NARROW = "Local\\JarvisVROverlayTest";
+static constexpr const wchar_t* TEST_SHM_NAME = L"Local\\KikiVROverlayTest";
+static constexpr const char* TEST_SHM_NAME_NARROW = "Local\\KikiVROverlayTest";
 
 static uint64_t now_ms() {
   auto now = std::chrono::system_clock::now();
@@ -70,7 +70,7 @@ static void test_open_nonexistent() {
   std::printf("  test_open_nonexistent... ");
 
   ShmReader reader;
-  bool opened = reader.open("Local\\JarvisVROverlayNonExistent_12345");
+  bool opened = reader.open("Local\\KikiVROverlayNonExistent_12345");
   assert(!opened && "Should fail to open non-existent SHM");
   assert(!reader.is_open());
 
@@ -234,7 +234,7 @@ static void test_bad_magic_rejected() {
   // Create SHM with bad magic
   HANDLE hMapFile = CreateFileMappingW(
       INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
-      0, sizeof(ShmBlock), L"Local\\JarvisVROverlayBadMagic");
+      0, sizeof(ShmBlock), L"Local\\KikiVROverlayBadMagic");
   assert(hMapFile != nullptr);
 
   auto* block = static_cast<ShmBlock*>(
@@ -245,7 +245,7 @@ static void test_bad_magic_rejected() {
   block->header.version = SHM_VERSION;
 
   ShmReader reader;
-  bool opened = reader.open("Local\\JarvisVROverlayBadMagic");
+  bool opened = reader.open("Local\\KikiVROverlayBadMagic");
   assert(!opened && "Bad magic should be rejected");
   assert(!reader.is_open());
 

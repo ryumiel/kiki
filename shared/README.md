@@ -1,6 +1,6 @@
 # Shared Contracts & Data
 
-Authoritative JSON schemas and static definitions for the Jarvis IPC protocol.
+Authoritative JSON schemas and static definitions for the Kiki IPC protocol.
 
 ## Purpose
 The `shared` module acts as the Single Source of Truth (SSoT) for cross-service 

@@ -16,9 +16,9 @@ describe("AppPaths resolution", () => {
     process.env = { ...originalEnv };
   });
 
-  it("Tier 1: JARVIS_DATA_DIR overrides all other detection", () => {
-    const customRoot = path.join(os.tmpdir(), "jarvis-custom-test");
-    process.env.JARVIS_DATA_DIR = customRoot;
+  it("Tier 1: KIKI_DATA_DIR overrides all other detection", () => {
+    const customRoot = path.join(os.tmpdir(), "kiki-custom-test");
+    process.env.KIKI_DATA_DIR = customRoot;
 
     const paths = resolveAppPaths();
 
@@ -30,21 +30,21 @@ describe("AppPaths resolution", () => {
     expect(paths.runtime).toBe(path.join(customRoot, "runtime"));
   });
 
-  it("Tier 2: JARVIS_DEV=1 walks up to find package.json and uses .jarvis-dev", () => {
-    delete process.env.JARVIS_DATA_DIR;
-    process.env.JARVIS_DEV = "1";
+  it("Tier 2: KIKI_DEV=1 walks up to find package.json and uses .kiki-dev", () => {
+    delete process.env.KIKI_DATA_DIR;
+    process.env.KIKI_DEV = "1";
 
     const paths = resolveAppPaths();
 
     expect(paths.mode).toBe("dev");
-    expect(paths.root).toContain(".jarvis-dev");
+    expect(paths.root).toContain(".kiki-dev");
     // Should find repo root by walking up from __dirname
     expect(fs.existsSync(path.join(paths.root, "..", "package.json"))).toBe(true);
   });
 
   it("Tier 3: Fallback to platform-specific installed root (Windows)", () => {
-    delete process.env.JARVIS_DATA_DIR;
-    delete process.env.JARVIS_DEV;
+    delete process.env.KIKI_DATA_DIR;
+    delete process.env.KIKI_DEV;
 
     // Mock Windows platform
     const originalPlatform = process.platform;
@@ -54,7 +54,7 @@ describe("AppPaths resolution", () => {
 
     expect(paths.mode).toBe("installed");
     if (process.env.APPDATA) {
-      expect(paths.root).toBe(path.join(process.env.APPDATA, "Jarvis"));
+      expect(paths.root).toBe(path.join(process.env.APPDATA, "Kiki"));
     }
 
     // Restore platform
@@ -62,8 +62,8 @@ describe("AppPaths resolution", () => {
   });
 
   it("Tier 3: Fallback to XDG_DATA_HOME on Unix", () => {
-    delete process.env.JARVIS_DATA_DIR;
-    delete process.env.JARVIS_DEV;
+    delete process.env.KIKI_DATA_DIR;
+    delete process.env.KIKI_DEV;
 
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "linux" });
@@ -74,14 +74,14 @@ describe("AppPaths resolution", () => {
     const paths = resolveAppPaths();
 
     expect(paths.mode).toBe("installed");
-    expect(paths.root).toBe(path.join(xdgDataHome, "jarvis"));
+    expect(paths.root).toBe(path.join(xdgDataHome, "kiki"));
 
     Object.defineProperty(process, "platform", { value: originalPlatform });
   });
 
-  it("Tier 3: Fallback to HOME/.local/share/jarvis on Unix when XDG_DATA_HOME not set", () => {
-    delete process.env.JARVIS_DATA_DIR;
-    delete process.env.JARVIS_DEV;
+  it("Tier 3: Fallback to HOME/.local/share/kiki on Unix when XDG_DATA_HOME not set", () => {
+    delete process.env.KIKI_DATA_DIR;
+    delete process.env.KIKI_DEV;
     delete process.env.XDG_DATA_HOME;
 
     const originalPlatform = process.platform;
@@ -91,13 +91,13 @@ describe("AppPaths resolution", () => {
     const paths = resolveAppPaths();
 
     expect(paths.mode).toBe("installed");
-    expect(paths.root).toBe(path.join(homeDir, ".local", "share", "jarvis"));
+    expect(paths.root).toBe(path.join(homeDir, ".local", "share", "kiki"));
 
     Object.defineProperty(process, "platform", { value: originalPlatform });
   });
 
   it("ensureDirs creates all subdirectories", () => {
-    const testRoot = path.join(os.tmpdir(), "jarvis-ensure-test-" + Date.now());
+    const testRoot = path.join(os.tmpdir(), "kiki-ensure-test-" + Date.now());
     const paths: AppPaths = {
       root: testRoot,
       config: path.join(testRoot, "config"),
@@ -120,7 +120,7 @@ describe("AppPaths resolution", () => {
   });
 
   it("loadApiKeyFromEnvFile loads only XAI_API_KEY from config/.env", () => {
-    const testRoot = path.join(os.tmpdir(), "jarvis-env-test-" + Date.now());
+    const testRoot = path.join(os.tmpdir(), "kiki-env-test-" + Date.now());
     const configDir = path.join(testRoot, "config");
     fs.mkdirSync(configDir, { recursive: true });
 

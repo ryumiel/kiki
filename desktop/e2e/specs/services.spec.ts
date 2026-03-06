@@ -12,7 +12,7 @@ async function expandMonitorSection(tauriPage: import('@playwright/test').Page) 
   }
 }
 
-test.describe('Jarvis Launcher - Services Control', () => {
+test.describe('Kiki Launcher - Services Control', () => {
   test.beforeEach(async ({ tauriPage }) => {
     await expandMonitorSection(tauriPage);
     const dashboardButton = tauriPage.getByRole('button', { name: 'Dashboard' });

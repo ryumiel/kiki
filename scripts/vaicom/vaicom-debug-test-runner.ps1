@@ -97,7 +97,7 @@ Write-Host ""
 # Step 4: Send test message to port 33491 (via Export.lua)
 Write-Host "[4/5] Sending test message via Export.lua (port 33491)..." -ForegroundColor Yellow
 $udpClient = New-Object System.Net.Sockets.UdpClient
-$message = '{"type":"mission.player.requestupdate","client":"JARVIS-TEST"}'
+$message = '{"type":"mission.player.requestupdate","client":"KIKI-TEST"}'
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
 try {
     $udpClient.Send($bytes, $bytes.Length, "127.0.0.1", 33491) | Out-Null
@@ -111,7 +111,7 @@ Write-Host ""
 # Step 5: Send direct test message to port 33334 (bypass Export.lua)
 Write-Host "[5/5] Sending direct test to RadioCommandDialogsPanel (port 33334)..." -ForegroundColor Yellow
 $udpClient = New-Object System.Net.Sockets.UdpClient
-$message = '{"type":"mission.player.requestupdate","client":"JARVIS-DIRECT"}'
+$message = '{"type":"mission.player.requestupdate","client":"KIKI-DIRECT"}'
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
 try {
     $udpClient.Send($bytes, $bytes.Length, "127.0.0.1", 33334) | Out-Null

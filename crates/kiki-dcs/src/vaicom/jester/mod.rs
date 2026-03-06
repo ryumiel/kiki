@@ -170,7 +170,7 @@ impl JesterController {
             value: None,
             extsequence: vec![action],
             devsequence: Vec::new(),
-            client: "JARVIS".to_string(),
+            client: "KIKI".to_string(),
         };
 
         self.client
@@ -208,7 +208,7 @@ pub async fn execute_command(
         value: None,
         extsequence: actions,
         devsequence: Vec::new(),
-        client: "JARVIS".to_string(),
+        client: "KIKI".to_string(),
     };
 
     client
@@ -226,7 +226,7 @@ pub async fn execute_jester_command(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut extsequence = Vec::new();
 
-    // Jarvis uses "Device 62, Command 3550, Value 1" for "Open Wheel".
+    // Kiki uses "Device 62, Command 3550, Value 1" for "Open Wheel".
     extsequence.push(DeviceAction {
         device: 62,
         command: 3550,
@@ -247,7 +247,7 @@ pub async fn execute_jester_command(
         value: None,
         extsequence,
         devsequence: Vec::new(),
-        client: "JARVIS".to_string(),
+        client: "KIKI".to_string(),
     };
 
     client.send_command(cmd).await

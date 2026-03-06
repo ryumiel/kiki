@@ -409,7 +409,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
                     value,
                 }],
                 devsequence: Vec::new(),
-                client: "JARVIS".to_string(),
+                client: "KIKI".to_string(),
             };
 
             client
@@ -443,7 +443,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
                     value,
                 }],
                 devsequence: Vec::new(),
-                client: "JARVIS".to_string(),
+                client: "KIKI".to_string(),
             };
 
             client

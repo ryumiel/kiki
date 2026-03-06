@@ -473,17 +473,31 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 > - Vosk feature chain verified: `kiki-desktop` → `kiki-speech/vosk-recognition` → `dep:vosk` (all default-enabled). `kiki-runtime` also forwards the same feature independently.
 > - Verification: `cargo check --workspace` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, 1567 cargo tests pass (0 failures, excluding `kiki-elevated-helper` which requires Windows admin elevation), `tsc --noEmit` clean, vitest 188/188 pass, `cargo tauri dev` starts correctly (Vite on :1420, Rust binary compiles).
 
-### Phase 2: Code references
-- [ ] Rename env vars: `JARVIS_DATA_DIR` → `KIKI_DATA_DIR`, `JARVIS_DEV` → `KIKI_DEV`, `JARVIS_DEBUG` → `KIKI_DEBUG`
-- [ ] Update all string literals, log messages, error messages referencing "jarvis"
-- [ ] Update binary names in `[[bin]]` sections
-- [ ] Update `intent_definitions/` if any reference old names
-- [ ] Update `desktop/package.json` name, window titles
-- [ ] Update `rio/package.json` name to `kiki-rio`
-- [ ] Update RIO service references to old names/paths
-- [ ] Update scripts: `scripts/dcs/JarvisExport.lua` → `KikiExport.lua`
-- [ ] Update all other scripts referencing old paths or binary names
-- [ ] Verify: `cargo check --workspace`
+### Phase 2: Code references ✅
+- [x] Rename env vars: `JARVIS_DATA_DIR` → `KIKI_DATA_DIR`, `JARVIS_DEV` → `KIKI_DEV`, `JARVIS_DEBUG` → `KIKI_DEBUG`
+- [x] Update all string literals, log messages, error messages referencing "jarvis"
+- [x] Update binary names in `[[bin]]` sections
+- [x] Update `intent_definitions/` if any reference old names
+- [x] Update `desktop/package.json` name, window titles
+- [x] Update `rio/package.json` name to `kiki-rio`
+- [x] Update RIO service references to old names/paths
+- [x] Update scripts: `scripts/dcs/JarvisExport.lua` → `KikiExport.lua`
+- [x] Update all other scripts referencing old paths or binary names
+- [x] Verify: `cargo check --workspace`
+
+> **Note (Phase 2 deviations):**
+> - Binary names in `[[bin]]` sections were already renamed during Phase 1 (kiki-desktop, kiki-headless, kiki-cli, kiki-elevated-helper, etc.).
+> - `intent_definitions/` contained no "jarvis" references — no changes needed.
+> - Additional env var `JARVIS_LAUNCHER_VITE_PORT` → `KIKI_LAUNCHER_VITE_PORT` renamed in `scripts/run-e2e-launcher.ps1`.
+> - Additional env var `JARVIS_SKIP_DCS_RUNNING_CHECK` → `KIKI_SKIP_DCS_RUNNING_CHECK` renamed in kiki-tools patcher and backup tests.
+> - Directory `.jarvis-dev/` renamed to `.kiki-dev/` via `git mv`; `.gitignore` updated accordingly.
+> - OpenXR manifest renamed: `JarvisVROverlay.json` → `KikiVROverlay.json`; API layer name `XR_APILAYER_JARVIS_overlay` → `XR_APILAYER_KIKI_overlay`; DLL name `JarvisVROverlay.dll` → `KikiVROverlay.dll`.
+> - Installed data paths updated: Windows `%APPDATA%/Jarvis` → `%APPDATA%/Kiki`, Unix `~/.local/share/jarvis` → `~/.local/share/kiki`.
+> - Shared memory name updated: `Local\JarvisVROverlay` → `Local\KikiVROverlay`.
+> - `desktop/package.json` name `launcher` → `kiki-desktop`; `rio/package.json` name `agent-service` → `kiki-rio`.
+> - `CONTRIBUTING.md`, `shared/README.md`, root `package.json` name also updated.
+> - `openxr-layer/src/compile_commands.json` and `openxr-layer/build-ninja/compile_commands.json` are CMake build artifacts (not git-tracked) with stale absolute paths — will be regenerated on next CMake build.
+> - Verification: `cargo check --workspace` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, 1567 cargo tests pass (0 failures, excluding `kiki-elevated-helper` which requires Windows admin elevation), `tsc --noEmit` clean, vitest 188/188 pass.
 
 ### Phase 3: Documentation
 - [ ] Update `AGENTS.md`

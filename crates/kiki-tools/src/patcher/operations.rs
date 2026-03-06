@@ -225,7 +225,7 @@ impl PatchOperation {
 }
 
 pub fn is_dcs_running() -> bool {
-    let skip_check = std::env::var("JARVIS_SKIP_DCS_RUNNING_CHECK")
+    let skip_check = std::env::var("KIKI_SKIP_DCS_RUNNING_CHECK")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     if skip_check {

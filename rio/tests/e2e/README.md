@@ -198,7 +198,7 @@ The xAI Grok Realtime API's training data includes intents not in the generated 
 ### Jester Intents
 Jester intents (RWR, radar, weapons, navigation, datalink, countermeasures) are not available in xAI's `NAVAL_AVIATION_TOOLS`. These intents can only be tested via:
 1. **Mode 3 (IPC-only)**: Define scenarios with `modes: ["ipc"]` and `expected_function: null`
-2. **Manual testing**: Use the Jarvis App or CLI to send Jester intents directly to the Core
+2. **Manual testing**: Use the Kiki App or CLI to send Jester intents directly to the Core
 
 ### CI/CD Runnability
 - **Mode 1 (IPC Chain)**: Requires Core running; not suitable for headless CI without Docker/container setup

@@ -4,8 +4,8 @@
 # No admin rights required.
 #
 # Ports:
-#   33491 - Export.lua receives commands from Jarvis
-#   33492 - VAICOM sends state chunks to Jarvis  
+#   33491 - Export.lua receives commands from Kiki
+#   33492 - VAICOM sends state chunks to Kiki  
 #   33334 - RadioCommandDialogsPanel receives (internal relay)
 #   44111 - Radio events (ATC, tanker responses)
 #

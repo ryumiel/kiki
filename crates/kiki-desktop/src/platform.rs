@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn test_is_wsl_smoke() {
         // Smoke test: just call it, no assertion
-        // (same pattern as jarvis-utils)
+        // (same pattern as kiki-utils)
         let _ = is_wsl();
     }
 }

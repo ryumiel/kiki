@@ -1,6 +1,6 @@
 # Agent Service
 
-The Agent Service is the "AI Lane" of the Jarvis system. It orchestrates voice interaction, intent recognition, and system tool execution via the Rust Core.
+The Agent Service is the "AI Lane" of the Kiki system. It orchestrates voice interaction, intent recognition, and system tool execution via the Rust Core.
 
 ## Purpose
 - **Voice Orchestration**: Captures pilot audio and interacts with xAI Grok Realtime API.

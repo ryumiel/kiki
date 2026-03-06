@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Uninstalls the Jarvis VR Overlay OpenXR layer from the system.
+    Uninstalls the Kiki VR Overlay OpenXR layer from the system.
 
 .DESCRIPTION
     This script:
@@ -21,9 +21,9 @@ param(
 )
 
 # Configuration
-$installPath = "$env:ProgramFiles\JarvisVROverlay"
+$installPath = "$env:ProgramFiles\KikiVROverlay"
 $registryPath = "HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"
-$manifestPath = "$installPath\JarvisVROverlay.json"
+$manifestPath = "$installPath\KikiVROverlay.json"
 
 # Verify admin privileges
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -32,7 +32,7 @@ if (!$isAdmin) {
     exit 1
 }
 
-Write-Host "Uninstalling Jarvis VR Overlay OpenXR Layer..." -ForegroundColor Cyan
+Write-Host "Uninstalling Kiki VR Overlay OpenXR Layer..." -ForegroundColor Cyan
 
 # Remove registry value
 try {

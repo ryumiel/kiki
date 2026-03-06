@@ -1,7 +1,7 @@
 # Core Module
 
 ## Purpose
-The `core` module is the authoritative local logic provider for the Jarvis system. It handles DCS telemetry ingestion, world model state management, rule evaluation (checklists, coaching), and tool execution.
+The `core` module is the authoritative local logic provider for the Kiki system. It handles DCS telemetry ingestion, world model state management, rule evaluation (checklists, coaching), and tool execution.
 
 ## Public API / entry points
 - `CoreRuntime`: The primary async runtime that coordinates all core activities.

@@ -22,11 +22,11 @@ Thumbs.db
 # DCS Backups (development backups - not for version control)
 .dcs-backups/
 
-# Jarvis dev app data directory (except documentation)
-.jarvis-dev/*
-!.jarvis-dev/dcs-backups/
-.jarvis-dev/dcs-backups/*
-!.jarvis-dev/dcs-backups/MAP.md
+# Kiki dev app data directory (except documentation)
+.kiki-dev/*
+!.kiki-dev/dcs-backups/
+.kiki-dev/dcs-backups/*
+!.kiki-dev/dcs-backups/MAP.md
 
 # Vosk speech recognition (tracked via Git LFS)
 

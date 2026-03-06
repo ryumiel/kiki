@@ -39,7 +39,7 @@ export const GlobalHeader: React.FC = () => {
     <>
       <header className="global-header">
         <div className="header-brand">
-          <h1>Jarvis</h1>
+          <h1>Kiki</h1>
           {appVersion && <span className="version-tag">v{appVersion}</span>}
           {appMode === "dev" && <span className="dev-badge">DEV</span>}
         </div>

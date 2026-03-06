@@ -309,7 +309,7 @@ mod tests {
     /// Build a catalog with one plain intent and one parameterized intent for ATC.
     fn load_test_catalog_with_parameter() -> Arc<IntentCatalog> {
         let dir = std::env::temp_dir().join(format!(
-            "jarvis-session-state-test-{}",
+            "kiki-session-state-test-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).expect("create temp intent dir");

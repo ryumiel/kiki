@@ -52,7 +52,7 @@ function makeUxEvent(kind: string, overrides: Record<string, unknown> = {}): UxE
   } as unknown as UxEvent;
 }
 
-function makeMessage(id: number, text: string, speaker: "Pilot" | "Jarvis" | "System" = "Pilot"): LogMessage {
+function makeMessage(id: number, text: string, speaker: "Pilot" | "Kiki" | "System" = "Pilot"): LogMessage {
   return {
     id,
     timestamp: Date.now(),
@@ -178,12 +178,12 @@ describe("SessionTimelineView — live events", () => {
   });
 
   it("renders transcript messages from store", async () => {
-    const msg = makeMessage(1, "Hello Jarvis");
+    const msg = makeMessage(1, "Hello Kiki");
     await act(async () => {
       useSessionStore.setState({ messages: [msg] });
     });
     render(<SessionTimelineView />);
-    expect(screen.getByText(/\[Pilot\] Hello Jarvis/)).toBeDefined();
+    expect(screen.getByText(/\[Pilot\] Hello Kiki/)).toBeDefined();
   });
 
   it("shows PTT banner when PTT is active", async () => {

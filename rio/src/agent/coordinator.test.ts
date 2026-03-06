@@ -104,15 +104,15 @@ describe("AgentCoordinator", () => {
       expect(sent.is_final).toBe(true);
     });
 
-    it("sends jarvis transcript with correct speaker", () => {
+    it("sends kiki transcript with correct speaker", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
-      coordinator.sendTranscript("Roger, tanker on station", "jarvis", false);
+      coordinator.sendTranscript("Roger, tanker on station", "kiki", false);
 
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
       expect(sent.type).toBe("transcript");
       expect(sent.text).toBe("Roger, tanker on station");
-      expect(sent.speaker).toBe("jarvis");
+      expect(sent.speaker).toBe("kiki");
       expect(sent.is_final).toBe(false);
     });
 

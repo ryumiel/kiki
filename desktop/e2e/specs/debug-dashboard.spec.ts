@@ -6,9 +6,9 @@ test.describe('Debug Overlay Dashboard', () => {
     await tauriPage.getByRole('button', { name: 'Comms & Transcripts' }).click();
   });
 
-  test('should verify Jarvis Message Log is present', async ({ tauriPage }) => {
-    // 1. Jarvis Message Log
-    await expect(tauriPage.getByRole('heading', { name: 'Jarvis Message Log' })).toBeVisible();
+  test('should verify Kiki Message Log is present', async ({ tauriPage }) => {
+    // 1. Kiki Message Log
+    await expect(tauriPage.getByRole('heading', { name: 'Kiki Message Log' })).toBeVisible();
   });
 
   test('should verify Dev Controls are moved to Comms tab', async ({ tauriPage }) => {

@@ -24,7 +24,7 @@ fn main() {
         },
         _ => (
             false,
-            "Usage: jarvis-elevated-helper --install|--restore".to_string(),
+            "Usage: kiki-elevated-helper --install|--restore".to_string(),
         ),
     };
 
@@ -34,7 +34,7 @@ fn main() {
     };
 
     let temp_dir = std::env::temp_dir();
-    let result_path = temp_dir.join("jarvis-elevated-result.json");
+    let result_path = temp_dir.join("kiki-elevated-result.json");
 
     if let Ok(json) = serde_json::to_string_pretty(&elevated_result) {
         let _ = fs::write(&result_path, json);

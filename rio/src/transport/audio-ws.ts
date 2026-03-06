@@ -64,7 +64,7 @@ export const formatChannelLog = (ctx: PttChannelContext): string => {
     return `[Audio] Fallback recovery — Vosk miss for ${rcpt}`;
   }
   if (ctx.recipient_type === "SystemAgent") {
-    return "[Audio] Receiving on SystemAgent — Jarvis";
+    return "[Audio] Receiving on SystemAgent — Kiki";
   }
   if (ctx.recipient_type === "Ics") {
     return "[Audio] Receiving on ICS — Intercom";
@@ -83,7 +83,7 @@ export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
       + `The pilot was addressing ${rcptLabel}.`;
   }
   if (ctx.recipient_type === "SystemAgent") {
-    return "Pilot is speaking directly to you (Jarvis). This is a casual interaction, not a radio call.";
+    return "Pilot is speaking directly to you (Kiki). This is a casual interaction, not a radio call.";
   }
   if (ctx.recipient_type === "Ics") {
     return "Pilot is on the intercom (ICS). This is internal crew communication, not an external radio call.";

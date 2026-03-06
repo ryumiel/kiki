@@ -4,7 +4,7 @@ param(
 )
 
 $scriptRoot = $PSScriptRoot
-$sourceExport = Join-Path $scriptRoot "dcs\JarvisExport.lua"
+$sourceExport = Join-Path $scriptRoot "dcs\KikiExport.lua"
 
 if (-not (Test-Path $sourceExport)) {
     Write-Host "Missing source file: $sourceExport" -ForegroundColor Red
@@ -36,32 +36,32 @@ if ($targets.Count -eq 0) {
 
 foreach ($target in $targets) {
     $scriptsDir = Join-Path $target "Scripts"
-    $exportFile = Join-Path $scriptsDir "JarvisExport.lua"
+    $exportFile = Join-Path $scriptsDir "KikiExport.lua"
 
     if ($Uninstall) {
         if (Test-Path $exportFile) {
             Remove-Item -Path $exportFile -Force
-            Write-Host "Removed JarvisExport.lua from: $target"
+            Write-Host "Removed KikiExport.lua from: $target"
         } else {
-            Write-Host "JarvisExport.lua not found in: $target"
+            Write-Host "KikiExport.lua not found in: $target"
         }
     } else {
         New-Item -ItemType Directory -Force -Path $scriptsDir | Out-Null
         Copy-Item -Path $sourceExport -Destination $exportFile -Force
-        Write-Host "Installed JarvisExport.lua to: $target"
+        Write-Host "Installed KikiExport.lua to: $target"
     }
 }
 
 if (-not $Uninstall) {
     Write-Host ""
     Write-Host "Add this line to your Saved Games\DCS(.*)\Scripts\Export.lua:" -ForegroundColor Cyan
-    Write-Host "dofile(lfs.writedir()..[[Scripts\JarvisExport.lua]])" -ForegroundColor Cyan
+    Write-Host "dofile(lfs.writedir()..[[Scripts\KikiExport.lua]])" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Example Export.lua snippet:" -ForegroundColor Cyan
-    Write-Host "--[[ JARVIS BEGIN EXPORT BLOCK ]]" -ForegroundColor Cyan
+    Write-Host "--[[ KIKI BEGIN EXPORT BLOCK ]]" -ForegroundColor Cyan
     Write-Host "local lfs_status, lfs = pcall(require, 'lfs')" -ForegroundColor Cyan
     Write-Host "if lfs_status and lfs and type(lfs.writedir) == ""function"" then" -ForegroundColor Cyan
-    Write-Host "    dofile(lfs.writedir()..[[Scripts\JarvisExport.lua]])" -ForegroundColor Cyan
+    Write-Host "    dofile(lfs.writedir()..[[Scripts\KikiExport.lua]])" -ForegroundColor Cyan
     Write-Host "end" -ForegroundColor Cyan
-    Write-Host "--[[ JARVIS END EXPORT BLOCK ]]" -ForegroundColor Cyan
+    Write-Host "--[[ KIKI END EXPORT BLOCK ]]" -ForegroundColor Cyan
 }

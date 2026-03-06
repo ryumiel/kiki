@@ -1,3 +1,5 @@
+* text=auto
+
 test-data/dcs-bios/*.json filter=lfs diff=lfs merge=lfs -text
 scripts/hooks/* text eol=lf
 third_party/vosk-win64-*/*.dll filter=lfs diff=lfs merge=lfs -text

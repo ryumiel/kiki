@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.0.0",
+  "api_layer": {
+    "name": "XR_APILAYER_KIKI_overlay",
+    "library_path": "KikiVROverlay.dll",
+    "api_version": "1.0",
+    "implementation_version": "1",
+    "description": "Kiki VR overlay OpenXR implicit API layer",
+    "disable_environment": "XR_APILAYER_KIKI_overlay_DISABLE"
+  }
+}

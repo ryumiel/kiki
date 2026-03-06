@@ -407,7 +407,7 @@ mod tests {
     fn test_transcript_from_ts_json() {
         // Test deserialization of transcript JSON with is_final field
         let ts_json =
-            r#"{"type":"transcript","text":"Copy that","speaker":"Jarvis","is_final":true}"#;
+            r#"{"type":"transcript","text":"Copy that","speaker":"Kiki","is_final":true}"#;
         let deserialized: AgentEnvelope =
             serde_json::from_str(ts_json).expect("Failed to deserialize TS JSON");
 
@@ -418,7 +418,7 @@ mod tests {
                 is_final,
             } => {
                 assert_eq!(text, Some("Copy that".to_string()));
-                assert_eq!(speaker, Some("Jarvis".to_string()));
+                assert_eq!(speaker, Some("Kiki".to_string()));
                 assert_eq!(is_final, Some(true));
             }
             _ => panic!("Expected Transcript variant"),
@@ -449,7 +449,7 @@ mod tests {
     #[test]
     fn test_transcript_from_ts_json_no_text() {
         // Test deserialization of final transcript with no text field (xAI done event)
-        let ts_json = r#"{"type":"transcript","speaker":"jarvis","is_final":true}"#;
+        let ts_json = r#"{"type":"transcript","speaker":"kiki","is_final":true}"#;
         let deserialized: AgentEnvelope =
             serde_json::from_str(ts_json).expect("Failed to deserialize TS JSON");
 
@@ -460,7 +460,7 @@ mod tests {
                 is_final,
             } => {
                 assert_eq!(text, None);
-                assert_eq!(speaker, Some("jarvis".to_string()));
+                assert_eq!(speaker, Some("kiki".to_string()));
                 assert_eq!(is_final, Some(true));
             }
             _ => panic!("Expected Transcript variant"),

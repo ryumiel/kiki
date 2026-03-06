@@ -169,7 +169,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("time should move forward")
             .as_nanos();
-        path.push(format!("jarvis-dotenv-{prefix}-{stamp}"));
+        path.push(format!("kiki-dotenv-{prefix}-{stamp}"));
         path
     }
 
@@ -302,8 +302,8 @@ mod tests {
     #[serial]
     fn app_paths_env_file_points_to_config_env() {
         let root = unique_temp_dir("env-file");
-        let _custom = EnvGuard::set("JARVIS_DATA_DIR", root.to_string_lossy().as_ref());
-        let _dev = EnvGuard::remove("JARVIS_DEV");
+        let _custom = EnvGuard::set("KIKI_DATA_DIR", root.to_string_lossy().as_ref());
+        let _dev = EnvGuard::remove("KIKI_DEV");
 
         let paths = AppPaths::resolve().expect("resolve should work");
         assert_eq!(paths.env_file(), paths.config.join(".env"));

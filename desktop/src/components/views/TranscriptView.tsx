@@ -99,7 +99,7 @@ export const TranscriptView: React.FC = () => {
             {agentConnected && agentStatus === "responding" && "Speaking..."}
           </div>
         </div>
-        <h2 style={{ flexShrink: 0 }}>Jarvis Message Log</h2>
+        <h2 style={{ flexShrink: 0 }}>Kiki Message Log</h2>
         <div className="message-log" style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
           {messages.length === 0 ? (
             <div className="empty-log">No messages yet...</div>

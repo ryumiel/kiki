@@ -19,12 +19,12 @@ function Get-LauncherVitePort {
     [int]$DefaultPort = 1420
   )
 
-  if ($env:JARVIS_LAUNCHER_VITE_PORT) {
+  if ($env:KIKI_LAUNCHER_VITE_PORT) {
     $fromEnv = 0
-    if ([int]::TryParse($env:JARVIS_LAUNCHER_VITE_PORT, [ref]$fromEnv)) {
+    if ([int]::TryParse($env:KIKI_LAUNCHER_VITE_PORT, [ref]$fromEnv)) {
       return $fromEnv
     }
-    Write-Warning "Ignoring invalid JARVIS_LAUNCHER_VITE_PORT='$($env:JARVIS_LAUNCHER_VITE_PORT)'"
+    Write-Warning "Ignoring invalid KIKI_LAUNCHER_VITE_PORT='$($env:KIKI_LAUNCHER_VITE_PORT)'"
   }
 
   $viteConfigPath = Join-Path $LauncherDirectory "vite.config.ts"

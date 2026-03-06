@@ -1,10 +1,10 @@
-# Jarvis Launcher
+# Kiki Launcher
 
-> **Status**: Complete  
-> **Location**: `launcher/`  
+> **Status**: Complete
+> **Location**: `launcher/`
 > **Framework**: Tauri 2.0 + React + TypeScript
 
-Lightweight VR-ready native desktop application for Jarvis. It handles audio capture, PTT detection, process orchestration, and DCS integration.
+Lightweight VR-ready native desktop application for Kiki. It handles audio capture, PTT detection, process orchestration, and DCS integration.
 
 ## Documentation
 

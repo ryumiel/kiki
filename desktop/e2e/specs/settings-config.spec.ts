@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures';
 
-test.describe('Jarvis Launcher - Settings Config Panel', () => {
+test.describe('Kiki Launcher - Settings Config Panel', () => {
   test('should load config panel with all keys visible', async ({ tauriPage }) => {
     const settingsButton = tauriPage.getByRole('button', { name: 'Settings', exact: true });
     await settingsButton.click();

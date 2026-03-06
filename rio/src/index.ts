@@ -5,7 +5,7 @@ const appPaths = resolveAppPaths();
 ensureDirs(appPaths);
 loadApiKeyFromEnvFile(appPaths);
 
-if (!process.env.JARVIS_DEBUG) {
+if (!process.env.KIKI_DEBUG) {
   console.debug = () => {};
 }
 
@@ -128,7 +128,7 @@ if (xaiConfig) {
 
   client.onResponseText((text, isFinal) => {
     setAgentState("responding");
-    coordinator.sendTranscript(text || "", "jarvis", isFinal);
+    coordinator.sendTranscript(text || "", "kiki", isFinal);
   });
 
   client.onResponseDone(() => {

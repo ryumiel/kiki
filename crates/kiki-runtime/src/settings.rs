@@ -21,7 +21,7 @@ const MAX_SPEECH_SESSION_TIMEOUT_SECS: u64 = 120;
 /// The `accessibility` field from the original `VrSettings` is intentionally
 /// not mirrored as a typed field, because its concrete type
 /// (`vr_compositor::config::AccessibilityConfig`) is only available when
-/// `jarvis-vr` is in scope (Windows only).  Unknown fields — including
+/// `kiki-vr` is in scope (Windows only).  Unknown fields — including
 /// `accessibility` — are preserved on round-trip via `#[serde(flatten)]`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -513,7 +513,7 @@ pub(crate) fn get_settings_path() -> PathBuf {
             {
                 let app_data = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
                 PathBuf::from(app_data)
-                    .join("Jarvis")
+                    .join("Kiki")
                     .join("config")
                     .join("settings.json")
             }
@@ -525,7 +525,7 @@ pub(crate) fn get_settings_path() -> PathBuf {
                     format!("{}/.config", home)
                 });
                 PathBuf::from(config_dir)
-                    .join("jarvis")
+                    .join("kiki")
                     .join("config")
                     .join("settings.json")
             }
@@ -538,7 +538,7 @@ fn get_legacy_settings_path() -> PathBuf {
     #[cfg(windows)]
     {
         let app_data = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(app_data).join("jarvis").join("settings.json")
+        PathBuf::from(app_data).join("kiki").join("settings.json")
     }
 
     #[cfg(unix)]
@@ -548,7 +548,7 @@ fn get_legacy_settings_path() -> PathBuf {
             format!("{}/.config", home)
         });
         PathBuf::from(config_dir)
-            .join("jarvis")
+            .join("kiki")
             .join("settings.json")
     }
 }
@@ -568,7 +568,7 @@ fn migrate_settings_to_v3(settings: &mut Settings) {
     }
 
     settings.version = 3;
-    // v2 bindings used PttChannel keys (Radio1/Radio2/Ics/JarvisDirect/ReservedMp)
+    // v2 bindings used PttChannel keys (Radio1/Radio2/Ics/KikiDirect/ReservedMp)
     // which are incompatible with v3 PttTxSlot keys (TX1-TX4). Clear them.
     settings.ptt.bindings = HashMap::new();
 }

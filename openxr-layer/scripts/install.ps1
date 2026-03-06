@@ -1,11 +1,11 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Installs the Jarvis VR Overlay OpenXR layer to Program Files and registers it in HKLM.
+    Installs the Kiki VR Overlay OpenXR layer to Program Files and registers it in HKLM.
 
 .DESCRIPTION
     This script:
-    1. Copies the DLL and manifest to Program Files\JarvisVROverlay
+    1. Copies the DLL and manifest to Program Files\KikiVROverlay
     2. Creates the OpenXR API layer registry key if it doesn't exist
     3. Registers the layer as enabled (DWORD 0) in HKLM
 
@@ -16,9 +16,9 @@
 param()
 
 # Configuration
-$installPath = "$env:ProgramFiles\JarvisVROverlay"
-$dllSource = ".\build\Release\JarvisVROverlay.dll"
-$manifestSource = ".\manifest\JarvisVROverlay.json"
+$installPath = "$env:ProgramFiles\KikiVROverlay"
+$dllSource = ".\build\Release\KikiVROverlay.dll"
+$manifestSource = ".\manifest\KikiVROverlay.json"
 $registryPath = "HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit"
 
 # Verify admin privileges
@@ -28,7 +28,7 @@ if (!$isAdmin) {
     exit 1
 }
 
-Write-Host "Installing Jarvis VR Overlay OpenXR Layer..." -ForegroundColor Cyan
+Write-Host "Installing Kiki VR Overlay OpenXR Layer..." -ForegroundColor Cyan
 
 # Verify source files exist
 if (!(Test-Path $dllSource)) {
@@ -58,8 +58,8 @@ catch {
 
 # Copy DLL
 try {
-    Copy-Item -Path $dllSource -Destination "$installPath\JarvisVROverlay.dll" -Force
-    Write-Host "Copied DLL to: $installPath\JarvisVROverlay.dll" -ForegroundColor Green
+    Copy-Item -Path $dllSource -Destination "$installPath\KikiVROverlay.dll" -Force
+    Write-Host "Copied DLL to: $installPath\KikiVROverlay.dll" -ForegroundColor Green
 }
 catch {
     Write-Error "Failed to copy DLL: $_"
@@ -68,8 +68,8 @@ catch {
 
 # Copy manifest
 try {
-    Copy-Item -Path $manifestSource -Destination "$installPath\JarvisVROverlay.json" -Force
-    Write-Host "Copied manifest to: $installPath\JarvisVROverlay.json" -ForegroundColor Green
+    Copy-Item -Path $manifestSource -Destination "$installPath\KikiVROverlay.json" -Force
+    Write-Host "Copied manifest to: $installPath\KikiVROverlay.json" -ForegroundColor Green
 }
 catch {
     Write-Error "Failed to copy manifest: $_"
@@ -92,7 +92,7 @@ catch {
 }
 
 # Register the layer in HKLM
-$manifestPath = "$installPath\JarvisVROverlay.json"
+$manifestPath = "$installPath\KikiVROverlay.json"
 try {
     New-ItemProperty -Path $registryPath `
                      -Name $manifestPath `
@@ -108,14 +108,14 @@ catch {
 
 # Verify installation
 try {
-    $dllExists = Test-Path "$installPath\JarvisVROverlay.dll"
-    $manifestExists = Test-Path "$installPath\JarvisVROverlay.json"
+    $dllExists = Test-Path "$installPath\KikiVROverlay.dll"
+    $manifestExists = Test-Path "$installPath\KikiVROverlay.json"
     $registryValue = Get-ItemProperty -Path $registryPath -Name $manifestPath -ErrorAction SilentlyContinue
     
     if ($dllExists -and $manifestExists -and $registryValue) {
         Write-Host "`nInstallation successful!" -ForegroundColor Green
-        Write-Host "  DLL: $installPath\JarvisVROverlay.dll" -ForegroundColor Green
-        Write-Host "  Manifest: $installPath\JarvisVROverlay.json" -ForegroundColor Green
+        Write-Host "  DLL: $installPath\KikiVROverlay.dll" -ForegroundColor Green
+        Write-Host "  Manifest: $installPath\KikiVROverlay.json" -ForegroundColor Green
         Write-Host "  Registry: $registryPath" -ForegroundColor Green
         Write-Host "  Status: Enabled (DWORD 0)" -ForegroundColor Green
         exit 0

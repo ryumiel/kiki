@@ -137,13 +137,13 @@ Grammar swap occurs in two phases:
 ### 4. VrOverlayHandle Isolation (Windows)
 
 VrOverlayHandle is spawned on a **dedicated thread** because:
-- COM types from `jarvis_vr` are `!Send` (thread-local)
+- COM types from `kiki_vr` are `!Send` (thread-local)
 - Main async task cannot directly call VR methods
 - Solution: dedicated `std::thread` with broadcast channel receiver
 
 ```rust
 // Main task spawns VrOverlayHandle (handles its own thread)
-let vr_handle = Arc::new(jarvis_vr::VrOverlayHandle::new(&vr_settings));
+let vr_handle = Arc::new(kiki_vr::VrOverlayHandle::new(&vr_settings));
 
 // VR payload receiver task
 let mut overlay_rx = overlay_tx.subscribe();
@@ -151,7 +151,7 @@ tauri::async_runtime::spawn(async move {
     loop {
         match overlay_rx.recv().await {
             Ok(payload) => {
-                let _ = vr_handle.send(jarvis_vr::handle::VrCommand::Payload(payload));
+                let _ = vr_handle.send(kiki_vr::handle::VrCommand::Payload(payload));
             }
             // ...
         }
@@ -205,7 +205,7 @@ impl AudioPlaybackSink for MixerHandle {
 
 ### 1. !Send COM Types on Windows
 
-`jarvis_vr::VrOverlayHandle` cannot cross thread boundaries. Solution:
+`kiki_vr::VrOverlayHandle` cannot cross thread boundaries. Solution:
 - Spawn dedicated thread at startup
 - VrOverlayHandle manages its own thread internally (or created on dedicated thread)
 - Main task uses broadcast channel to send commands

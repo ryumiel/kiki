@@ -6,7 +6,7 @@ cargo test -p naval-aviation-core --lib adapters::dcs_lua
 ```
 
 ## Local Dependencies
-Requires a simulated TCP client or a running DCS instance with `Jarvis.lua` active.
+Requires a simulated TCP client or a running DCS instance with `Kiki.lua` active.
 
 ## Scenario Coverage
 - **Handshake**: Verifying the initial connection and protocol version check.

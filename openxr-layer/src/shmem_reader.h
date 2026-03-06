@@ -39,7 +39,7 @@ public:
   ShmReader& operator=(ShmReader&& other) noexcept;
 
   /// Opens an existing named shared memory section.
-  /// @param name  The shared memory name, e.g. "Local\\JarvisVROverlay"
+  /// @param name  The shared memory name, e.g. "Local\\KikiVROverlay"
   /// @return true if mapping succeeded
   bool open(const char* name);
 

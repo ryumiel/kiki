@@ -2,7 +2,7 @@
  * CLI text-test for voice pipeline testing.
  *
  * Usage:
- *   echo "Hello Jarvis" | npm run text-test
+ *   echo "Hello Kiki" | npm run text-test
  *   npm run text-test            # interactive stdin
  */
 import { resolveAppPaths, ensureDirs, loadApiKeyFromEnvFile } from "./paths";
@@ -51,7 +51,7 @@ client.onTranscript((text, isFinal) => {
 
 client.onResponseText((text, isFinal) => {
   if (isFinal) {
-    console.log(`[Jarvis] ${text}`);
+    console.log(`[Kiki] ${text}`);
   }
 });
 

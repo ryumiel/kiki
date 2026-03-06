@@ -72,19 +72,19 @@ SessionKey toSessionKey(XrSession session) {
 }
 
 std::filesystem::path getLogPath() {
-  // Check JARVIS_DATA_DIR env var first
-  const char* jarvisDataDir = std::getenv("JARVIS_DATA_DIR");
-  if (jarvisDataDir != nullptr && jarvisDataDir[0] != '\0') {
-    return std::filesystem::path(jarvisDataDir) / "logs" / "openxr-layer.log";
+  // Check KIKI_DATA_DIR env var first
+  const char* kikiDataDir = std::getenv("KIKI_DATA_DIR");
+  if (kikiDataDir != nullptr && kikiDataDir[0] != '\0') {
+    return std::filesystem::path(kikiDataDir) / "logs" / "openxr-layer.log";
   }
 
-  // Fallback to %APPDATA%/Jarvis/logs/openxr-layer.log
+  // Fallback to %APPDATA%/Kiki/logs/openxr-layer.log
   const char* appData = std::getenv("APPDATA");
   if (appData == nullptr || appData[0] == '\0') {
-    return std::filesystem::path("Jarvis") / "logs" / "openxr-layer.log";
+    return std::filesystem::path("Kiki") / "logs" / "openxr-layer.log";
   }
 
-  return std::filesystem::path(appData) / "Jarvis" / "logs" / "openxr-layer.log";
+  return std::filesystem::path(appData) / "Kiki" / "logs" / "openxr-layer.log";
 }
 
 void logMessage(const std::string& message) {
@@ -772,7 +772,7 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* frameEnd
     return nextEndFrame(session, frameEndInfo);
   }
 
-  if (!shmReader->is_open() && !shmReader->open("Local\\JarvisVROverlay")) {
+  if (!shmReader->is_open() && !shmReader->open("Local\\KikiVROverlay")) {
     return nextEndFrame(session, frameEndInfo);
   }
 

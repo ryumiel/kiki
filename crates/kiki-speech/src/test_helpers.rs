@@ -11,7 +11,7 @@
 //! `IntentCatalog::load(Path::new("intent_definitions"))` and
 //! `RecipientResolver::load(Path::new("intent_definitions"))`.
 //! These helpers require tests to run from the repository root (i.e.,
-//! `cargo test` invoked from `D:/workspace/jarvis`). They will panic with a
+//! `cargo test` invoked from `D:/workspace/kiki`). They will panic with a
 //! descriptive message if the working directory is incorrect.
 
 use std::collections::VecDeque;
@@ -127,7 +127,7 @@ impl RecognizerBackend for MockBackend {
 
 /// Create a unique temp directory for test intent definitions.
 pub fn unique_test_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("jarvis-test-helpers-{}", Uuid::new_v4()))
+    std::env::temp_dir().join(format!("kiki-test-helpers-{}", Uuid::new_v4()))
 }
 
 /// Write a JSON file to a directory, creating it if needed.

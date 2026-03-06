@@ -16,7 +16,7 @@ use windows::Win32::System::Memory::{
 use crate::protocol::{AtlasHeader, AtlasSlot, LayoutDescriptor, ShmBlock, SHM_MAGIC, SHM_VERSION};
 use crate::publisher::OverlayPublisher;
 
-pub const DEFAULT_SHM_NAME: &str = "Local\\JarvisVROverlay";
+pub const DEFAULT_SHM_NAME: &str = "Local\\KikiVROverlay";
 
 pub struct ShmProducer {
     handle: HANDLE,
@@ -252,7 +252,7 @@ mod tests {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let id = COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
         let tid = std::thread::current().id();
-        format!("Local\\JarvisVROverlayTest_{id}_{tid:?}")
+        format!("Local\\KikiVROverlayTest_{id}_{tid:?}")
     }
 
     #[test]

@@ -176,7 +176,7 @@ impl ProcessManager {
             .current_dir(&agent_path);
 
         // Determine if running in dev mode
-        let is_dev = std::env::var("JARVIS_DEV").is_ok();
+        let is_dev = std::env::var("KIKI_DEV").is_ok();
         if is_dev {
             cmd.stdout(Stdio::inherit())
                 .stderr(Stdio::inherit());
@@ -189,7 +189,7 @@ impl ProcessManager {
 
         let app_paths =
             kiki_core::paths::AppPaths::resolve().expect("Failed to resolve app paths");
-        cmd.env("JARVIS_DATA_DIR", &app_paths.root);
+        cmd.env("KIKI_DATA_DIR", &app_paths.root);
 
         // Inject xAI API key from the shared app-data .env (core-managed secrets)
         if let Ok(Some(api_key)) = dotenv::get_env_value(&app_paths.env_file(), "XAI_API_KEY") {
@@ -200,8 +200,8 @@ impl ProcessManager {
 
         // Note: xai.model / xai.voice are user preferences in settings.json.
 
-        if let Ok(dev_val) = std::env::var("JARVIS_DEV") {
-            cmd.env("JARVIS_DEV", dev_val);
+        if let Ok(dev_val) = std::env::var("KIKI_DEV") {
+            cmd.env("KIKI_DEV", dev_val);
         }
 
         // xai.voice / xai.model are preferences in settings.json (agent-service reads them directly).

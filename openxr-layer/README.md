@@ -1,18 +1,18 @@
 # OpenXR Layer (`openxr-layer`)
 
-OpenXR implicit API layer for Jarvis VR overlays.
+OpenXR implicit API layer for Kiki VR overlays.
 
 ## What this module does
 
 `openxr-layer` is a Windows C++/CMake DLL that:
 
-- Reads overlay atlas + layout data from shared memory (`Local\\JarvisVROverlay`)
+- Reads overlay atlas + layout data from shared memory (`Local\\KikiVROverlay`)
 - Injects overlay quads into `xrEndFrame`
 - Applies app filtering so overlay rendering is limited to target XR applications
 
 This module is the shared-memory consumer in the VR pipeline:
 
-`Core/Launcher -> jarvis-vr -> vr-compositor (producer) -> openxr-layer (consumer)`
+`Core/Launcher -> kiki-vr -> vr-compositor (producer) -> openxr-layer (consumer)`
 
 ## Build
 
@@ -25,7 +25,7 @@ cmake --build --preset release
 
 Output DLL:
 
-- `build/Release/JarvisVROverlay.dll`
+- `build/Release/KikiVROverlay.dll`
 
 ## Test
 

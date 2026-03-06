@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(JarvisVROverlay VERSION 0.1.0 LANGUAGES CXX)
+project(KikiVROverlay VERSION 0.1.0 LANGUAGES CXX)
 
 include(FetchContent)
 
@@ -13,7 +13,7 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(openxr_sdk)
 
-add_library(JarvisVROverlay SHARED
+add_library(KikiVROverlay SHARED
   src/dllmain.cpp
   src/app_filter.cpp
   src/layer.cpp
@@ -23,28 +23,28 @@ add_library(JarvisVROverlay SHARED
   src/version.rc
 )
 
-target_precompile_headers(JarvisVROverlay PRIVATE src/pch.h)
+target_precompile_headers(KikiVROverlay PRIVATE src/pch.h)
 
-target_include_directories(JarvisVROverlay PRIVATE
+target_include_directories(KikiVROverlay PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/include
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${openxr_sdk_SOURCE_DIR}/include
 )
 
-target_compile_features(JarvisVROverlay PRIVATE cxx_std_20)
+target_compile_features(KikiVROverlay PRIVATE cxx_std_20)
 
-target_compile_definitions(JarvisVROverlay PRIVATE
-  JARVIS_VR_OVERLAY_EXPORTS
+target_compile_definitions(KikiVROverlay PRIVATE
+  KIKI_VR_OVERLAY_EXPORTS
   WIN32_LEAN_AND_MEAN
   NOMINMAX
 )
 
-set_target_properties(JarvisVROverlay PROPERTIES
+set_target_properties(KikiVROverlay PROPERTIES
   CXX_STANDARD 20
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF
   PREFIX ""
-  OUTPUT_NAME "JarvisVROverlay"
+  OUTPUT_NAME "KikiVROverlay"
 )
 
 # --- Tests ---

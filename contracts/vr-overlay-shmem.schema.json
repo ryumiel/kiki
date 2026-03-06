@@ -24,7 +24,7 @@
         },
         "defaultShmName": {
           "type": "string",
-          "const": "Local\\JarvisVROverlay",
+          "const": "Local\\KikiVROverlay",
           "description": "Windows named shared memory mapping name (session-local)."
         },
         "magicTag": {

@@ -29,7 +29,7 @@ async function invokeRunPttSmoke(
   }, holdMs) as Promise<PttSmokeResult>;
 }
 
-test.describe('Jarvis Launcher - Non-interactive PTT smoke', () => {
+test.describe('Kiki Launcher - Non-interactive PTT smoke', () => {
   test('run_ptt_smoke returns successful ICS release state', async ({ tauriPage }) => {
     const result = await invokeRunPttSmoke(tauriPage, 1200);
 

@@ -1,8 +1,8 @@
-# jarvis-vr
+# kiki-vr
 
 ## Purpose
 
-`jarvis-vr` is the VR runtime wrapper for Jarvis. It provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread, bridging the async Tauri launcher with the !Send COM/DirectWrite dependencies in `vr-compositor`.
+`kiki-vr` is the VR runtime wrapper for Kiki. It provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread, bridging the async Tauri launcher with the !Send COM/DirectWrite dependencies in `vr-compositor`.
 
 This crate was extracted from `src/ui-desktop/` to isolate VR-specific code into a standalone workspace member.
 
@@ -45,15 +45,15 @@ VR Thread
 
 ```powershell
 # Build (cross-platform — VR code is cfg(windows)-gated)
-cargo build -p jarvis-vr
+cargo build -p kiki-vr
 
 # Tests (24 tests: VrBridge + VrSettings + Send/Sync compile checks)
-cargo test -p jarvis-vr
+cargo test -p kiki-vr
 ```
 
 ## Integration
 
-The launcher (`launcher/src-tauri/`) depends on `jarvis-vr` and wires it into the overlay event flow:
+The launcher (`launcher/src-tauri/`) depends on `kiki-vr` and wires it into the overlay event flow:
 
 1. Core creates `broadcast::channel<OverlayPayload>(64)` in `CoreRuntime`
 2. Launcher subscribes to the broadcast and creates `VrOverlayHandle::new(&vr_settings)`

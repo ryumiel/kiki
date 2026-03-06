@@ -126,12 +126,12 @@ mod tests {
             selectrecipient: "Batumi Tower".to_string(),
             insert: true,
             parameters: vec![],
-            client: "JARVIS".to_string(),
+            client: "KIKI".to_string(),
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("mission.player.aicomms"));
         assert!(json.contains("4105"));
-        assert!(json.contains("JARVIS"));
+        assert!(json.contains("KIKI"));
     }
 
     #[test]
@@ -144,7 +144,7 @@ mod tests {
             selectrecipient: String::new(),
             insert: false,
             parameters: vec![serde_json::Value::Bool(true)],
-            client: "JARVIS".to_string(),
+            client: "KIKI".to_string(),
         };
         let json = serde_json::to_string_pretty(&cmd).unwrap();
         eprintln!("Ground power ON JSON:\n{}", json);
@@ -175,7 +175,7 @@ mod tests {
                 },
             ],
             devsequence: vec![],
-            client: "JARVIS".to_string(),
+            client: "KIKI".to_string(),
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("mission.player.devicecontrol"));
@@ -293,11 +293,11 @@ mod tests {
     #[test]
     fn test_request_update_serializes_with_debug_field() {
         let cmd = VaicomCommand::RequestUpdate {
-            client: "JARVIS".to_string(),
+            client: "KIKI".to_string(),
             debug: false,
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"debug\":false") || json.contains("\"debug\": false"));
-        assert!(json.contains("\"client\":\"JARVIS\"") || json.contains("\"client\": \"JARVIS\""));
+        assert!(json.contains("\"client\":\"KIKI\"") || json.contains("\"client\": \"KIKI\""));
     }
 }

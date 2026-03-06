@@ -45,17 +45,17 @@ cargo run -p vr-compositor --bin preview
 cargo run -p vr-compositor --bin preview -- --standalone
 
 # Preview saved VR overlay config with realistic mock content
-# Writes to a separate SHM segment (Local\JarvisVROverlayConfigPreview)
+# Writes to a separate SHM segment (Local\KikiVROverlayConfigPreview)
 cargo run -p vr-compositor --bin preview -- --config-preview --config path/to/settings.json
 ```
 
-## Integration (Launcher via jarvis-vr)
+## Integration (Launcher via kiki-vr)
 
-The launcher does not use `vr-compositor` directly. Instead, the `jarvis-vr` crate wraps `vr-compositor` and provides the runtime integration:
+The launcher does not use `vr-compositor` directly. Instead, the `kiki-vr` crate wraps `vr-compositor` and provides the runtime integration:
 
-- Bridge: `jarvis-vr/src/vr_bridge.rs` (maps `OverlayPayload` → `VrWidget`, renders atlas, publishes to SHM)
-- Overlay: `jarvis-vr/src/vr_overlay.rs` (high-level VrOverlay wrapper over VrBridge)
-- Handle: `jarvis-vr/src/handle.rs` (Send+Sync `VrOverlayHandle` — spawns dedicated thread)
+- Bridge: `kiki-vr/src/vr_bridge.rs` (maps `OverlayPayload` → `VrWidget`, renders atlas, publishes to SHM)
+- Overlay: `kiki-vr/src/vr_overlay.rs` (high-level VrOverlay wrapper over VrBridge)
+- Handle: `kiki-vr/src/handle.rs` (Send+Sync `VrOverlayHandle` — spawns dedicated thread)
 
 Data flow: Core broadcasts `OverlayPayload` → Launcher subscribes and forwards to `VrOverlayHandle` (bounded `sync_channel(64)`) → dedicated thread calls `VrOverlay::update()` → `VrBridge` renders via `WidgetRenderer` trait objects to atlas and publishes via `ShmProducer` → OpenXR layer reads SHM. Earcon audio cues are dispatched at `overlay_rx.recv()` in `wiring.rs`.
 

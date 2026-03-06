@@ -45,9 +45,9 @@ pub(crate) async fn resolve_press_context(
                 radio_name: None,
                 frequency_mhz: None,
                 player_callsign: None,
-                recipient: Some("Jarvis".to_string()),
+                recipient: Some("Kiki".to_string()),
                 recipient_category: Some("System".to_string()),
-                recipients_on_frequency: vec![("Jarvis".to_string(), "System".to_string())],
+                recipients_on_frequency: vec![("Kiki".to_string(), "System".to_string())],
                 is_intercom: false,
             };
             (create_stub_channel_context(channel), Some(sys_ctx))

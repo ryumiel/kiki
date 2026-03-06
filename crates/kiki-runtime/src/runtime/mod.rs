@@ -638,7 +638,7 @@ mod tests {
             .unwrap_or_default()
             .as_nanos();
         let session_dir = std::env::temp_dir()
-            .join(format!("jarvis-runtime-jsonl-test-{nanos}"));
+            .join(format!("kiki-runtime-jsonl-test-{nanos}"));
         std::fs::create_dir_all(&session_dir).unwrap();
 
         let (command_tx, _command_rx) = mpsc::channel(1);

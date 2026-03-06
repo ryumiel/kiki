@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn existing_directory_returns_ok() {
-        let dir = std::env::temp_dir().join("jarvis-preflight-test-exists");
+        let dir = std::env::temp_dir().join("kiki-preflight-test-exists");
         let _ = fs::create_dir_all(&dir);
         let result = validate_vosk_prerequisites(dir.to_str().unwrap());
         assert!(result.is_ok(), "existing directory should pass: {result:?}");
@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn file_instead_of_directory_returns_err() {
-        let file_path = std::env::temp_dir().join("jarvis-preflight-test-file");
+        let file_path = std::env::temp_dir().join("kiki-preflight-test-file");
         let _ = fs::write(&file_path, "not a directory");
         let result = validate_vosk_prerequisites(file_path.to_str().unwrap());
         assert!(result.is_err());

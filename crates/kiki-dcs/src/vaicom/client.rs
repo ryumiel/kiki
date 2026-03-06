@@ -40,7 +40,7 @@ impl VaicomClient {
             selectrecipient,
             insert,
             parameters,
-            client: "JARVIS".to_string(),
+            client: "KIKI".to_string(),
         };
         self.send_command(cmd).await
     }
@@ -57,14 +57,14 @@ impl VaicomClient {
             value: Some(value),
             extsequence: Vec::new(),
             devsequence: Vec::new(),
-            client: "JARVIS".to_string(),
+            client: "KIKI".to_string(),
         };
         self.send_command(cmd).await
     }
 
     pub async fn send_request_update(&self) -> Result<(), Box<dyn std::error::Error>> {
         let cmd = VaicomCommand::RequestUpdate {
-            client: "JARVIS".to_string(),
+            client: "KIKI".to_string(),
             debug: false,
         };
         self.send_command(cmd).await
@@ -89,18 +89,18 @@ mod tests {
             selectrecipient: "test".into(),
             insert: false,
             parameters: vec![],
-            client: "JARVIS".into(),
+            client: "KIKI".into(),
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"type\":\"mission.player.aicomms\""));
-        assert!(json.contains("\"client\":\"JARVIS\""));
+        assert!(json.contains("\"client\":\"KIKI\""));
 
         let cmd = VaicomCommand::RequestUpdate {
-            client: "JARVIS".into(),
+            client: "KIKI".into(),
             debug: false,
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"type\":\"mission.player.requestupdate\""));
-        assert!(json.contains("\"client\":\"JARVIS\""));
+        assert!(json.contains("\"client\":\"KIKI\""));
     }
 }

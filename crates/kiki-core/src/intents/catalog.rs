@@ -392,7 +392,7 @@ mod tests {
         );
 
         let dir = std::env::temp_dir().join(format!(
-            "jarvis-catalog-too-few-files-{}",
+            "kiki-catalog-too-few-files-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn test_intent_catalog_malformed_json_returns_error() {
         let dir = std::env::temp_dir().join(format!(
-            "jarvis-catalog-malformed-{}",
+            "kiki-catalog-malformed-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -651,7 +651,7 @@ mod tests {
     #[test]
     fn test_intent_catalog_empty_phrases_handled() {
         let dir = std::env::temp_dir().join(format!(
-            "jarvis-catalog-empty-phrases-{}",
+            "kiki-catalog-empty-phrases-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -710,7 +710,7 @@ mod tests {
     #[test]
     fn test_find_by_text_matches_triggers() {
         let dir = std::env::temp_dir().join(format!(
-            "jarvis-catalog-triggers-{}",
+            "kiki-catalog-triggers-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -776,7 +776,7 @@ mod tests {
     #[test]
     fn test_backward_compat_optional_fields_default_to_none() {
         let dir = std::env::temp_dir().join(format!(
-            "jarvis-catalog-backward-compat-{}",
+            "kiki-catalog-backward-compat-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

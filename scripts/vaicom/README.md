@@ -1,6 +1,6 @@
 # VAICOM Debugging Scripts
 
-PowerShell utilities for debugging VAICOM PRO integration with DCS World. These scripts help diagnose communication issues between Jarvis and VAICOM's Lua components.
+PowerShell utilities for debugging VAICOM PRO integration with DCS World. These scripts help diagnose communication issues between Kiki and VAICOM's Lua components.
 
 ## Prerequisites
 
@@ -28,7 +28,7 @@ PowerShell utilities for debugging VAICOM PRO integration with DCS World. These 
 Run PowerShell **as Administrator**:
 
 ```powershell
-cd D:\workspace\jarvis
+cd D:\workspace\kiki
 .\scripts\vaicom\inject-vaicom-debug.ps1
 ```
 
@@ -159,7 +159,7 @@ Useful for isolating whether the issue is in Export.lua or RadioCommandDialogsPa
          │ (requestupdate, aicomms)             │ (cid 1-11)
          │                                      ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                      Jarvis (Rust)                              │
+│                      Kiki (Rust)                              │
 │                                                                  │
 │  VaicomClient sends to 33491    VaicomState receives on 33492   │
 └─────────────────────────────────────────────────────────────────┘

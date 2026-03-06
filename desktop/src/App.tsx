@@ -81,7 +81,7 @@ function App() {
   };
 
   if (loading) {
-    return <div className="loading-screen">Loading Jarvis...</div>;
+    return <div className="loading-screen">Loading Kiki...</div>;
   }
 
   return (
