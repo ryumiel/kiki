@@ -17,8 +17,7 @@ pub use kiki_core::transcript;
 // intents: catalog from kiki-core, capabilities stays local
 pub mod intents;
 
-// Modules with adapter dependencies (stay local until kiki-dcs extraction)
-pub mod ingest;
+// Modules with adapter dependencies (ingest moved to kiki-dcs)
 pub mod messages;
 pub mod subscriptions;
 pub mod tool_bridge;

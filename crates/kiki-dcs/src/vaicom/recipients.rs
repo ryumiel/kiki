@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use strsim::normalized_levenshtein;
 
-use crate::core::frequency::normalize_freq_to_mhz;
+use kiki_core::frequency::normalize_freq_to_mhz;
 use crate::vaicom::chunks::Recipient;
 use crate::vaicom::state::VaicomState;
 

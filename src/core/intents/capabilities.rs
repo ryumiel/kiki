@@ -1,24 +1,9 @@
-use serde::{Deserialize, Serialize};
+pub use kiki_core::intents::capabilities::CallabilityEntry;
 
 use crate::contracts;
-use crate::core::intents::catalog::{IntentCatalog, RecipientClass, RoutingCategory};
+use crate::core::intents::catalog::{IntentCatalog, RecipientClass};
 use crate::core::tool_bridge::ToolBridge;
 use crate::core::world_model::ToolValidationContext;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CallabilityEntry {
-    pub id: String,
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recipient_class: Option<RecipientClass>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub routing_category: Option<RoutingCategory>,
-    pub callable: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blocked_reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cooldown_remaining_ms: Option<u64>,
-}
 
 pub fn resolve_capabilities(
     catalog: &IntentCatalog,

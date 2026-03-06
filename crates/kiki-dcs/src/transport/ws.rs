@@ -8,10 +8,10 @@ use tungstenite::{connect, Message, WebSocket};
 use url::Url;
 use uuid::Uuid;
 
-use crate::contracts::{
+use kiki_core::contracts::{
     OverlayPayload, ToolRequest, ToolResponse, ToolSchemaValidator, CONTRACT_VERSION,
 };
-use crate::core::intents::capabilities::CallabilityEntry;
+use kiki_core::intents::CallabilityEntry;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -283,7 +283,7 @@ fn now_timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::transport::binary_audio::{
+    use crate::transport::binary_audio::{
         decode, encode, BinaryAudioFrame, MSG_TYPE_AUDIO_DATA,
     };
 

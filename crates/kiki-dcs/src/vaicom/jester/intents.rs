@@ -1,5 +1,5 @@
-use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::RecipientClass;
+use kiki_core::intents::catalog::IntentCatalog;
+use kiki_core::routing::RecipientClass;
 use crate::vaicom::jester::commands::JesterCommand;
 
 fn tokenize(text: &str) -> Vec<&str> {

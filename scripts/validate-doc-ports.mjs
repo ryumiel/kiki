@@ -50,10 +50,10 @@ function extractPorts() {
     { re: /const\s+WS_SERVER_PORT(?:_DEFAULT)?\s*:\s*u16\s*=\s*(\d+)/, name: "WS_SERVER_PORT" },
     { re: /const\s+DCS_BIOS_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "DCS_BIOS_PORT" },
   ]);
-  extract("src/adapters/dcs_lua/mod.rs", [
+  extract("crates/kiki-dcs/src/dcs_lua/mod.rs", [
     { re: /const\s+DCS_LUA_DEFAULT_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "DCS_LUA_DEFAULT_PORT" },
   ]);
-  extract("src/adapters/vaicom/mod.rs", [
+  extract("crates/kiki-dcs/src/vaicom/mod.rs", [
     { re: /const\s+VAICOM_DEFAULT_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "VAICOM_DEFAULT_PORT" },
     { re: /const\s+VAICOM_STATE_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "VAICOM_STATE_PORT" },
     { re: /const\s+VAICOM_EVENTS_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "VAICOM_EVENTS_PORT" },

@@ -40,7 +40,7 @@ pub fn load_presets_for_theatre(theatre: &str) -> Option<Vec<ChannelPreset>> {
     let filename = map_theatre_to_filename(theatre)?;
     match filename {
         "Siani" => {
-            const SINAI_JSON: &str = include_str!("../../../contracts/terrain/sinai.json");
+            const SINAI_JSON: &str = include_str!("../../../../contracts/terrain/sinai.json");
             Some(
                 SINAI_PRESETS
                     .get_or_init(|| {
@@ -50,7 +50,7 @@ pub fn load_presets_for_theatre(theatre: &str) -> Option<Vec<ChannelPreset>> {
             )
         }
         "Kola" => {
-            const KOLA_JSON: &str = include_str!("../../../contracts/terrain/kola.json");
+            const KOLA_JSON: &str = include_str!("../../../../contracts/terrain/kola.json");
             Some(
                 KOLA_PRESETS
                     .get_or_init(|| {

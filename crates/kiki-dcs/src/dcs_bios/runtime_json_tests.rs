@@ -83,7 +83,7 @@ fn runtime_fixture_path() -> PathBuf {
     if let Some(path) = env::var_os("DCS_BIOS_RUNTIME_JSON") {
         PathBuf::from(path)
     } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-data/dcs-bios/F-14-runtime.json")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-data/dcs-bios/F-14-runtime.json")
     }
 }
 
@@ -95,7 +95,7 @@ fn load_runtime_json() -> String {
 }
 
 fn load_catalog_json() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("contracts/f14-catalog.json");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/f14-catalog.json");
     fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!("failed to read catalog JSON at {}: {error}", path.display())
     })

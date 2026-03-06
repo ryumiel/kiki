@@ -1,6 +1,6 @@
 use super::replay::ReplayHarness;
-use crate::context::FlightPhase;
-use crate::core::context_v2::{update_phase_v2, ContextSnapshotV2};
+use kiki_core::context::FlightPhase;
+use kiki_core::context_v2::{update_phase_v2, ContextSnapshotV2};
 use crate::dcs_bios::F14Telemetry;
 use crate::ingest::IngestCoordinator;
 use std::path::Path;
@@ -270,14 +270,14 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::context_v2::ContextSnapshotV2;
+    use kiki_core::context_v2::ContextSnapshotV2;
     use std::path::PathBuf;
 
     fn assert_snapshot_v2(_snapshot: &ContextSnapshotV2) {}
 
     fn full_flight_capture_path() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json")
+            .join("../../test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json")
     }
 
     fn skip_if_missing(path: &Path) -> bool {

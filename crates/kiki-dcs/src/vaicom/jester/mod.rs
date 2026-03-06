@@ -14,7 +14,7 @@
 //!
 //! # Example
 //!
-//! ```no_run
+//! ```ignore
 //! use naval_aviation_core::vaicom::{VaicomClient, jester::JesterController};
 //! use naval_aviation_core::intents::catalog::IntentCatalog;
 //! use std::sync::Arc;
@@ -38,7 +38,7 @@
 //! - Sprint 2: Full Coverage (IN PROGRESS) - 22 intents, JesterController
 //! - Sprint 3: State Awareness (PLANNED) - Chunk11 integration
 
-use crate::core::intents::catalog::IntentCatalog;
+use kiki_core::intents::catalog::IntentCatalog;
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::protocol::{DeviceAction, VaicomCommand};
 use std::fmt;

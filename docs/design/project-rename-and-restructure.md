@@ -400,10 +400,10 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 > **Note (1c cleanup):** Root `Cargo.toml` still has `vosk` as a direct optional dep with its own `vosk-recognition = ["dep:vosk"]`. Since `src/` no longer uses `vosk` directly (only `#[cfg(feature = "vosk-recognition")]` gates remain), this can be simplified to `vosk-recognition = ["kiki-speech/vosk-recognition"]` and the root `dep:vosk` removed. Deferred to step 1f when the root crate is slimmed down.
 
 **Step 1d: Extract `kiki-dcs`**
-- [ ] Create `crates/kiki-dcs/`
-- [ ] Move `src/adapters/` to `crates/kiki-dcs/src/`
-- [ ] Add `kiki-core` dependency
-- [ ] Verify: `cargo check -p kiki-dcs`
+- [x] Create `crates/kiki-dcs/`
+- [x] Move `src/adapters/` to `crates/kiki-dcs/src/`
+- [x] Add `kiki-core` dependency
+- [x] Verify: `cargo check -p kiki-dcs`
 
 **Step 1e: Extract `kiki-api`**
 - [ ] Create `crates/kiki-api/`

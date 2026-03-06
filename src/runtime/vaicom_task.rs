@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc, RwLock};
 
-use crate::adapters::vaicom::state::{detect_new_mission, MissionIdentity};
+use crate::vaicom::state::{detect_new_mission, MissionIdentity};
 use crate::api::StreamBroadcaster;
 use crate::core::intents::catalog::IntentCatalog;
 use crate::core::world_model::WorldModel;

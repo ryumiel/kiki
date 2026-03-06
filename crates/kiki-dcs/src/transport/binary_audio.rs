@@ -267,7 +267,7 @@ mod tests {
     }
 
     fn fixtures_dir() -> String {
-        format!("{}/contracts/fixtures", env!("CARGO_MANIFEST_DIR"))
+        format!("{}/../../contracts/fixtures", env!("CARGO_MANIFEST_DIR"))
     }
 
     #[test]

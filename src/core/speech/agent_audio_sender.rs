@@ -8,7 +8,7 @@
 //! Design: fire-and-forget. Each fallback spawns a tokio task that connects,
 //! sends audio, and disconnects. No persistent connection is maintained.
 
-use crate::adapters::transport::binary_audio::{
+use crate::transport::binary_audio::{
     encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE,
 };
 use crate::core::speech::FallbackContext;
@@ -144,7 +144,7 @@ async fn send_audio_task(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::transport::binary_audio::decode;
+    use crate::transport::binary_audio::decode;
     use crate::speech::RecipientClass;
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;

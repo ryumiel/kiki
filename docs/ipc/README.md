@@ -16,5 +16,5 @@ Use these docs for behavior, sequencing, and integration guidance.
 ## Related interfaces
 
 - Core HTTP/SSE endpoints and runtime behavior: [docs/arch/overview.md](../arch/overview.md)
-- DCS Lua adapter implementation details: [src/adapters/dcs_lua/](../../src/adapters/dcs_lua/)
+- DCS Lua adapter implementation details: [crates/kiki-dcs/src/dcs_lua/](../../crates/kiki-dcs/src/dcs_lua/)
 - Agent/Core audio binary frame quick reference: [Core-Agent IPC → Audio Response Streaming](core-agent.md#audio-response-streaming)

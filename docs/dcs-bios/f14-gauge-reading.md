@@ -34,7 +34,7 @@ Notes:
 For `{0,1}` limits: `u16 = floor(dcs_arg × 65535)`.
 For `{-1,1}` limits: `dcs_arg = 0.0` maps to `u16 ≈ 32767` (because the half-step `32767.5` is floored). Treat the midpoint as approximate due to quantization.
 
-Jarvis reverses this to `normalized = raw_u16 / max_value` in `AddressDef::extract_normalized()` ([src/adapters/dcs_bios/telemetry.rs](../../src/adapters/dcs_bios/telemetry.rs)).
+Jarvis reverses this to `normalized = raw_u16 / max_value` in `AddressDef::extract_normalized()` ([crates/kiki-dcs/src/dcs_bios/telemetry.rs](../../crates/kiki-dcs/src/dcs_bios/telemetry.rs)).
 
 ## Current State in Jarvis
 
@@ -493,7 +493,7 @@ These need special handling — `extract_normalized()` returns `0.0–1.0` even 
 
 ## Related Files
 
-- [src/adapters/dcs_bios/telemetry.rs](../../src/adapters/dcs_bios/telemetry.rs) — current telemetry extraction
+- [crates/kiki-dcs/src/dcs_bios/telemetry.rs](../../crates/kiki-dcs/src/dcs_bios/telemetry.rs) — current telemetry extraction
 - [contracts/f14-catalog.json](../../contracts/f14-catalog.json) — full DCS-BIOS control catalog
 - [third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua](../../third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua) — F-14 module definitions
 - [third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/Module.lua](../../third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/Module.lua) — `defineFloat` / `valueConvert` / `build_gauge_from_arguments`

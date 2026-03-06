@@ -8,7 +8,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::adapters::transport::binary_audio::{decode, MSG_TYPE_AUDIO_DATA};
+use crate::transport::binary_audio::{decode, MSG_TYPE_AUDIO_DATA};
 use crate::contracts::{OverlayPayload, CONTRACT_VERSION};
 use crate::core::world_model::WorldModel;
 use crate::transport::AgentEnvelope;

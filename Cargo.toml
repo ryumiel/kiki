@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kiki-core", "crates/kiki-speech", "jarvis-utils", "jarvis-vr", "desktop/src-tauri", "vr-compositor", "jarvis-platform", "jarvis-headless"]
+members = ["crates/kiki-core", "crates/kiki-speech", "crates/kiki-dcs", "jarvis-utils", "jarvis-vr", "desktop/src-tauri", "vr-compositor", "jarvis-platform", "jarvis-headless"]
 resolver = "2"
 
 [package]
@@ -21,6 +21,7 @@ path = "src/bin/generate_catalog/main.rs"
 
 [dependencies]
 kiki-core = { path = "crates/kiki-core" }
+kiki-dcs = { path = "crates/kiki-dcs" }
 kiki-speech = { path = "crates/kiki-speech" }
 axum = "0.7"
 async-trait = "0.1"
@@ -57,7 +58,7 @@ proptest = "1"
 
 [features]
 default = ["vosk-recognition"]
-scenario-yaml = ["serde_yaml"]
+scenario-yaml = ["serde_yaml", "kiki-dcs/scenario-yaml"]
 vosk-recognition = ["dep:vosk"]
 
 [dependencies.serde_yaml]

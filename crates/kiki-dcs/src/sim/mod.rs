@@ -1,6 +1,6 @@
-use crate::context::FlightPhase;
-use crate::core::context_v2::ContextSnapshotV2;
-use crate::rules::{RuleEngine, RuleOutcome};
+use kiki_core::context::FlightPhase;
+use kiki_core::context_v2::ContextSnapshotV2;
+use kiki_core::rules::{RuleEngine, RuleOutcome};
 
 pub fn run_snapshot_harness() -> Vec<String> {
     let mut engine = RuleEngine::new();

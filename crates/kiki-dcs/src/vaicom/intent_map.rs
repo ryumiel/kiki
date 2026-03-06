@@ -1,4 +1,4 @@
-use crate::core::intents::catalog::RoutingCategory;
+use kiki_core::intents::catalog::RoutingCategory;
 
 use super::comm_types::CommError;
 

@@ -1,4 +1,4 @@
-use super::context_v2::{
+use kiki_core::context_v2::{
     ContextSnapshotV2, EngineData, GearState as GearStateV2, SectionMeta, SnapshotArmament,
     SnapshotEngine, SnapshotFlightControls, SnapshotFuel, SnapshotKinematics, SnapshotSystems,
     SnapshotWarnings,

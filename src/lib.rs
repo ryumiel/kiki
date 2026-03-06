@@ -1,4 +1,3 @@
-mod adapters;
 pub mod api;
 mod core;
 pub mod runtime;
@@ -9,7 +8,6 @@ pub use self::core::comms;
 pub use self::core::context;
 pub use self::core::contracts;
 pub use self::core::frequency;
-pub use self::core::ingest;
 pub use self::core::intents;
 pub use self::core::logging;
 pub use self::core::messages;
@@ -27,11 +25,12 @@ pub use self::core::world_model;
 pub use self::core::config_registry;
 pub use self::core::dotenv;
 
-// Re-export adapter modules at crate root for backward compatibility
-pub use self::adapters::dcs_bios;
-pub use self::adapters::dcs_lua;
-pub use self::adapters::sim;
-pub use self::adapters::transport;
-pub use self::adapters::vaicom;
+// Re-export adapter modules from kiki-dcs at crate root for backward compatibility
+pub use kiki_dcs::dcs_bios;
+pub use kiki_dcs::dcs_lua;
+pub use kiki_dcs::ingest;
+pub use kiki_dcs::sim;
+pub use kiki_dcs::transport;
+pub use kiki_dcs::vaicom;
 
 pub use runtime::{CoreRuntime, CoreRuntimeConfig};

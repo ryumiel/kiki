@@ -2,7 +2,7 @@
 //!
 //! Provides a convenient interface to query player radio frequencies.
 
-use crate::core::frequency::normalize_freq_to_mhz;
+use kiki_core::frequency::normalize_freq_to_mhz;
 use crate::vaicom::chunks::{Chunk2Payload, RadioInfo};
 use crate::vaicom::state::VaicomState;
 

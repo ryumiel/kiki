@@ -1,4 +1,4 @@
-use crate::core::intents::catalog::IntentCatalog;
+use kiki_core::intents::catalog::IntentCatalog;
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::radio::VaicomRadioState;
 use crate::vaicom::recipients::RecipientRegistry;
@@ -114,7 +114,7 @@ pub async fn send_intent_direct(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::intents::catalog::RoutingCategory;
+    use kiki_core::intents::catalog::RoutingCategory;
     use crate::vaicom::chunks::{Chunk2Payload, Chunk4Payload, RadioInfo, Recipient};
     use crate::vaicom::state::VaicomState;
     use std::collections::HashMap;

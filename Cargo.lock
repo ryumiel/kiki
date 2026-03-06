@@ -3280,6 +3280,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiki-dcs"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "kiki-core",
+ "log",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "strsim",
+ "tokio",
+ "tracing",
+ "tungstenite",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "kiki-speech"
 version = "0.1.0"
 dependencies = [
@@ -3660,6 +3678,7 @@ dependencies = [
  "hex",
  "jsonschema",
  "kiki-core",
+ "kiki-dcs",
  "kiki-speech",
  "log",
  "parking_lot",
