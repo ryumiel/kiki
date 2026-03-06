@@ -1,4 +1,4 @@
-use naval_aviation_core::contracts::{
+use kiki_core::contracts::{
     ChecklistStatus, OverlayPayload, OverlaySeverity, OverlayStatus,
 };
 

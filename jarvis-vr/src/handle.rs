@@ -11,8 +11,8 @@ use std::time::Duration;
 use crate::vr_bridge::VrHealthStatus;
 use crate::vr_overlay::VrOverlay;
 use crate::vr_settings::VrSettings;
-use naval_aviation_core::contracts::OverlayPayload;
-use naval_aviation_core::context::FlightPhase;
+use kiki_core::contracts::OverlayPayload;
+use kiki_core::context::FlightPhase;
 
 #[derive(Debug)]
 pub enum VrCommand {
@@ -117,7 +117,7 @@ mod send_full_tests {
 #[cfg(test)]
 mod vr_command_tests {
     use super::*;
-    use naval_aviation_core::contracts::{OverlayPayload, OverlaySeverity};
+    use kiki_core::contracts::{OverlayPayload, OverlaySeverity};
 
     #[test]
     fn vr_command_payload_variant() {

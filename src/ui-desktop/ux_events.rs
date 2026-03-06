@@ -4,7 +4,7 @@ use tauri::{AppHandle, Emitter};
 /// (can't impl a foreign trait for a foreign type).
 pub struct TauriEventSink(pub AppHandle);
 
-impl jarvis_platform::ux_events::UxEventSink for TauriEventSink {
+impl kiki_runtime::ux_events::UxEventSink for TauriEventSink {
     fn emit_ux_event(&self, channel: &str, payload: serde_json::Value) {
         if let Err(err) = self.0.emit(channel, payload) {
             log::warn!("[UX] Failed to emit '{channel}': {err}");

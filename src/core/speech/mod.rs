@@ -30,8 +30,5 @@ pub use kiki_speech::vad;
 pub use kiki_speech::vosk_preflight;
 pub use kiki_speech::worker;
 
-// Local modules that stay in naval-aviation-core (adapter dependencies)
-pub mod agent_audio_sender;
-
 #[cfg(test)]
 pub mod integration_tests;

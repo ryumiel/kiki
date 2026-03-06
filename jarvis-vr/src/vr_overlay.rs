@@ -7,8 +7,8 @@ use std::collections::VecDeque;
 
 use crate::vr_bridge::{VrBridge, VrHealthStatus};
 use crate::vr_settings::VrSettings;
-use naval_aviation_core::context::FlightPhase;
-use naval_aviation_core::contracts::{OverlayPayload, OverlaySeverity};
+use kiki_core::context::FlightPhase;
+use kiki_core::contracts::{OverlayPayload, OverlaySeverity};
 
 /// Maximum number of payloads held in the DND queue.
 const DND_QUEUE_CAP: usize = 16;
@@ -209,7 +209,7 @@ mod send_sync_check {
 #[cfg(test)]
 mod dnd_tests {
     use super::*;
-    use naval_aviation_core::contracts::{OverlayPayload, OverlaySeverity};
+    use kiki_core::contracts::{OverlayPayload, OverlaySeverity};
 
     fn make_info_payload(text: &str) -> OverlayPayload {
         OverlayPayload::Subtitle {

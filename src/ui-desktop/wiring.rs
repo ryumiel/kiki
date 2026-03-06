@@ -1,4 +1,4 @@
-//! Thin launcher wrapper around `jarvis_platform::wiring::RuntimeWiring`.
+//! Thin launcher wrapper around `kiki_runtime::wiring::RuntimeWiring`.
 //!
 //! This module provides the Tauri-specific `TauriEventBus` implementation and
 //! the `wire_tauri()` function that connects the platform runtime to Tauri's
@@ -6,10 +6,10 @@
 
 use crate::audio::{AudioLane, SfxBank, SfxId};
 use crate::{AppState, PreviewProcess};
-use jarvis_platform::audio::AudioMixer;
-use jarvis_platform::event_bus::{RuntimeEvent, RuntimeEventBus};
-use jarvis_platform::ux_events::UxEventSink;
-use jarvis_platform::wiring::RuntimeWiring;
+use kiki_runtime::audio::AudioMixer;
+use kiki_runtime::event_bus::{RuntimeEvent, RuntimeEventBus};
+use kiki_runtime::ux_events::UxEventSink;
+use kiki_runtime::wiring::RuntimeWiring;
 use parking_lot::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -82,7 +82,7 @@ impl RuntimeEventBus for TauriEventBus {
 
 /// Stage UI_ATTACH — connect platform RuntimeWiring to Tauri's AppHandle.
 ///
-/// Delegates subsystem init to `jarvis_platform::wiring::RuntimeWiring` and
+/// Delegates subsystem init to `kiki_runtime::wiring::RuntimeWiring` and
 /// adds only the Tauri-specific pieces: event bus, captured-binding forwarding,
 /// heartbeat, startup speech error emission, and AppState registration.
 pub(crate) fn wire_tauri(

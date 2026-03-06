@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use jarvis_platform::event_bus::{LoggingEventBus, RuntimeEventBus};
-use jarvis_platform::headless::NullUxEventSink;
-use jarvis_platform::ux_events::UxEventSink;
-use jarvis_platform::wiring::RuntimeWiring;
+use kiki_runtime::event_bus::{LoggingEventBus, RuntimeEventBus};
+use kiki_runtime::headless::NullUxEventSink;
+use kiki_runtime::ux_events::UxEventSink;
+use kiki_runtime::wiring::RuntimeWiring;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

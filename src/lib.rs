@@ -1,6 +1,9 @@
 pub mod api;
 mod core;
-pub mod runtime;
+
+// Re-export runtime from kiki-runtime crate
+pub use kiki_runtime::runtime;
+pub use kiki_runtime::runtime::{CoreRuntime, CoreRuntimeConfig};
 
 // Re-export core domain modules at crate root for backward compatibility
 pub use self::core::checklists;
@@ -16,7 +19,6 @@ pub use self::core::overlay;
 pub use self::core::paths;
 pub use self::core::rules;
 pub use self::core::speech;
-pub use self::core::tool_bridge;
 pub use self::core::transcript;
 pub use self::core::subscriptions;
 pub use self::core::world_model;
@@ -32,5 +34,3 @@ pub use kiki_dcs::ingest;
 pub use kiki_dcs::sim;
 pub use kiki_dcs::transport;
 pub use kiki_dcs::vaicom;
-
-pub use runtime::{CoreRuntime, CoreRuntimeConfig};

@@ -419,13 +419,21 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 > **Verified (Codex):** Only `kiki-runtime` calls WorldModel write methods (`update_from_telemetry`, etc.) in production code. WorldModel read methods (`validation_context()`, `resolve_radio_context()`, `get_snapshot_v2()`) return only `kiki-core` types, so downstream read-only consumers do not need `kiki-dcs`. No production code outside `kiki-runtime` and `kiki-api` directly accesses DCS-typed fields on `WorldModel.comms`. Impact on remaining steps (1f–1h, phases 2–4): none — `kiki-runtime` already depends on both `kiki-dcs` and `kiki-api`.
 
 **Step 1f: Merge `CoreRuntime` into `kiki-runtime`**
-- [ ] Move `jarvis-platform/` to `crates/kiki-runtime/`
-- [ ] Move `src/runtime/` (all 9 files) into `crates/kiki-runtime/src/`
-- [ ] Move `agent_audio_sender.rs` into `crates/kiki-runtime/src/`
-- [ ] Add dependencies: `kiki-core`, `kiki-speech`, `kiki-dcs`, `kiki-api`
-- [ ] Rename package to `kiki-runtime`
-- [ ] Verify `vosk-recognition` default feature flows through from `kiki-speech`
-- [ ] Verify: `cargo check -p kiki-runtime`
+- [x] Move `jarvis-platform/` to `crates/kiki-runtime/`
+- [x] Move `src/runtime/` (all 9 files) into `crates/kiki-runtime/src/`
+- [x] Move `agent_audio_sender.rs` into `crates/kiki-runtime/src/`
+- [x] Add dependencies: `kiki-core`, `kiki-speech`, `kiki-dcs`, `kiki-api`
+- [x] Rename package to `kiki-runtime`
+- [x] Verify `vosk-recognition` default feature flows through from `kiki-speech`
+- [x] Verify: `cargo check -p kiki-runtime`
+
+> **Note (1f deviations):**
+> - Also moved `tool_bridge.rs` and `capabilities.rs` into `kiki-runtime` (they depend on `CoreRuntime` and runtime-level types, making them part of the runtime crate's responsibility).
+> - `jarvis-vr` was updated to depend on `kiki-core` directly instead of `naval-aviation-core` to break a cyclic dependency (`kiki-runtime → jarvis-vr → naval-aviation-core → kiki-runtime`). jarvis-vr only uses `contracts` and `context` from kiki-core.
+> - `jarvis-headless` and `desktop/src-tauri` updated from `jarvis-platform` to `kiki-runtime`.
+> - All `naval_aviation_core::` imports in ex-jarvis-platform files rewritten to appropriate `kiki_*` crate imports.
+> - Test asset paths fixed to use `CARGO_MANIFEST_DIR`-relative paths (crate moved two levels deep under `crates/kiki-runtime/`).
+> - Full workspace: `cargo check --workspace` clean, `cargo clippy -p kiki-runtime --all-targets -- -D warnings` clean, all tests pass (0 failures).
 
 **Step 1g: Move remaining crates**
 - [ ] Move `src/ui-desktop/` + `launcher/src-tauri/` → `crates/kiki-desktop/`

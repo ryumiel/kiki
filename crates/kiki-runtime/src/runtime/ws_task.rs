@@ -1,0 +1,65 @@
+use std::net::SocketAddr;
+use std::sync::{
+    atomic::AtomicBool,
+    Arc,
+};
+
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, RwLock};
+
+use kiki_core::contracts::OverlayPayload;
+use kiki_api::world_model::WorldModel;
+
+use super::ws_connection::{handle_agent_connection, WsConnectionDeps};
+use super::{CoreRuntime, TranscriptEvent, ws_server_port};
+
+pub async fn run_ws_server(
+    runtime: Arc<RwLock<CoreRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
+    mut shutdown: broadcast::Receiver<()>,
+    overlay_tx: broadcast::Sender<OverlayPayload>,
+    transcript_tx: broadcast::Sender<TranscriptEvent>,
+    agent_status_tx: broadcast::Sender<String>,
+    agent_connected: Arc<AtomicBool>,
+) {
+    let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
+    let addr: SocketAddr = format!("{}:{}", bind_host, ws_server_port()).parse().unwrap();
+
+    let listener = match TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            println!("[WS] Failed to bind: {}. Agent IPC disabled.", e);
+            return;
+        }
+    };
+
+    println!("[WS] Server listening on ws://{}", addr);
+
+    loop {
+        tokio::select! {
+            result = listener.accept() => {
+                match result {
+                    Ok((stream, peer)) => {
+                        println!("[WS] Client connected from {}", peer);
+                        tokio::spawn(handle_agent_connection(stream, WsConnectionDeps {
+                            runtime: runtime.clone(),
+                            world_model: world_model.clone(),
+                            shutdown: shutdown.resubscribe(),
+                            overlay_rx: overlay_tx.subscribe(),
+                            transcript_tx: transcript_tx.clone(),
+                            agent_status_tx: agent_status_tx.clone(),
+                            agent_connected: agent_connected.clone(),
+                        }));
+                    }
+                    Err(e) => {
+                        println!("[WS] Accept error: {}", e);
+                    }
+                }
+            }
+            _ = shutdown.recv() => {
+                println!("[WS] Shutting down server.");
+                break;
+            }
+        }
+    }
+}

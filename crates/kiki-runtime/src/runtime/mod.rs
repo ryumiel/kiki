@@ -1,0 +1,678 @@
+mod lua_task;
+mod monitor_tasks;
+mod udp_task;
+mod vaicom_task;
+mod ws_capability_stream;
+mod ws_connection;
+mod ws_inbound;
+mod ws_task;
+
+use std::sync::{
+    atomic::AtomicBool,
+    Arc,
+};
+use std::time::{Duration, Instant};
+
+use tokio::sync::{broadcast, mpsc, RwLock};
+use tokio::task::JoinHandle;
+
+use kiki_api::{run_http_server, ApiRuntime, StreamBroadcaster};
+use kiki_core::checklists::runner::ChecklistEngine;
+use kiki_core::context_v2::{update_phase_v2, ContextSnapshotV2};
+use kiki_core::intents::catalog::IntentCatalog;
+use kiki_core::intents::capabilities::CallabilityEntry;
+use kiki_core::routing::RecipientClass;
+use kiki_core::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse};
+use kiki_api::world_model::{ToolValidationContext, WorldModel};
+use kiki_dcs::dcs_lua::{DcsCommand, TelemetryPayload};
+use kiki_dcs::ingest::IngestCoordinator;
+use kiki_core::logging::EventLogger;
+use kiki_core::overlay::{Overlay, OverlayCard};
+use kiki_core::rules::RuleEngine;
+use crate::tool_bridge::ToolBridge;
+use kiki_dcs::vaicom::{
+    MissionLifecycleEvent, VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener,
+};
+
+use self::lua_task::run_dcs_lua_client;
+use self::monitor_tasks::{run_lua_telemetry_consumer, run_stream_status_monitor};
+use self::udp_task::run_udp_listener;
+use self::vaicom_task::{run_vaicom_manager, VaicomManagerContext};
+use self::ws_task::run_ws_server;
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct TranscriptEvent {
+    pub text: String,
+    pub speaker: Option<String>,
+    pub is_final: Option<bool>,
+    pub timestamp: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RadioMessage {
+    pub sender: String,
+    pub text: String,
+}
+
+const DCS_BIOS_MULTICAST: &str = "239.255.50.10";
+const DCS_BIOS_PORT: u16 = 5010;
+const WS_SERVER_PORT_DEFAULT: u16 = 7200;
+
+fn ws_server_port() -> u16 {
+    std::env::var("CORE_WS_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(WS_SERVER_PORT_DEFAULT)
+}
+const RULE_EVAL_INTERVAL_MS: u64 = 100;
+const DCS_STALE_TIMEOUT_SECS: u64 = 2;
+
+pub trait AudioPlaybackSink: Send + Sync {
+    fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
+    fn finish(&self);
+    fn flush(&self);
+}
+
+pub struct RuntimeHandles {
+    pub core_runtime: Arc<RwLock<CoreRuntime>>,
+    pub world_model: Arc<RwLock<WorldModel>>,
+    pub task_handles: Vec<JoinHandle<()>>,
+    pub agent_connected: Arc<AtomicBool>,
+    pub overlay_tx: broadcast::Sender<OverlayPayload>,
+    pub transcript_tx: broadcast::Sender<TranscriptEvent>,
+    pub agent_status_tx: broadcast::Sender<String>,
+}
+
+pub struct CoreRuntime {
+    pub(crate) ingest: IngestCoordinator,
+    rules: RuleEngine,
+    tool_bridge: ToolBridge,
+    checklist_engine: ChecklistEngine,
+    overlay: Overlay,
+    audio_playback: Option<Arc<dyn AudioPlaybackSink>>,
+    logger: EventLogger,
+    snapshot: ContextSnapshotV2,
+    last_rule_eval: Instant,
+    command_tx: mpsc::Sender<DcsCommand>,
+    vaicom_mode: bool,
+    vaicom_client: Option<Arc<VaicomClient>>,
+    catalog: Arc<IntentCatalog>,
+    revision: u64,
+    last_telemetry_at: Option<Instant>,
+}
+
+pub struct CoreRuntimeConfig {
+    pub vaicom_mode: bool,
+    pub session_dir: Option<std::path::PathBuf>,
+}
+
+impl CoreRuntime {
+    pub fn new(
+        command_tx: mpsc::Sender<DcsCommand>,
+        vaicom_mode: bool,
+        overlay_tx: broadcast::Sender<OverlayPayload>,
+        session_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        let ingest = IngestCoordinator::new();
+        let telemetry = ingest.current_telemetry();
+        let mut snapshot = ingest.ingest_snapshot_v2(&telemetry);
+        let (phase, confidence) = update_phase_v2(&snapshot);
+        snapshot.phase = phase;
+        snapshot.phase_confidence = confidence;
+
+        let overlay = Overlay::with_sender(overlay_tx);
+
+        let catalog = match IntentCatalog::load_default() {
+            Ok(catalog) => Arc::new(catalog),
+            Err(load_error) => {
+                let message = format!(
+                    "Failed to load intent catalog from default locations: {load_error}"
+                );
+
+                #[cfg(debug_assertions)]
+                panic!("{message}");
+
+                #[cfg(not(debug_assertions))]
+                {
+                    log::error!("{message}");
+                    overlay.render_subtitle(
+                        "Intent catalog failed to load; COMMS intents unavailable",
+                        OverlaySeverity::Error,
+                        None,
+                    );
+                    Arc::new(
+                        IntentCatalog::load(std::path::Path::new("nonexistent"))
+                            .expect("empty fallback catalog must load"),
+                    )
+                }
+            }
+        };
+
+        Self {
+            ingest,
+            rules: RuleEngine::new(),
+            tool_bridge: ToolBridge::new(catalog.clone()),
+            catalog,
+            checklist_engine: ChecklistEngine::new(),
+            overlay,
+            audio_playback: None,
+            logger: EventLogger::new(session_dir),
+            snapshot,
+            last_rule_eval: Instant::now(),
+            command_tx,
+            vaicom_mode,
+            vaicom_client: None,
+            revision: 0,
+            last_telemetry_at: None,
+        }
+    }
+
+    pub fn set_vaicom_client(&mut self, client: Arc<VaicomClient>) {
+        self.vaicom_client = Some(client);
+    }
+
+    pub fn set_audio_playback(&mut self, playback: Option<Arc<dyn AudioPlaybackSink>>) {
+        self.audio_playback = playback;
+    }
+
+    pub fn audio_playback(&self) -> Option<Arc<dyn AudioPlaybackSink>> {
+        self.audio_playback.clone()
+    }
+
+    pub fn process_telemetry(&mut self, data: &[u8]) {
+        self.ingest.process_dcs_bios_packet(data);
+        let telemetry = self.ingest.current_telemetry();
+        self.snapshot = self.ingest.ingest_snapshot_v2(&telemetry);
+        let (phase, confidence) = update_phase_v2(&self.snapshot);
+        self.snapshot.phase = phase;
+        self.snapshot.phase_confidence = confidence;
+        self.last_telemetry_at = Some(Instant::now());
+        self.revision = self.revision.saturating_add(1);
+
+        if self.last_rule_eval.elapsed() >= Duration::from_millis(RULE_EVAL_INTERVAL_MS) {
+            self.evaluate_rules();
+            self.last_rule_eval = Instant::now();
+        }
+    }
+
+    fn evaluate_rules(&mut self) {
+        let outcomes = self.rules.evaluate(&self.snapshot);
+
+        for outcome in outcomes {
+            if let kiki_core::rules::RuleOutcome::ChecklistSuggested(id) = outcome {
+                self.checklist_engine.maybe_start(&self.snapshot, &id);
+            }
+        }
+
+        self.checklist_engine.advance_if_confident(&self.snapshot);
+    }
+
+    pub fn process_tool_request(
+        &mut self,
+        validation_ctx: &ToolValidationContext,
+        request: ToolRequest,
+    ) -> ToolResponse {
+        let intent = request.intent.clone();
+        let payload = request.payload.clone();
+        let trace_id = request.trace_id.clone();
+
+        let mut response = self.tool_bridge.execute(validation_ctx, request);
+
+        if response.executed {
+            self.overlay
+                .render_card(OverlayCard::executed("Agent", &intent).with_trace_id(trace_id.as_deref()));
+
+            if intent.starts_with("COMMS.") {
+                let cmd =
+                    kiki_dcs::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(&intent, None);
+                if let kiki_dcs::dcs_lua::protocol::DcsCommand::CommSend { id, .. } = &cmd {
+                    println!("[Core] Enqueued command {}", id);
+                }
+                if self.command_tx.try_send(cmd).is_err() {
+                    println!("[Core] Dropped: Command Queue Full");
+                }
+            } else if intent.starts_with("JESTER.") {
+                let mut sequence_override: Option<Vec<u8>> = None;
+
+                if let Some(ref payload) = payload {
+                    if let Some(seq) = payload.get("sequence").and_then(|v| v.as_array()) {
+                        let mut parsed: Vec<u8> = Vec::with_capacity(seq.len());
+                        let mut ok = true;
+
+                        for item in seq {
+                            let Some(n) = item.as_u64() else {
+                                ok = false;
+                                break;
+                            };
+                            if n > u8::MAX as u64 {
+                                ok = false;
+                                break;
+                            }
+                            parsed.push(n as u8);
+                        }
+
+                        if ok && !parsed.is_empty() {
+                            sequence_override = Some(parsed);
+                        }
+                    }
+                }
+
+                let resolved_sequence = sequence_override.or_else(|| {
+                    self.tool_bridge.catalog().find_by_id(&intent)
+                        .and_then(|entry| entry.sequence.clone())
+                });
+
+                if let Some(sequence) = resolved_sequence {
+                    let cmd = kiki_dcs::dcs_lua::protocol::DcsCommand::JesterCommand {
+                        id: format!("jester-{}", uuid::Uuid::new_v4()),
+                        payload: kiki_dcs::dcs_lua::protocol::JesterCommandPayload {
+                            sequence,
+                            intent_id: Some(intent.clone()),
+                        },
+                    };
+                    if self.command_tx.try_send(cmd).is_err() {
+                        println!("[Core] Dropped: Jester Command Queue Full");
+                    }
+                } else {
+                    response.executed = false;
+                    response.blocked_reason = Some("NOT_IMPLEMENTED".to_string());
+                    log::warn!(
+                        "[Core] No Jester sequence found for intent {} (missing payload.sequence and unknown ID)",
+                        intent
+                    );
+                }
+            }
+        } else if let Some(reason) = response.blocked_reason.as_deref() {
+            self.overlay
+                .render_card(OverlayCard::blocked("Agent", &intent, reason).with_trace_id(trace_id.as_deref()));
+        }
+
+        self.logger.record_tool(kiki_core::logging::ToolLog {
+            intent: &intent,
+            executed: response.executed,
+            blocked_reason: response.blocked_reason.as_deref(),
+            trace_id: trace_id.as_deref(),
+        });
+
+        response
+    }
+
+    pub fn get_snapshot(&self) -> &ContextSnapshotV2 {
+        &self.snapshot
+    }
+
+    pub fn resolve_capabilities(
+        &self,
+        validation_ctx: &ToolValidationContext,
+        recipient_class_filter: Option<RecipientClass>,
+    ) -> Vec<CallabilityEntry> {
+        crate::capabilities::resolve_capabilities(
+            &self.catalog,
+            validation_ctx,
+            &self.tool_bridge,
+            recipient_class_filter,
+        )
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn dcs_connected(&self) -> bool {
+        self.last_telemetry_at
+            .map(|t| t.elapsed() < Duration::from_secs(DCS_STALE_TIMEOUT_SECS))
+            .unwrap_or(false)
+    }
+
+    pub fn vaicom_enabled(&self) -> bool {
+        self.vaicom_mode
+    }
+
+    pub fn vaicom_connected(&self) -> bool {
+        self.vaicom_client.is_some()
+    }
+
+    pub async fn start_with_runtime(
+        config: CoreRuntimeConfig,
+        shutdown_rx: broadcast::Receiver<()>,
+    ) -> RuntimeHandles {
+        let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
+        let (radio_message_tx, mut radio_message_rx) = mpsc::channel::<RadioMessage>(32);
+        let (overlay_tx, _) = broadcast::channel::<OverlayPayload>(64);
+        let runtime = Arc::new(RwLock::new(CoreRuntime::new(
+            command_tx,
+            config.vaicom_mode,
+            overlay_tx.clone(),
+            config.session_dir,
+        )));
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let stream_broadcaster = StreamBroadcaster::new();
+        let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
+        let (agent_status_tx, _) = broadcast::channel::<String>(16);
+        let agent_connected = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::new();
+
+        // Spawn radio message processing task
+        // Independent Overlay — only needs the broadcast sender, not CoreRuntime state
+        let radio_overlay = Overlay::with_sender(overlay_tx.clone());
+        handles.push(tokio::spawn(async move {
+            while let Some(msg) = radio_message_rx.recv().await {
+                radio_overlay.render_subtitle(
+                    &format!("[{}] {}", msg.sender, msg.text),
+                    OverlaySeverity::Info,
+                    None,
+                );
+            }
+        }));
+
+        let dcs_lua_command_rx = if config.vaicom_mode {
+            match VaicomClient::new().await {
+                Ok(client) => {
+                    let vaicom_client = Arc::new(client);
+                    runtime
+                        .write()
+                        .await
+                        .set_vaicom_client(vaicom_client.clone());
+
+                    let (state_tx, state_rx) = mpsc::channel::<VaicomState>(32);
+                    let (event_tx, event_rx) =
+                        mpsc::channel::<kiki_dcs::vaicom::protocol::RadioEvent>(32);
+                    let (lifecycle_tx, lifecycle_rx) = mpsc::channel::<MissionLifecycleEvent>(32);
+
+                    let state_listener =
+                        VaicomStateListener::new(kiki_dcs::vaicom::VAICOM_STATE_PORT, state_tx)
+                            .with_lifecycle_sender(lifecycle_tx.clone());
+                    let event_listener =
+                        VaicomEventListener::new(kiki_dcs::vaicom::VAICOM_EVENTS_PORT, event_tx);
+
+                    handles.push(tokio::spawn(async move {
+                        if let Err(e) = state_listener.run().await {
+                            println!("[VAICOM] State listener error: {}", e);
+                        }
+                    }));
+                    handles.push(tokio::spawn(async move {
+                        if let Err(e) = event_listener.run().await {
+                            println!("[VAICOM] Event listener error: {}", e);
+                        }
+                    }));
+
+                    // Send initial RequestUpdate so DCS starts broadcasting state chunks
+                    if let Err(e) = vaicom_client.send_request_update().await {
+                        eprintln!("[VAICOM] Initial RequestUpdate failed: {}", e);
+                    } else {
+                        println!("[VAICOM] Sent initial RequestUpdate to DCS");
+                    }
+
+                    let vaicom_shutdown = shutdown_rx.resubscribe();
+                    let vaicom_radio_tx = radio_message_tx.clone();
+                    let vaicom_world_model = world_model.clone();
+                    let vaicom_stream = stream_broadcaster.clone();
+                    let vaicom_catalog = runtime.read().await.catalog.clone();
+                    handles.push(tokio::spawn(run_vaicom_manager(VaicomManagerContext {
+                        catalog: vaicom_catalog,
+                        vaicom_client,
+                        command_rx,
+                        state_rx,
+                        event_rx,
+                        lifecycle_rx,
+                        lifecycle_tx,
+                        world_model: vaicom_world_model,
+                        stream_broadcaster: vaicom_stream,
+                        radio_tx: vaicom_radio_tx,
+                        shutdown: vaicom_shutdown,
+                    })));
+
+                    let (_, rx) = mpsc::channel(1);
+                    rx
+                }
+                Err(e) => {
+                    println!(
+                        "[VAICOM] Initialization failed: {}. Running without VAICOM manager.",
+                        e
+                    );
+                    command_rx
+                }
+            }
+        } else {
+            command_rx
+        };
+
+        let udp_runtime = runtime.clone();
+        let udp_world_model = world_model.clone();
+        let udp_stream = stream_broadcaster.clone();
+        let udp_shutdown = shutdown_rx.resubscribe();
+        handles.push(tokio::spawn(run_udp_listener(
+            udp_runtime,
+            udp_world_model,
+            udp_stream,
+            udp_shutdown,
+        )));
+
+        let status_world_model = world_model.clone();
+        let status_stream = stream_broadcaster.clone();
+        let status_shutdown = shutdown_rx.resubscribe();
+        handles.push(tokio::spawn(run_stream_status_monitor(
+            status_world_model,
+            status_stream,
+            status_shutdown,
+        )));
+
+        let ws_runtime = runtime.clone();
+        let ws_world_model = world_model.clone();
+        let ws_shutdown = shutdown_rx.resubscribe();
+        let ws_overlay_tx = overlay_tx.clone();
+        let ws_transcript_tx = transcript_tx.clone();
+        let ws_agent_status_tx = agent_status_tx.clone();
+        let ws_agent_connected = agent_connected.clone();
+        handles.push(tokio::spawn(run_ws_server(
+            ws_runtime,
+            ws_world_model,
+            ws_shutdown,
+            ws_overlay_tx,
+            ws_transcript_tx,
+            ws_agent_status_tx,
+            ws_agent_connected,
+        )));
+
+        let http_runtime: Arc<RwLock<dyn ApiRuntime>> = runtime.clone();
+        let http_world_model = world_model.clone();
+        let http_stream = stream_broadcaster.clone();
+        let http_agent_connected = agent_connected.clone();
+        let http_shutdown = shutdown_rx.resubscribe();
+        handles.push(tokio::spawn(run_http_server(
+            http_runtime,
+            http_world_model,
+            http_stream,
+            http_agent_connected,
+            http_shutdown,
+        )));
+
+        let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
+        let dcs_lua_shutdown = shutdown_rx.resubscribe();
+        let dcs_lua_radio_tx = radio_message_tx.clone();
+        handles.push(tokio::spawn(run_dcs_lua_client(
+            dcs_lua_shutdown,
+            dcs_lua_radio_tx,
+            dcs_lua_command_rx,
+            lua_telemetry_tx,
+        )));
+
+        let lua_world_model = world_model.clone();
+        let lua_stream = stream_broadcaster.clone();
+        let lua_shutdown = shutdown_rx.resubscribe();
+        handles.push(tokio::spawn(run_lua_telemetry_consumer(
+            lua_telemetry_rx,
+            lua_world_model,
+            lua_stream,
+            lua_shutdown,
+        )));
+
+        RuntimeHandles {
+            core_runtime: runtime,
+            world_model,
+            task_handles: handles,
+            agent_connected,
+            overlay_tx,
+            transcript_tx,
+            agent_status_tx,
+        }
+    }
+
+    pub async fn start(
+        config: CoreRuntimeConfig,
+        shutdown_rx: broadcast::Receiver<()>,
+    ) -> Vec<JoinHandle<()>> {
+        Self::start_with_runtime(config, shutdown_rx).await.task_handles
+    }
+}
+
+pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    println!("[Core] Starting Naval Aviation Core...");
+    let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
+    let handles = CoreRuntime::start(CoreRuntimeConfig { vaicom_mode: true, session_dir: None }, shutdown_rx).await;
+
+    println!("[Core] Ready. Press Ctrl+C to stop.");
+
+    tokio::signal::ctrl_c().await?;
+    println!("\n[Core] Shutting down...");
+
+    let _ = shutdown_tx.send(());
+
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        for handle in handles {
+            let _ = handle.await;
+        }
+    })
+    .await;
+
+    println!("[Core] Shutdown complete.");
+    Ok(())
+}
+
+impl ApiRuntime for CoreRuntime {
+    fn process_tool_request(
+        &mut self,
+        validation_ctx: &ToolValidationContext,
+        request: ToolRequest,
+    ) -> ToolResponse {
+        self.process_tool_request(validation_ctx, request)
+    }
+
+    fn resolve_capabilities(
+        &self,
+        validation_ctx: &ToolValidationContext,
+        recipient_class_filter: Option<RecipientClass>,
+    ) -> Vec<CallabilityEntry> {
+        self.resolve_capabilities(validation_ctx, recipient_class_filter)
+    }
+}
+
+impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
+    fn execute(
+        &mut self,
+        validation_ctx: &kiki_api::world_model::ToolValidationContext,
+        request: kiki_core::contracts::ToolRequest,
+    ) -> kiki_core::contracts::ToolResponse {
+        self.process_tool_request(validation_ctx, request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiki_core::context::FlightPhase;
+    use kiki_core::context_v2::ContextSnapshotV2;
+    use tokio::sync::{broadcast, mpsc};
+
+    #[test]
+    fn test_transcript_event_serialization() {
+        let event = TranscriptEvent {
+            text: "Request marshal".to_string(),
+            speaker: Some("Pilot".to_string()),
+            is_final: Some(true),
+            timestamp: 1234567890,
+        };
+
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"text\":\"Request marshal\""));
+        assert!(json.contains("\"speaker\":\"Pilot\""));
+        assert!(json.contains("\"is_final\":true"));
+        assert!(json.contains("\"timestamp\":1234567890"));
+    }
+
+    #[test]
+    fn test_transcript_event_serialization_without_optional_fields() {
+        let event = TranscriptEvent {
+            text: "Roger".to_string(),
+            speaker: None,
+            is_final: None,
+            timestamp: 9876543210,
+        };
+
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"text\":\"Roger\""));
+        assert!(json.contains("\"speaker\":null"));
+        assert!(json.contains("\"is_final\":null"));
+        assert!(json.contains("\"timestamp\":9876543210"));
+    }
+
+    #[test]
+    fn runtime_snapshot_accessor_is_v2() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(1);
+        let runtime = CoreRuntime::new(command_tx, false, overlay_tx, None);
+
+        let snapshot: &ContextSnapshotV2 = runtime.get_snapshot();
+        assert_eq!(snapshot.phase, FlightPhase::Startup);
+    }
+
+    #[test]
+    fn process_tool_request_writes_jsonl_to_session_dir() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        use kiki_core::contracts::ToolRequest;
+        use kiki_api::world_model::WorldModel;
+
+        // Create a temp dir for the session log
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let session_dir = std::env::temp_dir()
+            .join(format!("jarvis-runtime-jsonl-test-{nanos}"));
+        std::fs::create_dir_all(&session_dir).unwrap();
+
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(1);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, Some(session_dir.clone()));
+
+        // Build a minimal ToolValidationContext from a default WorldModel
+        let world_model = WorldModel::default();
+        let validation_ctx = world_model.validation_context();
+
+        let request = ToolRequest {
+            version: "1".to_string(),
+            intent: "TEST.NOOP".to_string(),
+            payload: None,
+            context_id: "test-ctx-001".to_string(),
+            trace_id: Some("test-trace-001".to_string()),
+            timestamp: None,
+        };
+        runtime.process_tool_request(&validation_ctx, request);
+
+        // Verify JSONL file was created with at least one valid line
+        let files: Vec<_> = std::fs::read_dir(&session_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(!files.is_empty(), "session log file should be created");
+
+        let content = std::fs::read_to_string(files[0].path()).unwrap();
+        assert!(!content.is_empty(), "session log should have content");
+        let first_line = content.lines().next().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(first_line).unwrap();
+        assert!(parsed.get("timestamp_ms").is_some());
+        assert_eq!(parsed["kind"], "ToolExecuted");
+        // With flatten+tag serde, intent is at the top level
+        assert!(parsed.get("intent").is_some());
+    }
+}

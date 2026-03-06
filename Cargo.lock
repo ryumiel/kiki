@@ -3035,37 +3035,10 @@ checksum = "92ecc6618181def0457392ccd0ee51198e065e016d1d527a7ac1b6dc7c1f09d2"
 name = "jarvis-headless"
 version = "0.1.0"
 dependencies = [
- "jarvis-platform",
+ "kiki-runtime",
  "log",
  "naval-aviation-core",
  "tokio",
-]
-
-[[package]]
-name = "jarvis-platform"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.21.7",
- "chrono",
- "cpal",
- "futures-util",
- "gilrs",
- "jarvis-vr",
- "log",
- "naval-aviation-core",
- "nix 0.28.0",
- "ogg",
- "opusic-c",
- "parking_lot",
- "ringbuf",
- "rubato",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "uuid",
- "windows 0.58.0",
 ]
 
 [[package]]
@@ -3087,8 +3060,8 @@ dependencies = [
 name = "jarvis-vr"
 version = "0.1.0"
 dependencies = [
+ "kiki-core",
  "log",
- "naval-aviation-core",
  "serde",
  "serde_json",
  "tokio",
@@ -3313,6 +3286,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiki-runtime"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.21.7",
+ "chrono",
+ "cpal",
+ "ctrlc",
+ "futures-util",
+ "gilrs",
+ "jarvis-vr",
+ "kiki-api",
+ "kiki-core",
+ "kiki-dcs",
+ "kiki-speech",
+ "log",
+ "nix 0.28.0",
+ "ogg",
+ "opusic-c",
+ "parking_lot",
+ "ringbuf",
+ "rubato",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+ "winapi",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "kiki-speech"
 version = "0.1.0"
 dependencies = [
@@ -3352,9 +3357,9 @@ dependencies = [
  "cpal",
  "futures-util",
  "gilrs",
- "jarvis-platform",
  "jarvis-utils",
  "jarvis-vr",
+ "kiki-runtime",
  "log",
  "naval-aviation-core",
  "ogg",
@@ -3695,6 +3700,7 @@ dependencies = [
  "kiki-api",
  "kiki-core",
  "kiki-dcs",
+ "kiki-runtime",
  "kiki-speech",
  "log",
  "parking_lot",
@@ -3714,7 +3720,6 @@ dependencies = [
  "url",
  "uuid",
  "vosk",
- "winapi",
 ]
 
 [[package]]

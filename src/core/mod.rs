@@ -3,7 +3,6 @@ pub use kiki_core::checklists;
 pub use kiki_core::comms;
 pub use kiki_core::config_registry;
 pub use kiki_core::context;
-pub use kiki_core::context_v2;
 pub use kiki_core::contracts;
 pub use kiki_core::dotenv;
 pub use kiki_core::frequency;
@@ -19,7 +18,6 @@ pub mod intents;
 
 // Modules with adapter dependencies (ingest moved to kiki-dcs)
 pub mod messages;
-pub mod tool_bridge;
 
 // Re-exported from kiki-api
 pub use kiki_api::subscriptions;

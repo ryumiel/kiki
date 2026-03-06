@@ -20,7 +20,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use naval_aviation_core::contracts::{
+use kiki_core::contracts::{
     ChecklistStatus, OverlayPayload, OverlaySeverity, OverlayStatus,
 };
 use vr_compositor::{

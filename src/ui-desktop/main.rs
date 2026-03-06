@@ -36,7 +36,7 @@ use tauri::{
 };
 use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
 
-pub(crate) use jarvis_platform::SessionOwner;
+pub(crate) use kiki_runtime::SessionOwner;
 
 pub(crate) struct AppState {
     pub(crate) process_manager: Arc<ProcessManager>,
@@ -190,7 +190,7 @@ fn main() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
 
             let rt = tokio::runtime::Handle::current();
-            let wiring = jarvis_platform::wiring::RuntimeWiring::new(rt)
+            let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             wiring::wire_tauri(wiring, app)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -337,7 +337,7 @@ mod tests {
         let reloaded_settings: settings::Settings = serde_json::from_str(&json).unwrap();
 
         let handler = PttHandler::new();
-        jarvis_platform::settings::restore_ptt_bindings(&handler, &reloaded_settings);
+        kiki_runtime::settings::restore_ptt_bindings(&handler, &reloaded_settings);
 
         let loaded = handler.get_binding(PttTxSlot::TX1).unwrap();
         assert_eq!(loaded.button.device_uuid, binding.button.device_uuid);

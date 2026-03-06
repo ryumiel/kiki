@@ -1,8 +1,8 @@
-// Re-export from jarvis-platform — the real implementation lives there now.
-pub use jarvis_platform::audio::*;
-pub use jarvis_platform::audio::{codec, devices};
+// Re-export from kiki-runtime — the real implementation lives there now.
+pub use kiki_runtime::audio::*;
+pub use kiki_runtime::audio::{codec, devices};
 
-/// Thin Tauri command wrappers — the real logic is in jarvis-platform.
+/// Thin Tauri command wrappers — the real logic is in kiki-runtime.
 pub mod tauri_commands {
     use super::devices::AudioDevice;
 

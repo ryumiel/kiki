@@ -1,6 +1,6 @@
 use crate::audio::{codec::decode_ogg_opus_pcm16_mono_48khz, resample_to_device_rate, AudioLane, AudioMixer, SfxBank};
 use crate::AppState;
-use jarvis_platform::audio::resolve_sfx_dir;
+use kiki_runtime::audio::resolve_sfx_dir;
 use std::fs::File;
 use std::path::PathBuf;
 use tauri::State;

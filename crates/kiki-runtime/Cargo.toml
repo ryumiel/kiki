@@ -1,0 +1,52 @@
+[package]
+name = "kiki-runtime"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["audio-hardware", "gamepad"]
+audio-hardware = ["dep:cpal", "dep:rubato", "dep:opusic-c", "dep:ogg"]
+gamepad = ["dep:gilrs"]
+
+[dependencies]
+# Always included (no native C libs)
+kiki-core = { path = "../kiki-core" }
+kiki-speech = { path = "../kiki-speech" }
+kiki-dcs = { path = "../kiki-dcs" }
+kiki-api = { path = "../kiki-api" }
+tokio = { version = "1", features = ["full"] }
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+tokio-tungstenite = "0.21"
+ringbuf = "0.4"
+base64 = "0.21"
+ctrlc = "3"
+async-trait = "0.1"
+
+# Feature-gated native libs
+cpal = { version = "0.17", optional = true }
+rubato = { version = "0.14", optional = true }
+opusic-c = { version = "1.5", optional = true }
+ogg = { version = "0.9", optional = true }
+gilrs = { version = "0.11", optional = true }
+
+# Unix-only
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.28", features = ["signal", "process"] }
+
+# Windows-only
+[target.'cfg(windows)'.dependencies]
+jarvis-vr = { path = "../../jarvis-vr" }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+winapi = { version = "0.3", features = ["winuser"] }
+
+[dev-dependencies]

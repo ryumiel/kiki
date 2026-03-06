@@ -8,7 +8,7 @@ name = "jarvis-headless"
 path = "src/main.rs"
 
 [dependencies]
-jarvis-platform = { path = "../jarvis-platform" }
+kiki-runtime = { path = "../crates/kiki-runtime" }
 naval-aviation-core = { path = ".." }
 tokio = { version = "1", features = ["full"] }
 log = "0.4"

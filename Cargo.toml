@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kiki-core", "crates/kiki-speech", "crates/kiki-dcs", "crates/kiki-api", "jarvis-utils", "jarvis-vr", "desktop/src-tauri", "vr-compositor", "jarvis-platform", "jarvis-headless"]
+members = ["crates/kiki-core", "crates/kiki-speech", "crates/kiki-dcs", "crates/kiki-api", "crates/kiki-runtime", "jarvis-utils", "jarvis-vr", "desktop/src-tauri", "vr-compositor", "jarvis-headless"]
 resolver = "2"
 
 [package]
@@ -21,6 +21,7 @@ path = "src/bin/generate_catalog/main.rs"
 
 [dependencies]
 kiki-core = { path = "crates/kiki-core" }
+kiki-runtime = { path = "crates/kiki-runtime" }
 kiki-dcs = { path = "crates/kiki-dcs" }
 kiki-speech = { path = "crates/kiki-speech" }
 kiki-api = { path = "crates/kiki-api" }
@@ -48,9 +49,6 @@ ureq = { version = "3", features = ["json"] }
 ctrlc = "3"
 log = "0.4"
 env_logger = "0.11"
-
-[target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3", features = ["winuser"] }
 
 [dev-dependencies]
 serde_yaml = "0.9"

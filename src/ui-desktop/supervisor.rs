@@ -1,3 +1,3 @@
-// Re-export from jarvis-platform — the real implementation lives there now.
-pub use jarvis_platform::supervisor::*;
+// Re-export from kiki-runtime — the real implementation lives there now.
+pub use kiki_runtime::supervisor::*;
 

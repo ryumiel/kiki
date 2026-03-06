@@ -1,13 +1,13 @@
-// Re-export types from jarvis-platform — the real implementation lives there now.
-pub use jarvis_platform::settings::{PttBindingConfig, Settings};
+// Re-export types from kiki-runtime — the real implementation lives there now.
+pub use kiki_runtime::settings::{PttBindingConfig, Settings};
 
-/// Thin `#[tauri::command]` wrappers — the actual logic is in `jarvis_platform::settings`.
+/// Thin `#[tauri::command]` wrappers — the actual logic is in `kiki_runtime::settings`.
 #[tauri::command]
 pub fn get_settings() -> Result<Settings, String> {
-    jarvis_platform::settings::get_settings()
+    kiki_runtime::settings::get_settings()
 }
 
 #[tauri::command]
 pub fn save_settings(settings: Settings) -> Result<(), String> {
-    jarvis_platform::settings::save_settings(settings)
+    kiki_runtime::settings::save_settings(settings)
 }
