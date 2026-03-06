@@ -102,7 +102,7 @@ Every component gets the `kiki-` prefix. The second segment describes the archit
 | `naval-aviation-core` (domain) | **`kiki-core`** | Domain logic and application infrastructure: intents, routing, world model, rules, checklists, context, overlay types, config, logging, session persistence, contracts. |
 | `naval-aviation-core` (speech) | **`kiki-speech`** | Speech pipeline: Vosk recognition, grammar, VAD, orchestrator, actor, radio sessions, dispatch. Extracted from core. |
 | `naval-aviation-core` (adapters) | **`kiki-dcs`** | DCS adapters: DCS-BIOS telemetry, VAICOM protocol, DCS-Lua commands, sim trait, transport. All external DCS integration. |
-| `naval-aviation-core` (API) | **`kiki-api`** | IPC server: HTTP + WebSocket API for RIO service communication. Depends only on `kiki-core` traits — accepts `dyn IntentExecutor` + world model readers, not concrete runtime types. |
+| `naval-aviation-core` (API) | **`kiki-api`** | IPC server, world model, subscriptions. Depends on `kiki-core` (types/traits) and `kiki-dcs` (WorldModel consumes DCS data types). Accepts `dyn ApiRuntime` for runtime decoupling. |
 | `naval-aviation-core` (runtime) | → **`kiki-runtime`** | `CoreRuntime` + all `src/runtime/` task submodules merge into `kiki-runtime` (the former `jarvis-platform`). This is the composition root that wires core, speech, DCS, and API together. |
 | `jarvis-platform` | **`kiki-runtime`** | GUI-independent runtime services (audio, PTT, bridge, wiring) + `CoreRuntime` orchestration. The integration hub. |
 | `jarvis-headless` | **`kiki-headless`** | Headless CLI binary. Clear and unchanged in role. |
@@ -140,7 +140,7 @@ naval-aviation-core (current monolith, ~115 files)
 kiki-core          (no kiki deps — the leaf)
 kiki-dcs       ──→  kiki-core
 kiki-speech    ──→  kiki-core
-kiki-api       ──→  kiki-core  (traits only: dyn IntentExecutor, WorldModel readers)
+kiki-api       ──→  kiki-core, kiki-dcs  (WorldModel consumes DCS data types; ApiRuntime trait for runtime decoupling)
 kiki-runtime   ──→  kiki-core, kiki-speech, kiki-dcs, kiki-api  (composition root)
 kiki-headless  ──→  kiki-runtime, kiki-core
 kiki-desktop   ──→  kiki-runtime, kiki-core, kiki-tools
@@ -150,16 +150,13 @@ kiki-tools     ──→  kiki-core, kiki-dcs
 kiki-rio       ──→  (communicates via WebSocket IPC, no Rust dependency)
 ```
 
-> **Key invariant:** The graph is strictly acyclic. `kiki-core` is a leaf with no kiki dependencies. `kiki-speech`, `kiki-dcs`, and `kiki-api` depend only on `kiki-core`. `kiki-runtime` is the only crate that depends on all four — it is the composition root.
+> **Key invariant:** The graph is strictly acyclic. `kiki-core` is a leaf with no kiki dependencies. `kiki-speech` and `kiki-dcs` depend only on `kiki-core`. `kiki-api` depends on `kiki-core` and `kiki-dcs` (WorldModel consumes DCS data types directly). `kiki-runtime` is the composition root that depends on all four.
 
 #### API trait boundary
 
-`kiki-api` depends only on `kiki-core` traits, NOT on concrete `CoreRuntime` or adapter types. The current API server holds `Arc<RwLock<CoreRuntime>>` — this must be refactored to:
-- `Arc<dyn IntentExecutor>` (trait moved from `speech::dispatch` to `kiki-core`)
-- `Arc<RwLock<WorldModel>>` (from `kiki-core::world_model`)
-- `Arc<dyn AudioHealthProvider>` (new trait in `kiki-core`, replaces direct `AudioHealthSnapshot` import from speech)
+`kiki-api` depends on `kiki-core` (traits/types) and `kiki-dcs` (WorldModel consumes DCS data types). It does NOT depend on `CoreRuntime` — the server accepts `Arc<RwLock<dyn ApiRuntime>>` (trait defined in `kiki-api::runtime_trait`). `AudioHealthSnapshot` lives in `kiki-core::audio_health`. `ValidationContextProvider` lives in `kiki-core::world_model_types`.
 
-The concrete wiring happens in `kiki-runtime`, which constructs the API server with real implementations.
+The concrete `ApiRuntime` implementation (`CoreRuntime`) lives in `kiki-runtime`, which constructs the API server with the real implementation. WorldModel write methods (`update_from_telemetry`, etc.) take DCS types as parameters, but only `kiki-runtime` calls them in production — read methods return only `kiki-core` types.
 
 #### Cross-boundary dependency: `agent_audio_sender`
 
@@ -220,10 +217,12 @@ The concrete wiring happens in `kiki-runtime`, which constructs the API server w
 - `adapters/sim/` — abstract sim adapter trait
 - `adapters/transport/` — WebSocket + binary audio transport types
 
-**`kiki-api`** — IPC server, depends on `kiki-core` traits only:
-- `api/server.rs` — HTTP/WebSocket server (refactored to accept trait objects)
-- `api/stream.rs` — event streaming
-- `api/mod.rs`
+**`kiki-api`** — IPC server + world model + subscriptions, depends on `kiki-core` and `kiki-dcs`:
+- `server.rs` — HTTP server (accepts `dyn ApiRuntime`, not concrete `CoreRuntime`)
+- `stream.rs` — SSE event streaming
+- `world_model/` — WorldModel, CommsState, BIOS mappings, recipients, validation context
+- `subscriptions.rs` — DCS-BIOS subscription engine
+- `runtime_trait.rs` — `ApiRuntime` trait for runtime decoupling
 
 **`kiki-runtime`** — Composition root (merges `jarvis-platform` + `src/runtime/`):
 - `src/runtime/mod.rs` — `CoreRuntime` struct and orchestration
@@ -415,7 +414,9 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 
 > **Note (1e extras):** Also moved `ValidationContextProvider` trait, `SourceStatus`, and source constants to `kiki-core::world_model_types` for orphan-rule compliance. Root crate re-exports `world_model` and `subscriptions` from kiki-api. Deleted 7 superseded source files. Updated MAP.md paths and `validate-doc-ports.mjs`.
 >
-> **Note (1e kiki-dcs dependency):** The `kiki-dcs` dependency is unavoidable because `WorldModel` directly consumes DCS adapter types (`F14Telemetry`, `TelemetryPayload`, `VaicomState`, `RadioEvent`, vaicom chunks) and `subscriptions.rs` uses `DcsBiosParser`. These are not abstractions that can be hidden behind traits — they are concrete data structs deserialized from DCS. Eliminating this dependency would require moving all DCS data types into `kiki-core`, which would defeat the purpose of having `kiki-dcs` as a separate adapter crate. The resulting dependency graph (`kiki-core → kiki-dcs → kiki-api → root`) remains acyclic.
+> **Note (1e kiki-dcs dependency):** The `kiki-dcs` dependency is unavoidable because `WorldModel` directly consumes DCS adapter types (`F14Telemetry`, `TelemetryPayload`, `VaicomState`, `RadioEvent`, vaicom chunks) and `subscriptions.rs` uses `DcsBiosParser`. These are concrete data structs deserialized from DCS, not abstractions that can be hidden behind traits. Eliminating this dependency would require moving all DCS data types into `kiki-core`, defeating the purpose of `kiki-dcs` as a separate adapter crate. The dependency graph (`kiki-core → kiki-dcs → kiki-api → root`) remains acyclic.
+>
+> **Verified (Codex):** Only `kiki-runtime` calls WorldModel write methods (`update_from_telemetry`, etc.) in production code. WorldModel read methods (`validation_context()`, `resolve_radio_context()`, `get_snapshot_v2()`) return only `kiki-core` types, so downstream read-only consumers do not need `kiki-dcs`. No production code outside `kiki-runtime` and `kiki-api` directly accesses DCS-typed fields on `WorldModel.comms`. Impact on remaining steps (1f–1h, phases 2–4): none — `kiki-runtime` already depends on both `kiki-dcs` and `kiki-api`.
 
 **Step 1f: Merge `CoreRuntime` into `kiki-runtime`**
 - [ ] Move `jarvis-platform/` to `crates/kiki-runtime/`
@@ -492,7 +493,7 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 
 | Risk | Mitigation |
 |---|---|
-| Circular deps during split | Dependency graph is strictly acyclic. `kiki-core` is a leaf. `CoreRuntime` lives in `kiki-runtime` (composition root). `kiki-api` uses trait objects only. |
+| Circular deps during split | Dependency graph is strictly acyclic. `kiki-core` is a leaf. `CoreRuntime` lives in `kiki-runtime` (composition root). `kiki-api` uses `dyn ApiRuntime` for runtime decoupling; depends on `kiki-dcs` for DCS data types consumed by WorldModel. |
 | `kiki-speech` → `kiki-dcs` coupling via `agent_audio_sender` | `agent_audio_sender.rs` moves to `kiki-runtime`. Clean separation preserved. |
 | Tauri config/bundling path breakage | All `tauri.conf.json` path changes documented in detail (see table above). Verified explicitly in Phase 4. |
 | Git blame pollution | Use `git mv` for all moves; add `.git-blame-ignore-revs` entry for rename commits. |
@@ -512,7 +513,7 @@ If any phase hits an unexpected blocker: `git reset --hard` to the last known-go
 2. **Node.js service name** — `kiki-rio` (F-14 Radio Intercept Officer). Directory: `rio/`.
 3. **Core split** — Yes. Split into `kiki-core`, `kiki-speech`, `kiki-dcs`, `kiki-api` in a single phase with atomic per-crate extraction.
 4. **`CoreRuntime` placement** — `kiki-runtime`, not `kiki-core`. It is the composition root.
-5. **`kiki-api` design** — Separate crate using trait objects from `kiki-core`. No dependency on concrete runtime or adapter types.
+5. **`kiki-api` design** — Separate crate using `dyn ApiRuntime` trait for runtime decoupling. Depends on `kiki-core` (types/traits) and `kiki-dcs` (WorldModel consumes DCS data types directly — see 1e deviation note). No dependency on concrete `CoreRuntime`.
 6. **`agent_audio_sender` placement** — `kiki-runtime`, not `kiki-speech`. It is networking, not recognition.
 7. **Backward compatibility** — None needed. Pre-release project, clean break.
 8. **`kiki-core` scope** — Includes application infrastructure (config, logging, persistence) alongside domain logic. Intentional; not worth splitting further at current scale.
