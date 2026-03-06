@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 
 const CDP_URL = process.env.CDP_ENDPOINT_URL ?? 'http://127.0.0.1:9222';
@@ -18,8 +19,10 @@ async function isCdpReady(): Promise<boolean> {
 }
 
 function startTauriDev() {
-  return spawn('cmd.exe', ['/c', 'npm run tauri dev'], {
-    cwd: process.cwd(),
+  // Run from repo root (parent of desktop/) so cargo finds the Tauri workspace
+  const repoRoot = resolve(process.cwd(), '..');
+  return spawn('cmd.exe', ['/c', 'cargo tauri dev'], {
+    cwd: repoRoot,
     stdio: 'ignore',
     windowsHide: true,
   });

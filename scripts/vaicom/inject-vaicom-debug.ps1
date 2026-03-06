@@ -234,7 +234,7 @@ Write-Host ""
 Write-Host "Next steps:" -ForegroundColor Cyan
 Write-Host "1. RESTART DCS World (must restart, not just load new mission)"
 Write-Host "2. Enter a mission and get in an aircraft cockpit"
-Write-Host "3. Run: cargo run -p naval-aviation-core --features scenario-yaml --bin vaicom-live-test -- --batch --timeout-ms 10000"
+Write-Host "3. Run: cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test -- --batch --timeout-ms 10000"
 Write-Host "4. Check logs for VAICOM.GUI entries:"
 Write-Host "   Get-Content 'C:\Users\ryumi\Saved Games\DCS.openbeta\Logs\dcs.log' -Tail 100 | Select-String 'VAICOM.GUI'"
 Write-Host ""

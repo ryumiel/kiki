@@ -359,14 +359,14 @@ impl RuntimeWiring {
             };
             let mut candidate = cwd.as_path();
             loop {
-                if candidate.join("agent-service").is_dir() {
+                if candidate.join("rio").is_dir() {
                     break candidate.to_path_buf();
                 }
                 match candidate.parent() {
                     Some(parent) => candidate = parent,
                     None => {
                         log::warn!(
-                            "Could not find workspace root (no agent-service/ dir). Falling back to {:?}",
+                            "Could not find workspace root (no rio/ dir). Falling back to {:?}",
                             cwd.parent().unwrap_or(&cwd)
                         );
                         break cwd.parent().unwrap_or(&cwd).to_path_buf();
@@ -1145,7 +1145,7 @@ mod tests {
         let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let mut candidate = workspace.as_path();
         let workspace_path = loop {
-            if candidate.join("agent-service").is_dir() {
+            if candidate.join("rio").is_dir() {
                 break candidate.to_path_buf();
             }
             match candidate.parent() {

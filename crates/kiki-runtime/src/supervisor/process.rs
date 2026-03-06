@@ -165,7 +165,7 @@ impl ProcessManager {
             *state = ProcessState::Starting;
         }
 
-        let agent_path = self.workspace_path.join("agent-service");
+        let agent_path = self.workspace_path.join("rio");
         let (program, base_args): (&str, &[&str]) = if cfg!(windows) {
             ("cmd", &["/C", "npm", "run", "dev"])
         } else {
@@ -204,7 +204,7 @@ impl ProcessManager {
             cmd.env("KIKI_DEV", dev_val);
         }
 
-        // xai.voice / xai.model are preferences in settings.json (agent-service reads them directly).
+        // xai.voice / xai.model are preferences in settings.json (rio reads them directly).
 
         #[cfg(unix)]
         unsafe {
@@ -263,7 +263,7 @@ impl ProcessManager {
             *state = ProcessState::Running;
         }
 
-        println!("Started agent-service with PID {} (assigned to job)", pid);
+        println!("Started rio with PID {} (assigned to job)", pid);
         Ok(())
     }
 
@@ -304,7 +304,7 @@ impl ProcessManager {
                 .lock()
                 .map_err(|_| "Agent state lock poisoned".to_string())?;
             *state = ProcessState::Stopped;
-            println!("Stopped agent-service");
+            println!("Stopped rio");
         }
 
         Ok(())

@@ -44,7 +44,7 @@ try {
     $coreProcess = Start-Process -FilePath $BinaryPath -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
   } else {
     Write-Host "Building and running core via cargo..."
-    $coreProcess = Start-Process -FilePath "cargo" -ArgumentList "run -p naval-aviation-core --bin naval-aviation-core" -WorkingDirectory $repoRoot -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
+    $coreProcess = Start-Process -FilePath "cargo" -ArgumentList "run -p kiki-tools --bin kiki-cli" -WorkingDirectory $repoRoot -RedirectStandardOutput $coreLog -RedirectStandardError $coreErrorLog -PassThru -NoNewWindow
   }
 
   # Wait for core WS server to be ready

@@ -13,9 +13,9 @@
 #   powershell -ExecutionPolicy Bypass -File contracts/fixtures/gen_fixtures.ps1
 #
 # After regeneration, run both test suites to confirm agreement:
-#   cargo test -p naval-aviation-core
-#   cd agent-service && npx vitest run
-#   cd agent-service && npm run validate:contracts
+#   cargo test -p kiki-dcs
+#   cd rio && npx vitest run
+#   cd rio && npm run validate:contracts
 #
 # See contracts/fixtures/README.md for full documentation.
 

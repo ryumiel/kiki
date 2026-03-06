@@ -119,5 +119,5 @@ pub struct AudioHealthPayload {
 /// Resolves the path to the sound effects directory.
 pub fn resolve_sfx_dir() -> std::path::PathBuf {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir.join("../sound_effect_source")
+    manifest_dir.join("../../sound_effect_source")
 }

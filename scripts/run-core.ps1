@@ -1,1 +1,1 @@
-cargo run -p naval-aviation-core
+cargo run -p kiki-tools --bin kiki-cli
