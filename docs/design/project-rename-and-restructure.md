@@ -406,12 +406,16 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 - [x] Verify: `cargo check -p kiki-dcs`
 
 **Step 1e: Extract `kiki-api`**
-- [ ] Create `crates/kiki-api/`
-- [ ] Move `src/api/` to `crates/kiki-api/src/`
-- [ ] Refactor server to accept trait objects (not concrete `CoreRuntime`)
-- [ ] Move `AudioHealthSnapshot` or equivalent trait to `kiki-core`
-- [ ] Add `kiki-core` dependency only
-- [ ] Verify: `cargo check -p kiki-api`
+- [x] Create `crates/kiki-api/`
+- [x] Move `src/api/` to `crates/kiki-api/src/` (also moved `world_model/` and `subscriptions.rs` — they belong to the API layer)
+- [x] Refactor server to accept trait objects (not concrete `CoreRuntime`) — `ApiRuntime` trait in `runtime_trait.rs`
+- [x] Move `AudioHealthSnapshot` or equivalent trait to `kiki-core` — `kiki_core::audio_health::AudioHealthSnapshot`
+- [x] Add `kiki-core` dependency only — **Deviation:** also added `kiki-dcs` (WorldModel uses vaicom types, subscriptions uses DcsBiosParser)
+- [x] Verify: `cargo check -p kiki-api`
+
+> **Note (1e extras):** Also moved `ValidationContextProvider` trait, `SourceStatus`, and source constants to `kiki-core::world_model_types` for orphan-rule compliance. Root crate re-exports `world_model` and `subscriptions` from kiki-api. Deleted 7 superseded source files. Updated MAP.md paths and `validate-doc-ports.mjs`.
+>
+> **Note (1e kiki-dcs dependency):** The `kiki-dcs` dependency is unavoidable because `WorldModel` directly consumes DCS adapter types (`F14Telemetry`, `TelemetryPayload`, `VaicomState`, `RadioEvent`, vaicom chunks) and `subscriptions.rs` uses `DcsBiosParser`. These are not abstractions that can be hidden behind traits — they are concrete data structs deserialized from DCS. Eliminating this dependency would require moving all DCS data types into `kiki-core`, which would defeat the purpose of having `kiki-dcs` as a separate adapter crate. The resulting dependency graph (`kiki-core → kiki-dcs → kiki-api → root`) remains acyclic.
 
 **Step 1f: Merge `CoreRuntime` into `kiki-runtime`**
 - [ ] Move `jarvis-platform/` to `crates/kiki-runtime/`
