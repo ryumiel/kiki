@@ -1,9 +1,50 @@
 //! Pure data types extracted from the world model for cross-crate use.
 //!
 //! These types carry no adapter dependencies and are safe to use from
-//! downstream crates like `kiki-speech`.
+//! downstream crates like `kiki-speech` and `kiki-api`.
+
+use std::collections::HashMap;
+use std::time::Instant;
 
 use crate::routing::RecipientClass;
+
+// ── Source status constants ──────────────────────────────────────────
+
+pub const SOURCE_DCS_BIOS: &str = "dcs_bios";
+pub const SOURCE_DCS_LUA: &str = "dcs_lua";
+pub const SOURCE_VAICOM_STATE: &str = "vaicom_state";
+pub const SOURCE_VAICOM_EVENTS: &str = "vaicom_events";
+
+pub type SourceStatusMap = HashMap<String, SourceStatus>;
+
+#[derive(Debug, Clone)]
+pub struct SourceStatus {
+    pub connected: bool,
+    pub stale: bool,
+    pub epoch: u64,
+    pub last_seen_at: Option<Instant>,
+}
+
+impl Default for SourceStatus {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            stale: true,
+            epoch: 0,
+            last_seen_at: None,
+        }
+    }
+}
+
+// ── Trait for validation context providers ───────────────────────────
+
+/// Abstraction for types that can provide a [`ToolValidationContext`].
+///
+/// Implemented by `WorldModel` in the `kiki-api` crate so that speech
+/// dispatch can validate intents without depending on the concrete model.
+pub trait ValidationContextProvider: Send + Sync {
+    fn provide_validation_context(&self) -> ToolValidationContext;
+}
 
 /// Which radio (if any) is currently transmitting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

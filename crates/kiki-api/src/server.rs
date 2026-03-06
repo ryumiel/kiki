@@ -20,19 +20,20 @@ use tokio::sync::{broadcast, RwLock};
 use super::stream::{
     sse_response_with_subscriptions, StreamBroadcaster, StreamRegistrationError,
 };
-use crate::context::FlightPhase;
-use crate::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
-use crate::core::intents::RecipientClass;
-use crate::core::speech::AudioHealthSnapshot;
-use crate::core::subscriptions::SubscriptionError;
-use crate::core::world_model::{SourceStatus, WorldModel};
-use crate::runtime::CoreRuntime;
+use kiki_core::audio_health::AudioHealthSnapshot;
+use kiki_core::context::FlightPhase;
+use kiki_core::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
+use kiki_core::intents::capabilities::CallabilityEntry;
+use kiki_core::intents::catalog::RecipientClass;
+use crate::subscriptions::SubscriptionError;
+use crate::world_model::{SourceStatus, WorldModel};
+use crate::runtime_trait::ApiRuntime;
 
 const HTTP_SERVER_PORT: u16 = 7201;
 
 #[derive(Clone)]
 struct HttpServerState {
-    runtime: Arc<RwLock<CoreRuntime>>,
+    runtime: Arc<RwLock<dyn ApiRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
     stream_broadcaster: Arc<StreamBroadcaster>,
     agent_connected: Arc<AtomicBool>,
@@ -133,11 +134,11 @@ struct CapabilitiesQuery {
 #[derive(Debug, Serialize)]
 struct CapabilitiesResponse {
     version: String,
-    entries: Vec<crate::core::intents::capabilities::CallabilityEntry>,
+    entries: Vec<CallabilityEntry>,
 }
 
 pub async fn run_http_server(
-    runtime: Arc<RwLock<CoreRuntime>>,
+    runtime: Arc<RwLock<dyn ApiRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
     stream_broadcaster: Arc<StreamBroadcaster>,
     agent_connected: Arc<AtomicBool>,
@@ -552,7 +553,7 @@ async fn transcripts_handler(
     State(state): State<HttpServerState>,
     Query(query): Query<TranscriptsQuery>,
 ) -> Response {
-    use crate::core::transcript::TranscriptCategory;
+    use kiki_core::transcript::TranscriptCategory;
 
     let wm = state.world_model.read().await;
     let (entries_raw, capacity) = match &wm.comms {
@@ -582,9 +583,9 @@ async fn transcripts_handler(
                 None => comms.transcripts.entries().iter().cloned().collect(),
             };
 
-            (filtered, crate::core::transcript::DEFAULT_TRANSCRIPT_CAPACITY)
+            (filtered, kiki_core::transcript::DEFAULT_TRANSCRIPT_CAPACITY)
         }
-        None => (vec![], crate::core::transcript::DEFAULT_TRANSCRIPT_CAPACITY),
+        None => (vec![], kiki_core::transcript::DEFAULT_TRANSCRIPT_CAPACITY),
     };
 
     let total = entries_raw.len();
@@ -670,8 +671,8 @@ fn phase_label(phase: FlightPhase) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::context_v2::ContextSnapshotV2;
-    use crate::core::world_model::WorldModel;
+    use kiki_core::context_v2::ContextSnapshotV2;
+    use crate::world_model::WorldModel;
 
     #[test]
     fn test_build_unified_state_has_all_keys() {
@@ -701,7 +702,7 @@ mod tests {
 
     #[test]
     fn test_build_unified_state_audio_some_includes_field() {
-        use crate::core::speech::AudioHealthSnapshot;
+        use kiki_core::audio_health::AudioHealthSnapshot;
         let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
         let snapshot = AudioHealthSnapshot {
             capture_active: true,

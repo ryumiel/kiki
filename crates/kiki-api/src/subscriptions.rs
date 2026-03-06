@@ -4,14 +4,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use tokio::sync::mpsc;
 
-use crate::dcs_bios::DcsBiosParser;
+use kiki_dcs::dcs_bios::DcsBiosParser;
 
 pub const MAX_SUBSCRIBED_IDS: usize = 256;
 pub const MAX_DELTA_BYTES: usize = 16_384;
 pub const DELTA_COALESCE_MS: u64 = 100;
 
 const DELTA_SCHEMA_VERSION: &str = "1.0.0";
-const F14_CATALOG_JSON: &str = include_str!("../../contracts/f14-catalog.json");
+const F14_CATALOG_JSON: &str = include_str!("../../../contracts/f14-catalog.json");
 
 #[derive(Debug)]
 pub enum SubscriptionError {

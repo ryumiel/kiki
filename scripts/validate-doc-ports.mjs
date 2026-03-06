@@ -43,7 +43,7 @@ function extractPorts() {
   };
 
   // Rust sources
-  extract("src/api/server.rs", [
+  extract("crates/kiki-api/src/server.rs", [
     { re: /const\s+HTTP_SERVER_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "HTTP_SERVER_PORT" },
   ]);
   extract("src/runtime/mod.rs", [

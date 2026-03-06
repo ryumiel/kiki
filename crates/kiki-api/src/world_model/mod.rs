@@ -8,26 +8,22 @@ use std::collections::HashMap;
 use std::time::Instant;
 use tokio::sync::watch;
 
-use crate::core::context_v2::ContextSnapshotV2;
-use crate::core::frequency::normalize_freq_to_mhz;
-use crate::core::transcript::TranscriptBuffer;
-use crate::dcs_bios::F14Telemetry;
-use crate::dcs_lua::TelemetryPayload;
-use crate::vaicom::chunks::Recipient;
-use crate::vaicom::presets::{load_presets_for_theatre, ChannelPreset};
-use crate::vaicom::protocol::RadioEvent;
-use crate::vaicom::VaicomState;
+use kiki_core::context_v2::ContextSnapshotV2;
+use kiki_core::frequency::normalize_freq_to_mhz;
+use kiki_core::transcript::TranscriptBuffer;
+use kiki_dcs::dcs_bios::F14Telemetry;
+use kiki_dcs::dcs_lua::TelemetryPayload;
+use kiki_dcs::vaicom::chunks::Recipient;
+use kiki_dcs::vaicom::presets::{load_presets_for_theatre, ChannelPreset};
+use kiki_dcs::vaicom::protocol::RadioEvent;
+use kiki_dcs::vaicom::VaicomState;
 
 use recipients::recipients_by_category;
 
-pub const SOURCE_DCS_BIOS: &str = "dcs_bios";
-pub const SOURCE_DCS_LUA: &str = "dcs_lua";
-pub const SOURCE_VAICOM_STATE: &str = "vaicom_state";
-pub const SOURCE_VAICOM_EVENTS: &str = "vaicom_events";
-
-pub type SourceStatusMap = HashMap<String, SourceStatus>;
-
-pub use kiki_core::world_model_types::ActiveTx;
+pub use kiki_core::world_model_types::{
+    ActiveTx, SourceStatus, SourceStatusMap, SOURCE_DCS_BIOS, SOURCE_DCS_LUA,
+    SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
+};
 
 #[derive(Debug, Clone)]
 pub struct WorldModel {
@@ -81,25 +77,6 @@ pub struct CommsRadio {
     /// True when this entry is an intercom (ICS), not an actual radio.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intercom: Option<bool>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SourceStatus {
-    pub connected: bool,
-    pub stale: bool,
-    pub epoch: u64,
-    pub last_seen_at: Option<Instant>,
-}
-
-impl Default for SourceStatus {
-    fn default() -> Self {
-        Self {
-            connected: false,
-            stale: true,
-            epoch: 0,
-            last_seen_at: None,
-        }
-    }
 }
 
 impl Default for WorldModel {
@@ -260,11 +237,11 @@ impl WorldModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::FlightPhase;
-    use crate::vaicom::chunks::{
+    use kiki_core::context::FlightPhase;
+    use kiki_dcs::vaicom::chunks::{
         Chunk1Payload, Chunk2Payload, Chunk3Payload, Chunk4Payload, RadioInfo,
     };
-    use crate::vaicom::protocol::RadioEvent;
+    use kiki_dcs::vaicom::protocol::RadioEvent;
     use tokio::sync::mpsc;
 
     fn sample_vaicom_state() -> VaicomState {
@@ -332,8 +309,8 @@ mod tests {
             domsg: true,
             eventid: 4162,
             text: "Check in".to_string(),
-            sender: crate::vaicom::protocol::MsgEntity { id: 111 },
-            receiver: crate::vaicom::protocol::MsgEntity { id: 222 },
+            sender: kiki_dcs::vaicom::protocol::MsgEntity { id: 111 },
+            receiver: kiki_dcs::vaicom::protocol::MsgEntity { id: 222 },
             eventkey: None,
             parameters: None,
             speech: None,

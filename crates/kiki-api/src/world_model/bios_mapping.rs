@@ -1,6 +1,6 @@
-use crate::core::context_v2::{update_phase_v2, GearState as SnapshotGearState, PowerState};
-use crate::dcs_bios::F14Telemetry;
-use crate::dcs_lua::TelemetryPayload;
+use kiki_core::context_v2::{update_phase_v2, GearState as SnapshotGearState, PowerState};
+use kiki_dcs::dcs_bios::F14Telemetry;
+use kiki_dcs::dcs_lua::TelemetryPayload;
 
 use super::{WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA};
 
@@ -232,7 +232,7 @@ impl WorldModel {
         if let Some(stations) = &payload.weapon_stations {
             self.snapshot_v2.armament.weapon_stations = stations
                 .iter()
-                .map(|s| crate::core::context_v2::WeaponStation {
+                .map(|s| kiki_core::context_v2::WeaponStation {
                     index: s.index,
                     count: s.count,
                     weapon_name: s.name.clone(),
@@ -284,11 +284,11 @@ pub(super) fn determine_power_state(gun_rate_high: Option<bool>, gun_rate_low: O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::FlightPhase;
-    use crate::core::context_v2::PowerState;
-    use crate::dcs_bios::F14Telemetry;
-    use crate::dcs_lua::TelemetryPayload;
-    use crate::dcs_lua::protocol::WeaponStationPayload;
+    use kiki_core::context::FlightPhase;
+    use kiki_core::context_v2::PowerState;
+    use kiki_dcs::dcs_bios::F14Telemetry;
+    use kiki_dcs::dcs_lua::TelemetryPayload;
+    use kiki_dcs::dcs_lua::protocol::WeaponStationPayload;
 
     fn bios_telemetry_for_snapshot() -> F14Telemetry {
         F14Telemetry {
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn test_lua_update_preserves_bios_fields_in_v2() {
-        use crate::dcs_bios::GearState as BiosGearState;
+        use kiki_dcs::dcs_bios::GearState as BiosGearState;
         let mut model = WorldModel::default();
 
         let bios_telemetry = F14Telemetry {

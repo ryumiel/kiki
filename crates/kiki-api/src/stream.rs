@@ -12,13 +12,13 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::context::FlightPhase;
-use crate::core::context_v2::ContextSnapshotV2;
-use crate::core::subscriptions::{
+use kiki_core::context::FlightPhase;
+use kiki_core::context_v2::ContextSnapshotV2;
+use crate::subscriptions::{
     DcsBiosDeltaPayload, DeltaEngine, DeltaMeta, SubscriptionError, SubscriptionManager,
     SubscriptionUpdateResult, DELTA_COALESCE_MS,
 };
-use crate::core::world_model::{
+use crate::world_model::{
     SourceStatus, SourceStatusMap, WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA,
     SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
 };

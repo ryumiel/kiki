@@ -8,18 +8,12 @@
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use kiki_core::world_model_types::{RadioContext, ToolValidationContext};
+use kiki_core::world_model_types::RadioContext;
 use super::dispatch::{dispatch_tool_request, IntentExecutor};
 use super::RecognitionResult;
 use super::structured_payload::build_dispatch_payload;
 
-/// Provides a [`ToolValidationContext`] snapshot for dispatch validation.
-///
-/// Implemented by `WorldModel` in `naval-aviation-core` to decouple
-/// `kiki-speech` from the concrete world model and its adapter dependencies.
-pub trait ValidationContextProvider: Send + Sync {
-    fn provide_validation_context(&self) -> ToolValidationContext;
-}
+pub use kiki_core::world_model_types::ValidationContextProvider;
 
 /// Encapsulates the "recognition result -> tool request -> dispatch" pipeline.
 ///
@@ -162,7 +156,7 @@ mod tests {
     use tokio::sync::RwLock;
     use std::sync::Mutex;
     use kiki_core::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
-    use kiki_core::world_model_types::ActiveTx;
+    use kiki_core::world_model_types::{ActiveTx, ToolValidationContext};
 
     struct MockValidationSource;
 

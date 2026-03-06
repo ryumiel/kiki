@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio::task::JoinHandle;
 
-use crate::api::{run_http_server, StreamBroadcaster};
+use crate::api::{run_http_server, ApiRuntime, StreamBroadcaster};
 use crate::checklists::runner::ChecklistEngine;
 use crate::core::context_v2::{update_phase_v2, ContextSnapshotV2};
 use crate::core::intents::catalog::IntentCatalog;
@@ -474,7 +474,7 @@ impl CoreRuntime {
             ws_agent_connected,
         )));
 
-        let http_runtime = runtime.clone();
+        let http_runtime: Arc<RwLock<dyn ApiRuntime>> = runtime.clone();
         let http_world_model = world_model.clone();
         let http_stream = stream_broadcaster.clone();
         let http_agent_connected = agent_connected.clone();
@@ -547,6 +547,24 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("[Core] Shutdown complete.");
     Ok(())
+}
+
+impl ApiRuntime for CoreRuntime {
+    fn process_tool_request(
+        &mut self,
+        validation_ctx: &ToolValidationContext,
+        request: ToolRequest,
+    ) -> ToolResponse {
+        self.process_tool_request(validation_ctx, request)
+    }
+
+    fn resolve_capabilities(
+        &self,
+        validation_ctx: &ToolValidationContext,
+        recipient_class_filter: Option<RecipientClass>,
+    ) -> Vec<CallabilityEntry> {
+        self.resolve_capabilities(validation_ctx, recipient_class_filter)
+    }
 }
 
 impl crate::core::speech::dispatch::IntentExecutor for CoreRuntime {
@@ -628,7 +646,7 @@ mod tests {
         let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, Some(session_dir.clone()));
 
         // Build a minimal ToolValidationContext from a default WorldModel
-        let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
+        let world_model = WorldModel::default();
         let validation_ctx = world_model.validation_context();
 
         let request = ToolRequest {

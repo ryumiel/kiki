@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kiki-core", "crates/kiki-speech", "crates/kiki-dcs", "jarvis-utils", "jarvis-vr", "desktop/src-tauri", "vr-compositor", "jarvis-platform", "jarvis-headless"]
+members = ["crates/kiki-core", "crates/kiki-speech", "crates/kiki-dcs", "crates/kiki-api", "jarvis-utils", "jarvis-vr", "desktop/src-tauri", "vr-compositor", "jarvis-platform", "jarvis-headless"]
 resolver = "2"
 
 [package]
@@ -23,6 +23,7 @@ path = "src/bin/generate_catalog/main.rs"
 kiki-core = { path = "crates/kiki-core" }
 kiki-dcs = { path = "crates/kiki-dcs" }
 kiki-speech = { path = "crates/kiki-speech" }
+kiki-api = { path = "crates/kiki-api" }
 axum = "0.7"
 async-trait = "0.1"
 serde = { version = "1.0", features = ["derive"] }

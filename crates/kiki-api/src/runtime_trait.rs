@@ -1,0 +1,22 @@
+use kiki_core::contracts::{ToolRequest, ToolResponse};
+use kiki_core::intents::capabilities::CallabilityEntry;
+use kiki_core::intents::catalog::RecipientClass;
+use kiki_core::world_model_types::ToolValidationContext;
+
+/// Trait abstracting the runtime operations needed by the HTTP API.
+///
+/// Implemented by `CoreRuntime` in the root crate to decouple the API
+/// layer from the concrete runtime.
+pub trait ApiRuntime: Send + Sync {
+    fn process_tool_request(
+        &mut self,
+        validation_ctx: &ToolValidationContext,
+        request: ToolRequest,
+    ) -> ToolResponse;
+
+    fn resolve_capabilities(
+        &self,
+        validation_ctx: &ToolValidationContext,
+        recipient_class_filter: Option<RecipientClass>,
+    ) -> Vec<CallabilityEntry>;
+}

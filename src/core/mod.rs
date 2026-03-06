@@ -19,9 +19,11 @@ pub mod intents;
 
 // Modules with adapter dependencies (ingest moved to kiki-dcs)
 pub mod messages;
-pub mod subscriptions;
 pub mod tool_bridge;
-pub mod world_model;
+
+// Re-exported from kiki-api
+pub use kiki_api::subscriptions;
+pub use kiki_api::world_model;
 
 // Speech stays local until kiki-speech extraction
 pub mod speech;

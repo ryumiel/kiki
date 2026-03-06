@@ -1,9 +1,11 @@
-pub use kiki_core::world_model_types::{RadioContext, ToolValidationContext};
+pub use kiki_core::world_model_types::{
+    RadioContext, ToolValidationContext, ValidationContextProvider,
+};
 
 use super::recipients::freq_to_khz;
 use super::{ActiveTx, WorldModel};
 
-impl kiki_speech::ptt_dispatcher::ValidationContextProvider for WorldModel {
+impl ValidationContextProvider for WorldModel {
     fn provide_validation_context(&self) -> ToolValidationContext {
         self.validation_context()
     }
@@ -126,11 +128,11 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::dcs_bios::F14Telemetry;
-    use crate::vaicom::chunks::{
+    use kiki_dcs::dcs_bios::F14Telemetry;
+    use kiki_dcs::vaicom::chunks::{
         Chunk1Payload, Chunk2Payload, Chunk4Payload, RadioInfo, Recipient,
     };
-    use crate::vaicom::VaicomState;
+    use kiki_dcs::vaicom::VaicomState;
     use tokio::sync::RwLock;
 
     fn sample_vaicom_state_for_frequency_resolution() -> VaicomState {

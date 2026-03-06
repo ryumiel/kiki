@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use crate::core::frequency::normalize_freq_to_mhz;
-use crate::vaicom::chunks::Recipient;
-use crate::vaicom::VaicomState;
+use kiki_core::frequency::normalize_freq_to_mhz;
+use kiki_dcs::vaicom::chunks::Recipient;
+use kiki_dcs::vaicom::VaicomState;
 
 use super::{ActiveTx, WorldModel};
 
@@ -139,7 +139,7 @@ pub(super) fn recipients_by_category(state: &VaicomState) -> HashMap<String, Has
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vaicom::chunks::{
+    use kiki_dcs::vaicom::chunks::{
         Chunk1Payload, Chunk2Payload, Chunk4Payload, RadioInfo,
     };
 
