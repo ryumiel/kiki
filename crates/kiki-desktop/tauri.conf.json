@@ -1,18 +1,18 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Jarvis Launcher",
+  "productName": "Kiki",
   "version": "0.1.0",
-  "identifier": "com.jarvis.launcher",
+  "identifier": "com.kiki.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "cd desktop && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "cd desktop && npm run build",
     "frontendDist": "../../desktop/dist"
   },
   "app": {
     "windows": [
       {
-        "title": "Jarvis",
+        "title": "Kiki",
         "width": 800,
         "height": 600,
         "visible": false

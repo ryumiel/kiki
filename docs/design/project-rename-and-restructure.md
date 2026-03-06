@@ -340,8 +340,8 @@ When `tauri.conf.json` moves to `crates/kiki-desktop/`, all relative paths must 
 | Field | Current (from `launcher/src-tauri/`) | New (from `crates/kiki-desktop/`) |
 |---|---|---|
 | `build.frontendDist` | `../dist` | `../../desktop/dist` |
-| `build.beforeDevCommand` | `npm run dev` | `cd ../../desktop && npm run dev` |
-| `build.beforeBuildCommand` | `npm run build` | `cd ../../desktop && npm run build` |
+| `build.beforeDevCommand` | `npm run dev` | `cd desktop && npm run dev` |
+| `build.beforeBuildCommand` | `npm run build` | `cd desktop && npm run build` |
 | `bundle.resources` | `../src/assets/voices/*.opus` | `../../desktop/src/assets/voices/*.opus` |
 | `app.identifier` | `com.jarvis.launcher` | `com.kiki.desktop` |
 | `app.productName` | `Jarvis Launcher` | `Kiki` |
@@ -460,11 +460,18 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 > - `vosk-recognition` feature forwarded through `kiki-speech` → `kiki-runtime` → `kiki-desktop`.
 > - Full workspace: `cargo check --workspace` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, all tests pass (0 failures, excluding `kiki-elevated-helper` which requires Windows admin elevation).
 
-**Step 1h: Tauri configuration**
-- [ ] Update `tauri.conf.json` paths (see Tauri Configuration Changes table above)
-- [ ] Update `desktop/package.json` scripts for new Tauri crate location
-- [ ] Verify Vosk compiles in via default features (no explicit forwarding needed)
-- [ ] Verify: `cargo tauri dev` starts correctly
+**Step 1h: Tauri configuration** ✅
+- [x] Update `tauri.conf.json` paths (see Tauri Configuration Changes table above)
+- [x] Update `desktop/package.json` scripts for new Tauri crate location
+- [x] Verify Vosk compiles in via default features (no explicit forwarding needed)
+- [x] Verify: `cargo tauri dev` starts correctly
+
+> **Note (1h deviations):**
+> - `frontendDist` and `bundle.resources` were already updated in step 1g; step 1h updated the remaining fields: `productName` → `Kiki`, `identifier` → `com.kiki.desktop`, `beforeDevCommand`/`beforeBuildCommand` → `cd desktop && npm run …`, window title → `Kiki`.
+> - Design doc table specified `cd ../../desktop && npm run dev` for `beforeDevCommand` (assuming CWD = crate dir), but Tauri v2 runs `beforeDevCommand` from the **workspace root**, not the `tauri.conf.json` directory. Corrected to `cd desktop && npm run dev`. Note: `frontendDist` and `bundle.resources` are resolved relative to the config file (not CWD), so `../../desktop/dist` remains correct for those.
+> - Removed the `tauri` npm script from `desktop/package.json` — the npm Tauri CLI (`@tauri-apps/cli`) requires `src-tauri/` in the current directory, which no longer exists after the restructure. The canonical workflow is now `cargo tauri dev` from the workspace root. `@tauri-apps/cli` retained as devDependency for tooling (schema validation, icons). `"name": "launcher"` intentionally deferred to Phase 2.
+> - Vosk feature chain verified: `kiki-desktop` → `kiki-speech/vosk-recognition` → `dep:vosk` (all default-enabled). `kiki-runtime` also forwards the same feature independently.
+> - Verification: `cargo check --workspace` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, 1567 cargo tests pass (0 failures, excluding `kiki-elevated-helper` which requires Windows admin elevation), `tsc --noEmit` clean, vitest 188/188 pass, `cargo tauri dev` starts correctly (Vite on :1420, Rust binary compiles).
 
 ### Phase 2: Code references
 - [ ] Rename env vars: `JARVIS_DATA_DIR` → `KIKI_DATA_DIR`, `JARVIS_DEV` → `KIKI_DEV`, `JARVIS_DEBUG` → `KIKI_DEBUG`
