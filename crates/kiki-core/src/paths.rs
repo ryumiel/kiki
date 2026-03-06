@@ -82,7 +82,7 @@ impl AppPaths {
     }
 }
 
-pub(crate) fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
+pub fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
     let mut current = if start.is_file() {
         start.parent()
     } else {
@@ -114,7 +114,7 @@ fn is_target_build_path(path: &Path) -> bool {
 /// 2. `find_repo_root_from(current_exe)` + `/intent_definitions`
 /// 3. `find_repo_root_from(current_dir)` + `/intent_definitions`
 /// 4. Relative `intent_definitions/` fallback
-pub(crate) fn resolve_intent_definitions_dir() -> PathBuf {
+pub fn resolve_intent_definitions_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("INTENT_DEFINITIONS_DIR") {
         let path = PathBuf::from(&dir);
         if path.is_dir() {

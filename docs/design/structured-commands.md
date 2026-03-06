@@ -389,7 +389,7 @@ may initiate a parameter grammar swap if the resolved intent has a `parameter_gr
 The `RecipientClass` enum and `RecognitionOutcome` types are defined in
 [`src/core/speech/mod.rs`](../../src/core/speech/mod.rs).
 The `IntentCatalog` is defined in
-[`src/core/intents/catalog.rs`](../../src/core/intents/catalog.rs).
+[`crates/kiki-core/src/intents/catalog.rs`](../../crates/kiki-core/src/intents/catalog.rs).
 
 ## Open Questions
 

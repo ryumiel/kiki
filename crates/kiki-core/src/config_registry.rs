@@ -396,7 +396,7 @@ pub fn dot_key_to_env_var(dot_key: &str) -> Option<&'static str> {
 ///
 /// # Example
 /// ```
-/// use naval_aviation_core::config_registry::find_key;
+/// use kiki_core::config_registry::find_key;
 /// let key = find_key("xai.api-key");
 /// assert!(key.is_some());
 /// assert!(key.unwrap().secret);
@@ -412,7 +412,7 @@ pub fn find_key(key: &str) -> Option<&'static ConfigKey> {
 ///
 /// # Example
 /// ```
-/// use naval_aviation_core::config_registry::all_keys;
+/// use kiki_core::config_registry::all_keys;
 /// let all = all_keys();
 /// assert_eq!(all.len(), 38);
 /// ```
@@ -432,7 +432,7 @@ pub fn all_keys() -> &'static [ConfigKey] {
 ///
 /// # Example
 /// ```
-/// use naval_aviation_core::config_registry::validate_value;
+/// use kiki_core::config_registry::validate_value;
 /// assert!(validate_value("audio.input-volume", "0.5").is_ok());
 /// assert!(validate_value("audio.input-volume", "invalid").is_err());
 /// assert!(validate_value("dcs.auto-detect", "true").is_ok());
@@ -475,7 +475,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<(), String> {
 ///
 /// # Example
 /// ```
-/// use naval_aviation_core::config_registry::mask_secret;
+/// use kiki_core::config_registry::mask_secret;
 /// let masked = mask_secret("xai.api-key", "sk-1234567890abcdef");
 /// assert_eq!(masked.unwrap(), "sk-***def");
 ///

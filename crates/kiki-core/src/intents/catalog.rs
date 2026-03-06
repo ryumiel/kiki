@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-pub use crate::core::routing::{RecipientClass, RoutingCategory};
+pub use crate::routing::{RecipientClass, RoutingCategory};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectCommand {
@@ -104,7 +104,7 @@ fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
 
 impl IntentCatalog {
     pub fn load_default() -> Result<IntentCatalog, String> {
-        let dir = crate::core::paths::resolve_intent_definitions_dir();
+        let dir = crate::paths::resolve_intent_definitions_dir();
         Self::validate_default_dir(&dir)?;
         Self::load(&dir)
     }
@@ -115,7 +115,7 @@ impl IntentCatalog {
         cwd_override: Option<&Path>,
     ) -> Result<IntentCatalog, String> {
         use std::path::PathBuf;
-        use crate::core::paths::find_repo_root_from;
+        use crate::paths::find_repo_root_from;
 
         let exe_path = match exe_path_override {
             Some(path) => Some(path.to_path_buf()),
@@ -424,11 +424,11 @@ mod tests {
             return;
         }
 
-        let nested = std::env::current_dir()
-            .expect("current_dir should resolve")
-            .join("src")
-            .join("core")
-            .join("speech");
+        // Find workspace root (has intent_definitions/ directory)
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace_root = crate_dir.parent().and_then(|p| p.parent())
+            .expect("workspace root not found");
+        let nested = workspace_root.join("crates").join("kiki-core").join("src");
         assert!(
             nested.exists(),
             "expected nested repository path to exist: {}",
@@ -1013,78 +1013,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn grammar_validation_vaicom_sync_bidirectional() {
-        use crate::vaicom::intents::INTENT_TO_VAICOM;
-
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
-        if catalog.entries.is_empty() {
-            eprintln!("SKIP: No intent definition files found");
-            return;
-        }
-
-        // VAICOM only maps COMMS intents. The Vosk intent catalog also contains other families
-        // (e.g. JESTER.*) which should not be required to have VAICOM mappings.
-        let catalog_ids: HashSet<&str> = catalog
-            .entries
-            .values()
-            .flat_map(|entries| entries.iter().map(|e| e.id.as_str()))
-            .filter(|id| id.starts_with("COMMS."))
-            .collect();
-
-        let vaicom_ids: HashSet<&str> = INTENT_TO_VAICOM
-            .iter()
-            .map(|(id, _, _)| *id)
-            .filter(|id| id.starts_with("COMMS."))
-            .collect();
-
-        let vaicom_not_in_catalog: Vec<&str> = vaicom_ids
-            .iter()
-            .copied()
-            .filter(|id| !catalog_ids.contains(id))
-            .collect();
-
-        if !vaicom_not_in_catalog.is_empty() {
-            println!(
-                "VAICOM -> Catalog: {} entries not in catalog (may be system commands):",
-                vaicom_not_in_catalog.len()
-            );
-            for id in &vaicom_not_in_catalog {
-                println!("  {}", id);
-            }
-        }
-
-        let catalog_not_in_vaicom: Vec<&str> = catalog_ids
-            .iter()
-            .copied()
-            .filter(|id| !vaicom_ids.contains(id))
-            .collect();
-
-        assert!(
-            catalog_not_in_vaicom.is_empty(),
-            "Found {} catalog intents without VAICOM mapping:\n  {}",
-            catalog_not_in_vaicom.len(),
-            catalog_not_in_vaicom.join("\n  ")
-        );
-
-        assert!(
-            vaicom_not_in_catalog.is_empty(),
-            "Found {} VAICOM entries not in catalog:\n  {}",
-            vaicom_not_in_catalog.len(),
-            vaicom_not_in_catalog.join("\n  ")
-        );
-
-        println!(
-            "VAICOM sync PASSED: {} catalog IDs, {} VAICOM IDs — fully bidirectional",
-            catalog_ids.len(),
-            vaicom_ids.len()
-        );
-    }
+    // NOTE: grammar_validation_vaicom_sync_bidirectional test moved to kiki-dcs
+    // (depends on vaicom::intents::INTENT_TO_VAICOM)
 
     #[test]
     fn test_loaded_classes_sorted() {
         // loaded_classes() should return classes in alphabetical order by Display name.
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load_default().unwrap();
         let classes = catalog.loaded_classes();
         assert!(
             classes.len() >= 2,
@@ -1104,7 +1039,7 @@ mod tests {
     fn test_loaded_classes_includes_ground_crew() {
         // loaded_classes() should include RecipientClass::GroundCrew
         // because crew.json uses "Crew" as recipient_class which maps to GroundCrew.
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load_default().unwrap();
         let classes = catalog.loaded_classes();
         assert!(
             classes.contains(&RecipientClass::GroundCrew),
@@ -1133,14 +1068,14 @@ mod tests {
 
     #[test]
     fn test_jester_radar_tws_command_type() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load_default().unwrap();
         let entry = catalog.find_by_id("JESTER.RADAR_TWS").unwrap();
         assert_eq!(entry.command_type.as_deref(), Some("direct"));
     }
 
     #[test]
     fn test_jester_radar_tws_direct_command() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load_default().unwrap();
         let entry = catalog.find_by_id("JESTER.RADAR_TWS").unwrap();
         let dc = entry.direct_command.as_ref().unwrap();
         assert_eq!(dc.device, 62);
@@ -1150,14 +1085,14 @@ mod tests {
 
     #[test]
     fn test_jester_weapon_phoenix_sequence() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load_default().unwrap();
         let entry = catalog.find_by_id("JESTER.WEAPON_PHOENIX").unwrap();
         assert_eq!(entry.sequence, Some(vec![2, 1]));
     }
 
     #[test]
     fn test_non_jester_intent_has_no_sequence() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load_default().unwrap();
         let entry = catalog.find_by_id("COMMS.ATC_INBOUND").unwrap();
         assert!(entry.sequence.is_none());
     }
@@ -1252,11 +1187,12 @@ mod tests {
     fn test_class_keywords_cover_all_recipient_class_variants() {
         // Load _recipient_map.json and verify every RecipientClass variant is reachable
         // via at least one class_keyword entry.
-        let repo_root = crate::core::paths::find_repo_root_from(
-            &std::env::current_dir().unwrap(),
-        )
-        .expect("repo root not found");
-        let map_path = repo_root.join("intent_definitions/_recipient_map.json");
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace_root = crate_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root not found");
+        let map_path = workspace_root.join("intent_definitions/_recipient_map.json");
         let content = std::fs::read_to_string(&map_path)
             .expect("failed to read _recipient_map.json");
         let map: serde_json::Value = serde_json::from_str(&content)

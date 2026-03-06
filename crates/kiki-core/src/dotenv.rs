@@ -128,7 +128,7 @@ mod tests {
         get_env_value, parse_env_entries, read_env_entries, set_env_value, write_env_entries,
         EnvEntry,
     };
-    use crate::core::paths::AppPaths;
+    use crate::paths::AppPaths;
     use serial_test::serial;
     use std::env;
     use std::path::PathBuf;

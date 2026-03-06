@@ -382,11 +382,11 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 - [x] Rename `agent-service/` to `rio/`
 
 **Step 1b: Extract `kiki-core`** (the leaf — no kiki deps)
-- [ ] Create `crates/kiki-core/`
-- [ ] Move `src/core/` (minus `speech/`) to `crates/kiki-core/src/`
-- [ ] Move `src/lib.rs` re-exports for core modules
-- [ ] Create `crates/kiki-core/Cargo.toml` with appropriate dependencies
-- [ ] Verify: `cargo check -p kiki-core`
+- [x] Create `crates/kiki-core/`
+- [x] Move `src/core/` (minus `speech/`) to `crates/kiki-core/src/`
+- [x] Move `src/lib.rs` re-exports for core modules
+- [x] Create `crates/kiki-core/Cargo.toml` with appropriate dependencies
+- [x] Verify: `cargo check -p kiki-core`
 
 **Step 1c: Extract `kiki-speech`**
 - [ ] Create `crates/kiki-speech/`

@@ -1,5 +1,5 @@
 use crate::checklists::{ChecklistRuntime, ChecklistStatus};
-use crate::core::context_v2::ContextSnapshotV2;
+use crate::context_v2::ContextSnapshotV2;
 
 pub struct ChecklistEngine {
     runtime: ChecklistRuntime,

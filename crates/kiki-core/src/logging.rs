@@ -2,7 +2,7 @@ mod events;
 
 pub use events::{SessionEvent, SessionEventKind, ToolLog};
 
-use crate::core::session_log::SessionLog;
+use crate::session_log::SessionLog;
 use std::path::PathBuf;
 
 pub struct EventLogger {
