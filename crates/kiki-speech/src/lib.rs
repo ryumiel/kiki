@@ -31,9 +31,6 @@ mod circuit_breaker;
 #[cfg(test)]
 pub(crate) mod test_helpers;
 
-#[cfg(test)]
-pub mod orchestrator_tests;
-
 use std::fmt;
 use async_trait::async_trait;
 use uuid::Uuid;

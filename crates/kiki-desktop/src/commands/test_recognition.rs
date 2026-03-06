@@ -1,0 +1,375 @@
+use crate::AppState;
+use crate::SessionOwner;
+use kiki_core::intents::capabilities::CallabilityEntry;
+use kiki_core::intents::catalog::IntentEntry;
+use kiki_speech::{RecognitionResult, RecipientClass};
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, State};
+
+#[derive(serde::Serialize, Clone)]
+pub struct TestRecognitionResult {
+    status: String,
+    intent_id: Option<String>,
+    raw_transcript: Option<String>,
+    recipient_class: RecipientClass,
+}
+
+#[tauri::command]
+pub fn list_recipient_classes(state: State<AppState>) -> Vec<RecipientClass> {
+    state.intent_catalog.loaded_classes()
+}
+
+#[tauri::command]
+pub fn list_intents_for_class(
+    state: State<AppState>,
+    class: RecipientClass,
+) -> Vec<IntentEntry> {
+    state.intent_catalog.intents_for_class(class).to_vec()
+}
+
+#[tauri::command]
+pub async fn list_capabilities(
+    state: State<'_, AppState>,
+    class: Option<RecipientClass>,
+) -> Result<Vec<CallabilityEntry>, String> {
+    let validation_ctx = {
+        let world_model = state.world_model.read().await;
+        world_model.validation_context()
+    };
+
+    let runtime = state.core_runtime.read().await;
+    Ok(runtime.resolve_capabilities(&validation_ctx, class))
+}
+
+#[tauri::command]
+pub async fn start_test_recognition(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    class: RecipientClass,
+) -> Result<(), String> {
+    let stale = {
+        let owner = state.session_owner.lock();
+        match *owner {
+            SessionOwner::Idle => false,
+            SessionOwner::Test(stale_class) => {
+                log::warn!(
+                    "[TestRecognition] Cleaning up stale test session: {:?}",
+                    stale_class
+                );
+                true
+            }
+            ref other => {
+                return Err(format!("Cannot start test: session owned by {:?}", other));
+            }
+        }
+    };
+
+    if stale {
+        state.audio_capture.on_ptt_release();
+        state.test_session_generation.fetch_add(1, Ordering::SeqCst);
+        let _ = state.speech_handle.stop_test().await;
+    }
+
+    *state.session_owner.lock() = SessionOwner::Test(class);
+
+    if let Err(error) = state.speech_handle.start_test(class).await {
+        *state.session_owner.lock() = SessionOwner::Idle;
+        return Err(format!("Failed to start recognition: {error}"));
+    }
+
+    // Start audio capture (ensure running, then gate mic input)
+    if !state.audio_capture.is_running() {
+        let capture_err: Option<String> = state
+            .audio_capture
+            .start(None)
+            .err()
+            .map(|e| format!("Failed to start audio capture: {e}"));
+
+        if let Some(error_msg) = capture_err {
+            let _ = state.speech_handle.stop_test().await;
+            *state.session_owner.lock() = SessionOwner::Idle;
+            return Err(error_msg);
+        }
+    }
+    let preroll_samples = state.audio_capture.on_ptt_press();
+    if !preroll_samples.is_empty() {
+        let _ = state.speech_handle.push_audio_chunk_24k(&preroll_samples);
+    }
+
+    // Spawn direct audio-to-speech actor loop.
+    let generation = state
+        .test_session_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let generation_ref = state.test_session_generation.clone();
+    let audio_capture_for_test = state.audio_capture.clone();
+    let speech_handle_for_audio = state.speech_handle.clone();
+    tauri::async_runtime::spawn(async move {
+            log::info!("[TestRecognition:gen={generation}] Audio producer started");
+            let chunk_rx_opt = audio_capture_for_test.take_chunk_receiver();
+            let Some(mut chunk_rx) = chunk_rx_opt else {
+                log::warn!("[TestRecognition:gen={generation}] chunk receiver unavailable \u{2014} skipping audio producer");
+                return;
+            };
+            let mut chunk_count: u64 = 0;
+            loop {
+                if generation_ref.load(Ordering::SeqCst) != generation {
+                    log::info!("[TestRecognition:gen={generation}] Superseded by newer session, exiting after {chunk_count} chunks");
+                    break;
+                }
+                let chunk = chunk_rx.recv().await;
+                let Some(audio_chunk) = chunk else {
+                    log::info!("[TestRecognition:gen={generation}] Channel closed after {chunk_count} chunks");
+                    break;
+                };
+                chunk_count += 1;
+                if chunk_count <= 3 || chunk_count.is_multiple_of(50) {
+                    log::debug!(
+                        "[TestRecognition:gen={generation}] Audio chunk #{chunk_count}: {} samples",
+                        audio_chunk.len()
+                    );
+                }
+                let _ = speech_handle_for_audio.push_audio_chunk_24k(&audio_chunk);
+            }
+            audio_capture_for_test.return_chunk_receiver(chunk_rx);
+            log::info!("[TestRecognition:gen={generation}] Audio producer exited (total chunks: {chunk_count})");
+    });
+
+    // Spawn partial update task
+    let mut partial_rx = state.speech_handle.subscribe_partials();
+    let app_handle = app.clone();
+    let owner_ref = state.session_owner.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if !matches!(*owner_ref.lock(), SessionOwner::Test(_)) {
+                break;
+            }
+            if partial_rx.changed().await.is_err() {
+                break;
+            }
+            let partial = partial_rx.borrow().clone();
+            if let Some(text) = partial {
+                let _ = app_handle.emit("test-recognition-partial", &text);
+            }
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stop_test_recognition(
+    state: State<'_, AppState>,
+) -> Result<TestRecognitionResult, String> {
+    let class = {
+        let mut owner = state.session_owner.lock();
+        match *owner {
+            SessionOwner::Test(class) => {
+                *owner = SessionOwner::Idle;
+                class
+            }
+            _ => return Err("No active test session".to_string()),
+        }
+    };
+
+    state.audio_capture.on_ptt_release();
+    state.test_session_generation.fetch_add(1, Ordering::SeqCst);
+
+    *state.session_owner.lock() = SessionOwner::Idle;
+
+    let result = state.speech_handle.stop_test().await;
+    log::info!("[TestRecognition] Recognition result: {:?}", result);
+
+    Ok(recognition_result_to_dto(result, class))
+}
+
+/// Convert a [`RecognitionResult`] into the frontend-facing DTO.
+fn recognition_result_to_dto(
+    result: RecognitionResult,
+    class: RecipientClass,
+) -> TestRecognitionResult {
+    match result {
+        RecognitionResult::Dispatched {
+            intent_id,
+            raw_transcript,
+            session_id: _,
+        } => TestRecognitionResult {
+            status: "matched".to_string(),
+            intent_id: Some(intent_id),
+            raw_transcript: Some(raw_transcript),
+            recipient_class: class,
+        },
+        RecognitionResult::DispatchedWithParameter {
+            intent_id,
+            parameter,
+            session_id: _,
+        } => TestRecognitionResult {
+            status: "matched".to_string(),
+            intent_id: Some(format!("{intent_id} ({parameter})")),
+            raw_transcript: Some(parameter),
+            recipient_class: class,
+        },
+        RecognitionResult::DispatchedStructured {
+            intent_id,
+            resolved_class,
+            command,
+            session_id: _,
+        } => TestRecognitionResult {
+            status: "matched".to_string(),
+            intent_id: Some(intent_id),
+            raw_transcript: Some(command.raw_text),
+            recipient_class: resolved_class,
+        },
+        RecognitionResult::Fallback => TestRecognitionResult {
+            status: "no_match".to_string(),
+            intent_id: None,
+            raw_transcript: None,
+            recipient_class: class,
+        },
+        RecognitionResult::Error(msg) => TestRecognitionResult {
+            status: "error".to_string(),
+            intent_id: None,
+            raw_transcript: Some(msg),
+            recipient_class: class,
+        },
+    }
+}
+
+// ── WAV fixture testing ──────────────────────────────────────────────────────
+
+#[derive(serde::Serialize, Clone)]
+pub(crate) struct WavFixture {
+    /// Filename stem, e.g. "atc_request_takeoff_24k"
+    name: String,
+}
+
+/// List WAV fixture files available for the given recipient class.
+/// Scans `test-data/speech-fixtures/` for files whose stem starts with the
+/// lowercase class prefix (e.g. "atc_" for ATC).
+#[tauri::command]
+pub fn list_wav_fixtures(state: State<AppState>, class: RecipientClass) -> Vec<WavFixture> {
+    let fixtures_dir = state.workspace_path.join("test-data").join("speech-fixtures");
+    if !fixtures_dir.is_dir() {
+        return vec![];
+    }
+
+    let prefix = match class {
+        RecipientClass::ATC => "atc_",
+        RecipientClass::AWACS => "awacs_",
+        RecipientClass::Carrier => "carrier_",
+        RecipientClass::GroundCrew => "ground_crew_",
+        RecipientClass::Flight => "flight_",
+        RecipientClass::Jester => "jester_",
+        RecipientClass::JTAC => "jtac_",
+        RecipientClass::Tanker => "tanker_",
+    };
+
+    let mut fixtures = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&fixtures_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("wav") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if stem.starts_with(prefix) {
+                        fixtures.push(WavFixture {
+                            name: stem.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    fixtures.sort_by(|a, b| a.name.cmp(&b.name));
+    fixtures
+}
+
+/// Run intent recognition on a pre-recorded WAV fixture.
+/// Loads the file, feeds audio through the orchestrator in realistic chunks,
+/// and returns the recognition result synchronously (no microphone needed).
+#[tauri::command]
+pub async fn test_recognition_with_wav(
+    state: State<'_, AppState>,
+    class: RecipientClass,
+    fixture_name: String,
+) -> Result<TestRecognitionResult, String> {
+    #[cfg(not(feature = "vosk-recognition"))]
+    return Err("Vosk recognition not available. Rebuild with: cargo tauri dev --features vosk-recognition".to_string());
+
+    // 1. Validate fixture name (prevent path traversal)
+    if fixture_name.contains("..")
+        || fixture_name.contains('/')
+        || fixture_name.contains('\\')
+        || fixture_name.contains('\0')
+        || fixture_name.contains(':')
+    {
+        return Err("Invalid fixture name".to_string());
+    }
+
+    let wav_path = state
+        .workspace_path
+        .join("test-data")
+        .join("speech-fixtures")
+        .join(format!("{fixture_name}.wav"));
+
+    if !wav_path.is_file() {
+        return Err(format!("Fixture not found: {fixture_name}"));
+    }
+
+    // 2. Load WAV samples (24 kHz mono 16-bit PCM, skip 44-byte header)
+    const MAX_WAV_BYTES: u64 = 10 * 1024 * 1024; // 10 MB guard against OOM
+    let file_size = std::fs::metadata(&wav_path)
+        .map_err(|e| format!("Failed to stat WAV: {e}"))?
+        .len();
+    if file_size > MAX_WAV_BYTES {
+        return Err(format!(
+            "WAV fixture too large ({} bytes > {} byte limit)",
+            file_size, MAX_WAV_BYTES
+        ));
+    }
+    let data =
+        std::fs::read(&wav_path).map_err(|e| format!("Failed to read WAV: {e}"))?;
+    if data.len() <= 44 {
+        return Err("WAV file too small".to_string());
+    }
+    if &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return Err("Invalid WAV file: missing RIFF/WAVE header".to_string());
+    }
+    let samples: Vec<i16> = data[44..]
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+
+    // 3. Acquire test session + run recognition through speech actor
+    {
+        let mut owner = state.session_owner.lock();
+        match *owner {
+            SessionOwner::Idle => {}
+            SessionOwner::Test(_) => {
+                log::warn!("[TestRecognition:WAV] Cleaning up stale test session");
+            }
+            ref other => {
+                return Err(format!("Cannot test: session owned by {:?}", other));
+            }
+        }
+        *owner = SessionOwner::Test(class);
+    }
+
+    if let Err(error) = state.speech_handle.start_test(class).await {
+        *state.session_owner.lock() = SessionOwner::Idle;
+        return Err(format!("Failed to start recognition: {error}"));
+    }
+
+    let chunk_size = 960;
+    for chunk in samples.chunks(chunk_size) {
+        let _ = state.speech_handle.push_audio_chunk_24k(chunk);
+    }
+
+    let result = state.speech_handle.stop_test().await;
+    log::info!(
+        "[TestRecognition:WAV] fixture={fixture_name} class={class:?} result={result:?}"
+    );
+
+    *state.session_owner.lock() = SessionOwner::Idle;
+
+    Ok(recognition_result_to_dto(result, class))
+}

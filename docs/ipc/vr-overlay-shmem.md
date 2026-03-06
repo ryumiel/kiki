@@ -10,7 +10,7 @@ Authoritative contract artifacts:
 - [contracts/vr-overlay-shmem.schema.json](../../contracts/vr-overlay-shmem.schema.json)
 
 Generated consumer header (for C/C++):
-- [vr-compositor/include/protocol.h](../../vr-compositor/include/protocol.h)
+- [vr-compositor/include/protocol.h](../../crates/kiki-vr-compositor/include/protocol.h)
 
 Schema/header definitions are authoritative. Prose in this document is behavioral guidance.
 

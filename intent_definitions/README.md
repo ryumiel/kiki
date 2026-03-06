@@ -120,6 +120,6 @@ All numbers in phrases **must be written as words, never as digits**. Vosk canno
 
 ## Related
 
-- **Speech Module**: [src/core/speech/README.md](../src/core/speech/README.md)
+- **Speech Module**: [kiki-speech/README.md](../crates/kiki-speech/README.md)
 - **Structured Commands Design**: [docs/design/structured-commands.md](../docs/design/structured-commands.md)
 - **Intent Definition Schema**: [contracts/intent-definition.schema.json](../contracts/intent-definition.schema.json)

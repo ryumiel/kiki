@@ -1,0 +1,16 @@
+metadata:
+  name: "Arco11 Refueling Expectation"
+  description: "Expectations for F-14 Arco Refueling mission in Caucasus"
+
+expected_theatre: "Caucasus"
+expected_player_callsign: "Colt11"
+expected_recipients:
+  - "Arco1-1"
+  - "Texaco2-1"
+expected_radio_freq: 242.0
+
+command_tests:
+  - name: "Request Refuel from Arco"
+    intent: "COMMS.TANKER_REQUEST_REFUEL"
+    recipient: "Arco1-1"
+    expected_result: "Executed"

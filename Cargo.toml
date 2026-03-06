@@ -1,75 +1,15 @@
 [workspace]
-members = ["crates/kiki-core", "crates/kiki-speech", "crates/kiki-dcs", "crates/kiki-api", "crates/kiki-runtime", "jarvis-utils", "jarvis-vr", "desktop/src-tauri", "vr-compositor", "jarvis-headless"]
+members = [
+    "crates/kiki-core",
+    "crates/kiki-speech",
+    "crates/kiki-dcs",
+    "crates/kiki-api",
+    "crates/kiki-runtime",
+    "crates/kiki-vr-compositor",
+    "crates/kiki-vr",
+    "crates/kiki-tools",
+    "crates/kiki-desktop",
+    "crates/kiki-headless",
+    "crates/kiki-elevated-helper",
+]
 resolver = "2"
-
-[package]
-name = "naval-aviation-core"
-version = "0.1.0"
-edition = "2021"
-
-[lib]
-name = "naval_aviation_core"
-path = "src/lib.rs"
-
-[[bin]]
-name = "naval-aviation-core"
-path = "src/cli/main.rs"
-
-[[bin]]
-name = "generate-catalog"
-path = "src/bin/generate_catalog/main.rs"
-
-[dependencies]
-kiki-core = { path = "crates/kiki-core" }
-kiki-runtime = { path = "crates/kiki-runtime" }
-kiki-dcs = { path = "crates/kiki-dcs" }
-kiki-speech = { path = "crates/kiki-speech" }
-kiki-api = { path = "crates/kiki-api" }
-axum = "0.7"
-async-trait = "0.1"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-tungstenite = "0.21.0"
-tokio = { version = "1", features = ["full"] }
-tokio-tungstenite = "0.21"
-futures-util = "0.3"
-url = "2.5.0"
-jsonschema = "0.17.1"
-uuid = { version = "1.8.0", features = ["v4"] }
-hex = "0.4"
-regex = "1.10"
-clap = { version = "4.5", features = ["derive"] }
-strsim = "0.11"
-tracing = "0.1.44"
-ringbuf = "0.4"
-vosk = { version = "0.3", optional = true }
-base64 = "0.22"
-parking_lot = "0.12"
-ureq = { version = "3", features = ["json"] }
-ctrlc = "3"
-log = "0.4"
-env_logger = "0.11"
-
-[dev-dependencies]
-serde_yaml = "0.9"
-serial_test = "3.1"
-proptest = "1"
-
-[features]
-default = ["vosk-recognition"]
-scenario-yaml = ["serde_yaml", "kiki-dcs/scenario-yaml"]
-vosk-recognition = ["dep:vosk"]
-
-[dependencies.serde_yaml]
-version = "0.9"
-optional = true
-
-[[test]]
-name = "vaicom_integration"
-required-features = ["scenario-yaml"]
-
-[[test]]
-name = "vaicom_live_test"
-required-features = ["scenario-yaml"]
-
-

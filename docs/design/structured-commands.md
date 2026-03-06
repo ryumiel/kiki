@@ -287,7 +287,7 @@ RecognitionResult::DispatchedStructured {
 
 ## Recipient Resolution
 
-`RecipientResolver` maps a spoken token to a [`RecipientClass`](../../src/core/speech/mod.rs)
+`RecipientResolver` maps a spoken token to a [`RecipientClass`](../../crates/kiki-speech/src/lib.rs)
 using three ordered lookup tables:
 
 1. **Known callsigns** — static table of canonical tanker/AWACS callsigns:
@@ -387,7 +387,7 @@ universal modes: after `DispatchedStructured` identifies the intent, the orchest
 may initiate a parameter grammar swap if the resolved intent has a `parameter_grammar`.
 
 The `RecipientClass` enum and `RecognitionOutcome` types are defined in
-[`src/core/speech/mod.rs`](../../src/core/speech/mod.rs).
+[`src/core/speech/mod.rs`](../../crates/kiki-speech/src/lib.rs).
 The `IntentCatalog` is defined in
 [`crates/kiki-core/src/intents/catalog.rs`](../../crates/kiki-core/src/intents/catalog.rs).
 

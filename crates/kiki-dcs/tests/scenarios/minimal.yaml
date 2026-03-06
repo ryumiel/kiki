@@ -1,0 +1,92 @@
+# Minimal VAICOM scenario for testing
+# This scenario provides basic state for integration tests
+
+metadata:
+  name: "Minimal Test Scenario"
+  description: "Basic F-14 scenario for mock server testing"
+  heartbeat_interval_ms: 500
+
+chunk1:
+  client: "VAICOMPRO"
+  clientversion: "3.0.6.9"
+  mode: "mission"
+  type: "singleplayer"
+  dcsversion: "2.9.1"
+  multiplayer: false
+  vrmode: false
+  easycomms: true
+  theatre: "Caucasus"
+  sortie: "F-14B"
+  task: "CAP"
+  country: "USA"
+
+chunk2:
+  timer: 3600.0
+  tod: "day"
+  id: 12345
+  playerusername: "Pilot"
+  playercallsign: "Ghostrider 1-1"
+  playercoalition: "blue"
+  playerunitid: 100001
+  playerunitcat: "airplane"
+  airborne: true
+  intercom: "ALL"
+  fsmstate: "flight"
+  radios:
+    - name: "AN/ARC-182"
+      freq: 251.0
+      modulation: "AM"
+      volume: 1.0
+      guard: false
+    - name: "AN/ARC-159"
+      freq: 265.0
+      modulation: "AM"
+      volume: 1.0
+      guard: false
+
+chunk3:
+  missiontitle: "Minimal Test Mission"
+  missionbriefing: "Basic CAP mission for testing"
+
+recipients:
+  availablerecipients:
+    Player:
+      - id_: 100001
+        callsign: "Ghostrider 1-1"
+        fullname: "F-14B Tomcat"
+        type: "F-14B"
+        freq: 251.0
+    Flight:
+      - id_: 100002
+        callsign: "Ghostrider 1-2"
+        fullname: "F-14B Tomcat"
+        type: "F-14B"
+        freq: 251.0
+    AWACS:
+      - id_: 200001
+        callsign: "Overlord"
+        fullname: "E-3A Sentry"
+        type: "E-3A"
+        freq: 251.0
+    Tanker:
+      - id_: 200002
+        callsign: "Texaco"
+        fullname: "KC-135 Stratotanker"
+        type: "KC-135"
+        freq: 265.0
+    Crew:
+      - id_: 100099
+        callsign: "RIO"
+        fullname: "Jester"
+        type: "RIO"
+
+chunk10:
+  bpos:
+    lat: 42.0
+    lon: 42.0
+    alt: 25000.0
+  cpos:
+    lat: 42.0
+    lon: 42.0
+    alt: 25000.0
+  viewexternal: false

@@ -1,0 +1,64 @@
+[package]
+name = "kiki-desktop"
+version = "0.1.0"
+description = "A Tauri App"
+authors = ["you"]
+edition = "2021"
+
+[[bin]]
+name = "kiki-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+default = ["vosk-recognition"]
+vosk-recognition = ["kiki-speech/vosk-recognition"]
+
+[dependencies]
+tauri = { version = "2.0", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+tokio = { version = "1", features = ["full"] }
+cpal = "0.17"
+ringbuf = "0.4"
+base64 = "0.21"
+tokio-tungstenite = "0.21"
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
+parking_lot = "0.12"
+log = "0.4"
+gilrs = "0.11"
+rubato = "0.14"
+opusic-c = "1.5"
+ogg = "0.9"
+kiki-core = { path = "../kiki-core" }
+kiki-speech = { path = "../kiki-speech" }
+kiki-api = { path = "../kiki-api" }
+kiki-dcs = { path = "../kiki-dcs" }
+kiki-runtime = { path = "../kiki-runtime" }
+kiki-tools = { path = "../kiki-tools" }
+
+[target.'cfg(windows)'.dependencies.kiki-vr]
+path = "../kiki-vr"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_System_Registry",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+] }
+
+[dev-dependencies]
+async-trait = "0.1"

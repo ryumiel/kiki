@@ -12,10 +12,10 @@ const MAX_SPEECH_SESSION_TIMEOUT_SECS: u64 = 120;
 
 // ── VrSettingsCompat ────────────────────────────────────────────
 
-/// Cross-platform mirror of `jarvis_vr::VrSettings`.
+/// Cross-platform mirror of `kiki_vr::VrSettings`.
 ///
 /// On Windows, `From` impls allow lossless conversion to/from the real
-/// `jarvis_vr::VrSettings`.  On non-Windows platforms the compat type is
+/// `kiki_vr::VrSettings`.  On non-Windows platforms the compat type is
 /// the sole representation.
 ///
 /// The `accessibility` field from the original `VrSettings` is intentionally
@@ -77,8 +77,8 @@ impl Default for VrSettingsCompat {
 }
 
 #[cfg(windows)]
-impl From<jarvis_vr::VrSettings> for VrSettingsCompat {
-    fn from(v: jarvis_vr::VrSettings) -> Self {
+impl From<kiki_vr::VrSettings> for VrSettingsCompat {
+    fn from(v: kiki_vr::VrSettings) -> Self {
         // Preserve `accessibility` (and any other non-mirrored fields) in `extra`
         // so they survive the round-trip through VrSettingsCompat.
         let mut extra = serde_json::Map::new();
@@ -102,7 +102,7 @@ impl From<jarvis_vr::VrSettings> for VrSettingsCompat {
 }
 
 #[cfg(windows)]
-impl From<VrSettingsCompat> for jarvis_vr::VrSettings {
+impl From<VrSettingsCompat> for kiki_vr::VrSettings {
     fn from(v: VrSettingsCompat) -> Self {
         // Recover `accessibility` from the `extra` map where it was preserved
         // during From<VrSettings> for VrSettingsCompat, or deserialized from
@@ -112,17 +112,17 @@ impl From<VrSettingsCompat> for jarvis_vr::VrSettings {
             .get("accessibility")
             .and_then(|val| serde_json::from_value(val.clone()).ok())
             .unwrap_or_default();
-        jarvis_vr::VrSettings {
+        kiki_vr::VrSettings {
             safe_zone_deg: v.safe_zone_deg,
             cylinder_radius_m: v.cylinder_radius_m,
             cylinder_vertical_offset_m: v.cylinder_vertical_offset_m,
             theme_preset: v.theme_preset,
-            style_overrides: jarvis_vr::vr_settings::StyleOverridesConfig::from(v.style_overrides),
-            subtitle: jarvis_vr::vr_settings::ZoneConfig::from(v.subtitle),
-            comms_card: jarvis_vr::vr_settings::ZoneConfig::from(v.comms_card),
-            checklist: jarvis_vr::vr_settings::ZoneConfig::from(v.checklist),
+            style_overrides: kiki_vr::vr_settings::StyleOverridesConfig::from(v.style_overrides),
+            subtitle: kiki_vr::vr_settings::ZoneConfig::from(v.subtitle),
+            comms_card: kiki_vr::vr_settings::ZoneConfig::from(v.comms_card),
+            checklist: kiki_vr::vr_settings::ZoneConfig::from(v.checklist),
             dnd_phases: v.dnd_phases,
-            earcons: jarvis_vr::vr_settings::EarconConfig::from(v.earcons),
+            earcons: kiki_vr::vr_settings::EarconConfig::from(v.earcons),
             accessibility,
         }
     }
@@ -130,7 +130,7 @@ impl From<VrSettingsCompat> for jarvis_vr::VrSettings {
 
 // ── EarconConfigCompat ──────────────────────────────────────────
 
-/// Cross-platform mirror of `jarvis_vr::vr_settings::EarconConfig`.
+/// Cross-platform mirror of `kiki_vr::vr_settings::EarconConfig`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EarconConfigCompat {
@@ -157,8 +157,8 @@ impl Default for EarconConfigCompat {
 }
 
 #[cfg(windows)]
-impl From<jarvis_vr::vr_settings::EarconConfig> for EarconConfigCompat {
-    fn from(e: jarvis_vr::vr_settings::EarconConfig) -> Self {
+impl From<kiki_vr::vr_settings::EarconConfig> for EarconConfigCompat {
+    fn from(e: kiki_vr::vr_settings::EarconConfig) -> Self {
         Self {
             enabled: e.enabled,
             volume: e.volume,
@@ -167,7 +167,7 @@ impl From<jarvis_vr::vr_settings::EarconConfig> for EarconConfigCompat {
 }
 
 #[cfg(windows)]
-impl From<EarconConfigCompat> for jarvis_vr::vr_settings::EarconConfig {
+impl From<EarconConfigCompat> for kiki_vr::vr_settings::EarconConfig {
     fn from(e: EarconConfigCompat) -> Self {
         Self {
             enabled: e.enabled,
@@ -178,7 +178,7 @@ impl From<EarconConfigCompat> for jarvis_vr::vr_settings::EarconConfig {
 
 // ── ZoneConfigCompat ────────────────────────────────────────────
 
-/// Cross-platform mirror of `jarvis_vr::vr_settings::ZoneConfig`.
+/// Cross-platform mirror of `kiki_vr::vr_settings::ZoneConfig`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ZoneConfigCompat {
@@ -246,8 +246,8 @@ impl ZoneConfigCompat {
 }
 
 #[cfg(windows)]
-impl From<jarvis_vr::vr_settings::ZoneConfig> for ZoneConfigCompat {
-    fn from(z: jarvis_vr::vr_settings::ZoneConfig) -> Self {
+impl From<kiki_vr::vr_settings::ZoneConfig> for ZoneConfigCompat {
+    fn from(z: kiki_vr::vr_settings::ZoneConfig) -> Self {
         Self {
             enabled: z.enabled,
             anchor: z.anchor,
@@ -261,7 +261,7 @@ impl From<jarvis_vr::vr_settings::ZoneConfig> for ZoneConfigCompat {
 }
 
 #[cfg(windows)]
-impl From<ZoneConfigCompat> for jarvis_vr::vr_settings::ZoneConfig {
+impl From<ZoneConfigCompat> for kiki_vr::vr_settings::ZoneConfig {
     fn from(z: ZoneConfigCompat) -> Self {
         Self {
             enabled: z.enabled,
@@ -277,7 +277,7 @@ impl From<ZoneConfigCompat> for jarvis_vr::vr_settings::ZoneConfig {
 
 // ── StyleOverridesCompat ────────────────────────────────────────
 
-/// Cross-platform mirror of `jarvis_vr::vr_settings::StyleOverridesConfig`.
+/// Cross-platform mirror of `kiki_vr::vr_settings::StyleOverridesConfig`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct StyleOverridesCompat {
@@ -292,8 +292,8 @@ pub struct StyleOverridesCompat {
 }
 
 #[cfg(windows)]
-impl From<jarvis_vr::vr_settings::StyleOverridesConfig> for StyleOverridesCompat {
-    fn from(s: jarvis_vr::vr_settings::StyleOverridesConfig) -> Self {
+impl From<kiki_vr::vr_settings::StyleOverridesConfig> for StyleOverridesCompat {
+    fn from(s: kiki_vr::vr_settings::StyleOverridesConfig) -> Self {
         Self {
             subtitle_font_size: s.subtitle_font_size,
             comms_font_size: s.comms_font_size,
@@ -308,7 +308,7 @@ impl From<jarvis_vr::vr_settings::StyleOverridesConfig> for StyleOverridesCompat
 }
 
 #[cfg(windows)]
-impl From<StyleOverridesCompat> for jarvis_vr::vr_settings::StyleOverridesConfig {
+impl From<StyleOverridesCompat> for kiki_vr::vr_settings::StyleOverridesConfig {
     fn from(s: StyleOverridesCompat) -> Self {
         Self {
             subtitle_font_size: s.subtitle_font_size,

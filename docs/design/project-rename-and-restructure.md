@@ -435,18 +435,30 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 > - Test asset paths fixed to use `CARGO_MANIFEST_DIR`-relative paths (crate moved two levels deep under `crates/kiki-runtime/`).
 > - Full workspace: `cargo check --workspace` clean, `cargo clippy -p kiki-runtime --all-targets -- -D warnings` clean, all tests pass (0 failures).
 
-**Step 1g: Move remaining crates**
-- [ ] Move `src/ui-desktop/` + `launcher/src-tauri/` → `crates/kiki-desktop/`
-- [ ] Move `jarvis-headless/` → `crates/kiki-headless/`
-- [ ] Move `jarvis-vr/` → `crates/kiki-vr/`
-- [ ] Move `vr-compositor/` → `crates/kiki-vr-compositor/`
-- [ ] Move `jarvis-utils/` + `src/cli/` + `src/bin/generate_catalog/` → `crates/kiki-tools/`
-- [ ] Move `elevated-helper/` → `crates/kiki-elevated-helper/`
-- [ ] Rename all package names in `Cargo.toml` files
-- [ ] Update all inter-crate `path` dependencies
-- [ ] Update Rust `use`/`extern crate` statements (lib names: `kiki_core`, `kiki_speech`, etc.)
-- [ ] Convert root `Cargo.toml` to virtual workspace
-- [ ] Verify: `cargo check --workspace`
+**Step 1g: Move remaining crates** ✅
+- [x] Move `src/ui-desktop/` + `launcher/src-tauri/` → `crates/kiki-desktop/`
+- [x] Move `jarvis-headless/` → `crates/kiki-headless/`
+- [x] Move `jarvis-vr/` → `crates/kiki-vr/`
+- [x] Move `vr-compositor/` → `crates/kiki-vr-compositor/`
+- [x] Move `jarvis-utils/` + `src/cli/` + `src/bin/generate_catalog/` → `crates/kiki-tools/`
+- [x] Move `elevated-helper/` → `crates/kiki-elevated-helper/`
+- [x] Rename all package names in `Cargo.toml` files
+- [x] Update all inter-crate `path` dependencies
+- [x] Update Rust `use`/`extern crate` statements (lib names: `kiki_core`, `kiki_speech`, etc.)
+- [x] Convert root `Cargo.toml` to virtual workspace
+- [x] Verify: `cargo check --workspace`
+
+> **Note (1g deviations):**
+> - Root `Cargo.toml` converted to virtual workspace with all 11 crates in `[workspace.members]`.
+> - Tauri config paths (`frontendDist`, `resources`) updated to account for new crate depth (`../../desktop/dist`, `../../desktop/src/assets/voices/*.opus`).
+> - Orphan modules relocated: `src/core/messages/` → `kiki-dcs/src/messages/`, `src/core/speech/integration_tests.rs` → `kiki-runtime/tests/speech_integration.rs`, root `tests/*.rs` → appropriate crate `tests/` dirs.
+> - Test scenario YAML files (`tests/scenarios/`) copied to `crates/kiki-dcs/tests/scenarios/` (integration tests use crate-root-relative paths).
+> - `scenario-yaml` feature made default in both `kiki-dcs` and `kiki-tools` (was previously enabled via the old root crate; tests depend on it).
+> - Deleted shim re-export files (`src/lib.rs`, `src/api/mod.rs`, `src/core/mod.rs`, etc.) that were only re-exporting from extracted crates.
+> - Duplicate `#[cfg(test)] pub mod orchestrator_tests` in `kiki-speech/src/lib.rs` removed (already loaded via `#[path]` in orchestrator.rs).
+> - Pre-existing clippy lints fixed in moved test files: `field_reassign_with_default`, `bool_assert_comparison`.
+> - `vosk-recognition` feature forwarded through `kiki-speech` → `kiki-runtime` → `kiki-desktop`.
+> - Full workspace: `cargo check --workspace` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, all tests pass (0 failures, excluding `kiki-elevated-helper` which requires Windows admin elevation).
 
 **Step 1h: Tauri configuration**
 - [ ] Update `tauri.conf.json` paths (see Tauri Configuration Changes table above)

@@ -612,9 +612,9 @@ impl RuntimeWiring {
     #[cfg(windows)]
     pub fn wire_vr(
         &self,
-    ) -> Result<Arc<jarvis_vr::VrOverlayHandle>, Box<dyn std::error::Error>> {
+    ) -> Result<Arc<kiki_vr::VrOverlayHandle>, Box<dyn std::error::Error>> {
         let vr_settings = crate::settings::get_settings()
-            .map(|s| jarvis_vr::VrSettings::from(s.vr))
+            .map(|s| kiki_vr::VrSettings::from(s.vr))
             .unwrap_or_default();
 
         // Create a watch channel for flight-phase updates.
@@ -625,7 +625,7 @@ impl RuntimeWiring {
         };
         let (phase_tx, phase_rx) = watch::channel(initial_phase);
 
-        let vr_handle = Arc::new(jarvis_vr::VrOverlayHandle::new(&vr_settings, Some(phase_rx)));
+        let vr_handle = Arc::new(kiki_vr::VrOverlayHandle::new(&vr_settings, Some(phase_rx)));
 
         // Spawn a task to feed phase changes from the world model into the watch channel.
         let world_model_for_phase = self.world_model.clone();
@@ -690,7 +690,7 @@ impl RuntimeWiring {
                         }
                         // Intentional: send() logs internally on Full/Disconnected.
                         let _ = vr_handle_for_task
-                            .send(jarvis_vr::handle::VrCommand::Payload(payload));
+                            .send(kiki_vr::handle::VrCommand::Payload(payload));
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         log::warn!("[VrOverlay] Lagged by {n} messages");

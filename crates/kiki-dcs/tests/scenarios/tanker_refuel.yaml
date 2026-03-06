@@ -1,0 +1,97 @@
+# Tanker refueling scenario for VAICOM integration testing
+# F-14B Tomcat approaching KC-135 for air-to-air refueling
+
+metadata:
+  name: "Tanker Refuel Scenario"
+  description: "F-14B joining up with Texaco for AAR operations"
+  heartbeat_interval_ms: 500
+
+chunk1:
+  client: "VAICOMPRO"
+  clientversion: "3.0.6.9"
+  mode: "mission"
+  type: "singleplayer"
+  dcsversion: "2.9.1"
+  multiplayer: false
+  vrmode: false
+  easycomms: true
+  theatre: "Caucasus"
+  sortie: "F-14B"
+  task: "Refueling"
+  country: "USA"
+
+chunk2:
+  timer: 5400.0
+  tod: "day"
+  id: 67890
+  playerusername: "Cougar"
+  playercallsign: "Victory 1-1"
+  playercoalition: "blue"
+  playerunitid: 100003
+  playerunitcat: "airplane"
+  airborne: true
+  intercom: "ALL"
+  fsmstate: "flight"
+  radios:
+    - name: "AN/ARC-182"
+      freq: 251.0
+      modulation: "AM"
+      volume: 1.0
+      guard: false
+    - name: "AN/ARC-159"
+      freq: 265.0
+      modulation: "AM"
+      volume: 1.0
+      guard: false
+
+chunk3:
+  missiontitle: "Air-to-Air Refueling Training"
+  missionbriefing: "Join with Texaco for AAR practice, then RTB"
+
+recipients:
+  availablerecipients:
+    Player:
+      - id_: 100003
+        callsign: "Victory 1-1"
+        fullname: "F-14B Tomcat"
+        type: "F-14B"
+        freq: 251.0
+    Flight:
+      - id_: 100004
+        callsign: "Victory 1-2"
+        fullname: "F-14B Tomcat"
+        type: "F-14B"
+        freq: 251.0
+    Tanker:
+      - id_: 200010
+        callsign: "Texaco"
+        fullname: "KC-135 Stratotanker"
+        type: "KC-135"
+        freq: 265.0
+      - id_: 200011
+        callsign: "Shell"
+        fullname: "KC-130"
+        type: "KC-130"
+        freq: 270.0
+    AWACS:
+      - id_: 200001
+        callsign: "Overlord"
+        fullname: "E-3A Sentry"
+        type: "E-3A"
+        freq: 251.0
+    Crew:
+      - id_: 100099
+        callsign: "RIO"
+        fullname: "Jester"
+        type: "RIO"
+
+chunk10:
+  bpos:
+    lat: 42.5
+    lon: 42.5
+    alt: 20000.0
+  cpos:
+    lat: 42.5
+    lon: 42.5
+    alt: 20000.0
+  viewexternal: false

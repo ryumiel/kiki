@@ -552,6 +552,6 @@ Currently, `dcs-backup` does not use environment variables. All configuration is
 
 ## Related Documentation
 
-- Module API: [jarvis-utils/src/backup/README.md](../../jarvis-utils/src/backup/README.md)
-- Architecture: [jarvis-utils/src/backup/architecture.md](../../jarvis-utils/src/backup/architecture.md)
+- Module API: [kiki-tools/src/backup/README.md](../../crates/kiki-tools/src/backup/README.md)
+- Architecture: [kiki-tools/src/backup/architecture.md](../../crates/kiki-tools/src/backup/architecture.md)
 - VAICOM Patcher: [vaicom-patcher-cli.md](../vaicom/tools/vaicom-patcher-cli.md)

@@ -270,7 +270,7 @@ Key design decisions:
 - **VrBridge**: Translates `OverlayPayload` into `VrWidget` entries, manages zone-based layout (9-anchor grid), enforces FIFO eviction and global widget caps, renders to a 2048x2048 RGBA atlas via DirectWrite, and publishes to shared memory.
 - **Shared memory**: Triple-buffered lock-free SPSC protocol at `Local\JarvisVROverlay`. See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md).
 
-See [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md) for zone configuration and [vr-compositor](../../vr-compositor/README.md) for atlas rendering internals.
+See [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md) for zone configuration and [vr-compositor](../../crates/kiki-vr-compositor/README.md) for atlas rendering internals.
 
 ## Authoritative Resources
 

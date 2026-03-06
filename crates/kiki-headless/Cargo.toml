@@ -1,0 +1,14 @@
+[package]
+name = "kiki-headless"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "kiki-headless"
+path = "src/main.rs"
+
+[dependencies]
+kiki-core = { path = "../kiki-core" }
+kiki-runtime = { path = "../kiki-runtime" }
+tokio = { version = "1", features = ["full"] }
+log = "0.4"

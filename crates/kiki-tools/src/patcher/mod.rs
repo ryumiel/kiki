@@ -1,0 +1,21 @@
+//! VAICOM Lua Patcher Module
+//!
+//! This module provides functionality to apply and revert VAICOM Lua patches
+//! to a DCS World installation, enabling kiki to communicate
+//! with DCS without requiring the VAICOM Pro App to be running.
+//!
+//! # Background
+//!
+//! VAICOM Pro App dynamically patches DCS core Lua scripts at runtime and
+//! reverts them when it exits. This patcher applies those patches persistently,
+//! allowing kiki to be tested independently.
+
+mod config;
+mod lua_files;
+mod operations;
+
+pub use config::{
+    detect_dcs_installation, detect_vaicom_source, DcsInstallation, DcsVersion, PatcherConfig,
+};
+pub use lua_files::{LuaFile, LuaFileType, CORE_LUA_FILES};
+pub use operations::{is_dcs_running, PatchOperation, PatchResult, PatchStatus};

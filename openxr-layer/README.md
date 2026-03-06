@@ -62,6 +62,6 @@ Registry location used by the scripts:
 
 - SHM protocol contract: [../contracts/vr-overlay-shmem.schema.json](../contracts/vr-overlay-shmem.schema.json)
 - SHM IPC prose: [../docs/ipc/vr-overlay-shmem.md](../docs/ipc/vr-overlay-shmem.md)
-- VR compositor producer: [../vr-compositor/README.md](../vr-compositor/README.md)
-- VR runtime wrapper (`jarvis-vr`): [../jarvis-vr/README.md](../jarvis-vr/README.md)
+- VR compositor producer: [../crates/kiki-vr-compositor/README.md](../crates/kiki-vr-compositor/README.md)
+- VR runtime wrapper (`kiki-vr`): [../crates/kiki-vr/README.md](../crates/kiki-vr/README.md)
 - System architecture overview: [../docs/arch/overview.md](../docs/arch/overview.md)
