@@ -538,7 +538,7 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, _model_path: S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::speech::RecipientClass;
+    use crate::RecipientClass;
     use std::sync::atomic::AtomicU32;
     use std::sync::Arc;
 

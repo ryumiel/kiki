@@ -5,11 +5,11 @@
 
 use std::time::Instant;
 
-use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::audio_buffer::AgentAudioBuffer;
-use crate::core::speech::command_parser::CommandParserConfig;
-use crate::core::speech::vad::{VadConfig, VadState};
-use crate::core::speech::{AudioChunk, FallbackContext, RecipientClass, SessionHandle};
+use kiki_core::intents::catalog::IntentCatalog;
+use crate::audio_buffer::AgentAudioBuffer;
+use crate::command_parser::CommandParserConfig;
+use crate::vad::{VadConfig, VadState};
+use crate::{AudioChunk, FallbackContext, RecipientClass, SessionHandle};
 
 /// How many 16 kHz audio chunks to accumulate before polling for a partial result.
 pub(super) const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
@@ -286,8 +286,8 @@ pub(super) enum StageAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::intents::catalog::IntentCatalog;
-    use crate::core::speech::SessionHandle;
+    use kiki_core::intents::catalog::IntentCatalog;
+    use crate::SessionHandle;
     use std::sync::Arc;
 
     fn dummy_handle() -> SessionHandle {

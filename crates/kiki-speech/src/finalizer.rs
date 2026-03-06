@@ -8,12 +8,12 @@
 
 use log::error;
 
-use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::audio_buffer::AgentAudioBuffer;
-use crate::core::speech::command_parser::CommandParserConfig;
-use crate::core::speech::grammar::GrammarManager;
-use crate::core::speech::universal_resolver::{UniversalResolveResult, UniversalResolver};
-use crate::core::speech::{
+use kiki_core::intents::catalog::IntentCatalog;
+use crate::audio_buffer::AgentAudioBuffer;
+use crate::command_parser::CommandParserConfig;
+use crate::grammar::GrammarManager;
+use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+use crate::{
     FallbackContext, RecipientClass, RecognitionOutcome, RecognizerBackend, SessionHandle,
 };
 
@@ -214,12 +214,12 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::core::speech::recipient_resolver::RecipientResolver;
-    use crate::core::speech::test_helpers::{
+    use crate::recipient_resolver::RecipientResolver;
+    use crate::test_helpers::{
         load_test_catalog, load_test_catalog_with_parameter, make_grammar_manager, run_async,
         MockBackend, MockState,
     };
-    use crate::core::speech::FallbackRequest;
+    use crate::FallbackRequest;
 
     /// Build a `SessionFinalizer` and its supporting infrastructure for tests.
     struct FinalizerHarness {

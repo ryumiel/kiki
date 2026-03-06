@@ -27,7 +27,7 @@
 //!
 //! # Example
 //! ```
-//! use naval_aviation_core::speech::resampler::resample_24k_to_16k;
+//! use kiki_speech::resampler::resample_24k_to_16k;
 //! let input_24k = vec![0i16; 2400]; // 0.1s @ 24kHz
 //! let output_16k = resample_24k_to_16k(&input_24k);
 //! assert_eq!(output_16k.len(), 1600); // 0.1s @ 16kHz

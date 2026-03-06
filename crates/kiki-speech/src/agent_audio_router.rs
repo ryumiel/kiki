@@ -7,7 +7,7 @@
 use log::warn;
 use tokio::sync::mpsc;
 
-use crate::core::speech::{FallbackContext, FallbackRequest};
+use crate::{FallbackContext, FallbackRequest};
 
 /// Routes failed-recognition audio to the Agent Service fallback channel.
 ///
@@ -54,7 +54,7 @@ impl AgentAudioRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::routing::RecipientClass;
+    use kiki_core::routing::RecipientClass;
 
     fn make_context() -> FallbackContext {
         FallbackContext {

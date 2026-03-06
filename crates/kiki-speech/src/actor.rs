@@ -11,14 +11,14 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::sleep_until;
 
 
-use crate::core::speech::grammar::GrammarManager;
-use crate::core::speech::orchestrator::{RecognitionOrchestrator, SessionMode};
-use crate::core::speech::BackendHealthStatus;
-use crate::core::speech::RecognitionResult;
-use crate::core::speech::PttPressOutcome;
-use crate::core::speech::radio_session::{build_legacy_radio_session_start_config, build_radio_session_start_config, RadioSessionStartConfig};
-use crate::core::speech::RecipientClass;
-use crate::core::world_model::RadioContext;
+use crate::grammar::GrammarManager;
+use crate::orchestrator::{RecognitionOrchestrator, SessionMode};
+use crate::BackendHealthStatus;
+use crate::RecognitionResult;
+use crate::PttPressOutcome;
+use crate::radio_session::{build_legacy_radio_session_start_config, build_radio_session_start_config, RadioSessionStartConfig};
+use crate::RecipientClass;
+use kiki_core::world_model_types::RadioContext;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dropped {
@@ -528,15 +528,15 @@ mod tests {
     use std::time::Duration;
 
     use super::{Dropped, SessionTerminalCause};
-    use crate::core::speech::PttPressOutcome;
-    use crate::core::speech::{RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig};
-    use crate::core::speech::RecognitionResult;
-    use crate::core::speech::test_helpers::{
+    use crate::PttPressOutcome;
+    use crate::{RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig};
+    use crate::RecognitionResult;
+    use crate::test_helpers::{
         CapturingBackend, ConfigurableBackend, FailingHealthBackend,
         make_speech_handle, make_speech_handle_with_backend,
         make_speech_handle_with_backend_and_timeout,
     };
-    use crate::core::world_model::RadioContext;
+    use kiki_core::world_model_types::RadioContext;
 
     #[tokio::test(flavor = "current_thread")]
     async fn push_audio_without_session_returns_no_session() {
@@ -979,7 +979,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn health_check_healthy_backend_returns_healthy() {
-        use crate::core::speech::BackendHealthStatus;
+        use crate::BackendHealthStatus;
         // MockBackend inherits the default Healthy from the trait.
         let speech = make_speech_handle(Duration::from_millis(0));
         let status = speech.health_check().await.expect("actor should be alive");
@@ -989,7 +989,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn health_check_failing_backend_returns_unavailable() {
-        use crate::core::speech::BackendHealthStatus;
+        use crate::BackendHealthStatus;
         let backend = Box::new(FailingHealthBackend::new("model not loaded"));
         let speech = make_speech_handle_with_backend(backend);
         let status = speech.health_check().await.expect("actor should be alive");

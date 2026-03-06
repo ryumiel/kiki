@@ -6,10 +6,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::core::speech::callsign::{normalize_callsign, suffix_to_spoken_tokens};
-use crate::core::speech::recipient_resolver::RecipientResolver;
-use crate::core::speech::RecipientClass;
-use crate::core::world_model::RadioContext;
+use crate::callsign::{normalize_callsign, suffix_to_spoken_tokens};
+use crate::recipient_resolver::RecipientResolver;
+use crate::RecipientClass;
+use kiki_core::world_model_types::RadioContext;
 
 /// Build a base_token → RecipientClass map from the on-frequency recipients.
 /// Used as the primary source for prefix→class resolution (instead of the
@@ -176,13 +176,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
-    use crate::core::speech::recipient_resolver::RecipientResolver;
+    use crate::recipient_resolver::RecipientResolver;
 
     fn test_resolver() -> RecipientResolver {
-        RecipientResolver::load(Path::new("intent_definitions"))
+        RecipientResolver::load(&kiki_core::paths::resolve_intent_definitions_dir())
             .expect("recipient resolver should load")
     }
 

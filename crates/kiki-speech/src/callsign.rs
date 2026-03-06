@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::core::world_model::RadioContext;
+use kiki_core::world_model_types::RadioContext;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallsignParts {

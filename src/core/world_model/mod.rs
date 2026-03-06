@@ -27,12 +27,7 @@ pub const SOURCE_VAICOM_EVENTS: &str = "vaicom_events";
 
 pub type SourceStatusMap = HashMap<String, SourceStatus>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ActiveTx {
-    #[default]
-    None,
-    Radio(usize),
-}
+pub use kiki_core::world_model_types::ActiveTx;
 
 #[derive(Debug, Clone)]
 pub struct WorldModel {

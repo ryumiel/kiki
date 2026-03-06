@@ -5,15 +5,12 @@ use log::{error, warn};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::command_parser::CommandParserConfig;
-use crate::core::speech::grammar::GrammarManager;
-use crate::core::speech::recipient_resolver::RecipientResolver;
-use crate::core::speech::universal_resolver::UniversalResolver;
-use crate::core::speech::{RecipientClass, RecognizerBackend, SessionConfig};
-// Re-imported for test visibility (tests use `super::*`).
-#[cfg(test)]
-use crate::core::speech::{RecognitionOutcome, SessionHandle};
+use kiki_core::intents::catalog::IntentCatalog;
+use crate::command_parser::CommandParserConfig;
+use crate::grammar::GrammarManager;
+use crate::recipient_resolver::RecipientResolver;
+use crate::universal_resolver::UniversalResolver;
+use crate::{RecipientClass, RecognizerBackend, SessionConfig};
 
 /// Selects which recognition strategy to use when starting a PTT session.
 #[derive(Debug, Clone)]
@@ -291,7 +288,7 @@ impl RecognitionOrchestrator {
         let result = match stage {
             RecognitionStage::AwaitingSwap { .. } | RecognitionStage::Command => {
                 // PTT released in Command or before stabilisation — normal flow.
-                let mut fin = crate::core::speech::finalizer::FinalizationContext {
+                let mut fin = crate::finalizer::FinalizationContext {
                     audio_buffer,
                     universal_mode,
                     parser_config,

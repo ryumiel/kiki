@@ -19,7 +19,7 @@
 //! * **Greedy left-to-right** — tokens are consumed from the left; the first
 //!   match wins.
 
-use crate::core::speech::callsign::consume_spoken_suffix;
+use crate::callsign::consume_spoken_suffix;
 
 
 // ---------------------------------------------------------------------------
@@ -93,7 +93,7 @@ pub struct CommandAppendix {
 pub struct StructuredCommand {
     /// Raw recipient token extracted from the start of the utterance, if any.
     /// Semantic resolution (token → [`RecipientClass`]) is performed by
-    /// [`crate::core::speech::recipient_resolver::RecipientResolver`].
+    /// [`crate::recipient_resolver::RecipientResolver`].
     pub recipient_token: Option<String>,
     /// Optional canonical recipient callsign suffix in digits-only form
     /// (e.g. `"1"`, `"11"`, `"21"`).

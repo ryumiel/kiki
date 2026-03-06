@@ -12,7 +12,7 @@ use std::fs;
 
 use serde::Deserialize;
 
-use crate::core::speech::RecipientClass;
+use crate::RecipientClass;
 
 /// JSON schema for `_recipient_map.json`.
 #[derive(Deserialize, Debug)]
@@ -45,7 +45,7 @@ impl RecipientResolver {
     /// Try to create a resolver from the default intent definitions directory.
     /// Returns an error if the file is missing or malformed.
     pub fn try_new() -> Result<Self, String> {
-        let dir = crate::core::paths::resolve_intent_definitions_dir();
+        let dir = kiki_core::paths::resolve_intent_definitions_dir();
         Self::load(&dir)
     }
 

@@ -3280,6 +3280,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiki-speech"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "kiki-core",
+ "log",
+ "parking_lot",
+ "proptest",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tokio",
+ "tracing",
+ "uuid",
+ "vosk",
+]
+
+[[package]]
 name = "kuchikiki"
 version = "0.8.8-speedreader"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3642,6 +3660,7 @@ dependencies = [
  "hex",
  "jsonschema",
  "kiki-core",
+ "kiki-speech",
  "log",
  "parking_lot",
  "proptest",

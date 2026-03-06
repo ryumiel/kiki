@@ -5,9 +5,9 @@ use std::fs;
 
 use serde::Deserialize;
 
-use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::addressing_policy::UtteranceTemplate;
-use crate::core::speech::RecipientClass;
+use kiki_core::intents::catalog::IntentCatalog;
+use crate::addressing_policy::UtteranceTemplate;
+use crate::RecipientClass;
 
 
 /// Grammar token lists loaded from `_grammar_tokens.json`.
@@ -37,7 +37,7 @@ impl GrammarTokens {
 
     /// Load grammar tokens from the default intent definitions directory.
     pub fn load_default() -> Result<Self, String> {
-        let dir = crate::core::paths::resolve_intent_definitions_dir();
+        let dir = kiki_core::paths::resolve_intent_definitions_dir();
         Self::load(&dir)
     }
 }
@@ -344,19 +344,18 @@ impl GrammarManager {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::Arc;
 
     use super::*;
 
     fn load_tokens() -> GrammarTokens {
-        GrammarTokens::load(Path::new("intent_definitions"))
+        GrammarTokens::load(&kiki_core::paths::resolve_intent_definitions_dir())
             .expect("grammar tokens should load successfully")
     }
 
     fn create_manager() -> GrammarManager {
         let catalog = Arc::new(
-            IntentCatalog::load(Path::new("intent_definitions"))
+            IntentCatalog::load(&kiki_core::paths::resolve_intent_definitions_dir())
                 .expect("intent catalog should load successfully"),
         );
         GrammarManager::new(catalog)
@@ -809,7 +808,7 @@ mod tests {
 
     #[test]
     fn radio_session_grammar_contains_expected_variants() {
-        use crate::core::speech::addressing_policy::UtteranceTemplate;
+        use crate::addressing_policy::UtteranceTemplate;
 
         let messages = vec!["request rejoin".to_string()];
         let recipients = vec!["arco".to_string()];
@@ -831,7 +830,7 @@ mod tests {
 
     #[test]
     fn radio_session_grammar_recipient_only_excludes_bare_message() {
-        use crate::core::speech::addressing_policy::UtteranceTemplate;
+        use crate::addressing_policy::UtteranceTemplate;
 
         let messages = vec!["request rejoin".to_string()];
         let recipients = vec!["chief".to_string()];
@@ -848,7 +847,7 @@ mod tests {
 
     #[test]
     fn radio_session_grammar_sender_pattern_only() {
-        use crate::core::speech::addressing_policy::UtteranceTemplate;
+        use crate::addressing_policy::UtteranceTemplate;
 
         let messages = vec!["request taxi".to_string()];
         let recipients = vec!["tower".to_string()];

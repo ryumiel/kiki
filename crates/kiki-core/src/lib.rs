@@ -15,3 +15,4 @@ pub mod routing;
 pub mod rules;
 pub mod session_log;
 pub mod transcript;
+pub mod world_model_types;

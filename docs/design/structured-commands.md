@@ -1,9 +1,9 @@
 # Design: Structured Voice Command Parsing
 
 > **Status:** In Progress
-> **Implementation:** `src/core/speech/command_parser.rs`, `src/core/speech/recipient_resolver.rs`, `src/core/speech/grammar.rs`, `src/core/speech/orchestrator.rs`
+> **Implementation:** `crates/kiki-speech/src/command_parser.rs`, `crates/kiki-speech/src/recipient_resolver.rs`, `crates/kiki-speech/src/grammar.rs`, `crates/kiki-speech/src/orchestrator.rs`
 > **Priority:** HIGH
-> **Component:** src/core/speech
+> **Component:** crates/kiki-speech
 
 ## Problem
 
@@ -324,7 +324,7 @@ Cue words are single-word engagement markers included in the universal grammar.
 They appear in structured commands before the action/target, following the
 pattern `[cue] [action] [target] [appendices]`.
 
-Defined in [`src/core/speech/grammar.rs`](../../src/core/speech/grammar.rs):
+Defined in [`crates/kiki-speech/src/grammar.rs`](../../crates/kiki-speech/src/grammar.rs):
 
 | Cue Word  | Typical Use                              |
 |-----------|------------------------------------------|

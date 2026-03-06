@@ -1,59 +1,67 @@
 //! PTT dispatch pipeline: recognition result -> tool request -> execution.
 //!
 //! Encapsulates the business logic that takes a [`RecognitionResult`] from the
-//! speech recognition pipeline and routes it through [`CoreRuntime`] as a
+//! speech recognition pipeline and routes it through the executor as a
 //! [`ToolRequest`]. This logic is independent of Tauri/UI concerns and belongs
 //! in the core layer.
 
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-
-use crate::world_model::{RadioContext, WorldModel};
+use kiki_core::world_model_types::{RadioContext, ToolValidationContext};
 use super::dispatch::{dispatch_tool_request, IntentExecutor};
 use super::RecognitionResult;
 use super::structured_payload::build_dispatch_payload;
 
+/// Provides a [`ToolValidationContext`] snapshot for dispatch validation.
+///
+/// Implemented by `WorldModel` in `naval-aviation-core` to decouple
+/// `kiki-speech` from the concrete world model and its adapter dependencies.
+pub trait ValidationContextProvider: Send + Sync {
+    fn provide_validation_context(&self) -> ToolValidationContext;
+}
+
 /// Encapsulates the "recognition result -> tool request -> dispatch" pipeline.
 ///
 /// Constructed by the PTT event loop, owned by the core layer. Holds
-/// references to the executor (for executing tool requests) and the world model
-/// (for validation context).
+/// references to the executor (for executing tool requests) and the validation
+/// context provider (for obtaining the current world state).
 pub struct PttDispatcher {
     core_runtime: Arc<RwLock<dyn IntentExecutor>>,
-    world_model: Arc<RwLock<WorldModel>>,
+    validation_source: Arc<RwLock<dyn ValidationContextProvider>>,
     context_id: String,
 }
 
 impl PttDispatcher {
-    /// Create a new dispatcher with handles to the executor and world model.
+    /// Create a new dispatcher with handles to the executor and validation source.
     ///
     /// `context_id` identifies the caller context for tool requests (e.g. `"cli"`).
     ///
     /// The `core_runtime` argument accepts any `Arc<RwLock<E>>` where `E` implements
     /// [`IntentExecutor`]. The coercion to `Arc<RwLock<dyn IntentExecutor>>` is
     /// performed once inside this constructor so call sites need no explicit casts.
-    pub fn new<E: IntentExecutor + 'static>(
+    pub fn new<E: IntentExecutor + 'static, V: ValidationContextProvider + 'static>(
         core_runtime: Arc<RwLock<E>>,
-        world_model: Arc<RwLock<WorldModel>>,
+        validation_source: Arc<RwLock<V>>,
         context_id: impl Into<String>,
     ) -> Self {
         let core_runtime: Arc<RwLock<dyn IntentExecutor>> = core_runtime;
+        let validation_source: Arc<RwLock<dyn ValidationContextProvider>> = validation_source;
         Self {
             core_runtime,
-            world_model,
+            validation_source,
             context_id: context_id.into(),
         }
     }
 
     /// Given a recognition result and radio context, build and dispatch a
-    /// [`ToolRequest`](crate::contracts::ToolRequest).
+    /// [`ToolRequest`](kiki_core::contracts::ToolRequest).
     ///
     /// Returns the dispatch outcome indicating success, ambiguous recipient,
     /// no match, or error.
     ///
     /// # Lock ordering
-    /// Acquires `world_model` (read) then drops it before acquiring
+    /// Acquires `validation_source` (read) then drops it before acquiring
     /// `core_runtime` (write). Never hold both locks simultaneously.
     pub async fn dispatch(
         &self,
@@ -81,8 +89,8 @@ impl PttDispatcher {
 
                 let dispatch_payload = dispatch_payload_result.payload;
 
-                // LOCK ORDERING: never hold both world_model and core_runtime locks simultaneously
-                let validation_ctx = self.world_model.read().await.validation_context();
+                // LOCK ORDERING: never hold both validation_source and core_runtime locks simultaneously
+                let validation_ctx = self.validation_source.read().await.provide_validation_context();
 
                 let mut runtime = self.core_runtime.write().await;
                 let outcome = dispatch_tool_request(
@@ -149,24 +157,26 @@ pub enum DispatchOutcome {
 mod tests {
     use super::*;
     use super::super::command_parser::StructuredCommand;
-    use crate::speech::RecipientClass;
-    use crate::CoreRuntime;
+    use crate::RecipientClass;
     use std::sync::Arc;
-    use tokio::sync::{broadcast, mpsc, RwLock};
+    use tokio::sync::RwLock;
     use std::sync::Mutex;
-    use crate::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
+    use kiki_core::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
+    use kiki_core::world_model_types::ActiveTx;
 
-    /// Build a minimal CoreRuntime for testing (intent catalog may not match
-    /// real intents, so dispatches will be "blocked" — that is expected).
-    fn test_runtime() -> Arc<RwLock<CoreRuntime>> {
-        let (command_tx, _command_rx) = mpsc::channel(1);
-        let (overlay_tx, _overlay_rx) = broadcast::channel::<crate::contracts::OverlayPayload>(1);
-        Arc::new(RwLock::new(CoreRuntime::new(command_tx, false, overlay_tx, None)))
-    }
+    struct MockValidationSource;
 
-    fn test_world_model() -> Arc<RwLock<WorldModel>> {
-        let (model, _tx) = WorldModel::new_with_active_tx_sender();
-        Arc::new(RwLock::new(model))
+    impl ValidationContextProvider for MockValidationSource {
+        fn provide_validation_context(&self) -> ToolValidationContext {
+            ToolValidationContext {
+                active_tx: ActiveTx::None,
+                radio_freqs_khz: vec![],
+                recipients_on_active_freq: vec![],
+                all_recipients: vec![],
+                weight_on_wheels: None,
+                active_radio_is_intercom: false,
+            }
+        }
     }
 
     fn empty_radio_context() -> RadioContext {
@@ -186,10 +196,50 @@ mod tests {
         tokio::runtime::Runtime::new().unwrap().block_on(f)
     }
 
+    // -------------------------------------------------------------------------
+    // CapturingExecutor — mock that stores the ToolRequest for E2E inspection.
+    // -------------------------------------------------------------------------
+
+    struct CapturingExecutor {
+        last_request: Arc<Mutex<Option<ToolRequest>>>,
+    }
+
+    impl CapturingExecutor {
+        fn new(store: Arc<Mutex<Option<ToolRequest>>>) -> Self {
+            Self { last_request: store }
+        }
+    }
+
+    impl super::super::dispatch::IntentExecutor for CapturingExecutor {
+        fn execute(
+            &mut self,
+            _validation_ctx: &ToolValidationContext,
+            request: ToolRequest,
+        ) -> ToolResponse {
+            *self.last_request.lock().unwrap() = Some(request);
+            ToolResponse {
+                version: CONTRACT_VERSION.to_string(),
+                executed: true,
+                blocked_reason: None,
+                trace_id: None,
+                timestamp: None,
+            }
+        }
+    }
+
+    fn capturing_dispatcher() -> (PttDispatcher, Arc<Mutex<Option<ToolRequest>>>) {
+        let store: Arc<Mutex<Option<ToolRequest>>> = Arc::new(Mutex::new(None));
+        let executor = CapturingExecutor::new(store.clone());
+        let executor = Arc::new(RwLock::new(executor));
+        let validation_source = Arc::new(RwLock::new(MockValidationSource));
+        let dispatcher = PttDispatcher::new(executor, validation_source, "e2e-test");
+        (dispatcher, store)
+    }
+
     #[test]
     fn dispatch_fallback_returns_no_match() {
         run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
+            let (dispatcher, _store) = capturing_dispatcher();
             let outcome = dispatcher
                 .dispatch(&RecognitionResult::Fallback, &empty_radio_context())
                 .await;
@@ -200,7 +250,7 @@ mod tests {
     #[test]
     fn dispatch_error_returns_error() {
         run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
+            let (dispatcher, _store) = capturing_dispatcher();
             let outcome = dispatcher
                 .dispatch(
                     &RecognitionResult::Error("mic failure".to_string()),
@@ -217,7 +267,7 @@ mod tests {
     #[test]
     fn dispatch_simple_intent() {
         run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
+            let (dispatcher, _store) = capturing_dispatcher();
             let outcome = dispatcher
                 .dispatch(
                     &RecognitionResult::Dispatched {
@@ -228,44 +278,19 @@ mod tests {
                     &empty_radio_context(),
                 )
                 .await;
-            // The test runtime has no matching tool bridge handler, so
-            // dispatch will be "blocked" — that still exercises the full path.
-            match outcome {
-                DispatchOutcome::Dispatched { .. }
-                | DispatchOutcome::Blocked { .. }
-                | DispatchOutcome::Error(_) => {}
-                other => panic!("unexpected outcome: {:?}", other),
-            }
-        });
-    }
-
-    #[test]
-    fn dispatch_with_parameter() {
-        run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
-            let outcome = dispatcher
-                .dispatch(
-                    &RecognitionResult::DispatchedWithParameter {
-                        intent_id: "COMMS.SET_FREQUENCY".to_string(),
-                        parameter: "251.0".to_string(),
-                        session_id: None,
-                    },
-                    &empty_radio_context(),
-                )
-                .await;
-            match outcome {
-                DispatchOutcome::Dispatched { .. }
-                | DispatchOutcome::Blocked { .. }
-                | DispatchOutcome::Error(_) => {}
-                other => panic!("unexpected outcome: {:?}", other),
-            }
+            assert_eq!(
+                outcome,
+                DispatchOutcome::Dispatched {
+                    intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string()
+                }
+            );
         });
     }
 
     #[test]
     fn dispatch_structured_ambiguous_recipient() {
         run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "test");
+            let (dispatcher, _store) = capturing_dispatcher();
             let radio_ctx = RadioContext {
                 radio_index: 0,
                 radio_name: Some("UHF".to_string()),
@@ -282,7 +307,7 @@ mod tests {
 
             let command = StructuredCommand {
                 recipient_token: Some("arco".to_string()),
-                recipient_suffix: None, // no suffix → ambiguous between Arco 1-1 and Arco 1-2
+                recipient_suffix: None,
                 sender_token: Some("colt".to_string()),
                 sender_suffix: Some("1".to_string()),
                 cue: None,
@@ -316,82 +341,6 @@ mod tests {
             }
         });
     }
-
-    #[test]
-    fn dispatch_uses_custom_context_id() {
-        // Verify that a custom context_id is stored and does not cause a panic
-        // during dispatch. The actual context_id flows into ToolRequest.context_id
-        // which the bridge uses for routing; here we verify the full dispatch
-        // path completes without error when using a non-default context_id.
-        run_async(async {
-            let dispatcher = PttDispatcher::new(test_runtime(), test_world_model(), "custom-ctx");
-            let outcome = dispatcher
-                .dispatch(
-                    &RecognitionResult::Dispatched {
-                        intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
-                        raw_transcript: "request refuel".to_string(),
-                        session_id: None,
-                    },
-                    &empty_radio_context(),
-                )
-                .await;
-            // The test runtime has no matching handler, so the outcome is either
-            // Dispatched (if catalog matches) or Blocked. Both indicate
-            // the context_id was forwarded without panic.
-            match outcome {
-                DispatchOutcome::Dispatched { .. }
-                | DispatchOutcome::Blocked { .. }
-                | DispatchOutcome::Error(_) => {}
-                other => panic!("unexpected outcome with custom context_id: {:?}", other),
-            }
-        });
-    }
-
-    // -------------------------------------------------------------------------
-    // CapturingExecutor — mock that stores the ToolRequest for E2E inspection.
-    // -------------------------------------------------------------------------
-
-    /// Mock executor that captures the ToolRequest for inspection in E2E tests.
-    struct CapturingExecutor {
-        last_request: Arc<Mutex<Option<ToolRequest>>>,
-    }
-
-    impl CapturingExecutor {
-        fn new(store: Arc<Mutex<Option<ToolRequest>>>) -> Self {
-            Self { last_request: store }
-        }
-    }
-
-    impl super::super::dispatch::IntentExecutor for CapturingExecutor {
-        fn execute(
-            &mut self,
-            _validation_ctx: &crate::world_model::ToolValidationContext,
-            request: ToolRequest,
-        ) -> ToolResponse {
-            *self.last_request.lock().unwrap() = Some(request);
-            ToolResponse {
-                version: CONTRACT_VERSION.to_string(),
-                executed: true,
-                blocked_reason: None,
-                trace_id: None,
-                timestamp: None,
-            }
-        }
-    }
-
-    fn capturing_dispatcher() -> (PttDispatcher, Arc<Mutex<Option<ToolRequest>>>) {
-        let store: Arc<Mutex<Option<ToolRequest>>> = Arc::new(Mutex::new(None));
-        let executor = CapturingExecutor::new(store.clone());
-        let executor = Arc::new(RwLock::new(executor));
-        let (model, _tx) = WorldModel::new_with_active_tx_sender();
-        let world_model = Arc::new(RwLock::new(model));
-        let dispatcher = PttDispatcher::new(executor, world_model, "e2e-test");
-        (dispatcher, store)
-    }
-
-    // -------------------------------------------------------------------------
-    // E2E tests using CapturingExecutor
-    // -------------------------------------------------------------------------
 
     #[test]
     fn e2e_dispatched_simple_produces_correct_tool_request() {

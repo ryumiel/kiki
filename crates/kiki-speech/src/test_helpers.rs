@@ -16,7 +16,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -27,12 +27,12 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::actor::SpeechHandle;
-use crate::core::speech::grammar::GrammarManager;
-use crate::core::speech::orchestrator::RecognitionOrchestrator;
-use crate::core::speech::recipient_resolver::RecipientResolver;
-use crate::core::speech::{
+use kiki_core::intents::catalog::IntentCatalog;
+use crate::actor::SpeechHandle;
+use crate::grammar::GrammarManager;
+use crate::orchestrator::RecognitionOrchestrator;
+use crate::recipient_resolver::RecipientResolver;
+use crate::{
     AudioChunk, BackendHealthStatus, FallbackRequest, RecognitionOutcome, RecognizerBackend,
     SessionConfig, SessionHandle,
 };
@@ -513,12 +513,13 @@ pub fn make_speech_handle_with_backend_and_timeout(
     backend: Box<dyn RecognizerBackend>,
     session_timeout: Duration,
 ) -> SpeechHandle {
+    let intent_dir = kiki_core::paths::resolve_intent_definitions_dir();
     let catalog = Arc::new(
-        IntentCatalog::load(Path::new("intent_definitions"))
+        IntentCatalog::load(&intent_dir)
             .expect("intent catalog should load — run tests from the repository root"),
     );
     let grammar_manager = Arc::new(GrammarManager::new(catalog.clone()));
-    let resolver = RecipientResolver::load(Path::new("intent_definitions"))
+    let resolver = RecipientResolver::load(&intent_dir)
         .expect("recipient resolver should load — run tests from the repository root");
     let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(8);
     let orchestrator = RecognitionOrchestrator::with_resolver(

@@ -11,7 +11,6 @@ pub use kiki_core::logging;
 pub use kiki_core::mission;
 pub use kiki_core::overlay;
 pub use kiki_core::paths;
-pub use kiki_core::routing;
 pub use kiki_core::rules;
 pub use kiki_core::transcript;
 

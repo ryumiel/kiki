@@ -1,15 +1,15 @@
 use std::collections::HashMap;
 
-use crate::core::speech::addressing_policy::AddressingPolicy;
-use crate::core::speech::command_parser::CommandParserConfig;
-use crate::core::speech::grammar::{build_radio_session_grammar_phrases, GrammarManager};
-use crate::core::speech::prefix_resolver::{
+use crate::addressing_policy::AddressingPolicy;
+use crate::command_parser::CommandParserConfig;
+use crate::grammar::{build_radio_session_grammar_phrases, GrammarManager};
+use crate::prefix_resolver::{
     build_prefix_class_map, build_recipient_prefixes, build_sender_prefixes,
     dedupe_preserve_order, resolve_prefix_class,
 };
-use crate::core::speech::recipient_resolver::RecipientResolver;
-use crate::core::speech::RecipientClass;
-use crate::core::world_model::RadioContext;
+use crate::recipient_resolver::RecipientResolver;
+use crate::RecipientClass;
+use kiki_core::world_model_types::RadioContext;
 
 pub struct RadioSessionStartConfig {
     pub fallback_class: RecipientClass,
@@ -189,24 +189,23 @@ fn collect_candidate_classes(context: &RadioContext) -> Vec<RecipientClass> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
-    use std::path::Path;
     use std::sync::Arc;
 
     use super::*;
-    use crate::core::intents::catalog::IntentCatalog;
-    use crate::core::speech::grammar::GrammarManager;
-    use crate::core::speech::recipient_resolver::RecipientResolver;
+    use kiki_core::intents::catalog::IntentCatalog;
+    use crate::grammar::GrammarManager;
+    use crate::recipient_resolver::RecipientResolver;
 
     fn test_grammar_manager() -> GrammarManager {
         let catalog = Arc::new(
-            IntentCatalog::load(Path::new("intent_definitions"))
+            IntentCatalog::load(&kiki_core::paths::resolve_intent_definitions_dir())
                 .expect("intent catalog should load"),
         );
         GrammarManager::new(catalog)
     }
 
     fn test_resolver() -> RecipientResolver {
-        RecipientResolver::load(Path::new("intent_definitions"))
+        RecipientResolver::load(&kiki_core::paths::resolve_intent_definitions_dir())
             .expect("recipient resolver should load")
     }
 

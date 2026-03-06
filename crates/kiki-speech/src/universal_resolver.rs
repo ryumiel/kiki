@@ -9,11 +9,11 @@
 
 use std::sync::Arc;
 
-use crate::core::intents::catalog::IntentCatalog;
-use crate::core::speech::command_parser::{parse_command, CommandParserConfig, StructuredCommand};
-use crate::core::speech::grammar::GrammarManager;
-use crate::core::speech::recipient_resolver::RecipientResolver;
-use crate::core::speech::RecipientClass;
+use kiki_core::intents::catalog::IntentCatalog;
+use crate::command_parser::{parse_command, CommandParserConfig, StructuredCommand};
+use crate::grammar::GrammarManager;
+use crate::recipient_resolver::RecipientResolver;
+use crate::RecipientClass;
 
 /// The outcome of a [`UniversalResolver::resolve`] call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,10 +149,10 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
-    use crate::core::intents::catalog::IntentCatalog;
-    use crate::core::speech::grammar::{GrammarManager, GrammarTokens};
-    use crate::core::speech::recipient_resolver::RecipientResolver;
-    use crate::core::speech::RecipientClass;
+    use kiki_core::intents::catalog::IntentCatalog;
+    use crate::grammar::{GrammarManager, GrammarTokens};
+    use crate::recipient_resolver::RecipientResolver;
+    use crate::RecipientClass;
 
     static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn resolve_with_custom_parser_config() {
-        use crate::core::speech::command_parser::CommandParserConfig;
+        use crate::command_parser::CommandParserConfig;
 
         let catalog = make_test_catalog();
         let resolver = make_atc_resolver();

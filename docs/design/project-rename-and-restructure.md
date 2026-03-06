@@ -389,13 +389,15 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 - [x] Verify: `cargo check -p kiki-core`
 
 **Step 1c: Extract `kiki-speech`**
-- [ ] Create `crates/kiki-speech/`
-- [ ] Move `src/core/speech/` to `crates/kiki-speech/src/`
-- [ ] Move `agent_audio_sender.rs` out — it goes to `kiki-runtime` later
-- [ ] Add `kiki-core` dependency
-- [ ] Move `vosk-recognition` feature flag here
-- [ ] Update `build.rs` to resolve Vosk DLL/`third_party/` paths relative to workspace root (not `CARGO_MANIFEST_DIR`)
-- [ ] Verify: `cargo check -p kiki-speech`
+- [x] Create `crates/kiki-speech/`
+- [x] Move `src/core/speech/` to `crates/kiki-speech/src/`
+- [x] Move `agent_audio_sender.rs` out — it goes to `kiki-runtime` later
+- [x] Add `kiki-core` dependency
+- [x] Move `vosk-recognition` feature flag here
+- [x] Update `build.rs` to resolve Vosk DLL/`third_party/` paths relative to workspace root (not `CARGO_MANIFEST_DIR`)
+- [x] Verify: `cargo check -p kiki-speech`
+
+> **Note (1c cleanup):** Root `Cargo.toml` still has `vosk` as a direct optional dep with its own `vosk-recognition = ["dep:vosk"]`. Since `src/` no longer uses `vosk` directly (only `#[cfg(feature = "vosk-recognition")]` gates remain), this can be simplified to `vosk-recognition = ["kiki-speech/vosk-recognition"]` and the root `dep:vosk` removed. Deferred to step 1f when the root crate is slimmed down.
 
 **Step 1d: Extract `kiki-dcs`**
 - [ ] Create `crates/kiki-dcs/`

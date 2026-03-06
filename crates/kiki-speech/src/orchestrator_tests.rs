@@ -1,7 +1,11 @@
 use std::sync::Arc;
 
-use super::*;
-use crate::core::speech::test_helpers::{
+use tokio::sync::mpsc;
+
+use crate::*;
+use crate::orchestrator::RecognitionOrchestrator;
+use kiki_core::intents::catalog::IntentCatalog;
+use crate::test_helpers::{
     load_greedy_stem_guard_catalog, load_test_catalog, load_test_catalog_with_parameter,
     load_universal_test_catalog, make_grammar_manager, run_async, MockBackend, MockState,
 };

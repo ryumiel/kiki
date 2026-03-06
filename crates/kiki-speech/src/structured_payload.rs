@@ -1,10 +1,10 @@
 use serde_json::{json, Map, Value};
 
-use crate::core::speech::callsign::resolve_exact_recipient_callsign;
-use crate::core::speech::command_parser::StructuredCommand;
-use crate::core::speech::RecognitionResult;
-use crate::core::speech::RecipientClass;
-use crate::core::world_model::RadioContext;
+use crate::callsign::resolve_exact_recipient_callsign;
+use crate::command_parser::StructuredCommand;
+use crate::RecognitionResult;
+use crate::RecipientClass;
+use kiki_core::world_model_types::RadioContext;
 
 pub struct StructuredPayloadBuildResult {
     pub payload: Map<String, Value>,
@@ -146,7 +146,7 @@ pub fn build_dispatch_payload(
 
 #[cfg(test)]
 mod tests {
-    use crate::core::speech::command_parser::{CommandAppendix, StructuredCommand};
+    use crate::command_parser::{CommandAppendix, StructuredCommand};
 
     use super::*;
 
