@@ -8,7 +8,7 @@ Param(
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$launcherDir = Join-Path $repoRoot "launcher"
+$launcherDir = Join-Path $repoRoot "desktop"
 $logDir = Join-Path $repoRoot "logs"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $cdpUrl = "http://localhost:9222"
@@ -90,8 +90,8 @@ function Stop-StaleLauncherViteIfOwned {
 
   $isLocalLauncherVite =
     (
-      $cmdNorm.Contains("$workspaceNorm/launcher") -or
-      $cmdNorm.Contains('/launcher/node_modules/')
+      $cmdNorm.Contains("$workspaceNorm/desktop") -or
+      $cmdNorm.Contains('/desktop/node_modules/')
     ) -and
     (
       $cmdNorm.Contains('/vite/bin/vite.js') -or

@@ -60,7 +60,7 @@ function extractPorts() {
   ]);
 
   // TypeScript source
-  extract("agent-service/src/index.ts", [
+  extract("rio/src/index.ts", [
     { re: /AGENT_WS_PORT\s*\?\?\s*"(\d+)"/, name: "AGENT_WS_PORT" },
     { re: /AUDIO_WS_PORT\s*\?\?\s*"(\d+)"/, name: "AUDIO_WS_PORT" },
   ]);
@@ -169,8 +169,8 @@ function main() {
     "target",
     ".git",
     ".sisyphus",
-    "agent-service/node_modules",
-    "launcher/node_modules",
+    "rio/node_modules",
+    "desktop/node_modules",
   ];
 
   const mdFiles = [];
@@ -181,8 +181,8 @@ function main() {
     if (fs.existsSync(abs)) mdFiles.push(abs);
   }
 
-  // agent-service/README.md
-  const agentReadme = path.join(ROOT, "agent-service", "README.md");
+  // rio/README.md
+  const agentReadme = path.join(ROOT, "rio", "README.md");
   if (fs.existsSync(agentReadme)) mdFiles.push(agentReadme);
 
   // docs/ tree

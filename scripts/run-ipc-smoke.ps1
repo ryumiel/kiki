@@ -7,7 +7,7 @@ Param(
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$agentDir = Join-Path $repoRoot "agent-service"
+$agentDir = Join-Path $repoRoot "rio"
 $logDir = Join-Path $repoRoot "logs"
 $agentLogPath = Join-Path $repoRoot $AgentLog
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"

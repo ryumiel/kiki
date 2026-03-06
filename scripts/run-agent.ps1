@@ -1,2 +1,2 @@
-Set-Location "agent-service"
+Set-Location "rio"
 npm run dev

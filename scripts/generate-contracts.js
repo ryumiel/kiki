@@ -135,7 +135,7 @@ const tsLines = [
   "",
 ];
 
-const tsDir = path.join(rootDir, "agent-service", "src", "contracts");
+const tsDir = path.join(rootDir, "rio", "src", "contracts");
 fs.mkdirSync(tsDir, { recursive: true });
 fs.writeFileSync(path.join(tsDir, "index.ts"), tsLines.join("\n"));
 

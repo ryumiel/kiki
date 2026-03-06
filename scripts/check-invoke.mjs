@@ -12,7 +12,7 @@ import fs from "fs";
 import path from "path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const LAUNCHER_SRC = path.join(ROOT, "launcher", "src");
+const LAUNCHER_SRC = path.join(ROOT, "desktop", "src");
 const verbose = process.argv.includes("--verbose");
 
 /** Recursively collect files matching extensions under a directory. */
@@ -75,7 +75,7 @@ if (violations > 0) {
     `\nFAILED: ${violations} file(s) contain invoke() calls outside core/`,
   );
   console.error(
-    "Migrate these calls to use the typed API modules in launcher/src/core/",
+    "Migrate these calls to use the typed API modules in desktop/src/core/",
   );
   process.exit(1);
 }

@@ -12,7 +12,7 @@ STAGED_FILES=$(git diff --cached --name-only)
 HAS_MD=$(echo "$STAGED_FILES" | grep -E '\.md$' || true)
 HAS_DOCS=$(echo "$STAGED_FILES" | grep -E '\.(md|rs|ts)$' || true)
 HAS_RUST=$(echo "$STAGED_FILES" | grep -E '\.rs$' || true)
-HAS_LAUNCHER_TS=$(echo "$STAGED_FILES" | grep -E '^launcher/src/.*\.(ts|tsx)$' || true)
+HAS_LAUNCHER_TS=$(echo "$STAGED_FILES" | grep -E '^desktop/src/.*\.(ts|tsx)$' || true)
 
 # If no relevant files are staged, skip validation (fast path)
 if [ -z "$HAS_DOCS" ] && [ -z "$HAS_RUST" ] && [ -z "$HAS_LAUNCHER_TS" ]; then

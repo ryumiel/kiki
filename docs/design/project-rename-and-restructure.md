@@ -1,6 +1,6 @@
 # Design: Project Rename & Workspace Restructure
 
-**Status:** Draft
+**Status:** In Progress
 **Date:** 2026-03-06
 
 ## Motivation
@@ -370,16 +370,16 @@ When `tauri.conf.json` moves to `crates/kiki-desktop/`, all relative paths must 
 ## Migration Plan
 
 ### Phase 0: Prerequisite — Rename repo root
-- [ ] Rename workspace root directory from `jarvis/` to `kiki/`
-- [ ] Verify all tools, IDE, and shell still work with new path
+- [x] Rename workspace root directory from `jarvis/` to `kiki/`
+- [x] Verify all tools, IDE, and shell still work with new path
 
 ### Phase 1: Directory restructure + crate split + rename
 Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependencies, verify compilation. One crate at a time.
 
 **Step 1a: Scaffold**
-- [ ] Create `crates/` directory
-- [ ] Rename `launcher/` to `desktop/`
-- [ ] Rename `agent-service/` to `rio/`
+- [x] Create `crates/` directory
+- [x] Rename `launcher/` to `desktop/`
+- [x] Rename `agent-service/` to `rio/`
 
 **Step 1b: Extract `kiki-core`** (the leaf — no kiki deps)
 - [ ] Create `crates/kiki-core/`
