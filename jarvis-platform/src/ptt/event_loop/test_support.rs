@@ -29,6 +29,7 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Barrier, Mutex as TokioMutex, RwLock};
 
+use super::super::feedback_event::PttFeedbackEvent;
 use super::{PttEventLoopContext, PttHandler};
 
 pub(crate) struct DeterministicCheckpoint {
@@ -374,6 +375,8 @@ pub(crate) struct TestHandles {
     pub(crate) event_sink: Arc<CollectingEventSink>,
     #[allow(dead_code)]
     pub(crate) dcs_cmd_rx: mpsc::Receiver<DcsCommand>,
+    #[allow(dead_code)]
+    pub(crate) feedback_rx: broadcast::Receiver<PttFeedbackEvent>,
 }
 
 pub(crate) struct TestContextConfig {
@@ -414,6 +417,7 @@ pub(crate) fn make_test_context_with_config(
 
     let (dcs_cmd_tx, dcs_cmd_rx) = mpsc::channel::<DcsCommand>(16);
     let (overlay_tx, overlay_rx) = broadcast::channel::<OverlayPayload>(64);
+    let (feedback_tx, feedback_rx) = broadcast::channel::<PttFeedbackEvent>(64);
     let core_runtime = Arc::new(RwLock::new(CoreRuntime::new(
         dcs_cmd_tx,
         false,
@@ -452,6 +456,7 @@ pub(crate) fn make_test_context_with_config(
         speech_handle,
         session_owner,
         overlay_tx,
+        feedback_tx,
     };
 
     let handles = TestHandles {
@@ -460,6 +465,7 @@ pub(crate) fn make_test_context_with_config(
         overlay_rx,
         event_sink,
         dcs_cmd_rx,
+        feedback_rx,
     };
 
     (ctx, handles)

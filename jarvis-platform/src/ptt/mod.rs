@@ -1,5 +1,6 @@
 pub mod channel;
 pub mod event_loop;
+pub mod feedback_event;
 pub mod handler;
 
 #[cfg(feature = "gamepad")]

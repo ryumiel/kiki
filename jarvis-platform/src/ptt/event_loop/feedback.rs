@@ -1,19 +1,17 @@
-use crate::audio::{AudioLane, AudioMixer, SfxBank, SfxId};
 use crate::ux_events::UxEventSink;
 
 use naval_aviation_core::contracts::{CONTRACT_VERSION, OverlayPayload, OverlaySeverity};
 use naval_aviation_core::speech::ptt_dispatcher::DispatchOutcome;
 
-use parking_lot::Mutex;
-use std::sync::Arc;
+use super::super::feedback_event::PttFeedbackEvent;
+
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 pub(crate) fn emit_timeout_feedback(
     event_sink: &dyn UxEventSink,
     overlay_tx: &broadcast::Sender<OverlayPayload>,
-    sfx_bank: &Arc<Mutex<SfxBank>>,
-    audio_mixer: &Arc<Mutex<AudioMixer>>,
+    feedback_tx: &broadcast::Sender<PttFeedbackEvent>,
     trace_id: Option<String>,
 ) {
     let msg = "[Speech Timeout] Session timed out";
@@ -21,12 +19,10 @@ pub(crate) fn emit_timeout_feedback(
         version: CONTRACT_VERSION.to_string(),
         text: msg.to_string(),
         severity: Some(OverlaySeverity::Warning),
-        trace_id,
+        trace_id: trace_id.clone(),
     });
     event_sink.emit_overlay(msg, Some(3_000));
-    if let Some(sfx) = sfx_bank.lock().get(SfxId::Error) {
-        audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
-    }
+    let _ = feedback_tx.send(PttFeedbackEvent::Timeout { session_id: trace_id });
 }
 
 pub(crate) fn overlay_for_outcome(outcome: &DispatchOutcome) -> (String, OverlaySeverity) {
@@ -56,8 +52,7 @@ pub(crate) fn overlay_for_outcome(outcome: &DispatchOutcome) -> (String, Overlay
 pub(crate) fn emit_press_error_feedback_with_cooldown(
     event_sink: &dyn UxEventSink,
     overlay_tx: &broadcast::Sender<OverlayPayload>,
-    sfx_bank: &Arc<Mutex<SfxBank>>,
-    audio_mixer: &Arc<Mutex<AudioMixer>>,
+    feedback_tx: &broadcast::Sender<PttFeedbackEvent>,
     last_error_feedback_at: &mut Option<Instant>,
     error: &str,
 ) {
@@ -81,15 +76,12 @@ pub(crate) fn emit_press_error_feedback_with_cooldown(
 
     event_sink.emit_overlay(&msg, Some(5_000));
 
-    if let Some(sfx) = sfx_bank.lock().get(SfxId::Error) {
-        audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
-    }
+    let _ = feedback_tx.send(PttFeedbackEvent::PressError { message: error.to_string() });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::AudioMixer;
     use crate::ux_events::CollectingEventSink;
     use naval_aviation_core::speech::ptt_dispatcher::DispatchOutcome;
     use std::time::Duration;
@@ -143,15 +135,13 @@ mod tests {
     fn suppresses_second_press_error_within_cooldown() {
         let sink = CollectingEventSink::new();
         let (overlay_tx, _overlay_rx) = broadcast::channel(8);
-        let sfx_bank = Arc::new(Mutex::new(SfxBank::empty()));
-        let audio_mixer = Arc::new(Mutex::new(AudioMixer::new_test(48_000)));
+        let (feedback_tx, _) = broadcast::channel(8);
         let mut last_error_feedback_at = None;
 
         emit_press_error_feedback_with_cooldown(
             &sink,
             &overlay_tx,
-            &sfx_bank,
-            &audio_mixer,
+            &feedback_tx,
             &mut last_error_feedback_at,
             "first",
         );
@@ -161,8 +151,7 @@ mod tests {
         emit_press_error_feedback_with_cooldown(
             &sink,
             &overlay_tx,
-            &sfx_bank,
-            &audio_mixer,
+            &feedback_tx,
             &mut last_error_feedback_at,
             "second",
         );
@@ -172,8 +161,7 @@ mod tests {
         emit_press_error_feedback_with_cooldown(
             &sink,
             &overlay_tx,
-            &sfx_bank,
-            &audio_mixer,
+            &feedback_tx,
             &mut last_error_feedback_at,
             "third",
         );

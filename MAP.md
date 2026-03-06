@@ -198,6 +198,7 @@
 - Where is the VR accessibility config? → [vr-compositor/src/config.rs](vr-compositor/src/config.rs) (AccessibilityConfig — shape coding, font size preset)
 - Where are the earcon sound assets? → [sound_effect_source/](sound_effect_source/) (earcon_confirmed.opus, earcon_blocked.opus, earcon_warning.opus)
 - Where is the earcon config? → [jarvis-vr/src/vr_settings.rs](jarvis-vr/src/vr_settings.rs) (EarconConfig — enabled, volume, clamp_volume)
+- Where is the earcon projector / PTT audio feedback? → [jarvis-platform/src/ptt/feedback_event.rs](jarvis-platform/src/ptt/feedback_event.rs) (PttFeedbackEvent enum, earcon_sfx_for_event mapping) + earcon projector task in [jarvis-platform/src/wiring.rs](jarvis-platform/src/wiring.rs)
 - Where is the audio bridge module? → [jarvis-platform/src/bridge/](jarvis-platform/src/bridge/) (BridgeClient WebSocket streaming)
 - Where is the PTT handler module? → [jarvis-platform/src/ptt/](jarvis-platform/src/ptt/) (PttHandler, event_loop, channel routing)
 - Where is the runtime wiring / subsystem initialization? → [jarvis-platform/src/wiring.rs](jarvis-platform/src/wiring.rs) (RuntimeWiring — Tauri-independent)

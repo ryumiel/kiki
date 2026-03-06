@@ -124,6 +124,14 @@ WS protocol layer handles JSON serialization/deserialization at the network boun
   required. `broadcast::Sender` is Clone and its `send()` is O(1) non-blocking.
 - Code: `src/core/runtime.rs` (overlay_tx, radio_message_tx)
 
+**Earcon/overlay split:** Audio (earcon) and visual (overlay) feedback are independent
+projections of PTT lifecycle events. A parallel `feedback_tx: broadcast::Sender<PttFeedbackEvent>`
+channel carries semantic events (`RecognitionPartial`, `DispatchResult`, `Timeout`, `PressError`,
+`Backpressure`) to the PTT earcon projector task in `wiring.rs`. The VR overlay forwarding task
+subscribes to `overlay_tx` for visual forwarding only — `Subtitle` payloads produce no earcon.
+Non-PTT overlays (`CommsCard`, `Checklist`) still play earcons via `overlay_tx`.
+Code: `jarvis-platform/src/ptt/feedback_event.rs`, `jarvis-platform/src/wiring.rs`.
+
 ### 8. Live Preview and Config
 
 The preview binary (`vr-compositor/src/bin/preview.rs`) has three modes: default SHM consumer,

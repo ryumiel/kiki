@@ -1,5 +1,7 @@
-use crate::audio::{AudioLane, AudioMixer, AudioSource, SfxBank, SfxId};
+use crate::audio::AudioSource;
 use crate::ux_events::{AudioBackpressurePayload, RecognitionPartialPayload, UxEventSink};
+
+use super::super::feedback_event::PttFeedbackEvent;
 
 use naval_aviation_core::contracts::{CONTRACT_VERSION, OverlayPayload, OverlaySeverity};
 use naval_aviation_core::speech::actor::{SessionTerminalCause, SpeechHandle};
@@ -26,6 +28,7 @@ pub(crate) fn spawn_partials_task(
     speech_handle: Arc<SpeechHandle>,
     event_sink: Arc<dyn UxEventSink>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
+    feedback_tx: broadcast::Sender<PttFeedbackEvent>,
     session_id: String,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -42,6 +45,10 @@ pub(crate) fn spawn_partials_task(
                     severity: Some(OverlaySeverity::Info),
                     trace_id: Some(session_id.clone()),
                 });
+                let _ = feedback_tx.send(PttFeedbackEvent::RecognitionPartial {
+                    session_id: session_id.clone(),
+                    text: text.clone(),
+                });
             }
         }
     })
@@ -51,8 +58,7 @@ pub(crate) fn spawn_backpressure_task(
     audio_capture: Arc<dyn AudioSource>,
     event_sink: Arc<dyn UxEventSink>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
-    sfx_bank: Arc<Mutex<SfxBank>>,
-    audio_mixer: Arc<Mutex<AudioMixer>>,
+    feedback_tx: broadcast::Sender<PttFeedbackEvent>,
     session_id: String,
     last_feedback_at: Arc<Mutex<Option<Instant>>>,
 ) -> JoinHandle<()> {
@@ -61,8 +67,7 @@ pub(crate) fn spawn_backpressure_task(
             audio_capture,
             event_sink,
             overlay_tx,
-            sfx_bank,
-            audio_mixer,
+            feedback_tx,
             session_id,
             last_feedback_at,
         )
@@ -75,8 +80,7 @@ pub(crate) fn spawn_timeout_feedback_task(
     speech_handle: Arc<SpeechHandle>,
     event_sink: Arc<dyn UxEventSink>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
-    sfx_bank: Arc<Mutex<SfxBank>>,
-    audio_mixer: Arc<Mutex<AudioMixer>>,
+    feedback_tx: broadcast::Sender<PttFeedbackEvent>,
     session_id: String,
     terminal_state: Arc<Mutex<PttSessionTerminalState>>,
 ) -> JoinHandle<()> {
@@ -111,8 +115,7 @@ pub(crate) fn spawn_timeout_feedback_task(
             emit_timeout_feedback(
                 event_sink.as_ref(),
                 &overlay_tx,
-                &sfx_bank,
-                &audio_mixer,
+                &feedback_tx,
                 Some(session_id.clone()),
             );
             break;
@@ -124,8 +127,7 @@ pub(crate) async fn run_backpressure_monitor(
     audio_capture: Arc<dyn AudioSource>,
     event_sink: Arc<dyn UxEventSink>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
-    sfx_bank: Arc<Mutex<SfxBank>>,
-    audio_mixer: Arc<Mutex<AudioMixer>>,
+    feedback_tx: broadcast::Sender<PttFeedbackEvent>,
     session_id: String,
     last_feedback_at: Arc<Mutex<Option<Instant>>>,
 ) {
@@ -133,8 +135,7 @@ pub(crate) async fn run_backpressure_monitor(
         audio_capture,
         event_sink,
         overlay_tx,
-        sfx_bank,
-        audio_mixer,
+        feedback_tx,
         session_id,
         last_feedback_at,
         #[cfg(test)]
@@ -143,13 +144,11 @@ pub(crate) async fn run_backpressure_monitor(
     .await;
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_backpressure_monitor_inner(
     audio_capture: Arc<dyn AudioSource>,
     event_sink: Arc<dyn UxEventSink>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
-    sfx_bank: Arc<Mutex<SfxBank>>,
-    audio_mixer: Arc<Mutex<AudioMixer>>,
+    feedback_tx: broadcast::Sender<PttFeedbackEvent>,
     session_id: String,
     last_feedback_at: Arc<Mutex<Option<Instant>>>,
     #[cfg(test)] signal_tx: Option<tokio::sync::mpsc::UnboundedSender<BackpressureMonitorSignal>>,
@@ -223,9 +222,9 @@ async fn run_backpressure_monitor_inner(
 
         event_sink.emit_overlay(&msg, Some(5_000));
 
-        if let Some(sfx) = sfx_bank.lock().get(SfxId::Error) {
-            audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
-        }
+        let _ = feedback_tx.send(PttFeedbackEvent::Backpressure {
+            session_id: session_id.clone(),
+        });
 
         #[cfg(test)]
         if let Some(signal_tx) = &signal_tx {
@@ -235,13 +234,11 @@ async fn run_backpressure_monitor_inner(
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 async fn run_backpressure_monitor_with_signals(
     audio_capture: Arc<dyn AudioSource>,
     event_sink: Arc<dyn UxEventSink>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
-    sfx_bank: Arc<Mutex<SfxBank>>,
-    audio_mixer: Arc<Mutex<AudioMixer>>,
+    feedback_tx: broadcast::Sender<PttFeedbackEvent>,
     session_id: String,
     last_feedback_at: Arc<Mutex<Option<Instant>>>,
     signal_tx: tokio::sync::mpsc::UnboundedSender<BackpressureMonitorSignal>,
@@ -250,8 +247,7 @@ async fn run_backpressure_monitor_with_signals(
         audio_capture,
         event_sink,
         overlay_tx,
-        sfx_bank,
-        audio_mixer,
+        feedback_tx,
         session_id,
         last_feedback_at,
         Some(signal_tx),
@@ -263,7 +259,6 @@ async fn run_backpressure_monitor_with_signals(
 mod tests {
     use super::*;
     use super::super::test_support::{as_ux_sink, make_test_context, MockAudioSource};
-    use crate::audio::{AudioMixer, SfxBank};
     use crate::ux_events::CollectingEventSink;
     use parking_lot::Mutex as ParkingMutex;
     use std::sync::atomic::Ordering;
@@ -275,8 +270,7 @@ mod tests {
         let (mock_audio, _sender) = MockAudioSource::new();
         let sink = Arc::new(CollectingEventSink::new());
         let (overlay_tx, _rx) = broadcast::channel::<OverlayPayload>(16);
-        let sfx_bank = Arc::new(ParkingMutex::new(SfxBank::empty()));
-        let audio_mixer = Arc::new(ParkingMutex::new(AudioMixer::new_test(48_000)));
+        let (feedback_tx, _) = broadcast::channel(16);
         let last_feedback = Arc::new(ParkingMutex::new(None));
         let (signal_tx, mut signal_rx) = mpsc::unbounded_channel();
 
@@ -284,8 +278,7 @@ mod tests {
             mock_audio.clone(),
             as_ux_sink(sink.clone()),
             overlay_tx,
-            sfx_bank,
-            audio_mixer,
+            feedback_tx,
             "bp-test-session".into(),
             last_feedback,
             signal_tx,
@@ -324,8 +317,7 @@ mod tests {
         let (mock_audio, _sender) = MockAudioSource::new();
         let sink = Arc::new(CollectingEventSink::new());
         let (overlay_tx, _rx) = broadcast::channel::<OverlayPayload>(16);
-        let sfx_bank = Arc::new(ParkingMutex::new(SfxBank::empty()));
-        let audio_mixer = Arc::new(ParkingMutex::new(AudioMixer::new_test(48_000)));
+        let (feedback_tx, _) = broadcast::channel(16);
         let last_feedback = Arc::new(ParkingMutex::new(None));
         let (signal_tx, mut signal_rx) = mpsc::unbounded_channel();
 
@@ -333,8 +325,7 @@ mod tests {
             mock_audio.clone(),
             as_ux_sink(sink.clone()),
             overlay_tx,
-            sfx_bank,
-            audio_mixer,
+            feedback_tx,
             "bp-rate-limit-test".into(),
             last_feedback,
             signal_tx,
@@ -387,8 +378,7 @@ mod tests {
             ctx.speech_handle.clone(),
             as_ux_sink(handles.event_sink.clone()),
             ctx.overlay_tx.clone(),
-            ctx.sfx_bank.clone(),
-            ctx.audio_mixer.clone(),
+            ctx.feedback_tx.clone(),
             session_id,
             terminal_state,
         );
@@ -405,8 +395,7 @@ mod tests {
             ctx.audio_capture.clone(),
             as_ux_sink(handles.event_sink.clone()),
             ctx.overlay_tx.clone(),
-            ctx.sfx_bank.clone(),
-            ctx.audio_mixer.clone(),
+            ctx.feedback_tx.clone(),
             "cancel-test".to_string(),
             Arc::new(ParkingMutex::new(None)),
         );

@@ -27,6 +27,7 @@ use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
 
 use session::PttMutableState;
 
+use super::feedback_event::PttFeedbackEvent;
 use super::{PttEvent, PttHandler, PttTxSlot};
 
 pub struct PttEventLoopContext {
@@ -42,6 +43,7 @@ pub struct PttEventLoopContext {
     pub speech_handle: Arc<SpeechHandle>,
     pub session_owner: Arc<Mutex<SessionOwner>>,
     pub overlay_tx: broadcast::Sender<OverlayPayload>,
+    pub feedback_tx: broadcast::Sender<PttFeedbackEvent>,
 }
 
 pub async fn run_ptt_event_loop(ctx: PttEventLoopContext) {

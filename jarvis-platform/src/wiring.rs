@@ -198,6 +198,7 @@ pub struct RuntimeWiring {
     /// Startup speech-engine error detected during `new()`. Read by
     /// `start_services()` to emit user-visible feedback once the event sink is wired.
     pub(crate) startup_speech_error: Option<String>,
+    pub(crate) feedback_tx: broadcast::Sender<crate::ptt::feedback_event::PttFeedbackEvent>,
     // Ownership anchor — the GrammarManager is shared via Arc into the
     // SpeechHandle; keeping it here ensures the allocation survives.
     #[allow(dead_code)]
@@ -294,6 +295,8 @@ impl RuntimeWiring {
             &bootstrap.core_runtime,
         );
 
+        let (feedback_tx, _feedback_rx) = broadcast::channel::<crate::ptt::feedback_event::PttFeedbackEvent>(64);
+
         Ok(RuntimeWiring {
             rt,
             process_manager: services.process_manager,
@@ -316,6 +319,7 @@ impl RuntimeWiring {
             active_tx_tx: Mutex::new(Some(context.active_tx_tx)),
             grammar_manager: speech_pipeline.grammar_manager,
             startup_speech_error,
+            feedback_tx,
         })
     }
 
@@ -644,7 +648,10 @@ impl RuntimeWiring {
             }
         });
 
-        // Spawn earcon + VR overlay forwarding task.
+        // Spawn VR overlay forwarding task.
+        // Invariant: Subtitle earcons are handled exclusively by the PTT earcon
+        // projector via feedback_tx. This task only plays earcons for CommsCard
+        // and Checklist payloads.
         let earcon_mixer = self.audio_mixer.clone();
         let earcon_sfx = self.sfx_bank.clone();
         let mut overlay_rx = self.overlay_tx.subscribe();
@@ -658,10 +665,9 @@ impl RuntimeWiring {
                         let earcon_cfg = crate::settings::get_settings()
                             .map(|s| s.vr.earcons.clone())
                             .unwrap_or_default();
-                        // Play earcon for overlay event before forwarding to VR handle.
                         if earcon_cfg.enabled {
                             use naval_aviation_core::contracts::{
-                                OverlayPayload as P, OverlayStatus, OverlaySeverity,
+                                OverlayPayload as P, OverlayStatus,
                             };
                             let sfx_id = match &payload {
                                 P::CommsCard { status: OverlayStatus::Executed, .. } => {
@@ -670,11 +676,9 @@ impl RuntimeWiring {
                                 P::CommsCard { status: OverlayStatus::Blocked, .. } => {
                                     Some(SfxId::EarconBlocked)
                                 }
-                                P::Subtitle { severity: Some(OverlaySeverity::Warning), .. }
-                                | P::Subtitle { severity: Some(OverlaySeverity::Error), .. } => {
-                                    Some(SfxId::EarconWarning)
-                                }
-                                P::Subtitle { .. } => Some(SfxId::EarconConfirmed),
+                                // Invariant: Subtitle earcons are handled exclusively by the PTT earcon
+                                // projector via feedback_tx. This arm forwards to VR only — no earcon.
+                                P::Subtitle { .. } => None,
                                 P::Checklist { .. } => Some(SfxId::EarconConfirmed),
                             };
                             if let Some(id) = sfx_id {
@@ -694,6 +698,37 @@ impl RuntimeWiring {
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         log::warn!("[VrOverlay] Lagged by {n} messages");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        // Spawn PTT earcon projector — maps PttFeedbackEvent to SfxId.
+        let earcon_proj_mixer = self.audio_mixer.clone();
+        let earcon_proj_sfx = self.sfx_bank.clone();
+        let mut feedback_rx = self.feedback_tx.subscribe();
+        self.rt.spawn(async move {
+            loop {
+                match feedback_rx.recv().await {
+                    Ok(event) => {
+                        let earcon_cfg = crate::settings::get_settings()
+                            .map(|s| s.vr.earcons.clone())
+                            .unwrap_or_default();
+                        if !earcon_cfg.enabled {
+                            continue;
+                        }
+                        let sfx_id = crate::ptt::feedback_event::earcon_sfx_for_event(&event);
+                        if let Some(id) = sfx_id {
+                            if let Some(buf) = earcon_proj_sfx.lock().get(id) {
+                                let volume = earcon_cfg.volume.clamp(0.0, 1.0);
+                                let scaled: Vec<f32> = buf.iter().map(|s| s * volume).collect();
+                                earcon_proj_mixer.lock().play_oneshot(AudioLane::Sfx, &scaled);
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        log::warn!("[EarconProjector] Lagged by {n} messages");
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -732,6 +767,7 @@ impl RuntimeWiring {
             speech_handle: self.speech_handle.clone(),
             session_owner: self.session_owner.clone(),
             overlay_tx: self.overlay_tx.clone(),
+            feedback_tx: self.feedback_tx.clone(),
         };
         self.rt.spawn(crate::ptt::event_loop::run_ptt_event_loop(ptt_ctx));
 

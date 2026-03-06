@@ -176,6 +176,7 @@ pub(crate) async fn handle_pressed(
                     ctx.speech_handle.clone(),
                     ctx.event_sink.clone(),
                     ctx.overlay_tx.clone(),
+                    ctx.feedback_tx.clone(),
                     session_id.clone(),
                 );
 
@@ -183,8 +184,7 @@ pub(crate) async fn handle_pressed(
                     ctx.audio_capture.clone(),
                     ctx.event_sink.clone(),
                     ctx.overlay_tx.clone(),
-                    ctx.sfx_bank.clone(),
-                    ctx.audio_mixer.clone(),
+                    ctx.feedback_tx.clone(),
                     session_id.clone(),
                     state.last_backpressure_feedback_at.clone(),
                 );
@@ -193,8 +193,7 @@ pub(crate) async fn handle_pressed(
                     ctx.speech_handle.clone(),
                     ctx.event_sink.clone(),
                     ctx.overlay_tx.clone(),
-                    ctx.sfx_bank.clone(),
-                    ctx.audio_mixer.clone(),
+                    ctx.feedback_tx.clone(),
                     session_id,
                     terminal_state.clone(),
                 );
@@ -220,8 +219,7 @@ pub(crate) async fn handle_pressed(
                 emit_press_error_feedback_with_cooldown(
                     ctx.event_sink.as_ref(),
                     &ctx.overlay_tx,
-                    &ctx.sfx_bank,
-                    &ctx.audio_mixer,
+                    &ctx.feedback_tx,
                     &mut state.last_error_feedback_at,
                     &e,
                 );

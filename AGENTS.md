@@ -61,10 +61,10 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat). It provides voice-co
     - `components/intents/`: Intent Testing UI for browsing recipient classes and testing speech recognition end-to-end.
 - `jarvis-platform/`: Runtime services extracted from launcher — audio, PTT, bridge, settings, supervisor, wiring. Compiles without Tauri. Feature-gated: `audio-hardware` (cpal/opus), `gamepad` (gilrs). Contains `RuntimeWiring`, `RuntimeEventBus`, `UxEventSink` trait, `VrSettingsCompat`.
   - `audio/`: Audio capture, mixer, codec, SFX (feature-gated), null impls.
-  - `ptt/`: PTT handler, joystick listener, event loop.
+  - `ptt/`: PTT handler, joystick listener, event loop. `feedback_event.rs` defines `PttFeedbackEvent` — semantic PTT lifecycle events consumed by the earcon projector (audio feedback independent of visual overlay).
   - `bridge/`: WebSocket bridge client for Agent Service audio streaming.
   - `settings.rs`: Settings I/O, `VrSettingsCompat`, PTT binding restoration.
-  - `wiring.rs`: `RuntimeWiring` — multi-stage subsystem initialization.
+  - `wiring.rs`: `RuntimeWiring` — multi-stage subsystem initialization. Earcon/overlay split: VR overlay forwarding task (visual, `overlay_tx`) and PTT earcon projector task (audio, `feedback_tx`) are independent projections — `Subtitle` overlays produce no earcon; PTT audio flows through `feedback_tx` only.
   - `event_bus.rs`: `RuntimeEventBus` trait + `LoggingEventBus` (headless).
   - `headless.rs`: `NullUxEventSink` for headless mode.
   - `supervisor/`: Process management for agent-service and DCS integrations.

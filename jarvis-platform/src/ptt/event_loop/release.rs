@@ -1,6 +1,8 @@
 use crate::audio::{AudioLane, SfxId};
 use crate::ux_events::emit_recognition_ux_events;
 
+use super::super::feedback_event::{DispatchOutcomeKind, PttFeedbackEvent};
+
 use naval_aviation_core::{
     contracts::{CONTRACT_VERSION, OverlayPayload},
     speech::{ptt_dispatcher::PttDispatcher, RecognitionResult},
@@ -119,6 +121,10 @@ pub(crate) async fn handle_released(
             text: overlay_text,
             severity: Some(overlay_severity),
             trace_id: session_id_for_overlay,
+        });
+
+        let _ = ctx.feedback_tx.send(PttFeedbackEvent::DispatchResult {
+            outcome_kind: DispatchOutcomeKind::from(&outcome),
         });
 
         let t3 = release_start.elapsed();
