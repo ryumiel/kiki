@@ -1,4 +1,4 @@
-# Jarvis
+# Kiki
 
 Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
 
@@ -28,14 +28,14 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
 - **Voice Comms**: 12 comm intents (tanker, AWACS, ATC, carrier, wingman)
 - **Checklists**: 4 checklists with telemetry-driven auto-advance
 - **DCS Telemetry**: Real-time cockpit state via DCS-BIOS (25+ fields)
-- **Jarvis App**: Tauri-based desktop app providing VR-friendly overlays, comm cards, and checklist widget
+- **Kiki App**: Tauri-based desktop app providing VR-friendly overlays, comm cards, and checklist widget
 - **System Actions**: Seat reset, overlay toggle with cooldowns and kill switch
 
 ## Architecture
 
 ```
 ┌───────────────────────────┐  WebSocket :7200     ┌─────────────────────┐
-│       Jarvis App          │◄────────────────────►│   Agent Service     │
+│        Kiki App           │◄────────────────────►│   Agent Service     │
 │  (Tauri + Core Library)   │  JSON IPC / Audio    │   (Node/TypeScript) │
 └─────────────┬─────────────┘      :8080           └──────────┬──────────┘
               │                                                │

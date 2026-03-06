@@ -499,21 +499,26 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 > - `openxr-layer/src/compile_commands.json` and `openxr-layer/build-ninja/compile_commands.json` are CMake build artifacts (not git-tracked) with stale absolute paths — will be regenerated on next CMake build.
 > - Verification: `cargo check --workspace` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean, 1567 cargo tests pass (0 failures, excluding `kiki-elevated-helper` which requires Windows admin elevation), `tsc --noEmit` clean, vitest 188/188 pass.
 
-### Phase 3: Documentation
-- [ ] Update `AGENTS.md`
-- [ ] Update `MAP.md`
-- [ ] Update `CLAUDE.md`
-- [ ] Update `docs/getting-started.md`
-- [ ] Update `docs/arch/overview.md`
-- [ ] Update all design docs that reference old paths/names
-- [ ] Update `README.md`
-- [ ] Update CI workflow files (`.github/workflows/ci.yml`, `.github/workflows/docs.yml`):
+### Phase 3: Documentation — COMPLETE
+- [x] Update `AGENTS.md`
+- [x] Update `MAP.md`
+- [x] Update `CLAUDE.md`
+- [x] Update `docs/getting-started.md`
+- [x] Update `docs/arch/overview.md`
+- [x] Update all design docs that reference old paths/names
+- [x] Update `README.md`
+- [x] Update CI workflow files (`.github/workflows/ci.yml`, `.github/workflows/docs.yml`):
   - Package names: `naval-aviation-core` → `kiki-core`, etc.
-  - Binary artifact paths: `target/debug/naval-aviation-core.exe` → `target/debug/kiki-tools.exe` (CLI binary moved to `kiki-tools`)
+  - Binary artifact paths: `target/debug/naval-aviation-core.exe` → `target/debug/kiki-cli.exe` (CLI binary moved to `kiki-tools`)
   - Working directories: `agent-service` → `rio`
   - IPC smoke test binary path
   - Path triggers for `src/**/*.rs` → `crates/**/*.rs`
   - Path triggers for `agent-service/src/**/*.ts` → `rio/src/**/*.ts`
+
+> **Phase 3 Notes:**
+> - All project documentation updated: AGENTS.md, MAP.md, README.md, docs/getting-started.md, docs/arch/overview.md, all 22 design docs, CI workflows, crate-level READMEs, docs/knowledge/, docs/roadmap/, docs/ipc/, docs/vaicom/, docs/tools/, shared/README.md, contracts/fixtures/README.md, tests/README.md.
+> - Files intentionally left unchanged: `.omc/`, `.claude/plans/`, `.sisyphus/`, `.context/`, `docs/archive/`, `docs/launcher/_legacy*` (generated/archived/historical files).
+> - Verification: `cargo clippy --workspace --all-targets -- -D warnings` clean, 548 cargo tests pass (0 failures, excluding `kiki-elevated-helper` which requires Windows admin elevation), `tsc --noEmit` clean, vitest 188/188 pass.
 
 ### Phase 4: Validation
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`

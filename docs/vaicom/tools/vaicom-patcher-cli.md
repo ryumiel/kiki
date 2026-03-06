@@ -21,7 +21,7 @@ The `vaicom-patcher` binary applies VAICOM Lua patches persistently to DCS witho
 ### Check Status
 
 ```powershell
-cargo run -p jarvis-utils --bin vaicom-patcher -- status
+cargo run -p kiki-tools --bin vaicom-patcher -- status
 ```
 
 Output shows whether DCS is currently patched or vanilla.
@@ -29,7 +29,7 @@ Output shows whether DCS is currently patched or vanilla.
 ### Apply Patches (Persistent)
 
 ```powershell
-cargo run -p jarvis-utils --bin vaicom-patcher -- apply
+cargo run -p kiki-tools --bin vaicom-patcher -- apply
 ```
 
 Patches DCS scripts. Patches remain active even after DCS restart until explicitly reverted.
@@ -37,7 +37,7 @@ Patches DCS scripts. Patches remain active even after DCS restart until explicit
 ### Revert to Vanilla
 
 ```powershell
-cargo run -p jarvis-utils --bin vaicom-patcher -- revert
+cargo run -p kiki-tools --bin vaicom-patcher -- revert
 ```
 
 Restores original DCS scripts.
@@ -47,8 +47,8 @@ Restores original DCS scripts.
 Preview what would happen without modifying files:
 
 ```powershell
-cargo run -p jarvis-utils --bin vaicom-patcher -- --dry-run apply
-cargo run -p jarvis-utils --bin vaicom-patcher -- --dry-run revert
+cargo run -p kiki-tools --bin vaicom-patcher -- --dry-run apply
+cargo run -p kiki-tools --bin vaicom-patcher -- --dry-run revert
 ```
 
 ### Custom Paths
@@ -56,7 +56,7 @@ cargo run -p jarvis-utils --bin vaicom-patcher -- --dry-run revert
 Override auto-detected paths (the patcher auto-detects `third_party/VAICOM-Community` by default):
 
 ```powershell
-cargo run -p jarvis-utils --bin vaicom-patcher -- -v `
+cargo run -p kiki-tools --bin vaicom-patcher -- -v `
   --dcs-root "C:\Program Files\Eagle Dynamics\DCS World OpenBeta" `
   --saved-games "C:\Users\ryumi\Saved Games\DCS.openbeta" `
   --vaicom-source "third_party\VAICOM-Community" `
@@ -78,10 +78,10 @@ cargo run -p jarvis-utils --bin vaicom-patcher -- -v `
 ## Workflow for Testing
 
 1. Close DCS and VAICOM Pro App
-2. Run `cargo run -p jarvis-utils --bin vaicom-patcher -- apply` to patch DCS persistently
+2. Run `cargo run -p kiki-tools --bin vaicom-patcher -- apply` to patch DCS persistently
 3. Start DCS (patches remain active)
-4. Run `cargo run -p jarvis-utils --bin vaicom-live-test` - naval-aviation-core can now communicate with DCS directly
-5. When done testing, run `cargo run -p jarvis-utils --bin vaicom-patcher -- revert` to restore vanilla DCS
+4. Run `cargo run -p kiki-tools --bin vaicom-live-test` - kiki-core can now communicate with DCS directly
+5. When done testing, run `cargo run -p kiki-tools --bin vaicom-patcher -- revert` to restore vanilla DCS
 
 ## CLI Reference
 

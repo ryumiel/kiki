@@ -26,7 +26,7 @@ The Agent Service runs two WebSocket servers:
 ## Quickstart
 1. Ensure the Core is running on port `7200`.
 2. Configure the xAI API key via the Core config (writes `<app-data>/config/.env`):
-   - `cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key`
+   - `cargo run --bin kiki-cli -- config set xai.api-key sk-your-key`
    - The Launcher injects `XAI_API_KEY` into the Agent Service on startup.
 3. Configure xAI preferences in `<app-data>/config/settings.json`:
    - `xai.voice` (e.g., `"Ara"`)

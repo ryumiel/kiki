@@ -2,7 +2,7 @@
 
 ## How to run tests
 ```bash
-cargo test -p naval-aviation-core --lib adapters::dcs_lua
+cargo test -p kiki-core --lib adapters::dcs_lua
 ```
 
 ## Local Dependencies

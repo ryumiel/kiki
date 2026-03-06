@@ -1,14 +1,14 @@
 # UI Layer Architecture Review
 
 > **Date:** 2026-02-28
-> **Scope:** `ui-desktop`, `jarvis-vr`, `vr-compositor`, `openxr-layer`, `launcher`
+> **Scope:** `ui-desktop`, `kiki-vr`, `kiki-vr-compositor`, `openxr-layer`, `kiki-desktop`
 
 ## Layer Dependency Graph
 
 ```
                     ┌────────────────────────────┐
-                    │  launcher (React frontend)  │
-                    │  launcher/src/              │
+                    │  kiki-desktop (React frontend)  │
+                    │  desktop/src/              │
                     └────────────┬───────────────┘
                                  │ Tauri IPC (invoke/listen)
                     ┌────────────▼───────────────┐
@@ -17,12 +17,12 @@
                     └──┬────────────┬────────────┘
                        │            │
             ┌──────────▼──┐   ┌────▼──────────────┐
-            │ naval-core  │   │ jarvis-vr          │
+            │ kiki-core   │   │ kiki-vr            │
             │ (domain)    │   │ (VR adapter)       │
             └─────────────┘   └────┬──────────────┘
                                    │
                           ┌────────▼─────────────┐
-                          │ vr-compositor         │
+                          │ kiki-vr-compositor    │
                           │ (rendering engine)    │
                           └────────┬─────────────┘
                                    │ shared memory (IPC)
@@ -36,14 +36,14 @@ Dependencies are intended to be **unidirectional** (verify with `cargo tree` / w
 
 Notes on naming in this doc:
 
-- **launcher (React frontend)** refers to `launcher/src/`.
-- **launcher/src-tauri (Rust crate)** is the Tauri host binary that compiles the **ui-desktop** backend module (under `src/ui-desktop/`).
+- **kiki-desktop (React frontend)** refers to `desktop/src/`.
+- **desktop/src-tauri (Rust crate)** is the Tauri host binary that compiles the **ui-desktop** backend module (under `src/ui-desktop/`).
 
 The Cargo dependency chain (Rust crates) is:
 
-- `launcher/src-tauri` → `naval-aviation-core`, `jarvis-vr` (Windows cfg)
-- `jarvis-vr` → `naval-aviation-core`, `vr-compositor` (Windows cfg)
-- `vr-compositor` → standalone (no core dependency)
+- `desktop/src-tauri` → `kiki-core`, `kiki-vr` (Windows cfg)
+- `kiki-vr` → `kiki-core`, `kiki-vr-compositor` (Windows cfg)
+- `kiki-vr-compositor` → standalone (no core dependency)
 - `openxr-layer` → standalone C++ (reads shared memory protocol only)
 
 ---
@@ -52,12 +52,12 @@ The Cargo dependency chain (Rust crates) is:
 
 | Layer | Owns | Does NOT Own |
 |-------|------|-------------|
-| **naval-core** (`naval-aviation-core`) | Intent recognition, command dispatch, `OverlayPayload` emission, `WorldModel`, `SpeechHandle`, `CoreRuntime` | Audio devices, PTT hardware, window lifecycle, rendering |
+| **kiki-core** (`kiki-core`) | Intent recognition, command dispatch, `OverlayPayload` emission, `WorldModel`, `SpeechHandle`, `CoreRuntime` | Audio devices, PTT hardware, window lifecycle, rendering |
 | **ui-desktop** (Tauri backend module) | Tauri lifecycle, audio capture/mixer, PTT event loop, bridge client, VR wiring, settings persistence, process supervisor, composition/wiring of core services | Intent business logic (rules), VR rendering, atlas packing |
-| **jarvis-vr** | Translating `OverlayPayload` → `VrWidget`, zone-based state management (FIFO stacks, auto-dismiss), shared memory writes, `!Send` COM isolation via `VrOverlayHandle` | Rendering pixels, OpenXR frames, UI layout decisions |
-| **vr-compositor** | Atlas packing (Direct2D), cylindrical layout math, triple-buffer protocol, theme/style config, 2D/3D preview app | Core domain types, PTT, audio, network |
+| **kiki-vr** | Translating `OverlayPayload` → `VrWidget`, zone-based state management (FIFO stacks, auto-dismiss), shared memory writes, `!Send` COM isolation via `VrOverlayHandle` | Rendering pixels, OpenXR frames, UI layout decisions |
+| **kiki-vr-compositor** | Atlas packing (Direct2D), cylindrical layout math, triple-buffer protocol, theme/style config, 2D/3D preview app | Core domain types, PTT, audio, network |
 | **openxr-layer** | OpenXR hook chain (`xrEndFrame` interception), D3D11 texture upload, quad layer composition, app-filter (DCS-only activation), SHM reading | Widget semantics, atlas rendering, overlay business logic |
-| **launcher** (React) | View rendering, Tauri event subscription, UI state management, settings forms | All backend logic |
+| **kiki-desktop** (React) | View rendering, Tauri event subscription, UI state management, settings forms | All backend logic |
 
 ---
 
@@ -65,16 +65,16 @@ The Cargo dependency chain (Rust crates) is:
 
 ### 1. Clean Dependency Direction
 
-`vr-compositor` has zero dependency on `naval-aviation-core`.
+`kiki-vr-compositor` has zero dependency on `kiki-core`.
 The rendering engine is domain-agnostic and could theoretically be reused
 for non-DCS overlays. The OpenXR layer is a completely separate C++ project
 that communicates only via the shared-memory protocol — maximum decoupling.
 
 ### 2. Well-Defined Protocol Boundary (Shared Memory)
 
-`vr-compositor/src/protocol.rs` and the C++ `protocol.h` define a `repr(C)`
+`crates/kiki-vr-compositor/src/protocol.rs` and the C++ `protocol.h` define a `repr(C)`
 ABI contract with `static_assert` size guards on both sides. The triple-buffer
-pattern (`vr-compositor/src/triple_buffer.rs`) is lock-free SPSC, designed for
+pattern (`crates/kiki-vr-compositor/src/triple_buffer.rs`) is lock-free SPSC, designed for
 real-time-ish production/consumption. Version and magic fields enable
 forward-compatible evolution.
 
@@ -83,7 +83,7 @@ forward-compatible evolution.
 The `!Send` COM constraint is handled correctly: a dedicated `std::thread`
 owns the `VrOverlay`, communicates via bounded `sync_channel(64)`, and the
 handle is `Send+Sync` (verified by compile-time assertions in
-`jarvis-vr/src/handle.rs`). Drain-on-timeout + periodic tick (250ms) looks like
+`crates/kiki-vr/src/handle.rs`). Drain-on-timeout + periodic tick (250ms) looks like
 housekeeping/backpressure control (confirm it is not tied to frame cadence).
 
 ### 4. Domain Logic Stays in Core
@@ -95,9 +95,9 @@ This is explicitly documented in `src/ui-desktop/architecture.md`.
 
 ### 5. Comprehensive Test Coverage in Pure-Logic Layers
 
-- `vr-compositor`: `zone_layout.rs` (15+ tests), `triple_buffer.rs` (5 tests),
+- `kiki-vr-compositor`: `zone_layout.rs` (15+ tests), `triple_buffer.rs` (5 tests),
   `theme.rs` (8+ tests)
-- `jarvis-vr/vr_bridge.rs`: 20+ unit tests covering zone state, widget
+- `crates/kiki-vr/src/vr_bridge.rs`: 20+ unit tests covering zone state, widget
   conversion, eviction, auto-dismiss, settings updates, and mock data
 
 Many of these are domain-portable (zone/layout/protocol logic); however,
@@ -152,9 +152,9 @@ desktop overlay flow uses
 - Or wire `OverlayEvent` into the desktop overlay bridge as the single internal
   overlay bus, and remove ad-hoc parallel paths.
 
-### 3. `vr-compositor` Atlas Depends on Windows APIs
+### 3. `kiki-vr-compositor` Atlas Depends on Windows APIs
 
-Despite being architecturally domain-agnostic, `vr-compositor/src/atlas.rs`
+Despite being architecturally domain-agnostic, `crates/kiki-vr-compositor/src/atlas.rs`
 uses Direct2D/DirectWrite COM APIs for text rendering. This means the core
 rendering pipeline is Windows-only even though the layout, zone, theme, and
 protocol modules are cross-platform.
@@ -164,15 +164,15 @@ The shared-memory producer/consumer pieces are already Windows-gated, but
 crate usage.
 
 **Impact on testability:** The `atlas.rs` unit tests require Windows. All
-other `vr-compositor` modules *are* testable cross-platform.
+other `kiki-vr-compositor` modules *are* testable cross-platform.
 
 **Recommendation:** Split atlas rendering behind a trait (`AtlasRenderer`)
 with a Direct2D Windows impl and a headless/stub impl for testing and Linux
 builds. The widget-to-pixel boundary should be a trait, not a concrete type.
 
-### 4. `jarvis-vr` VrBridge Testability Limitation
+### 4. `kiki-vr` VrBridge Testability Limitation
 
-`jarvis-vr/src/vr_bridge.rs` tests construct full `VrBridge` instances, which
+`crates/kiki-vr/src/vr_bridge.rs` tests construct full `VrBridge` instances, which
 requires `ShmProducer::new()` and `Atlas::new()`. `Atlas::new()` initializes
 COM (DirectWrite). The 20+ tests in `vr_bridge.rs` only pass on Windows.
 There is no way to inject a mock atlas or mock SHM producer.
@@ -181,6 +181,7 @@ There is no way to inject a mock atlas or mock SHM producer.
 management into a `VrBridgeState` struct that does not depend on `Atlas` or
 `ShmProducer`. `VrBridge` then composes `VrBridgeState + Atlas + ShmProducer`.
 This would make the 20+ zone/widget tests cross-platform.
+
 
 ### 5. OpenXR Layer Has Minimal Automated Testing
 
@@ -199,10 +200,10 @@ in isolation.
 that takes a `LayoutDescriptor` and returns `vector<XrCompositionLayerQuad>`
 without needing a live device context.
 
-### 6. Launcher Frontend Has Thin API Abstraction
+### 6. kiki-desktop Frontend Has Thin API Abstraction
 
-The React frontend (`launcher/src/App.tsx`) directly calls `invoke()` for
-every Tauri command. `launcher/src/core/coreApi.ts` wraps only 2 of ~35
+The React frontend (`desktop/src/App.tsx`) directly calls `invoke()` for
+every Tauri command. `desktop/src/core/coreApi.ts` wraps only 2 of ~35
 commands (`getHealth`, `getState`). All other commands are called directly
 via `invoke()` scattered across components.
 
@@ -222,7 +223,7 @@ Tauri commands. This enables:
 
 ### 7. No Integration Test for the Full VR Pipeline
 
-The VR data flows through 4 process boundaries: Core → jarvis-vr → shared
+The VR data flows through 4 process boundaries: Core → kiki-vr → shared
 memory → openxr-layer. Each segment is individually tested, but there is no
 end-to-end test that validates: "Given `OverlayPayload::Subtitle`, the
 correct quad layer appears in the `XrFrameEndInfo`."
@@ -237,7 +238,7 @@ assertions, but the widget-to-atlas-to-UV-to-quad path has no E2E coverage.
 | Scenario | Difficulty | Notes |
 |----------|-----------|-------|
 | Add a new widget type (e.g., `Waypoint`) | Medium | Add `VrWidget` variant, `payload_to_widget` in `vr_bridge.rs`, atlas render in `atlas.rs`, zone config in `VrSettings`. Well-structured but touches 4 files across 2 crates. |
-| Support a non-VR overlay (e.g., StreamDeck) | Medium | `vr-compositor` protocol is reusable. New consumer reads SHM. But atlas rendering is Direct2D-coupled. |
+| Support a non-VR overlay (e.g., StreamDeck) | Medium | `kiki-vr-compositor` protocol is reusable. New consumer reads SHM. But atlas rendering is Direct2D-coupled. |
 | Swap rendering backend (GPU → software) | Hard | `Atlas` deeply wired to DirectWrite/Direct2D COM. Would need the trait extraction above. |
 | Add a new Tauri command | Easy | Add to `commands/` module, register in `invoke_handler!`. Pattern is clear and consistent. |
 | Replace VR runtime (SteamVR → Meta native) | Easy | OpenXR-based (hooks `xrEndFrame`). Likely runtime-agnostic, but verify with a runtime/extension compatibility matrix. |
@@ -265,26 +266,26 @@ assertions, but the widget-to-atlas-to-UV-to-quad path has no E2E coverage.
 
   Done when:
 
-  - `main.rs` is primarily Tauri glue (setup + command registration + window/tray wiring).
-  - Bootstrap can be constructed in a unit test without starting Tauri.
-  - At least one smoke test validates key subsystems initialize without panicking.
+- `main.rs` is primarily Tauri glue (setup + command registration + window/tray wiring).
+- Bootstrap can be constructed in a unit test without starting Tauri.
+- At least one smoke test validates key subsystems initialize without panicking.
 
-2. **Trait-gate `Atlas` rendering** — Introduce `trait AtlasRenderer` so
+1. **Trait-gate `Atlas` rendering** — Introduce `trait AtlasRenderer` so
    `VrBridge`/`VrBridgeState` zone tests can run cross-platform with a
    mock renderer. Unlocks Linux CI for ~20 existing tests.
 
   Done when:
 
-  - `vr-compositor` builds on non-Windows with a defined stub backend, or `atlas` is gated behind `#[cfg(windows)]`.
-  - The portable subset of tests (layout/theme/triple-buffer/zone logic) runs in CI on non-Windows.
-  - Windows keeps the Direct2D renderer path with no behavioral regression.
+- `kiki-vr-compositor` builds on non-Windows with a defined stub backend, or `atlas` is gated behind `#[cfg(windows)]`.
+- The portable subset of tests (layout/theme/triple-buffer/zone logic) runs in CI on non-Windows.
+- Windows keeps the Direct2D renderer path with no behavioral regression.
 
-3. **Expand `coreApi.ts`** — Wrap all 35 Tauri commands into a typed SDK
+1. **Expand `coreApi.ts`** — Wrap all 35 Tauri commands into a typed SDK
    with consistent error handling. Enables component unit testing with
-   mocked backends.
+   mocked backends (see `desktop/src/core/coreApi.ts`).
 
   Done when:
 
-  - UI components do not call `invoke()` directly (except inside the API wrapper).
-  - The API wrapper returns a consistent result/error shape.
-  - Components can be unit-tested with a mocked API surface.
+- UI components do not call `invoke()` directly (except inside the API wrapper).
+- The API wrapper returns a consistent result/error shape.
+- Components can be unit-tested with a mocked API surface.

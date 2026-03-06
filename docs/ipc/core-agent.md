@@ -83,7 +83,7 @@ The Core broadcasts `overlay` messages to update the UI state based on system ev
   "payload": {
     "version": "1.0.0",
     "kind": "subtitle",
-    "text": "Jarvis, contact the tanker",
+    "text": "Kiki, contact the tanker",
     "severity": "info",
     "traceId": "550e8400-e29b-41d4-a716-446655440000"
   }
@@ -112,7 +112,7 @@ For canonical shape and downstream query payloads, use [transcripts-response.sch
 ```json
 {
   "type": "transcript",
-  "speaker": "jarvis",
+  "speaker": "kiki",
   "is_final": true
 }
 ```
@@ -123,8 +123,8 @@ The Agent Service sends synthesized voice audio to the Core using **binary WebSo
 #### Binary Frame Notes (non-authoritative)
 
 Audio frames use a fixed header followed by PCM16 payload. Implementation details are maintained in code and may evolve independently from prose docs:
-- Core receiver path: `src/api/websocket.rs`
-- Agent sender path: `agent-service/src/`
+- Core receiver path: `crates/kiki-api/src/websocket.rs`
+- Agent sender path: `rio/src/`
 
 Quick reference (non-authoritative):
 

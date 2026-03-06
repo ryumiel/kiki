@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-> **Quick Summary**: Step-by-step guide to run `vaicom-live-test` binary against live DCS World to validate the naval-aviation-core communication stack.
+> **Quick Summary**: Step-by-step guide to run `vaicom-live-test` binary against live DCS World to validate the kiki-core communication stack.
 > 
 > **Prerequisites**: DCS with mission loaded (VAICOM Pro Lua scripts installed)
 > 
@@ -15,13 +15,13 @@
 
 ### Architecture Overview
 
-**naval-aviation-core replaces the VAICOM Pro Application**. It communicates directly with DCS World via the Lua scripts installed by VAICOM Pro. The VAICOM Pro Application must NOT be running during testing—both applications use the same UDP ports and cannot run simultaneously.
+**kiki-core replaces the VAICOM Pro Application**. It communicates directly with DCS World via the Lua scripts installed by VAICOM Pro. The VAICOM Pro Application must NOT be running during testing—both applications use the same UDP ports and cannot run simultaneously.
 
 ```
 ┌─────────────────────┐     UDP (33491/33492/44111)     ┌─────────────────┐
-│  naval-aviation-core │◄──────────────────────────────►│    DCS World    │
-│   (replaces VAICOM   │                                │  (VAICOM Lua    │
-│    Pro Application)  │                                │   scripts)      │
+│      kiki-core      │◄──────────────────────────────►│    DCS World    │
+│   (replaces VAICOM  │                                │  (VAICOM Lua    │
+│    Pro Application) │                                │   scripts)      │
 └─────────────────────┘                                 └─────────────────┘
 ```
 
@@ -36,7 +36,7 @@ The `vaicom-live-test` harness validates:
 
 ### When to Use
 
-- After naval-aviation-core VAICOM integration changes
+- After kiki-core VAICOM integration changes
 - Before deploying to live voice assistant testing
 - To diagnose "comms not working" issues
 - To capture evidence of VAICOM protocol behavior
@@ -53,7 +53,7 @@ The `vaicom-live-test` harness validates:
 | VAICOM Pro Lua Scripts | 3.0.8.1+ | Installed in DCS (via VAICOM Pro installer) |
 | Rust Toolchain | 1.70+ | `rustc --version` |
 
-**Important**: The VAICOM Pro **Application** must NOT be running. naval-aviation-core replaces it and communicates directly with the VAICOM Lua scripts in DCS. Both cannot use the same UDP ports simultaneously.
+**Important**: The VAICOM Pro **Application** must NOT be running. kiki-core replaces it and communicates directly with the VAICOM Lua scripts in DCS. Both cannot use the same UDP ports simultaneously.
 
 ### Mission Requirements
 
@@ -80,7 +80,7 @@ For Arco11 test scenario:
 The project uses `rust-lld` linker (configured in `.cargo/config.toml`), so no VS Developer Shell is required. Build from any terminal:
 
 ```powershell
-cargo build -p jarvis-utils --features scenario-yaml --bin vaicom-live-test --release
+cargo build -p kiki-tools --features scenario-yaml --bin vaicom-live-test --release
 ```
 
 **Expected output**: Compiles with warnings (unused imports), no errors.
@@ -96,7 +96,7 @@ cargo build -p jarvis-utils --features scenario-yaml --bin vaicom-live-test --re
 Validates VAICOM is broadcasting:
 
 ```powershell
-cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- `
+cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test -- `
   --batch `
   --timeout-ms 5000
 ```
@@ -136,7 +136,7 @@ cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- `
 Validates connection, state, radio, and commands:
 
 ```powershell
-cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- `
+cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test -- `
   --batch `
   --timeout-ms 15000 `
   --expect tests/scenarios/vaicom-live-arco11.yaml
@@ -147,7 +147,7 @@ cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- `
 For manual exploration and debugging:
 
 ```powershell
-cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test
+cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test
 ```
 
 **Commands**:
@@ -166,10 +166,10 @@ cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test
 
 ### Core CLI (recommended for quick testing)
 
-The `naval-aviation-core` binary includes built-in VAICOM commands — the single source of truth for intent tables and command logic:
+The `kiki-cli` binary includes built-in VAICOM commands — the single source of truth for intent tables and command logic:
 
 ```
-naval-aviation-core vaicom <COMMAND>
+kiki-cli vaicom <COMMAND>
 
 Commands:
   send-intent <INTENT_ID>    Send a comm intent to DCS via VAICOM
@@ -182,13 +182,13 @@ Commands:
 
 ```powershell
 # Send ground power command
-cargo run --bin naval-aviation-core -- vaicom send-intent COMMS.GROUND_POWER_ON
+cargo run --bin kiki-cli -- vaicom send-intent COMMS.GROUND_POWER_ON
 
 # List all 24 intents with DCS IDs
-cargo run --bin naval-aviation-core -- vaicom list-intents
+cargo run --bin kiki-cli -- vaicom list-intents
 
 # Check VAICOM connection status
-cargo run --bin naval-aviation-core -- vaicom status --timeout-ms 5000
+cargo run --bin kiki-cli -- vaicom status --timeout-ms 5000
 ```
 
 ### Live Test CLI (batch/REPL/expectations)
@@ -211,7 +211,7 @@ Options:
   -V, --version              Print version
 ```
 
-> **Note**: Both CLIs use the same intent table and command logic from `naval-aviation-core`. The `vaicom-live-test` `--send-intent` delegates to core's `send_intent_direct()` — there is no duplicated logic.
+> **Note**: Both CLIs use the same intent table and command logic from `kiki-core`. The `vaicom-live-test` `--send-intent` delegates to core's `send_intent_direct()` — there is no duplicated logic.
 
 ### Exit Codes
 
@@ -283,7 +283,7 @@ command_tests:
 
 | Symptom | Cause | Solution |
 |---------|-------|----------|
-| "Unknown intent" | Invalid intent ID | Run `naval-aviation-core vaicom list-intents` to see available intents |
+| "Unknown intent" | Invalid intent ID | Run `kiki-cli vaicom list-intents` to see available intents |
 | No events received | Recipient not in range | Ensure target is available in VAICOM's recipient list |
 | "Failed to create VAICOM client" | Command port blocked | Check port 33491 availability |
 | Ground crew command has no effect | Wrong `reccat` or `insert` | Must use `reccat: "Crew"` and `insert: false` for ground commands |
@@ -310,7 +310,7 @@ For debugging or reporting issues, collect:
 
 ```powershell
 # Save test output
-cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- `
+cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test -- `
   --batch --timeout-ms 15000 `
   --expect tests/scenarios/vaicom-live-arco11.yaml `
   > vaicom-test-results.json 2>&1

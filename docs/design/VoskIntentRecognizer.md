@@ -1,13 +1,13 @@
 # Design: Vosk Intent Recognizer
 
 > **Status:** Implemented (including two-stage grammar swap)
-> **Implementation:** `src/core/speech/`, `src/core/comms/`, `agent-service/`
+> **Implementation:** `crates/kiki-core/src/speech/`, `crates/kiki-core/src/comms/`, `rio/`
 > **Priority:** HIGH
-> **Component:** src/core/speech, src/core/comms, agent-service/
+> **Component:** crates/kiki-core/src/speech, crates/kiki-core/src/comms, rio/
 
 ## Problem
 
-Jarvis requires low-latency, privacy-preserving, and reliable speech recognition for primary communication intents. While the Agent Service (xAI Grok) provides powerful natural language understanding, it introduces network latency and cost for every transmission. Local recognition using Vosk allows for:
+Kiki requires low-latency, privacy-preserving, and reliable speech recognition for primary communication intents. While the Agent Service (xAI Grok) provides powerful natural language understanding, it introduces network latency and cost for every transmission. Local recognition using Vosk allows for:
 
 1. **Near-zero latency** for standard radio calls.
 2. **Offline capability** for core flight functions.
@@ -21,13 +21,13 @@ The system is built around a "separability boundary" using the `RecognizerBacken
 ### Components
 
 - **RecognizerBackend (Trait):** Defines the interface for speech-to-intent engines. Control-plane methods are async (`start_session`, `swap_grammar`, `partial_result`, `end_session`) while high-rate audio ingestion remains non-blocking (`push_audio` via bounded `try_send`).
-- **VoskInProcess (`src/core/speech/worker.rs`):** Local `RecognizerBackend` implementation using Vosk. It runs on a dedicated worker thread and processes commands through async channel operations (`send().await` / oneshot `.await`) instead of Tokio blocking channel APIs.
-- **SpeechHandle (`src/core/speech/actor.rs`):** Async actor API for launcher/PTT integration. Exposes `press`, bounded enqueue `push_audio_chunk_24k`, and `release`.
-- **RecognitionOrchestrator (`src/core/speech/orchestrator.rs`):** Coordinates PTT lifecycle, grammar selection via `IntentCatalog`, and fallback behavior while being driven from actor-owned async context.
-- **GrammarManager (`src/core/speech/grammar.rs`):** Generates Vosk-compatible JSON grammars from the `IntentCatalog` for each `RecipientClass`.
-- **AudioDualBuffer (`src/core/speech/audio_buffer.rs`):** Captures 24kHz audio from the device and is wired into `SpeechOrchestrator`. It provides a 16kHz stream for Vosk (via `resampler.rs`) and retains a 24kHz ring buffer (up to 10s) for Agent Service fallback.
-- **AgentFallbackSender (`src/core/speech/fallback.rs`):** Handles the handoff to the Agent Service when local recognition fails, is uncertain, or errors out. Uses `FallbackContext` (defined in `src/core/speech/mod.rs`) to track session and recipient information.
-- **IntentCatalog (`src/core/intents/catalog.rs`):** Authoritative source of intent definitions and phrases, used to map transcribed text back to canonical `IntentId`s.
+- **VoskInProcess (`crates/kiki-core/src/speech/worker.rs`):** Local `RecognizerBackend` implementation using Vosk. It runs on a dedicated worker thread and processes commands through async channel operations (`send().await` / oneshot `.await`) instead of Tokio blocking channel APIs.
+- **SpeechHandle (`crates/kiki-core/src/speech/actor.rs`):** Async actor API for desktop/PTT integration. Exposes `press`, bounded enqueue `push_audio_chunk_24k`, and `release`.
+- **RecognitionOrchestrator (`crates/kiki-core/src/speech/orchestrator.rs`):** Coordinates PTT lifecycle, grammar selection via `IntentCatalog`, and fallback behavior while being driven from actor-owned async context.
+- **GrammarManager (`crates/kiki-core/src/speech/grammar.rs`):** Generates Vosk-compatible JSON grammars from the `IntentCatalog` for each `RecipientClass`.
+- **AudioDualBuffer (`crates/kiki-core/src/speech/audio_buffer.rs`):** Captures 24kHz audio from the device and is wired into `SpeechOrchestrator`. It provides a 16kHz stream for Vosk (via `resampler.rs`) and retains a 24kHz ring buffer (up to 10s) for rio fallback.
+- **AgentFallbackSender (`crates/kiki-core/src/speech/fallback.rs`):** Handles the handoff to rio when local recognition fails, is uncertain, or errors out. Uses `FallbackContext` (defined in `crates/kiki-core/src/speech/mod.rs`) to track session and recipient information.
+- **IntentCatalog (`crates/kiki-core/src/intents/catalog.rs`):** Authoritative source of intent definitions and phrases, used to map transcribed text back to canonical `IntentId`s.
 
 ### Implementation Details
 

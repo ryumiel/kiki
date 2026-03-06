@@ -29,13 +29,13 @@ jobs:
         run: cargo clippy --workspace -- -D warnings
 
       - name: Cargo test
-        run: cargo test -p naval-aviation-core --verbose
+        run: cargo test -p kiki-core --verbose
 
       - name: Upload core binary
         uses: actions/upload-artifact@v4
         with:
           name: core-binary
-          path: target/debug/naval-aviation-core.exe
+          path: target/debug/kiki-cli.exe
           retention-days: 1
 
   typescript-tests:
@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: agent-service
+        working-directory: rio
     steps:
       - uses: actions/checkout@v4
 
@@ -51,7 +51,7 @@ jobs:
         with:
           node-version: 20
           cache: 'npm'
-          cache-dependency-path: agent-service/package-lock.json
+          cache-dependency-path: rio/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: agent-service
+        working-directory: rio
     steps:
       - uses: actions/checkout@v4
 
@@ -75,7 +75,7 @@ jobs:
         with:
           node-version: 20
           cache: 'npm'
-          cache-dependency-path: agent-service/package-lock.json
+          cache-dependency-path: rio/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -90,7 +90,7 @@ jobs:
         run: npm run simulate:transcripts
 
   launcher-lint:
-    name: Launcher Lint
+    name: Desktop Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -117,7 +117,7 @@ jobs:
         with:
           node-version: 20
           cache: 'npm'
-          cache-dependency-path: agent-service/package-lock.json
+          cache-dependency-path: rio/package-lock.json
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -132,16 +132,16 @@ jobs:
 
       - name: Install agent dependencies
         run: npm ci
-        working-directory: agent-service
+        working-directory: rio
 
       - name: Build agent
         run: npm run build
-        working-directory: agent-service
+        working-directory: rio
 
       - name: IPC smoke test
         id: smoke
-        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/debug/naval-aviation-core.exe"
+        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/debug/kiki-cli.exe"
 
       - name: IPC smoke retry
         if: steps.smoke.outcome == 'failure'
-        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/debug/naval-aviation-core.exe"
+        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/debug/kiki-cli.exe"

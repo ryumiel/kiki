@@ -1,9 +1,9 @@
 # Design: Audio Mixer
 
 > **Status:** Implemented
-> **Implementation:** `src/ui-desktop/audio/mixer.rs`, `src/ui-desktop/audio/sfx.rs`
+> **Implementation:** `crates/kiki-desktop/src/audio/mixer.rs`, `crates/kiki-desktop/src/audio/sfx.rs`
 > **Priority:** HIGH
-> **Component:** src/ui-desktop/audio/mixer.rs, src/ui-desktop/audio/sfx.rs
+> **Component:** crates/kiki-desktop/src/audio/mixer.rs, crates/kiki-desktop/src/audio/sfx.rs
 
 ## Problem
 
@@ -44,7 +44,7 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 
 | Lane | Source Rate | Purpose | Resampling Strategy |
 |------|-------------|---------|---------------------|
-| **Agent** | 24kHz PCM16 | Agent TTS from agent-service | Runtime resampler (SincFixedIn) |
+| **Agent** | 24kHz PCM16 | Agent TTS from rio | Runtime resampler (SincFixedIn) |
 | **SFX** | 48kHz Opus | Sound effects (PTT, error, confirmed) | Pre-resampled at load time (SfxBank) |
 | **System** | 48kHz Opus | Voice samples (play_voice_sample) | Pre-resampled at decode time |
 
@@ -67,19 +67,19 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 
 - **Resampler params**: Copied exactly from deprecated `playback.rs` (SincInterpolationType::Linear, sinc_len 256, f_cutoff 0.95, oversampling 256, BlackmanHarris2)
 - **SFX preloading**: `SfxBank::load()` at app startup, stored in AppState
-- **Voice/model preferences**: Stored in `settings.json` (`xai.voice`, `xai.model`) and read directly by the agent-service
+- **Voice/model preferences**: Stored in `settings.json` (`xai.voice`, `xai.model`) and read directly by rio
 - **Non-blocking playback**: `play_voice_sample` returns immediately, audio plays via System lane
 
 ## Files Modified
 
-- `src/ui-desktop/audio/mixer.rs` — AudioMixer core (426 lines, 10 tests)
-- `src/ui-desktop/audio/sfx.rs` — SfxBank preloader (258 lines, 6 tests)
-- `src/ui-desktop/main.rs` — MixerHandle, AppState, play_voice_sample, PTT SFX trigger
-- `src/ui-desktop/settings.rs` — XaiSettings, lane volume fields
-- `src/core/config_registry.rs` — xai.voice → Settings, 3 lane volume keys
-- `launcher/src/components/audio/AudioPttTab.tsx` — Volume sliders UI
-- `launcher/src/components/settings/SettingsTab.tsx` — xai.voice handleSave
-- Removed: `src/ui-desktop/audio/playback.rs` (deprecated)
+- `crates/kiki-desktop/src/audio/mixer.rs` — AudioMixer core (426 lines, 10 tests)
+- `crates/kiki-desktop/src/audio/sfx.rs` — SfxBank preloader (258 lines, 6 tests)
+- `crates/kiki-desktop/src/main.rs` — MixerHandle, AppState, play_voice_sample, PTT SFX trigger
+- `crates/kiki-desktop/src/settings.rs` — XaiSettings, lane volume fields
+- `crates/kiki-core/src/config_registry.rs` — xai.voice → Settings, 3 lane volume keys
+- `desktop/src/components/audio/AudioPttTab.tsx` — Volume sliders UI
+- `desktop/src/components/settings/SettingsTab.tsx` — xai.voice handleSave
+- Removed: `crates/kiki-desktop/src/audio/playback.rs` (deprecated)
 
 ## Testing
 

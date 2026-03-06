@@ -4,10 +4,10 @@ This directory contains shared binary fixture files consumed by both the Rust an
 
 ## What These Fixtures Are
 
-The Rust `AgentAudioSender` sends binary WebSocket frames to the TypeScript agent-service. Both sides have independent codec implementations:
+The Rust `AgentAudioSender` sends binary WebSocket frames to the TypeScript rio service. Both sides have independent codec implementations:
 
-- **Rust**: `src/adapters/transport/binary_audio.rs` — `encode()` / `decode()`
-- **TS**: `agent-service/src/transport/binary-audio.ts` — `encodeBinaryAudioFrame()` / `decodeBinaryAudioFrame()`
+- **Rust**: `crates/kiki-dcs/src/adapters/transport/binary_audio.rs` — `encode()` / `decode()`
+- **TS**: `rio/src/transport/binary-audio.ts` — `encodeBinaryAudioFrame()` / `decodeBinaryAudioFrame()`
 
 These fixtures ensure that the two codecs agree on the exact byte layout of every frame type. Any drift in encoding (byte order, flag positions, header size) will cause a test failure in whichever side diverged.
 
@@ -45,27 +45,27 @@ powershell -ExecutionPolicy Bypass -File contracts/fixtures/gen_fixtures.ps1
 After regeneration, run both test suites to confirm both sides agree on the new format:
 
 ```bash
-cargo test -p naval-aviation-core
-cd agent-service && npx vitest run
-cd agent-service && npm run validate:contracts
+cargo test -p kiki-core
+cd rio && npx vitest run
+cd rio && npm run validate:contracts
 ```
 
 Commit the regenerated `.bin` and `.json` files.
 
 ## How Both Sides Consume Fixtures
 
-**Rust** (`src/adapters/transport/binary_audio.rs`):
+**Rust** (`crates/kiki-dcs/src/adapters/transport/binary_audio.rs`):
 - Tests use `env!("CARGO_MANIFEST_DIR")` to locate `contracts/fixtures/`
 - Each test reads a `.bin` file, calls `decode()`, asserts all fields match `manifest.json`
 - Also re-encodes from expected values and asserts byte-for-byte equality
 
-**TypeScript** (`agent-service/src/transport/binary-audio.contract.test.ts`):
+**TypeScript** (`rio/src/transport/binary-audio.contract.test.ts`):
 - Tests use `__dirname` + `../../../contracts/fixtures/` to locate fixtures
 - Manifest-driven loop decodes and validates every fixture entry
 - Focused per-fixture tests with explicit sample value assertions
 - Re-encode roundtrip asserts byte-for-byte equality
 
-**validate-contracts.js** (`agent-service/scripts/validate-contracts.js`):
+**validate-contracts.js** (`rio/scripts/validate-contracts.js`):
 - Runs via `npm run validate:contracts`
 - Inline JS header decode (no TS module import) reads each `.bin` fixture
 - Validates decoded fields against `manifest.json` entries

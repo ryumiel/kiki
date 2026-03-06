@@ -31,12 +31,12 @@ Do not restate these fields in other documentation.
 
 ## Dependencies
 This module has no external runtime dependencies. It is consumed by:
-- **agent-service**: For runtime validation (AJV) and type generation.
-- **naval-aviation-core**: For telemetry mapping and IPC request parsing.
+- **rio**: For runtime validation (AJV) and type generation.
+- **kiki-core**: For telemetry mapping and IPC request parsing.
 
 ## Quickstart
 To validate that all implementations align with these contracts:
 
 ```bash
-cd agent-service && npm run validate:contracts
+cd rio && npm run validate:contracts
 ```

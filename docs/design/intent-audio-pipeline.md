@@ -2,7 +2,7 @@
 
 **Date:** 2026-03-03 (rev 2)
 **Previous:** 2026-03-02 (rev 1)
-**Scope:** `src/core/speech/`, `src/core/intents/`, `src/ui-desktop/ptt/`, `src/ui-desktop/audio/`, `src/ui-desktop/wiring.rs`, `agent-service/src/` (audio/voice paths)
+**Scope:** `crates/kiki-core/src/speech/`, `crates/kiki-core/src/intents/`, `crates/kiki-desktop/src/ptt/`, `crates/kiki-desktop/src/audio/`, `crates/kiki-desktop/src/wiring.rs`, `rio/src/` (audio/voice paths)
 **Codebase footprint:** ~49 files in scope (line counts are intentionally omitted here because they drift quickly)
 
 ---
@@ -21,7 +21,7 @@ The pipeline follows a layered data-flow architecture with clear directionality:
 └─────────────────────────────┬────────────────────────────────────────┘
                               │
 ┌─────────────────────────────▼────────────────────────────────────────┐
-│                CORE LAYER (naval-aviation-core)                      │
+│                CORE LAYER (kiki-core)                                │
 │  SpeechHandle (actor) ──► RecognitionOrchestrator                    │
 │    ├─► VoskInProcess (RecognizerBackend)                             │
 │    ├─► SessionFinalizer ──► UniversalResolver / IntentCatalog        │
@@ -35,7 +35,7 @@ The pipeline follows a layered data-flow architecture with clear directionality:
 
 ## Runtime Wiring Stages (Canonical)
 
-Source of truth for canonical stage labels: `src/ui-desktop/wiring.rs`.
+Source of truth for canonical stage labels: `crates/kiki-desktop/src/wiring.rs`.
 
 | Stage Label | Owner Boundary |
 |---|---|
@@ -87,7 +87,7 @@ Source of truth for canonical stage labels: `src/ui-desktop/wiring.rs`.
 
    *Status: Acceptable (YAGNI).* Vosk runs locally at ~10 ms/chunk; cloud STT adds 200 ms+. Running them concurrently doesn't help — local results always arrive first in latency-critical scenarios. The `RecognizerBackend` trait already provides the seam for a future swap. No action needed.
 
-3. **PTT event loop refactor is complete, with residual orchestration complexity.** `event_loop.rs` is now a thin orchestrator with focused submodules under `src/ui-desktop/ptt/event_loop/`:
+3. **PTT event loop refactor is complete, with residual orchestration complexity.** `event_loop.rs` is now a thin orchestrator with focused submodules under `crates/kiki-desktop/src/ptt/event_loop/`:
    - `press.rs` (press lifecycle orchestration)
    - `release.rs` (release lifecycle orchestration)
    - `session.rs` (session model + terminal transition authority)
@@ -223,7 +223,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 2. **Make session timeout configurable.** ✅ **Completed (2026-03-02).** Replaced hardcoded `Duration::from_secs(20)` in `wiring.rs` with settings-backed `speech_session_timeout_secs` (default `20`, min `5`, max `120`).
 
-3. **Fix agent-service fallback audio intake.** ✅ **Completed (2026-03-03).** Added `fallback_audio` message handling in `audio-ws.ts`, Rust two-frame protocol in `AgentAudioSender`, `is_fallback` filter in `onAudio`, `fallbackInProgress` session guard, and contract schema at `contracts/fallback-audio.schema.json`.
+3. **Fix rio fallback audio intake.** ✅ **Completed (2026-03-03).** Added `fallback_audio` message handling in `audio-ws.ts`, Rust two-frame protocol in `AgentAudioSender`, `is_fallback` filter in `onAudio`, `fallbackInProgress` session guard, and contract schema at `contracts/fallback-audio.schema.json`.
 
 4. **Improve ambiguous-recipient pilot guidance.** ✅ **Completed (2026-03-04).** `ambiguous_recipient` is now a first-class event kind with `AmbiguousRecipientPayload` (Rust), `AmbiguousRecipientEvent` (TS), and a dedicated HUD panel. Candidates flow end-to-end from `DispatchOutcome::AmbiguousRecipient` through overlay text and the UX event payload.
 

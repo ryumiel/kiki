@@ -1,9 +1,9 @@
 # Design: DCS Data Source Implementation
 
 > **Status:** Implemented
-> **Implementation:** `src/core/world_model/mod.rs`, `src/core/context_v2.rs`, `src/adapters/dcs_bios/`
+> **Implementation:** `crates/kiki-core/src/world_model/mod.rs`, `crates/kiki-core/src/context_v2.rs`, `crates/kiki-dcs/src/dcs_bios/`
 > **Priority:** HIGH
-> **Component:** `src/core/world_model/mod.rs`, `src/core/context_v2.rs`, `src/adapters/dcs_bios/`, `scripts/dcs/JarvisExport.lua`
+> **Component:** `crates/kiki-core/src/world_model/mod.rs`, `crates/kiki-core/src/context_v2.rs`, `crates/kiki-dcs/src/dcs_bios/`, `scripts/dcs/KikiExport.lua`
 
 ## Overview
 
@@ -13,10 +13,10 @@ This document defines the implementation strategy for the DCS data source integr
 
 This implementation follows the 6-layer taxonomy established during investigation. For the specific field-by-field mapping, refer to the matrix in [DcsDataSourceInvestigation.md](DcsDataSourceInvestigation.md).
 
-- **Actual**: Physics-engine truth (JarvisExport LoGet APIs)
+- **Actual**: Physics-engine truth (KikiExport LoGet APIs)
 - **Indicated**: Cockpit instrument readings (DCS-BIOS)
 - **Discrete**: Boolean/enum system state (DCS-BIOS)
-- **Inventory**: Stores and weapon manifest (JarvisExport)
+- **Inventory**: Stores and weapon manifest (KikiExport)
 - **Comms**: Communication world model (VAICOM Pro)
 - **Derived**: Core-computed synthesized state (Core logic)
 
@@ -88,7 +88,7 @@ A state machine governs the interpretation of zero-valued telemetry:
 Ownership of fields is assigned per-section to prevent conflicting updates in the `WorldModel`.
 
 - **DCS-BIOS Owned**: Controls, Systems, Warnings, and Indicated layers of Kinematics/Engine.
-- **DCS-Lua (JarvisExport) Owned**: Actual layers of Kinematics/Engine, Fuel actuals, Identity, and Inventory.
+- **DCS-Lua (KikiExport) Owned**: Actual layers of Kinematics/Engine, Fuel actuals, Identity, and Inventory.
 - **VAICOM Pro Owned**: Comms context and radio metadata.
 
 The `WorldModel` performs partial updates to the `ContextSnapshotV2` based on the source of the incoming telemetry frame.
@@ -109,7 +109,7 @@ The v2 migration is complete. `ContextSnapshotV2` is now the authoritative data 
 
 ### New Lua APIs
 
-The `JarvisExport.lua` script has been extended with the following APIs:
+The `KikiExport.lua` script has been extended with the following APIs:
 - `LoGetPayloadInfo`: Provides weapon station inventory (OWNSHIP-gated).
 - `LoGetRadarAltimeter`: Provides direct radar altitude in feet (OWNSHIP-gated).
 - `LoGetAltitude`: Provides barometric altitude (ALWAYS-available). Converted from meters to feet (× 3.28084).
@@ -117,14 +117,14 @@ The `JarvisExport.lua` script has been extended with the following APIs:
 
 ## Implementation References
 
-- `src/core/context_v2.rs` — ContextSnapshotV2 and all sub-structs
-- `src/core/world_model/bios_mapping.rs` — per-section merge, update_bios_sections(), update_lua_sections()
-- `src/core/ingest.rs` — ingest_snapshot_v2()
-- `src/adapters/dcs_bios/telemetry.rs` — F14Telemetry with engine/systems/warnings
-- `src/adapters/dcs_lua/protocol.rs` — extended TelemetryPayload
-- `src/api/stream.rs` — serde-derived v2 SSE emission
-- `scripts/dcs/JarvisExport.lua` — wall-clock throttle + engine/kinematics/identity groups
-- `agent-service/src/core/state-client.ts` — v2 typed interfaces
+- `crates/kiki-core/src/context_v2.rs` — ContextSnapshotV2 and all sub-structs
+- `crates/kiki-core/src/world_model/bios_mapping.rs` — per-section merge, update_bios_sections(), update_lua_sections()
+- `crates/kiki-core/src/ingest.rs` — ingest_snapshot_v2()
+- `crates/kiki-dcs/src/dcs_bios/telemetry.rs` — F14Telemetry with engine/systems/warnings
+- `crates/kiki-dcs/src/dcs_lua/protocol.rs` — extended TelemetryPayload
+- `crates/kiki-api/src/stream.rs` — serde-derived v2 SSE emission
+- `scripts/dcs/KikiExport.lua` — wall-clock throttle + engine/kinematics/identity groups
+- `rio/src/core/state-client.ts` — v2 typed interfaces
 - `contracts/unified-state.schema.json` — v2 schema
 
 ## Test Commands
@@ -134,8 +134,8 @@ cargo test --workspace          # All Rust tests
 cargo test dcs_bios             # Catalog validates all new control IDs
 cargo test stream               # SSE stream integration tests
 cargo test world_model          # Multi-source merge tests
-cd agent-service && npm test    # Agent Service tests
-cd agent-service && npm run validate:contracts  # Schema validation
+cd rio && npm test    # Agent Service tests
+cd rio && npm run validate:contracts  # Schema validation
 ```
 
 - [UnifiedDcsDataPlane.md](UnifiedDcsDataPlane.md)

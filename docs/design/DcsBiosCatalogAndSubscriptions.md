@@ -1,9 +1,9 @@
 # Design: DCS-BIOS Catalog + Subscriptions + Change Sets
 
 > **Status:** Implemented
-> **Implementation:** `src/core/subscriptions.rs`, `src/adapters/dcs_bios/`
+> **Implementation:** `crates/kiki-core/src/subscriptions.rs`, `crates/kiki-dcs/src/dcs_bios/`
 > **Priority:** HIGH
-> **Component:** src/adapters/dcs_bios, src/api/server.rs, contracts/
+> **Component:** crates/kiki-dcs/src/dcs_bios, crates/kiki-api/src/server.rs, contracts/
 
 ## Problem
 
@@ -18,7 +18,7 @@ We need:
 ## Source of Truth
 
 - **Authoritative Definition**: DCS-BIOS runtime JSON export (e.g., `test-data/dcs-bios/F-14-runtime.json`). This is the ground truth for addresses, masks, and shifts as seen by the game.
-- **Protocol**: Binary frames updating a 64KB memory map (implemented in `src/adapters/dcs_bios/parser.rs`).
+- **Protocol**: Binary frames updating a 64KB memory map (implemented in `crates/kiki-dcs/src/dcs_bios/parser.rs`).
 - **Telemetry Extraction**: `F14Telemetry` consumes the catalog to resolve control IDs to memory addresses.
 
 ## Catalog

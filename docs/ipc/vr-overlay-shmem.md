@@ -1,4 +1,4 @@
-# VR Overlay Shared Memory (vr-compositor)
+# VR Overlay Shared Memory (kiki-vr-compositor)
 
 ## Purpose
 
@@ -53,7 +53,7 @@ This IPC is a shared-memory block (not JSON messages). It exposes three conceptu
 3. Producer writes `LayoutDescriptor` into the layout triple-buffer, then publishes.
 4. Producer updates `heartbeat`.
 
-In the launcher, this is implemented by `jarvis-vr/src/vr_bridge.rs` using `vr_compositor::shmem::ShmProducer`. The Core broadcasts `OverlayPayload` events, the launcher forwards them to `jarvis-vr::VrOverlayHandle`, and the VR bridge renders widgets to the atlas and publishes to SHM.
+In the desktop app, this is implemented by `kiki-vr/src/vr_bridge.rs` using `kiki-vr-compositor::shmem::ShmProducer`. The Core broadcasts `OverlayPayload` events, the desktop app forwards them to `kiki-vr::VrOverlayHandle`, and the VR bridge renders widgets to the atlas and publishes to SHM.
 
 ### Consumer acquire
 
@@ -66,8 +66,8 @@ In the launcher, this is implemented by `jarvis-vr/src/vr_bridge.rs` using `vr_c
 
 | Segment | Name | Producer | Purpose |
 |---------|------|----------|---------|
-| Live | `Local\JarvisVROverlay` | VrBridge | Real-time overlay during DCS session |
-| Config preview | `Local\JarvisVROverlayConfigPreview` | Preview binary (`--config-preview`) | Previews saved settings with mock content |
+| Live | `Local\KikiVROverlay` | VrBridge | Real-time overlay during DCS session |
+| Config preview | `Local\KikiVROverlayConfigPreview` | Preview binary (`--config-preview`) | Previews saved settings with mock content |
 
 The config-preview segment uses the same protocol (v3) and layout format. It is isolated from the live segment so both can coexist without interference.
 

@@ -2,7 +2,7 @@
 
 **Date:** 2026-03-01
 **Status:** Implemented (Phase 1) · Phase 2 not started
-**Scope:** `src/core/speech/`, `src/ui-desktop/wiring.rs`, `src/ui-desktop/ptt/event_loop.rs`, `src/ui-desktop/ux_events.rs`, `src/ui-desktop/commands/status.rs`, `launcher/src/`
+**Scope:** `crates/kiki-core/src/speech/`, `crates/kiki-desktop/src/wiring.rs`, `crates/kiki-desktop/src/ptt/event_loop.rs`, `crates/kiki-desktop/src/ux_events.rs`, `crates/kiki-desktop/src/commands/status.rs`, `desktop/src/`
 **Prerequisite:** [Intent Recognition & Audio Pipeline — Architecture Review](intent-audio-pipeline.md)
 
 ---
@@ -85,7 +85,7 @@ VoskInProcess::new(model_path)
 
 ### Step 1: `BackendHealthStatus` enum + `health_check()` on trait
 
-**File:** `src/core/speech/mod.rs`
+**File:** `crates/kiki-core/src/speech/mod.rs`
 
 Add a two-variant enum and a default-implemented trait method:
 
@@ -116,7 +116,7 @@ no changes.
 
 ### Step 2: Pre-flight filesystem validator
 
-**File:** `src/core/speech/worker.rs` (or new `src/core/speech/vosk_preflight.rs`)
+**File:** `crates/kiki-core/src/speech/worker.rs` (or new `crates/kiki-core/src/speech/vosk_preflight.rs`)
 
 ```rust
 /// Sentinel files whose presence signals a usable Vosk model directory.
@@ -152,7 +152,7 @@ model variants may differ in internal structure (e.g., `graph/Gr.fst` vs
 
 ### Step 3: Implement `health_check()` on `VoskInProcess`
 
-**File:** `src/core/speech/worker.rs`
+**File:** `crates/kiki-core/src/speech/worker.rs`
 
 Add `WorkerCommand::HealthCheck { reply: oneshot::Sender<BackendHealthStatus> }`
 to the command enum. Handle in both `#[cfg]` branches:
@@ -182,14 +182,14 @@ inner` (unchanged from current code).
 > **Implementation note — model path access:** The model path is currently
 > resolved inside `create_default_backend()` and not returned. Extract a public
 > helper `resolve_model_path(workspace: &Path) -> String` in
-> `src/core/speech/mod.rs` (called by both `create_default_backend()` and
+> `crates/kiki-core/src/speech/mod.rs` (called by both `create_default_backend()` and
 > step 5a) to avoid duplicating the path resolution logic.
 
 ---
 
 ### Step 4: Expose via `RecognitionOrchestrator` + `SpeechHandle`
 
-**Files:** `src/core/speech/orchestrator.rs`, `src/core/speech/actor.rs`
+**Files:** `crates/kiki-core/src/speech/orchestrator.rs`, `crates/kiki-core/src/speech/actor.rs`
 
 - Add `RecognitionOrchestrator::check_backend_health() -> BackendHealthStatus`
   delegating to `self.backend.health_check()`.
@@ -209,7 +209,7 @@ single-threaded tokio runtime.
 
 ### Step 5: Probe health during startup
 
-**File:** `src/ui-desktop/wiring.rs` (inside `RuntimeWiring::new()`)
+**File:** `crates/kiki-desktop/src/wiring.rs` (inside `RuntimeWiring::new()`)
 
 Two sub-steps, executed after `speech_handle` is constructed:
 
@@ -256,7 +256,7 @@ Store result in `startup_speech_error: Option<String>` field on
 
 ### Step 6: Emit startup error feedback in `wire_tauri()`
 
-**File:** `src/ui-desktop/wiring.rs` (inside `wire_tauri()`)
+**File:** `crates/kiki-desktop/src/wiring.rs` (inside `wire_tauri()`)
 
 After `AppHandle` is available, read `self.startup_speech_error`.
 **Must be inserted after VR overlay wiring** (after the `overlay_tx`
@@ -294,7 +294,7 @@ desktop pilots receive the startup error overlay.
 
 ### Step 7: Surface error on PTT press with rate limiting
 
-**File:** `src/ui-desktop/ptt/event_loop.rs`
+**File:** `crates/kiki-desktop/src/ptt/event_loop.rs`
 
 In the `PttPressOutcome::Error(e)` match arm (currently log-only):
 
@@ -340,7 +340,7 @@ is a single `tokio::spawn`'d sequential task — no concurrent access.
 
 ### Step 8: Mock backends + unit tests
 
-**File:** `src/core/speech/test_helpers.rs`
+**File:** `crates/kiki-core/src/speech/test_helpers.rs`
 
 - Existing mocks (`MockBackend`, `CapturingBackend`, `ConfigurableBackend`,
   `SlowBackend`) inherit the default `Healthy` from the trait — no changes
@@ -366,7 +366,7 @@ is a single `tokio::spawn`'d sequential task — no concurrent access.
 
 ### Step 9: `speech_engine_error` UX event + contract schema
 
-**Files:** `src/ui-desktop/ux_events.rs`, `contracts/ui-event-speech-engine-error.schema.json`
+**Files:** `crates/kiki-desktop/src/ux_events.rs`, `contracts/ui-event-speech-engine-error.schema.json`
 
 ```rust
 #[derive(Serialize, Clone, Debug)]
@@ -386,7 +386,7 @@ Emit from step 6 (startup) and step 7 (PTT error). Run
 
 ### Step 10: `get_speech_health` Tauri command (live probe)
 
-**File:** `src/ui-desktop/commands/status.rs`
+**File:** `crates/kiki-desktop/src/commands/status.rs`
 
 ```rust
 #[tauri::command]
@@ -422,8 +422,8 @@ cached state to go stale. Adds ~1 ms latency per poll; acceptable for a
 
 ### Step 11: "Speech Recognition" row in SystemHealthView
 
-**Files:** `launcher/src/components/views/SystemHealthView.tsx`,
-`launcher/src/core/coreApi.ts`
+**Files:** `desktop/src/components/views/SystemHealthView.tsx`,
+`desktop/src/core/coreApi.ts`
 
 Add `getSpeechHealth()` SDK wrapper calling `invoke("get_speech_health")`.
 Add to the existing 5 s `Promise.all` polling loop in `SystemHealthView`.
@@ -434,8 +434,8 @@ unhealthy.
 
 ### Step 12: Frontend `speech_engine_error` handler
 
-**Files:** `launcher/src/hooks/useUxEvents.ts`,
-`launcher/src/types/ux-events.ts`
+**Files:** `desktop/src/hooks/useUxEvents.ts`,
+`desktop/src/types/ux-events.ts`
 
 Add `speech_engine_error` to the discriminated union type. Handle in the
 existing `useUxEvents` hook (follows established `"ux-event"` channel
@@ -446,7 +446,7 @@ counter rather than N identical entries.
 
 ### Step 13: `ActionFeedbackView` deduplication
 
-**File:** `launcher/src/components/views/ActionFeedbackView.tsx`
+**File:** `desktop/src/components/views/ActionFeedbackView.tsx`
 
 Ensure `speech_engine_error` events display with deduplication so rapid PTT
 presses don't flood the event log.

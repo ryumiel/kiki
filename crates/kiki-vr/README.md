@@ -2,9 +2,9 @@
 
 ## Purpose
 
-`kiki-vr` is the VR runtime wrapper for Kiki. It provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread, bridging the async Tauri launcher with the !Send COM/DirectWrite dependencies in `vr-compositor`.
+`kiki-vr` is the VR runtime wrapper for Kiki. It provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread, bridging the async Tauri desktop app with the !Send COM/DirectWrite dependencies in `kiki-vr-compositor`.
 
-This crate was extracted from `src/ui-desktop/` to isolate VR-specific code into a standalone workspace member.
+This crate was extracted from `crates/kiki-desktop/src/` to isolate VR-specific code into a standalone workspace member.
 
 ## Public API
 
@@ -38,8 +38,8 @@ VR Thread
 
 ## Dependencies
 
-- `naval-aviation-core` — For `OverlayPayload` contract type
-- `vr-compositor` (Windows only) — For `VrBridge`, atlas rendering, `ShmProducer`
+- `kiki-core` — For `OverlayPayload` contract type
+- `kiki-vr-compositor` (Windows only) — For `VrBridge`, atlas rendering, `ShmProducer`
 
 ## Build & Test
 
@@ -53,7 +53,7 @@ cargo test -p kiki-vr
 
 ## Integration
 
-The launcher (`launcher/src-tauri/`) depends on `kiki-vr` and wires it into the overlay event flow:
+The desktop app (`desktop/src-tauri/`) depends on `kiki-vr` and wires it into the overlay event flow:
 
 1. Core creates `broadcast::channel<OverlayPayload>(64)` in `CoreRuntime`
 2. Launcher subscribes to the broadcast and creates `VrOverlayHandle::new(&vr_settings)`

@@ -72,7 +72,7 @@ This is a **P0 correctness defect**, not Low-priority tech debt.
 ### UX Missing
 
 **1. No First-Run Experience Exists.**
-The app starts, shows "Loading Jarvis...", then drops onto the Dashboard with all status pills red
+The app starts, shows "Loading Kiki...", then drops onto the Dashboard with all status pills red
 (DCS not running, no PTT bound, no audio configured). A page of errors with no guidance.
 The report ignores onboarding entirely.
 
@@ -99,7 +99,7 @@ keyboard shortcut even from the system tray.
 When audio capture drops, DCS disconnects, or the agent service crashes: status pills flip red
 and nothing else happens. No toast, no recovery suggestion, no "reconnecting..." state.
 The report mentions toasts as a nicety. It is the difference between a pilot knowing to restart
-audio capture vs. wondering for 10 minutes why Jarvis stopped responding.
+audio capture vs. wondering for 10 minutes why Kiki stopped responding.
 
 **5. Typography Is Wrong for the Context.**
 Inter is a screen-optimized font for web apps, not for an operational tool used under pressure.
@@ -117,7 +117,7 @@ AND `Agent: RESPONDING` — three different semantic meanings sharing one color.
 - Amber/yellow: pilot activity (PTT transmitting, pilot speaking) — "transmission" in radio contexts
 - Green: system healthy, intent matched, command confirmed
 - Red: error, failed, blocked
-- Cyan: Jarvis AI activity, agent responses
+- Cyan: Kiki AI activity, agent responses
 - White/dim: neutral status, labels
 - Reserve blue exclusively for interactive elements (buttons, links)
 
@@ -271,7 +271,7 @@ App.tsx becomes a thin shell that wires stores to layout components.
 The ideal architecture separates "running the flight assistant" from "displaying its UI":
 
 ```
-naval-aviation-core (library)
+kiki-core (library)
   |
   +-> CoreService (standalone process, WebSocket API)
   |     +-> OpenXR layer (shared memory consumer)

@@ -2,7 +2,7 @@
 
 > **Date:** 2026-03-04
 > **Status:** Draft — for review and prioritization
-> **Scope:** Launcher UI (`launcher/src/`), VR overlay (`vr-compositor/`, `jarvis-vr/`)
+> **Scope:** Desktop UI (`desktop/src/`), VR overlay (`kiki-vr-compositor/`, `kiki-vr/`)
 
 ## Table of Contents
 
@@ -22,7 +22,7 @@
 
 ## Current State Summary
 
-### Desktop Launcher
+### Desktop App
 
 - **9 flat sidebar tabs**, no grouping, no routing.
 - `App.tsx` is a god component (~400 lines, ~20 state vars, all prop-drilled).
@@ -339,7 +339,7 @@ Ranked by impact on the pilot experience:
 ### Component Tree (as of 2026-03-04)
 
 ```
-<App>                                            launcher/src/App.tsx
+<App>                                            desktop/src/App.tsx
   <MainLayout>                                   components/layout/MainLayout.tsx
     header = <GlobalHeader />                    components/layout/GlobalHeader.tsx
     sidebar = <Sidebar />                        components/layout/Sidebar.tsx
@@ -371,7 +371,7 @@ Core OverlayPayload (broadcast channel)
       → Zone-based FIFO stacking (3 zones)
       → Atlas rendering (Direct2D/DirectWrite, 2048x2048 RGBA)
       → Zone layout → LayoutDescriptor
-      → Triple-buffered SPSC shared memory (Local\JarvisVROverlay)
+      → Triple-buffered SPSC shared memory (Local\KikiVROverlay)
         → Consumer (preview tool or future OpenVR renderer)
 ```
 

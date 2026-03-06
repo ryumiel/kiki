@@ -1,6 +1,6 @@
 # Documentation
 
-Navigation index for Jarvis project documentation.
+Navigation index for Kiki project documentation.
 
 For canonical index, see [MAP.md](../MAP.md).
 
@@ -11,7 +11,7 @@ For canonical index, see [MAP.md](../MAP.md).
 | [Getting Started](getting-started.md) | Prerequisites, installation, and first run |
 | [Architecture Overview](arch/overview.md) | System design, modules, and data flow |
 | [Agent Service Boundary](arch/agent-service-boundary.md) | Core vs Agent responsibility split |
-| [Jarvis Launcher](jarvis-launcher.md) | Launcher entry page (overview/dev/ops split) |
+| [Kiki Desktop](launcher/README.md) | Desktop app entry page (overview/dev/ops split) |
 
 ## Reference
 
@@ -126,8 +126,8 @@ Historical documents preserved for reference:
 docs/
 ├── README.md                  # This file
 ├── getting-started.md         # Setup guide
-├── jarvis-launcher.md         # Launcher entry page
-├── launcher/                  # Launcher overview/dev/ops split docs
+├── kiki-desktop.md            # Desktop app entry page
+├── desktop/                   # Desktop app overview/dev/ops split docs
 ├── arch/
 │   ├── overview.md            # System architecture (living doc)
 │   └── agent-service-boundary.md  # Core vs Agent boundary

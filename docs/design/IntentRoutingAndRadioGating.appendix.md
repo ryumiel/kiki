@@ -1,13 +1,13 @@
 # Design: Intent Routing and Radio Gating
 
 > **Status:** Implemented
-> **Implementation:** `src/core/tool_bridge.rs`, `src/core/world_model/mod.rs`, `src/core/comms/`
+> **Implementation:** `crates/kiki-core/src/tool_bridge.rs`, `crates/kiki-core/src/world_model/mod.rs`, `crates/kiki-core/src/comms/`
 > **Priority:** HIGH
 > **Component:** Core (tool_bridge, world_model, contracts), Agent Service
 
 ## Purpose
 
-Jarvis is a voice companion for DCS World F-14 Tomcat pilots. The pilot speaks, an AI agent recognizes the intent, and the Core executes it — tuning radios, talking to ATC, controlling Jester (the AI RIO in the backseat), or commanding ground crew.
+Kiki is a voice companion for DCS World F-14 Tomcat pilots. The pilot speaks, an AI agent recognizes the intent, and the Core executes it — tuning radios, talking to ATC, controlling Jester (the AI RIO in the backseat), or commanding ground crew.
 
 The Core must act as the single source of truth for cockpit state. It knows what radios exist, what frequencies they're tuned to, who's listening on those frequencies, and whether the pilot's physical state (on ground, airborne, ICS active) permits a given action. This is the "brain" that prevents nonsensical commands — you shouldn't call the carrier when your radio is tuned to a tanker, and you shouldn't order ground crew while airborne.
 
@@ -47,14 +47,14 @@ Ground → hardcoded bypass for GROUND_POWER_ON only
 
 | Component | What it does | Where |
 |-----------|-------------|-------|
-| `IntentCatalog` (49+ intents) | Full definitions with routing_category, triggers, cooldowns | `src/core/intents/catalog.rs` |
-| `RoutingCategory` enum | Tanker, Awacs, Atc, Carrier, Wingman, Ground, Jester, Jtac | `src/core/intents/catalog.rs` |
-| `VaicomRadioState` | Multi-radio freq/name/modulation from VAICOM chunk 2 | `src/adapters/vaicom/radio.rs` |
-| `RecipientRegistry` | All recipients by category with freq, fuzzy search | `src/adapters/vaicom/recipients.rs` |
-| `vaicom_reccat()` | Maps RoutingCategory → VAICOM category string | `src/core/intents/catalog.rs` |
-| `resolve_channel_context()` | PTT → radio index → freq → recipient | `src/ui-desktop/ptt/channel.rs` |
-| `PttHandler` | Joystick PTT detection, active channel tracking | `src/ui-desktop/ptt/handler.rs` |
-| Agent `payload.recipient` | Agent already sends recipient name in tool_request | `agent-service/src/index.ts` |
+| `IntentCatalog` (49+ intents) | Full definitions with routing_category, triggers, cooldowns | `crates/kiki-core/src/intents/catalog.rs` |
+| `RoutingCategory` enum | Tanker, Awacs, Atc, Carrier, Wingman, Ground, Jester, Jtac | `crates/kiki-core/src/intents/catalog.rs` |
+| `VaicomRadioState` | Multi-radio freq/name/modulation from VAICOM chunk 2 | `crates/kiki-dcs/src/vaicom/radio.rs` |
+| `RecipientRegistry` | All recipients by category with freq, fuzzy search | `crates/kiki-dcs/src/vaicom/recipients.rs` |
+| `vaicom_reccat()` | Maps RoutingCategory → VAICOM category string | `crates/kiki-core/src/intents/catalog.rs` |
+| `resolve_channel_context()` | PTT → radio index → freq → recipient | `crates/kiki-desktop/src/ptt/channel.rs` |
+| `PttHandler` | Joystick PTT detection, active channel tracking | `crates/kiki-desktop/src/ptt/handler.rs` |
+| Agent `payload.recipient` | Agent already sends recipient name in tool_request | `rio/src/index.ts` |
 
 The pieces exist. They're just not wired together.
 
@@ -324,13 +324,13 @@ impl ToolValidationContext {
 }
 ```
 
-### What moves from `ui-desktop/` to `naval-aviation-core`
+### What moves from `kiki-desktop/` to `kiki-core`
 
 | Item | From | To | Notes |
 |------|------|----|-------|
-| Frequency-based recipient resolution | `ui-desktop/ptt/channel.rs` `resolve_channel_context()` | `WorldModel::resolve_recipients_on_active_freq()` | Logic moves to core; desktop just pushes radio index |
-| `RecipientType` enum concept | `ui-desktop/ptt/channel.rs` | Not needed — replaced by `ActiveTx` enum on WorldModel | Simpler model |
-| `ActiveTx` enum | new | `naval-aviation-core` (core types) | Single enum, no impossible states |
+| Frequency-based recipient resolution | `crates/kiki-desktop/src/ptt/channel.rs` `resolve_channel_context()` | `WorldModel::resolve_recipients_on_active_freq()` | Logic moves to core; desktop just pushes radio index |
+| `RecipientType` enum concept | `crates/kiki-desktop/src/ptt/channel.rs` | Not needed — replaced by `ActiveTx` enum on WorldModel | Simpler model |
+| `ActiveTx` enum | new | `kiki-core` (core types) | Single enum, no impossible states |
 
 The `PttHandler`, `JoystickButton`, `PttBinding`, joystick polling — all stay in `ui-desktop/`. The desktop layer becomes a thin input source: detect PTT → call `world_model.set_active_tx(ActiveTx::Radio(0))` or `world_model.set_active_tx(ActiveTx::Ics)`.
 
@@ -559,10 +559,10 @@ Currently there are three copies of the intent list that must stay in sync:
 
 | File | Current | Change |
 |------|---------|--------|
-| `src/core/comms/intents.rs` `COMM_INTENTS` | 49 intents (authoritative) | No change — this is the source of truth |
-| `src/core/contracts/mod.rs` `COMMS_INTENTS` | 13 intents (subset) | **Generate from COMM_INTENTS** or remove in favor of runtime lookup |
+| `crates/kiki-core/src/comms/intents.rs` `COMM_INTENTS` | 49 intents (authoritative) | No change — this is the source of truth |
+| `crates/kiki-core/src/contracts/mod.rs` `COMMS_INTENTS` | 13 intents (subset) | **Generate from COMM_INTENTS** or remove in favor of runtime lookup |
 | `intent_definitions/*.json` `COMMS.*` | runtime catalog (authoritative) | **Generate** contract exports via `scripts/generate-contracts.js` |
-| `agent-service/src/contracts/index.ts` | 13 intents (subset) | **Regenerate** to match |
+| `rio/src/contracts/index.ts` | 13 intents (subset) | **Regenerate** to match |
 
 **Approach:** Replace the hardcoded `COMMS_INTENTS` array in `contracts/mod.rs` with a function that collects intent IDs from `COMM_INTENTS`. The JSON contracts file is regenerated by the existing `scripts/generate-contracts.js`. The ToolBridge allowlist check becomes a lookup against `COMM_INTENTS` directly.
 
@@ -597,7 +597,7 @@ Each phase is independently shippable and does not break existing behavior.
 
 - Update `contracts::BLOCKED_REASONS` array with new reason strings
 - Update `contracts/blocked-reasons.json`
-- Update agent-service to handle new blocked reasons in TTS responses (add templates for `RADIO_NOT_TUNED`, `RECIPIENT_MISMATCH`, `WRONG_INPUT`, `GROUND_ONLY`, etc.)
+- Update rio to handle new blocked reasons in TTS responses (add templates for `RADIO_NOT_TUNED`, `RECIPIENT_MISMATCH`, `WRONG_INPUT`, `GROUND_ONLY`, etc.)
 - **Result:** Agent is ready to handle new blocked reasons before they start appearing.
 - **Risk:** None — adding new reason handlers is backwards-compatible. Old reasons still work.
 - **Rationale:** Shipping this before Phase 4 prevents "unknown blocked reason" errors in the agent when new reasons start appearing.
@@ -663,17 +663,17 @@ Not in scope for this plan. Phase-based filtering (e.g., can't request takeoff w
 
 | File | Phase | Change |
 |------|-------|--------|
-| `src/core/contracts/mod.rs` | 1, 3 | Generate COMMS_INTENTS from COMM_INTENTS; update BLOCKED_REASONS |
+| `crates/kiki-core/src/contracts/mod.rs` | 1, 3 | Generate COMMS_INTENTS from COMM_INTENTS; update BLOCKED_REASONS |
 | `intent_definitions/*.json` + `contracts/intent-export-metadata.json` | 1 | Regenerate exported COMMS/JESTER/CHECKLIST/SYS intents |
 | `contracts/blocked-reasons.json` | 3 | Update reason list |
 | `scripts/generate-contracts.js` | 1 | Update to generate from COMM_INTENTS |
-| `agent-service/src/contracts/index.ts` | 1 | Regenerate intent list |
-| `src/core/world_model/types.rs` | 2 | Add ActiveTx, ToolValidationContext, resolution methods |
-| `src/core/tool_bridge.rs` | 4 | Rewrite execute/evaluate_comms/evaluate_jester; take &ToolValidationContext |
-| `src/runtime/mod.rs` | 4 | Build ToolValidationContext, pass to tool_bridge |
-| `src/api/server.rs` | 4 | Build ToolValidationContext under read lock |
-| `src/ui-desktop/ptt/channel.rs` | 2 | Simplify — resolution moves to WorldModel |
-| `agent-service/` (TTS templates) | 3 | Handle new blocked reason strings |
+| `rio/src/contracts/index.ts` | 1 | Regenerate intent list |
+| `crates/kiki-core/src/world_model/types.rs` | 2 | Add ActiveTx, ToolValidationContext, resolution methods |
+| `crates/kiki-core/src/tool_bridge.rs` | 4 | Rewrite execute/evaluate_comms/evaluate_jester; take &ToolValidationContext |
+| `crates/kiki-runtime/src/mod.rs` | 4 | Build ToolValidationContext, pass to tool_bridge |
+| `crates/kiki-api/src/server.rs` | 4 | Build ToolValidationContext under read lock |
+| `crates/kiki-desktop/src/ptt/channel.rs` | 2 | Simplify — resolution moves to WorldModel |
+| `rio/` (TTS templates) | 3 | Handle new blocked reason strings |
 
 ## Review Notes
 

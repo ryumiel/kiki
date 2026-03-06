@@ -72,9 +72,9 @@ SET command constants (sent to `PROXY_DEVICE_ID = 1`):
 - `CMD_SET_TUNE_TACAN = 10016` — TACAN channel, encoded as `{sign}0.{channel:03}{band}`
   where sign is `t` (T/R) or `a` (A/A), band is `0` for X-band
 
-CLI: `cargo run --bin naval-aviation-core -- vaicom jester tune-radio 5`
+CLI: `cargo run --bin kiki-cli -- vaicom jester tune-radio 5`
 
-Files: `src/adapters/vaicom/jester/commands.rs`, `src/cli/main.rs`
+Files: `crates/kiki-dcs/src/vaicom/jester/commands.rs`, `crates/kiki-tools/src/cli/main.rs`
 
 ### 5. State Awareness: Reading Radar Mode from Chunk 10
 

@@ -2,8 +2,8 @@
 
 **Status**: Accepted
 **Date**: 2026-03-01
-**Deciders**: Jarvis PTT subsystem maintainers
-**Source**: `src/ui-desktop/ptt/channel.rs`
+**Deciders**: Kiki PTT subsystem maintainers
+**Source**: `crates/kiki-desktop/src/ptt/channel.rs`
 
 ---
 
@@ -136,7 +136,7 @@ pub struct PttChannelContext {
 
 ## References
 
-- Implementation: `src/ui-desktop/ptt/channel.rs`
-- PTT slot definitions: `src/ui-desktop/ptt/handler.rs` (`PttTxSlot`)
-- Radio state: `naval_aviation_core::vaicom::radio::VaicomRadioState`
-- Recipient registry: `naval_aviation_core::vaicom::recipients::RecipientRegistry`
+- Implementation: `crates/kiki-desktop/src/ptt/channel.rs`
+- PTT slot definitions: `crates/kiki-desktop/src/ptt/handler.rs` (`PttTxSlot`)
+- Radio state: `kiki_core::vaicom::radio::VaicomRadioState`
+- Recipient registry: `kiki_core::vaicom::recipients::RecipientRegistry`

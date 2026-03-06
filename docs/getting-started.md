@@ -1,6 +1,6 @@
 # Getting Started
 
-Complete setup guide for running Jarvis - Naval Aviation Voice Companion.
+Complete setup guide for running Kiki - Naval Aviation Voice Companion.
 
 ## Prerequisites
 
@@ -66,7 +66,7 @@ dofile(lfs.writedir()..[[Scripts\DCS-BIOS\BIOS.lua]])
 
 ## VAICOM PRO Setup
 
-Jarvis integrates with DCS World via [VAICOM PRO](https://www.vaicompro.com/) (version 3.0.8.1+).
+Kiki integrates with DCS World via [VAICOM PRO](https://www.vaicompro.com/) (version 3.0.8.1+).
 
 ### Prerequisites
 - DCS World installed and configured
@@ -84,8 +84,8 @@ Ensure these ports are available and not blocked by firewall.
 ### Configuration
 1. Install VAICOM PRO in DCS
 2. Launch DCS World
-3. Launch Jarvis Core and Agent Service
-4. Jarvis will automatically connect to VAICOM
+3. Launch Kiki Core and Agent Service
+4. Kiki will automatically connect to VAICOM
 
 For detailed integration information, see [VAICOM Integration Docs](vaicom/README.md).
 
@@ -97,19 +97,19 @@ For detailed integration information, see [VAICOM Integration Docs](vaicom/READM
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/your-org/jarvis.git
-cd jarvis
+git clone https://github.com/your-org/kiki.git
+cd kiki
 ```
 
 ### 2. Install Dependencies
 
 ```bash
 # Agent service
-cd agent-service
+cd rio
 npm install
 
-# Launcher (Overlay + Controls)
-cd ../launcher
+# Desktop (Overlay + Controls)
+cd ../desktop
 npm install
 ```
 
@@ -124,7 +124,7 @@ cargo build --workspace --release
 
 ### 4. Configuration
 
-Jarvis stores configuration in `<app-data>/config/`:
+Kiki stores configuration in `<app-data>/config/`:
 - `.env` — API keys and service URLs (secrets)
 - `settings.json` — User preferences (audio, DCS paths, services, xAI voice/model)
 
@@ -137,7 +137,7 @@ Jarvis stores configuration in `<app-data>/config/`:
 
 ```bash
 # Using the CLI (recommended)
-cargo run --bin naval-aviation-core -- config set xai.api-key sk-your-key-here
+cargo run --bin kiki-cli -- config set xai.api-key sk-your-key-here
 
 # Or manually edit <app-data>/config/.env
 XAI_API_KEY=sk-your-key-here
@@ -146,7 +146,7 @@ XAI_API_KEY=sk-your-key-here
 **View all configuration keys**:
 
 ```bash
-cargo run --bin naval-aviation-core -- config list
+cargo run --bin kiki-cli -- config list
 ```
 
 This shows all 18 configurable keys with their current values (secrets are masked).
@@ -155,10 +155,10 @@ This shows all 18 configurable keys with their current values (secrets are maske
 
 ```bash
 # Set audio volume (0.0 to 1.0)
-cargo run --bin naval-aviation-core -- config set audio.input-volume 0.75
+cargo run --bin kiki-cli -- config set audio.input-volume 0.75
 
 # Get current value
-cargo run --bin naval-aviation-core -- config get xai.api-key
+cargo run --bin kiki-cli -- config get xai.api-key
 # Output: sk-***key (masked)
 ```
 
@@ -177,9 +177,9 @@ cargo run --bin naval-aviation-core -- config get xai.api-key
 **Optional LiveKit configuration** (for voice streaming):
 
 ```bash
-cargo run --bin naval-aviation-core -- config set livekit.url wss://your-server.com
-cargo run --bin naval-aviation-core -- config set livekit.api-key your_api_key
-cargo run --bin naval-aviation-core -- config set livekit.api-secret your_api_secret
+cargo run --bin kiki-cli -- config set livekit.url wss://your-server.com
+cargo run --bin kiki-cli -- config set livekit.api-key your_api_key
+cargo run --bin kiki-cli -- config set livekit.api-secret your_api_secret
 ```
 
 See [App Data Directories](#app-data-directories) for config file locations.
@@ -188,16 +188,16 @@ See [App Data Directories](#app-data-directories) for config file locations.
 
 ## App Data Directories
 
-Jarvis uses a unified app data directory system for storing configuration, logs, backups, and runtime state.
+Kiki uses a unified app data directory system for storing configuration, logs, backups, and runtime state.
 
 ### Directory Locations
 
 **Installed Mode** (production):
-- **Windows**: `%APPDATA%\Jarvis` (typically `C:\Users\YourName\AppData\Roaming\Jarvis`)
-- **Linux/macOS**: `$XDG_DATA_HOME/jarvis` or `$HOME/.local/share/jarvis`
+- **Windows**: `%APPDATA%\Kiki` (typically `C:\Users\YourName\AppData\Roaming\Kiki`)
+- **Linux/macOS**: `$XDG_DATA_HOME/kiki` or `$HOME/.local/share/kiki`
 
 **Development Mode** (local repository):
-- **All platforms**: `<repo>/.jarvis-dev/`
+- **All platforms**: `<repo>/.kiki-dev/`
 
 ### Subdirectory Structure
 
@@ -217,27 +217,27 @@ Control app data location and mode with these environment variables:
 
 | Variable | Purpose | Example |
 |----------|---------|---------|
-| `JARVIS_DATA_DIR` | Override app data directory (highest priority) | `JARVIS_DATA_DIR=/custom/path` |
-| `JARVIS_DEV` | Force development mode (use `.jarvis-dev/` in repo) | `JARVIS_DEV=1` |
+| `KIKI_DATA_DIR` | Override app data directory (highest priority) | `KIKI_DATA_DIR=/custom/path` |
+| `KIKI_DEV` | Force development mode (use `.kiki-dev/` in repo) | `KIKI_DEV=1` |
 
 **Resolution Order** (first match wins):
-1. `JARVIS_DATA_DIR` environment variable (if set)
-2. `JARVIS_DEV=1` environment variable (use `.jarvis-dev/` in repo)
-3. Platform-specific installed location (Windows `%APPDATA%\Jarvis`, Unix `$XDG_DATA_HOME/jarvis` or `$HOME/.local/share/jarvis`)
+1. `KIKI_DATA_DIR` environment variable (if set)
+2. `KIKI_DEV=1` environment variable (use `.kiki-dev/` in repo)
+3. Platform-specific installed location (Windows `%APPDATA%\Kiki`, Unix `$XDG_DATA_HOME/kiki` or `$HOME/.local/share/kiki`)
 
 ### Examples
 
 ```bash
 # Use default installed location
-# Windows: C:\Users\YourName\AppData\Roaming\Jarvis
-# Linux: ~/.local/share/jarvis
-cargo run --bin naval-aviation-core
+# Windows: C:\Users\YourName\AppData\Roaming\Kiki
+# Linux: ~/.local/share/kiki
+cargo run --bin kiki-cli
 
-# Force development mode (use .jarvis-dev/ in repo)
-JARVIS_DEV=1 cargo run --bin naval-aviation-core
+# Force development mode (use .kiki-dev/ in repo)
+KIKI_DEV=1 cargo run --bin kiki-cli
 
 # Use custom location
-JARVIS_DATA_DIR=/mnt/data/jarvis cargo run --bin naval-aviation-core
+KIKI_DATA_DIR=/mnt/data/kiki cargo run --bin kiki-cli
 ```
 
 ---
@@ -249,7 +249,7 @@ Start all three services in separate terminals:
 ### Terminal 1: Core Service (CLI)
 
 ```bash
-cargo run --bin naval-aviation-core
+cargo run --bin kiki-cli
 ```
 
 **Expected output:**
@@ -265,7 +265,7 @@ cargo run --bin naval-aviation-core
 For VR-only pilots or deployments without a desktop UI, use the headless binary which runs the full flight assistant (audio capture, PTT, speech recognition, VR overlay) without Tauri:
 
 ```bash
-cargo run --bin jarvis-headless
+cargo run --bin kiki-headless
 ```
 
 **Expected output:**
@@ -280,19 +280,19 @@ The headless binary provides:
 - HTTP API on port 7201 and WebSocket server on port 7200
 - Graceful shutdown via Ctrl+C
 
-**Feature flags** (`jarvis-platform`):
+**Feature flags** (`kiki-runtime`):
 - `audio-hardware` (default): Enables cpal/opus audio capture and playback
 - `gamepad` (default): Enables gilrs joystick/gamepad PTT input
 
 Build without audio hardware (e.g., for testing):
 ```bash
-cargo build -p jarvis-headless --no-default-features
+cargo build -p kiki-headless --no-default-features
 ```
 
 ### Terminal 2: Agent Service
 
 ```bash
-cd agent-service
+cd rio
 npm run dev
 ```
 
@@ -304,24 +304,24 @@ npm run dev
 [INFO] xAI Realtime client initializing...
 ```
 
-### Terminal 3: Launcher
+### Terminal 3: Desktop
 
 ```bash
-cd launcher
+cd desktop
 npm run tauri dev
 ```
 
 **Expected output:**
-- Launcher window appears
+- Desktop window appears
 - System tray icon for show/hide toggle
 
-**Launcher E2E tests (optional):**
+**Desktop E2E tests (optional):**
 
 ```bash
 # From repo root (automated lifecycle: start app -> test -> cleanup)
 powershell scripts/run-e2e-launcher.ps1
 
-# From launcher/ (direct Playwright run; include config so global setup runs)
+# From desktop/ (direct Playwright run; include config so global setup runs)
 npx playwright test --config e2e/playwright.config.ts
 ```
 
@@ -341,7 +341,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
 ```
 
 **Linux/Manual:**
-Start the Agent Service in one terminal (`npm run dev`) and the Core in another (`cargo run --bin naval-aviation-core`). Look for:
+Start the Agent Service in one terminal (`cd rio && npm run dev`) and the Core in another (`cargo run --bin kiki-cli`). Look for:
 - Agent: `[INFO] Connected to core`
 - Core: `[INFO] Agent connection established`
 
@@ -395,14 +395,14 @@ With xAI configured, try these voice commands:
 2. Check firewall rules for localhost WebSocket
 3. Try: `curl http://127.0.0.1:7201/health`
 
-### Overlay/Launcher Not Visible
+### Overlay/Desktop Not Visible
 
-**Symptom:** Launcher window doesn't appear or is behind other windows
+**Symptom:** Desktop window doesn't appear or is behind other windows
 
 **Checklist:**
-1. Check system tray for Jarvis icon
+1. Check system tray for Kiki icon
 2. Click tray icon to toggle visibility
-3. Verify overlay is set to "always on top" in launcher settings
+3. Verify overlay is set to "always on top" in desktop settings
 
 > **WSL note:** On WSL, the system tray is typically non-functional (D-Bus socket unavailable). The launcher detects WSL and automatically shows the window instead of relying on the tray.
 
@@ -437,33 +437,35 @@ cargo test --workspace
 powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 
 # Agent service tests
-cd agent-service && npm test
+cd rio && npm test
 ```
 
 ### Validating Contracts
 
 ```bash
-cd agent-service
+cd rio
 npm run validate:contracts
 ```
 
 ### Project Structure
 
 ```
-jarvis/
-├── src/                # Unified Rust Core (library + binaries)
-│   ├── core/           # Domain logic
-│   ├── api/            # HTTP/WS servers
-│   ├── adapters/       # External integrations
-│   ├── cli/            # Headless CLI
-│   └── ui-desktop/     # Tauri GUI shell
-├── jarvis-platform/    # Runtime services (audio, PTT, bridge, settings, wiring)
-├── jarvis-headless/    # Headless binary (full runtime without Tauri)
-├── jarvis-vr/          # VR overlay runtime (Windows)
-├── vr-compositor/      # VR atlas rendering and layout
-├── jarvis-utils/       # CLI tools (VAICOM patcher, DCS backup)
-├── agent-service/      # Node/TypeScript agent
-├── launcher/           # Tauri frontend and build config
+kiki/
+├── crates/
+│   ├── kiki-core/      # Domain logic (lib) and kiki-cli binary
+│   │   └── src/
+│   │       ├── core/           # Domain logic
+│   │       ├── api/            # HTTP/WS servers
+│   │       ├── adapters/       # External integrations (kiki-dcs)
+│   │       ├── cli/            # kiki-cli entry point
+│   │       └── ui-desktop/     # Tauri GUI shell (kiki-desktop)
+│   ├── kiki-runtime/   # Runtime services (audio, PTT, bridge, settings, wiring)
+│   ├── kiki-headless/  # Headless binary (full runtime without Tauri)
+│   ├── kiki-vr/        # VR overlay runtime (Windows)
+│   ├── kiki-vr-compositor/ # VR atlas rendering and layout
+│   └── kiki-tools/     # CLI tools (VAICOM patcher, DCS backup)
+├── rio/                # Node/TypeScript agent service
+├── desktop/            # Tauri frontend and build config
 ├── contracts/          # JSON schemas and contracts
 ├── scripts/            # Build and run scripts
 ├── tests/              # Integration tests and scenarios

@@ -6,14 +6,14 @@ The VR overlay system renders HUD widgets (subtitle, comms card, checklist) onto
 cylinder inside DCS World using an OpenXR implicit API layer. The Rust compositor
 (`vr-compositor/`) owns atlas generation and shared-memory publishing; the C++ OpenXR layer
 (`openxr-layer/`) reads that shared memory and injects textured quads into every `xrEndFrame`
-call. The Tauri desktop runtime (`jarvis-vr/`) sits between Core events and the compositor,
+call. The Tauri desktop runtime (`kiki-vr/`) sits between Core events and the compositor,
 translating `OverlayPayload` messages into zone-aware widget state.
 
 ## Key Learnings
 
 ### 1. Triple-Buffer Shared-Memory Protocol
 
-The SHM segment `Local\JarvisVROverlay` uses a lock-free SPSC triple-buffer. The producer
+The SHM segment `Local\KikiVROverlay` uses a lock-free SPSC triple-buffer. The producer
 (VrBridge) atomically swaps the ready index with `AcqRel`; the consumer (OpenXR layer preview)
 swaps `read_index` back on acquire.
 
@@ -26,7 +26,7 @@ swaps `read_index` back on acquire.
   `WidgetEntry` is always 40 bytes; `LayoutDescriptor` is 1288 bytes (v2: added
   `cylinder_radius_m: f32` at offset 4). A compile-time size assertion lives in `protocol.rs`.
 - Schema contract: `contracts/vr-overlay-shmem.schema.json`; IPC docs: `docs/ipc/vr-overlay-shmem.md`.
-- Code: `vr-compositor/src/shmem.rs`, `vr-compositor/src/protocol.rs`
+- Code: `kiki-vr-compositor/src/shmem.rs`, `kiki-vr-compositor/src/protocol.rs`
 
 ### 2. Atlas Generation and Shelf Packing
 
@@ -39,8 +39,8 @@ cards/checklists; `AtlasRect::default()` is a non-panicking out-of-space sentine
 - `IWICBitmapSource::CopyPixels` takes `&mut [u8]`; `IWICBitmapFrameEncode::WritePixels`
   takes `&[u8]` — no explicit buffer-size argument in windows 0.58 bindings.
 - `windows = 0.58` coexists with `egui/eframe 0.33` without compile conflicts.
-- `vr-compositor/Cargo.toml` does NOT use workspace deps; specify versions inline.
-- Code: `vr-compositor/src/atlas.rs`, `vr-compositor/src/theme.rs`
+- `kiki-vr-compositor/Cargo.toml` does NOT use workspace deps; specify versions inline.
+- Code: `kiki-vr-compositor/src/atlas.rs`, `kiki-vr-compositor/src/theme.rs`
 
 ### 3. Zone Layout and Cylinder Math
 
@@ -60,7 +60,7 @@ structs.
 
 ### 4. VrBridge Zone State and Full Re-Render
 
-`VrBridge` (`jarvis-vr/src/vr_bridge.rs`) holds per-widget-kind `ZoneState` with FIFO
+`VrBridge` (`kiki-vr/src/vr_bridge.rs`) holds per-widget-kind `ZoneState` with FIFO
 eviction and auto-dismiss. On every update it calls `full_render()`: clear atlas → render
 widgets → compute zone placements → publish to SHM + bump heartbeat.
 
@@ -71,10 +71,10 @@ widgets → compute zone placements → publish to SHM + bump heartbeat.
 - Latest-wins coalescing for `VrCommand::UpdateSettings`: drain the command queue, apply
   intermediate `Payload` messages immediately, call `update_settings()` once with the latest.
 - When DCS has been offline >5s (no `update()` call), `update_settings()` injects mock widgets
-  from `jarvis-vr/src/mock_data.rs` to keep the preview meaningful.
+  from `kiki-vr/src/mock_data.rs` to keep the preview meaningful.
 - `VrOverlay` contains COM interfaces (`IWICImagingFactory`) which are `!Send`. Create it
   inside the spawned thread; only move `VrSettings` (Clone + Send) across the boundary.
-- Code: `jarvis-vr/src/vr_bridge.rs`, `jarvis-vr/src/vr_overlay.rs`, `jarvis-vr/src/handle.rs`
+- Code: `kiki-vr/src/vr_bridge.rs`, `kiki-vr/src/vr_overlay.rs`, `kiki-vr/src/handle.rs`
 
 ### 5. VrCommand Channel and Tauri State
 
@@ -87,7 +87,7 @@ widgets → compute zone placements → publish to SHM + bump heartbeat.
   string. Two `#[cfg]` variants avoids needing `VrHandleState` type on non-Windows.
 - `PreviewProcess(Mutex<Option<std::process::Child>>)` tracks the preview binary PID
   cross-platform.
-- Code: `src/ui-desktop/main.rs` (VrHandleState, PreviewProcess, update_vr_preview)
+- Code: `crates/kiki-desktop/src/main.rs` (VrHandleState, PreviewProcess, update_vr_preview)
 
 ### 6. OpenXR Layer (C++/CMake)
 
@@ -122,7 +122,7 @@ WS protocol layer handles JSON serialization/deserialization at the network boun
   producer via `Overlay::render_subtitle()`.
 - The radio message task only needs `overlay_tx.clone()` — no `CoreRuntime` write lock
   required. `broadcast::Sender` is Clone and its `send()` is O(1) non-blocking.
-- Code: `src/core/runtime.rs` (overlay_tx, radio_message_tx)
+- Code: `crates/kiki-core/src/runtime.rs` (overlay_tx, radio_message_tx)
 
 **Earcon/overlay split:** Audio (earcon) and visual (overlay) feedback are independent
 projections of PTT lifecycle events. A parallel `feedback_tx: broadcast::Sender<PttFeedbackEvent>`
@@ -130,13 +130,13 @@ channel carries semantic events (`RecognitionPartial`, `DispatchResult`, `Timeou
 `Backpressure`) to the PTT earcon projector task in `wiring.rs`. The VR overlay forwarding task
 subscribes to `overlay_tx` for visual forwarding only — `Subtitle` payloads produce no earcon.
 Non-PTT overlays (`CommsCard`, `Checklist`) still play earcons via `overlay_tx`.
-Code: `jarvis-platform/src/ptt/feedback_event.rs`, `jarvis-platform/src/wiring.rs`.
+Code: `kiki-runtime/src/ptt/feedback_event.rs`, `kiki-runtime/src/wiring.rs`.
 
 ### 8. Live Preview and Config
 
 The preview binary (`vr-compositor/src/bin/preview.rs`) has three modes: default SHM consumer,
 `--standalone` (local atlas, no SHM), and `--headless --output <path>` (PNG export). The
-`--config-preview` mode was removed; unified to the single `JarvisVROverlay` SHM segment.
+`--config-preview` mode was removed; unified to the single `KikiVROverlay` SHM segment.
 
 - Config-driven path: JSON → `SettingsFile` → `VrPreviewConfig` → `StyleConfig` via
   `ThemePreset + StyleOverrides` → `render_*_styled()` → `compute_zone_placements()`.
@@ -170,7 +170,7 @@ The preview binary (`vr-compositor/src/bin/preview.rs`) has three modes: default
    harmless. `AtomicU8` fields must be manually replaced with `uint8_t` in the generated
    header.
 
-6. **vr-compositor has no naval-aviation-core dependency** — keep it strictly standalone.
+6. **kiki-vr-compositor has no kiki-core dependency** — keep it strictly standalone.
    Duplicate `VrPreviewConfig` / `anchor_from_str` / `theme_preset_from_str` rather than
    introducing a cross-crate dependency.
 

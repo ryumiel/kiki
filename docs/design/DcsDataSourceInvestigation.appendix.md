@@ -6,8 +6,8 @@
 
 ## TL;DR
 
-Jarvis should keep a three-source model with field-level primary and fallback decisions driven by semantic intent, not by source loyalty.
-DCS Lua export (JarvisExport) is best for actual physics and inventory, DCS-BIOS is best for indicated cockpit state and panel discretes,
+Kiki should keep a three-source model with field-level primary and fallback decisions driven by semantic intent, not by source loyalty.
+DCS Lua export (KikiExport) is best for actual physics and inventory, DCS-BIOS is best for indicated cockpit state and panel discretes,
 and VAICOM Pro is best for comms world model. Current implementation already mixes sources, but two critical data orphans remain: Mach and radar altitude.
 
 The Core should continue to own normalization, freshness, and reconciliation semantics in line with `docs/design/UnifiedDcsDataPlane.md`.
@@ -15,7 +15,7 @@ This investigation adds a curated matrix for F-14 fields and identifies where im
 
 | Source | Best For | Key Limitation |
 |---|---|---|
-| JarvisExport (DCS Lua) | Actual physics values, armament inventory | OWNSHIP-gated in MP, FPS-coupled update rate |
+| KikiExport (DCS Lua) | Actual physics values, armament inventory | OWNSHIP-gated in MP, FPS-coupled update rate |
 | DCS-BIOS | Cockpit gauge readings, system states, MP-immune | Normalized 0-1 values need calibration, partial updates |
 | VAICOM Pro | Full comms world model, recipients, frequencies | Comms-only, no flight data |
 
@@ -29,7 +29,7 @@ This document provides a field-level source analysis to inform future implementa
 
 - **[docs/arch/overview.md](../arch/overview.md)** -- System-level architecture and module responsibilities. This investigation document focuses on the data ingestion layer within the Core.
 
-**Role of this document**: Catalog all three DCS data sources (JarvisExport Lua, DCS-BIOS, VAICOM Pro) field-by-field, recommend primary and fallback sources using semantic layer taxonomy, document calibration requirements, classify multiplayer safety, and provide a prototype Lua skeleton for proposed additions. This is *investigation and analysis*, not implementation.
+**Role of this document**: Catalog all three DCS data sources (KikiExport Lua, DCS-BIOS, VAICOM Pro) field-by-field, recommend primary and fallback sources using semantic layer taxonomy, document calibration requirements, classify multiplayer safety, and provide a prototype Lua skeleton for proposed additions. This is *investigation and analysis*, not implementation.
 
 ## Current State
 
@@ -41,10 +41,10 @@ DCS Lua  -> TCP -> LuaAdapter -> TelemetryPayload -> WorldModel.update_from_lua(
 VAICOM   -> UDP -> VaicomAdapter -> State chunks -> WorldModel.update_from_vaicom() /
 ```
 
-### JarvisExport (DCS Lua Export)
+### KikiExport (DCS Lua Export)
 
-JarvisExport currently transmits 4 telemetry fields over TCP `44100`: indicated airspeed, vertical speed, Mach, and model time.
-It is currently frame-throttled (every 6 frames) in `scripts/dcs/JarvisExport.lua`, so send rate depends on render FPS.
+KikiExport currently transmits 4 telemetry fields over TCP `44100`: indicated airspeed, vertical speed, Mach, and model time.
+It is currently frame-throttled (every 6 frames) in `scripts/dcs/KikiExport.lua`, so send rate depends on render FPS.
 At 60 FPS this is ~10 Hz, but at 30 FPS it drops to ~5 Hz. That creates uneven freshness relative to DCS-BIOS updates.
 
 Current field set in use:
@@ -59,13 +59,13 @@ Observed implementation fact:
 ### DCS-BIOS (F-14 Module)
 
 DCS-BIOS is ingested from UDP multicast `239.255.50.10:5010` and updates a memory map that is decoded into `F14Telemetry`.
-`src/adapters/dcs_bios/telemetry.rs` defines 26 `REQUIRED_CONTROL_IDS`, and all are validated against the catalog at load.
+`crates/kiki-dcs/src/dcs_bios/telemetry.rs` defines 26 `REQUIRED_CONTROL_IDS`, and all are validated against the catalog at load.
 Extraction today includes altitude drum composite, AoA normalized value, AoA indexer lights, gear indicators, hook, flaps,
 weight-on-wheels aggregate, total fuel display, and radar altimeter needle normalized.
 
 Current implementation behavior with major downstream impact:
-- IAS from BIOS is intentionally suppressed in `src/core/ingest.rs:40`.
-- AoA from BIOS is scaled to naval units with `x 30.0` in `src/core/ingest.rs:43`.
+- IAS from BIOS is intentionally suppressed in `crates/kiki-core/src/ingest.rs:40`.
+- AoA from BIOS is scaled to naval units with `x 30.0` in `crates/kiki-core/src/ingest.rs:43`.
 
 ### VAICOM Pro
 
@@ -95,14 +95,14 @@ Coverage notes:
 - Mach: parsed by LuaAdapter (`TelemetryPayload.mach_number`), not merged to ContextSnapshot
 - Radar alt: `PLT_RADARALTI_NEEDLE` in `F14Telemetry.radar_alt_normalized`, not propagated to ContextSnapshot
 - BIOS IAS: intentionally suppressed (`ingest.rs:40` sets to `None`), Lua IAS override in `world_model.rs`
-- Frame-count throttling: `JarvisExport.lua` uses every-6-frames (FPS-dependent: 10Hz @ 60fps, 5Hz @ 30fps)
+- Frame-count throttling: `KikiExport.lua` uses every-6-frames (FPS-dependent: 10Hz @ 60fps, 5Hz @ 30fps)
 - `dlc_armed`: field exists in `AircraftConfig` but never populated
 
 ## Source Characteristics
 
 ### Comparison Matrix
 
-| Characteristic | JarvisExport | DCS-BIOS | VAICOM Pro |
+| Characteristic | KikiExport | DCS-BIOS | VAICOM Pro |
 |---|---|---|---|
 | Transport | TCP `44100` JSON stream | UDP multicast `239.255.50.10:5010` binary memory updates | UDP `33491/33492/44111` JSON chunks/events |
 | Typical Rate | 5-10 Hz currently (frame-coupled) | ~30 Hz memory updates | On-change chunks + event bursts |
@@ -117,10 +117,10 @@ Coverage notes:
 
 | Layer | Definition | Primary Source | Examples |
 |---|---|---|---|
-| Actual | Physics-engine truth | JarvisExport (LoGet APIs) | Mach, true airspeed, acceleration, heading |
+| Actual | Physics-engine truth | KikiExport (LoGet APIs) | Mach, true airspeed, acceleration, heading |
 | Indicated | What cockpit instruments show | DCS-BIOS | AoA indexer, gauge needles, panel positions |
 | Discrete | Boolean/enum system state | DCS-BIOS | Gear lights, hook state, WOW wheels, AB zone |
-| Inventory | Stores and weapon manifest | JarvisExport | Station payload, cannon rounds |
+| Inventory | Stores and weapon manifest | KikiExport | Station payload, cannon rounds |
 | Comms | Communication world model | VAICOM Pro | Active radios, recipients, mission/beacons |
 | Derived | Core-computed synthesized state | Core using mixed inputs | FlightPhase, DLC engaged heuristic |
 
@@ -128,7 +128,7 @@ Coverage notes:
 
 1. Start with semantic intent.
    - If the field is "what the pilot sees" use DCS-BIOS.
-   - If the field is "actual aircraft state" use JarvisExport if MP gate allows.
+   - If the field is "actual aircraft state" use KikiExport if MP gate allows.
    - If the field is comms context, use VAICOM Pro.
 2. Apply MP safety gate.
    - If the preferred LoGet call is OWNSHIP-gated and unavailable, degrade to indicated/discrete alternatives.
@@ -141,60 +141,60 @@ Coverage notes:
 
 ## Field-by-Field Source Matrix
 
-> Matrix curated to Jarvis-relevant fields (83 rows).
+> Matrix curated to Kiki-relevant fields (83 rows).
 > For complete DCS-BIOS catalog (1,041 controls), see `contracts/f14-catalog.json`.
 
 ### Kinematics
 
 | Field | Layer | DCS-BIOS ID | DCS Lua API | VAICOM | Primary | Fallback | Unit | MP Safety | Rate | Status | Reason |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| IAS (indicated) | Indicated | PLT_AIRSPEED_NEEDLE | LoGetIndicatedAirSpeed | - | JarvisExport | DCS-BIOS | kt | OWNSHIP (MP) | 5-10Hz Lua / 30Hz BIOS | Implemented | BIOS IAS suppressed in `ingest.rs:40`; Lua value intentionally wins in WorldModel |
+| IAS (indicated) | Indicated | PLT_AIRSPEED_NEEDLE | LoGetIndicatedAirSpeed | - | KikiExport | DCS-BIOS | kt | OWNSHIP (MP) | 5-10Hz Lua / 30Hz BIOS | Implemented | BIOS IAS suppressed in `ingest.rs:40`; Lua value intentionally wins in WorldModel |
 | IAS inner drum reference | Indicated | PLT_AIRSPEED_INNER | - | - | DCS-BIOS | - | normalized 0-1 | MP-Immune | 30Hz | Implemented | Required control ID present and subscribed; useful for future calibration checks |
 | Altimeter needle reference | Indicated | PLT_ALTIMETER_NEEDLE | - | - | DCS-BIOS | - | normalized 0-1 | MP-Immune | 30Hz | Implemented | Required control ID present for instrument cross-validation |
 | Altitude 10000 drum | Indicated | PLT_ALT_METER_10000 | - | - | DCS-BIOS | - | drum digit | MP-Immune | 30Hz | Implemented | Part of current 3-drum decoding path |
 | Altitude 1000 drum | Indicated | PLT_ALT_METER_1000 | - | - | DCS-BIOS | - | drum digit | MP-Immune | 30Hz | Implemented | Part of current 3-drum decoding path |
 | Altitude 100 drum | Indicated | PLT_ALT_METER_100 | - | - | DCS-BIOS | - | drum digit | MP-Immune | 30Hz | Implemented | Part of current 3-drum decoding path |
-| Altitude (barometric composite) | Indicated | PLT_ALT_METER_10000/1000/100 | LoGetAltitudeAboveSeaLevel (optional) | - | DCS-BIOS | JarvisExport | ft | MP-Immune primary | 30Hz | Implemented | Already decoded from BIOS drums in telemetry extractor |
-| AoA units | Indicated | PLT_AOA_UNITS | LoGetAngleOfAttack | - | DCS-BIOS | JarvisExport | naval units (0-30) | MP-Immune | 30Hz | Implemented | F-14 mapping uses `x 30.0` in `ingest.rs:43`; not degrees |
+| Altitude (barometric composite) | Indicated | PLT_ALT_METER_10000/1000/100 | LoGetAltitudeAboveSeaLevel (optional) | - | DCS-BIOS | KikiExport | ft | MP-Immune primary | 30Hz | Implemented | Already decoded from BIOS drums in telemetry extractor |
+| AoA units | Indicated | PLT_AOA_UNITS | LoGetAngleOfAttack | - | DCS-BIOS | KikiExport | naval units (0-30) | MP-Immune | 30Hz | Implemented | F-14 mapping uses `x 30.0` in `ingest.rs:43`; not degrees |
 | AoA indexer FAST | Discrete | PLT_AOA_FAST | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | Implemented | On-speed cue source for carrier pattern semantics |
 | AoA indexer ON_SPEED | Discrete | PLT_AOA_OPT | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | Implemented | Key cue for approach quality |
 | AoA indexer SLOW | Discrete | PLT_AOA_SLOW | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | Implemented | Key cue for approach quality |
-| Vertical speed | Actual | - | LoGetVerticalVelocity | - | JarvisExport | - | fpm | OWNSHIP (MP) | 5-10Hz | Implemented | Currently merged into snapshot from Lua |
-| Mach number | Actual | - | LoGetMachNumber | - | JarvisExport | Derived from TAS/IAS if needed | Mach | OWNSHIP (MP) | 5-10Hz | New | Parsed but not stored in ContextSnapshot; critical orphan |
-| True airspeed | Actual | - | LoGetTrueAirSpeed | - | JarvisExport | Derived estimate | kt | OWNSHIP (MP) | 5-10Hz | New | Actual layer speed for physics-consistent reasoning |
-| G-force | Actual | - | LoGetAccelerationUnits().y | - | JarvisExport | - | g | OWNSHIP (MP) | 5-10Hz | New | Enables phase confidence and stress-state inference |
-| Radar altitude | Indicated | PLT_RADARALTI_NEEDLE | LoGetRadarAltimeter | - | DCS-BIOS | JarvisExport | ft (estimated from normalized) | MP-Immune | 30Hz | Implemented | Required control implemented in extraction; not yet propagated, Lua direct feet as fallback/preferred for actual |
-| Heading | Actual | - | LoGetSelfData().Heading | - | JarvisExport | LoGetMagneticYaw | rad | OWNSHIP (MP) | 5-10Hz | New | Needed for trajectory and intercept logic |
-| Pitch/Bank | Actual | - | LoGetADIPitchBankYaw | - | JarvisExport | - | rad | OWNSHIP (MP) | 5-10Hz | New | Adds attitude context beyond current minimal kinematics |
-| Slip/ball | Indicated | - | LoGetSlipBallPosition | - | JarvisExport | DCS-BIOS if mapped later | normalized | OWNSHIP (MP) | 5-10Hz | New | Useful for handling-quality and approach stability checks |
+| Vertical speed | Actual | - | LoGetVerticalVelocity | - | KikiExport | - | fpm | OWNSHIP (MP) | 5-10Hz | Implemented | Currently merged into snapshot from Lua |
+| Mach number | Actual | - | LoGetMachNumber | - | KikiExport | Derived from TAS/IAS if needed | Mach | OWNSHIP (MP) | 5-10Hz | New | Parsed but not stored in ContextSnapshot; critical orphan |
+| True airspeed | Actual | - | LoGetTrueAirSpeed | - | KikiExport | Derived estimate | kt | OWNSHIP (MP) | 5-10Hz | New | Actual layer speed for physics-consistent reasoning |
+| G-force | Actual | - | LoGetAccelerationUnits().y | - | KikiExport | - | g | OWNSHIP (MP) | 5-10Hz | New | Enables phase confidence and stress-state inference |
+| Radar altitude | Indicated | PLT_RADARALTI_NEEDLE | LoGetRadarAltimeter | - | DCS-BIOS | KikiExport | ft (estimated from normalized) | MP-Immune | 30Hz | Implemented | Required control implemented in extraction; not yet propagated, Lua direct feet as fallback/preferred for actual |
+| Heading | Actual | - | LoGetSelfData().Heading | - | KikiExport | LoGetMagneticYaw | rad | OWNSHIP (MP) | 5-10Hz | New | Needed for trajectory and intercept logic |
+| Pitch/Bank | Actual | - | LoGetADIPitchBankYaw | - | KikiExport | - | rad | OWNSHIP (MP) | 5-10Hz | New | Adds attitude context beyond current minimal kinematics |
+| Slip/ball | Indicated | - | LoGetSlipBallPosition | - | KikiExport | DCS-BIOS if mapped later | normalized | OWNSHIP (MP) | 5-10Hz | New | Useful for handling-quality and approach stability checks |
 
 ### Engine
 
 | Field | Layer | DCS-BIOS ID | DCS Lua API | VAICOM | Primary | Fallback | Unit | MP Safety | Rate | Status | Reason |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Engine RPM L (actual) | Actual | - | LoGetEngineInfo().RPM.left | - | JarvisExport | - | pct | OWNSHIP (MP) | 5-10Hz | New | Actual engine spool state for physics layer |
-| Engine RPM R (actual) | Actual | - | LoGetEngineInfo().RPM.right | - | JarvisExport | - | pct | OWNSHIP (MP) | 5-10Hz | New | Actual engine spool state for physics layer |
-| Engine RPM L (indicated) | Indicated | PLT_ENGINE_RPM_L | - | - | DCS-BIOS | JarvisExport | normalized 0-1 | MP-Immune | 30Hz | New | Cockpit needle truth independent of ownship export gate |
-| Engine RPM R (indicated) | Indicated | PLT_ENGINE_RPM_R | - | - | DCS-BIOS | JarvisExport | normalized 0-1 | MP-Immune | 30Hz | New | Cockpit needle truth independent of ownship export gate |
-| TIT L (actual) | Actual | - | LoGetEngineInfo().Temperature.left | - | JarvisExport | - | deg C | OWNSHIP (MP) | 5-10Hz | New | Actual thermal state for envelope reasoning |
-| TIT R (actual) | Actual | - | LoGetEngineInfo().Temperature.right | - | JarvisExport | - | deg C | OWNSHIP (MP) | 5-10Hz | New | Actual thermal state for envelope reasoning |
-| TIT L (indicated) | Indicated | PLT_ENGINE_TIT_L | - | - | DCS-BIOS | JarvisExport | normalized 0-1 | MP-Immune | 30Hz | New | Cockpit indication used by pilot procedures |
-| TIT R (indicated) | Indicated | PLT_ENGINE_TIT_R | - | - | DCS-BIOS | JarvisExport | normalized 0-1 | MP-Immune | 30Hz | New | Cockpit indication used by pilot procedures |
-| Fuel flow L (actual) | Actual | - | LoGetEngineInfo().FuelConsumption.left | - | JarvisExport | - | kg/s | OWNSHIP (MP) | 5-10Hz | New | Engineering flow rate for trend analysis |
-| Fuel flow R (actual) | Actual | - | LoGetEngineInfo().FuelConsumption.right | - | JarvisExport | - | kg/s | OWNSHIP (MP) | 5-10Hz | New | Engineering flow rate for trend analysis |
-| Fuel flow L/R (indicated) | Indicated | PLT_FF_L/PLT_FF_R | - | - | DCS-BIOS | JarvisExport | normalized 0-1 | MP-Immune | 30Hz | New | Pilot-gauge perspective for checklist logic |
+| Engine RPM L (actual) | Actual | - | LoGetEngineInfo().RPM.left | - | KikiExport | - | pct | OWNSHIP (MP) | 5-10Hz | New | Actual engine spool state for physics layer |
+| Engine RPM R (actual) | Actual | - | LoGetEngineInfo().RPM.right | - | KikiExport | - | pct | OWNSHIP (MP) | 5-10Hz | New | Actual engine spool state for physics layer |
+| Engine RPM L (indicated) | Indicated | PLT_ENGINE_RPM_L | - | - | DCS-BIOS | KikiExport | normalized 0-1 | MP-Immune | 30Hz | New | Cockpit needle truth independent of ownship export gate |
+| Engine RPM R (indicated) | Indicated | PLT_ENGINE_RPM_R | - | - | DCS-BIOS | KikiExport | normalized 0-1 | MP-Immune | 30Hz | New | Cockpit needle truth independent of ownship export gate |
+| TIT L (actual) | Actual | - | LoGetEngineInfo().Temperature.left | - | KikiExport | - | deg C | OWNSHIP (MP) | 5-10Hz | New | Actual thermal state for envelope reasoning |
+| TIT R (actual) | Actual | - | LoGetEngineInfo().Temperature.right | - | KikiExport | - | deg C | OWNSHIP (MP) | 5-10Hz | New | Actual thermal state for envelope reasoning |
+| TIT L (indicated) | Indicated | PLT_ENGINE_TIT_L | - | - | DCS-BIOS | KikiExport | normalized 0-1 | MP-Immune | 30Hz | New | Cockpit indication used by pilot procedures |
+| TIT R (indicated) | Indicated | PLT_ENGINE_TIT_R | - | - | DCS-BIOS | KikiExport | normalized 0-1 | MP-Immune | 30Hz | New | Cockpit indication used by pilot procedures |
+| Fuel flow L (actual) | Actual | - | LoGetEngineInfo().FuelConsumption.left | - | KikiExport | - | kg/s | OWNSHIP (MP) | 5-10Hz | New | Engineering flow rate for trend analysis |
+| Fuel flow R (actual) | Actual | - | LoGetEngineInfo().FuelConsumption.right | - | KikiExport | - | kg/s | OWNSHIP (MP) | 5-10Hz | New | Engineering flow rate for trend analysis |
+| Fuel flow L/R (indicated) | Indicated | PLT_FF_L/PLT_FF_R | - | - | DCS-BIOS | KikiExport | normalized 0-1 | MP-Immune | 30Hz | New | Pilot-gauge perspective for checklist logic |
 | Nozzle position L/R | Indicated | PLT_NOZZLE_POS_L/PLT_NOZZLE_POS_R | - | - | DCS-BIOS | - | normalized 0-1 | MP-Immune | 30Hz | New | Unique cockpit metric not directly provided by LoGetEngineInfo |
 | Afterburner zone L/R | Discrete | AFTERBURNER_ZONE_L/AFTERBURNER_ZONE_R | - | - | DCS-BIOS | LoGetEngineInfo flags if available | zone enum | MP-Immune | 30Hz | New | Null-category hidden gem gives immediate burner region |
-| Afterburner state L/R | Discrete | - | LoGetEngineInfo().Afterburner.left/right | - | JarvisExport | DCS-BIOS (if mapped) | bool | MP-Immune | 30Hz | New | JarvisExport is the usable primary; DCS-BIOS mapping aspirational |
+| Afterburner state L/R | Discrete | - | LoGetEngineInfo().Afterburner.left/right | - | KikiExport | DCS-BIOS (if mapped) | bool | MP-Immune | 30Hz | New | KikiExport is the usable primary; DCS-BIOS mapping aspirational |
 
 ### Fuel
 
 | Field | Layer | DCS-BIOS ID | DCS Lua API | VAICOM | Primary | Fallback | Unit | MP Safety | Rate | Status | Reason |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Fuel total quantity | Indicated | PLT_FUEL_TOTAL_DISP | - | - | DCS-BIOS | - | lbs | MP-Immune | 30Hz | Implemented | Raw u16 already ingested as pounds display |
-| Fuel internal quantity | Actual | - | LoGetEngineInfo().fuel_internal | - | JarvisExport | Derived from total/bingo profile | kg | OWNSHIP (MP) | 5-10Hz | New | Distinguishes internal state from aggregate total |
-| Fuel external quantity | Actual | - | LoGetEngineInfo().fuel_external | - | JarvisExport | Derived from loadout assumptions | kg | OWNSHIP (MP) | 5-10Hz | New | Needed for tank state and jettison reasoning |
-| Fuel flow aggregate | Actual | - | LoGetEngineInfo().FuelConsumption.left/right | - | JarvisExport | DCS-BIOS gauge estimate | kg/s | OWNSHIP (MP) | 5-10Hz | New | Better for endurance calculations |
+| Fuel internal quantity | Actual | - | LoGetEngineInfo().fuel_internal | - | KikiExport | Derived from total/bingo profile | kg | OWNSHIP (MP) | 5-10Hz | New | Distinguishes internal state from aggregate total |
+| Fuel external quantity | Actual | - | LoGetEngineInfo().fuel_external | - | KikiExport | Derived from loadout assumptions | kg | OWNSHIP (MP) | 5-10Hz | New | Needed for tank state and jettison reasoning |
+| Fuel flow aggregate | Actual | - | LoGetEngineInfo().FuelConsumption.left/right | - | KikiExport | DCS-BIOS gauge estimate | kg/s | OWNSHIP (MP) | 5-10Hz | New | Better for endurance calculations |
 | Bingo setpoint indicator | Discrete | PLT_BINGO_SET/PLT_BINGO_LIGHT | - | - | DCS-BIOS | - | lbs/bool | MP-Immune | 30Hz | New | Cockpit cue for fuel management transitions |
 | Fuel low caution | Discrete | PLT_CAUTION_FUELLOW | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | New | Warning lane feed for Derived health indicators |
 
@@ -237,11 +237,11 @@ Coverage notes:
 
 | Field | Layer | DCS-BIOS ID | DCS Lua API | VAICOM | Primary | Fallback | Unit | MP Safety | Rate | Status | Reason |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Station inventory list | Inventory | - | LoGetPayloadInfo().Stations | - | JarvisExport | Gauges as Light indications | station array | OWNSHIP (MP) | 5-10Hz | New | Required for per-station weapon awareness |
-| Station weapon count | Inventory | - | LoGetPayloadInfo().Stations[i].count | - | JarvisExport | STORE/READY lights | count | OWNSHIP (MP) | 5-10Hz | New | Needed for depletion tracking |
-| Station weapon type name | Inventory | - | LoGetNameByType(level1..4) | - | JarvisExport | Raw type tuple only | string | Always | 5-10Hz | New | API is always available for name resolution |
-| Cannon shells | Inventory | - | LoGetPayloadInfo().Cannon.shells | - | JarvisExport | - | rounds | OWNSHIP (MP) | 5-10Hz | New | Direct gun inventory state |
-| Weapon STORE lights | Discrete | WPN_STORE_1..WPN_STORE_N | - | - | DCS-BIOS | JarvisExport inventory | bool | MP-Immune | 30Hz | New | Gauges-as-light gives cockpit weapon station readiness |
+| Station inventory list | Inventory | - | LoGetPayloadInfo().Stations | - | KikiExport | Gauges as Light indications | station array | OWNSHIP (MP) | 5-10Hz | New | Required for per-station weapon awareness |
+| Station weapon count | Inventory | - | LoGetPayloadInfo().Stations[i].count | - | KikiExport | STORE/READY lights | count | OWNSHIP (MP) | 5-10Hz | New | Needed for depletion tracking |
+| Station weapon type name | Inventory | - | LoGetNameByType(level1..4) | - | KikiExport | Raw type tuple only | string | Always | 5-10Hz | New | API is always available for name resolution |
+| Cannon shells | Inventory | - | LoGetPayloadInfo().Cannon.shells | - | KikiExport | - | rounds | OWNSHIP (MP) | 5-10Hz | New | Direct gun inventory state |
+| Weapon STORE lights | Discrete | WPN_STORE_1..WPN_STORE_N | - | - | DCS-BIOS | KikiExport inventory | bool | MP-Immune | 30Hz | New | Gauges-as-light gives cockpit weapon station readiness |
 | Master arm state | Discrete | PLT_MASTER_ARM | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | New | Required for intent safety and cue generation |
 
 ### Communications
@@ -261,10 +261,10 @@ Coverage notes:
 | Field | Layer | DCS-BIOS ID | DCS Lua API | VAICOM | Primary | Fallback | Unit | MP Safety | Rate | Status | Reason |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | F-14 variant flag | Discrete | IS_F14A | - | - | DCS-BIOS | aircraft_type string | bool | MP-Immune | 30Hz | New | Null-category hidden gem for A/B differentiation |
-| Aircraft type | Discrete | - | LoGetSelfData().Name | chunk2 module text if present | JarvisExport | VAICOM metadata | string | OWNSHIP (MP) | 5-10Hz | New | Canonical airframe identity for generic model abstraction |
-| Model time | Actual | - | LoGetModelTime | - | JarvisExport | - | s | Always | 5-10Hz | Implemented | Already merged as snapshot timestamp |
-| Callsign/pilot name | Identity | - | LoGetPilotName | chunk2.playercallsign | JarvisExport | VAICOM | string | Always | 5-10Hz | New | Always-available API, useful even when ownship export disabled |
-| Mission start time | Identity | - | LoGetMissionStartTime | chunk beacons | JarvisExport | VAICOM beacons | s | Always | 5-10Hz | New | Supports session metadata and drift checks |
+| Aircraft type | Discrete | - | LoGetSelfData().Name | chunk2 module text if present | KikiExport | VAICOM metadata | string | OWNSHIP (MP) | 5-10Hz | New | Canonical airframe identity for generic model abstraction |
+| Model time | Actual | - | LoGetModelTime | - | KikiExport | - | s | Always | 5-10Hz | Implemented | Already merged as snapshot timestamp |
+| Callsign/pilot name | Identity | - | LoGetPilotName | chunk2.playercallsign | KikiExport | VAICOM | string | Always | 5-10Hz | New | Always-available API, useful even when ownship export disabled |
+| Mission start time | Identity | - | LoGetMissionStartTime | chunk beacons | KikiExport | VAICOM beacons | s | Always | 5-10Hz | New | Supports session metadata and drift checks |
 | Coalition/player username | Identity | - | - | chunk2.playercoalition/playerusername | VAICOM Pro | - | string | N/A (VAICOM) | chunk-driven | Implemented | Already exposed in comms player context |
 
 ### Derived Fields (Core-computed)
@@ -283,7 +283,7 @@ Coverage notes:
 | RIO weapon panel status | Discrete | RIO_WEAPON_PANEL_* | - | - | DCS-BIOS | - | bool/enum | MP-Immune | 30Hz | New | Helps reconcile rear-seat armament intent |
 | RIO caution lights | Discrete | RIO_CAUTION_* | - | - | DCS-BIOS | - | bool | MP-Immune | 30Hz | New | Safety prompts can include rear-seat warnings |
 | Jester intent mode | Comms | - | - | VAICOM Jester chunk | VAICOM Pro | DCS-BIOS RIO panel hints | enum | N/A (VAICOM) | chunk-driven | Implemented | Existing VAICOM lane already tracks Jester-side context |
-| RIO seat occupancy hint | Identity | - | LoGetPilotName (seat suffix if available) | chunk2 player data | VAICOM Pro | JarvisExport | text | Always | chunk-driven | New | Useful for dual-seat behavior and command routing |
+| RIO seat occupancy hint | Identity | - | LoGetPilotName (seat suffix if available) | chunk2 player data | VAICOM Pro | KikiExport | text | Always | chunk-driven | New | Useful for dual-seat behavior and command routing |
 
 ## Calibration Notes
 
@@ -302,7 +302,7 @@ For practical interpretation, use stable linear first-pass mappings and clearly 
 ### AoA Units
 
 `PLT_AOA_UNITS` is not degrees and must stay in F-14 naval units.
-Core currently applies the conversion in `src/core/ingest.rs:43` by scaling normalized AoA with `x 30.0`.
+Core currently applies the conversion in `crates/kiki-core/src/ingest.rs:43` by scaling normalized AoA with `x 30.0`.
 This yields a 0-30 unit domain aligned with F-14 carrier pattern conventions and the AoA indexer cues.
 
 ### Fuel
@@ -443,7 +443,7 @@ When ownship export is disabled:
 
 The user-visible behavior should become "indicated-only + comms-complete" rather than hard failure.
 
-## Prototype JarvisExport Lua Skeleton
+## Prototype KikiExport Lua Skeleton
 
 ### Design Decisions
 
@@ -614,10 +614,10 @@ The following items are explicitly excluded from this investigation:
 
 - **LoGetWorldObjects / nearest airbase** -- Too heavy, MP-restricted, explicitly skipped per user decision
 - **Write-only / input-only DCS-BIOS controls** -- Not relevant to data ingestion; matrix includes readable controls only
-- **Full 1,041-control catalog replication** -- Reference `contracts/f14-catalog.json` for the complete catalog; this document curates to Jarvis-relevant subset
+- **Full 1,041-control catalog replication** -- Reference `contracts/f14-catalog.json` for the complete catalog; this document curates to Kiki-relevant subset
 - **Other aircraft modules** (F/A-18, A-10, etc.) -- F-14 Tomcat focus; multi-aircraft architecture is a one-paragraph concept only
 - **ContextSnapshot v2 Rust struct definition** -- This is investigation, not implementation; section headers and responsibilities only
 - **Source arbitration algorithm code** -- Document the approach (primary + fallback pattern), not pseudo-code or implementation
 - **Engine gauge calibration curve fitting** -- Note ranges and calibration requirements; defer mathematical curve fitting to implementation phase
 - **VAICOM chunk parsing internals** -- Already fully implemented and documented; this document classifies overlapping comms fields only
-- **Full JarvisExport.lua rewrite** -- Skeleton shows ONLY new `sendTelemetry()` additions; existing 4 fields (IAS, VS, Mach, model_time) remain unchanged
+- **Full KikiExport.lua rewrite** -- Skeleton shows ONLY new `sendTelemetry()` additions; existing 4 fields (IAS, VS, Mach, model_time) remain unchanged

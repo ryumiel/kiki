@@ -28,7 +28,7 @@ VAICOM Lua broadcasts state to `127.0.0.1:33492`, but on some Windows configurat
 socket bound to `127.0.0.1` will not receive datagrams from DCS. Binding to `0.0.0.0` (all
 interfaces) ensures packets are received regardless of routing.
 
-- File: `jarvis-utils/src/live_test/checks/connection.rs`
+- File: `crates/kiki-tools/src/live_test/checks/connection.rs`
 - The `ConnectionCheck` struct takes a configurable `bind_ip` field; default is `0.0.0.0`
 
 ### 3. VAICOM Lua Must Be Initialized Before State Arrives

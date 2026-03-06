@@ -22,14 +22,14 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
    The `ConfigKey` struct holds `default_value: Option<&'static str>` for zero-copy efficiency.
 
 3. **App data uses a 4-tier resolution chain.**
-   Implemented in `src/core/paths.rs` via `AppPaths::resolve()`:
-   1. `JARVIS_DATA_DIR` env var (custom override)
-   2. `JARVIS_DEV=1` env var or executable inside a `target/` tree → dev directory
-   3. Platform fallback: `%APPDATA%/Jarvis/` on Windows, `~/.local/share/jarvis` on Linux
+   Implemented in `crates/kiki-core/src/paths.rs` via `AppPaths::resolve()`:
+   1. `KIKI_DATA_DIR` env var (custom override)
+   2. `KIKI_DEV=1` env var or executable inside a `target/` tree → dev directory
+   3. Platform fallback: `%APPDATA%/Kiki/` on Windows, `~/.local/share/kiki` on Linux
    4. Errors fall back gracefully with a descriptive message
 
-   Legacy path (`%APPDATA%/jarvis/settings.json`) is auto-migrated to the new canonical path
-   (`%APPDATA%/Jarvis/config/settings.json`) on first read. `AppMode` variants: `Dev`, `Installed`,
+   Legacy path (`%APPDATA%/kiki/settings.json`) is auto-migrated to the new canonical path
+   (`%APPDATA%/Kiki/config/settings.json`) on first read. `AppMode` variants: `Dev`, `Installed`,
    `Custom(PathBuf)`.
 
 4. **Settings are split: `.env` for API keys, `settings.json` for preferences.**
@@ -77,7 +77,7 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
     The old cache pointed at `core/target/` (non-existent path). Correct workspace artifacts go to
     `./target/`. Key pattern: `save-if: ${{ github.ref == 'refs/heads/main' }}` prevents PR cache
     thrashing; `ipc-smoke` job uses `save-if: "false"` (restore-only) to share the cache without
-    overwriting it. The pre-built `naval-aviation-core.exe` artifact (1-day retention) is uploaded
+    overwriting it. The pre-built `kiki-cli.exe` artifact (1-day retention) is uploaded
     from `rust-tests` and downloaded in `ipc-smoke` to skip recompilation (~3–4 min saving).
 
 12. **Doc validation is enforced by two zero-dependency Node scripts.**

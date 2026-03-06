@@ -91,7 +91,7 @@ a deprecated error stub with a dead UI button.
 `VrOverlayHandle::send()` uses `try_send()` on a bounded channel (64). Drops are silent — no
 logging at the call site.
 
-- **Files:** `jarvis-vr/src/handle.rs`
+- **Files:** `crates/kiki-vr/src/handle.rs`
 - **Work:** Add `tracing::warn!` on `TrySendError::Full`, include queue length
 - **Acceptance:** Channel overflow produces a log entry; can be surfaced later in System Health
 
@@ -255,12 +255,12 @@ Toasts (1.5) are fire-and-forget notifications. Connection loss needs a persiste
 The backend infrastructure exists but is disconnected. ~30-50 lines of wiring + hex-to-RGBA
 conversion. Unhide the Advanced Styling UI (hidden in Phase 0.2) once wired.
 
-- **Files:** `jarvis-vr/src/vr_bridge.rs` (wire overrides in `with_components()` and
-  `update_settings()`), `jarvis-vr/src/vr_settings.rs` (add conversion methods)
+- **Files:** `crates/kiki-vr/src/vr_bridge.rs` (wire overrides in `with_components()` and
+  `update_settings()`), `crates/kiki-vr/src/vr_settings.rs` (add conversion methods)
 - **Work:** In `VrBridge::with_components()`, after `let style = preset.base_config();`, apply
   `settings.style_overrides` via `StyleConfig::with_overrides()`. Add `hex_to_rgba()` conversion
   for `StyleOverridesConfig` → `StyleOverrides`. Follow the existing pattern in
-  `vr-compositor/src/config.rs:152` (`StyleOverridesJson::to_style_overrides()`)
+  `crates/kiki-vr-compositor/src/config.rs:152` (`StyleOverridesJson::to_style_overrides()`)
 - **Schema alignment decision (must resolve before coding):** `StyleOverridesConfig` has 8
   fields (generic: `padding_px`, `bg_color`, `opacity`). `StyleOverrides` has 19 fields
   (per-widget: `subtitle_font_size`, `card_padding`, etc.). Options:
@@ -278,14 +278,14 @@ conversion. Unhide the Advanced Styling UI (hidden in Phase 0.2) once wired.
 VrBridge is currently write-only with no awareness of flight phase. The world model already
 tracks `flight_phase`. The `watch` channel pattern is already used for `ActiveTx`.
 
-- **Files:** `jarvis-vr/src/handle.rs`, `jarvis-vr/src/vr_bridge.rs`,
+- **Files:** `crates/kiki-vr/src/handle.rs`, `crates/kiki-vr/src/vr_bridge.rs`,
   `src/ui-desktop/wiring.rs`
-- **Cross-crate dependency:** `jarvis-vr` currently has zero references to `FlightPhase`
+- **Cross-crate dependency:** `kiki-vr` currently has zero references to `FlightPhase`
   (confirmed by grep). Options:
-  - (a) Add `naval-aviation-core` as a dependency of `jarvis-vr` (simple but tight coupling)
+  - (a) Add `kiki-core` as a dependency of `kiki-vr` (simple but tight coupling)
   - (b) Define a shared `FlightPhase` enum in a common crate (cleaner but more crates)
   - (c) Use a primitive `watch<u8>` channel with phase-to-integer mapping (no coupling, less type safety)
-  - **Recommended:** Option (a) — `jarvis-vr` already depends on `vr-compositor` which is
+  - **Recommended:** Option (a) — `kiki-vr` already depends on `kiki-vr-compositor` which is
     project-specific; adding core as a dep is consistent
 - **Work:**
   - Pass a `watch::Receiver<FlightPhase>` into `VrOverlayHandle`
@@ -310,7 +310,7 @@ to departing content in VR — the opposite of what we want.
 > **Motion sickness note:** Only opacity animation is used. Positional animation (slide, scale,
 > bounce) in VR creates perceived motion in 3D space and is a motion sickness vector. Avoided.
 
-- **Files:** `vr-compositor/src/widgets.rs`, `jarvis-vr/src/vr_bridge.rs`
+- **Files:** `crates/kiki-vr-compositor/src/widgets.rs`, `crates/kiki-vr/src/vr_bridge.rs`
 - **Work:** Add `opacity` field to widget state with a time-based ramp. On appear: 0→1 over
   200ms. On dismiss: 1→1.2→0 over 100ms (brief flash then cut). Atlas renderer applies opacity
   as alpha multiplier
@@ -321,7 +321,7 @@ to departing content in VR — the opposite of what we want.
 
 Two-tier configuration: preset profiles for most users, advanced expander for power users.
 
-- **Files (backend):** `jarvis-vr/src/vr_settings.rs` (new `VrProfile` struct),
+- **Files (backend):** `crates/kiki-vr/src/vr_settings.rs` (new `VrProfile` struct),
   `src/ui-desktop/commands/vr.rs` (new `switch_vr_profile` command)
 - **Files (frontend):** `launcher/src/components/settings/VrOverlaySettings.tsx`
 - **Work:**
@@ -346,7 +346,7 @@ Vary overlay opacity by message severity instead of uniform opacity.
 | Info | 50% | Partial transcript, status updates |
 | Ambient | 30% | Checklist (after initial display) |
 
-- **Files:** `vr-compositor/src/widgets.rs`, `jarvis-vr/src/vr_bridge.rs`
+- **Files:** `crates/kiki-vr-compositor/src/widgets.rs`, `crates/kiki-vr/src/vr_bridge.rs`
 - **Work:** Add `severity: OverlaySeverity` to `VrWidget`. Map `OverlayPayload` fields to
   severity levels. Atlas renderer applies severity-based alpha
 - **Acceptance:** Warnings are visually dominant. Info messages are unobtrusive. The pilot's
@@ -357,7 +357,7 @@ Vary overlay opacity by message severity instead of uniform opacity.
 Verify the shared memory region is being consumed. Currently the producer writes regardless of
 whether a consumer exists.
 
-- **Files:** `jarvis-vr/src/handle.rs`, `vr-compositor/src/shmem.rs`,
+- **Files:** `crates/kiki-vr/src/handle.rs`, `crates/kiki-vr-compositor/src/shmem.rs`,
   `openxr-layer/src/shmem_reader.cpp` (consumer-side heartbeat write)
 - **Work:** The SHM header already has a heartbeat counter. Add a consumer-side heartbeat
   (OpenXR layer writes a response heartbeat). Producer checks consumer heartbeat staleness.
@@ -396,7 +396,7 @@ overlay to know their command was heard.
 - Expose font size as perceived angular size ("readable at a glance" / "fine print") rather
   than raw pixel values in atlas space
 
-- **Files:** `vr-compositor/src/atlas.rs`, `launcher/src/components/settings/VrOverlaySettings.tsx`
+- **Files:** `crates/kiki-vr-compositor/src/atlas.rs`, `launcher/src/components/settings/VrOverlaySettings.tsx`
 - **Acceptance:** Status is conveyed without relying solely on color. Font size slider maps to
   meaningful perceived sizes
 
@@ -413,7 +413,7 @@ with a faint horizon line indicating where zones fall relative to eye level.
 Current `VrWidget` enum is closed (3 types). Adding a widget requires touching the enum, atlas
 renderer, bridge, and layout engine.
 
-- **Files:** `vr-compositor/src/widgets.rs`, `vr-compositor/src/atlas.rs`
+- **Files:** `crates/kiki-vr-compositor/src/widgets.rs`, `crates/kiki-vr-compositor/src/atlas.rs`
 - **Work:** Define a `WidgetRenderer` trait with `render()`, `kind_id()`, `default_zone()`.
   Convert existing 3 widget types to trait implementations. New widgets can be added without
   modifying the core enum
@@ -488,14 +488,14 @@ Separate "running the flight assistant" from "displaying the UI." A pilot in VR-
 should not need the desktop window.
 
 - **Work:** Extracted runtime services (audio, PTT, bridge, settings, supervisor, wiring) from
-  the `launcher` crate into a new `jarvis-platform` crate with feature-gated hardware
-  dependencies (`audio-hardware`, `gamepad`). Created a separate `jarvis-headless` crate for
+  the `kiki-desktop` crate into a new `kiki-runtime` crate with feature-gated hardware
+  dependencies (`audio-hardware`, `gamepad`). Created a separate `kiki-headless` crate for
   the headless binary, avoiding a Cargo dependency cycle. `RuntimeEventBus` trait with unified
   `RuntimeEvent` enum provides headless observability via `LoggingEventBus`. `VrSettingsCompat`
   gives stable cross-platform type shape. See [ADR-005](../arch/adr-005-headless-core-mode.md)
-- **Acceptance:** `jarvis-headless` runs core + audio + PTT + speech + VR overlay without a
-  desktop window. `cargo check -p jarvis-platform --no-default-features` compiles without
-  native C libraries. `naval-aviation-core` has zero new dependencies
+- **Acceptance:** `kiki-headless` runs core + audio + PTT + speech + VR overlay without a
+  desktop window. `cargo check -p kiki-runtime --no-default-features` compiles without
+  native C libraries. `kiki-core` has zero new dependencies
 - **Completed:** 2026-03-06
 
 ### 5.2 Multi-Consumer SHM

@@ -124,8 +124,8 @@ Design analysis: [`../design/ux-improvement-report.md`](../design/ux-improvement
 
 ### Phase 5.1: Headless Core Mode — Complete
 
-Extracted runtime services from `launcher` into `jarvis-platform` crate with feature-gated
-hardware dependencies. Created `jarvis-headless` binary for full flight assistant without
+Extracted runtime services from the desktop app into `kiki-runtime` crate with feature-gated
+hardware dependencies. Created `kiki-headless` binary for full flight assistant without
 desktop UI. Key deliverables: `RuntimeEventBus` trait, `VrSettingsCompat` cross-platform type,
 `NullAudioCapture`/`NullAudioMixer` null implementations, thin Tauri command wrappers.
 

@@ -27,7 +27,7 @@ An architecture analysis revealed **sextuple data duplication** across multiple 
 | Decision | Rationale |
 |----------|-----------|
 | `jester.json` becomes the single source | Already loaded by `IntentCatalog`; adding `sequence` and `command_type` fields closes the data gap |
-| Eliminate `src/core/jester/intents.rs` static array | Redundant with catalog; source of shadowing bugs |
+| Eliminate `crates/kiki-core/src/jester/intents.rs` static array | Redundant with catalog; source of shadowing bugs |
 | Keep `JesterCommand` enum in VAICOM adapter | Typed execution layer with `command_type()` mapping is valuable; just load from catalog |
 | Prefer direct commands over menu sequences | Direct commands are instant, deterministic, and immune to menu state desync |
 | `runtime/mod.rs` resolves from catalog | Replaces `find_intent_by_id()` lookup into static array |
@@ -43,9 +43,9 @@ Jester intent data originally lived in **four independent, manually-synchronized
 | # | File | Status | Data | Role |
 |---|------|--------|------|------|
 | 1 | `intent_definitions/jester.json` | **Active (single source of truth)** | IDs, phrases, keywords, descriptions, command_type, sequence, direct_command | Grammar generation, intent matching via IntentCatalog |
-| 2 | `src/core/jester/intents.rs` (`JESTER_INTENTS`) | **Eliminated (Phase 2)** | — | — |
-| 3 | `src/adapters/vaicom/jester/intents.rs` (`INTENT_PATTERNS`) | **Eliminated (Phase 5)** | — | Replaced by `IntentMatcher::from_catalog()` |
-| 4 | `src/adapters/vaicom/jester/commands.rs` (`JesterCommand`) | **Active (typed execution layer)** | Command types (Direct/Menu/SET), device IDs, values | Command execution dispatch |
+| 2 | `crates/kiki-core/src/jester/intents.rs` (`JESTER_INTENTS`) | **Eliminated (Phase 2)** | — | — |
+| 3 | `crates/kiki-dcs/src/vaicom/jester/intents.rs` (`INTENT_PATTERNS`) | **Eliminated (Phase 5)** | — | Replaced by `IntentMatcher::from_catalog()` |
+| 4 | `crates/kiki-dcs/src/vaicom/jester/commands.rs` (`JesterCommand`) | **Active (typed execution layer)** | Command types (Direct/Menu/SET), device IDs, values | Command execution dispatch |
 
 Sources 1 and 4 are the two remaining data locations. Source 1 owns all phrase, keyword, and execution metadata. Source 4 provides compile-time type safety for command dispatch. Adding a new intent requires a `jester.json` entry + a `JesterCommand` variant + a `from_intent_id()` match arm.
 
@@ -176,7 +176,7 @@ Currently 18 commands use menu sequences (all weapons, navigation, datalink, cou
 
 ### Execution Pipeline
 
-Both tiers flow through the same adapter code in `src/adapters/vaicom/jester/sequences.rs`:
+Both tiers flow through the same adapter code in `crates/kiki-dcs/src/vaicom/jester/sequences.rs`:
 
 ```
 JesterCommand.command_type() -> CommandType enum
@@ -198,7 +198,7 @@ VaicomCommand::DeviceControl -> UDP to VAICOM on port 33491
 
 SET commands route through Device 1 (PROXY) rather than Device 62 (JESTER). They are used for system-level controls that don't correspond to wheel menu options.
 
-Currently defined SET constants (`src/adapters/vaicom/jester/commands.rs`):
+Currently defined SET constants (`crates/kiki-dcs/src/vaicom/jester/commands.rs`):
 
 | Constant | ID | Effect |
 |----------|----|--------|
@@ -216,7 +216,7 @@ Currently defined SET constants (`src/adapters/vaicom/jester/commands.rs`):
 
 ### BUG-1: RADAR_TWS / RADAR_TWS_AUTO Shadowing
 
-**Location**: `src/core/jester/intents.rs`, lines 30-46
+**Location**: `crates/kiki-core/src/jester/intents.rs`, lines 30-46
 
 `JESTER_INTENTS[0]` is `RADAR_TWS_AUTO` with triggers `["tws auto", "track while scan", "tws"]`.
 `JESTER_INTENTS[1]` is `RADAR_TWS` with triggers `["track while scan", "tws"]`.
@@ -231,12 +231,12 @@ Meanwhile, `jester.json` only defines `JESTER.RADAR_TWS` (no `_AUTO` variant), c
 
 **Locations**:
 - `intent_definitions/jester.json` line 13: `"range while search"`
-- `src/core/jester/intents.rs` line 50: `"range while scan"`
-- `src/adapters/vaicom/jester/intents.rs` line 26: `"range while search"`
+- `crates/kiki-core/src/jester/intents.rs` line 50: `"range while scan"`
+- `crates/kiki-dcs/src/vaicom/jester/intents.rs` line 26: `"range while search"`
 
-Two of three sources say "search", one says "scan". Since Vosk recognition uses `jester.json` (which says "search") and the runtime fallback uses `src/core/jester/intents.rs` (which says "scan"), a user saying "range while search" would match in Vosk but could fail to resolve in the static array if matched by trigger text rather than ID.
+Two of three sources say "search", one says "scan". Since Vosk recognition uses `jester.json` (which says "search") and the runtime fallback uses `crates/kiki-core/src/jester/intents.rs` (which says "scan"), a user saying "range while search" would match in Vosk but could fail to resolve in the static array if matched by trigger text rather than ID.
 
-**Fix**: Standardize on "range while search" (the correct F-14 terminology). Update `src/core/jester/intents.rs` line 50.
+**Fix**: Standardize on "range while search" (the correct F-14 terminology). Update `crates/kiki-core/src/jester/intents.rs` line 50.
 
 ### BUG-3: Silent No-Op on Unknown Jester Intent
 
@@ -253,7 +253,7 @@ The response was already set to `executed: true` by `tool_bridge.execute()` befo
 
 ### BUG-4: Dead Code
 
-**Location**: `src/core/jester/intents.rs`, line 197
+**Location**: `crates/kiki-core/src/jester/intents.rs`, line 197
 
 `build_intent_map()` constructs a `HashMap` from `JESTER_INTENTS` but is never called anywhere in the codebase. No callers found via grep.
 
@@ -335,19 +335,19 @@ Commands 10024 and 10025 are especially significant: they allow direct radar tar
 
 **Deliverables**:
 
-1. **Remove RADAR_TWS_AUTO duplicate** in `src/core/jester/intents.rs`
+1. **Remove RADAR_TWS_AUTO duplicate** in `crates/kiki-core/src/jester/intents.rs`
    - Remove `JESTER_INTENTS[0]` (`RADAR_TWS_AUTO`)
    - Rename `JESTER_INTENTS[1]` (`RADAR_TWS`) to have triggers that cover both "tws" short form and "track while scan"
    - Update test `find_tws_auto_intent` to use `JESTER.RADAR_TWS`
 
-2. **Fix RADAR_RWS phrase** in `src/core/jester/intents.rs` line 50
+2. **Fix RADAR_RWS phrase** in `crates/kiki-core/src/jester/intents.rs` line 50
    - Change `"range while scan"` to `"range while search"`
 
 3. **Fix silent no-op** in `src/runtime/mod.rs` lines 259-264
    - When no Jester sequence resolves, set response to indicate failure
    - Replace `println!` with `log::warn!`
 
-4. **Remove dead code** in `src/core/jester/intents.rs`
+4. **Remove dead code** in `crates/kiki-core/src/jester/intents.rs`
    - Delete `build_intent_map()` (line 197-199) and its `use std::collections::HashMap` import
 
 5. **Replace all `println!`** with `log::warn!` or `log::debug!` in Jester dispatch path (`src/runtime/mod.rs` lines 212-263)
@@ -391,13 +391,13 @@ Commands 10024 and 10025 are especially significant: they allow direct radar tar
    - Use `IntentEntry.sequence` and `IntentEntry.direct_command`
 
 6. **Eliminate `JESTER_INTENTS`** static array
-   - Delete the body of `src/core/jester/intents.rs` (keep module for any remaining helper functions or remove entirely)
+   - Delete the body of `crates/kiki-core/src/jester/intents.rs` (keep module for any remaining helper functions or remove entirely)
    - Remove all references to `find_intent_by_id()`
 
 **Acceptance Criteria**:
 - `jester.json` contains all 22 intents with execution metadata
 - `runtime/mod.rs` resolves Jester intents from `IntentCatalog`
-- `src/core/jester/intents.rs` no longer contains `JESTER_INTENTS`
+- `crates/kiki-core/src/jester/intents.rs` no longer contains `JESTER_INTENTS`
 - All Jester commands still execute correctly (manual DCS test or mock)
 - `cargo test --workspace` passes
 - Schema validates: `npx ajv validate -s contracts/intent-definition.schema.json -d intent_definitions/jester.json`
@@ -483,11 +483,11 @@ Commands 10024 and 10025 are especially significant: they allow direct radar tar
 | Module | Test Focus | Location |
 |--------|-----------|----------|
 | `src/core/intents/catalog.rs` | jester.json loading, new field parsing | Existing + extend |
-| `src/core/jester/intents.rs` | Intent matching, trigger coverage | Existing (remove after Phase 2) |
-| `src/adapters/vaicom/jester/commands.rs` | Command type mapping, device/command IDs | 9 existing tests |
-| `src/adapters/vaicom/jester/intents.rs` | Phrase matching, confidence scoring | 19 existing tests |
-| `src/adapters/vaicom/jester/sequences.rs` | Action building, menu sequence format | 7 existing tests |
-| `src/adapters/vaicom/jester/state.rs` | Chunk10 parsing, redundancy detection | Existing tests |
+| `crates/kiki-core/src/jester/intents.rs` | Intent matching, trigger coverage | Existing (remove after Phase 2) |
+| `crates/kiki-dcs/src/vaicom/jester/commands.rs` | Command type mapping, device/command IDs | 9 existing tests |
+| `crates/kiki-dcs/src/vaicom/jester/intents.rs` | Phrase matching, confidence scoring | 19 existing tests |
+| `crates/kiki-dcs/src/vaicom/jester/sequences.rs` | Action building, menu sequence format | 7 existing tests |
+| `crates/kiki-dcs/src/vaicom/jester/state.rs` | Chunk10 parsing, redundancy detection | Existing tests |
 
 ### Cross-Source Consistency Tests (Phase 3)
 
@@ -555,7 +555,7 @@ fn all_adapter_commands_exist_in_jester_json() {
 ### VAICOM Jester Adapter
 
 ```
-src/adapters/vaicom/jester/
+crates/kiki-dcs/src/vaicom/jester/
 ├── mod.rs          # JesterController (owns IntentMatcher), execute_command(), backward-compat API
 ├── commands.rs     # JesterCommand enum (22 variants), CommandType, from_intent_id(), device/command constants
 ├── intents.rs      # IntentMatcher (catalog-driven), OwnedIntentPattern, IntentMatch, match_intent()
@@ -565,7 +565,7 @@ src/adapters/vaicom/jester/
 
 ### Core Jester Module (ELIMINATED in Phase 2)
 
-The static `JESTER_INTENTS` array formerly in `src/core/jester/intents.rs` has been removed. All intent data now flows from `jester.json` through `IntentCatalog`.
+The static `JESTER_INTENTS` array formerly in `crates/kiki-core/src/jester/intents.rs` has been removed. All intent data now flows from `jester.json` through `IntentCatalog`.
 
 ### Intent Definitions
 
@@ -592,7 +592,7 @@ src/core/intents/catalog.rs  # IntentCatalog loads all intent_definitions/*.json
 
 ### Sprint 1 (2026-02-01): Foundation
 
-Established modular `src/adapters/vaicom/jester/` structure with 5 files. Implemented 10 core intents. Discovered direct command IDs (3589, 3590, 3577, 3564) from VAICOM `Atoms.cs`, replacing incorrect menu sequence assumptions. 39 tests passing.
+Established modular `crates/kiki-dcs/src/vaicom/jester/` structure with 5 files. Implemented 10 core intents. Discovered direct command IDs (3589, 3590, 3577, 3564) from VAICOM `Atoms.cs`, replacing incorrect menu sequence assumptions. 39 tests passing.
 
 ### Sprint 2 (2026-02-01): Full Coverage
 

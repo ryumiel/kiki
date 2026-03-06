@@ -7,7 +7,7 @@
 ## Decision summary
 
 1. Keep a three-source model:
-   - JarvisExport for actual physics/inventory.
+   - KikiExport for actual physics/inventory.
    - DCS-BIOS for indicated cockpit and discrete system state.
    - VAICOM for comms world model.
 2. Source selection is semantic first, not source-loyalty first.

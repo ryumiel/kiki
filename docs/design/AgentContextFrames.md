@@ -1,9 +1,9 @@
 # Design: Core-Produced Agent Context Frames
 
 > **Status:** Implemented
-> **Implementation:** `src/api/server.rs` (SSE frames), `agent-service/src/core/state-client.ts`
+> **Implementation:** `crates/kiki-api/src/server.rs` (SSE frames), `rio/src/core/state-client.ts`
 > **Priority:** HIGH
-> **Component:** src/api/server.rs, agent-service/, contracts/
+> **Component:** crates/kiki-api/src/server.rs, rio/, contracts/
 
 ## Problem
 

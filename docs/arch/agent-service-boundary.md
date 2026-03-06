@@ -20,16 +20,16 @@ The Agent Service **MUST NOT** have any direct dependency on:
 The Agent Service communicates with the system exclusively via the **Core API Contracts** defined in `contracts/`.
 - **Protocol**: WebSocket (JSON IPC) on port `7200`.
 - **Authoritative Schemas**:
-    - [Tool Request](../../contracts/tool-request.schema.json)
-    - [Tool Response](../../contracts/tool-response.schema.json)
-    - [Overlay Payload](../../contracts/overlay-payload.schema.json)
+  - [Tool Request](../../contracts/tool-request.schema.json)
+  - [Tool Response](../../contracts/tool-response.schema.json)
+  - [Overlay Payload](../../contracts/overlay-payload.schema.json)
 
 ### 3. JAP v1.1 Forbidden Dependency Rules
 In accordance with **Jarvis Architecture Principles (JAP) v1.1**:
 - **Rule**: "The AI Orchestrator (Agent Service) shall not invoke simulation APIs directly."
-- **Enforcement**: Any addition of DCS-BIOS or VAICOM-related libraries to `agent-service/package.json` is strictly forbidden.
+- **Enforcement**: Any addition of DCS-BIOS or VAICOM-related libraries to `rio/package.json` is strictly forbidden.
 
 ## Verification
 The integrity of these boundaries can be verified by:
-1. **Dependency Audit**: `grep -riE "dcs.?bios|vaicom" agent-service/src/` should return 0 matches.
-2. **Contract Validation**: Running `npm run validate:contracts` in `agent-service/` ensuring the service adheres to the shared JSON schemas.
+1. **Dependency Audit**: `grep -riE "dcs.?bios|vaicom" rio/src/` should return 0 matches.
+2. **Contract Validation**: Running `npm run validate:contracts` in `rio/` ensuring the service adheres to the shared JSON schemas.

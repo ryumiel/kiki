@@ -49,7 +49,7 @@ npm test -- ipc-chain.test.ts
 - Rust Core running (for context isolation)
 
 **Known Limitations**:
-- **xAI Enum Drift**: xAI's training data includes 6 phantom intents not in the generated Agent contract intents (`agent-service/src/contracts/index.ts`):
+- **xAI Enum Drift**: xAI's training data includes 6 phantom intents not in the generated Agent contract intents (`rio/src/contracts/index.ts`):
   - `COMMS.TANKER_REJOIN` (phantom)
   - `COMMS.AWACS_BOGEY_DOPE` (phantom)
   - `COMMS.MARSHAL_CHECKIN` (phantom)
@@ -232,7 +232,7 @@ All variables are loaded automatically from the repo-root `.env` file via the vi
 If you see "Address in use" when running tests, a zombie Core process is holding the port:
 ```bash
 # Kill zombie processes
-pkill -f naval-aviation-core
+pkill -f kiki-cli
 pkill -f bun
 ```
 
@@ -244,7 +244,7 @@ If xAI tests timeout, check:
 
 ### Core connectivity
 If IPC tests fail with "connection refused":
-1. Ensure Core is running: `cargo run --bin naval-aviation-core`
+1. Ensure Core is running: `cargo run --bin kiki-cli`
 2. Verify Core is listening on `ws://127.0.0.1:7200`
 3. Check firewall rules allow localhost connections
 
@@ -255,7 +255,7 @@ won't work across the boundary.
 
 **Recommended**: Run the Linux-native Core binary for testing:
 ```bash
-CORE_BIND_ADDR=0.0.0.0 cargo run --bin naval-aviation-core
+CORE_BIND_ADDR=0.0.0.0 cargo run --bin kiki-cli
 ```
 
 Or add to the repo-root `.env`:

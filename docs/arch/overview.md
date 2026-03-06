@@ -1,9 +1,9 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** March 6, 2026 (Phase 5.1: headless core mode via jarvis-platform extraction)
+> **Last Updated:** March 7, 2026 (Phase 3: project rename from Jarvis to Kiki)
 
-This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Jarvis".
+This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Kiki".
 
 ---
 
@@ -11,49 +11,49 @@ This document describes the high-level architecture of the Naval Aviation Voice 
 
 The system follows a **Library + wrappers architecture** with a separate AI orchestration service:
 
-1. **Unified Core Library** (`src/`) - Authoritative local logic handling DCS telemetry, context management, rule evaluation, and tool execution.
-   - Wrapped by **Jarvis App** (Tauri GUI in `src/ui-desktop/`).
-   - Wrapped by **Headless CLI** (binary in `src/cli/`).
-   - Wrapped by **Headless Runtime** (`jarvis-headless/`) — full flight assistant without desktop UI.
-2. **Platform Services** (`jarvis-platform/`) - Runtime services (audio, PTT, speech wiring, bridge, settings, supervisor) extracted from the launcher. Compiles without Tauri. Used by both the launcher and headless binary.
-3. **Agent Service** (`agent-service/`) - Node/TypeScript service handling voice agent, intent recognition, and AI orchestration.
+1. **Unified Core Library** (`crates/`) - Authoritative local logic handling DCS telemetry, context management, rule evaluation, and tool execution.
+   - Wrapped by **Kiki App** (Tauri GUI in `crates/kiki-desktop/src/`).
+   - Wrapped by **Headless CLI** (binary in `crates/kiki-tools/src/cli/`).
+   - Wrapped by **Headless Runtime** (`crates/kiki-headless/`) — full flight assistant without desktop UI.
+2. **Platform Services** (`crates/kiki-runtime/`) - Runtime services (audio, PTT, speech wiring, bridge, settings, supervisor) extracted from the launcher. Compiles without Tauri. Used by both the launcher and headless binary.
+3. **Agent Service** (`rio/`) - Node/TypeScript service handling voice agent, intent recognition, and AI orchestration.
 
-On Windows, the `jarvis-vr` crate provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread. It receives overlay payloads from the Core via the launcher, renders them to an atlas using `vr-compositor`, and publishes the result to named shared memory for the OpenXR API layer (`openxr-layer/`).
+On Windows, the `kiki-vr` crate provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread. It receives overlay payloads from the Core via the launcher, renders them to an atlas using `kiki-vr-compositor`, and publishes the result to named shared memory for the OpenXR API layer (`openxr-layer/`).
 
 ### Crate Roles & Responsibilities
 
 | Crate | Role | Key Dependencies |
 |-------|------|-----------------|
-| `naval-aviation-core` (lib+bin) | Domain logic, context, rules, speech recognition, CLI | None from platform layer |
-| `jarvis-platform` | Runtime services: audio, PTT, bridge, settings, wiring | `naval-aviation-core`, `jarvis-vr` (Windows) |
-| `launcher` (Tauri) | Desktop GUI shell, Tauri command wrappers | `jarvis-platform`, `naval-aviation-core` |
-| `jarvis-headless` | Headless binary — full runtime without desktop UI | `jarvis-platform`, `naval-aviation-core` |
-| `jarvis-vr` | VR overlay handle, bridge, settings, profiles | `vr-compositor` |
-| `vr-compositor` | Atlas rendering, zone layout, shared memory | None |
-| `jarvis-utils` | CLI tools (VAICOM patcher, DCS backup) | `naval-aviation-core` |
+| `kiki-core` (lib), `kiki-cli` (bin) | Domain logic, context, rules, speech recognition, CLI | None from platform layer |
+| `kiki-runtime` | Runtime services: audio, PTT, bridge, settings, wiring | `kiki-core`, `kiki-vr` (Windows) |
+| `kiki-desktop` (Tauri) | Desktop GUI shell, Tauri command wrappers | `kiki-runtime`, `kiki-core` |
+| `kiki-headless` | Headless binary — full runtime without desktop UI | `kiki-runtime`, `kiki-core` |
+| `kiki-vr` | VR overlay handle, bridge, settings, profiles | `kiki-vr-compositor` |
+| `kiki-vr-compositor` | Atlas rendering, zone layout, shared memory | None |
+| `kiki-tools` | CLI tools (VAICOM patcher, DCS backup) | `kiki-core` |
 
 ### Crate Dependency Graph
 
 ```
-naval-aviation-core (lib+bin)   jarvis-vr        vr-compositor    jarvis-utils
-        ^           ^              ^                  ^
-        |           |              |                  |
-        |           +---+----------+------------------+
+kiki-core (lib) / kiki-cli (bin)   kiki-vr        kiki-vr-compositor    kiki-tools
+        ^           ^                  ^                  ^
+        |           |                  |                  |
+        |           +---+--------------+------------------+
         |               |
-        |        jarvis-platform
+        |        kiki-runtime
         |           ^          ^
         |           |          |
-        |      launcher    jarvis-headless
-        |      (Tauri)     (headless binary)
+        |      kiki-desktop    kiki-headless
+        |      (Tauri)         (headless binary)
         |
-        +--- CLI binary stays here (no jarvis-platform dep)
+        +--- kiki-cli binary stays here (no kiki-runtime dep)
 ```
 
-Key invariant: `naval-aviation-core` never depends on `jarvis-platform`. See [ADR-005](adr-005-headless-core-mode.md) for rationale.
+Key invariant: `kiki-core` never depends on `kiki-runtime`. See [ADR-005](adr-005-headless-core-mode.md) for rationale.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                              Jarvis App (Tauri)                             │
+│                              Kiki App (Tauri)                               │
 │  ┌───────────────────────────────────────────────────────────────────────┐  │
 │  │                            Core Library                               │  │
 │  │   (DCS-BIOS, VAICOM, Context, Rules, Checklists, CoreRuntime)         │  │
@@ -85,7 +85,7 @@ Key invariant: `naval-aviation-core` never depends on `jarvis-platform`. See [AD
 
 Audio Streaming: WS:8080 (PTT-gated audio from Launcher to Agent)
 
-VR Overlay (Windows): Core → Launcher → jarvis-vr → SHM Local\\JarvisVROverlay → openxr-layer
+VR Overlay (Windows): Core → Launcher → kiki-vr → SHM Local\\KikiVROverlay → openxr-layer
 Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md).
 ```
 
@@ -95,7 +95,7 @@ Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Wid
 
 ## Two-Lane Behavior Model
 
-The system uses a **two-lane architecture** to balance reliability with AI capabilities. The **CoreRuntime** (integrated into the Jarvis App) handles the Local Lane, while the **Agent Service** handles the AI Lane.
+The system uses a **two-lane architecture** to balance reliability with AI capabilities. The **CoreRuntime** (integrated into the Kiki App) handles the Local Lane, while the **Agent Service** handles the AI Lane.
 
 | Lane | Purpose | Characteristics |
 |------|---------|-----------------|
@@ -119,7 +119,7 @@ The system uses a **two-lane architecture** to balance reliability with AI capab
 ## Data Flow
 
 ```
-DCS World                                     Jarvis App (Core Library)
+DCS World                                     Kiki App (Core Library)
     │                                                │
     ▼                                                ▼
 ┌─────────────┐                              ┌─────────────────┐
@@ -149,7 +149,7 @@ DCS World                                     Jarvis App (Core Library)
 **Additional Data Paths:**
 - **DCS Lua TCP (port 44100)**: Optional high-fidelity telemetry/events feed from a DCS export script. The Core connects as a TCP **client** to `127.0.0.1:44100` (DCS hosts the TCP server). **Legacy note**: Older iterations used this channel for comm/Jester command control; current `vaicom_mode` uses VAICOM UDP for comm automation and Jester execution.
 - **Lua Telemetry Data Flow**: 
-  - **Source**: DCS Lua TCP adapter → `TelemetryPayload` (`src/adapters/dcs_lua/protocol.rs`).
+  - **Source**: DCS Lua TCP adapter → `TelemetryPayload` (`crates/kiki-dcs/src/dcs_lua/protocol.rs`).
   - **Path**: `WorldModel::update_from_lua_telemetry()` → `update_lua_sections()` → `ContextSnapshotV2` fields.
   - **Source Mapping & Priority**:
 
@@ -189,7 +189,7 @@ Agent Service           SFX Bank            Voice Samples
 
 Key design decisions:
 - **AudioMixer (mixer.rs)**: Manages 3 fixed lanes (Agent, SFX, System) with per-lane volume control.
-- **Agent Lane**: Plays binary WebSocket frames from agent-service. Resampled at runtime from 24kHz to device rate using `rubato::SincFixedIn`.
+- **Agent Lane**: Plays binary WebSocket frames from rio (agent service). Resampled at runtime from 24kHz to device rate using `rubato::SincFixedIn`.
 - **SFX Lane**: Plays pre-loaded sound effects (PTT clicks, UI feedback). SFX are pre-resampled at load time to minimize callback latency.
 - **System Lane**: Plays voice samples for settings verification. Pre-resampled at decode time.
 - **Volume Control**: Per-lane volume (0.0-1.0) is multiplied by the master `output_volume` setting.
@@ -228,11 +228,11 @@ Key design decisions:
 - **Numbered callsign normalization** (`speech/callsign.rs`): Callsign parsing is centralized into `base_token + numeric_suffix` with shared helpers for grammar expansion and parser suffix consumption. ICAO/plain variants (for example, `tree/three`, `fife/five`, `niner/nine`) are normalized consistently. **Canonical suffix format**: Suffix comparisons use digits-only canonicalization so DCS variants like `uzi21`, `uzi 21`, and `uzi 2-1` match. **Risk note**: This intentionally treats `"2-1"` and `"21"` as equivalent; execution uses `payload.recipient` (real on-frequency callsign). See [.context/callsign-numbered-prefix-normalization.md](../../.context/callsign-numbered-prefix-normalization.md).
 - **Grammar/parser split for prefixes** (`speech/radio_session.rs`): Grammar prefixes include bounded numbered variants derived from the current radio context; parser-known prefixes remain base tokens and resolver tokens to avoid over-broad parsing.
 - **Shared structured payload assembly** (`speech/structured_payload.rs`): Core and launcher use one builder so `payload.recipient` remains the exact recipient callsign while `recipient_class` is carried separately. Ambiguous recipient matches are flagged for safe fallback.
-- **Ambiguity-safe recipient handling** (`src/core/world_model/types.rs`): Radio context tracks `recipients_on_frequency`; when more than one recipient matches, structured recognition requires explicit recipient token (no silent `.first()` targeting).
+- **Ambiguity-safe recipient handling** (`crates/kiki-api/src/world_model/types.rs`): Radio context tracks `recipients_on_frequency`; when more than one recipient matches, structured recognition requires explicit recipient token (no silent `.first()` targeting).
 - **RecognitionOrchestrator** (`speech/orchestrator.rs`): Owns backend interaction logic/state machine (partial polling + grammar swap) in actor-owned execution context.
 - **CommandParser** (`speech/command_parser.rs`): Parses structured utterances (e.g., "set altimeter two niner niner two") into command slots for universal mode operations.
 - **Recipient Resolver** (`speech/recipient_resolver.rs`): Resolves target recipients from pilot utterances using RadioContext and active frequency state.
-- **RadioContext** (`src/core/world_model/types.rs`): Struct containing current radio state, frequency mappings, and recipient resolution context. The `resolve_radio_context()` method computes the active context from WorldModel state.
+- **RadioContext** (`crates/kiki-api/src/world_model/types.rs`): Struct containing current radio state, frequency mappings, and recipient resolution context. The `resolve_radio_context()` method computes the active context from WorldModel state.
 
 Implementation note:
 - Numbered recipient/sender forms such as `arco one one` and `colt one` are supported in dynamic radio sessions. See [.context/callsign-numbered-prefix-normalization.md](../../.context/callsign-numbered-prefix-normalization.md) for normalization and disambiguation details.
@@ -241,7 +241,7 @@ For universal mode details, see [Structured Commands](../design/structured-comma
 
 ## VR Overlay Pipeline
 
-On Windows, the Core produces overlay events (`OverlayPayload`) which are rendered into a VR-ready atlas and published to shared memory for the OpenXR API layer. The `jarvis-vr` crate owns the VR runtime, isolating `!Send` COM/DirectWrite dependencies from the async Tauri context.
+On Windows, the Core produces overlay events (`OverlayPayload`) which are rendered into a VR-ready atlas and published to shared memory for the OpenXR API layer. The `kiki-vr` crate owns the VR runtime, isolating `!Send` COM/DirectWrite dependencies from the async Tauri context.
 
 ```
 CoreRuntime (Overlay::emit)
@@ -250,7 +250,7 @@ CoreRuntime (Overlay::emit)
 Launcher (overlay subscriber)
      │
      ▼ VrOverlayHandle::send() — bounded sync_channel(64)
-Dedicated VR Thread (jarvis-vr)
+Dedicated VR Thread (kiki-vr)
      │
      ├─► VrOverlay::update(payload)
      │       └─► VrBridge: OverlayPayload → VrWidget
@@ -265,22 +265,22 @@ Dedicated VR Thread (jarvis-vr)
 
 Key design decisions:
 - **Core is sole overlay producer**: All overlay events originate from `Overlay::emit()` in the Core library via a typed `broadcast::channel<OverlayPayload>(64)`.
-- **jarvis-vr crate** (`jarvis-vr/`): Standalone workspace crate containing `VrOverlayHandle`, `VrOverlay`, `VrBridge`, and `VrSettings`. Windows-only VR code is `cfg(windows)`-gated.
+- **kiki-vr crate** (`crates/kiki-vr/`): Standalone workspace crate containing `VrOverlayHandle`, `VrOverlay`, `VrBridge`, and `VrSettings`. Windows-only VR code is `cfg(windows)`-gated.
 - **VrOverlayHandle**: Send+Sync wrapper that spawns a dedicated thread for `VrOverlay` (which is `!Send` due to COM). Uses bounded `sync_channel(64)` with backpressure (drops on full). Implements `Drop` for graceful shutdown via channel disconnect + thread join.
 - **VrBridge**: Translates `OverlayPayload` into `VrWidget` entries, manages zone-based layout (9-anchor grid), enforces FIFO eviction and global widget caps, renders to a 2048x2048 RGBA atlas via DirectWrite, and publishes to shared memory.
-- **Shared memory**: Triple-buffered lock-free SPSC protocol at `Local\JarvisVROverlay`. See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md).
+- **Shared memory**: Triple-buffered lock-free SPSC protocol at `Local\KikiVROverlay`. See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md).
 
-See [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md) for zone configuration and [vr-compositor](../../crates/kiki-vr-compositor/README.md) for atlas rendering internals.
+See [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md) for zone configuration and [kiki-vr-compositor](../../crates/kiki-vr-compositor/README.md) for atlas rendering internals.
 
 ## Authoritative Resources
 
 - **Communication Protocol**: See [IPC Documentation](../ipc/core-agent.md) for WebSocket and JSON schema details.
 - **VR Overlay Shared Memory**: See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md) for the atlas + layout shared memory protocol.
-- **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, `/v1/command`, `/v1/stream` (SSE), `/v1/transcripts`, and `/v1/briefing` endpoints. See `src/api/server.rs`.
+- **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, `/v1/command`, `/v1/stream` (SSE), `/v1/transcripts`, and `/v1/briefing` endpoints. See `crates/kiki-api/src/server.rs`.
 - **Audio Streaming**: See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for PTT-gated audio streaming with channel context.
 - **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). Notable new contracts include [Unified State](../../contracts/unified-state.schema.json), [Stream Frame](../../contracts/stream-frame.schema.json), [Transcripts Response](../../contracts/transcripts-response.schema.json), and [Briefing Response](../../contracts/briefing-response.schema.json). **Do not restate schema fields here.**
 - **VAICOM Integration**: Detailed protocol and integration notes are in [docs/vaicom/README.md](../vaicom/README.md).
-- **Agent Service Boundary**: See [agent-service-boundary.md](agent-service-boundary.md) for the contract between Core and Agent Service.
+- **Agent Service Boundary**: See [agent-service-boundary.md](agent-service-boundary.md) for the contract between Core and Agent Service (rio).
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
 - **Audio WebSocket Port**: The Launcher streams audio to the Agent Service on port `8080`.
 

@@ -1,9 +1,9 @@
 # Design: Unified DCS Data Plane (Agent-First)
 
 > **Status:** Implemented
-> **Implementation:** `src/core/context_v2.rs` (ContextSnapshotV2), `src/core/world_model/mod.rs`
+> **Implementation:** `crates/kiki-core/src/context_v2.rs` (ContextSnapshotV2), `crates/kiki-core/src/world_model/mod.rs`
 > **Priority:** HIGH
-> **Component:** src/runtime/mod.rs, src/api/server.rs, src/adapters/{dcs_bios,vaicom,dcs_lua}, contracts/
+> **Component:** crates/kiki-runtime/src/mod.rs, crates/kiki-api/src/server.rs, crates/kiki-dcs/src/{dcs_bios,vaicom,dcs_lua}, contracts/
 
 ## Problem
 
@@ -41,17 +41,17 @@ We need a unified, meaningful data plane primarily to:
 
 ### DCS-BIOS ingestion
 
-- `src/adapters/dcs_bios/parser.rs` maintains a 64KB memory map updated by frames.
-- `src/core/ingest.rs` converts a curated subset (`F14Telemetry`) into `ContextSnapshot`.
-- `src/api/server.rs` exposes this as the `snapshot` in `GET /v1/state`.
+- `crates/kiki-dcs/src/dcs_bios/parser.rs` maintains a 64KB memory map updated by frames.
+- `crates/kiki-core/src/ingest.rs` converts a curated subset (`F14Telemetry`) into `ContextSnapshot`.
+- `crates/kiki-api/src/server.rs` exposes this as the `snapshot` in `GET /v1/state`.
 
 ### VAICOM ingestion
 
-- `src/adapters/vaicom/state.rs` assembles chunked JSON messages into `VaicomState` (typed chunk payloads in `src/adapters/vaicom/chunks.rs`).
-- `src/adapters/vaicom/events.rs` parses radio message JSON on port `44111` into `MessagePayload`.
-- `src/runtime/vaicom_task.rs` uses VAICOM state at execution time in `run_vaicom_manager()` to construct:
-  - `VaicomRadioState` from chunk 2 (`src/adapters/vaicom/radio.rs`)
-  - `RecipientRegistry` from chunks 4-8 (`src/adapters/vaicom/recipients.rs`)
+- `crates/kiki-dcs/src/vaicom/state.rs` assembles chunked JSON messages into `VaicomState` (typed chunk payloads in `crates/kiki-dcs/src/vaicom/chunks.rs`).
+- `crates/kiki-dcs/src/vaicom/events.rs` parses radio message JSON on port `44111` into `MessagePayload`.
+- `crates/kiki-runtime/src/vaicom_task.rs` uses VAICOM state at execution time in `run_vaicom_manager()` to construct:
+  - `VaicomRadioState` from chunk 2 (`crates/kiki-dcs/src/vaicom/radio.rs`)
+  - `RecipientRegistry` from chunks 4-8 (`crates/kiki-dcs/src/vaicom/recipients.rs`)
 
 ### External surfaces today
 

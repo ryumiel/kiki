@@ -40,13 +40,13 @@ VAICOM Pro uses a **dynamic patching system** that modifies DCS core scripts at 
 | Export.lua | Saved Games/Scripts/ | Append |
 | VAICOMPRO.export.lua | Saved Games/Scripts/ | Replace |
 
-## Implications for naval-aviation-core
+## Implications for kiki-core
 
 ### Problem
 
-naval-aviation-core is designed to **replace** VAICOM Pro App, but:
+kiki-core is designed to **replace** VAICOM Pro App, but:
 - VAICOM Pro App must be running to patch DCS scripts
-- VAICOM Pro App holds ports 33492/44111 that naval-aviation-core needs
+- VAICOM Pro App holds ports 33492/44111 that kiki-core needs
 
 ### Solution: vaicom-patcher
 

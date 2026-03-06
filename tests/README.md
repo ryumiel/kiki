@@ -35,11 +35,11 @@ The `tests/scenarios/` directory contains YAML fixtures used to mock DCS-BIOS te
 
 - **VAICOM Integration** (`vaicom_integration.rs`): Tests the full UDP stack between Core and a mocked DCS VAICOM implementation.
 - **Jester Integration** (`jester_integration.rs`): Validates AIRIO command sequences and state tracking.
-- **Live Test REPL** (`jarvis-utils/src/live_test/repl.rs`): An interactive tool for developers to manually trigger intents against a running DCS instance.
+- **Live Test REPL** (`kiki-tools/src/live_test/repl.rs`): An interactive tool for developers to manually trigger intents against a running DCS instance.
 
 ## Verification
 
-To ensure the Core remains in sync with the Agent Service, run contract validation in the `agent-service` directory:
+To ensure the Core remains in sync with the Agent Service, run contract validation in the `rio` directory:
 ```bash
 npm run validate:contracts
 ```

@@ -10,18 +10,18 @@
 
 ## Port Ownership
 
-| Port | Owner When VAICOM App Running | Owner When Using naval-aviation-core |
+| Port | Owner When VAICOM App Running | Owner When Using kiki-core |
 |------|-------------------------------|--------------------------------------|
 | 33491 | DCS (via Export.lua forward) | DCS (via Export.lua) |
-| 33492 | **VAICOM Pro App** | **naval-aviation-core** |
+| 33492 | **VAICOM Pro App** | **kiki-core** |
 | 33334 | DCS (RadioCommandDialogsPanel) | DCS (patched scripts) |
-| 44111 | **VAICOM Pro App** | **naval-aviation-core** |
+| 44111 | **VAICOM Pro App** | **kiki-core** |
 
 ## Communication Flow
 
 ```
 ┌──────────────────┐         ┌─────────────────┐         ┌─────────────────┐
-│  Client (Jarvis) │         │  VAICOM Pro App │         │      DCS        │
+│  Client (Kiki)   │         │  VAICOM Pro App │         │      DCS        │
 │                  │         │  (VoiceAttack)  │         │  (Patched Lua)  │
 └────────┬─────────┘         └────────┬────────┘         └────────┬────────┘
          │                            │                           │
@@ -35,12 +35,12 @@
          │         (33492)            │                           │
 ```
 
-When naval-aviation-core replaces VAICOM Pro App, the flow simplifies:
+When kiki-core replaces VAICOM Pro App, the flow simplifies:
 
 ```
 ┌──────────────────┐                                     ┌─────────────────┐
-│  naval-aviation  │         UDP Direct                  │      DCS        │
-│      -core       │◄───────────────────────────────────►│  (Patched Lua)  │
+│    kiki-core     │         UDP Direct                  │      DCS        │
+│                  │◄───────────────────────────────────►│  (Patched Lua)  │
 └────────┬─────────┘                                     └────────┬────────┘
          │                                                        │
          │ RequestUpdate (33491) ──────────────────────────────► │
@@ -64,7 +64,7 @@ Example RequestUpdate:
 ```json
 {
   "type": "mission.player.requestupdate",
-  "client": "jarvis"
+  "client": "kiki"
 }
 ```
 

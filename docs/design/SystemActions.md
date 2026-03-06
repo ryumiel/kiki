@@ -1,9 +1,9 @@
 # Design: System Actions
 
 > **Status:** Implemented
-> **Implementation:** `src/core/tool_bridge.rs`, `agent-service/`
+> **Implementation:** `crates/kiki-core/src/tool_bridge.rs`, `rio/`
 > **Priority:** MEDIUM
-> **Component:** src/core/tool_bridge.rs, agent-service/
+> **Component:** crates/kiki-core/src/tool_bridge.rs, rio/
 
 ## Problem
 
@@ -88,7 +88,7 @@ AI: "Overlay hidden"
 
 ## Implementation
 
-### Config (src/core/config.rs)
+### Config (crates/kiki-core/src/config.rs)
 
 ```rust
 pub struct SystemConfig {
@@ -121,7 +121,7 @@ impl Default for SystemConfig {
 }
 ```
 
-### ToolBridge Extension (src/core/tool_bridge.rs)
+### ToolBridge Extension (crates/kiki-core/src/tool_bridge.rs)
 
 ```rust
 impl ToolBridge {
@@ -171,7 +171,7 @@ impl ToolBridge {
 Add to intent definitions:
 
 ```typescript
-// agent-service/src/data/intent-definitions.ts
+// rio/src/data/intent-definitions.ts
 export const SYSTEM_INTENTS = [
   {
     id: "SYS.RESET_SEAT_POSITION",

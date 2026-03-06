@@ -2,7 +2,7 @@
 
 ## How to run tests
 ```bash
-cargo test -p naval-aviation-core
+cargo test -p kiki-core
 ```
 
 ## Scenario Coverage

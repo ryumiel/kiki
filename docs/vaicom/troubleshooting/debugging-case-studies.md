@@ -142,8 +142,8 @@ When working correctly, `netstat` should show:
 |------|---------|---------|
 | 33491 | DCS.exe | Export.lua receives client commands |
 | 33334 | DCS.exe | RadioCommandDialogsPanel receives forwarded commands |
-| 33492 | naval-aviation-core | We listen for state chunks |
-| 44111 | naval-aviation-core | We listen for event broadcasts |
+| 33492 | kiki-core | We listen for state chunks |
+| 44111 | kiki-core | We listen for event broadcasts |
 
 ### Testing Commands
 
@@ -243,7 +243,7 @@ end
 
 ### Fix
 
-Updated `jarvis-utils/src/live_test/checks/connection.rs`:
+Updated `crates/kiki-tools/src/live_test/checks/connection.rs`:
 - Changed from waiting for non-existent Chunk 12
 - Now tracks chunks 1-11 and succeeds when all are received
 - Reports which chunks were received on timeout for diagnostics

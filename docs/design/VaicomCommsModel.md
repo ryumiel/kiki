@@ -1,9 +1,9 @@
 # Design: VAICOM Comms Model (Radios, Recipients, Events)
 
 > **Status:** Implemented
-> **Implementation:** `src/adapters/vaicom/` (protocol, state, recipients, events)
+> **Implementation:** `crates/kiki-dcs/src/vaicom/` (protocol, state, recipients, events)
 > **Priority:** HIGH
-> **Component:** src/adapters/vaicom, src/runtime/mod.rs, contracts/
+> **Component:** crates/kiki-dcs/src/vaicom, crates/kiki-runtime/src/mod.rs, contracts/
 
 ## Problem
 
@@ -24,7 +24,7 @@ Today, these are parsed but not surfaced as a unified state for the agent, and u
 
 ## State chunks (1-11)
 
-We parse these in `src/adapters/vaicom/chunks.rs` and assemble into `VaicomState` in `src/adapters/vaicom/state.rs`.
+We parse these in `crates/kiki-dcs/src/vaicom/chunks.rs` and assemble into `VaicomState` in `crates/kiki-dcs/src/vaicom/state.rs`.
 
 High value fields:
 
@@ -47,7 +47,7 @@ These should be modeled as `event` frames and also update `status` and the comms
 
 Port `44111` emits JSON messages. The relay logic lives in `RadioCommandDialogsPanel.lua`, not the export script. The relay address defaults to `127.0.0.1` but can be overridden via the `plugins.VAICOM.VAICOMClientIP` DCS option.
 
-We parse these into `RadioEvent` (`src/adapters/vaicom/protocol.rs`).
+We parse these into `RadioEvent` (`crates/kiki-dcs/src/vaicom/protocol.rs`).
 
 ### Payload Types
 

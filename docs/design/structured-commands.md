@@ -387,7 +387,7 @@ universal modes: after `DispatchedStructured` identifies the intent, the orchest
 may initiate a parameter grammar swap if the resolved intent has a `parameter_grammar`.
 
 The `RecipientClass` enum and `RecognitionOutcome` types are defined in
-[`src/core/speech/mod.rs`](../../crates/kiki-speech/src/lib.rs).
+[`crates/kiki-core/src/speech/mod.rs`](../../crates/kiki-speech/src/lib.rs).
 The `IntentCatalog` is defined in
 [`crates/kiki-core/src/intents/catalog.rs`](../../crates/kiki-core/src/intents/catalog.rs).
 

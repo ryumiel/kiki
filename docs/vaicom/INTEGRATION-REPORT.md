@@ -1,20 +1,20 @@
 # VAICOM Integration Report
 
-Comprehensive technical report covering naval-aviation-core's VAICOM PRO integration implementation, protocol analysis, and lessons learned.
+Comprehensive technical report covering kiki-core's VAICOM PRO integration implementation, protocol analysis, and lessons learned.
 
 ## Executive Summary
 
-**Project**: Jarvis - Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
+**Project**: Kiki - Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
 **Integration Status**: Production-ready (95 unit tests passing, live testing verified)
 **Last Updated**: January 2026
 
-naval-aviation-core **replaces** the VAICOM Pro Application, communicating directly with DCS World via VAICOM's Lua scripts. This approach eliminates the dependency on VoiceAttack while leveraging VAICOM's robust protocol for comm automation.
+kiki-core **replaces** the VAICOM Pro Application, communicating directly with DCS World via VAICOM's Lua scripts. This approach eliminates the dependency on VoiceAttack while leveraging VAICOM's robust protocol for comm automation.
 
 ```
 ┌─────────────────────┐     UDP (33491/33492/44111)     ┌─────────────────┐
-│  naval-aviation-core │◄──────────────────────────────►│    DCS World    │
-│   (replaces VAICOM   │                                │  (VAICOM Lua    │
-│    Pro Application)  │                                │   scripts)      │
+│      kiki-core      │◄──────────────────────────────►│    DCS World    │
+│   (replaces VAICOM  │                                │  (VAICOM Lua    │
+│    Pro Application) │                                │   scripts)      │
 └─────────────────────┘                                 └─────────────────┘
 ```
 
@@ -36,11 +36,11 @@ Original plan was a custom TCP Lua hook on port 44100. VAICOM PRO was chosen bec
 
 ### Integration Model
 
-naval-aviation-core acts as a drop-in replacement for the VAICOM Pro Application:
+kiki-core acts as a drop-in replacement for the VAICOM Pro Application:
 
 1. **VAICOM Pro App must NOT run** — Both apps bind the same UDP ports
 2. **VAICOM Lua scripts required** — Install via vaicom-patcher or VAICOM Pro installer
-3. **naval-aviation-core binds ports** — 33491 (send), 33492 (receive state), 44111 (receive events)
+3. **kiki-core binds ports** — 33491 (send), 33492 (receive state), 44111 (receive events)
 
 ### Port Architecture
 
@@ -63,7 +63,7 @@ Internal DCS relay:
 ### Module Structure
 
 ```
-src/adapters/vaicom/
+crates/kiki-dcs/src/vaicom/
 ├── mod.rs              # Public API exports
 ├── protocol.rs         # VaicomCommand enum, StateChunk struct
 ├── chunks.rs           # Typed payloads for chunks 1-12 (chunk 12 reserved; state assembly uses 1-11)
@@ -131,7 +131,7 @@ pub enum CommResult {
 ### Public API
 
 ```rust
-use naval_aviation_core::vaicom::{
+use kiki_core::vaicom::{
     VaicomClient,           // Send commands to DCS
     VaicomStateListener,    // Receive state from DCS
     VaicomEventListener,    // Receive radio events
@@ -222,7 +222,7 @@ Triggers DCS to broadcast current state:
 ```json
 {
   "type": "mission.player.requestupdate",
-  "client": "JARVIS"
+  "client": "KIKI"
 }
 ```
 
@@ -240,7 +240,7 @@ Executes a comm intent (e.g., request refuel from tanker):
   "selectrecipient": "Arco1-1",
   "insert": false,
   "parameters": [],
-  "client": "JARVIS"
+  "client": "KIKI"
 }
 ```
 
@@ -256,7 +256,7 @@ Controls cockpit devices (radio tuning, switches):
   "value": 1.0,
   "extsequence": [],
   "devsequence": [],
-  "client": "JARVIS"
+  "client": "KIKI"
 }
 ```
 
@@ -264,9 +264,9 @@ Controls cockpit devices (radio tuning, switches):
 
 ## Intent Mapping
 
-The `intents.rs` module maps Jarvis comm intents to VAICOM commands:
+The `intents.rs` module maps Kiki comm intents to VAICOM commands:
 
-| Jarvis Intent | VAICOM Command ID | VAICOM DCS ID | Recipient Category |
+| Kiki Intent | VAICOM Command ID | VAICOM DCS ID | Recipient Category |
 |---------------|-------------------|---------------|-------------------|
 | `COMMS.TANKER_REQUEST_REFUEL` | 109 | Same | Tanker |
 | `COMMS.AWACS_REQUEST_BOGEY_DOPE` | 201 | Same | AWACS |
@@ -290,7 +290,7 @@ Before executing a comm intent, the system validates:
 ### Unit Tests (95 passing)
 
 ```powershell
-cargo test -p naval-aviation-core vaicom --features scenario-yaml
+cargo test -p kiki-core vaicom --features scenario-yaml
 ```
 
 Test coverage:
@@ -305,7 +305,7 @@ Test coverage:
 ### Live Test Harness
 
 ```powershell
-cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- \
+cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test -- \
   --batch --timeout-ms 15000 \
   --expect tests/scenarios/vaicom-live-arco11.yaml
 ```
@@ -456,7 +456,7 @@ Select-String -Path "C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Scripts\
 ### Quick Test
 
 ```powershell
-cargo run -p jarvis-utils --features scenario-yaml --bin vaicom-live-test -- \
+cargo run -p kiki-tools --features scenario-yaml --bin vaicom-live-test -- \
   --batch --timeout-ms 5000
 ```
 
@@ -474,7 +474,7 @@ Expected output:
 
 ## Known Limitations
 
-1. **Single client only** — naval-aviation-core must be the only VAICOM client (no VAICOM Pro App)
+1. **Single client only** — kiki-core must be the only VAICOM client (no VAICOM Pro App)
 2. **Mission required** — State chunks only broadcast when in a DCS mission
 3. **Cockpit required** — Player must be in aircraft cockpit for full state
 4. **F-14 RIO state** — Chunk 11 (RIO/Jester) only populated in F-14 Tomcat

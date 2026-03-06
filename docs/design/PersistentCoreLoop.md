@@ -1,9 +1,9 @@
 # Design: Persistent Core Loop
 
 > **Status:** Implemented
-> **Implementation:** `src/runtime/mod.rs` (tokio async runtime)
+> **Implementation:** `crates/kiki-runtime/src/mod.rs` (tokio async runtime)
 > **Priority:** HIGH
-> **Component:** src/cli/main.rs, src/runtime/mod.rs
+> **Component:** crates/kiki-tools/src/cli/main.rs, crates/kiki-runtime/src/mod.rs
 
 ## Problem
 

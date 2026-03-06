@@ -6,10 +6,10 @@
 
 ## Installation
 
-The tool is built as part of the `jarvis-utils` package:
+The tool is built as part of the `kiki-tools` package:
 
 ```bash
-cargo build -p jarvis-utils --bin dcs-backup --release
+cargo build -p kiki-tools --bin dcs-backup --release
 ```
 
 Binary location: `target/release/dcs-backup` (or `target/debug/dcs-backup` for debug builds)
@@ -203,9 +203,9 @@ dcs-backup backup [OPTIONS]
 
 **Default Backup Location:**
 By default, backups are stored in `<app-data>/dcs-backups/` where `<app-data>` is determined by the [App Data Directories](../getting-started.md#app-data-directories) resolution chain:
-- Development mode (`JARVIS_DEV=1`): `.jarvis-dev/dcs-backups/`
-- Installed mode: `%APPDATA%\Jarvis\dcs-backups/` (Windows) or `$XDG_DATA_HOME/jarvis/dcs-backups/` (Unix)
-- Custom location: `$JARVIS_DATA_DIR/dcs-backups/` (if `JARVIS_DATA_DIR` is set)
+- Development mode (`KIKI_DEV=1`): `.kiki-dev/dcs-backups/`
+- Installed mode: `%APPDATA%\Kiki\dcs-backups/` (Windows) or `$XDG_DATA_HOME/kiki/dcs-backups/` (Unix)
+- Custom location: `$KIKI_DATA_DIR/dcs-backups/` (if `KIKI_DATA_DIR` is set)
 
 **Examples:**
 
@@ -505,7 +505,7 @@ dcs-backup --dcs-root "C:\Path\To\DCS" --saved-games "C:\Path\To\Saved Games\DCS
 dcs-backup --backup-dir ./.dcs-backups backup
 
 # Production: User AppData
-dcs-backup --backup-dir "%LOCALAPPDATA%/Jarvis/dcs-backups" backup
+dcs-backup --backup-dir "%LOCALAPPDATA%/Kiki/dcs-backups" backup
 ```
 
 ### Scripting / Automation

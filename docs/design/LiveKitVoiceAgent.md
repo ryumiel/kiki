@@ -1,9 +1,9 @@
 # Design: LiveKit Voice Agent with xAI Grok
 
 > **Status:** Stub / Planned
-> **Implementation:** `agent-service/src/livekit/` (xAI Grok Realtime integration)
+> **Implementation:** `rio/src/livekit/` (xAI Grok Realtime integration)
 > **Priority:** HIGH
-> **Component:** agent-service/src/livekit/
+> **Component:** rio/src/livekit/
 
 ## Problem
 
@@ -122,7 +122,7 @@ const sessionConfig = {
 ### XaiRealtimeClient
 
 ```typescript
-// agent-service/src/livekit/xai-realtime.ts
+// rio/src/livekit/xai-realtime.ts
 
 import WebSocket from 'ws';
 

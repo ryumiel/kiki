@@ -1,7 +1,7 @@
 # UI Reorganization Design Document
 
 ## Overview
-The Jarvis Launcher UI has been reorganized to improve usability, scalability, and maintainability. The previous single-page layout with multiple panels has been replaced with a sidebar-based navigation system, dividing the application into distinct, focused views.
+The Kiki Desktop UI has been reorganized to improve usability, scalability, and maintainability. The previous single-page layout with multiple panels has been replaced with a sidebar-based navigation system, dividing the application into distinct, focused views.
 
 ## Goals
 1. **Improve Usability**: Group related features into logical sections to reduce cognitive load.
@@ -22,7 +22,7 @@ A new sidebar component (`Sidebar.tsx`) has been introduced to handle navigation
 ### 2. View Components
 The monolithic `App.tsx` has been refactored, extracting its contents into dedicated view components located in `src/components/views/`:
 - `DashboardView.tsx`: Displays service status, DCS integration status, and quick actions.
-- `TranscriptView.tsx`: Renders the Jarvis Message Log.
+- `TranscriptView.tsx`: Renders the Kiki Message Log.
 - `TelemetryView.tsx`: Provides access to the Core State Inspector and raw state data.
 - `SettingsView.tsx`: A tabbed interface for managing various configuration categories (General, VR Overlay, Audio Devices, PTT Bindings).
 
@@ -32,7 +32,7 @@ The main application layout now utilizes CSS Grid to manage the sidebar and main
 ## Component Structure
 
 ```
-launcher/src/
+desktop/src/
 ├── App.tsx                 # Main application shell, manages state and routing
 ├── components/
 │   ├── Sidebar.tsx         # Navigation sidebar

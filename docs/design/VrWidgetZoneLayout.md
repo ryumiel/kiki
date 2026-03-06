@@ -1,9 +1,9 @@
 # Design: VR Widget Zone Layout
 
 > **Status:** Implemented
-> **Implementation:** `vr-compositor/src/zone_layout.rs`, `vr-compositor/src/theme.rs`
+> **Implementation:** `kiki-kiki-vr-compositor/src/zone_layout.rs`, `kiki-kiki-vr-compositor/src/theme.rs`
 > **Priority:** HIGH
-> **Component:** `vr-compositor/src/layout.rs`, `jarvis-vr/src/vr_bridge.rs`, `launcher/`
+> **Component:** `kiki-kiki-vr-compositor/src/layout.rs`, `kiki-vr/src/vr_bridge.rs`, `desktop/`
 
 ## Problem
 
@@ -52,7 +52,7 @@ Users can override specific colors and font sizes in `settings.json`.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                    Jarvis Launcher (Rust Core)                   │
+│                    Kiki Desktop (Rust Core)                      │
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                  │
 │  settings.json ◀──▶  ConfigRegistry  ◀──▶  Launcher UI (React)   │
@@ -69,7 +69,7 @@ Users can override specific colors and font sizes in `settings.json`.
 │           └─────────────────┬─────────────────┘                  │
 │                             │                                    │
 │                             ▼                                    │
-│                      vr-compositor (Atlas)                       │
+│                      kiki-vr-compositor (Atlas)                       │
 │                             │                                    │
 │                             ▼                                    │
 │                      Shared Memory (SHM)                         │
@@ -87,6 +87,7 @@ The configuration is stored in the `vr` section of `settings.json`.
 - `BottomLeft`, `BottomCenter`, `BottomRight`
 
 ### ZoneConfig (Struct)
+
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `anchor` | `AnchorZone` | (Varies) | The 3x3 grid position |
@@ -122,7 +123,7 @@ For full field definitions and types, see [contracts/vr-overlay-shmem.schema.jso
     - Group active widgets by their assigned `AnchorZone`.
     - For each zone, calculate the `height_m` for each widget based on its stack position and stacking direction.
     - Map `AnchorZone` to `yaw_rad` based on `safe_zone_deg`.
-5. **Atlas Rendering**: `vr-compositor` renders each widget text into the bitmap atlas using `StyleConfig`.
+5. **Atlas Rendering**: `kiki-vr-compositor` renders each widget text into the bitmap atlas using `StyleConfig`.
 6. **SHM Publication**: Updated `LayoutDescriptor` and `AtlasSlot` are written to triple-buffered shared memory.
 
 ## Key Decisions
@@ -137,7 +138,7 @@ For full field definitions and types, see [contracts/vr-overlay-shmem.schema.jso
 ## Constraints
 
 - **Protocol Stability**: No changes allowed to `protocol.rs` or `protocol.h`. Must work with existing OpenXR layer binary.
-- **Dependency Isolation**: `vr-compositor` MUST NOT depend on `naval-aviation-core`.
+- **Dependency Isolation**: `kiki-vr-compositor` MUST NOT depend on `kiki-core`.
 - **Performance**: Atlas re-render + SHM write must complete within <16ms (60fps) to avoid stuttering in the overlay, though the VR scene itself is decoupled.
 - **No Interaction**: Overlays remain non-interactive (no mouse/gaze clicking).
 
@@ -196,12 +197,12 @@ The "VR Overlay" settings tab will feature:
     - **Width / Height**: Sliders (meters)
 
 4. **Actions**:
-    - **Launch Preview**: Opens the `vr-compositor` preview window (SHM consumer mode, requires live VrBridge).
+    - **Launch Preview**: Opens the `kiki-vr-compositor` preview window (SHM consumer mode, requires live VrBridge).
     - **Preview Config**: Previews saved settings with realistic mock content via a separate SHM segment (`--config-preview`).
     - **Save Changes**: Persists to `settings.json`.
 
 ## Verification Plan
 
-- [ ] `cargo test -p vr-compositor` passes with new layout logic.
+- [ ] `cargo test -p kiki-vr-compositor` passes with new layout logic.
 - [ ] `node scripts/validate-doc-paths.mjs` reports zero broken links.
 - [ ] Manual verification via `preview` binary showing 3x3 anchor placement.
