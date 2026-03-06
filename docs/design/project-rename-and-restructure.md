@@ -521,17 +521,22 @@ Each crate extraction is atomic: move files, create `Cargo.toml`, wire dependenc
 > - Verification: `cargo clippy --workspace --all-targets -- -D warnings` clean, 548 cargo tests pass (0 failures, excluding `kiki-elevated-helper` which requires Windows admin elevation), `tsc --noEmit` clean, vitest 188/188 pass.
 
 ### Phase 4: Validation
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] `cargo test --workspace`
-- [ ] `cd desktop && npx tsc --noEmit`
-- [ ] `cd desktop && npx vitest run`
-- [ ] `cd desktop && npx playwright test --config e2e/playwright.config.ts`
-- [ ] `node scripts/validate-doc-ports.mjs`
-- [ ] `node scripts/validate-doc-paths.mjs`
-- [ ] `node scripts/validate-vosk-grammar.mjs`
-- [ ] IPC smoke test: `powershell scripts/run-ipc-smoke.ps1`
-- [ ] Contract validation: `cd rio && npm run validate:contracts`
-- [ ] Manual smoke test: `cargo tauri dev`
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] `cargo test --workspace`
+- [x] `cd desktop && npx tsc --noEmit`
+- [x] `cd desktop && npx vitest run`
+- [x] `cd desktop && npx playwright test --config e2e/playwright.config.ts`
+- [x] `node scripts/validate-doc-ports.mjs`
+- [x] `node scripts/validate-doc-paths.mjs`
+- [x] `node scripts/validate-vosk-grammar.mjs`
+- [x] IPC smoke test: `powershell scripts/run-ipc-smoke.ps1`
+- [x] Contract validation: `cd rio && npm run validate:contracts`
+- [x] Manual smoke test: `cargo tauri dev`
+
+> **Phase 4 Notes:**
+> - Found and fixed 5 runtime regressions from phases 2-3: stale `naval-aviation-core` in scripts (6 refs / 5 files), stale `agent-service` in Rust runtime (wiring.rs, process.rs), wrong SFX path depth in audio/mod.rs, missing `"tauri"` script in desktop/package.json, Playwright global-setup using npm instead of cargo for Tauri launch.
+> - `kiki-elevated-helper` excluded from `cargo test --workspace` (requires Windows admin elevation, has no unit tests — compilation verified by clippy).
+> - Verification: clippy clean, 544 cargo tests (0 failures), tsc clean, vitest 188/188, playwright 53/53, IPC smoke pass, doc-ports 86/86, doc-paths 704/704, vosk-grammar 1391/1391, contracts 4/4.
 
 ---
 
