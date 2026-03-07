@@ -45,7 +45,7 @@ pub fn run_replay_test(harness: &mut ReplayHarness, data: &[u8])
 ### Extracting Telemetry
 
 ```rust
-use naval_aviation_core::adapters::dcs_bios::F14Telemetry;
+use kiki_dcs::dcs_bios::F14Telemetry;
 
 // memory is a 64KB buffer maintained by DcsBiosParser
 let telemetry = F14Telemetry::extract_from_memory(&memory);
@@ -59,14 +59,19 @@ if let Some(ias) = telemetry.to_indicated_airspeed_kts() {
 
 See [architecture.md](architecture.md) for design decisions, address validation logic, and memory management.
 
+## Supporting Docs
+
+- [f14-gauge-reading.md](f14-gauge-reading.md) — F-14 gauge denormalization notes, calibration guidance, and the proposed LUT model
+- [testing-infrastructure.md](testing-infrastructure.md) — upstream DCS-BIOS test harness notes and mock exporter guidance
+
 ## Testing
 
 Run dcs-bios module tests:
 ```bash
-cargo test dcs_bios
+cargo test -p kiki-dcs dcs_bios
 ```
 
 Validate catalog against runtime JSON:
 ```bash
-cargo test runtime_json_tests
+cargo test -p kiki-dcs runtime_json_tests
 ```

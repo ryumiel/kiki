@@ -1,6 +1,6 @@
 # F-14 Gauge Reading via DCS-BIOS
 
-How Jarvis extracts real-world instrument values from DCS-BIOS's normalized gauge data.
+How Kiki extracts real-world instrument values from DCS-BIOS's normalized gauge data.
 
 ## The Problem
 
@@ -11,7 +11,7 @@ DCS cockpit argument (float, {0..1} or {-1..1})
   → defineFloat() in F-14.lua
   → linear map to u16 (0–65535)
   → UDP multicast frame
-  → Jarvis extract_normalized() → 0.0–1.0 float
+    → Kiki extract_normalized() → 0.0–1.0 float
 ```
 
 The 0.0–1.0 float represents where the **needle sits on the dial face**, not a proportional engineering value. Real F-14 dials have non-linear scales — markings are compressed or expanded across the arc. There is no reverse function in DCS-BIOS.
@@ -34,9 +34,9 @@ Notes:
 For `{0,1}` limits: `u16 = floor(dcs_arg × 65535)`.
 For `{-1,1}` limits: `dcs_arg = 0.0` maps to `u16 ≈ 32767` (because the half-step `32767.5` is floored). Treat the midpoint as approximate due to quantization.
 
-Jarvis reverses this to `normalized = raw_u16 / max_value` in `AddressDef::extract_normalized()` ([crates/kiki-dcs/src/dcs_bios/telemetry.rs](../../crates/kiki-dcs/src/dcs_bios/telemetry.rs)).
+Kiki reverses this to `normalized = raw_u16 / max_value` in `AddressDef::extract_normalized()` ([telemetry.rs](telemetry.rs)).
 
-## Current State in Jarvis
+## Current State in Kiki
 
 ### Already producing real values
 
@@ -325,7 +325,7 @@ Limits: `{0, 1}`. The F-14B cabin pressure altitude gauge reads 0–50,000 feet 
 To build accurate LUTs for non-linear gauges:
 
 1. **In DCS F-14B mission**: set up a controlled flight scenario (stable flight, known conditions).
-2. **Read the DCS-BIOS normalized values** via Jarvis trace / WebSocket while simultaneously noting what the in-cockpit gauge reads visually.
+2. **Read the DCS-BIOS normalized values** via Kiki trace / WebSocket while simultaneously noting what the in-cockpit gauge reads visually.
 3. **Record calibration pairs**: `(x, y)` at 8–15 points per gauge, focusing on inflection points and tick marks.
     - For `{0,1}` controls, use `x = normalized`.
     - For `{-1,1}` controls, use `x = signed = normalized × 2 - 1` (so the LUT is expressed in the gauge's signed needle domain).
@@ -413,7 +413,7 @@ Proposed structure (illustrative; subject to adjustment once we formalize a sche
 
 **Domain rules**
 
-- `normalized_0_1`: input `x` is the Jarvis `extract_normalized()` output (0.0–1.0).
+- `normalized_0_1`: input `x` is the Kiki `extract_normalized()` output (0.0–1.0).
 - `signed_-1_1`: input `x` is `signed = normalized × 2 - 1`.
 
 **Interpolation rules (intended)**
@@ -493,7 +493,7 @@ These need special handling — `extract_normalized()` returns `0.0–1.0` even 
 
 ## Related Files
 
-- [crates/kiki-dcs/src/dcs_bios/telemetry.rs](../../crates/kiki-dcs/src/dcs_bios/telemetry.rs) — current telemetry extraction
-- [contracts/f14-catalog.json](../../contracts/f14-catalog.json) — full DCS-BIOS control catalog
-- [third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua](../../third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua) — F-14 module definitions
-- [third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/Module.lua](../../third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/Module.lua) — `defineFloat` / `valueConvert` / `build_gauge_from_arguments`
+- [telemetry.rs](telemetry.rs) — current telemetry extraction
+- [contracts/f14-catalog.json](../../../../contracts/f14-catalog.json) — full DCS-BIOS control catalog
+- [third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua](../../../../third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua) — F-14 module definitions
+- [third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/Module.lua](../../../../third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/Module.lua) — `defineFloat` / `valueConvert` / `build_gauge_from_arguments`

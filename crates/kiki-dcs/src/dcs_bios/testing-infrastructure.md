@@ -1,7 +1,7 @@
 
 # DCS-BIOS Testing Infrastructure (Mock DCS)
 
-This document summarizes what DCS-BIOS already provides for testing, what it mocks, and how we can leverage it to test Jarvis without running a real DCS mission.
+This document summarizes what DCS-BIOS already provides for testing, what it mocks, and how we can leverage it to test Kiki without running a real DCS mission.
 
 ## What upstream DCS-BIOS already has
 
@@ -38,9 +38,7 @@ The repository includes a standalone reference file that stubs out 25+ DCS Expor
 This file defines stubs for `LoGetModelTime()`, `LoGetSelfData()`, `GetDevice()`, `list_indication()`, `LoGetIndicatedAirSpeed()`, `LoGetAccelerationUnits()`, `LoGetADIPitchBankYaw()`, `LoGetSnares()`, `LoGetEngineInfo()`, `LoGetMechInfo()`, `LoGetAltitudeAboveSeaLevel()`, `LoGetMachNumber()`, and many more.
 
 > **Important:** This file is **not automatically loaded** by either `LocalCompile.lua` or `TestSuite.lua`. Each unit test defines its own mock functions inline (e.g., `StateMachineTest.lua` defines its own `LoGetSelfData()`, `GetDevice()`, and `LoGetModelTime()` at lines 22–39). `DCS_API_mocks.lua` serves as a reference catalog of the DCS API surface and can be used as a starting point for custom mock exporters.
-
 > **Note:** The default `LoGetSelfData()` stub returns `Name = "Test"`, not a real aircraft name. A mock exporter must override this with a valid aircraft name (e.g., `"F-14B"`).
-
 > **Note:** The `CockpitDevice` class in `DCS_API_mocks.lua` does **not** define `update_arguments()`, which is called by `BIOSStateMachine:step()`. A custom mock exporter must add this method.
 
 Important nuance: for a *running* export loop, `LoGetModelTime()` must advance; otherwise the state machine will rate-limit and stop emitting frames. The state machine enforces ~30 Hz via `next_step_time = curTime + 0.033` and a byte budget of `max_bytes_per_second = 11000`. Upstream's state-machine unit test demonstrates this by incrementing a `model_time` variable by `0.01` per call:
@@ -80,22 +78,22 @@ Upstream provides the export entrypoints (`LuaExportStart`, `LuaExportAfterNextF
 
 But their compile/test harnesses typically avoid real networking.
 
-If we want a true “mock DCS Lua server” that emits DCS-BIOS frames over UDP multicast for Jarvis to ingest, we need to run `BIOS.lua` with a *real* `socket` implementation (LuaSocket), not the mock.
+If we want a true “mock DCS Lua server” that emits DCS-BIOS frames over UDP multicast for Kiki to ingest, we need to run `BIOS.lua` with a *real* `socket` implementation (LuaSocket), not the mock.
 
-## How Jarvis consumes DCS-BIOS
+## How Kiki consumes DCS-BIOS
 
-Jarvis listens for DCS-BIOS multicast UDP frames on:
+Kiki listens for DCS-BIOS multicast UDP frames on:
 
 - Multicast: `239.255.50.10`
 - UDP port: `5010`
 
 These constants are defined in:
 
-- `src/adapters/dcs_bios/mod.rs`
+- [mod.rs](mod.rs)
 
 We also have a built-in capture utility:
 
-- CLI `trace` command in `src/cli/main.rs` (records UDP multicast traffic to JSON)
+- CLI `trace` command in [crates/kiki-tools/src/cli/main.rs](../../../kiki-tools/src/cli/main.rs) (records UDP multicast traffic to JSON)
 
 ## Proposed approach: run DCS-BIOS BIOS.lua as a “mock exporter”
 
@@ -105,12 +103,12 @@ Goal: drive DCS-BIOS’s real export loop (state machine + module hooks) in a he
 
 1. Lua 5.1.x (upstream uses 5.1.5 in CI).
 2. LuaSocket available so `require("socket")` resolves to the real LuaSocket module.
-	- Note: `BIOS.lua` appends `;.\\LuaSocket\\?.lua` to `package.path` and `;.\\LuaSocket\\?.dll` to `package.cpath`, so one practical layout is to place LuaSocket under a local `LuaSocket/` folder in the working directory used to launch Lua.
+   - Note: `BIOS.lua` appends `;.\\LuaSocket\\?.lua` to `package.path` and `;.\\LuaSocket\\?.dll` to `package.cpath`, so one practical layout is to place LuaSocket under a local `LuaSocket/` folder in the working directory used to launch Lua.
 3. Minimal DCS API stubs that are *dynamic* enough to keep the loop alive:
-	- `LoGetModelTime()` must monotonically increase (increment by `~0.033` per tick for real-time).
-	- `LoGetSelfData()` must return an aircraft name that maps to a loaded module. The DCS-BIOS F-14 module is named `"F-14"` internally, but the **aircraft names** matched by `LoGetSelfData().Name` are `"F-14B"`, `"F-14A-135-GR"`, and `"F-14A-135-GR-Early"`.
-	- `GetDevice(0)` must return an object with `update_arguments()` and `get_argument_value(id)`. Note: upstream's `DCS_API_mocks.lua` does **not** include `update_arguments()` — use the `MockDevice` from `test/controls/MockDevice.lua` as a template instead.
-	- `LoIsOwnshipExportAllowed()` should return `true`.
+   - `LoGetModelTime()` must monotonically increase (increment by `~0.033` per tick for real-time).
+   - `LoGetSelfData()` must return an aircraft name that maps to a loaded module. The DCS-BIOS F-14 module is named `"F-14"` internally, but the **aircraft names** matched by `LoGetSelfData().Name` are `"F-14B"`, `"F-14A-135-GR"`, and `"F-14A-135-GR-Early"`.
+   - `GetDevice(0)` must return an object with `update_arguments()` and `get_argument_value(id)`. Note: upstream's `DCS_API_mocks.lua` does **not** include `update_arguments()` — use the `MockDevice` from `test/controls/MockDevice.lua` as a template instead.
+   - `LoIsOwnshipExportAllowed()` should return `true`.
 
 ### Minimal loop structure (conceptual)
 
@@ -123,17 +121,17 @@ In a standalone Lua script (run with CWD = `third_party/dcs-bios`):
 5. Loop at ~30Hz and call `LuaExportAfterNextFrame()` (and optionally `LuaExportBeforeNextFrame()` if you need input processing).
 6. Call `LuaExportStop()` on exit.
 
-### Why this matches Jarvis
+### Why this matches Kiki
 
 DCS-BIOS’s default config already sends to the expected multicast group/port:
 
 - `third_party/dcs-bios/Scripts/DCS-BIOS/BIOSConfig.lua` (`239.255.50.10:5010`)
 
-So a BIOS.lua-driven exporter should produce packets directly consumable by Jarvis’s UDP listener.
+So a BIOS.lua-driven exporter should produce packets directly consumable by Kiki's UDP listener.
 ### Caveat: TCP server also starts
 
 `BIOSConfig.lua` also configures a TCP server on port `7778`. When running `BIOS.lua` with real LuaSocket, it will attempt to bind this TCP port as well. Either ensure port 7778 is available, or modify a local copy of `BIOSConfig.lua` with `tcp_config = {}` to disable it.
-## Validation workflow (Jarvis side)
+## Validation workflow (Kiki side)
 
 Use the CLI trace tool to confirm we’re receiving packets:
 
@@ -142,7 +140,7 @@ Use the CLI trace tool to confirm we’re receiving packets:
 
 The trace implementation and output format are in:
 
-- `src/cli/standalone.rs` (`run_trace`)
+- [crates/kiki-tools/src/cli/standalone.rs](../../../kiki-tools/src/cli/standalone.rs) (`run_trace`)
 
 After capturing, the resulting JSON can be replayed using the CLI `replay` command (same entrypoint file).
 

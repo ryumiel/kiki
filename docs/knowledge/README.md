@@ -5,6 +5,8 @@ learnings, common pitfalls, and stable patterns confirmed across multiple sessio
 
 These notes complement the canonical docs in `docs/arch/`, `docs/ipc/`, `docs/adr/`, and `contracts/`. They are supporting references, not the source of truth for architecture, contracts, or accepted decisions.
 
+This bucket is specifically for Kiki-authored supporting knowledge. Upstream or vendor reference material lives in [docs/references/README.md](../references/README.md) so we do not mix repo-authored analysis with external reference snapshots.
+
 ## Topic Docs
 
 | Doc | What it covers |
@@ -28,6 +30,7 @@ These notes complement the canonical docs in `docs/arch/`, `docs/ipc/`, `docs/ad
 - [Architecture Overview](../arch/overview.md)
 - [Getting Started](../getting-started.md)
 - [VAICOM Integration](../vaicom/README.md)
+- [External References](../references/README.md)
 - [Core-Agent IPC](../ipc/core-agent.md)
 - [VR Overlay SHM](../ipc/vr-overlay-shmem.md)
 - [Roadmap](../roadmap/README.md)

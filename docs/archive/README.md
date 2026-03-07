@@ -32,5 +32,6 @@ The runtime may still use TCP `44100` as an optional telemetry/events feed (Core
 
 | Document | Description |
 |----------|-------------|
+| [Project Rename & Workspace Restructure](project-rename-and-restructure.md) | Historical workspace rename and crate-split migration plan preserved after the transition completed. |
 | [VR Overlay](VROverlay.md) | SteamVR/OpenVR overlay research — superseded by OpenXR API layer (`openxr-layer/`) |
 | [VAICOM and DCS-BIOS Bug Fix Plan](vaicom-dcsbios-bugfix.md) | Compressed archive summary with link to full historical artifact |

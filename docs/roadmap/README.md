@@ -108,8 +108,8 @@ Three bugs discovered during live DCS testing, all fixed:
 VR-first UX improvement across desktop launcher and VR overlay. Architecture and tech debt
 prioritized over features. See [`ux-overhaul.md`](ux-overhaul.md) for the full roadmap.
 
-Design analysis: [`../design/ux-improvement-report.md`](../design/ux-improvement-report.md),
-[`../design/ux-improvement-report-addendum.md`](../design/ux-improvement-report-addendum.md)
+Source analyses: [`ux-improvement-report.md`](ux-improvement-report.md),
+[`ux-improvement-report-addendum.md`](ux-improvement-report-addendum.md)
 
 **Phase summary:**
 - **Phase 0 — Correctness Fixes** *(complete)*: Fixed dashboard status bug, hid broken style overrides UI, removed dead Preview Config button, added channel drop logging, added three-state status pills (waiting/ok/error)

@@ -86,6 +86,7 @@ Your repository **should** have:
 
 Your repository **may** have:
 
+- `docs/references/` — external/vendor reference material that is useful locally but is not repo-owned truth
 - `/.context/` — tightly scoped deep dives for tricky logic
 - per-module breadcrumb docs — for major modules only
 - `INDEX.json` or similar — only if generated from `MAP.md`
@@ -300,7 +301,26 @@ Your repository **may** have:
 
 ---
 
-### 5.12 Per-module docs (breadcrumb docs)
+### 5.12 `docs/references/` (optional external/vendor references)
+
+**Purpose:** Keep upstream or vendor reference material in one clearly non-canonical place.
+
+**Use for:**
+
+- external API references copied into the repo for convenience
+- vendor integration notes or protocol references that are not owned by the repo
+- upstream documentation snapshots kept to support local development
+
+**Rules:**
+
+- This bucket is optional and never canonical for repo behavior.
+- Keep repo-authored analysis, architecture implications, and operating guidance in owned docs such as `docs/arch/`, `docs/ipc/`, `docs/roadmap/`, `docs/knowledge/`, or module docs rather than mixing them here.
+- Do not let this bucket become a shadow architecture or shadow specs tree.
+- Prefer small, clearly labeled references over dumping unrelated vendor docs.
+
+---
+
+### 5.13 Per-module docs (breadcrumb docs)
 
 **Purpose:** Keep local knowledge close to the module.
 
@@ -331,7 +351,7 @@ A module has enough complexity that a reader cannot answer the following from co
 
 ---
 
-### 5.13 `/.context/` (optional deep dives)
+### 5.14 `/.context/` (optional deep dives)
 
 **Purpose:** Pull-on-demand explanation for hard, narrow topics.
 
@@ -380,6 +400,8 @@ Use this routing table when deciding where to put documentation:
 - “What structural debt is known?” → `docs/tech-debt/`
 - “What are the stable team/repo rules?” → `docs/guidelines/`
 - “How does the external harness relate to this repo?” → `docs/harness/`
+- “Where is upstream/vendor reference material that is not repo-owned truth?” → `docs/references/` (if present)
+- “Where does repo-authored analysis about an external system belong?” → owned docs, `docs/knowledge/`, or module docs, not `docs/references/`
 - “How does this module work locally?” → module docs
 - “Why is this one tricky thing the way it is?” → `/.context/`
 

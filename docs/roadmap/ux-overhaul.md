@@ -3,8 +3,8 @@
 > **Date:** 2026-03-05
 > **Status:** In Progress (Phases 0, 1A, 1B, 2, 3, 4, 5.1 complete)
 > **Target:** VR-first experience; architecture before features
-> **Source:** [ux-improvement-report.md](../design/ux-improvement-report.md),
-> [ux-improvement-report-addendum.md](../design/ux-improvement-report-addendum.md)
+> **Source:** [ux-improvement-report.md](ux-improvement-report.md),
+> [ux-improvement-report-addendum.md](ux-improvement-report-addendum.md)
 > **Reviewed by:** Architect (APPROVE WITH CHANGES), Critic (APPROVE WITH CHANGES)
 
 ## Guiding Principles
@@ -566,8 +566,8 @@ These are good ideas from the review that are not on this roadmap:
 
 ## Reference Documents
 
-- [UX Improvement Report](../design/ux-improvement-report.md) — original analysis
-- [UX Improvement Report Addendum](../design/ux-improvement-report-addendum.md) — UX + architecture review
+- [UX Improvement Report](ux-improvement-report.md) — original analysis
+- [UX Improvement Report Addendum](ux-improvement-report-addendum.md) — UX + architecture review
 - [UI Pipeline Implementation Plan](ui-pipeline/implementation-plan.md) — prior UI work (Phases 1-4, complete)
 - [VR Widget Zone Layout](../design/vr-widget-zone-layout.md) — zone grid and theme design
 - [ADR-007: Intent Routing and Radio Gating](../adr/adr-007-intent-routing-radio-gating.md) — flight phase filtering and routing rules

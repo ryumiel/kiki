@@ -1,27 +1,72 @@
 # Initial Gardening Inventory
 
-**Status:** Initial pass completed for root navigation and canonical doc buckets on 2026-03-07. Follow-up filename normalization, runtime breadcrumb updates, durable-decision promotions, initial `.context` cleanup, the first design-to-architecture promotions, the borderline `.context` review, and the first major-module breadcrumb coverage pass under `crates/` were also applied on 2026-03-07. A narrow AFDS 5.12 follow-up on 2026-03-07 kept `crates/kiki-api` and `crates/kiki-tools` at README-only crate breadcrumbs, with crate-level architecture and tests docs still deferred. A supporting-doc follow-up on 2026-03-07 renamed the knowledge hub to `docs/knowledge/README.md` and recorded file-level keep versus deferred-refresh decisions across the knowledge bucket. A targeted stale-path refresh pass on 2026-03-07 updated the remaining knowledge docs to current `crates/`, `desktop/`, and `scripts/dcs/` paths. A launcher-guidance cleanup follow-up on 2026-03-07 disbanded `docs/launcher/`, deleted the stale `docs/jarvis-launcher.md` shim, and moved the legacy monolith into `docs/archive/`.
+**Status:** The initial AFDS gardening pass and the follow-up cleanups listed here, including the focused second-pass supporting-bucket classification work, were completed on 2026-03-07.
 
-**Purpose:** Capture the target structure, the first round of document classification, and the cleanup that is intentionally deferred after the initial AFDS migration pass.
+## Purpose
+
+This inventory records:
+
+- the target documentation structure after the initial AFDS migration pass
+- the first-pass classification decisions for active and legacy docs
+- the focused second-pass classification decisions for supporting and mixed-responsibility doc buckets
+- follow-up cleanup already completed on the same date
+- cleanup intentionally deferred for later gardening
+
+## At a Glance
+
+### Completed on 2026-03-07
+
+- root navigation cleanup and canonical bucket setup
+- filename normalization across active design docs
+- runtime breadcrumb updates and the first major-module breadcrumb pass under `crates/`
+- durable-decision promotions into `docs/adr/`
+- initial `.context` cleanup, rename, and borderline-topic review
+- supporting-doc follow-up for `docs/knowledge/README.md`
+- focused second-pass classification of supporting and mixed-responsibility doc buckets
+- stale-path refreshes across the remaining knowledge docs
+- launcher-guidance cleanup, including archive moves and deletion of the stale launcher shim
+
+### Still intentionally deferred
+
+- a generated secondary index, unless a concrete machine-readable consumer appears
+- crate-level `architecture.md` and `tests/README.md` docs for `crates/kiki-api` and `crates/kiki-tools`
 
 ## Target Structure
 
+### Root entry points
+
 - root: `AGENTS.md`, `MAP.md`, `README.md`
+
+### Canonical documentation buckets
+
 - `docs/arch/` for system architecture and boundaries
 - `docs/adr/` for accepted decisions
 - `docs/ipc/` for protocol narratives and examples
 - `docs/specs/` for domain and feature behavior
-- `docs/design/` for feature design docs and implementation notes
 - `docs/guidelines/` for stable repo guidance
 - `docs/roadmap/` for milestone-level direction
 - `docs/tech-debt/` for structural debt
 - `docs/harness/` for external orchestration assumptions
 - `docs/archive/` for historical docs
 - `contracts/` for authoritative interfaces
+
+### Supporting and active working buckets
+
+- `docs/design/` for active feature design docs and implementation notes
+- `docs/knowledge/` for Kiki-authored supporting knowledge and field notes
+- `docs/references/` for upstream or vendor reference material that is useful locally but is not Kiki-owned truth
+- `docs/vaicom/` for Kiki-owned VAICOM integration docs at that live boundary
+
+### Local and optional deep-dive docs
+
 - `.context/` for narrowly scoped deep dives
 - module-local `README.md`, `architecture.md`, and tests breadcrumbs under major crates when complexity justifies them
 
 ## Classified Documents
+
+The tables below preserve the same inventory decisions as the original pass, but are grouped by area for easier scanning.
+
+### Root Navigation and Shared Discovery Docs
 
 | Path / bucket | Current role | Action | Destination | Notes |
 |---------------|--------------|--------|-------------|-------|
@@ -30,6 +75,11 @@
 | `docs/README.md` | Docs-area hub | Rewrite and keep | `docs/README.md` | Now points to canonical buckets instead of acting as a second root index. |
 | `docs/jarvis-launcher.md` | Legacy launcher navigation shim | Delete | deleted | Removed because the product name is stale and the file only duplicated navigation now owned by `desktop/README.md` plus canonical docs. |
 | `docs/launcher/` | Secondary launcher docs bucket | Merge + delete | `desktop/README.md` + `crates/kiki-desktop/src/README.md` + `crates/kiki-runtime/README.md` + `docs/getting-started.md` + `docs/ipc/launcher-agent-audio.md` | Disbanded because the bucket duplicated module-local ownership and cross-linked existing canonical runbook and troubleshooting docs instead of owning unique durable truth. |
+
+### Architecture, ADR, and Design-Bucket Decisions
+
+| Path / bucket | Current role | Action | Destination | Notes |
+|---------------|--------------|--------|-------------|-------|
 | `docs/arch/overview.md` | System architecture | Keep | `docs/arch/overview.md` | Remains the canonical system-shape document. |
 | `docs/arch/agent-service-boundary.md` | Architecture boundary | Keep | `docs/arch/agent-service-boundary.md` | Remains the canonical Core vs Agent split. |
 | `docs/arch/adr-005-headless-core-mode.md` | ADR stored in the wrong bucket | Move | `docs/adr/adr-005-headless-core-mode.md` | Accepted decision. |
@@ -41,18 +91,48 @@
 | `docs/design/persistent-core-loop.md` | Runtime loop sketch mixing stable architecture with implementation plan | Merge | `docs/arch/overview.md` | Persistent runtime lifecycle now lives in the canonical overview; stale implementation-step content was removed from the active design set. |
 | `docs/design/unified-dcs-data-plane.md` | Stable source-reconciliation and state-publication architecture | Move | `docs/arch/unified-dcs-data-plane.md` | Promoted because it defines durable system shape, publication surfaces, and reconciliation invariants rather than feature-local implementation detail. |
 | `docs/design/agent-context-frames.md` | Agent-facing slice of the Core state boundary | Merge | `docs/arch/agent-service-boundary.md` | Agent state-consumption rules now live with the canonical Core-versus-Agent boundary doc. |
+
+### Knowledge Bucket Decisions
+
+| Path / bucket | Current role | Action | Destination | Notes |
+|---------------|--------------|--------|-------------|-------|
 | `docs/knowledge/README.md` | Supporting knowledge hub | Rename + keep | `docs/knowledge/README.md` | Renamed from `COMMON.md` so the folder has a conventional entry doc while remaining a supporting-reference bucket rather than a canonical source of truth. |
 | `docs/knowledge/audio-and-ptt.md` | Audio and PTT implementation learnings | Keep | in place | Keep as a supporting reference for mixer, binary audio, and PTT race-condition pitfalls; canonical ownership remains in `docs/arch/`, `docs/ipc/`, and `docs/design/`. |
 | `docs/knowledge/jester-rio.md` | Jester execution and routing learnings | Keep | in place | Keep as a supporting reference for device-ID routing, wheel sequences, and matcher heuristics; durable intent-routing policy remains in `docs/adr/adr-007-intent-routing-radio-gating.md` and `docs/vaicom/`. |
 | `docs/knowledge/launcher-and-toolchain.md` | Desktop shell, settings, and toolchain learnings | Keep | in place | Refreshed stale crate and frontend paths; keep as one supporting reference because launcher/runtime behavior, settings flow, and validation workflow still move together during local setup and troubleshooting. |
 | `docs/knowledge/vaicom-and-dcs.md` | VAICOM, DCS-BIOS, and Lua integration learnings | Keep | in place | Refreshed stale pre-crate paths and legacy file names; keep as a supporting reference for field-proven integration pitfalls alongside the canonical VAICOM and data-plane docs. |
 | `docs/knowledge/vr-system.md` | VR overlay implementation learnings | Keep | in place | Refreshed stale crate and frontend path references; keep as a supporting reference for SHM, atlas, preview, and OpenXR failure modes. |
+| `docs/vaicom/README.md` | Kiki-owned VAICOM integration boundary doc | Keep | in place | Keep as owned integration truth rather than classifying it as vendor or upstream reference material. |
+
+### Second-Pass Supporting Bucket and Design-Outlier Follow-Up
+
+| Path / bucket | Current role | Action | Destination | Notes |
+|---------------|--------------|--------|-------------|-------|
+| `docs/references/` | Explicit external-reference bucket | Add and keep | `docs/references/` | Added as the optional supporting bucket for upstream or vendor material that is useful locally but is not Kiki-owned truth. |
+| `docs/dcs-references/` | Topic bucket holding external reference material | Dissolve | `docs/references/Sim_ControlAPI.md` | Replaced by the explicit external-reference bucket; the redundant HTML snapshot was deleted. |
+| `docs/references/Sim_ControlAPI.md` | DCS Simulation Control API reference | Move + keep | `docs/references/Sim_ControlAPI.md` | Kept as vendor or external reference material rather than Kiki-authored analysis. |
+| `docs/dcs-bios/` | Orphan topic bucket mixing Kiki-authored DCS-BIOS analysis | Dissolve | module-local docs under `crates/kiki-dcs/src/dcs_bios/` | Re-homed by ownership into the DCS-BIOS adapter docs instead of preserving a topical bucket. |
+| `docs/dcs-bios/testing-infrastructure.md` | Kiki-authored DCS-BIOS adapter testing note | Move | `crates/kiki-dcs/src/dcs_bios/testing-infrastructure.md` | Kept close to the adapter module because it documents module-specific mock exporter and harness behavior. |
+| `docs/dcs-bios/f14-gauge-reading.md` | Kiki-authored F-14 telemetry denormalization note | Move | `crates/kiki-dcs/src/dcs_bios/f14-gauge-reading.md` | Kept with the DCS-BIOS module because it directly informs telemetry extraction and calibration work. |
+| `docs/design/project-rename-and-restructure.md` | Historical migration plan | Move + archive | `docs/archive/project-rename-and-restructure.md` | Archived because it records a completed workspace rename and crate-split migration rather than active implementation design. |
+| `docs/design/ux-improvement-report.md` | UX analysis feeding an active roadmap | Move | `docs/roadmap/ux-improvement-report.md` | Re-homed with roadmap source material because it now acts as milestone input rather than active implementation design. |
+| `docs/design/ux-improvement-report-addendum.md` | Companion UX and architecture review feeding an active roadmap | Move | `docs/roadmap/ux-improvement-report-addendum.md` | Re-homed alongside the UX roadmap and source analysis it informs. |
+
+### `.context` and Archive Decisions
+
+| Path / bucket | Current role | Action | Destination | Notes |
+|---------------|--------------|--------|-------------|-------|
 | `.context/` | Focused deep dives | Keep | `.context/` | README now lists only narrow deep dives; shallow checklist and grading summaries were merged into `docs/specs/`, and the speech latency note was tightened and renamed. |
 | `.context/checklist-state-machine.md` | Shallow checklist summary overlapping active specs | Merge + delete | `docs/specs/comms-intents/checklists.md` | Kept only stable checklist behavior boundaries and removed stale prose duplication. |
 | `.context/voice-grading.md` | Shallow grading summary overlapping shared comms conventions | Merge + delete | `docs/specs/comms-intents/README.md` | Moved durable phrasing and grading guidance into the active comms spec set. |
 | `.context/latency-pipeline-research.md` | Narrow latency deep dive with research-in-progress naming | Rename + trim | `.context/speech-latency-instrumentation.md` | Kept in `.context` because it is still a tricky cross-crate implementation topic, but removed stale framing and updated the crate paths. |
 | `docs/archive/unified-dcs-data-plane-postmortem.md` | Historical execution postmortem | Move + archive | `docs/archive/unified-dcs-data-plane-postmortem.md` | Archived out of `.context/` because it records a specific implementation run rather than a narrow technical topic. |
 | `docs/archive/jarvis-launcher-legacy-full.md` | Historical monolithic launcher reference | Move + archive | `docs/archive/jarvis-launcher-legacy-full.md` | Archived when the active launcher bucket was disbanded and launcher guidance moved into module-local docs plus canonical runbooks. |
+
+### Module-Local Breadcrumb Decisions
+
+| Path / bucket | Current role | Action | Destination | Notes |
+|---------------|--------------|--------|-------------|-------|
 | major module docs under `crates/*/src/` | Local ownership docs | Keep | in place | Module docs remain close to code. |
 | `crates/kiki-runtime/README.md` | Runtime crate entry doc | Add and keep | `crates/kiki-runtime/README.md` | Added because `kiki-runtime` is a shared runtime boundary for desktop and headless modes. |
 | `crates/kiki-runtime/architecture.md` | Runtime crate-local topology and stage-order doc | Add and keep | `crates/kiki-runtime/architecture.md` | Added because `kiki-runtime` owns multi-stage startup, reusable runtime services, and non-obvious desktop versus headless boundaries. |
@@ -78,3 +158,7 @@
 - live reference updates after ADR moves
 - replacement of stale `DOCUMENTATION.md` links
 - doc path validation after the reorganization
+- focused supporting-bucket reclassification into `docs/references/`, `docs/roadmap/`, `docs/archive/`, and `crates/kiki-dcs/src/dcs_bios/`
+- doc path validation after the second-pass moves
+- doc port validation after the second-pass moves
+- markdown lint via the same `markdownlint-cli2` invocation used by `scripts/hooks/pre-commit`

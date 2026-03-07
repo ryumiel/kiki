@@ -37,7 +37,9 @@
 - Where is VAICOM integration documented? → [docs/vaicom/README.md](docs/vaicom/README.md)
 - Where is the milestone roadmap? → [docs/roadmap/README.md](docs/roadmap/README.md)
 - Where is archived historical planning? → [docs/archive/README.md](docs/archive/README.md)
-- Where are DCS reference docs? → [docs/dcs-references/](docs/dcs-references/)
+- Where are external or vendor reference docs? → [docs/references/README.md](docs/references/README.md)
+- Where is the DCS Sim Control API reference? → [docs/references/Sim_ControlAPI.md](docs/references/Sim_ControlAPI.md)
+- Where is the historical project rename and restructure plan? → [docs/archive/project-rename-and-restructure.md](docs/archive/project-rename-and-restructure.md)
 - Where are CLI tool docs? → [docs/tools/dcs-backup-cli.md](docs/tools/dcs-backup-cli.md)
 
 ## Major Modules
@@ -50,6 +52,8 @@
 - Where is the VR runtime wrapper documented? → [crates/kiki-vr/README.md](crates/kiki-vr/README.md)
 - Where is the desktop frontend documented? → [desktop/README.md](desktop/README.md)
 - Where is the DCS-BIOS adapter documented? → [crates/kiki-dcs/src/dcs_bios/README.md](crates/kiki-dcs/src/dcs_bios/README.md)
+- Where is F-14 gauge denormalization guidance for DCS-BIOS telemetry? → [crates/kiki-dcs/src/dcs_bios/f14-gauge-reading.md](crates/kiki-dcs/src/dcs_bios/f14-gauge-reading.md)
+- Where is DCS-BIOS mock exporter and testing guidance? → [crates/kiki-dcs/src/dcs_bios/testing-infrastructure.md](crates/kiki-dcs/src/dcs_bios/testing-infrastructure.md)
 - Where is the DCS Lua adapter documented? → [crates/kiki-dcs/src/dcs_lua/README.md](crates/kiki-dcs/src/dcs_lua/README.md)
 - Where is the VR compositor documented? → [crates/kiki-vr-compositor/README.md](crates/kiki-vr-compositor/README.md)
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
@@ -61,5 +65,6 @@
 - Where are focused deep dives for tricky topics? → [.context/README.md](.context/README.md)
 - Where are feature design docs and implementation notes? → [docs/design/](docs/design/)
 - Where is integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
+- Where are external reference materials collected? → [docs/references/README.md](docs/references/README.md)
 
 
