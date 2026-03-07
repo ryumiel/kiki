@@ -124,7 +124,7 @@ The bridge does **not** connect at startup. Instead:
 - If agent service is not running, graceful error: "audio bridge will connect on PTT press"
 - Reconnection is transparent to user
 
-**Why**: Agent service may not be ready at launcher startup. Lazy connect decouples launcher from agent readiness.
+**Why**: Agent service may not be ready at desktop-app startup. Lazy connect decouples the desktop app from agent readiness.
 
 ### 3. Two-Stage Grammar Swap
 

@@ -114,6 +114,8 @@ For Vosk vocabulary constraints, OOV workarounds, phonetic substitutes, ICAO num
 ## Related
 
 - **Architecture**: [Speech Architecture](./architecture.md)
+- **Audio ingest, backpressure, VAD, timeout, and fixture guidance**: [Speech Audio Pipeline](./audio-pipeline.md)
+- **Dynamic radio grammar and numbered callsigns**: [Radio Session Grammar](./radio-session-grammar.md)
 - **Recognizer Deep Dive**: [Vosk Intent Recognizer](./vosk-intent-recognizer.md)
 - **Recipient addressing, structured parsing, and health gate**: [Speech Architecture](./architecture.md)
 - **Vosk vocabulary and grammar authoring**: [Intent Definitions README](../../intent_definitions/README.md)

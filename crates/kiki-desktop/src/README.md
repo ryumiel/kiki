@@ -8,7 +8,7 @@ Responsibilities:
 - Tauri window and system tray lifecycle
 - Audio device management (input/output)
 - PTT event loop and voice pipeline orchestration
-- Process management (agent service launcher)
+- Process management (agent service supervision)
 - VR overlay integration (Windows)
 - Settings persistence (audio levels, PTT bindings)
 
@@ -161,6 +161,6 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 
 - [`kiki-runtime/src/bridge/`](../../kiki-runtime/src/bridge/) (bridge implementation)
 - [`kiki-runtime/src/ptt/`](../../kiki-runtime/src/ptt/) (PTT implementation)
-- [launcher-and-toolchain.md](launcher-and-toolchain.md)
+- [desktop-settings-and-toolchain.md](desktop-settings-and-toolchain.md)
 - [Speech Pipeline](../../kiki-speech/README.md)
 - [Architecture Overview](../../docs/arch/overview.md)

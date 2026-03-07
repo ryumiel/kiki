@@ -49,7 +49,7 @@ Every PR should answer:
 - **New structural debt discovered?**
   - Update `docs/tech-debt/`.
 - **New tricky logic introduced?**
-  - Add a focused deep-dive note in `.context/` and link it from the primary documentation.
+  - Add or update the owning module doc or canonical architecture/IPC/spec doc, then link it from the primary documentation if discoverability would otherwise suffer.
 - **Harness boundary changed?**
   - Update `docs/harness/` to reflect any external orchestration or harness-assumption changes.
 

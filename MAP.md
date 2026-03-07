@@ -31,7 +31,7 @@
 
 - Where are the authoritative schemas? → [contracts/](contracts/)
 - How do the Core and Agent communicate? → [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
-- How does launcher-to-agent audio streaming work? → [docs/ipc/launcher-agent-audio.md](docs/ipc/launcher-agent-audio.md)
+- How does desktop-to-agent audio streaming work? → [docs/ipc/desktop-agent-audio.md](docs/ipc/desktop-agent-audio.md)
 - Where is the VAICOM <-> DCS UDP transport documented? → [docs/ipc/vaicom-dcs-udp.md](docs/ipc/vaicom-dcs-udp.md)
 - How does VR shared memory IPC work? → [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md)
 - Where is the unified world-model contract? → [contracts/unified-state.schema.json](contracts/unified-state.schema.json)
@@ -77,7 +77,8 @@
 ## Supporting References
 
 - Where is the docs hub? → [docs/README.md](docs/README.md)
-- Where are remaining legacy deep dives pending reclassification? → [.context/README.md](.context/README.md)
+- Where is the speech audio pipeline deep dive? → [crates/kiki-speech/audio-pipeline.md](crates/kiki-speech/audio-pipeline.md)
+- Where is the radio-session grammar deep dive? → [crates/kiki-speech/radio-session-grammar.md](crates/kiki-speech/radio-session-grammar.md)
 - Where are remaining legacy transitional docs pending removal? → [docs/design/README.md](docs/design/README.md)
 - Where is the Jester execution architecture documented? → [crates/kiki-dcs/src/vaicom/jester/architecture.md](crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - Where is the archived Jester deep-integration history? → [docs/archive/jester-deep-integration.md](docs/archive/jester-deep-integration.md)
@@ -87,9 +88,12 @@
 - Where is the intent routing and radio gating historical appendix? → [docs/archive/intent-routing-and-radio-gating-appendix.md](docs/archive/intent-routing-and-radio-gating-appendix.md)
 - Where is the audio and PTT architecture note? → [docs/arch/audio-and-ptt.md](docs/arch/audio-and-ptt.md)
 - Where is the speech and audio pipeline historical review? → [docs/archive/intent-audio-pipeline.md](docs/archive/intent-audio-pipeline.md)
-- Where is the audio backpressure model? → [.context/audio-backpressure.md](.context/audio-backpressure.md)
+- Where is the audio backpressure model? → [crates/kiki-speech/audio-pipeline.md](crates/kiki-speech/audio-pipeline.md)
+- Where are VAD thresholds and speech timeout semantics documented? → [crates/kiki-speech/audio-pipeline.md](crates/kiki-speech/audio-pipeline.md)
+- Where are numbered callsign and radio-session grammar rules documented? → [crates/kiki-speech/radio-session-grammar.md](crates/kiki-speech/radio-session-grammar.md)
+- Where is routing-category mapping documented? → [crates/kiki-core/src/intents/README.md](crates/kiki-core/src/intents/README.md)
 - Where is the audio mixer implementation note? → [crates/kiki-runtime/audio-mixer.md](crates/kiki-runtime/audio-mixer.md)
-- Where is the launcher, settings, and toolchain note? → [crates/kiki-desktop/src/launcher-and-toolchain.md](crates/kiki-desktop/src/launcher-and-toolchain.md)
+- Where is the desktop app, settings, and toolchain note? → [crates/kiki-desktop/src/desktop-settings-and-toolchain.md](crates/kiki-desktop/src/desktop-settings-and-toolchain.md)
 - Where is the Vosk recognizer design note? → [crates/kiki-speech/vosk-intent-recognizer.md](crates/kiki-speech/vosk-intent-recognizer.md)
 - Where is the VR system architecture note? → [docs/arch/vr-system.md](docs/arch/vr-system.md)
 - Where is the VR widget zone layout note? → [crates/kiki-vr/vr-widget-zone-layout.md](crates/kiki-vr/vr-widget-zone-layout.md)

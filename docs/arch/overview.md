@@ -16,10 +16,10 @@ Kiki-authored external-system integration notes are indexed from
 The system follows a **Library + wrappers architecture** with a separate AI orchestration service:
 
 1. **Unified Core Library** (`crates/`) - Authoritative local logic handling DCS telemetry, context management, rule evaluation, and tool execution. It is wrapped by the Tauri app in `crates/kiki-desktop/src/`, the runtime-backed CLI and ops tools in `crates/kiki-tools/src/cli/main.rs` and `crates/kiki-tools/src/bin/`, and the headless runtime in `crates/kiki-headless/`.
-2. **Platform Services** (`crates/kiki-runtime/`) - Runtime services (audio, PTT, speech wiring, bridge, settings, supervisor) extracted from the launcher. Compiles without Tauri. Used by both the launcher and headless binary.
+2. **Platform Services** (`crates/kiki-runtime/`) - Runtime services (audio, PTT, speech wiring, bridge, settings, supervisor) factored out of the desktop shell. Compiles without Tauri. Used by both the desktop app and headless binary.
 3. **Agent Service** (`rio/`) - Node/TypeScript service handling voice agent, intent recognition, and AI orchestration.
 
-On Windows, the `kiki-vr` crate provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread. It receives overlay payloads from the Core via the launcher, renders them to an atlas using `kiki-vr-compositor`, and publishes the result to named shared memory for the OpenXR API layer (`openxr-layer/`).
+On Windows, the `kiki-vr` crate provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread. It receives overlay payloads from the Core via the desktop app, renders them to an atlas using `kiki-vr-compositor`, and publishes the result to named shared memory for the OpenXR API layer (`openxr-layer/`).
 
 ### Crate Roles & Responsibilities
 
@@ -80,9 +80,9 @@ Key invariant: `kiki-core` never depends on `kiki-runtime`. See [ADR-005](../adr
 │    (Realtime Voice)         │
 └─────────────────────────────┘
 
-Audio Streaming: WS:8080 (PTT-gated audio from Launcher to Agent)
+Audio Streaming: WS:8080 (PTT-gated audio from Desktop to Agent)
 
-VR Overlay (Windows): Core → Launcher → kiki-vr → SHM Local\\KikiVROverlay → openxr-layer
+VR Overlay (Windows): Core → Desktop App → kiki-vr → SHM Local\\KikiVROverlay → openxr-layer
 Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md).
 ```
 
@@ -231,14 +231,14 @@ Dispatch to intent execution or fallback handling
 Key design decisions:
 - **Vosk-first for all channels**: All PTT TX slots (TX1/TX2 Radio, TX3 ICS, TX4 System+Agent) route through local Vosk recognition. ICS resolves with Crew grammar, System+Agent with System grammar. Agent Service is an optional fallback, not required for intent recognition.
 - **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the speech actor; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
-- **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The launcher never imports backend types directly — this eliminates the layer violation.
+- **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The desktop shell never imports backend types directly — this eliminates the layer violation.
 - **SpeechHandle actor** (`speech/actor.rs`): Owns live PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.
 - **Authoritative timeout terminal signaling** (`crates/kiki-speech/src/actor.rs` → `crates/kiki-runtime/src/ptt/event_loop.rs`): When session timeout auto-finalizes, the actor publishes a terminal timeout event (`session_id`, cause, in-process monotonic timestamp). The PTT loop consumes this as the authoritative boundary for immediate timeout overlay/SFX feedback and exactly-once timeout classification.
 - **Configurable speech session timeout** (`crates/kiki-runtime/src/settings.rs`, `crates/kiki-runtime/src/wiring.rs`): Session timeout is settings-backed (`speech_session_timeout_secs`) with default `20`, min `5`, max `120`, applied during `SpeechHandle` construction.
 - **Dynamic radio session grammar** (`speech/radio_session.rs`): For radio contexts, core builds per-session structured grammar variants (`<message>`, `<recipient> <message>`, `<recipient> <sender> <message>`) and starts recognition via structured session API. The `build_radio_session_start_config()` orchestrator is decomposed into private helpers (`build_recipient_prefixes`, `build_sender_prefixes`, `build_class_grammar_phrases`, `build_require_explicit_recipient`). All addressing policy evaluation (template resolution, explicit-recipient requirements, sender-prefix filtering) is delegated to methods on `AddressingPolicy` in `speech/addressing_policy.rs` — `radio_session.rs` never pattern-matches on policy fields directly.
-- **Numbered callsign normalization** (`speech/callsign.rs`): Callsign parsing is centralized into `base_token + numeric_suffix` with shared helpers for grammar expansion and parser suffix consumption. ICAO/plain variants (for example, `tree/three`, `fife/five`, `niner/nine`) are normalized consistently. **Canonical suffix format**: Suffix comparisons use digits-only canonicalization so DCS variants like `uzi21`, `uzi 21`, and `uzi 2-1` match. **Risk note**: This intentionally treats `"2-1"` and `"21"` as equivalent; execution uses `payload.recipient` (real on-frequency callsign). See [.context/callsign-numbered-prefix-normalization.md](../../.context/callsign-numbered-prefix-normalization.md).
+- **Numbered callsign normalization** (`speech/callsign.rs`): Callsign parsing is centralized into `base_token + numeric_suffix` with shared helpers for grammar expansion and parser suffix consumption. ICAO/plain variants (for example, `tree/three`, `fife/five`, `niner/nine`) are normalized consistently. **Canonical suffix format**: Suffix comparisons use digits-only canonicalization so DCS variants like `uzi21`, `uzi 21`, and `uzi 2-1` match. **Risk note**: This intentionally treats `"2-1"` and `"21"` as equivalent; execution uses `payload.recipient` (real on-frequency callsign). See [../../crates/kiki-speech/radio-session-grammar.md](../../crates/kiki-speech/radio-session-grammar.md).
 - **Grammar/parser split for prefixes** (`speech/radio_session.rs`): Grammar prefixes include bounded numbered variants derived from the current radio context; parser-known prefixes remain base tokens and resolver tokens to avoid over-broad parsing.
-- **Shared structured payload assembly** (`speech/structured_payload.rs`): Core and launcher use one builder so `payload.recipient` remains the exact recipient callsign while `recipient_class` is carried separately. Ambiguous recipient matches are flagged for safe fallback.
+- **Shared structured payload assembly** (`speech/structured_payload.rs`): Core and the desktop app use one builder so `payload.recipient` remains the exact recipient callsign while `recipient_class` is carried separately. Ambiguous recipient matches are flagged for safe fallback.
 - **Ambiguity-safe recipient handling** (`crates/kiki-api/src/world_model/types.rs`): Radio context tracks `recipients_on_frequency`; when more than one recipient matches, structured recognition requires explicit recipient token (no silent `.first()` targeting).
 - **RecognitionOrchestrator** (`speech/orchestrator.rs`): Owns backend interaction logic/state machine (partial polling + grammar swap) in actor-owned execution context.
 - **CommandParser** (`speech/command_parser.rs`): Parses structured utterances (e.g., "set altimeter two niner niner two") into command slots for universal mode operations.
@@ -246,7 +246,7 @@ Key design decisions:
 - **RadioContext** (`crates/kiki-api/src/world_model/types.rs`): Struct containing current radio state, frequency mappings, and recipient resolution context. The `resolve_radio_context()` method computes the active context from WorldModel state.
 
 Implementation note:
-- Numbered recipient/sender forms such as `arco one one` and `colt one` are supported in dynamic radio sessions. See [.context/callsign-numbered-prefix-normalization.md](../../.context/callsign-numbered-prefix-normalization.md) for normalization and disambiguation details.
+- Numbered recipient/sender forms such as `arco one one` and `colt one` are supported in dynamic radio sessions. See [../../crates/kiki-speech/radio-session-grammar.md](../../crates/kiki-speech/radio-session-grammar.md) for normalization and disambiguation details.
 
 For universal-mode details, see [Speech Module Architecture](../../crates/kiki-speech/architecture.md).
 
@@ -258,7 +258,7 @@ On Windows, the Core produces overlay events (`OverlayPayload`) which are render
 CoreRuntime (Overlay::emit)
      │
      ▼ broadcast::channel(64)
-Launcher (overlay subscriber)
+Desktop App (overlay subscriber)
      │
      ▼ VrOverlayHandle::send() — bounded sync_channel(64)
 Dedicated VR Thread (kiki-vr)
@@ -289,12 +289,12 @@ See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for z
 - **Unified DCS Data Plane**: See [unified-dcs-data-plane.md](unified-dcs-data-plane.md) for Core-owned source reconciliation, state snapshotting, and SSE stream semantics.
 - **VR Overlay Shared Memory**: See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md) for the atlas + layout shared memory protocol.
 - **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, `/v1/command`, `/v1/stream` (SSE), `/v1/transcripts`, and `/v1/briefing` endpoints. See `crates/kiki-api/src/server.rs`.
-- **Audio Streaming**: See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for PTT-gated audio streaming with channel context.
+- **Audio Streaming**: See [Desktop -> Agent Audio](../ipc/desktop-agent-audio.md) for PTT-gated audio streaming with channel context.
 - **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). Notable new contracts include [Unified State](../../contracts/unified-state.schema.json), [Stream Frame](../../contracts/stream-frame.schema.json), [Transcripts Response](../../contracts/transcripts-response.schema.json), and [Briefing Response](../../contracts/briefing-response.schema.json). **Do not restate schema fields here.**
 - **VAICOM Adapter**: Module entry and local ownership docs are in [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
 - **Agent Service Boundary**: See [agent-service-boundary.md](agent-service-boundary.md) for the contract between Core and Agent Service (rio).
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
-- **Audio WebSocket Port**: The Launcher streams audio to the Agent Service on port `8080`.
+- **Audio WebSocket Port**: The desktop app streams audio to the Agent Service on port `8080`.
 
 ---
 

@@ -1,10 +1,10 @@
-# Launcher -> Agent Audio Streaming
+# Desktop -> Agent Audio Streaming
 
 ## Purpose
 
-The Launcher streams PTT-gated audio from the pilot's microphone to the Agent Service for voice recognition. Each audio message includes channel context (radio, frequency, recipient) sourced from the `WorldModel` so the AI can tailor its responses to the communication context.
+Kiki Desktop streams PTT-gated audio from the pilot's microphone to the Agent Service for voice recognition. Each audio message includes channel context (radio, frequency, recipient) sourced from the `WorldModel` so the AI can tailor its responses to the communication context.
 
-This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). The Launcher connects directly to the Agent Service's audio server.
+This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). Kiki Desktop connects directly to the Agent Service's audio server.
 
 ## Contract(s)
 
@@ -19,7 +19,7 @@ This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). Th
 |-----------|-------|
 | Protocol | WebSocket (JSON + Binary) |
 | Endpoint | `ws://localhost:8080/audio` |
-| Direction | Launcher → Agent Service |
+| Direction | Desktop -> Agent Service |
 | Trigger | PTT joystick button press |
 
 ## Message Format
@@ -58,7 +58,7 @@ All subsequent audio chunks (including pre-roll) are sent as binary frames.
 
 ### PttChannelContext
 
-The `PttChannelContext` is constructed by the Launcher by querying the `WorldModel`. While the fields remain compatible with the previous VAICOM-direct implementation, the `WorldModel` now serves as the authoritative source, integrating both cockpit telemetry and communication state.
+The `PttChannelContext` is constructed by the desktop app by querying the `WorldModel`. While the fields remain compatible with the previous VAICOM-direct implementation, the `WorldModel` now serves as the authoritative source, integrating both cockpit telemetry and communication state.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -70,7 +70,7 @@ The `PttChannelContext` is constructed by the Launcher by querying the `WorldMod
 
 ## Sequences
 
-### PTT Press → Audio Stream
+### PTT Press -> Audio Stream
 
 ```
 Joystick ──button press──► PttHandler ──PttEvent::Pressed(slot)──► PTT Event Loop
@@ -98,7 +98,6 @@ Joystick ──button press──► PttHandler ──PttEvent::Pressed(slot)─
 
 The `WorldModel` serves as the single source of truth for channel context. When a PTT button is pressed, the system updates the `active_tx` state in the `WorldModel`, which then resolves the appropriate frequency and recipient based on the current cockpit state (DCS-BIOS) and communication library (VAICOM).
 
-
 ### Channel-Aware AI Prompting
 
 The Agent Service uses `PttChannelContext` to build a system prompt for the AI:
@@ -107,12 +106,12 @@ The Agent Service uses `PttChannelContext` to build a system prompt for the AI:
 |-------------|-------------|
 | `Radio` (with recipient) | Respond as the addressed station (e.g., Texaco tanker) |
 | `Ics` | Internal crew communication, casual tone |
-| `SystemAgent` | Direct interaction with Jarvis AI assistant |
+| `SystemAgent` | Direct interaction with the Kiki assistant |
 
 ## Invariants
 
 - **No-Listener Gating**: If `has_listener()` returns false for the resolved channel, audio is NOT streamed. An overlay notification is shown instead.
-- **Lazy Connection**: The Launcher attempts connection to the Agent audio server on first PTT press if not already connected.
+- **Lazy Connection**: The desktop app attempts connection to the Agent audio server on first PTT press if not already connected.
 - **First-Press-Wins**: Only one PTT channel can be active at a time. If a button is already held, subsequent presses are ignored.
 - **Pre-roll**: Audio capture runs continuously with a 500ms ring buffer. On PTT press, the buffer is drained as the first audio chunk to avoid clipping the first syllable.
 - **Single Writer**: Only one task sends frames to the WS. No shared mutex on the socket.
@@ -121,7 +120,7 @@ The Agent Service uses `PttChannelContext` to build a system prompt for the AI:
 ## Related
 
 - [Core-Agent IPC](core-agent.md) — Tool execution and telemetry (port 7200)
-- [Desktop frontend README](../../desktop/README.md) — desktop launcher entry point, runbook links, and troubleshooting pointers
+- [Desktop frontend README](../../desktop/README.md) — desktop app entry point, runbook links, and troubleshooting pointers
 
 ## Concurrency Model
 
@@ -134,7 +133,39 @@ The Context Bridge uses a persistent writer actor pattern to eliminate deadlocks
 - **Session-Based Routing**: Monotonic session IDs ensure stale chunks from previous PTT presses are discarded
 - **Timeout Guards**: 5s per WS send, 10s for connection handshake
 
-See [ptt-audio-concurrency.md](../../.context/ptt-audio-concurrency.md) for detailed concurrency analysis.
+The deadlock this replaces was a shared WebSocket mutex held across `send().await`
+while the sequential PTT loop also needed the same socket to flush the final
+frame. Moving socket ownership into the writer actor removes that lock-sharing
+pattern entirely.
+
+Additional implementation invariants:
+
+- `ActiveTx` updates use a watch channel rather than a world-model write lock,
+  so the PTT loop does not block on state publication.
+- PTT press ordering prioritizes audio capture and preroll before slower context
+  resolution, reducing first-syllable clipping.
+- Session IDs are attached to `Start`, `Chunk`, and `FinalFrame` commands so
+  late audio from an old press is dropped instead of bleeding into a new
+  session.
+
+## Correlation and Latency Signals
+
+The bridge and agent ingest path carry a two-part session key across the
+boundary:
+
+- `session_id` for monotonic per-press identity
+- `ptt_start_ms` for wall-clock correlation from the original press event
+
+Operationally useful log boundaries:
+
+- PTT start receipt at the agent boundary
+- first audio arrival for a session
+- final transcript completion
+- PTT end and total bytes sent
+- response completion from the agent side
+
+These are the lowest-rot places to debug end-to-end audio latency without
+instrumenting every individual chunk send.
 
 ## Failure Modes
 

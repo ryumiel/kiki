@@ -39,7 +39,24 @@
 - Zeroing 64KB at 30Hz would cause flickering in telemetry values that are only updated occasionally.
 - 5-second gap detection (using `Instant::now()`) reliably identifies simulation pauses or crashes.
 
-### 3. Build-Time Catalog Inclusion
+### 3. Address corrections are catalog-driven, not hardcoded
+
+The F-14 telemetry refactor corrected several address assumptions that had
+drifted away from the runtime JSON export. Those corrections now live in the
+catalog generation and validation path rather than in hardcoded extraction
+logic.
+
+| Control ID | Correct address | Mask | Shift |
+|------------|-----------------|------|-------|
+| `EXT_WOW_NOSE` | `0x1478` | `0x0004` | `2` |
+| `EXT_WOW_LEFT` | `0x1478` | `0x0008` | `3` |
+| `EXT_WOW_RIGHT` | `0x1478` | `0x0010` | `4` |
+| `EXT_HOOK` | `0x14B8` | `0x0001` | `0` |
+
+These values are verified against the reference runtime export in
+`test-data/dcs-bios/F-14-runtime.json`.
+
+### 4. Build-Time Catalog Inclusion
 
 **Decision:** Use `include_str!` to embed the catalog JSON into the binary.
 **Rationale:**
@@ -58,4 +75,6 @@
 - **Sync Loss**: If the parser loses synchronization with the 4-byte `0x55` sequence, it drops bytes until the next sync window is found.
 - **Runtime Validation**: `runtime_json_tests.rs` compares the embedded catalog against a known-good DCS-BIOS export (`test-data/dcs-bios/F-14-runtime.json`) to detect regressions in address mapping.
 
-See [.context/dcs-bios-address-validation.md](../../../.context/dcs-bios-address-validation.md) for the specific address corrections made during the refactoring.
+The memory map is intentionally not cleared on each end-of-cycle marker. A
+five-second no-data gap is treated as the reset condition so cockpit state does
+not flicker between partial updates.

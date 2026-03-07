@@ -5,7 +5,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 
 ## Golden Path
 1. **Telemetry ingestion**: DCS-BIOS exports cockpit state over UDP multicast to the Core runtime. See [docs/arch/overview.md](docs/arch/overview.md).
-2. **Voice capture and recognition**: local speech handling and optional agent-side voice services feed recognition and dispatch. See [docs/ipc/launcher-agent-audio.md](docs/ipc/launcher-agent-audio.md) and [docs/arch/agent-service-boundary.md](docs/arch/agent-service-boundary.md).
+2. **Voice capture and recognition**: local speech handling and optional agent-side voice services feed recognition and dispatch. See [docs/ipc/desktop-agent-audio.md](docs/ipc/desktop-agent-audio.md) and [docs/arch/agent-service-boundary.md](docs/arch/agent-service-boundary.md).
 3. **Contract-defined IPC**: the Agent Service sends `tool_request` payloads to the Core over the canonical interfaces in [docs/ipc/core-agent.md](docs/ipc/core-agent.md) and [contracts/](contracts/).
 4. **Intent execution and state updates**: the Core applies rules, executes actions, updates unified state, and emits overlay or UX events. See [docs/arch/overview.md](docs/arch/overview.md) and [contracts/unified-state.schema.json](contracts/unified-state.schema.json).
 5. **Pilot feedback**: desktop UI and Windows VR overlay consumers render results and health feedback. See [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md) and [desktop/README.md](desktop/README.md).
@@ -35,7 +35,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `contracts/` is authoritative for cross-module interfaces; `docs/ipc/` explains sequences and examples.
 - `docs/arch/` owns system shape, `docs/adr/` owns durable decisions, and `docs/tech-debt/` owns known structural debt.
 - `docs/harness/` documents external orchestration assumptions; do not store live plan state in repo docs.
-- `docs/design/`, `docs/archive/`, and `/.context/` are retiring repo-local cleanup buckets; do not add new docs there, and reclassify or delete existing files when touched. New durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, module docs, `docs/knowledge/`, or `docs/harness/` based on ownership. Update [docs/roadmap/README.md](docs/roadmap/README.md) when milestone status changes.
+- `docs/design/` and `docs/archive/` are retiring repo-local cleanup buckets; do not add new docs there, and reclassify or delete existing files when touched. New durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, module docs, `docs/knowledge/`, or `docs/harness/` based on ownership. Update [docs/roadmap/README.md](docs/roadmap/README.md) when milestone status changes.
 - Update `MAP.md` in the same PR when docs or code paths move.
 
 ## Where to find things
@@ -45,13 +45,12 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `contracts/` — authoritative schemas and shared data files
 - `docs/specs/` — domain behavior and intent specifications
 - `docs/knowledge/` — Kiki-authored integration knowledge about external systems we do not own
-- `docs/design/`, `docs/archive/`, and `.context/` — retiring legacy buckets closed to new entries
+- `docs/design/` and `docs/archive/` — retiring legacy buckets closed to new entries
 - `docs/roadmap/` — milestone-level direction
 - `docs/tech-debt/` — active structural debt register
 - `docs/harness/` — external harness boundary and assumptions
 - `docs/guidelines/` — documentation and engineering rules
 - `docs/references/` — external and vendor reference material
-- `.context/` — focused deep dives for tricky topics
 - `crates/*/src/README.md` and `architecture.md` — module-local entry points
 
 ## Index

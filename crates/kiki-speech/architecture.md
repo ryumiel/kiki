@@ -62,7 +62,7 @@ Audio chunks arriving from the microphone pass through an energy-based Voice Act
 
 **All-silence short-circuit:** When every 16 kHz chunk in a session was silent (`total_chunks > 0 && total_silent_chunks == total_chunks`), the orchestrator calls `backend.end_session()` and returns `RecognitionResult::Fallback` without invoking the finalizer.
 
-See [`.context/speech-vad-and-session-timeout.md`](../../.context/speech-vad-and-session-timeout.md) for threshold derivation and tuning methodology.
+See [audio-pipeline.md](audio-pipeline.md) for threshold derivation, backpressure boundaries, latency instrumentation, and tuning methodology.
 
 ## Actor Layer
 
@@ -83,7 +83,7 @@ The speech actor auto-finalizes any recognition session that exceeds the configu
 
 **UI notification:** On timeout, the actor clears the partial transcript channel (`partial_tx.send(None)`) and logs a warning. A `session-timeout` Tauri event emission for UI feedback is planned as a follow-up.
 
-See [`.context/speech-vad-and-session-timeout.md`](../../.context/speech-vad-and-session-timeout.md) for race condition analysis and timeout value rationale.
+See [audio-pipeline.md](audio-pipeline.md) for race-condition analysis and timeout rationale.
 
 ## Speech Health Gate
 
@@ -153,6 +153,10 @@ Grammars are dynamic and context-sensitive:
 4. **Generation**: `GrammarManager` converts phrases into a JSON array for Vosk.
 5. **Enforcement**: Vosk constrains recognition to the provided grammar, significantly improving accuracy for domain-specific terminology.
 
+Dynamic radio-session composition, recipient-prefix filtering, numbered
+callsign normalization, and ambiguity-safe payload assembly are documented in
+[radio-session-grammar.md](radio-session-grammar.md).
+
 ## Fallback Flow
 
 When local recognition is insufficient, the system leverages cloud-based AI:
@@ -218,7 +222,7 @@ section; the earlier design plan is preserved at
 
 **Audio Processing:**
 - `AgentAudioBuffer` — Pure 24 kHz ring buffer (~10 s retention) for fallback audio. 16 kHz audio is received on a separate channel and does not pass through this buffer.
-- `Resampler` — 24 kHz → 16 kHz polyphase FIR decimation (3:2 ratio, 18-tap Kaiser-windowed sinc, β=5, ~−40 dB stopband). Retained as a library utility; production resampling now occurs in the drain thread before audio reaches the speech actor. See [`.context/polyphase-resampler.md`](../../.context/polyphase-resampler.md).
+- `Resampler` — 24 kHz → 16 kHz polyphase FIR decimation (3:2 ratio, 18-tap Kaiser-windowed sinc, β=5, ~−40 dB stopband). Retained as a library utility; production resampling now occurs in the drain thread before audio reaches the speech actor. See [audio-pipeline.md](audio-pipeline.md).
 
 **Grammar & Intent Catalog:**
 - `GrammarManager` — JSON grammar generation from intent definitions

@@ -22,4 +22,4 @@ This plan tracked a coordinated fix wave for:
 ## Evidence and deep detail
 
 - Full original plan: [vaicom-dcsbios-bugfix-full.md](vaicom-dcsbios-bugfix-full.md)
-- Source bug report context: [../../.context/vaicom-dcsbios-bug-report.md](../../.context/vaicom-dcsbios-bug-report.md)
+- Durable integration findings: [../knowledge/vaicom-and-dcs.md](../knowledge/vaicom-and-dcs.md)

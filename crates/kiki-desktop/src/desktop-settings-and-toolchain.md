@@ -1,4 +1,4 @@
-# Launcher, Settings & Toolchain
+# Desktop App, Settings & Toolchain
 
 ## Overview
 
@@ -15,15 +15,15 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
    The frontend lives at `desktop/src/`. References to `launcher/src-tauri/` or `src/ui-desktop/` are stale.
 
 2. **Config registry has 18 keys across five categories.**
-  The authoritative registry is at `crates/kiki-core/src/config_registry.rs`. Three keys carry meaningful
-   defaults (`agent.ws-port` → `"7210"`, `agent.audio-port` → `"8080"`, `core.ws-url` →
+   The authoritative registry is at `crates/kiki-core/src/config_registry.rs`. Three keys carry meaningful
+   defaults (`agent.ws-port` -> `"7210"`, `agent.audio-port` -> `"8080"`, `core.ws-url` ->
    `"ws://127.0.0.1:7200"`). Secrets (`xai.api-key`, `livekit.*`) always get `None` defaults.
    The `ConfigKey` struct holds `default_value: Option<&'static str>` for zero-copy efficiency.
 
 3. **App data uses a 4-tier resolution chain.**
    Implemented in `crates/kiki-core/src/paths.rs` via `AppPaths::resolve()`:
    1. `KIKI_DATA_DIR` env var (custom override)
-   2. `KIKI_DEV=1` env var or executable inside a `target/` tree → dev directory
+   2. `KIKI_DEV=1` env var or executable inside a `target/` tree -> dev directory
    3. Platform fallback: `%APPDATA%/Kiki/` on Windows, `~/.local/share/kiki` on Linux
    4. Errors fall back gracefully with a descriptive message
 
@@ -32,25 +32,25 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
    `Custom(PathBuf)`.
 
 4. **Settings are split: `.env` for API keys, `settings.json` for preferences.**
-  `crates/kiki-core/src/dotenv.rs` handles `.env` read/write with comment preservation. The
-  desktop `save_settings` command in `crates/kiki-desktop/src/settings.rs` calls
-  `AppPaths::resolve().ensure_dirs()` before writing to guarantee all directories exist. The
-  Rust `Settings` struct uses manual `Default` impls for non-zero defaults (e.g., `volume: 1.0`,
-  `enabled: true`).
+   `crates/kiki-core/src/dotenv.rs` handles `.env` read/write with comment preservation. The
+   desktop `save_settings` command in `crates/kiki-desktop/src/settings.rs` calls
+   `AppPaths::resolve().ensure_dirs()` before writing to guarantee all directories exist. The
+   Rust `Settings` struct uses manual `Default` impls for non-zero defaults (e.g., `volume: 1.0`,
+   `enabled: true`).
 
 5. **Tauri commands follow the `State<'_, T>` access pattern.**
    All Tauri commands that access shared state use `State<'_, T>` parameters. Commands are
-  registered in `tauri::generate_handler![]` at `crates/kiki-desktop/src/main.rs`. The
-  `VrOverlayHandle` (for VR preview) is stored in Tauri managed state so the
-  `update_vr_preview` command in `crates/kiki-desktop/src/commands/vr.rs` can reach it without
-  a Core HTTP roundtrip.
+   registered in `tauri::generate_handler![]` at `crates/kiki-desktop/src/main.rs`. The
+   `VrOverlayHandle` (for VR preview) is stored in Tauri managed state so the
+   `update_vr_preview` command in `crates/kiki-desktop/src/commands/vr.rs` can reach it without
+   a Core HTTP roundtrip.
 
 6. **Process supervision uses Windows Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.**
-  `crates/kiki-runtime/src/supervisor/process.rs` implements `ProcessManager`, re-exported to the
-  desktop shell via `crates/kiki-desktop/src/supervisor.rs`. Spawned core and agent processes are
-  assigned to the job immediately after spawn, ensuring they die when the launcher exits.
-  `ProcessManager` manually implements `Send + Sync` (safe due to internal Mutex + managed HANDLE
-  lifetime).
+   `crates/kiki-runtime/src/supervisor/process.rs` implements `ProcessManager`, re-exported to the
+   desktop shell via `crates/kiki-desktop/src/supervisor.rs`. Spawned core and agent processes are
+   assigned to the job immediately after spawn, ensuring they die when the desktop app exits.
+   `ProcessManager` manually implements `Send + Sync` (safe due to internal Mutex + managed HANDLE
+   lifetime).
 
 7. **PTT uses Windows Raw Input API on a dedicated thread; audio uses always-on capture.**
    Global PTT capture avoids hook-based input and uses a preroll ring buffer so there is zero RTT
@@ -59,9 +59,9 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
    `ws://localhost:8080/audio`; it reconnects on press if the stream was closed.
 
 8. **Volume migration guard prevents a 5000% bug.**
-   Old saves stored volume as `50.0` (integer percent); new code expects `0.5` (0.0–1.0 float).
+   Old saves stored volume as `50.0` (integer percent); new code expects `0.5` (0.0-1.0 float).
    The migration pattern: `rawIn > 1.0 ? Math.round(rawIn) : Math.round(rawIn * 100)` on load;
-  `inputVolume / 100` on save. This guard lives in `desktop/src/components/audio/AudioPttTab.tsx`.
+   `inputVolume / 100` on save. This guard lives in `desktop/src/components/audio/AudioPttTab.tsx`.
 
 9. **VR settings hot-reload goes through `VrCommand` enum, not Core HTTP.**
    The `VrOverlayHandle` channel was refactored from `mpsc::sync_channel::<OverlayPayload>` to
@@ -80,7 +80,7 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
     `./target/`. Key pattern: `save-if: ${{ github.ref == 'refs/heads/main' }}` prevents PR cache
     thrashing; `ipc-smoke` job uses `save-if: "false"` (restore-only) to share the cache without
     overwriting it. The pre-built `kiki-cli.exe` artifact (1-day retention) is uploaded
-    from `rust-tests` and downloaded in `ipc-smoke` to skip recompilation (~3–4 min saving).
+    from `rust-tests` and downloaded in `ipc-smoke` to skip recompilation (~3-4 min saving).
 
 12. **Doc validation is enforced by two zero-dependency Node scripts.**
     - `scripts/validate-doc-ports.mjs` — extracts port constants from Rust/TS source and checks
@@ -112,12 +112,12 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
   across `ws.send().await`; `stop_audio_streaming()` waits for the same lock while holding the
   BridgeClient mutex. This freezes the PTT event loop. Fix: dedicated WS writer task via `mpsc`
   channel (`AudioCommand::Send(bytes)`, `AudioCommand::Stop`).
-- **Volume units inconsistency**: Rust/Tauri `audio.input-volume` config key is 0.0–1.0; old UI
-  code saved 0–100. Always apply the migration guard when reading saved settings.
+- **Volume units inconsistency**: Rust/Tauri `audio.input-volume` config key is 0.0-1.0; old UI
+  code saved 0-100. Always apply the migration guard when reading saved settings.
 - **Stale CI cache path**: Using `core/target/` in `actions/cache@v4` caches nothing. Use
   `Swatinem/rust-cache@v2` which handles workspace target automatically.
 - **`cargo check` before `cargo test` is redundant**: `cargo test` compiles everything `check`
-  would; having both wastes ~2–3 minutes per CI run.
+  would; having both wastes ~2-3 minutes per CI run.
 - **Docs link checking is strict in CI**: `lychee` runs in strict mode on PRs. Broken markdown
   links block merge. Run `node scripts/validate-doc-paths.mjs` locally before pushing.
 

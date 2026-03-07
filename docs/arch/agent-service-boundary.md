@@ -51,8 +51,8 @@ The Agent Service must not:
 
 When the stream emits `resync_required`, the Agent Service must reload `GET /v1/state` and rebuild its local cache before resuming normal streaming behavior.
 
-### 4. JAP v1.1 Forbidden Dependency Rules
-In accordance with **Jarvis Architecture Principles (JAP) v1.1**:
+### 4. Forbidden Dependency Rules
+In accordance with the repo's architecture dependency rules:
 - **Rule**: "The AI Orchestrator (Agent Service) shall not invoke simulation APIs directly."
 - **Enforcement**: Any addition of DCS-BIOS or VAICOM-related libraries to `rio/package.json` is strictly forbidden.
 

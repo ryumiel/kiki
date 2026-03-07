@@ -8,8 +8,8 @@ While the signal inventory below details data grouped by backend origin, UI desi
 *Goal: Provide immediate, low-latency visual reassurance while the pilot is holding the PTT button.*
 **Coverage (UX-facing proposed signals):** Local recognition partials; Final recognized sentence + confidence; Fallback engaged; Active PTT session lifecycle; Has listener / can transmit; Recognition/dispatch overlays.
 - **Who am I talking to?** Derived from PTT context + Available Recipients (e.g., "Transmitting on UHF: ATC").
-- **What is Jarvis hearing right now?** Local Vosk partial transcripts continuously updating (e.g., subtitles rapidly showing: *"request... request refuel"*).
-- **Did Jarvis understand me?** Final matched intent & confidence, usually triggering a brief color change (e.g., green for success) and displaying the recognized command.
+- **What is Kiki hearing right now?** Local Vosk partial transcripts continuously updating (e.g., subtitles rapidly showing: *"request... request refuel"*).
+- **Did Kiki understand me?** Final matched intent & confidence, usually triggering a brief color change (e.g., green for success) and displaying the recognized command.
 - **Is the AI taking over?** If local Vosk fails, an explicit UI state should appear indicating "Fallback engaged" (e.g., *"Routing to Agent..."*).
 
 ### View B: Tactical Comms & Situational Awareness (The "Radio Panel")
@@ -31,7 +31,7 @@ While the signal inventory below details data grouped by backend origin, UI desi
 
 ### View D: System Health & Pre-flight Checks (The "Green Light" Dashboard)
 *Goal: A dedicated troubleshooting screen so the user knows the system is ready *before* they put the VR headset on.*
-**Coverage (UX-facing proposed signals):** Audio capture active; Agent round-trip / last transcript time; Launcher → Agent audio session connected.
+**Coverage (UX-facing proposed signals):** Audio capture active; Agent round-trip / last transcript time; Desktop → Agent audio session connected.
 - **Telemetry Vitals:** Is DCS-BIOS connected? Is the simulation active or paused?
 - **Audio Pipeline:** Is the microphone actually picking up audio, or is it muted at the OS level? (Visualized via audio frame capture active indicators).
 - **Agent Connectivity:** Is the cloud AI reachable, or is the user restricted to local Vosk commands only?
@@ -42,8 +42,8 @@ This section maps each pilot-facing View to the minimum set of signals in this c
 
 - **View A ("Am I understood?")**
   - Who am I talking to? → **Comms snapshot** + **Recipients available** (Unified State via Tauri Command: `get_core_state`)
-  - What is Jarvis hearing right now? → **Local recognition partials** (Tauri Event: `recognition-partial`; VR `subtitle` widget)
-  - Did Jarvis understand me? → **Final recognized sentence + confidence** (Tauri Event; optionally persisted as transcript category `local_recognition`)
+  - What is Kiki hearing right now? → **Local recognition partials** (Tauri Event: `recognition-partial`; VR `subtitle` widget)
+  - Did Kiki understand me? → **Final recognized sentence + confidence** (Tauri Event; optionally persisted as transcript category `local_recognition`)
   - Is the AI taking over? → **Fallback engaged** (Tauri Event; can also be rendered as a transient overlay)
 
 - **View B ("Radio panel")**
@@ -62,8 +62,8 @@ This section maps each pilot-facing View to the minimum set of signals in this c
   - Agent connectivity/freshness → **Agent connected status** (+ **Agent round-trip / last transcript time**)
 
 ## Purpose
-This document catalogs the **UI-consumable signals** Jarvis can expose (or could reasonably expose) for:
-- the desktop UI (Tauri launcher)
+This document catalogs the **UI-consumable signals** Kiki can expose (or could reasonably expose) for:
+- the desktop UI (Tauri desktop app)
 - VR overlays (OpenXR layer / shared memory)
 - debugging and test tooling
 
@@ -74,7 +74,7 @@ It is intentionally **contract-first**: field-level shapes live in `contracts/`.
 ```mermaid
 flowchart LR
     Core[Core Runtime]
-    UI[Tauri Launcher\nDesktop UI]
+    UI[Tauri Desktop\nDesktop UI]
     VR[VR OpenXR Layer]
     Agent[Agent Service]
     Ext[External Tooling\n(Planned)]
@@ -87,7 +87,7 @@ flowchart LR
 ```
 
 ### Tauri IPC (Desktop UI)
-The launcher does **not** consume SSE. All data flows through in-process Tauri IPC:
+The desktop app does **not** consume SSE. All data flows through in-process Tauri IPC:
 - **Polling:** `invoke("get_core_state")` at 2s intervals (same `build_unified_state()` as the HTTP API).
 - **Push events:** `overlay-trigger` (toast-style notification), `transcript-event`, `agent-status` via Tauri Events.
 - **Latency:** <1ms (in-process Rust → serde → TypeScript).
@@ -106,7 +106,7 @@ SSE lanes: `telemetry` (coalesced at 250ms), `state` (delta-coalesced), `event` 
 
 ### WebSocket (Core <-> Agent — port 7200)
 - Tool execution (ToolRequest/ToolResponse) and agent transcript/status streaming.
-- Pilot mic audio streaming is **not** on this socket; it is Launcher → Agent on port 8080 (see [Launcher -> Agent Audio](../../ipc/launcher-agent-audio.md)).
+- Pilot mic audio streaming is **not** on this socket; it is Desktop → Agent on port 8080 (see [Desktop -> Agent Audio](../../ipc/desktop-agent-audio.md)).
 
 ### VR Shared Memory (Windows)
 - Desktop UI publishes the latest overlay state for VR consumption.
@@ -137,7 +137,7 @@ Do not restate fields here; refer to the authoritative schemas:
 
 Behavioral overview of these channels:
 - [Core <-> Agent Service](../../ipc/core-agent.md)
-- [Launcher -> Agent Audio](../../ipc/launcher-agent-audio.md) (audio transport protocol; health signals are in the catalog below)
+- [Desktop -> Agent Audio](../../ipc/desktop-agent-audio.md) (audio transport protocol; health signals are in the catalog below)
 - [VR Overlay Shared Memory](../../ipc/vr-overlay-shmem.md)
 
 ## Session Correlation Model
@@ -227,7 +227,7 @@ Each item includes a **Transport** annotation and a **Cardinality** for proposed
 | | Agent round-trip / freshness | Proposed | UX-facing | Tauri Cmd / SSE |
 | | Audio capture active | Proposed | UX-facing | Tauri Cmd |
 | | Audio frame drop rate | Proposed | Tooling | REST |
-| | Launcher → Agent audio session connected | Proposed | UX-facing | Tauri Cmd |
+| | Desktop → Agent audio session connected | Proposed | UX-facing | Tauri Cmd |
 | | Source stale/epoch changed | Implemented | Tooling | Tauri Cmd / SSE |
 | | Resync required | Implemented | Tooling | SSE |
 | | Pipeline drops/queue pressure | Proposed | Tooling | REST |
@@ -251,8 +251,8 @@ Each item includes a **Transport** annotation and a **Cardinality** for proposed
   - Transport: SSE `event` lane (planned)
 
 ### PTT & "Who Are We Listening To?"
-- **PTT channel context** (**Implemented**, Launcher -> Agent) — start-of-transmit context via [PTT Start](../../../contracts/ptt-start.schema.json) (used to tag audio sessions).
-  - Transport: WS (Launcher → Agent)
+- **PTT channel context** (**Implemented**, Desktop -> Agent) — start-of-transmit context via [PTT Start](../../../contracts/ptt-start.schema.json) (used to tag audio sessions).
+  - Transport: WS (Desktop → Agent)
   - **Known contract drift (current):** Runtime currently includes additional `ptt_start` fields (`session_id`, `ptt_start_ms`) and may send `ptt_channel: null` on some paths, while [PTT Start](../../../contracts/ptt-start.schema.json) currently models only `type` + required `ptt_channel` with `additionalProperties: false`. Treat schema and runtime as temporarily out of sync until reconciled.
 - **Has listener / can transmit** (**Proposed**, **UX-facing**, rare) — explicit UI signal explaining why transmit is blocked (e.g., no tuned recipient, radio off, not on ICS). SHOULD reuse [Blocked Reasons](../../../contracts/blocked-reasons.json) where applicable.
   - Transport: Tauri Event | SSE `state` lane (planned)
@@ -262,7 +262,7 @@ Each item includes a **Transport** annotation and a **Cardinality** for proposed
 ### Speech Recognition (Local Vosk + Agent)
 - **Agent transcript stream** (**Implemented**) — agent-originated partial/final transcripts are persisted into the transcript ring buffer and queryable via [Transcripts Response](../../../contracts/transcripts-response.schema.json).
   - Transport: Tauri Event: `transcript-event` | `/v1/transcripts`
-- **Local recognition partials** (**Proposed**, **UX-facing**, high-freq ~5/sec) — continuous partial transcript updates for "what Jarvis is hearing" (useful for VR subtitle widgets). The `SpeechHandle::subscribe_partials()` watch channel already provides latest-value-wins semantics in-process. Do NOT route through the SSE event lane (no coalescing; would saturate slow clients).
+- **Local recognition partials** (**Proposed**, **UX-facing**, high-freq ~5/sec) — continuous partial transcript updates for "what Kiki is hearing" (useful for VR subtitle widgets). The `SpeechHandle::subscribe_partials()` watch channel already provides latest-value-wins semantics in-process. Do NOT route through the SSE event lane (no coalescing; would saturate slow clients).
   - Transport: Tauri Event: `recognition-partial` | VR `subtitle` widget (short TTL)
   - SSE: **excluded**. If a future debugger needs partials, add a dedicated `GET /v1/stream/partials` endpoint with 200ms coalescing.
 - **Final recognized sentence + confidence** (**Proposed**, **UX-facing**, per-action) — recognition result including confidence and selected recipient class. Confidence is currently hardcoded to `1.0` in grammar-mode Vosk; this field becomes meaningful when a statistical LM is added.
@@ -295,11 +295,11 @@ Each item includes a **Transport** annotation and a **Cardinality** for proposed
   - Transport: Tauri Command: `get_core_state`
 - **Audio frame drop rate** (**Proposed**, **Tooling-only [Metrics]**, rare) — counters for dropped audio frames in the capture/encode pipeline. Debug-only.
   - Transport: `GET /v1/debug/metrics` (pull-only; planned)
-- **Launcher → Agent audio session connected** (**Proposed**, **UX-facing**, rare) — boolean indicating whether the Launcher → Agent audio WebSocket (`ws://localhost:8080/audio`) is established.
+- **Desktop → Agent audio session connected** (**Proposed**, **UX-facing**, rare) — boolean indicating whether the Desktop → Agent audio WebSocket (`ws://localhost:8080/audio`) is established.
   - Not currently exposed via `get_core_state` (which only reports Core unified state + Core↔Agent connectivity).
-  - Transport: Tauri Command (launcher-owned; planned)
+  - Transport: Tauri Command (desktop-owned; planned)
 
-> Audio transport protocol details (binary frames, Opus encoding, session lifecycle) are documented in [Launcher -> Agent Audio](../../ipc/launcher-agent-audio.md).
+> Audio transport protocol details (binary frames, Opus encoding, session lifecycle) are documented in [Desktop -> Agent Audio](../../ipc/desktop-agent-audio.md).
 
 ### System Health / Data Freshness
 - **Source stale/connected/epoch changed** (**Implemented**) — surfaced as `StreamFrame` `status` frames ([Stream Frame](../../../contracts/stream-frame.schema.json)) and via status in [Unified State](../../../contracts/unified-state.schema.json).
@@ -310,7 +310,7 @@ Each item includes a **Transport** annotation and a **Cardinality** for proposed
   - Transport: `GET /v1/debug/metrics` (pull-only; planned)
 
 ### Overlay / VR Presentation
-- **Desktop overlay notifications (toast)** (**Implemented**) — lightweight launcher notifications (not `OverlayPayload`).
+- **Desktop overlay notifications (toast)** (**Implemented**) — lightweight desktop-app notifications (not `OverlayPayload`).
   - Transport: Tauri Event: `overlay-trigger`
 - **VR overlay widgets** (**Implemented**) — canonical payload for `subtitle`, `comms_card`, `checklist` via [Overlay Payload](../../../contracts/overlay-payload.schema.json).
   - Transport: VR shmem widget slot

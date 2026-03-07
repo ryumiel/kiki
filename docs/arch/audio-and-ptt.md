@@ -10,7 +10,7 @@ concurrent audio sources — agent voice, SFX, and system samples — through a 
 stream. PTT (push-to-talk) is handled by a multi-channel `PttHandler` polled by a gilrs
 joystick listener.
 
-This note complements the canonical architecture and integration docs in [overview.md](overview.md) and [../ipc/launcher-agent-audio.md](../ipc/launcher-agent-audio.md), plus the supporting subsystem note [../../crates/kiki-runtime/audio-mixer.md](../../crates/kiki-runtime/audio-mixer.md). It keeps the implementation learnings, tuning details, and failure cases that would be too low-level for those canonical docs.
+This note complements the canonical architecture and integration docs in [overview.md](overview.md) and [../ipc/desktop-agent-audio.md](../ipc/desktop-agent-audio.md), plus the supporting subsystem note [../../crates/kiki-runtime/audio-mixer.md](../../crates/kiki-runtime/audio-mixer.md). It keeps the implementation learnings, tuning details, and failure cases that would be too low-level for those canonical docs.
 
 ## Key Learnings
 
@@ -72,7 +72,7 @@ Audio is transmitted as binary WebSocket frames with a 6-byte fixed header:
   binary audio.
 - Code: `rio/src/transport/binary-audio.ts`, `rio/src/transport/audio-ws.ts`,
   `crates/kiki-runtime/src/bridge/stream.rs`
-- IPC doc: `../ipc/launcher-agent-audio.md`
+- IPC doc: `../ipc/desktop-agent-audio.md`
 
 ### 4. xAI Audio Pipeline and PTT Lifecycle
 
@@ -210,5 +210,5 @@ The playback path resamples 24 kHz audio to the device's native rate using `Sinc
 ## Related Docs
 
 - [Audio Mixer Design](../../crates/kiki-runtime/audio-mixer.md)
-- [Launcher-Agent Audio IPC](../ipc/launcher-agent-audio.md)
+- [Desktop-Agent Audio IPC](../ipc/desktop-agent-audio.md)
 - [Architecture Overview](overview.md)

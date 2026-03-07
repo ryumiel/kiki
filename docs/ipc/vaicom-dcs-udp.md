@@ -115,6 +115,18 @@ fields arrive as strings or numbers. The adapter treats that normalization as a
 code concern; use this doc for sequencing and examples rather than field-by-
 field schema restatement.
 
+Normalization rules that callers should expect:
+
+- frequencies arrive on the wire in Hz and are normalized to MHz inside Kiki
+- fields such as `id`, `sortie`, and related identity values may arrive as
+  strings or numbers
+- payload shapes use aliases such as `displayName` versus `name` and
+  `frequency` versus `freq`
+- all state chunks are wrapped under a `payload` field
+- Kiki identifies itself as `KIKI` in command packets
+- chunk 10's `riostate` payload is aircraft-specific and only meaningful when
+  the active aircraft exposes Tomcat RIO state
+
 ### Radio Events (Port 44111)
 
 Radio message events emitted by `RadioCommandDialogsPanel.lua`. There are two payload types:

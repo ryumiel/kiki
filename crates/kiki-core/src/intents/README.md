@@ -8,7 +8,7 @@ Runtime intent catalog and definition management. The `IntentCatalog` is the sol
 
 **`IntentCatalog`** — Immutable runtime index of all communication intents:
 
-- `load_default()` — Loads all `.json` files from the `intent_definitions/` directory (or `INTENT_DEFINITIONS_DIR` env var override). Returns an error if fewer than 7 files are found.
+- `load_default()` — Loads all `.json` files from the `intent_definitions/` directory (or `INTENT_DEFINITIONS_DIR` env var override). Returns an error if fewer than 8 active files are found.
 - `load(dir)` — Loads all `.json` files from a specified directory (skipping those starting with `_`).
 - `find_by_id(id)` — Searches all intents for a matching intent ID (e.g., `"COMMS.ATC_INBOUND"`).
 - `find_by_text(text)` — Searches all intents for a match against `triggers` field (if present) or `phrases` field (fallback).
@@ -20,14 +20,15 @@ Runtime intent catalog and definition management. The `IntentCatalog` is the sol
 
 ## Intent Definition Files
 
-Intents are defined in JSON files within the `intent_definitions/` directory. The module loads exactly 7 files:
+Intents are defined in JSON files within the `intent_definitions/` directory. The module loads the 8 active intent-definition files:
 
 - `atc.json` — Air Traffic Control intents
 - `carrier.json` — Carrier operations intents
 - `awacs.json` — AWACS (Airborne Warning and Control System) intents
 - `tanker.json` — Tanker (aerial refueling) intents
 - `flight.json` — Flight lead / wingman intents
-- `crew.json` — Crew (ground) intents (provides both `Crew` and `Ground` dispatch categories)
+- `groundcrew.json` — Ground crew intents
+- `jester.json` — F-14 Jester intents
 - `jtac.json` — JTAC (Joint Terminal Attack Controller) intents
 
 Files starting with `_` (e.g., `_example.json`) are skipped during loading.
@@ -48,15 +49,43 @@ Do not restate schema fields here; refer to the contract for field definitions a
 
 The legacy `COMM_INTENTS` static array has been deleted. The `CommIntentCategory` enum has been deleted and replaced with a typed `RoutingCategory` enum (in `src/core/intents/catalog.rs`). The `IntentCatalog` is the authoritative runtime source for all intent data, and routing/validation is performed using the typed `RoutingCategory` for each intent.
 
+## RoutingCategory
+
+`RoutingCategory` is the runtime routing surface for comm intents. It determines
+which recipients can execute an intent, how the runtime validates radio versus
+ICS context, and which VAICOM recipient category string is used when the intent
+is dispatched to DCS.
+
+| RoutingCategory | VAICOM recipient category | Notes |
+|-----------------|---------------------------|-------|
+| `Tanker` | `Tanker` | direct mapping |
+| `Awacs` | `AWACS` | direct mapping |
+| `Atc` | `ATC` | shared wire category with carrier controllers |
+| `Carrier` | `ATC` | distinguished from shore ATC during validation |
+| `Wingman` | `Flight` | flight and wingman execution surface |
+| `Ground` | `Crew` | ground crew and related support intents |
+| `Jester` | `Jester` | ICS-only path |
+| `Jtac` | `JTAC` | direct mapping |
+
+Important boundary:
+
+- `RoutingCategory` is not the same thing as `RecipientClass`.
+- `RoutingCategory` owns execution and validation intent.
+- `RecipientClass` owns speech-grammar grouping.
+
+Carrier and ATC intentionally share the VAICOM `ATC` recipient category on the
+wire. The runtime disambiguates them with recipient metadata and current radio
+context rather than with a separate transport string.
+
 ## Completeness Validation
 
 The module includes tests to ensure the `IntentCatalog` meets completeness requirements:
 
-- All 7 JSON files load successfully
+- All 8 active JSON files load successfully
 - At least 237 intents are loaded (baseline from legacy `COMM_INTENTS`)
-- All intents have required fields: `id`, `description`, `phrases`, `category`
+- All intents have required fields: `id`, `description`, `phrases`, `routing_category`
 - All intent IDs are unique and match the pattern `COMMS.[A-Z0-9_]+`
-- All categories are valid lowercase values: `tanker`, `awacs`, `atc`, `carrier`, `wingman`, `ground`, `jtac`
+- All routing categories are valid lowercase values: `tanker`, `awacs`, `atc`, `carrier`, `wingman`, `ground`, `jester`, `jtac`
 - No duplicate phrases within a recipient class
 - Bidirectional sync with VAICOM intent mappings
 
