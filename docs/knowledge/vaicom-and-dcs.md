@@ -9,7 +9,13 @@ broadcasting. The Kiki runtime reconciles VAICOM state, DCS-BIOS telemetry, and 
 data into a unified `WorldModel` (`crates/kiki-api/src/world_model/mod.rs`) backed by
 `ContextSnapshotV2` (`crates/kiki-core/src/context_v2.rs`).
 
-This note complements the canonical VAICOM and architecture docs in [../vaicom/README.md](../vaicom/README.md), [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md), and [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md). It keeps the practical integration findings and source-specific pitfalls that would otherwise become shadow architecture prose.
+This note complements the canonical VAICOM adapter and architecture docs in
+[../../crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md),
+[../ipc/vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md),
+[../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md), and
+[../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md). It
+keeps the practical integration findings and source-specific pitfalls that
+would otherwise become shadow architecture prose.
 
 ## Key Learnings
 
@@ -233,12 +239,12 @@ were current.
 
 ## Related Docs
 
-- [VAICOM Integration Overview](../vaicom/README.md)
-- [Protocol & Ports](../vaicom/architecture/protocol-and-ports.md)
-- [Dynamic Patching](../vaicom/architecture/dynamic-patching.md)
-- [F-14 PROXY Device Architecture](../vaicom/architecture/f14-proxy-device.md)
+- [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
+- [VAICOM <-> DCS UDP](../ipc/vaicom-dcs-udp.md)
+- [VAICOM Patcher Architecture](../../crates/kiki-tools/src/patcher/architecture.md)
+- [F-14 PROXY Device Architecture](../../crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - [Unified DCS Data Plane Architecture](../arch/unified-dcs-data-plane.md)
 - [VAICOM Comms Model Design](../arch/vaicom-comms-model.md)
 - [DCS-BIOS Catalog and Subscriptions](../arch/dcs-bios-catalog-and-subscriptions.md)
 - [DCS Data Source Implementation](../arch/dcs-data-source-implementation.md)
-- [Debugging Case Studies](../vaicom/troubleshooting/debugging-case-studies.md)
+- [Debugging Case Studies](vaicom-debugging-case-studies.md)

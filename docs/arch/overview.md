@@ -173,7 +173,7 @@ DCS World                                     Kiki App (Core Library)
     | **Fallbacks** | BIOS > Lua | `altitude_ft` (Lua `altitude_ft_fallback` only writes if BIOS is `None`) |
     | **Shared** | Last-writer-wins | `ias_kts`, `vs_fpm`, `mach_number` |
 
-- **VAICOM Integration**: State and event listeners on ports 33491-33492, 44111. Enables comm menu automation, message interception with enriched events, and terrain-specific radio presets (Sinai, Kola). See [VAICOM docs](../vaicom/README.md).
+- **VAICOM Adapter**: State and event listeners on ports 33491-33492, 44111. Enables comm menu automation, message interception with enriched events, and terrain-specific radio presets (Sinai, Kola). See [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
 - **V2 Data Flow**: The system has migrated to `ContextSnapshotV2` as the authoritative world model. It provides a logically sectioned model (Kinematics, Engine, Fuel, Controls, etc.) with improved multi-source reconciliation. The original `ContextSnapshot` (v1) is deprecated and used only for internal phase heuristics.
 
 For the stable source-reconciliation and state-streaming boundary, see [Unified DCS Data Plane](unified-dcs-data-plane.md).
@@ -294,7 +294,7 @@ See [VR Widget Zone Layout](vr-widget-zone-layout.md) for zone configuration and
 - **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, `/v1/command`, `/v1/stream` (SSE), `/v1/transcripts`, and `/v1/briefing` endpoints. See `crates/kiki-api/src/server.rs`.
 - **Audio Streaming**: See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for PTT-gated audio streaming with channel context.
 - **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). Notable new contracts include [Unified State](../../contracts/unified-state.schema.json), [Stream Frame](../../contracts/stream-frame.schema.json), [Transcripts Response](../../contracts/transcripts-response.schema.json), and [Briefing Response](../../contracts/briefing-response.schema.json). **Do not restate schema fields here.**
-- **VAICOM Integration**: Detailed protocol and integration notes are in [docs/vaicom/README.md](../vaicom/README.md).
+- **VAICOM Adapter**: Module entry and local ownership docs are in [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
 - **Agent Service Boundary**: See [agent-service-boundary.md](agent-service-boundary.md) for the contract between Core and Agent Service (rio).
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
 - **Audio WebSocket Port**: The Launcher streams audio to the Agent Service on port `8080`.

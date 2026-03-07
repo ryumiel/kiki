@@ -8,7 +8,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 2. **Voice capture and recognition**: local speech handling and optional agent-side voice services feed recognition and dispatch. See [docs/ipc/launcher-agent-audio.md](docs/ipc/launcher-agent-audio.md) and [docs/arch/agent-service-boundary.md](docs/arch/agent-service-boundary.md).
 3. **Contract-defined IPC**: the Agent Service sends `tool_request` payloads to the Core over the canonical interfaces in [docs/ipc/core-agent.md](docs/ipc/core-agent.md) and [contracts/](contracts/).
 4. **Intent execution and state updates**: the Core applies rules, executes actions, updates unified state, and emits overlay or UX events. See [docs/arch/overview.md](docs/arch/overview.md) and [contracts/unified-state.schema.json](contracts/unified-state.schema.json).
-5. **Pilot feedback**: desktop UI and Windows VR overlay consumers render results and health feedback. See [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md) and [docs/vaicom/README.md](docs/vaicom/README.md).
+5. **Pilot feedback**: desktop UI and Windows VR overlay consumers render results and health feedback. See [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md) and [desktop/README.md](desktop/README.md).
 
 ## How to run
 - Start with [docs/getting-started.md](docs/getting-started.md) for setup, run modes, verification, and troubleshooting.
@@ -58,7 +58,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - [docs/getting-started.md](docs/getting-started.md)
 - [docs/arch/overview.md](docs/arch/overview.md)
 - [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
-- [docs/vaicom/README.md](docs/vaicom/README.md)
+- [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)
 - [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
 - [docs/guidelines/initial-gardening-guide.md](docs/guidelines/initial-gardening-guide.md)
 - [docs/guidelines/initial-gardening-inventory.md](docs/guidelines/initial-gardening-inventory.md)

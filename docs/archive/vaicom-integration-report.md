@@ -1,5 +1,12 @@
 # VAICOM Integration Report
 
+> Archived on 2026-03-07 during the VAICOM documentation reorganization.
+> This report preserves the older implementation narrative and historical status
+> snapshots. For current docs, start with [../vaicom/README.md](../vaicom/README.md),
+> [../ipc/vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md),
+> [../tools/vaicom-patcher-cli.md](../tools/vaicom-patcher-cli.md), and
+> [../tools/vaicom-live-test.md](../tools/vaicom-live-test.md).
+
 Comprehensive technical report covering kiki-core's VAICOM PRO integration implementation, protocol analysis, and lessons learned.
 
 ## Executive Summary
@@ -493,8 +500,8 @@ Expected output:
 ## References
 
 - **VAICOM-Community Source**: `third_party/VAICOM-Community/` (local submodule)
-- [Protocol & Ports Documentation](architecture/protocol-and-ports.md)
-- [Dynamic Patching Documentation](architecture/dynamic-patching.md)
-- [Live Test Guide](testing/live-test-guide.md)
-- [Debugging Case Studies](troubleshooting/debugging-case-studies.md)
+- [VAICOM <-> DCS UDP](../ipc/vaicom-dcs-udp.md)
+- [VAICOM Patcher Architecture](../../crates/kiki-tools/src/patcher/architecture.md)
+- [VAICOM Live Test](../tools/vaicom-live-test.md)
+- [Debugging Case Studies](../knowledge/vaicom-debugging-case-studies.md)
 - [Comms Intent Specifications](../specs/comms-intents.md)

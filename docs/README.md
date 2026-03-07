@@ -29,9 +29,9 @@ This folder holds durable repository documentation. Start with [AGENTS.md](../AG
 - [design/README.md](design/README.md) — active feature design docs and implementation plans
 - [knowledge/README.md](knowledge/README.md) — Kiki-authored supporting knowledge, pitfalls, and field notes
 - [references/README.md](references/README.md) — external and vendor reference material, not Kiki-owned truth
-- [vaicom/README.md](vaicom/README.md) — Kiki-owned VAICOM integration entry point
 - [archive/README.md](archive/README.md) — historical planning and superseded docs
 - [../desktop/README.md](../desktop/README.md) — desktop launcher frontend entry point and runbook links
+- [../crates/kiki-dcs/src/vaicom/README.md](../crates/kiki-dcs/src/vaicom/README.md) — VAICOM adapter module entry point and local docs
 
 ## Notes
 

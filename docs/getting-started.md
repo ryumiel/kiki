@@ -87,7 +87,7 @@ Ensure these ports are available and not blocked by firewall.
 3. Launch Kiki Core and Agent Service
 4. Kiki will automatically connect to VAICOM
 
-For detailed integration information, see [VAICOM Integration Docs](vaicom/README.md).
+For detailed integration information, see [crates/kiki-dcs/src/vaicom/README.md](../crates/kiki-dcs/src/vaicom/README.md).
 
 ---
 

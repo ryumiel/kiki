@@ -15,6 +15,7 @@ Historical documentation preserved for reference.
 |----------|-------------|
 | [Unified DCS Data Plane Postmortem](unified-dcs-data-plane-postmortem.md) | Historical execution postmortem moved out of `.context/` during scope cleanup. |
 | [Jarvis Launcher Legacy Full Doc](jarvis-launcher-legacy-full.md) | Historical pre-crate launcher monolith preserved after active launcher guidance moved into module-local docs. |
+| [VAICOM Integration Report](vaicom-integration-report.md) | Historical pre-reorg VAICOM implementation report preserved after transport docs, tool runbooks, and module-local notes were split into their owning buckets. |
 
 ## Archived Phase Documents
 

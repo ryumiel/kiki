@@ -26,6 +26,7 @@
 - Where are the authoritative schemas? → [contracts/](contracts/)
 - How do the Core and Agent communicate? → [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
 - How does launcher-to-agent audio streaming work? → [docs/ipc/launcher-agent-audio.md](docs/ipc/launcher-agent-audio.md)
+- Where is the VAICOM <-> DCS UDP transport documented? → [docs/ipc/vaicom-dcs-udp.md](docs/ipc/vaicom-dcs-udp.md)
 - How does VR shared memory IPC work? → [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md)
 - Where is the unified world-model contract? → [contracts/unified-state.schema.json](contracts/unified-state.schema.json)
 - Where are tool request and response schemas? → [contracts/tool-request.schema.json](contracts/tool-request.schema.json)
@@ -34,7 +35,9 @@
 ## Product, Domain, and Planning
 
 - Where are comm intent specs? → [docs/specs/comms-intents.md](docs/specs/comms-intents.md)
-- Where is VAICOM integration documented? → [docs/vaicom/README.md](docs/vaicom/README.md)
+- Where is the VAICOM adapter documented? → [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)
+- Where is the VAICOM patcher runbook? → [docs/tools/vaicom-patcher-cli.md](docs/tools/vaicom-patcher-cli.md)
+- Where is the VAICOM live-test guide? → [docs/tools/vaicom-live-test.md](docs/tools/vaicom-live-test.md)
 - Where is the milestone roadmap? → [docs/roadmap/README.md](docs/roadmap/README.md)
 - Where is archived historical planning? → [docs/archive/README.md](docs/archive/README.md)
 - Where are external or vendor reference docs? → [docs/references/README.md](docs/references/README.md)
@@ -55,6 +58,7 @@
 - Where is F-14 gauge denormalization guidance for DCS-BIOS telemetry? → [crates/kiki-dcs/src/dcs_bios/f14-gauge-reading.md](crates/kiki-dcs/src/dcs_bios/f14-gauge-reading.md)
 - Where is DCS-BIOS mock exporter and testing guidance? → [crates/kiki-dcs/src/dcs_bios/testing-infrastructure.md](crates/kiki-dcs/src/dcs_bios/testing-infrastructure.md)
 - Where is the DCS Lua adapter documented? → [crates/kiki-dcs/src/dcs_lua/README.md](crates/kiki-dcs/src/dcs_lua/README.md)
+- Where is F-14 Jester device routing documented? → [crates/kiki-dcs/src/vaicom/jester/architecture.md](crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - Where is the VR compositor documented? → [crates/kiki-vr-compositor/README.md](crates/kiki-vr-compositor/README.md)
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
 - Where is the Agent Service documented? → [rio/README.md](rio/README.md)
@@ -64,7 +68,9 @@
 - Where is the docs hub? → [docs/README.md](docs/README.md)
 - Where are focused deep dives for tricky topics? → [.context/README.md](.context/README.md)
 - Where are active feature design docs and implementation plans? → [docs/design/README.md](docs/design/README.md)
+- Where is the active Jester deep-integration design? → [docs/design/jester-deep-integration.md](docs/design/jester-deep-integration.md)
 - Where is integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
+- Where are VAICOM debugging case studies? → [docs/knowledge/vaicom-debugging-case-studies.md](docs/knowledge/vaicom-debugging-case-studies.md)
 - Where are external reference materials collected? → [docs/references/README.md](docs/references/README.md)
 
 

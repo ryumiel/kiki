@@ -182,9 +182,9 @@ If `check-ports.ps1` shows port 33334 not bound:
 
 ### Chunks received but state parsing fails
 
-Check the debug output for chunk format. See [INTEGRATION-REPORT.md](../../docs/vaicom/INTEGRATION-REPORT.md) for wire format details.
+Check the debug output for chunk format. See [VAICOM Integration Report](../../docs/archive/vaicom-integration-report.md) for historical wire-format notes and [VAICOM <-> DCS UDP](../../docs/ipc/vaicom-dcs-udp.md) for the current transport doc.
 
 ## Related Documentation
 
-- [VAICOM Integration Report](../../docs/vaicom/INTEGRATION-REPORT.md) - Comprehensive technical documentation
-- [Protocol and Ports](../../docs/vaicom/architecture/protocol-and-ports.md) - Port architecture details
+- [VAICOM Integration Report](../../docs/archive/vaicom-integration-report.md) - Historical implementation report
+- [VAICOM <-> DCS UDP](../../docs/ipc/vaicom-dcs-udp.md) - Current port and message-flow documentation

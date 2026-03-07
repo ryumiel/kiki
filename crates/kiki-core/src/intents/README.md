@@ -64,5 +64,5 @@ The module includes tests to ensure the `IntentCatalog` meets completeness requi
 
 - **Schema**: [contracts/intent-definition.schema.json](../../../contracts/intent-definition.schema.json)
 - **Speech Module**: [kiki-speech](../../../kiki-speech/README.md) (primary consumer)
-- **VAICOM Integration**: [docs/vaicom/](../../../docs/vaicom/)
+- **VAICOM Adapter**: [kiki-dcs/src/vaicom/README.md](../../../kiki-dcs/src/vaicom/README.md)
 - **Intent Definitions**: `intent_definitions/` (JSON source files)

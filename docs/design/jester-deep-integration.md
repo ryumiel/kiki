@@ -5,6 +5,10 @@ Living architecture document for Jester (F-14 AI RIO) voice control integration 
 **Last updated**: 2026-02-26
 **Status**: Catalog-driven Jester voice control is implemented end-to-end. Next: expand direct-command coverage (discover `command_defs.lua` IDs) and refresh this document to match current code.
 
+This remains an active design note. Some completed sections preserve historical
+implementation detail from before the current crate layout; use the current
+links in this repo's navigation docs when jumping from this file into code.
+
 ---
 
 ## Executive Summary
@@ -712,8 +716,8 @@ Root Menu (Options 1-8)
    - `VAICOM/RIO/Atoms.cs` -- Direct command IDs
    - `VAICOM/Server/ServerStateUpdate.cs` -- Chunk 10 RIO state
 3. **Jester SET Commands**: <https://forum.dcs.world/topic/311033-jester-set-commands-full-list/>
-4. **VAICOM Integration Report**: [INTEGRATION-REPORT.md](INTEGRATION-REPORT.md)
-5. **Protocol & Ports**: [architecture/protocol-and-ports.md](architecture/protocol-and-ports.md)
+4. **VAICOM Integration Report**: [../archive/vaicom-integration-report.md](../archive/vaicom-integration-report.md)
+5. **VAICOM <-> DCS UDP**: [../ipc/vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md)
 6. **Intent Definition Schema**: [contracts/intent-definition.schema.json](../../contracts/intent-definition.schema.json)
 
 ---

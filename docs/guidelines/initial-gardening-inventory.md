@@ -1,6 +1,6 @@
 # Initial Gardening Inventory
 
-**Status:** The initial AFDS gardening pass and the follow-up cleanups listed here, including the focused second-pass supporting-bucket classification work, the crate-local breadcrumb review, and the design-bucket promotion of stable implemented docs, were completed on 2026-03-07.
+**Status:** The initial AFDS gardening pass and the follow-up cleanups listed here, including the focused second-pass supporting-bucket classification work, the crate-local breadcrumb review, the design-bucket promotion of stable implemented docs, and the same-day follow-up that moved the VAICOM adapter entry doc into module-local ownership, were completed on 2026-03-07.
 
 ## Purpose
 
@@ -62,7 +62,6 @@ This inventory records:
 - `docs/design/` for temporary unresolved design docs and implementation notes pending promotion or archive
 - `docs/knowledge/` for Kiki-authored supporting knowledge and field notes
 - `docs/references/` for upstream or vendor reference material that is useful locally but is not Kiki-owned truth
-- `docs/vaicom/` for Kiki-owned VAICOM integration docs at that live boundary
 
 ### Local and optional deep-dive docs
 
@@ -105,11 +104,11 @@ The tables below preserve the same inventory decisions as the original pass, but
 |---------------|--------------|--------|-------------|-------|
 | `docs/knowledge/README.md` | Supporting knowledge hub | Rename + keep | `docs/knowledge/README.md` | Renamed from `COMMON.md` so the folder has a conventional entry doc while remaining a supporting-reference bucket rather than a canonical source of truth. |
 | `docs/knowledge/audio-and-ptt.md` | Audio and PTT implementation learnings | Keep | in place | Keep as a supporting reference for mixer, binary audio, and PTT race-condition pitfalls; canonical ownership remains in `docs/arch/`, `docs/ipc/`, and `docs/design/`. |
-| `docs/knowledge/jester-rio.md` | Jester execution and routing learnings | Keep | in place | Keep as a supporting reference for device-ID routing, wheel sequences, and matcher heuristics; durable intent-routing policy remains in `docs/adr/adr-007-intent-routing-radio-gating.md` and `docs/vaicom/`. |
+| `docs/knowledge/jester-rio.md` | Jester execution and routing learnings | Keep | in place | Keep as a supporting reference for device-ID routing, wheel sequences, and matcher heuristics; durable intent-routing policy remains in `docs/adr/adr-007-intent-routing-radio-gating.md` and the VAICOM adapter entry doc under `crates/kiki-dcs/src/vaicom/README.md`. |
 | `docs/knowledge/launcher-and-toolchain.md` | Desktop shell, settings, and toolchain learnings | Keep | in place | Refreshed stale crate and frontend paths; keep as one supporting reference because launcher/runtime behavior, settings flow, and validation workflow still move together during local setup and troubleshooting. |
 | `docs/knowledge/vaicom-and-dcs.md` | VAICOM, DCS-BIOS, and Lua integration learnings | Keep | in place | Refreshed stale pre-crate paths and legacy file names; keep as a supporting reference for field-proven integration pitfalls alongside the canonical VAICOM and data-plane docs. |
 | `docs/knowledge/vr-system.md` | VR overlay implementation learnings | Keep | in place | Refreshed stale crate and frontend path references; keep as a supporting reference for SHM, atlas, preview, and OpenXR failure modes. |
-| `docs/vaicom/README.md` | Kiki-owned VAICOM integration boundary doc | Keep | in place | Keep as owned integration truth rather than classifying it as vendor or upstream reference material. |
+| `crates/kiki-dcs/src/vaicom/README.md` | Kiki-owned VAICOM adapter entry doc | Move | `crates/kiki-dcs/src/vaicom/README.md` | Moved out of `docs/` once the page became module-owned adapter documentation rather than a distinct docs bucket entry point. |
 
 ### Second-Pass Supporting Bucket and Design-Outlier Follow-Up
 

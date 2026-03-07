@@ -10,6 +10,9 @@ making `docs/design/` small or empty rather than a permanent planning area.
 
 ## Active Docs
 
+- [jester-deep-integration.md](jester-deep-integration.md) — active Jester
+  follow-up design work for deeper direct-command coverage and remaining
+  runtime cleanup.
 - [livekit-voice-agent.md](livekit-voice-agent.md) — planned LiveKit and xAI
   realtime voice agent integration.
 - [speech-grammar-addressing-policy.md](speech-grammar-addressing-policy.md)

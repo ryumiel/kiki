@@ -37,5 +37,8 @@ cargo test -p kiki-tools
 
 - [crates/kiki-tools/src/backup/README.md](src/backup/README.md)
 - [crates/kiki-tools/src/backup/architecture.md](src/backup/architecture.md)
+- [crates/kiki-tools/src/patcher/architecture.md](src/patcher/architecture.md)
 - [docs/tools/dcs-backup-cli.md](../../docs/tools/dcs-backup-cli.md)
-- [docs/vaicom/README.md](../../docs/vaicom/README.md)
+- [docs/tools/vaicom-patcher-cli.md](../../docs/tools/vaicom-patcher-cli.md)
+- [docs/tools/vaicom-live-test.md](../../docs/tools/vaicom-live-test.md)
+- [crates/kiki-dcs/src/vaicom/README.md](../kiki-dcs/src/vaicom/README.md)

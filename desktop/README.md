@@ -19,7 +19,7 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Desktop backend command surface and subsystems: [crates/kiki-desktop/src/README.md](../crates/kiki-desktop/src/README.md)
 - Shared runtime services, supervision, and PTT runtime: [crates/kiki-runtime/README.md](../crates/kiki-runtime/README.md)
 - Audio bridge behavior and failure modes: [docs/ipc/launcher-agent-audio.md](../docs/ipc/launcher-agent-audio.md)
-- VAICOM and DCS integration: [docs/vaicom/README.md](../docs/vaicom/README.md)
+- VAICOM adapter and DCS integration: [crates/kiki-dcs/src/vaicom/README.md](../crates/kiki-dcs/src/vaicom/README.md)
 
 ## Quick Start
 

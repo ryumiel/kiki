@@ -554,4 +554,4 @@ Currently, `dcs-backup` does not use environment variables. All configuration is
 
 - Module API: [kiki-tools/src/backup/README.md](../../crates/kiki-tools/src/backup/README.md)
 - Architecture: [kiki-tools/src/backup/architecture.md](../../crates/kiki-tools/src/backup/architecture.md)
-- VAICOM Patcher: [vaicom-patcher-cli.md](../vaicom/tools/vaicom-patcher-cli.md)
+- VAICOM Patcher: [vaicom-patcher-cli.md](vaicom-patcher-cli.md)

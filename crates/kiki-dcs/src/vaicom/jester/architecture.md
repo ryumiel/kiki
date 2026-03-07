@@ -1,6 +1,8 @@
 # F-14 PROXY Device Architecture
 
-This document describes the architecture of the F-14 PROXY device in DCS World and how Jarvis uses it to automate RIO tasks that bypass the standard Jester menu.
+This module-local note describes the architecture of the F-14 PROXY device in
+DCS World and how Kiki's VAICOM Jester adapter uses it to automate RIO tasks
+that bypass the standard Jester menu.
 
 ## Overview
 
@@ -15,9 +17,10 @@ The Heatblur F-14 Tomcat module uses a multi-device architecture for its AI RIO 
 
 ## Command Routing
 
-When Jarvis sends a command to DCS via VAICOM, it is processed through the following routing chain:
+When Kiki sends a command to DCS via VAICOM, it is processed through the
+following routing chain:
 
-1. **Jarvis Agent**: Determines the intent and command parameters.
+1. **Agent Service or CLI**: Determines the intent and command parameters.
 2. **Core Runtime**: Wraps the command in a `DeviceAction`.
 3. **VAICOM Lua**: Receives the action and calls `GetDevice(id):performClickableAction(command, value)`.
 4. **DCS World**: Routes the call to the specific device script based on `id`.
@@ -26,7 +29,7 @@ When Jarvis sends a command to DCS via VAICOM, it is processed through the follo
 
 ```
 ┌──────────────┐      ┌──────────────┐      ┌────────────────────────┐
-│ Jarvis Agent │─────►│ Core Runtime │─────►│ VAICOM Lua (DCS side)  │
+│ Agent/CLI    │─────►│ Core Runtime │─────►│ VAICOM Lua (DCS side)  │
 └──────────────┘      └──────────────┘      └───────────┬────────────┘
                                                         │
                                           ┌─────────────┴─────────────┐
@@ -75,14 +78,21 @@ The PROXY device uses the DCS Lua `listen_command` system. When a command in its
 2. This function dispatches the command to internal RIO logic (e.g., updating the radio device state or Jester's internal "quiet" flag).
 3. This bypasses the need for Jester to "move his hands" in the cockpit, allowing for near-instantaneous updates.
 
-## Implications for Jarvis
+## Implications for Kiki
 
-When implementing new Jester or RIO features in Jarvis, developers must choose the correct Device ID based on the command range:
+When implementing new Jester or RIO features in Kiki, developers must choose
+the correct Device ID based on the command range:
 
 * **Use `PROXY_DEVICE_ID` (1)** for any command ≥ 10000. These are generally faster and more reliable as they don't depend on the state of the radial menu.
 * **Use `JESTER_DEVICE_ID` (62)** for radial menu navigation (sequences) or direct radar commands (e.g., 3589 for TWS mode).
 
 **Note**: Sending a PROXY command to the JESTER device (or vice versa) results in a silent failure where DCS ignores the command without logging an error.
+
+## Related Docs
+
+* [../README.md](../README.md)
+* [docs/design/jester-deep-integration.md](../../../../../docs/design/jester-deep-integration.md)
+* [docs/adr/adr-007-intent-routing-radio-gating.md](../../../../../docs/adr/adr-007-intent-routing-radio-gating.md)
 
 ## Source References
 

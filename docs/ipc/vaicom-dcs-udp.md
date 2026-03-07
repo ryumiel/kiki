@@ -1,21 +1,21 @@
-# VAICOM Protocol & Port Architecture
+# VAICOM <-> DCS UDP
 
 ## Port Overview
 
 | Port | Protocol | Direction | Purpose |
 |------|----------|-----------|---------|
-| 33491 | UDP | Client → DCS | Commands (aicomms, RequestUpdate) |
+| 33491 | UDP | Client → DCS | `mission.player.aicomms`, `mission.player.devicecontrol`, and `mission.player.requestupdate` |
 | 33492 | UDP | DCS → Client | State broadcast (chunks 1-11; chunk 12 reserved) |
 | 44111 | UDP | DCS → Client | Radio events |
 
 ## Port Ownership
 
-| Port | Owner When VAICOM App Running | Owner When Using kiki-core |
+| Port | Owner When VAICOM App Running | Owner When Using Kiki |
 |------|-------------------------------|--------------------------------------|
 | 33491 | DCS (via Export.lua forward) | DCS (via Export.lua) |
-| 33492 | **VAICOM Pro App** | **kiki-core** |
+| 33492 | **VAICOM Pro App** | **Kiki runtime** |
 | 33334 | DCS (RadioCommandDialogsPanel) | DCS (patched scripts) |
-| 44111 | **VAICOM Pro App** | **kiki-core** |
+| 44111 | **VAICOM Pro App** | **Kiki runtime** |
 
 ## Communication Flow
 
@@ -35,11 +35,11 @@
          │         (33492)            │                           │
 ```
 
-When kiki-core replaces VAICOM Pro App, the flow simplifies:
+When Kiki replaces the VAICOM Pro App, the flow simplifies:
 
 ```
 ┌──────────────────┐                                     ┌─────────────────┐
-│    kiki-core     │         UDP Direct                  │      DCS        │
+│   Kiki runtime   │         UDP Direct                  │      DCS        │
 │                  │◄───────────────────────────────────►│  (Patched Lua)  │
 └────────┬─────────┘                                     └────────┬────────┘
          │                                                        │
@@ -58,15 +58,21 @@ When kiki-core replaces VAICOM Pro App, the flow simplifies:
 | Type | Description |
 |------|-------------|
 | `mission.player.requestupdate` | Request full state broadcast |
-| `aicomms.request` | Execute comm intent (e.g., tanker request) |
+| `mission.player.aicomms` | Execute a comm intent (for example, a tanker request) |
+| `mission.player.devicecontrol` | Send direct or sequenced cockpit-device actions |
 
 Example RequestUpdate:
 ```json
 {
   "type": "mission.player.requestupdate",
-  "client": "kiki"
+  "client": "KIKI",
+  "debug": false
 }
 ```
+
+The current Rust adapter always includes the `debug` field on
+`mission.player.requestupdate` so the VAICOM Lua side does not trip its own
+settings path.
 
 ### State Chunks (Port 33492)
 
@@ -74,15 +80,15 @@ VAICOM broadcasts state in **11 chunks**, each with a `cid` (chunk ID):
 
 | Chunk | Content |
 |-------|---------|
-| 1 | Mission basics (theatre, time, country) |
+| 1 | Client info, DCS version, theatre, mission options |
 | 2 | Player state (callsign, aircraft, radios) |
 | 3 | Mission briefing |
 | 4 | Recipients: Tanker, AWACS, Flight, JTAC |
 | 5-6 | Recipients: ATC |
 | 7-8 | Recipients: Allies |
 | 9 | Menu/cargo auxiliary data |
-| 10 | Player position |
-| 11 | RIO state (F-14 only) |
+| 10 | F-14 RIO state plus player and camera position |
+| 11 | Aircraft payload information |
 
 **Note**: Chunk 12 is defined in VAICOM source but never sent—the Lua loop is `for i=1,11 do`.
 
@@ -103,6 +109,11 @@ Example Chunk 2 (player state):
   }
 }
 ```
+
+The wire format is inconsistent about whether frequencies and some identity
+fields arrive as strings or numbers. The adapter treats that normalization as a
+code concern; use this doc for sequencing and examples rather than field-by-
+field schema restatement.
 
 ### Radio Events (Port 44111)
 
@@ -143,3 +154,10 @@ Check if scripts are patched:
 ```powershell
 Select-String -Path "C:\Program Files\Eagle Dynamics\DCS World OpenBeta\Scripts\UI\RadioCommandDialogPanel\RadioCommandDialogsPanel.lua" -Pattern "vaicom"
 ```
+
+## Related Docs
+
+- [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
+- [VAICOM Comms Model](../arch/vaicom-comms-model.md)
+- [VAICOM Live Test](../tools/vaicom-live-test.md)
+- [vaicom-patcher CLI](../tools/vaicom-patcher-cli.md)

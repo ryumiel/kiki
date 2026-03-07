@@ -14,6 +14,7 @@ This bucket is specifically for Kiki-authored supporting knowledge. Upstream or 
 | [VR System](vr-system.md) | VR compositor, SHM protocol, OpenXR layer, VrBridge pipeline, widget layout |
 | [Audio & PTT](audio-and-ptt.md) | CPAL capture, PTT bridge, audio streaming protocol, xAI Realtime API |
 | [VAICOM & DCS Integration](vaicom-and-dcs.md) | VAICOM PRO protocol, state assembly, radio gating, DCS-BIOS telemetry |
+| [VAICOM Debugging Case Studies](vaicom-debugging-case-studies.md) | Protocol debugging investigations, relay-chain failures, and diagnostic patterns |
 | [Jester RIO](jester-rio.md) | Jester command sequences, intent matching, state awareness, AIRIO integration |
 | [Launcher, Settings & Toolchain](launcher-and-toolchain.md) | Desktop launcher/runtime behavior, settings flow, app data dirs, toolchain constraints, CI caching, doc validation |
 
@@ -29,7 +30,7 @@ This bucket is specifically for Kiki-authored supporting knowledge. Upstream or 
 
 - [Architecture Overview](../arch/overview.md)
 - [Getting Started](../getting-started.md)
-- [VAICOM Integration](../vaicom/README.md)
+- [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
 - [External References](../references/README.md)
 - [Core-Agent IPC](../ipc/core-agent.md)
 - [VR Overlay SHM](../ipc/vr-overlay-shmem.md)

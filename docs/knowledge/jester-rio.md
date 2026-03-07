@@ -2,14 +2,15 @@
 
 ## Overview
 
-Jester is the AI RIO (Radar Intercept Officer) in DCS World's F-14 Tomcat module. Jarvis
-controls Jester by sending DCS device commands through the VAICOM adapter — the same channel
-used for comm menu automation. Two device IDs are involved: Device 62 (JESTERAI) handles
-Direct commands (radar modes, silence) and wheel menu navigation; Device 1 (PROXY) handles SET
-commands for radio/TACAN channel tuning. Commands sent to the wrong device are silently ignored
-by DCS with no error feedback.
+Jester is the AI RIO (Radar Intercept Officer) in DCS World's F-14 Tomcat
+module. Kiki controls Jester by sending DCS device commands through the VAICOM
+adapter, the same channel used for comm-menu automation. Two device IDs are
+involved: Device 62 (JESTERAI) handles direct commands (radar modes, silence)
+and wheel menu navigation; Device 1 (PROXY) handles SET commands for radio and
+TACAN channel tuning. Commands sent to the wrong device are silently ignored by
+DCS with no error feedback.
 
-This note complements the canonical routing decision in [../adr/adr-007-intent-routing-radio-gating.md](../adr/adr-007-intent-routing-radio-gating.md). It keeps the device-level execution details, menu-sequence behavior, and matching heuristics that are too implementation-specific for the decision record itself.
+This note complements the canonical routing decision in [../adr/adr-007-intent-routing-radio-gating.md](../adr/adr-007-intent-routing-radio-gating.md) and the VAICOM adapter entry doc in [../../crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md). It keeps the device-level execution details, menu-sequence behavior, and matching heuristics that are too implementation-specific for the decision record itself.
 
 ## Key Learnings
 
@@ -24,7 +25,7 @@ PROXY (device=1):
   - SET commands: 10000–10099 (radio channel tuning, TACAN tuning)
 ```
 
-Constants: `src/adapters/vaicom/jester/commands.rs`
+Constants: `crates/kiki-dcs/src/vaicom/jester/commands.rs`
 - `JESTER_DEVICE_ID = 62`
 - `PROXY_DEVICE_ID = 1`
 - `JESTER_BASE_COMMAND = 3550`
@@ -38,7 +39,7 @@ was introduced.
 The Jester wheel menu is navigated as a sequence of `(menu_open, option_select)` pairs using
 device 62 and command 3550. Option numbers are 1-indexed offsets from the base command.
 
-Example sequences (from `src/adapters/vaicom/jester/sequences.rs`):
+Example sequences (from `crates/kiki-dcs/src/vaicom/jester/sequences.rs`):
 - `RADAR_TWS_AUTO`: `[1, 1]` — open wheel, select option 1 (Radar), then option 1 (TWS Auto)
 - `RADAR_RWS`: `[1, 2]`
 - `RADAR_PULSE_STT`: `[1, 3]`
@@ -66,7 +67,7 @@ navigation (no timing dependency, no intermediate menu state to manage).
 
 There is **no frequency-based SET command** for the ARC-182 radio. VAICOM's own frequency
 tuning uses a 354-line `RIO_SetDeviceSequenceManualRadio.cs` Jester menu digit-by-digit
-navigation — fragile and out of scope. Jarvis supports channel-based tuning only.
+navigation — fragile and out of scope. Kiki supports channel-based tuning only.
 
 SET command constants (sent to `PROXY_DEVICE_ID = 1`):
 - `CMD_SET_TUNE_ARC182 = 10015` — ARC-182 channel (1–30), encoded as `0.{channel:02}`
@@ -76,7 +77,7 @@ SET command constants (sent to `PROXY_DEVICE_ID = 1`):
 
 CLI: `cargo run --bin kiki-cli -- vaicom jester tune-radio 5`
 
-Files: `crates/kiki-dcs/src/vaicom/jester/commands.rs`, `crates/kiki-tools/src/cli/main.rs`
+Files: `crates/kiki-dcs/src/vaicom/jester/commands.rs`, `crates/kiki-tools/src/cli/vaicom.rs`
 
 ### 5. State Awareness: Reading Radar Mode from Chunk 10
 
@@ -88,7 +89,7 @@ Redundancy filtering: `JesterState::is_redundant()` checks whether a command wou
 no state change (e.g., sending `RADAR_TWS_AUTO` when TWS Auto is already active) and suppresses
 the command. This prevents unnecessary menu activations.
 
-Files: `src/adapters/vaicom/jester/state.rs`
+Files: `crates/kiki-dcs/src/vaicom/jester/state.rs`
 
 Key enums:
 - `RadarMode`: `TwsAuto`, `Rws`, `PulseStt`, `PdStt`, `BreakLock`
@@ -105,19 +106,19 @@ The `InternalTestUnverified` command variant exists solely to maintain test cove
 paths (the "unverified command" code path) now that all production commands are verified. Do
 not use it in production code.
 
-Files: `src/adapters/vaicom/jester/mod.rs`
+Files: `crates/kiki-dcs/src/vaicom/jester/mod.rs`
 
 ### 7. Intent Routing Through the Tool Bridge
 
 Jester intents flow from the Agent Service voice pipeline through the Core's `ToolBridge`:
 
 1. xAI Grok recognizes a `execute_jester` function call
-2. `JesterHandler` (agent-service) validates the intent against `shared/contracts/jester-intents.json`
+2. `JesterHandler` (Agent Service) validates the intent against `shared/schemas/jester-intents.json`
 3. A `tool_request` IPC message is sent to the Core on WebSocket port 7200
 4. `ToolBridge::execute()` (Rust) routes `JESTER.*` intents to `evaluate_jester()`
 5. `JesterController::execute()` resolves the command and sends device actions via `VaicomClient`
 
-All JESTER intents must be present in the ToolBridge allowlist (`src/core/tool_bridge.rs`).
+All JESTER intents must be present in the ToolBridge validation path (`crates/kiki-runtime/src/tool_bridge.rs`).
 The `evaluate_jester()` method always returns `None` (allowed) — validation happens at the
 `JesterController` level.
 
@@ -132,12 +133,12 @@ ATC comm intents map to VAICOM `wmsg_id` values sourced from `DcsMessageTable.cs
 - Carrier ATC: wmsg_id 4188–4204 (launch, inbound, marshall, ball call, waveoff, bolter)
 
 The `RoutingCategory::Atc` maps to `"ATC"` reccat string for VAICOM recipient filtering.
-All ATC intent IDs are cross-referenced in `src/core/intents/catalog.rs` and
-`src/adapters/vaicom/intents.rs`.
+All ATC intent IDs are cross-referenced in `crates/kiki-core/src/intents/catalog.rs` and
+`crates/kiki-dcs/src/vaicom/intents.rs`.
 
 ### 9. Intent Matching: Catalog-Driven IntentMatcher
 
-As of Phase 5, intent matching is handled by `IntentMatcher` (in `src/adapters/vaicom/jester/intents.rs`),
+As of Phase 5, intent matching is handled by `IntentMatcher` (in `crates/kiki-dcs/src/vaicom/jester/intents.rs`),
 built from `IntentCatalog` at startup via `IntentMatcher::from_catalog(&catalog)`. The matcher owns
 `Vec<OwnedIntentPattern>` with `Vec<String>` phrases and keywords (no `&'static` references).
 
@@ -159,7 +160,7 @@ Adding a new intent requires:
 - **Wrong device ID for SET commands**: SET commands (10000–10099) routed to device 62
   (JESTER) are silently dropped. They must go to device 1 (PROXY). This affected `tune-radio`
   and `tune-tacan` before `PROXY_DEVICE_ID` was introduced. A regression test
-  (`test_set_command_uses_proxy_device`) guards this in `src/adapters/vaicom/jester/sequences.rs`.
+  (`test_set_command_uses_proxy_device`) guards this in `crates/kiki-dcs/src/vaicom/jester/sequences.rs`.
 
 - **No frequency tuning via Jester SET commands**: `CMD_SET_TUNE_ARC182 = 10015` only accepts
   channel presets (1–30), not MHz frequencies. VAICOM's frequency knob counter commands
@@ -178,12 +179,12 @@ Adding a new intent requires:
   Example: `let seq: &[u8] = &[1, 2, 3];` before building a tuple array.
 
 - **Intent naming collision in TypeScript**: `JesterIntent` exists both as an interface in
-  `agent-service/src/agent/jester.ts` and as a type in `contracts/index.ts`. Use import aliases
+  `rio/src/agent/jester.ts` and as a type in `rio/src/contracts/index.ts`. Use import aliases
   when both are needed in the same file.
 
 ## Related Docs
 
-- [VAICOM Integration Overview](../vaicom/README.md)
-- [F-14 PROXY Device Architecture](../vaicom/architecture/f14-proxy-device.md)
+- [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
+- [F-14 PROXY Device Architecture](../../crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - [ADR-007: Intent Routing and Radio Gating](../adr/adr-007-intent-routing-radio-gating.md)
 - [VAICOM & DCS Integration Knowledge](vaicom-and-dcs.md)

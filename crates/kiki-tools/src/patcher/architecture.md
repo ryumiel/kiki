@@ -1,4 +1,8 @@
-# VAICOM Pro Dynamic Patching Architecture
+# VAICOM Patcher Architecture
+
+This module-local note explains how the `patcher` support library persists the
+VAICOM Lua changes Kiki needs without requiring the VAICOM Pro application to
+own the runtime ports.
 
 ## Discovery Summary
 
@@ -40,19 +44,19 @@ VAICOM Pro uses a **dynamic patching system** that modifies DCS core scripts at 
 | Export.lua | Saved Games/Scripts/ | Append |
 | VAICOMPRO.export.lua | Saved Games/Scripts/ | Replace |
 
-## Implications for kiki-core
+## Implications for Kiki
 
 ### Problem
 
-kiki-core is designed to **replace** VAICOM Pro App, but:
+Kiki is designed to **replace** the VAICOM Pro App, but:
 - VAICOM Pro App must be running to patch DCS scripts
-- VAICOM Pro App holds ports 33492/44111 that kiki-core needs
+- VAICOM Pro App holds ports 33492/44111 that Kiki needs
 
 ### Solution: vaicom-patcher
 
 The `vaicom-patcher` binary solves this by applying VAICOM Lua patches **persistently** to DCS without requiring the VAICOM Pro App to be running.
 
-See [vaicom-patcher CLI](../tools/vaicom-patcher-cli.md) for usage.
+See [docs/tools/vaicom-patcher-cli.md](../../../../docs/tools/vaicom-patcher-cli.md) for usage.
 
 ## Key Source Files (VAICOM-Community repo)
 

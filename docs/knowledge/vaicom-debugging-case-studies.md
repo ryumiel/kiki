@@ -30,7 +30,7 @@ end
 
 ### Fix
 
-One-line change in `src/adapters/vaicom/protocol.rs`:
+One-line change in `crates/kiki-dcs/src/vaicom/protocol.rs`:
 ```rust
 #[serde(rename = "mission.player.requestupdate")]  // was: "missiondata.request"
 ```
@@ -79,7 +79,7 @@ After fixing the type mismatch (Case Study above), `vaicom-live-test` still rece
 VAICOM uses a **two-stage relay** architecture:
 
 ```
-Client (Jarvis)                     DCS World
+Client (Kiki)                      DCS World
       │                                │
       │ RequestUpdate ─────────────► Export.lua (port 33491)
       │                                │
@@ -218,7 +218,7 @@ VAICOM.GUI (Main): [DEBUG] vaicom_loop iter=1, receiver=true, init=true, pUnit=t
 VAICOM.GUI (Main): [DEBUG] RemoteInputs RECEIVED: {"type":"mission.player.requestupdate"...}
 VAICOM.GUI (Main): [DEBUG] RemoteInputs() returned TRUE
 VAICOM.GUI (Main): [DEBUG] ProcessRemoteCommand() called
-VAICOM.GUI (Main): [DEBUG] Message type=mission.player.requestupdate client=JARVIS
+VAICOM.GUI (Main): [DEBUG] Message type=mission.player.requestupdate client=KIKI
 VAICOM.GUI (Main): [DEBUG] Handling requestupdate - calling sendupdateall()
 ```
 
@@ -285,12 +285,17 @@ VAICOM state detection works perfectly on the first mission entry. However, if t
 
 ### Root Cause
 
-State variables in `src/runtime/vaicom_task.rs` were not being reset when a mission ended. 
+State variables in `crates/kiki-runtime/src/runtime/vaicom_task.rs` were not
+being reset when a mission ended.
 
-Specifically, `prev_mission_identity` retained the identity of the previous mission. When re-entering the same mission, the state detection logic in `src/adapters/vaicom/state.rs` would compare the "new" mission identity against the "old" one. Since they matched, it concluded no new mission had started and skipped initialization.
+Specifically, `prev_mission_identity` retained the identity of the previous
+mission. When re-entering the same mission, the state detection logic in
+`crates/kiki-dcs/src/vaicom/state.rs` would compare the "new" mission identity
+against the "old" one. Since they matched, it concluded no new mission had
+started and skipped initialization.
 
 ```rust
-// src/adapters/vaicom/state.rs
+// crates/kiki-dcs/src/vaicom/state.rs
 pub fn detect_new_mission(prev: Option<&MissionIdentity>, current: &WorldModelSnapshot) -> bool {
     match prev {
         None => true, // Always true if no previous state
@@ -304,7 +309,8 @@ pub fn detect_new_mission(prev: Option<&MissionIdentity>, current: &WorldModelSn
 
 ### Fix
 
-Added an explicit state reset in the `MissionLifecycleEvent::MissionEnd` handler in `src/runtime/vaicom_task.rs`:
+Added an explicit state reset in the `MissionLifecycleEvent::MissionEnd`
+handler in `crates/kiki-runtime/src/runtime/vaicom_task.rs`:
 
 ```rust
 MissionLifecycleEvent::MissionEnd => {
@@ -349,7 +355,7 @@ DCS silently drops commands sent to the wrong device ID. There is no error messa
 Introduced `PROXY_DEVICE_ID = 1` in `commands.rs` and updated all SET command call sites to use it.
 
 ```rust
-// src/adapters/vaicom/jester/commands.rs
+// crates/kiki-dcs/src/vaicom/jester/commands.rs
 pub const PROXY_DEVICE_ID: u32 = 1;
 pub const JESTER_DEVICE_ID: u32 = 62;
 ```

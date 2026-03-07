@@ -262,8 +262,13 @@ command_tests:
 | "Timed out waiting for all VAICOM chunks" | DCS not in mission | Load a mission in DCS World |
 | "Timed out waiting for all VAICOM chunks" | VAICOM Lua scripts not installed | Install VAICOM Pro to get the Lua scripts |
 | "Timed out waiting for all VAICOM chunks" | Wrong port | Verify VAICOM Lua scripts using default ports (33492 for state) |
+| "Timed out waiting for all VAICOM chunks" | Loopback bind misses packets on this machine | Retry with `--bind-ip 0.0.0.0` |
 | "Failed to bind to UDP port" | Port in use by VAICOM Pro App | Close VAICOM Pro Application (we replace it) |
 | "Failed to bind to UDP port" | Port in use by zombie process | Kill zombie processes: `taskkill /F /IM vaicom-live-test.exe` |
+
+If the default `127.0.0.1` bind never receives chunks even though DCS is
+patched and the relay chain is active, binding to `0.0.0.0` helps rule out a
+Windows loopback-delivery quirk or a host-network configuration mismatch.
 
 ### Build Issues
 
@@ -341,7 +346,8 @@ Exit code: `0`
 
 ## Related Documentation
 
-- [VAICOM Integration Overview](../README.md)
-- [Protocol & Ports](../architecture/protocol-and-ports.md)
-- [Comms Intent Specifications](../../specs/comms-intents.md)
-- [Architecture Overview](../../arch/overview.md)
+- [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
+- [VAICOM <-> DCS UDP](../ipc/vaicom-dcs-udp.md)
+- [vaicom-patcher CLI](vaicom-patcher-cli.md)
+- [Comms Intent Specifications](../specs/comms-intents.md)
+- [Architecture Overview](../arch/overview.md)

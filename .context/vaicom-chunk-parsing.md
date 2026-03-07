@@ -12,8 +12,8 @@ directly from the VAICOM Lua scripts via UDP.
 - **Chunk 1**: Mission basics (theatre, country).
 - **Chunk 2**: Player state (callsign, radios).
 - **Chunk 4-8**: Recipient batches (Tanker, AWACS, ATC, Allies).
-- **Chunk 10**: Player position (world coordinates).
-- **Chunk 11**: RIO state (F-14 specific; Jester status).
+- **Chunk 10**: F-14 RIO state plus player and camera position.
+- **Chunk 11**: Aircraft payload information.
 
 ## Type Quirks & Normalization
 VAICOM's protocol has significant inconsistencies:
@@ -26,14 +26,16 @@ VAICOM's protocol has significant inconsistencies:
 - **Port Binding**: Only one app can bind these UDP ports. VAICOM Pro App 
   **must** be closed.
 - **Payload Wrapping**: All messages are wrapped in a `payload` JSON field.
-- **Client ID**: Core identifies as `JARVIS` in command packets.
+- **Client ID**: Kiki identifies as `KIKI` in command packets.
 
 ## Failure Modes
 - **Missing Chunks**: High packet loss or DCS lag causing chunk drops.
-- **F-14 Exclusive**: Chunk 11 is null in other aircraft modules.
+- **F-14 Exclusive**: Chunk 10 `riostate` is only meaningful in aircraft that
+  expose Tomcat RIO state.
 - **Port Conflict**: "Address in use" errors on startup.
 
 ## Pointers
-- Integration Report: [docs/vaicom/INTEGRATION-REPORT.md](../docs/vaicom/INTEGRATION-REPORT.md)
-- Protocol: `core/src/vaicom/protocol.rs`
-- Deserializers: `core/src/vaicom/chunks.rs`
+- Historical report: [docs/archive/vaicom-integration-report.md](../docs/archive/vaicom-integration-report.md)
+- Current transport doc: [docs/ipc/vaicom-dcs-udp.md](../docs/ipc/vaicom-dcs-udp.md)
+- Protocol: `crates/kiki-dcs/src/vaicom/protocol.rs`
+- Deserializers: `crates/kiki-dcs/src/vaicom/chunks.rs`
