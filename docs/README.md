@@ -8,7 +8,6 @@ This folder holds durable repository documentation. Start with [AGENTS.md](../AG
 - [Architecture Overview](arch/overview.md) — system shape, topology, and data flow
 - [Documentation Standard](guidelines/documentation-standard.md) — AFDS v2 rules for steady-state docs
 - [Initial Gardening Guide](guidelines/initial-gardening-guide.md) — migration playbook for legacy docs
-- [Initial Gardening Inventory](guidelines/initial-gardening-inventory.md) — target structure, current classification, and deferred cleanup
 
 ## Canonical Buckets
 

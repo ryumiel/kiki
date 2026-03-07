@@ -6,7 +6,6 @@
 - How do I verify the workspace? → [docs/getting-started.md#verification](docs/getting-started.md#verification)
 - What is the documentation standard for this repo? → [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
 - How are we migrating legacy docs? → [docs/guidelines/initial-gardening-guide.md](docs/guidelines/initial-gardening-guide.md)
-- What was classified, deferred, or closed in docs gardening? → [docs/guidelines/initial-gardening-inventory.md](docs/guidelines/initial-gardening-inventory.md)
 
 ## Architecture, Boundaries, Decisions
 
