@@ -36,6 +36,7 @@
 ## Product, Domain, and Planning
 
 - Where are comm intent specs? → [docs/specs/comms-intents.md](docs/specs/comms-intents.md)
+- Where is the system actions behavior spec? → [docs/specs/system-actions.md](docs/specs/system-actions.md)
 - Where is the VAICOM adapter documented? → [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)
 - Where is the VAICOM patcher runbook? → [docs/tools/vaicom-patcher-cli.md](docs/tools/vaicom-patcher-cli.md)
 - Where is the VAICOM live-test guide? → [docs/tools/vaicom-live-test.md](docs/tools/vaicom-live-test.md)
@@ -76,6 +77,7 @@
 - Where is the intent routing and radio gating implementation appendix? → [docs/knowledge/intent-routing-and-radio-gating-appendix.md](docs/knowledge/intent-routing-and-radio-gating-appendix.md)
 - Where is the speech and audio pipeline review? → [docs/knowledge/intent-audio-pipeline.md](docs/knowledge/intent-audio-pipeline.md)
 - Where is the audio backpressure model? → [docs/knowledge/audio-backpressure.md](docs/knowledge/audio-backpressure.md)
+- Where are system actions implementation notes? → [docs/knowledge/system-actions-implementation.md](docs/knowledge/system-actions-implementation.md)
 - Where are VAICOM debugging case studies? → [docs/knowledge/vaicom-debugging-case-studies.md](docs/knowledge/vaicom-debugging-case-studies.md)
 - Where are external reference materials collected? → [docs/references/README.md](docs/references/README.md)
 
