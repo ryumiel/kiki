@@ -1,8 +1,12 @@
 # Design
 
-This bucket holds active feature design docs and implementation plans that are
-not yet stable enough to promote into `docs/arch/`, `docs/specs/`,
-`docs/adr/`, or `docs/archive/`.
+This bucket is a temporary holding area for unresolved design docs and
+implementation notes that still shape active work but are not yet stable enough
+to promote into `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, or
+`docs/archive/`.
+
+The intended steady state is that most durable material leaves this bucket,
+making `docs/design/` small or empty rather than a permanent planning area.
 
 ## Active Docs
 
@@ -21,6 +25,8 @@ not yet stable enough to promote into `docs/arch/`, `docs/specs/`,
 
 - Promote stable implemented cross-cutting architecture into `docs/arch/`.
 - Move accepted durable decisions into `docs/adr/`.
+- Move milestone-level direction into `docs/roadmap/`.
 - Move completed or superseded plans into `docs/archive/`.
 - Move deprecated feature-design docs into `docs/archive/` once they stop guiding active work but still retain historical value.
+- Do not use this bucket as a live task tracker or a permanent general plan bucket.
 - Update [../MAP.md](../MAP.md) in the same change when files move.

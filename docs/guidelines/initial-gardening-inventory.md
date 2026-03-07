@@ -59,7 +59,7 @@ This inventory records:
 
 ### Supporting and active working buckets
 
-- `docs/design/` for active feature design docs and implementation notes
+- `docs/design/` for temporary unresolved design docs and implementation notes pending promotion or archive
 - `docs/knowledge/` for Kiki-authored supporting knowledge and field notes
 - `docs/references/` for upstream or vendor reference material that is useful locally but is not Kiki-owned truth
 - `docs/vaicom/` for Kiki-owned VAICOM integration docs at that live boundary
@@ -92,7 +92,7 @@ The tables below preserve the same inventory decisions as the original pass, but
 | `docs/arch/adr-005-headless-core-mode.md` | ADR stored in the wrong bucket | Move | `docs/adr/adr-005-headless-core-mode.md` | Accepted decision. |
 | `docs/design/adr-channel-assignment-rules.md` | ADR stored in the design bucket | Move + rename | `docs/adr/adr-006-channel-assignment-rules.md` | Accepted decision with a stable ADR id. |
 | `docs/roadmap/README.md` | Milestone roadmap mixed with an accepted limitation | Trim and keep | `docs/roadmap/README.md` + `docs/tech-debt/` | The SHM consumer gap moved into explicit tech debt. |
-| `docs/design/` | Feature design notes | Keep and trim | `docs/design/` | `docs/design/` now holds only active feature work: the LiveKit voice-agent plan, the speech-grammar policy and implementation notes, structured commands, and the Vosk health-check follow-up. |
+| `docs/design/` | Feature design notes | Keep and trim | `docs/design/` | `docs/design/` now holds only a temporary residue of unresolved active feature work: the LiveKit voice-agent plan, the speech-grammar policy and implementation notes, structured commands, and the Vosk health-check follow-up. The intended steady state is for that bucket to shrink further as items are promoted into canonical buckets or archived. |
 | `docs/design/intent-routing-and-radio-gating.md` | Durable routing and gating decision | Move + promote | `docs/adr/adr-007-intent-routing-radio-gating.md` | The later implementation appendix was promoted from `docs/design/` to `docs/arch/intent-routing-and-radio-gating-appendix.md` when the active design bucket was trimmed. |
 | `docs/design/dcs-data-source-investigation.md` | Durable source-selection decision | Move + promote | `docs/adr/adr-008-dcs-source-selection.md` | The later supporting appendix and implementation companion were promoted from `docs/design/` to `docs/arch/` when the active design bucket was trimmed. |
 | `docs/design/persistent-core-loop.md` | Runtime loop sketch mixing stable architecture with implementation plan | Merge | `docs/arch/overview.md` | Persistent runtime lifecycle now lives in the canonical overview; stale implementation-step content was removed from the active design set. |
@@ -127,9 +127,9 @@ The tables below preserve the same inventory decisions as the original pass, but
 
 ### Third-Pass Design Bucket Promotion
 
-This follow-up promoted stable implemented cross-cutting docs into `docs/arch/`, archived stale completed plans, and left `docs/design/` as the small active feature-design bucket.
+This follow-up promoted stable implemented cross-cutting docs into `docs/arch/`, archived stale completed plans, and left `docs/design/` only as a small temporary holding area for unresolved design work.
 
-The keep-versus-promote rule for this pass was narrow: promote only docs that now describe stable implemented runtime boundaries, cross-cutting subsystem architecture, or enduring supporting appendices to accepted decisions; keep docs in `docs/design/` only when they still shape active feature work or incomplete follow-up implementation.
+The keep-versus-promote rule for this pass was narrow: promote only docs that now describe stable implemented runtime boundaries, cross-cutting subsystem architecture, enduring supporting appendices to accepted decisions, milestone direction, or completed history; keep docs in `docs/design/` only when they still shape unresolved active feature work that does not yet fit a canonical bucket. The intended steady state is for `docs/design/` to become minimal or empty rather than to persist as a standing plan bucket.
 
 | Path / bucket | Current role | Action | Destination | Notes |
 |---------------|--------------|--------|-------------|-------|

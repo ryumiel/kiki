@@ -86,6 +86,7 @@ Your repository **should** have:
 
 Your repository **may** have:
 
+- `docs/design/` — temporary unresolved design docs or implementation notes awaiting promotion into canonical buckets or archive; this should shrink over time and must not become a standing plan bucket
 - `docs/references/` — external/vendor reference material that is useful locally but is not repo-owned truth
 - `/.context/` — tightly scoped deep dives for tricky logic
 - per-module breadcrumb docs — for major modules only
@@ -247,6 +248,35 @@ Your repository **may** have:
 
 ---
 
+### 5.8A `docs/design/` (temporary unresolved design work)
+
+**Purpose:** Hold durable but unresolved design work that still shapes active implementation and does not yet fit a canonical bucket.
+
+**Use only for:**
+
+- unresolved cross-cutting proposals
+- implementation notes that still materially shape active work
+- transition or migration notes for incomplete follow-up implementation
+
+**Must not become:**
+
+- a permanent catch-all bucket
+- a live task tracker
+- a general plan bucket
+- a duplicate of `docs/arch/`, `docs/specs/`, `docs/adr/`, or `docs/roadmap/`
+
+**Rule:** As soon as the material clearly fits a canonical home, move it.
+
+- stable implemented system shape or boundaries → `docs/arch/`
+- intended product or domain behavior → `docs/specs/`
+- accepted durable decision and rationale → `docs/adr/`
+- milestone-level direction and sequencing → `docs/roadmap/`
+- completed, superseded, or deprecated work with historical value → `docs/archive/`
+
+**Steady state:** `docs/design/` should stay small and may reasonably become empty over time.
+
+---
+
 ### 5.9 `docs/tech-debt/` (debt register)
 
 **Purpose:** Track known structural debt that should survive beyond any one run or PR.
@@ -397,6 +427,7 @@ Use this routing table when deciding where to put documentation:
 - “How do these systems talk?” → `docs/ipc/`
 - “Why did we choose this design?” → `docs/adr/`
 - “What major work remains over time?” → `docs/roadmap/`
+- “What unresolved durable design work has not earned a canonical home yet?” → `docs/design/` (if present, temporarily)
 - “What structural debt is known?” → `docs/tech-debt/`
 - “What are the stable team/repo rules?” → `docs/guidelines/`
 - “How does the external harness relate to this repo?” → `docs/harness/`
@@ -448,6 +479,8 @@ Every PR should answer:
   - add/update module breadcrumb docs
 - **New durable design decision made?**
   - add/update an ADR
+- **New doc added under `docs/design/`?**
+  - confirm it does not yet belong in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, or `docs/archive/`
 - **New structural debt discovered?**
   - update `docs/tech-debt/`
 - **New tricky logic introduced?**
