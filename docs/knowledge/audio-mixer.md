@@ -5,6 +5,11 @@
 > **Priority:** HIGH
 > **Component:** crates/kiki-desktop/src/audio/mixer.rs, crates/kiki-desktop/src/audio/sfx.rs
 
+This supporting subsystem note documents the mixer internals and implementation
+tradeoffs. The canonical cross-module architecture remains in
+[../arch/overview.md](../arch/overview.md), while broader audio behavior and
+failure notes are collected in [audio-and-ptt.md](audio-and-ptt.md).
+
 ## Problem
 
 Single `AudioPlayback` instance prevented concurrent audio playback:
@@ -93,4 +98,4 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 
 ## Related Deep Dives
 
-- [Knowledge: Audio & PTT](../knowledge/audio-and-ptt.md) — CPAL capture behavior, binary bridge framing, tuning details, and failure cases.
+- [Knowledge: Audio & PTT](audio-and-ptt.md) — CPAL capture behavior, binary bridge framing, tuning details, and failure cases.

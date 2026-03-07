@@ -5,6 +5,11 @@
 > **Priority:** HIGH
 > **Component:** `kiki-kiki-vr-compositor/src/layout.rs`, `kiki-vr/src/vr_bridge.rs`, `desktop/`
 
+This supporting subsystem note documents the layout engine, configuration
+shape, and launcher-preview behavior for VR widgets. The canonical system
+topology remains in [../arch/overview.md](../arch/overview.md), while protocol
+details remain in [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md).
+
 ## Problem
 
 VR pilots currently have no control over where overlay widgets (subtitles, comms, checklists) appear in their field of view. All widgets are hardcoded to a single vertical stack, which can obscure critical cockpit instruments or feel unnatural depending on the user's headset and seat position.

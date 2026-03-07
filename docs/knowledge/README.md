@@ -32,6 +32,9 @@ repo-authored analysis with external reference snapshots.
 | [Intent Routing & Radio Gating Appendix](intent-routing-and-radio-gating-appendix.md) | Detailed validation model and blocked-reason contract behind ADR-007 |
 | [Intent Recognition & Audio Pipeline Review](intent-audio-pipeline.md) | Speech and audio pipeline review covering boundaries, testability, and risks |
 | [Audio Pipeline Backpressure Model](audio-backpressure.md) | Failure propagation and buffering analysis for the dual-rate speech pipeline |
+| [Audio Mixer](audio-mixer.md) | Mixer lane design, configuration, and desktop audio implementation notes |
+| [Vosk Intent Recognizer](vosk-intent-recognizer.md) | Speech recognizer boundary, grammar mechanics, and fallback behavior |
+| [VR Widget Zone Layout](vr-widget-zone-layout.md) | Zone-grid placement, theme behavior, and preview or settings design |
 | [System Actions Implementation](system-actions-implementation.md) | Runtime flow, config, and agent or core integration for allowlisted `SYS.*` actions |
 
 ## Canonical references

@@ -67,7 +67,7 @@ and `partial_result`. The orchestrator gained a three-stage state machine
 committing the grammar swap. Parameterized intents declare a `parameter_grammar` phrase list in
 their `intent_definitions/*.json` file; `GrammarManager` pre-serialises these for O(1) lookup.
 
-See [`docs/arch/vosk-intent-recognizer.md`](../arch/vosk-intent-recognizer.md#two-stage-grammar-swap)
+See [`docs/knowledge/vosk-intent-recognizer.md`](../knowledge/vosk-intent-recognizer.md#two-stage-grammar-swap)
 for the full design.
 
 ### VR Preview: SHM Consumer + Protocol v2 + OpenXR Field Fix
@@ -214,6 +214,6 @@ These have been mentioned in design docs or planning sessions but are not yet de
   checkbox marked as future.
 - **Map-aware ATC filtering** — Restrict ATC grammar to the currently active/nearest airfield
   based on DCS telemetry. Mentioned in
-  [`docs/arch/vosk-intent-recognizer.md`](../arch/vosk-intent-recognizer.md#future-work).
+  [`docs/knowledge/vosk-intent-recognizer.md`](../knowledge/vosk-intent-recognizer.md#future-work).
 - **Configurable theme presets** — VR overlay `theme_preset` field exists in `VrSettings` but
   only a default preset is supported end-to-end. Style overrides are the prerequisite.

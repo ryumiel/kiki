@@ -569,5 +569,5 @@ These are good ideas from the review that are not on this roadmap:
 - [UX Improvement Report](ux-improvement-report.md) — original analysis
 - [UX Improvement Report Addendum](ux-improvement-report-addendum.md) — UX + architecture review
 - [UI Pipeline Implementation Plan](ui-pipeline/implementation-plan.md) — prior UI work (Phases 1-4, complete)
-- [VR Widget Zone Layout](../arch/vr-widget-zone-layout.md) — zone grid and theme design
+- [VR Widget Zone Layout](../knowledge/vr-widget-zone-layout.md) — zone grid and theme design
 - [ADR-007: Intent Routing and Radio Gating](../adr/adr-007-intent-routing-radio-gating.md) — flight phase filtering and routing rules

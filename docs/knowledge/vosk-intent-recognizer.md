@@ -5,6 +5,10 @@
 > **Priority:** HIGH
 > **Component:** crates/kiki-core/src/speech, crates/kiki-core/src/comms, rio/
 
+This supporting subsystem note captures the recognizer boundary, worker model,
+and grammar mechanics behind Kiki's speech stack. The canonical cross-module
+architecture remains in [../arch/overview.md](../arch/overview.md).
+
 ## Problem
 
 Kiki requires low-latency, privacy-preserving, and reliable speech recognition for primary communication intents. While the Agent Service (xAI Grok) provides powerful natural language understanding, it introduces network latency and cost for every transmission. Local recognition using Vosk allows for:
