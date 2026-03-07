@@ -14,6 +14,9 @@ Historical documentation preserved for reference.
 | Document | Description |
 |----------|-------------|
 | [Unified DCS Data Plane Postmortem](unified-dcs-data-plane-postmortem.md) | Historical execution postmortem moved out of `.context/` during scope cleanup. |
+| [DCS Data Source Investigation Appendix](dcs-data-source-investigation-appendix.md) | Historical field-level evidence behind ADR-008 after the durable policy and active architecture were promoted. |
+| [Intent Routing and Radio Gating Appendix](intent-routing-and-radio-gating-appendix.md) | Historical validation-model appendix behind ADR-007 after the decision and active architecture were promoted. |
+| [Intent Audio Pipeline](intent-audio-pipeline.md) | Dated architecture review preserved after active speech and audio guidance moved into owned docs. |
 | [Jarvis Launcher Legacy Full Doc](jarvis-launcher-legacy-full.md) | Historical pre-crate launcher monolith preserved after active launcher guidance moved into module-local docs. |
 | [VAICOM Integration Report](vaicom-integration-report.md) | Historical pre-reorg VAICOM implementation report preserved after transport docs, tool runbooks, and module-local notes were split into their owning buckets. |
 

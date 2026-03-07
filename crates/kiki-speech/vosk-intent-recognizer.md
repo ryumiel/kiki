@@ -1,4 +1,4 @@
-# Design: Vosk Intent Recognizer
+# Vosk Intent Recognizer
 
 > **Status:** Implemented (including two-stage grammar swap)
 > **Implementation:** `crates/kiki-core/src/speech/`, `crates/kiki-core/src/comms/`, `rio/`
@@ -7,7 +7,7 @@
 
 This supporting subsystem note captures the recognizer boundary, worker model,
 and grammar mechanics behind Kiki's speech stack. The canonical cross-module
-architecture remains in [../arch/overview.md](../arch/overview.md).
+architecture remains in [../../docs/arch/overview.md](../../docs/arch/overview.md).
 
 ## Problem
 

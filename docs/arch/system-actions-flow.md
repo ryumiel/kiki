@@ -1,4 +1,4 @@
-# System Actions Implementation
+# System Actions Flow
 
 > **Status:** Implemented
 > **Scope:** Supporting implementation notes for allowlisted `SYS.*` actions

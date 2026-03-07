@@ -1,4 +1,4 @@
-# Launcher, Settings & Toolchain Knowledge
+# Launcher, Settings & Toolchain
 
 ## Overview
 
@@ -123,8 +123,8 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
 
 ## Related Docs
 
-- [Architecture Overview](../arch/overview.md)
+- [Architecture Overview](../../../docs/arch/overview.md)
 - [Desktop Frontend README](../../desktop/README.md)
-- [Getting Started Guide](../getting-started.md)
-- [Documentation Standard](../guidelines/documentation-standard.md)
-- [VR Overlay SHM Protocol](../ipc/vr-overlay-shmem.md)
+- [Getting Started Guide](../../../docs/getting-started.md)
+- [Documentation Standard](../../../docs/guidelines/documentation-standard.md)
+- [VR Overlay SHM Protocol](../../../docs/ipc/vr-overlay-shmem.md)

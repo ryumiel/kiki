@@ -28,5 +28,5 @@ Intent validation previously accepted many commands without resolving recipient 
 - Comms intent specs index: [../specs/comms-intents.md](../specs/comms-intents.md)
 - IPC and contracts overview: [../ipc/README.md](../ipc/README.md)
 - Architecture overview: [../arch/overview.md](../arch/overview.md)
-- Implementation appendix: [../knowledge/intent-routing-and-radio-gating-appendix.md](../knowledge/intent-routing-and-radio-gating-appendix.md)
+- Historical appendix: [../archive/intent-routing-and-radio-gating-appendix.md](../archive/intent-routing-and-radio-gating-appendix.md)
 - Related deep dive: [../knowledge/jester-rio.md](../knowledge/jester-rio.md)

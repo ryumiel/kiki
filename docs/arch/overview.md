@@ -7,8 +7,7 @@ This document describes the high-level architecture of the Naval Aviation Voice 
 
 `docs/arch/` is the canonical home for current cross-module architecture.
 Kiki-authored external-system integration notes are indexed from
-[../knowledge/README.md](../knowledge/README.md), and a few legacy analyses
-still remain there pending later reclassification.
+[../knowledge/README.md](../knowledge/README.md).
 
 ---
 
@@ -91,7 +90,7 @@ Key invariant: `kiki-core` never depends on `kiki-runtime`. See [ADR-005](../adr
 Audio Streaming: WS:8080 (PTT-gated audio from Launcher to Agent)
 
 VR Overlay (Windows): Core → Launcher → kiki-vr → SHM Local\\KikiVROverlay → openxr-layer
-Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Widget Zone Layout](../knowledge/vr-widget-zone-layout.md).
+Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md).
 ```
 
 *`44100` is an optional DCS Lua export channel. The Core connects as a TCP client to a DCS-hosted server; comm/Jester command control over this channel is legacy and not used in current `vaicom_mode`.
@@ -188,7 +187,7 @@ For the stable source-reconciliation and state-streaming boundary, see [Unified 
 
 ## Audio Playback Pipeline
 
-The Core uses a lane-based `AudioMixer` to support simultaneous playback of multiple audio sources through a single `cpal` output stream. See [Audio Mixer Design](../knowledge/audio-mixer.md) for detailed lane specifications.
+The Core uses a lane-based `AudioMixer` to support simultaneous playback of multiple audio sources through a single `cpal` output stream. See [Audio Mixer Design](../../crates/kiki-runtime/audio-mixer.md) for detailed lane specifications.
 
 ```
 Agent Service           SFX Bank            Voice Samples
@@ -289,7 +288,7 @@ Key design decisions:
 - **VrBridge**: Translates `OverlayPayload` into `VrWidget` entries, manages zone-based layout (9-anchor grid), enforces FIFO eviction and global widget caps, renders to a 2048x2048 RGBA atlas via DirectWrite, and publishes to shared memory.
 - **Shared memory**: Triple-buffered lock-free SPSC protocol at `Local\KikiVROverlay`. See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md).
 
-See [VR Widget Zone Layout](../knowledge/vr-widget-zone-layout.md) for zone configuration and [kiki-vr-compositor](../../crates/kiki-vr-compositor/README.md) for atlas rendering internals.
+See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for zone configuration and [kiki-vr-compositor](../../crates/kiki-vr-compositor/README.md) for atlas rendering internals.
 
 ## Authoritative Resources
 

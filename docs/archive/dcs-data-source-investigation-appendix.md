@@ -1,7 +1,7 @@
 # DCS Data Source Investigation
 
 > **Status:** Supporting appendix for [ADR-008](../adr/adr-008-dcs-source-selection.md)
-> **Implementation design:** [dcs-data-source-implementation.md](dcs-data-source-implementation.md)
+> **Implementation design:** [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md)
 > **Phase:** 1 (Documentation)
 > **Component:** docs/knowledge/
 

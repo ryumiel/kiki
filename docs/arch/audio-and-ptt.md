@@ -1,16 +1,16 @@
-# Audio and PTT Knowledge
+# Audio and PTT
 
 ## Overview
 
 The audio subsystem captures pilot voice via a CPAL input stream, resamples to 24 kHz mono
 PCM16, and streams to the Agent Service over a WebSocket audio bridge. The Agent Service
 forwards audio to the xAI Grok Realtime API and streams the spoken response back as binary
-PCM16 frames. A lane-based `AudioMixer` (`src/ui-desktop/audio/mixer.rs`) routes three
+PCM16 frames. A lane-based `AudioMixer` (`crates/kiki-runtime/src/audio/mixer.rs`) routes three
 concurrent audio sources — agent voice, SFX, and system samples — through a single CPAL output
 stream. PTT (push-to-talk) is handled by a multi-channel `PttHandler` polled by a gilrs
 joystick listener.
 
-This note complements the canonical architecture and integration docs in [../arch/overview.md](../arch/overview.md) and [../ipc/launcher-agent-audio.md](../ipc/launcher-agent-audio.md), plus the supporting subsystem note [audio-mixer.md](audio-mixer.md). It keeps the implementation learnings, tuning details, and failure cases that would be too low-level for those canonical docs.
+This note complements the canonical architecture and integration docs in [overview.md](overview.md) and [../ipc/launcher-agent-audio.md](../ipc/launcher-agent-audio.md), plus the supporting subsystem note [../../crates/kiki-runtime/audio-mixer.md](../../crates/kiki-runtime/audio-mixer.md). It keeps the implementation learnings, tuning details, and failure cases that would be too low-level for those canonical docs.
 
 ## Key Learnings
 
@@ -32,7 +32,7 @@ on demand). All lanes mix through a single CPAL output stream.
 - Mixer lives inside `Arc<Mutex<AudioMixer>>`; `set_output_device` rebuilds the entire mixer
   and reloads `SfxBank` using the new device sample rate, keeping the stable `MixerHandle`
   sink for `CoreRuntime` across hot device changes.
-- Code: `src/ui-desktop/audio/mixer.rs`, `src/ui-desktop/audio/sfx.rs`
+- Code: `crates/kiki-runtime/src/audio/mixer.rs`, `crates/kiki-runtime/src/audio/sfx.rs`
 
 ### 2. Audio Capture and Resampling
 
@@ -49,7 +49,7 @@ Audio capture uses a three-tier config negotiation: exact 24 kHz mono f32 → an
 - For `f32 → i16` conversion, handle ±1.0 explicitly to guarantee saturation at -32768/32767.
 - Generic sample conversion requires `where f32: cpal::FromSample<T>` bound.
 - `cpal::SupportedStreamConfig::sample_rate()` returns `u32` directly (not a tuple `.0`).
-- Code: `src/ui-desktop/audio/capture.rs`
+- Code: `crates/kiki-runtime/src/audio/capture.rs`
 
 ### 3. Binary Audio Frame Protocol
 
@@ -209,6 +209,6 @@ The playback path resamples 24 kHz audio to the device's native rate using `Sinc
 
 ## Related Docs
 
-- [Audio Mixer Design](audio-mixer.md)
+- [Audio Mixer Design](../../crates/kiki-runtime/audio-mixer.md)
 - [Launcher-Agent Audio IPC](../ipc/launcher-agent-audio.md)
-- [Architecture Overview](../arch/overview.md)
+- [Architecture Overview](overview.md)

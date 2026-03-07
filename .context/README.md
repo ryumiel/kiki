@@ -9,6 +9,7 @@ These files are supporting context, not canonical architecture, ADR, or contract
 | File | Focus |
 |------|-------|
 | [audio-pipeline-analysis.md](audio-pipeline-analysis.md) | End-to-end audio pipeline architecture strengths, risks, and design tradeoffs. |
+| [audio-backpressure.md](audio-backpressure.md) | Buffering, drop points, and failure propagation across the dual-path speech pipeline. |
 | [audio-pipeline-flow.md](audio-pipeline-flow.md) | Hop-by-hop audio instrumentation and observability through the speech path. |
 | [callsign-numbered-prefix-normalization.md](callsign-numbered-prefix-normalization.md) | Numbered callsign parsing, normalization rules, and ambiguity handling. |
 | [dcs-bios-address-validation.md](dcs-bios-address-validation.md) | Address-truth validation findings and reset semantics for DCS-BIOS ingestion. |

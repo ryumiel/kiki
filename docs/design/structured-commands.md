@@ -381,7 +381,7 @@ Future `CommandParserConfig` options (post-MVP):
 
 ## Relation to Existing Design
 
-This feature extends the recognizer design documented in [../knowledge/vosk-intent-recognizer.md](../knowledge/vosk-intent-recognizer.md).
+This feature extends the recognizer design documented in [../../crates/kiki-speech/vosk-intent-recognizer.md](../../crates/kiki-speech/vosk-intent-recognizer.md).
 The two-stage grammar swap (described there) continues to work in both targeted and
 universal modes: after `DispatchedStructured` identifies the intent, the orchestrator
 may initiate a parameter grammar swap if the resolved intent has a `parameter_grammar`.

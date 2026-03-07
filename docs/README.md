@@ -29,7 +29,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 ## Supporting Docs
 
 - [design/README.md](design/README.md) — legacy transitional docs pending reclassification
-- [knowledge/README.md](knowledge/README.md) — Kiki-authored external integration knowledge plus a few legacy residents pending reclassification
+- [knowledge/README.md](knowledge/README.md) — Kiki-authored external integration knowledge about systems we do not own
 - [references/README.md](references/README.md) — external and vendor reference material, not Kiki-owned truth
 - [archive/README.md](archive/README.md) — historical planning and superseded docs
 - [../desktop/README.md](../desktop/README.md) — desktop launcher frontend entry point and runbook links

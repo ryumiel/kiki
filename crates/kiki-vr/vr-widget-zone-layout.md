@@ -1,14 +1,14 @@
-# Design: VR Widget Zone Layout
+# VR Widget Zone Layout
 
 > **Status:** Implemented
-> **Implementation:** `kiki-kiki-vr-compositor/src/zone_layout.rs`, `kiki-kiki-vr-compositor/src/theme.rs`
+> **Implementation:** `crates/kiki-vr-compositor/src/zone_layout.rs`, `crates/kiki-vr-compositor/src/theme.rs`
 > **Priority:** HIGH
-> **Component:** `kiki-kiki-vr-compositor/src/layout.rs`, `kiki-vr/src/vr_bridge.rs`, `desktop/`
+> **Component:** `crates/kiki-vr-compositor/src/layout.rs`, `crates/kiki-vr/src/vr_bridge.rs`, `desktop/`
 
 This supporting subsystem note documents the layout engine, configuration
 shape, and launcher-preview behavior for VR widgets. The canonical system
-topology remains in [../arch/overview.md](../arch/overview.md), while protocol
-details remain in [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md).
+topology remains in [../../docs/arch/overview.md](../../docs/arch/overview.md), while protocol
+details remain in [../../docs/ipc/vr-overlay-shmem.md](../../docs/ipc/vr-overlay-shmem.md).
 
 ## Problem
 
@@ -117,7 +117,7 @@ The configuration is stored in the `vr` section of `settings.json`.
 - `checklist_zone`: `ZoneConfig`
 - `style_overrides`: `Option<StyleConfig>`
 
-For full field definitions and types, see [contracts/vr-overlay-shmem.schema.json](../../contracts/vr-overlay-shmem.schema.json).
+For full field definitions and types, see [../../contracts/vr-overlay-shmem.schema.json](../../contracts/vr-overlay-shmem.schema.json).
 
 ## Data Flow
 

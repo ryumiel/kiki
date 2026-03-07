@@ -112,6 +112,7 @@ For Vosk vocabulary constraints, OOV workarounds, phonetic substitutes, ICAO num
 ## Related
 
 - **Architecture**: [Speech Architecture](./architecture.md)
+- **Recognizer Deep Dive**: [Vosk Intent Recognizer](./vosk-intent-recognizer.md)
 - **Health Check Design**: [docs/design/vosk-health-check.md](../../docs/design/vosk-health-check.md)
 - **Structured Commands Design**: [docs/design/structured-commands.md](../../docs/design/structured-commands.md)
 - **Intent Definitions**: `intent_definitions/` (JSON source for grammars)

@@ -1,14 +1,14 @@
-# Design: Audio Mixer
+# Audio Mixer
 
 > **Status:** Implemented
-> **Implementation:** `crates/kiki-desktop/src/audio/mixer.rs`, `crates/kiki-desktop/src/audio/sfx.rs`
+> **Implementation:** `crates/kiki-runtime/src/audio/mixer.rs`, `crates/kiki-runtime/src/audio/sfx.rs`
 > **Priority:** HIGH
-> **Component:** crates/kiki-desktop/src/audio/mixer.rs, crates/kiki-desktop/src/audio/sfx.rs
+> **Component:** crates/kiki-runtime/src/audio/mixer.rs, crates/kiki-runtime/src/audio/sfx.rs
 
 This supporting subsystem note documents the mixer internals and implementation
 tradeoffs. The canonical cross-module architecture remains in
-[../arch/overview.md](../arch/overview.md), while broader audio behavior and
-failure notes are collected in [audio-and-ptt.md](audio-and-ptt.md).
+[../../docs/arch/overview.md](../../docs/arch/overview.md), while broader audio behavior and
+failure notes are collected in [../../docs/arch/audio-and-ptt.md](../../docs/arch/audio-and-ptt.md).
 
 ## Problem
 
@@ -77,8 +77,8 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 
 ## Files Modified
 
-- `crates/kiki-desktop/src/audio/mixer.rs` — AudioMixer core (426 lines, 10 tests)
-- `crates/kiki-desktop/src/audio/sfx.rs` — SfxBank preloader (258 lines, 6 tests)
+- `crates/kiki-runtime/src/audio/mixer.rs` — AudioMixer core (426 lines, 10 tests)
+- `crates/kiki-runtime/src/audio/sfx.rs` — SfxBank preloader (258 lines, 6 tests)
 - `crates/kiki-desktop/src/main.rs` — MixerHandle, AppState, play_voice_sample, PTT SFX trigger
 - `crates/kiki-desktop/src/settings.rs` — XaiSettings, lane volume fields
 - `crates/kiki-core/src/config_registry.rs` — xai.voice → Settings, 3 lane volume keys
@@ -98,4 +98,4 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 
 ## Related Deep Dives
 
-- [Knowledge: Audio & PTT](audio-and-ptt.md) — CPAL capture behavior, binary bridge framing, tuning details, and failure cases.
+- [Audio and PTT](../../docs/arch/audio-and-ptt.md) — CPAL capture behavior, binary bridge framing, tuning details, and failure cases.

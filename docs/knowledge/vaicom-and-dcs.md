@@ -246,5 +246,5 @@ were current.
 - [Unified DCS Data Plane Architecture](../arch/unified-dcs-data-plane.md)
 - [VAICOM Comms Model Design](../arch/vaicom-comms-model.md)
 - [DCS-BIOS Catalog and Subscriptions](../arch/dcs-bios-catalog-and-subscriptions.md)
-- [DCS Data Source Implementation](dcs-data-source-implementation.md)
+- [DCS Data Source Implementation](../arch/dcs-data-source-implementation.md)
 - [Debugging Case Studies](vaicom-debugging-case-studies.md)

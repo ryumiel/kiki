@@ -44,6 +44,7 @@ cargo check -p kiki-runtime --no-default-features
 ## Related Docs
 
 - [architecture.md](architecture.md)
+- [audio-mixer.md](audio-mixer.md)
 - [tests/README.md](tests/README.md)
 - [docs/arch/overview.md](../../docs/arch/overview.md)
 - [docs/adr/adr-005-headless-core-mode.md](../../docs/adr/adr-005-headless-core-mode.md)

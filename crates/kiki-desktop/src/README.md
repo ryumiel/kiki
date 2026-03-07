@@ -161,5 +161,6 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 
 - [`kiki-runtime/src/bridge/`](../../kiki-runtime/src/bridge/) (bridge implementation)
 - [`kiki-runtime/src/ptt/`](../../kiki-runtime/src/ptt/) (PTT implementation)
+- [launcher-and-toolchain.md](launcher-and-toolchain.md)
 - [Speech Pipeline](../../kiki-speech/README.md)
 - [Architecture Overview](../../docs/arch/overview.md)

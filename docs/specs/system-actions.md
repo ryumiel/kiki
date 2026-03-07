@@ -90,6 +90,6 @@ When the kill switch is enabled:
 
 ## Related Docs
 
-- [../knowledge/system-actions-implementation.md](../knowledge/system-actions-implementation.md) — supporting implementation notes
+- [../arch/system-actions-flow.md](../arch/system-actions-flow.md) — runtime flow and integration notes
 - [../arch/overview.md](../arch/overview.md) — system topology
 - [../../contracts/tool-request.schema.json](../../contracts/tool-request.schema.json) — request contract surface
