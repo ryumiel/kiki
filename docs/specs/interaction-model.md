@@ -1,11 +1,11 @@
 # Kiki Interaction Model
 
 > Status: active spec
-> Scope: product-level interaction behavior, tone boundaries, and realism modes
+> Scope: product-level interaction behavior, context use, lane selection, and VR-first rules
 
 This document captures the intended interaction model for Kiki as a voice-first VR companion. It describes product behavior and operating constraints, not implementation ownership or runtime topology.
 
-For current system architecture, see [../arch/overview.md](../arch/overview.md). For concrete comm intent behavior, see [comms-intents.md](comms-intents.md).
+For current system architecture, see [../arch/overview.md](../arch/overview.md). For the specs bucket index, see [README.md](README.md). For concrete comm intent behavior, see [comms-intents.md](comms-intents.md).
 
 ## Product Intent
 
@@ -78,80 +78,12 @@ As a rule:
 - exploratory, advisory, or conversational requests should prefer Smart Lane
 - both lanes should share the same context foundation so the system stays coherent
 
-## Radio Realism Modes
+## Focused Specs
 
-Kiki should support configurable radio realism modes so the interaction style can match the session the user wants.
+The overall interaction model is complemented by narrower specs for areas that benefit from tighter ownership and clearer review.
 
-### Casual
-
-Casual mode prioritizes convenience and accessibility.
-
-- accepts plain direct phrasing
-- translates simple requests into correct actions when possible
-- fits relaxed sessions and learning scenarios
-
-Examples:
-
-- "Request refueling."
-- "Ask tower for landing."
-
-### Standard
-
-Standard mode balances convenience with realistic structure.
-
-- accepts both shorthand and realistic phraseology
-- encourages recipient-aware communication without requiring strict formatting
-- fits everyday sim flying
-
-Examples:
-
-- "Tower, Colt 1-1, inbound."
-- "Arco 1-1, Colt 1-1, approaching for refuel."
-
-### Realistic
-
-Realistic mode favors immersion-oriented phrasing.
-
-- narrows accepted grammar more aggressively
-- prefers role-aware and context-aware phraseology
-- expects more complete recipient-specific structure
-
-### Strict or Training
-
-Strict or Training mode is intended for learning and correction.
-
-- enforces tighter communication patterns
-- can flag malformed or incomplete calls
-- should be able to explain what was missing or how to say it correctly
-
-Radio realism mode may influence:
-
-- which grammars are active
-- how much shorthand is accepted
-- how generated radio calls are phrased
-- how much corrective coaching is applied
-
-## Persona Boundaries
-
-Kiki should feel personal without compromising trust.
-
-Persona may affect:
-
-- tone of replies
-- warmth and encouragement
-- coaching style
-- level of small talk
-- how proactive the companion feels
-
-Persona must not affect:
-
-- operational correctness
-- safety boundaries
-- tool permissions
-- critical command semantics
-- whether an unsafe or invalid action is allowed
-
-The system may sound calm, playful, warm, stern, or highly customized, but it must still behave like a reliable system.
+- [radio-realism.md](radio-realism.md) defines the radio realism modes and how they affect phrasing and correction.
+- [persona-boundaries.md](persona-boundaries.md) defines how persona may shape tone without changing correctness or safety.
 
 ## VR-First Interaction Rules
 
@@ -177,6 +109,9 @@ Initial priorities include:
 
 ## Related Documents
 
+- [README.md](README.md) for the specs bucket index
+- [radio-realism.md](radio-realism.md) for radio realism modes
+- [persona-boundaries.md](persona-boundaries.md) for persona constraints
 - [../arch/overview.md](../arch/overview.md) for current system architecture and lane ownership
 - [comms-intents.md](comms-intents.md) for comm intent and checklist specs
 - [../ipc/core-agent.md](../ipc/core-agent.md) for Core and Agent interaction sequences

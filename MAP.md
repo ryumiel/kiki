@@ -3,6 +3,7 @@
 ## Start Here
 
 - What is this project at a glance? → [README.md](README.md)
+- Where are product and domain specs indexed? → [docs/specs/README.md](docs/specs/README.md)
 - Where is the deeper product interaction model? → [docs/specs/interaction-model.md](docs/specs/interaction-model.md)
 - How do I run the system locally? → [docs/getting-started.md](docs/getting-started.md)
 - How do I verify the workspace? → [docs/getting-started.md#verification](docs/getting-started.md#verification)
@@ -36,7 +37,10 @@
 
 ## Product, Domain, and Planning
 
-- Where are the Fast Lane, Smart Lane, realism modes, and persona boundaries documented? → [docs/specs/interaction-model.md](docs/specs/interaction-model.md)
+- Where is the specs bucket entry point? → [docs/specs/README.md](docs/specs/README.md)
+- Where are the Fast Lane and Smart Lane interaction rules documented? → [docs/specs/interaction-model.md](docs/specs/interaction-model.md)
+- Where are radio realism modes documented? → [docs/specs/radio-realism.md](docs/specs/radio-realism.md)
+- Where are persona boundaries documented? → [docs/specs/persona-boundaries.md](docs/specs/persona-boundaries.md)
 - Where are comm intent specs? → [docs/specs/comms-intents.md](docs/specs/comms-intents.md)
 - Where is the system actions behavior spec? → [docs/specs/system-actions.md](docs/specs/system-actions.md)
 - Where is the VAICOM adapter documented? → [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)

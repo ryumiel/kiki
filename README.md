@@ -36,7 +36,7 @@ DCS World is the first target. The current repository already contains working f
 ## Start Here
 
 - [docs/getting-started.md](docs/getting-started.md) for setup, run modes, and verification.
-- [docs/specs/interaction-model.md](docs/specs/interaction-model.md) for the product interaction model, realism modes, and persona boundaries.
+- [docs/specs/README.md](docs/specs/README.md) for product and domain specs, including interaction model, radio realism, persona boundaries, comms, and system actions.
 - [docs/arch/overview.md](docs/arch/overview.md) for the current cross-module architecture.
 - [docs/ipc/README.md](docs/ipc/README.md) for IPC flows and contract entry points.
 - [docs/README.md](docs/README.md) for the documentation hub.

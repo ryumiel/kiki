@@ -8,7 +8,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 - [../AGENTS.md](../AGENTS.md) — contributor and agent entry point
 - [../MAP.md](../MAP.md) — canonical "where is X?" index
 - [Getting Started](getting-started.md) — setup, run modes, verification, troubleshooting
-- [Specs: Interaction Model](specs/interaction-model.md) — product interaction model, realism modes, and persona boundaries
+- [Specs Index](specs/README.md) — local entry point for product and domain specs
 - [Architecture Overview](arch/overview.md) — system shape, topology, and data flow
 - [Documentation Standard](guidelines/documentation-standard.md) — AFDS v2 rules for steady-state docs
 - [Initial Gardening Guide](guidelines/initial-gardening-guide.md) — migration playbook for legacy docs
@@ -21,7 +21,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 | `docs/adr/` | Accepted architecture and design decisions | [adr/README.md](adr/README.md) |
 | `docs/ipc/` | Human-readable protocol docs, examples, and sequences | [ipc/README.md](ipc/README.md) |
 | `contracts/` | Authoritative machine-readable schemas and shared data files | [../contracts/](../contracts/) |
-| `docs/specs/` | Product and domain behavior | [specs/interaction-model.md](specs/interaction-model.md) |
+| `docs/specs/` | Product and domain behavior | [specs/README.md](specs/README.md) |
 | `docs/roadmap/` | Milestone-level direction and sequencing | [roadmap/README.md](roadmap/README.md) |
 | `docs/tech-debt/` | Structural debt that should survive individual tasks | [tech-debt/README.md](tech-debt/README.md) |
 | `docs/harness/` | External harness assumptions and integration boundary | [harness/external-harness-boundary.md](harness/external-harness-boundary.md) |
