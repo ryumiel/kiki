@@ -1,6 +1,6 @@
 # Initial Gardening Inventory
 
-**Status:** Initial pass completed for root navigation and canonical doc buckets on 2026-03-07. Follow-up filename normalization, runtime breadcrumb updates, durable-decision promotions, initial `.context` cleanup, the first design-to-architecture promotions, the borderline `.context` review, and the first major-module breadcrumb coverage pass under `crates/` were also applied on 2026-03-07. A narrow AFDS 5.12 follow-up on 2026-03-07 kept `crates/kiki-api` and `crates/kiki-tools` at README-only crate breadcrumbs, with crate-level architecture and tests docs still deferred. A supporting-doc follow-up on 2026-03-07 renamed the knowledge hub to `docs/knowledge/README.md` and recorded file-level keep versus deferred-refresh decisions across the knowledge bucket.
+**Status:** Initial pass completed for root navigation and canonical doc buckets on 2026-03-07. Follow-up filename normalization, runtime breadcrumb updates, durable-decision promotions, initial `.context` cleanup, the first design-to-architecture promotions, the borderline `.context` review, and the first major-module breadcrumb coverage pass under `crates/` were also applied on 2026-03-07. A narrow AFDS 5.12 follow-up on 2026-03-07 kept `crates/kiki-api` and `crates/kiki-tools` at README-only crate breadcrumbs, with crate-level architecture and tests docs still deferred. A supporting-doc follow-up on 2026-03-07 renamed the knowledge hub to `docs/knowledge/README.md` and recorded file-level keep versus deferred-refresh decisions across the knowledge bucket. A targeted stale-path refresh pass on 2026-03-07 updated the remaining knowledge docs to current `crates/`, `desktop/`, and `scripts/dcs/` paths.
 
 **Purpose:** Capture the target structure, the first round of document classification, and the cleanup that is intentionally deferred after the initial AFDS migration pass.
 
@@ -42,9 +42,9 @@
 | `docs/knowledge/README.md` | Supporting knowledge hub | Rename + keep | `docs/knowledge/README.md` | Renamed from `COMMON.md` so the folder has a conventional entry doc while remaining a supporting-reference bucket rather than a canonical source of truth. |
 | `docs/knowledge/audio-and-ptt.md` | Audio and PTT implementation learnings | Keep | in place | Keep as a supporting reference for mixer, binary audio, and PTT race-condition pitfalls; canonical ownership remains in `docs/arch/`, `docs/ipc/`, and `docs/design/`. |
 | `docs/knowledge/jester-rio.md` | Jester execution and routing learnings | Keep | in place | Keep as a supporting reference for device-ID routing, wheel sequences, and matcher heuristics; durable intent-routing policy remains in `docs/adr/adr-007-intent-routing-radio-gating.md` and `docs/vaicom/`. |
-| `docs/knowledge/launcher-and-toolchain.md` | Desktop shell, settings, and toolchain learnings | Keep + defer split | in place | Still useful, but broad enough to justify a later targeted split or refresh against the current `crates/kiki-desktop/`, `desktop/`, and `rio/` layout instead of a noisy rewrite in this pass. |
-| `docs/knowledge/vaicom-and-dcs.md` | VAICOM, DCS-BIOS, and Lua integration learnings | Keep + defer refresh | in place | Keep as a supporting reference for field-proven integration pitfalls, but several inline code paths and legacy names still reflect pre-crate layout and should be refreshed in a later targeted pass. |
-| `docs/knowledge/vr-system.md` | VR overlay implementation learnings | Keep + defer refresh | in place | Keep as a supporting reference for SHM, atlas, preview, and OpenXR failure modes, with a later refresh reserved for stale frontend path references. |
+| `docs/knowledge/launcher-and-toolchain.md` | Desktop shell, settings, and toolchain learnings | Keep + defer split | in place | Refreshed stale crate and frontend paths; still broad enough to justify a later targeted split between launcher/runtime behavior and toolchain/CI notes. |
+| `docs/knowledge/vaicom-and-dcs.md` | VAICOM, DCS-BIOS, and Lua integration learnings | Keep | in place | Refreshed stale pre-crate paths and legacy file names; keep as a supporting reference for field-proven integration pitfalls alongside the canonical VAICOM and data-plane docs. |
+| `docs/knowledge/vr-system.md` | VR overlay implementation learnings | Keep | in place | Refreshed stale crate and frontend path references; keep as a supporting reference for SHM, atlas, preview, and OpenXR failure modes. |
 | `.context/` | Focused deep dives | Keep | `.context/` | README now lists only narrow deep dives; shallow checklist and grading summaries were merged into `docs/specs/`, and the speech latency note was tightened and renamed. |
 | `.context/checklist-state-machine.md` | Shallow checklist summary overlapping active specs | Merge + delete | `docs/specs/comms-intents/checklists.md` | Kept only stable checklist behavior boundaries and removed stale prose duplication. |
 | `.context/voice-grading.md` | Shallow grading summary overlapping shared comms conventions | Merge + delete | `docs/specs/comms-intents/README.md` | Moved durable phrasing and grading guidance into the active comms spec set. |
@@ -67,7 +67,7 @@
 ## Deferred Follow-Up
 
 - Revisit whether a generated secondary index is worth adding later. `MAP.md` remains canonical, and the current recommendation is to defer until a concrete machine-readable consumer exists.
-- Refresh stale inline implementation paths and legacy `Jarvis` references inside `docs/knowledge/` as a separate targeted cleanup, starting with `vaicom-and-dcs.md`, `launcher-and-toolchain.md`, and `vr-system.md`.
+- Consider a later focused split of `docs/knowledge/launcher-and-toolchain.md` if its launcher/runtime and CI/toolchain notes continue to grow independently.
 
 ## Validation Used In This Pass
 
