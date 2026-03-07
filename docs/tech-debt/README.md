@@ -1,0 +1,15 @@
+# Tech Debt Register
+
+This directory tracks structural debt that should survive individual tasks or PRs. Use it for accepted limitations, cleanup triggers, and architectural gaps that still matter after the current change is done.
+
+## Active Items
+
+| Item | Status | Affected areas | Summary |
+|------|--------|----------------|---------|
+| [VR SHM multi-consumer gap](vr-shm-multi-consumer.md) | Accepted debt | `kiki-vr`, `kiki-vr-compositor`, `openxr-layer`, desktop preview | VR Preview and the OpenXR layer cannot reliably consume the same shared-memory stream at the same time. |
+
+## Update Rules
+
+- Add or update an entry when a structural limitation is discovered or resolved.
+- Link roadmap items here instead of burying accepted gaps in milestone prose.
+- Prefer one file per debt item when explanation, cleanup triggers, or mitigation details need more than a sentence.

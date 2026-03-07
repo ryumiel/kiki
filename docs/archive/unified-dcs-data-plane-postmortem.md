@@ -1,5 +1,7 @@
 # Post-Mortem: Unified DCS Data Plane Implementation
 
+Archived from `.context/` during documentation scope cleanup on 2026-03-07.
+
 ## Summary
 
 On Feb 15, 2026, we executed the **Unified DCS Data Plane** plan — 12 tasks across 4 parallel waves — in a single 1h40m session. All 12 tasks were committed, all tests pass, and the feature is fully functional. This document captures what went right, what drifted from the plan, and lessons for future large-scale implementations.

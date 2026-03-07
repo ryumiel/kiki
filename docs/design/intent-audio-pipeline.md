@@ -209,7 +209,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 3. **Agent Service fallback boundary is fixed (resolved 2026-03-03).** The Rust `AgentAudioSender` → TypeScript `audio-ws.ts` handoff now works: `fallback_audio` message handling added to `audio-ws.ts`, Rust sender uses two-frame protocol (data `is_final=false` + sentinel `is_final=true`), and `onAudio` accepts `is_fallback || SystemAgent`. Contract validated via `contracts/fallback-audio.schema.json`.
 
-   *LiveKit/xAI Grok integration note:* `docs/design/LiveKitVoiceAgent.md` status corrected to "Stub / Planned". `LiveKitClient.connect()` is a state-toggle stub with no actual transport/session wiring.
+   *LiveKit/xAI Grok integration note:* `docs/design/livekit-voice-agent.md` status corrected to "Stub / Planned". `LiveKitClient.connect()` is a state-toggle stub with no actual transport/session wiring.
 
 4. **Graceful shutdown unanalyzed.** Mid-session teardown safety, Vosk FFI resource freeing, and circuit breaker state leaking across restarts are unaddressed.
 
@@ -239,7 +239,7 @@ The test infrastructure is well-developed for the core pipeline, and former reli
 
 1. **Tighten actor↔orchestrator lifecycle contract.** Baseline documentation exists; formalize ownership and invariants for session state vs session timing/timeout transitions (including `session_active`, timeout finalization, and session-end payload semantics).
 
-2. **Update LiveKitVoiceAgent.md status to match implementation.** ✅ **Completed (2026-03-03).** Status changed to "Stub / Planned" in `docs/design/LiveKitVoiceAgent.md`.
+2. **Update livekit-voice-agent.md status to match implementation.** ✅ **Completed (2026-03-03).** Status changed to "Stub / Planned" in `docs/design/livekit-voice-agent.md`.
 
 3. **Event-loop modularization follow-through.** ✅ **Completed (2026-03-02).** `event_loop.rs` is now a thin orchestrator with lifecycle modules (`press`, `release`, `session`, `tasks`, `context`, `feedback`), integration invariants in `event_loop/integration_tests.rs`, and shared `#[cfg(test)]` scaffolding in `event_loop/test_support.rs`.
 

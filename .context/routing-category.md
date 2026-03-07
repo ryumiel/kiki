@@ -196,4 +196,4 @@ This ensures the system remains maintainable and extensible without enum bloat.
 - **Intent Schema** (contract): `contracts/intent-definition.schema.json`
 - **Tool Bridge** (validation logic): `src/core/tool_bridge.rs`
 - **Speech Grammar** (grammar generation): `src/core/speech/grammar.rs` and `src/core/speech/mod.rs` (RecipientClass)
-- **Design Document**: `docs/design/IntentRoutingAndRadioGating.md`
+- **Decision Record**: `docs/adr/adr-007-intent-routing-radio-gating.md`

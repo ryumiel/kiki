@@ -9,6 +9,8 @@ Direct commands (radar modes, silence) and wheel menu navigation; Device 1 (PROX
 commands for radio/TACAN channel tuning. Commands sent to the wrong device are silently ignored
 by DCS with no error feedback.
 
+This note complements the canonical routing decision in [../adr/adr-007-intent-routing-radio-gating.md](../adr/adr-007-intent-routing-radio-gating.md). It keeps the device-level execution details, menu-sequence behavior, and matching heuristics that are too implementation-specific for the decision record itself.
+
 ## Key Learnings
 
 ### 1. The Two Device IDs and What Each Handles
@@ -119,7 +121,7 @@ All JESTER intents must be present in the ToolBridge allowlist (`src/core/tool_b
 The `evaluate_jester()` method always returns `None` (allowed) — validation happens at the
 `JesterController` level.
 
-Related design: `../design/IntentRoutingAndRadioGating.md`
+Related decision: [../adr/adr-007-intent-routing-radio-gating.md](../adr/adr-007-intent-routing-radio-gating.md)
 
 ### 8. ATC Intent wMsg IDs
 
@@ -183,5 +185,5 @@ Adding a new intent requires:
 
 - [VAICOM Integration Overview](../vaicom/README.md)
 - [F-14 PROXY Device Architecture](../vaicom/architecture/f14-proxy-device.md)
-- [Intent Routing and Radio Gating Design](../design/IntentRoutingAndRadioGating.md)
+- [ADR-007: Intent Routing and Radio Gating](../adr/adr-007-intent-routing-radio-gating.md)
 - [VAICOM & DCS Integration Knowledge](vaicom-and-dcs.md)

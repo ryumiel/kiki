@@ -49,7 +49,7 @@ Based on analysis of [OpenKneeboard](https://github.com/OpenKneeboard/OpenKneebo
 
 ## Recommended Architecture
 
-For details on the layout engine used by this architecture, see [VR Widget Zone Layout](VrWidgetZoneLayout.md).
+For details on the layout engine used by this architecture, see [VR Widget Zone Layout](../design/vr-widget-zone-layout.md).
 
 ```
 
@@ -165,20 +165,20 @@ The VR overlay system is **fully implemented** via the OpenXR API layer approach
 ## Technical References
 
 ### OpenKneeboard (reference implementation)
-- GitHub: https://github.com/OpenKneeboard/OpenKneeboard
+- GitHub: [OpenKneeboard](https://github.com/OpenKneeboard/OpenKneeboard)
 - OpenXR layer: `src/injectables/OpenXRKneeboard.cpp`
 - Shared memory: `src/lib/include/OpenKneeboard/SHM.hpp`
 - Layer manifest: `src/injectables/OpenKneeboard-OpenXR.in.json`
 
 ### OpenXR-Layer-Template
-- GitHub: https://github.com/mbucchia/OpenXR-Layer-Template
+- GitHub: [OpenXR-Layer-Template](https://github.com/mbucchia/OpenXR-Layer-Template)
 - Good starting point for minimal layer
 - Includes graphics wrapper for D3D11/D3D12/Vulkan
 
 ### OpenXR Specification
-- Composition layers: https://registry.khronos.org/OpenXR/specs/1.1/html/xrspec.html#compositing
-- XrCompositionLayerQuad: https://registry.khronos.org/OpenXR/specs/1.1/man/html/XrCompositionLayerQuad.html
-- API layers: https://registry.khronos.org/OpenXR/specs/1.1/loader.html#api-layer-conventions
+- Composition layers: [OpenXR compositing spec](https://registry.khronos.org/OpenXR/specs/1.1/html/xrspec.html#compositing)
+- XrCompositionLayerQuad: [OpenXR manual page](https://registry.khronos.org/OpenXR/specs/1.1/man/html/XrCompositionLayerQuad.html)
+- API layers: [Loader API layer conventions](https://registry.khronos.org/OpenXR/specs/1.1/loader.html#api-layer-conventions)
 
 ## Risks & Mitigations
 

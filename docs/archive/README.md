@@ -9,6 +9,12 @@ Historical documentation preserved for reference.
 | [Project Overview](ProjectOverview.md) | Original requirements and vision |
 | [Implementation Plan](ImplementationPlan.md) | MVP phase tracking (completed) |
 
+## Archived Analyses
+
+| Document | Description |
+|----------|-------------|
+| [Unified DCS Data Plane Postmortem](unified-dcs-data-plane-postmortem.md) | Historical execution postmortem moved out of `.context/` during scope cleanup. |
+
 ## Archived Phase Documents
 
 - [Phase 21: DCS Lua Integration](phase-21-dcs-lua-integration.md) - Original TCP-based approach

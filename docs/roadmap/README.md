@@ -1,5 +1,7 @@
 # Roadmap
 
+Milestone-level direction for Kiki. This document tracks completed phases, active milestones, and major follow-up work. It is not a day-to-day task log; durable structural debt belongs in [docs/tech-debt/](../tech-debt/README.md).
+
 ## Completed
 
 Phases 21–25 were implemented via VAICOM PRO integration (3.0.8.1+). See the archive for the
@@ -65,7 +67,7 @@ and `partial_result`. The orchestrator gained a three-stage state machine
 committing the grammar swap. Parameterized intents declare a `parameter_grammar` phrase list in
 their `intent_definitions/*.json` file; `GrammarManager` pre-serialises these for O(1) lookup.
 
-See [`docs/design/VoskIntentRecognizer.md`](../design/VoskIntentRecognizer.md#two-stage-grammar-swap)
+See [`docs/design/vosk-intent-recognizer.md`](../design/vosk-intent-recognizer.md#two-stage-grammar-swap)
 for the full design.
 
 ### VR Preview: SHM Consumer + Protocol v2 + OpenXR Field Fix
@@ -99,7 +101,7 @@ Three bugs discovered during live DCS testing, all fixed:
 
 ---
 
-## In Progress
+## Active Milestones
 
 ### UX Overhaul (Phases 0–5)
 
@@ -116,7 +118,7 @@ Design analysis: [`../design/ux-improvement-report.md`](../design/ux-improvement
 - **Phase 2 — VR Overlay Polish** *(complete)*: Wire style overrides, flight-phase DND, widget animations, overlay profiles, urgency-based opacity, overlay health check
 - **Phase 3 — VR Overlay Expansion** *(complete)*: Audio earcons (3 opus assets), VR accessibility (shape coding + angular font sizing), FOV zone visualizer (16:9 viewport), WidgetRenderer trait (open-closed extensibility)
 - **Phase 4 — Desktop Reorganization** *(complete)*: Sidebar grouping, launch readiness home screen, unified session timeline, callability panel
-- **Phase 5 — Long-Term Architecture** *(5.1 complete)*: Headless core mode ([ADR-005](../arch/adr-005-headless-core-mode.md)), multi-consumer SHM, onboarding wizard
+- **Phase 5 — Long-Term Architecture** *(5.1 complete)*: Headless core mode ([ADR-005](../adr/adr-005-headless-core-mode.md)), multi-consumer SHM, onboarding wizard
 
 ---
 
@@ -129,7 +131,7 @@ hardware dependencies. Created `kiki-headless` binary for full flight assistant 
 desktop UI. Key deliverables: `RuntimeEventBus` trait, `VrSettingsCompat` cross-platform type,
 `NullAudioCapture`/`NullAudioMixer` null implementations, thin Tauri command wrappers.
 
-See [ADR-005](../arch/adr-005-headless-core-mode.md) and
+See [ADR-005](../adr/adr-005-headless-core-mode.md) and
 [ux-overhaul.md Phase 5.1](ux-overhaul.md#51-headless-core-mode-complete).
 
 ### Audio Pipeline Hardening — Complete
@@ -158,11 +160,11 @@ full plan, with reference documents:
 
 ---
 
-## Planned
+## Planned Milestones
 
 ### Flight Phase Filtering
 
-Designed in [`docs/design/IntentRoutingAndRadioGating.md`](../design/IntentRoutingAndRadioGating.md):
+Defined in [ADR-007](../adr/adr-007-intent-routing-radio-gating.md):
 
 Phase-based intent gating (e.g., cannot request takeoff while airborne). The foundation is already
 in place: `world_model.snapshot.phase` and `weight_on_wheels` are available. The `PHASE_MISMATCH`
@@ -171,16 +173,16 @@ category.
 
 ### Custom DCS Lua Telemetry Gaps (Remaining)
 
-Noted in [`docs/design/VaicomCommsModel.md`](../design/VaicomCommsModel.md):
+Noted in [`docs/design/vaicom-comms-model.md`](../design/vaicom-comms-model.md):
 
 `JarvisExport.lua` now covers engine actuals, fuel, extended kinematics, identity, and armament
 (Group A complete). Remaining gaps: TACAN channel, some gauge readings not available via DCS-BIOS
-or LoGetSelfData. The `DcsDataSourceInvestigation.md` catalogs all fields and their recommended
+or LoGetSelfData. [ADR-008](../adr/adr-008-dcs-source-selection.md) and its supporting appendix catalog the fields and their recommended
 primary/fallback sources. Next: Group B (slow systems: electrical, hydraulics, caution lights).
 
 ### Recipient Unit-Type Discrimination
 
-Noted in [`docs/design/IntentRoutingAndRadioGating.md`](../design/IntentRoutingAndRadioGating.md):
+Noted in [ADR-007](../adr/adr-007-intent-routing-radio-gating.md):
 
 The `is_category_compatible()` function currently accepts both `Atc` and `Carrier` intents against
 `"ATC"` reccat. A `recipient.unit_type` check would prevent carrier intents against shore ATC more
@@ -189,13 +191,9 @@ precisely. Currently safe but imprecise; a hook point is already marked in
 
 ---
 
-## Known Issues
+## Related Tech Debt
 
-### SPSC Triple Buffer: Preview and OpenXR Layer Cannot Run Simultaneously
-
-The SHM triple-buffer is single-producer/single-consumer. When both the VR Preview window and the
-OpenXR layer DLL are running at the same time, only one consumer reliably gets updates. Redesigning
-for multi-consumer is a known gap; accepted for now.
+- [VR SHM multi-consumer gap](../tech-debt/vr-shm-multi-consumer.md) — the current shared-memory transport only supports one reliable consumer at a time.
 
 ---
 
@@ -205,17 +203,17 @@ These have been mentioned in design docs or planning sessions but are not yet de
 
 - **Multi-aircraft support** — Generic field namespace in Core (`kinematics.mach`,
   `engine.left.rpm_actual`) with per-airframe mapping tables in adapters. Concept documented in
-  [`docs/design/DcsDataSourceInvestigation.md`](../design/DcsDataSourceInvestigation.md#multi-aircraft-architecture-concept).
+  [ADR-008](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept).
   Currently F-14 Tomcat only.
 - **Multiplayer safety** — DCS Lua export has MP permission gates; some fields are OWNSHIP-only.
   The investigation doc classifies all fields by MP safety; a full multiplayer mode would need
   awareness of which data is available per context.
 - **AI personality / TTS** — xAI Realtime API supports TTS audio generation. Voice sample
   generation script (`scripts/generate-voice-samples.mjs`) exists but TTS in the main pipeline
-  is not yet wired. LiveKit voice agent design (`docs/design/LiveKitVoiceAgent.md`) has a TTS
+  is not yet wired. LiveKit voice agent design (`docs/design/livekit-voice-agent.md`) has a TTS
   checkbox marked as future.
 - **Map-aware ATC filtering** — Restrict ATC grammar to the currently active/nearest airfield
   based on DCS telemetry. Mentioned in
-  [`docs/design/VoskIntentRecognizer.md`](../design/VoskIntentRecognizer.md#future-work).
+  [`docs/design/vosk-intent-recognizer.md`](../design/vosk-intent-recognizer.md#future-work).
 - **Configurable theme presets** — VR overlay `theme_preset` field exists in `VrSettings` but
   only a default preset is supported end-to-end. Style overrides are the prerequisite.

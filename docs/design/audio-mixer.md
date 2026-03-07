@@ -90,3 +90,7 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 ## References
 
 - Momus review: 5 rounds, final verdict OKAY
+
+## Related Deep Dives
+
+- [Knowledge: Audio & PTT](../knowledge/audio-and-ptt.md) — CPAL capture behavior, binary bridge framing, tuning details, and failure cases.

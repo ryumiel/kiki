@@ -123,5 +123,5 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
 - [Architecture Overview](../arch/overview.md)
 - [Launcher Feature Docs](../jarvis-launcher.md)
 - [Getting Started Guide](../getting-started.md)
-- [Documentation Standard](../../DOCUMENTATION.md)
+- [Documentation Standard](../guidelines/documentation-standard.md)
 - [VR Overlay SHM Protocol](../ipc/vr-overlay-shmem.md)

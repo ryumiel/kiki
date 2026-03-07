@@ -10,7 +10,7 @@
 
 ## Runtime behavior references
 
-- Routing and gating decisions: [../../design/IntentRoutingAndRadioGating.md](../../design/IntentRoutingAndRadioGating.md)
+- Routing and gating decisions: [../../adr/adr-007-intent-routing-radio-gating.md](../../adr/adr-007-intent-routing-radio-gating.md)
 - Recipient mapping and grammar tokens:
   - [../../../intent_definitions/_recipient_map.json](../../../intent_definitions/_recipient_map.json)
   - [../../../intent_definitions/_grammar_tokens.json](../../../intent_definitions/_grammar_tokens.json)

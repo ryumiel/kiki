@@ -393,7 +393,7 @@ Core OverlayPayload (broadcast channel)
 ### Related Documents
 
 - [UI Reorganization](ui-reorganization.md) — prior sidebar restructure
-- [VR Widget Zone Layout](VrWidgetZoneLayout.md) — zone grid design, theme mockups
+- [VR Widget Zone Layout](vr-widget-zone-layout.md) — zone grid design, theme mockups
 - [UI Pipeline Implementation Plan](../roadmap/ui-pipeline/implementation-plan.md) — Phases 1-4 (all complete)
 - [Signal Catalog](../roadmap/ui-pipeline/signal-catalog.md) — 4 pilot-facing views (A/B/C/D)
-- [Audio Mixer](AudioMixer.md) — lane volume architecture
+- [Audio Mixer](audio-mixer.md) — lane volume architecture

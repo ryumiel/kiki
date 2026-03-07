@@ -1,9 +1,9 @@
-# ADR: Channel Assignment Rules
+# ADR-006: Channel Assignment Rules
 
-**Status**: Accepted
-**Date**: 2026-03-01
-**Deciders**: Kiki PTT subsystem maintainers
-**Source**: `crates/kiki-desktop/src/ptt/channel.rs`
+**Status:** Accepted
+**Date:** 2026-03-01
+**Deciders:** Kiki PTT subsystem maintainers
+**Source:** `crates/kiki-runtime/src/ptt/channel.rs`
 
 ---
 
@@ -136,7 +136,7 @@ pub struct PttChannelContext {
 
 ## References
 
-- Implementation: `crates/kiki-desktop/src/ptt/channel.rs`
-- PTT slot definitions: `crates/kiki-desktop/src/ptt/handler.rs` (`PttTxSlot`)
+- Implementation: `crates/kiki-runtime/src/ptt/channel.rs`
+- PTT slot definitions: `crates/kiki-runtime/src/ptt/handler.rs` (`PttTxSlot`)
 - Radio state: `kiki_core::vaicom::radio::VaicomRadioState`
 - Recipient registry: `kiki_core::vaicom::recipients::RecipientRegistry`

@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 //! Channel resolution: maps PTT TX slot -> VAICOM radio freq -> recipient.
 //!
-//! Normative rules: [ADR: Channel Assignment Rules](../../../../docs/design/adr-channel-assignment-rules.md)
+//! Normative rules: [ADR: Channel Assignment Rules](../../../../docs/adr/adr-006-channel-assignment-rules.md)
 
 use kiki_dcs::vaicom::radio::VaicomRadioState;
 use kiki_dcs::vaicom::recipients::RecipientRegistry;

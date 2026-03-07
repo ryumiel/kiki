@@ -492,7 +492,7 @@ should not need the desktop window.
   dependencies (`audio-hardware`, `gamepad`). Created a separate `kiki-headless` crate for
   the headless binary, avoiding a Cargo dependency cycle. `RuntimeEventBus` trait with unified
   `RuntimeEvent` enum provides headless observability via `LoggingEventBus`. `VrSettingsCompat`
-  gives stable cross-platform type shape. See [ADR-005](../arch/adr-005-headless-core-mode.md)
+  gives stable cross-platform type shape. See [ADR-005](../adr/adr-005-headless-core-mode.md)
 - **Acceptance:** `kiki-headless` runs core + audio + PTT + speech + VR overlay without a
   desktop window. `cargo check -p kiki-runtime --no-default-features` compiles without
   native C libraries. `kiki-core` has zero new dependencies
@@ -569,5 +569,5 @@ These are good ideas from the review that are not on this roadmap:
 - [UX Improvement Report](../design/ux-improvement-report.md) — original analysis
 - [UX Improvement Report Addendum](../design/ux-improvement-report-addendum.md) — UX + architecture review
 - [UI Pipeline Implementation Plan](ui-pipeline/implementation-plan.md) — prior UI work (Phases 1-4, complete)
-- [VR Widget Zone Layout](../design/VrWidgetZoneLayout.md) — zone grid and theme design
-- [Intent Routing and Radio Gating](../design/IntentRoutingAndRadioGating.md) — flight phase filtering design
+- [VR Widget Zone Layout](../design/vr-widget-zone-layout.md) — zone grid and theme design
+- [ADR-007: Intent Routing and Radio Gating](../adr/adr-007-intent-routing-radio-gating.md) — flight phase filtering and routing rules

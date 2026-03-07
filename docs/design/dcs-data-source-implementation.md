@@ -7,11 +7,11 @@
 
 ## Overview
 
-This document defines the implementation strategy for the DCS data source integration, building upon the analysis in [DcsDataSourceInvestigation.md](DcsDataSourceInvestigation.md). It addresses the technical requirements for multi-source reconciliation, unit normalization, and cold-dark detection to provide a robust world model for the Agent Service.
+This document defines the implementation strategy for the DCS data source integration, building upon the accepted source-selection policy in [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md). It addresses the technical requirements for multi-source reconciliation, unit normalization, and cold-dark detection to provide a robust world model for the Agent Service.
 
 ## Semantic Layer Taxonomy
 
-This implementation follows the 6-layer taxonomy established during investigation. For the specific field-by-field mapping, refer to the matrix in [DcsDataSourceInvestigation.md](DcsDataSourceInvestigation.md).
+This implementation follows the 6-layer taxonomy established by [ADR-008](../adr/adr-008-dcs-source-selection.md). For the specific field-by-field mapping, refer to the appendix in [dcs-data-source-investigation-appendix.md](dcs-data-source-investigation-appendix.md).
 
 - **Actual**: Physics-engine truth (KikiExport LoGet APIs)
 - **Indicated**: Cockpit instrument readings (DCS-BIOS)
@@ -138,6 +138,7 @@ cd rio && npm test    # Agent Service tests
 cd rio && npm run validate:contracts  # Schema validation
 ```
 
-- [UnifiedDcsDataPlane.md](UnifiedDcsDataPlane.md)
-- [DcsBiosCatalogAndSubscriptions.md](DcsBiosCatalogAndSubscriptions.md)
-- [DcsDataSourceInvestigation.md](DcsDataSourceInvestigation.md)
+- [unified-dcs-data-plane.md](unified-dcs-data-plane.md)
+- [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md)
+- [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md)
+- [dcs-data-source-investigation-appendix.md](dcs-data-source-investigation-appendix.md)

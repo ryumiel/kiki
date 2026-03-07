@@ -1,0 +1,49 @@
+# kiki-runtime
+
+## Purpose
+
+`kiki-runtime` owns the reusable runtime services shared by the desktop launcher and the headless binary. It contains `CoreRuntime`, audio capture and mixing, PTT handling, speech wiring, the agent bridge, settings, process supervision, and runtime event sinks without taking a dependency on Tauri.
+
+This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime layer while `kiki-core` remains a lower layer. See [ADR-005](../../docs/adr/adr-005-headless-core-mode.md) for the boundary rationale and [docs/arch/overview.md](../../docs/arch/overview.md) for the system view.
+
+## Public API / Entry Points
+
+- `runtime::CoreRuntime` and `runtime::CoreRuntimeConfig` — core orchestration, DCS task scheduling, and transport startup.
+- `runtime::RuntimeHandles` — task handles and shared state returned when the runtime starts.
+- `wiring::RuntimeWiring` — Tauri-free subsystem construction and staged startup for desktop and headless consumers.
+- `event_bus::RuntimeEventBus` — runtime event sink abstraction.
+- `ux_events::UxEventSink` — UI event abstraction for desktop and headless integrations.
+- `headless::NullUxEventSink` — no-op UX sink for headless mode.
+
+## Key Subsystems
+
+- `audio/` — capture, mixer, codecs, sound effects, and null audio implementations.
+- `ptt/` — PTT handler, joystick listener, event loop, channel resolution, and earcon feedback events.
+- `bridge/` and `agent_audio_sender.rs` — agent-service WebSocket bridge and fallback audio handoff.
+- `runtime/` — `CoreRuntime`, HTTP and WebSocket serving, telemetry ingestion, and VAICOM/DCS task orchestration.
+- `settings.rs` — settings I/O, `VrSettingsCompat`, and persisted runtime configuration.
+- `supervisor/` — external process lifecycle and health management.
+- `wiring.rs` — subsystem assembly, staged startup, and watcher tasks.
+
+## Features and Boundaries
+
+- Default features: `audio-hardware`, `gamepad`, `vosk-recognition`.
+- `audio-hardware` gates native audio dependencies (`cpal`, `rubato`, `opusic-c`, `ogg`).
+- `gamepad` gates joystick support via `gilrs`.
+- Windows-only VR integration depends on `kiki-vr`; non-Windows builds keep the same runtime surface without that dependency.
+- `kiki-core` never depends on `kiki-runtime`; the dependency direction is one-way from launcher/headless into runtime into core.
+
+## Verification
+
+```powershell
+cargo build -p kiki-runtime
+cargo test -p kiki-runtime
+cargo check -p kiki-runtime --no-default-features
+```
+
+## Related Docs
+
+- [docs/arch/overview.md](../../docs/arch/overview.md)
+- [docs/adr/adr-005-headless-core-mode.md](../../docs/adr/adr-005-headless-core-mode.md)
+- [crates/kiki-desktop/src/README.md](../kiki-desktop/src/README.md)
+- [crates/kiki-headless/src/main.rs](../kiki-headless/src/main.rs)

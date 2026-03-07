@@ -3,6 +3,8 @@
 Development knowledge accumulated during Jarvis development. Each topic doc captures key
 learnings, common pitfalls, and stable patterns confirmed across multiple sessions.
 
+These notes complement the canonical docs in `docs/arch/`, `docs/ipc/`, `docs/adr/`, and `contracts/`. They are supporting references, not the source of truth for architecture, contracts, or accepted decisions.
+
 ## Topic Docs
 
 | Doc | What it covers |
@@ -29,4 +31,4 @@ learnings, common pitfalls, and stable patterns confirmed across multiple sessio
 - [Core-Agent IPC](../ipc/core-agent.md)
 - [VR Overlay SHM](../ipc/vr-overlay-shmem.md)
 - [Roadmap](../roadmap/README.md)
-- [Documentation Standard](../../DOCUMENTATION.md)
+- [Documentation Standard](../guidelines/documentation-standard.md)

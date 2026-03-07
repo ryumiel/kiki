@@ -1,20 +1,24 @@
 # Context Knowledge Base
 
-This directory contains AI-assisted deep dives and technical context documents for the Jarvis project.
+This directory contains narrowly scoped deep dives for Kiki. Use these notes when code, module docs, and canonical docs still leave a tricky topic unclear.
+
+These files are supporting context, not canonical architecture, ADR, or contract sources. Historical postmortems and run-specific analysis belong in [docs/archive/](../docs/archive/README.md), not here.
 
 ## Topic Files
 
-### [voice-grading.md](voice-grading.md)
-Voice recognition for comm intents is graded on a 0–10 scale based on adherence to NATOPS or DCS-practical standards. Covers slot types (required, recommended, optional) and standard grading rubrics for voice intent evaluation.
-
-### [vaicom-chunk-parsing.md](vaicom-chunk-parsing.md)
-The system replaces the VAICOM Pro App by consuming state updates directly from the VAICOM Lua scripts via UDP. Documents port architecture (33491, 33492, 44111), state chunks (1-11), and type normalization quirks in the VAICOM protocol.
-
-### [checklist-state-machine.md](checklist-state-machine.md)
-Jarvis manages interactive checklists through a unified state machine integrated with DCS telemetry. Covers lifecycle states (Inactive, Active, Completed, Aborted), global commands, and telemetry gating for automatic step verification.
-
-### [unified-dcs-data-plane-postmortem.md](unified-dcs-data-plane-postmortem.md)
-Post-mortem analysis of the 12-task Unified DCS Data Plane implementation. Covers execution timeline, drift analysis (file locations, hardcoded constants, commit boundary violations), lessons learned for plan authors and executors, and final metrics (+6,521 lines across 55 files in 1h40m).
-
-### [vosk-tts-fixture-testing.md](vosk-tts-fixture-testing.md)
-Lessons learned building end-to-end speech recognition tests: WAV audio (TTS) → Vosk recognizer → grammar-constrained phrase match → intent dispatch. Covers TTS engine selection (espeak-ng vs Windows SAPI), Vosk vocabulary limitations, grammar-per-recipient strategy, and WAV fixture generation.
+| File | Focus |
+|------|-------|
+| [audio-pipeline-analysis.md](audio-pipeline-analysis.md) | End-to-end audio pipeline architecture strengths, risks, and design tradeoffs. |
+| [audio-pipeline-flow.md](audio-pipeline-flow.md) | Hop-by-hop audio instrumentation and observability through the speech path. |
+| [callsign-numbered-prefix-normalization.md](callsign-numbered-prefix-normalization.md) | Numbered callsign parsing, normalization rules, and ambiguity handling. |
+| [checklist-state-machine.md](checklist-state-machine.md) | Checklist lifecycle states, telemetry gating, and failure modes. |
+| [dcs-bios-address-validation.md](dcs-bios-address-validation.md) | Address-truth validation findings and reset semantics for DCS-BIOS ingestion. |
+| [dynamic-radio-session-grammar.md](dynamic-radio-session-grammar.md) | Live radio-session grammar composition and ambiguity control. |
+| [latency-pipeline-research.md](latency-pipeline-research.md) | PTT-to-dispatch latency instrumentation points, current metrics, and tracing options. |
+| [polyphase-resampler.md](polyphase-resampler.md) | Polyphase FIR resampler design, coefficients, and edge cases. |
+| [ptt-audio-concurrency.md](ptt-audio-concurrency.md) | PTT/audio concurrency redesign, deadlock avoidance, and session ordering guarantees. |
+| [routing-category.md](routing-category.md) | `RoutingCategory` ownership, mapping responsibilities, and enum-boundary rationale. |
+| [speech-vad-and-session-timeout.md](speech-vad-and-session-timeout.md) | VAD thresholds, hangover behavior, and speech-session timeout semantics. |
+| [vaicom-chunk-parsing.md](vaicom-chunk-parsing.md) | VAICOM chunk parsing quirks, normalization rules, and protocol boundaries. |
+| [voice-grading.md](voice-grading.md) | Voice grading rubric, slot expectations, and blocked-reason summary. |
+| [vosk-tts-fixture-testing.md](vosk-tts-fixture-testing.md) | Speech-fixture testing methodology, TTS engine tradeoffs, and vocabulary gaps. |

@@ -61,11 +61,11 @@ The desktop app (`desktop/src-tauri/`) depends on `kiki-vr` and wires it into th
 4. VR thread processes payloads → VrBridge renders → ShmProducer publishes
 5. OpenXR API layer (`openxr-layer/`) reads SHM and submits quad layers
 
-See [Architecture Overview](../docs/arch/overview.md) for the system-level VR overlay pipeline diagram.
+See [Architecture Overview](../../docs/arch/overview.md) for the system-level VR overlay pipeline diagram.
 
 ## Related
 
 - [kiki-vr-compositor](../kiki-vr-compositor/README.md) — Standalone atlas rendering and SHM library
-- [VR Overlay SHM IPC](../docs/ipc/vr-overlay-shmem.md) — Shared memory protocol
-- [VR Widget Zone Layout](../docs/design/VrWidgetZoneLayout.md) — Zone configuration design
-- [OpenXR Layer](../openxr-layer/) — SHM consumer (C++ OpenXR API layer)
+- [VR Overlay SHM IPC](../../docs/ipc/vr-overlay-shmem.md) — Shared memory protocol
+- [VR Widget Zone Layout](../../docs/design/vr-widget-zone-layout.md) — Zone configuration design
+- [OpenXR Layer](../../openxr-layer/README.md) — SHM consumer (C++ OpenXR API layer)

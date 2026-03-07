@@ -33,23 +33,13 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
 
 ## Architecture
 
-```
-┌───────────────────────────┐  WebSocket :7200     ┌─────────────────────┐
-│        Kiki App           │◄────────────────────►│   Agent Service     │
-│  (Tauri + Core Library)   │  JSON IPC / Audio    │   (Node/TypeScript) │
-└─────────────┬─────────────┘      :8080           └──────────┬──────────┘
-              │                                                │
-              ▼                                                ▼
-┌───────────────────────────┐                       ┌─────────────────────┐
-│       DCS World           │                       │   xAI Grok          │
-│       (DCS-BIOS)          │                       │   (Realtime Voice)  │
-└───────────────────────────┘                       └─────────────────────┘
-```
+The canonical system shape lives in [docs/arch/overview.md](docs/arch/overview.md). The root README stays high-level; use the docs below for architecture, boundaries, and wire-level detail.
 
-**Contracts and ports:**
-- IPC and transport overview: [docs/ipc/README.md](docs/ipc/README.md)
-- Authoritative message/data contracts: [contracts/](contracts/)
-- Current architecture and transport role (current vs legacy): [docs/arch/overview.md](docs/arch/overview.md)
+- System architecture and crate roles: [docs/arch/overview.md](docs/arch/overview.md)
+- Core vs Agent boundary: [docs/arch/agent-service-boundary.md](docs/arch/agent-service-boundary.md)
+- IPC flows and ports: [docs/ipc/README.md](docs/ipc/README.md)
+- Authoritative message and data contracts: [contracts/](contracts/)
+- Headless/runtime extraction rationale: [docs/adr/adr-005-headless-core-mode.md](docs/adr/adr-005-headless-core-mode.md)
 
 ## Development
 
