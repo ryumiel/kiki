@@ -35,7 +35,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `contracts/` is authoritative for cross-module interfaces; `docs/ipc/` explains sequences and examples.
 - `docs/arch/` owns system shape, `docs/adr/` owns durable decisions, and `docs/tech-debt/` owns known structural debt.
 - `docs/harness/` documents external orchestration assumptions; do not store live plan state in repo docs.
-- `docs/design/` remains the home for feature design docs and implementation notes. Update [docs/roadmap/README.md](docs/roadmap/README.md) when milestone status changes.
+- `docs/design/` is a legacy transitional bucket for docs awaiting reclassification; new durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, `docs/knowledge/`, or module docs. Update [docs/roadmap/README.md](docs/roadmap/README.md) when milestone status changes.
 - Update `MAP.md` in the same PR when docs or code paths move.
 
 ## Where to find things
@@ -44,11 +44,13 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `docs/ipc/` — protocol narratives and message sequences
 - `contracts/` — authoritative schemas and shared data files
 - `docs/specs/` — domain behavior and intent specifications
-- `docs/design/` — feature design docs and implementation notes
+- `docs/knowledge/` — repo-authored supporting analysis, investigations, and field notes
+- `docs/design/` — legacy transitional docs pending reclassification
 - `docs/roadmap/` — milestone-level direction
 - `docs/tech-debt/` — active structural debt register
 - `docs/harness/` — external harness boundary and assumptions
 - `docs/guidelines/` — documentation and engineering rules
+- `docs/references/` — external and vendor reference material
 - `.context/` — focused deep dives for tricky topics
 - `crates/*/src/README.md` and `architecture.md` — module-local entry points
 
@@ -57,6 +59,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - [MAP.md](MAP.md)
 - [docs/getting-started.md](docs/getting-started.md)
 - [docs/arch/overview.md](docs/arch/overview.md)
+- [docs/knowledge/README.md](docs/knowledge/README.md)
 - [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
 - [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)
 - [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)

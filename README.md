@@ -15,10 +15,12 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
 
 | Document | Description |
 |----------|-------------|
-| [Architecture Overview](docs/arch/overview.md) | System design, modules, data flow |
+| [Architecture Overview](docs/arch/overview.md) | Current cross-module architecture and runtime topology |
 | [Getting Started](docs/getting-started.md) | Detailed setup and prerequisites |
 | [Repository Map](MAP.md) | "Where is X?" canonical index |
+| [Docs Hub](docs/README.md) | Documentation buckets, canonical entry points, and supporting references |
 | [IPC Overview](docs/ipc/README.md) | IPC entry points and contract links |
+| [AGENTS](AGENTS.md) | Contributor and agent entry point |
 | [OpenXR Layer](openxr-layer/README.md) | OpenXR layer module build/test/install entry point |
 | [Comms & Checklists](docs/specs/comms-intents.md) | Intent specifications and rubrics |
 | [Roadmap](docs/roadmap/README.md) | Post-MVP development plans |
@@ -31,19 +33,19 @@ Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
 - **Kiki App**: Tauri-based desktop app providing VR-friendly overlays, comm cards, and checklist widget
 - **System Actions**: Seat reset, overlay toggle with cooldowns and kill switch
 
-## Architecture
+## Learn More
 
-The canonical system shape lives in [docs/arch/overview.md](docs/arch/overview.md). The root README stays high-level; use the docs below for architecture, boundaries, and wire-level detail.
+The root README stays product-facing. Use these entry points when you need system shape, contracts, or contributor workflow details.
 
-- System architecture and crate roles: [docs/arch/overview.md](docs/arch/overview.md)
-- Core vs Agent boundary: [docs/arch/agent-service-boundary.md](docs/arch/agent-service-boundary.md)
-- IPC flows and ports: [docs/ipc/README.md](docs/ipc/README.md)
-- Authoritative message and data contracts: [contracts/](contracts/)
-- Headless/runtime extraction rationale: [docs/adr/adr-005-headless-core-mode.md](docs/adr/adr-005-headless-core-mode.md)
+- [docs/README.md](docs/README.md) — documentation hub and bucket guide
+- [docs/arch/overview.md](docs/arch/overview.md) — current cross-module architecture
+- [docs/ipc/README.md](docs/ipc/README.md) — IPC flows and contract links
+- [AGENTS.md](AGENTS.md) — contributor and agent entry point
+- [MAP.md](MAP.md) — canonical "where is X?" index
 
 ## Development
 
-See [AGENTS.md](AGENTS.md) for conventions, commands, and contribution guidelines.
+See [AGENTS.md](AGENTS.md) for conventions and commands, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution policy.
 
 ## License
 

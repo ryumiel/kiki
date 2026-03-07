@@ -2,8 +2,10 @@
 
 ## Start Here
 
+- What is this project at a glance? → [README.md](README.md)
 - How do I run the system locally? → [docs/getting-started.md](docs/getting-started.md)
 - How do I verify the workspace? → [docs/getting-started.md#verification](docs/getting-started.md#verification)
+- Where is the docs hub? → [docs/README.md](docs/README.md)
 - What is the documentation standard for this repo? → [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
 - How are we migrating legacy docs? → [docs/guidelines/initial-gardening-guide.md](docs/guidelines/initial-gardening-guide.md)
 
@@ -66,9 +68,9 @@
 
 - Where is the docs hub? → [docs/README.md](docs/README.md)
 - Where are focused deep dives for tricky topics? → [.context/README.md](.context/README.md)
-- Where are active feature design docs and implementation plans? → [docs/design/README.md](docs/design/README.md)
-- Where is the active Jester deep-integration design? → [docs/design/jester-deep-integration.md](docs/design/jester-deep-integration.md)
-- Where is integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
+- Where are legacy transitional docs awaiting reclassification? → [docs/design/README.md](docs/design/README.md)
+- Where is the current Jester deep-integration design doc? → [docs/design/jester-deep-integration.md](docs/design/jester-deep-integration.md)
+- Where is repo-authored supporting analysis collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
 - Where are VAICOM debugging case studies? → [docs/knowledge/vaicom-debugging-case-studies.md](docs/knowledge/vaicom-debugging-case-studies.md)
 - Where are external reference materials collected? → [docs/references/README.md](docs/references/README.md)
 

@@ -6,13 +6,16 @@ This repository is designed to work with external execution harnesses and AI age
 
 ## Repository-Owned Durable Truth
 
+- [README.md](../../README.md) for the product overview and high-level entry point
 - [AGENTS.md](../../AGENTS.md) for root orientation
 - [MAP.md](../../MAP.md) for canonical file discovery
 - [docs/arch/](../arch/) for system shape and boundaries
 - [docs/adr/](../adr/) for accepted decisions
 - [docs/ipc/](../ipc/) for protocol narratives and examples
 - [contracts/](../../contracts/) for authoritative interfaces
+- [docs/knowledge/README.md](../knowledge/README.md) for repo-authored supporting analysis and appendices
 - [docs/tech-debt/](../tech-debt/) for structural debt that outlives a single task
+- [docs/design/README.md](../design/README.md) only for legacy transitional docs that have not yet been reclassified
 - module-local `README.md` and `architecture.md` files for code-adjacent ownership details
 
 ## Harness-Owned Active State
@@ -39,7 +42,9 @@ This repository is designed to work with external execution harnesses and AI age
 ## Reproducibility and Validation
 
 - Use [docs/getting-started.md](../getting-started.md) as the baseline for run and test commands.
-- Run `node scripts/validate-doc-paths.mjs` and `node scripts/validate-doc-ports.mjs` when docs or port references change.
+- Run `npx --yes -- markdownlint-cli2 --config .markdownlint.json <changed markdown files>` when markdown changes.
+- Run `node scripts/validate-doc-paths.mjs` when docs, paths, or links change.
+- Run `node scripts/validate-doc-ports.mjs` when architecture docs or port references change.
 - Treat `.omc/` or any other harness-specific working state as non-canonical unless it is explicitly promoted into the documented buckets above.
 
 ## Non-Goals

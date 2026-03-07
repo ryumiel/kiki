@@ -1,11 +1,21 @@
 # Knowledge Hub
 
-Development knowledge accumulated during Kiki development. Each topic doc captures key
-learnings, common pitfalls, and stable patterns confirmed across multiple sessions.
+Repository-authored supporting analysis accumulated during Kiki development.
+Each topic doc captures investigations, implementation learnings, common
+pitfalls, and stable patterns that are useful context but are not the canonical
+source of truth for architecture, specs, ADRs, or contracts.
 
-These notes complement the canonical docs in `docs/arch/`, `docs/ipc/`, `docs/adr/`, and `contracts/`. They are supporting references, not the source of truth for architecture, contracts, or accepted decisions.
+These notes complement the canonical docs in `docs/arch/`, `docs/ipc/`,
+`docs/adr/`, and `contracts/`. If a document becomes the canonical answer to
+system shape, intended behavior, or a durable decision, move it into
+`docs/arch/`, `docs/specs/`, `docs/adr/`, or a module-local doc.
 
-This bucket is specifically for Kiki-authored supporting knowledge. Upstream or vendor reference material lives in [docs/references/README.md](../references/README.md) so we do not mix repo-authored analysis with external reference snapshots.
+This bucket is the default home for Kiki-authored supporting analysis,
+investigations, appendices, and field notes. Legacy transitional material that
+still awaits reclassification lives in [docs/design/README.md](../design/README.md),
+while upstream or vendor reference material lives in
+[docs/references/README.md](../references/README.md) so we do not mix
+repo-authored analysis with external reference snapshots.
 
 ## Topic Docs
 

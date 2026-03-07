@@ -1,9 +1,12 @@
 # Documentation
 
-This folder holds durable repository documentation. Start with [AGENTS.md](../AGENTS.md) for the root entry point and [MAP.md](../MAP.md) for canonical file discovery.
+This folder holds durable repository documentation. Start with [README.md](../README.md) for the product overview, [AGENTS.md](../AGENTS.md) for the engineering entry point, and [MAP.md](../MAP.md) for canonical file discovery.
 
 ## Start Here
 
+- [../README.md](../README.md) — product overview and high-level entry point
+- [../AGENTS.md](../AGENTS.md) — contributor and agent entry point
+- [../MAP.md](../MAP.md) — canonical "where is X?" index
 - [Getting Started](getting-started.md) — setup, run modes, verification, troubleshooting
 - [Architecture Overview](arch/overview.md) — system shape, topology, and data flow
 - [Documentation Standard](guidelines/documentation-standard.md) — AFDS v2 rules for steady-state docs
@@ -25,8 +28,8 @@ This folder holds durable repository documentation. Start with [AGENTS.md](../AG
 
 ## Supporting Docs
 
-- [design/README.md](design/README.md) — active feature design docs and implementation plans
-- [knowledge/README.md](knowledge/README.md) — Kiki-authored supporting knowledge, pitfalls, and field notes
+- [design/README.md](design/README.md) — legacy transitional docs pending reclassification
+- [knowledge/README.md](knowledge/README.md) — repo-authored supporting analysis, investigations, and field notes
 - [references/README.md](references/README.md) — external and vendor reference material, not Kiki-owned truth
 - [archive/README.md](archive/README.md) — historical planning and superseded docs
 - [../desktop/README.md](../desktop/README.md) — desktop launcher frontend entry point and runbook links
@@ -34,7 +37,7 @@ This folder holds durable repository documentation. Start with [AGENTS.md](../AG
 
 ## Notes
 
-- `docs/design/` remains active only for feature work that is still being shaped; stable implemented cross-cutting architecture belongs in `docs/arch/`, historical completed plans belong in `docs/archive/`, and roadmap source analyses can live in `docs/roadmap/` when they primarily drive milestone sequencing.
-- `docs/knowledge/` is for Kiki-authored supporting knowledge, while `docs/references/` is for upstream or vendor material that is useful locally but is not the canonical source of truth for repo behavior.
+- `docs/design/` is a legacy transitional bucket. New docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, `docs/knowledge/`, or module docs; keep items here only when immediate reclassification is impractical.
+- `docs/knowledge/` is the home for Kiki-authored supporting analysis, investigations, appendices, and field notes, while `docs/references/` is for upstream or vendor material that is useful locally but is not the canonical source of truth for repo behavior.
 - Local module docs under `desktop/README.md`, `crates/*/src/README.md`, and `architecture.md` remain the preferred place for module-specific ownership and testing notes.
 - When files move, update [MAP.md](../MAP.md) in the same change.

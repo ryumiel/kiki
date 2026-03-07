@@ -5,6 +5,11 @@
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Kiki".
 
+`docs/arch/` is the canonical home for current cross-module architecture.
+Repo-authored supporting investigations and appendices are indexed from
+[../knowledge/README.md](../knowledge/README.md), even though a few legacy
+deep dives still remain under `docs/arch/` during incremental cleanup.
+
 ---
 
 ## System Overview
