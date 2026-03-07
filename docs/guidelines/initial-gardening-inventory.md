@@ -1,6 +1,6 @@
 # Initial Gardening Inventory
 
-**Status:** Initial pass completed for root navigation and canonical doc buckets on 2026-03-07. Follow-up filename normalization, runtime breadcrumb updates, durable-decision promotions, initial `.context` cleanup, the first design-to-architecture promotions, the borderline `.context` review, and the first major-module breadcrumb coverage pass under `crates/` were also applied on 2026-03-07. A narrow AFDS 5.12 follow-up on 2026-03-07 kept `crates/kiki-api` and `crates/kiki-tools` at README-only crate breadcrumbs, with crate-level architecture and tests docs still deferred. A supporting-doc follow-up on 2026-03-07 renamed the knowledge hub to `docs/knowledge/README.md` and recorded file-level keep versus deferred-refresh decisions across the knowledge bucket. A targeted stale-path refresh pass on 2026-03-07 updated the remaining knowledge docs to current `crates/`, `desktop/`, and `scripts/dcs/` paths.
+**Status:** Initial pass completed for root navigation and canonical doc buckets on 2026-03-07. Follow-up filename normalization, runtime breadcrumb updates, durable-decision promotions, initial `.context` cleanup, the first design-to-architecture promotions, the borderline `.context` review, and the first major-module breadcrumb coverage pass under `crates/` were also applied on 2026-03-07. A narrow AFDS 5.12 follow-up on 2026-03-07 kept `crates/kiki-api` and `crates/kiki-tools` at README-only crate breadcrumbs, with crate-level architecture and tests docs still deferred. A supporting-doc follow-up on 2026-03-07 renamed the knowledge hub to `docs/knowledge/README.md` and recorded file-level keep versus deferred-refresh decisions across the knowledge bucket. A targeted stale-path refresh pass on 2026-03-07 updated the remaining knowledge docs to current `crates/`, `desktop/`, and `scripts/dcs/` paths. A launcher-guidance cleanup follow-up on 2026-03-07 disbanded `docs/launcher/`, deleted the stale `docs/jarvis-launcher.md` shim, and moved the legacy monolith into `docs/archive/`.
 
 **Purpose:** Capture the target structure, the first round of document classification, and the cleanup that is intentionally deferred after the initial AFDS migration pass.
 
@@ -28,6 +28,8 @@
 | `AGENTS.md` | Canonical agent entry point | Rewrite and keep | `AGENTS.md` | Reduced to a navigator. |
 | `MAP.md` | Canonical discovery index | Rewrite and keep | `MAP.md` | Reduced to a high-value question map. |
 | `docs/README.md` | Docs-area hub | Rewrite and keep | `docs/README.md` | Now points to canonical buckets instead of acting as a second root index. |
+| `docs/jarvis-launcher.md` | Legacy launcher navigation shim | Delete | deleted | Removed because the product name is stale and the file only duplicated navigation now owned by `desktop/README.md` plus canonical docs. |
+| `docs/launcher/` | Secondary launcher docs bucket | Merge + delete | `desktop/README.md` + `crates/kiki-desktop/src/README.md` + `crates/kiki-runtime/README.md` + `docs/getting-started.md` + `docs/ipc/launcher-agent-audio.md` | Disbanded because the bucket duplicated module-local ownership and cross-linked existing canonical runbook and troubleshooting docs instead of owning unique durable truth. |
 | `docs/arch/overview.md` | System architecture | Keep | `docs/arch/overview.md` | Remains the canonical system-shape document. |
 | `docs/arch/agent-service-boundary.md` | Architecture boundary | Keep | `docs/arch/agent-service-boundary.md` | Remains the canonical Core vs Agent split. |
 | `docs/arch/adr-005-headless-core-mode.md` | ADR stored in the wrong bucket | Move | `docs/adr/adr-005-headless-core-mode.md` | Accepted decision. |
@@ -42,7 +44,7 @@
 | `docs/knowledge/README.md` | Supporting knowledge hub | Rename + keep | `docs/knowledge/README.md` | Renamed from `COMMON.md` so the folder has a conventional entry doc while remaining a supporting-reference bucket rather than a canonical source of truth. |
 | `docs/knowledge/audio-and-ptt.md` | Audio and PTT implementation learnings | Keep | in place | Keep as a supporting reference for mixer, binary audio, and PTT race-condition pitfalls; canonical ownership remains in `docs/arch/`, `docs/ipc/`, and `docs/design/`. |
 | `docs/knowledge/jester-rio.md` | Jester execution and routing learnings | Keep | in place | Keep as a supporting reference for device-ID routing, wheel sequences, and matcher heuristics; durable intent-routing policy remains in `docs/adr/adr-007-intent-routing-radio-gating.md` and `docs/vaicom/`. |
-| `docs/knowledge/launcher-and-toolchain.md` | Desktop shell, settings, and toolchain learnings | Keep + defer split | in place | Refreshed stale crate and frontend paths; still broad enough to justify a later targeted split between launcher/runtime behavior and toolchain/CI notes. |
+| `docs/knowledge/launcher-and-toolchain.md` | Desktop shell, settings, and toolchain learnings | Keep | in place | Refreshed stale crate and frontend paths; keep as one supporting reference because launcher/runtime behavior, settings flow, and validation workflow still move together during local setup and troubleshooting. |
 | `docs/knowledge/vaicom-and-dcs.md` | VAICOM, DCS-BIOS, and Lua integration learnings | Keep | in place | Refreshed stale pre-crate paths and legacy file names; keep as a supporting reference for field-proven integration pitfalls alongside the canonical VAICOM and data-plane docs. |
 | `docs/knowledge/vr-system.md` | VR overlay implementation learnings | Keep | in place | Refreshed stale crate and frontend path references; keep as a supporting reference for SHM, atlas, preview, and OpenXR failure modes. |
 | `.context/` | Focused deep dives | Keep | `.context/` | README now lists only narrow deep dives; shallow checklist and grading summaries were merged into `docs/specs/`, and the speech latency note was tightened and renamed. |
@@ -50,6 +52,7 @@
 | `.context/voice-grading.md` | Shallow grading summary overlapping shared comms conventions | Merge + delete | `docs/specs/comms-intents/README.md` | Moved durable phrasing and grading guidance into the active comms spec set. |
 | `.context/latency-pipeline-research.md` | Narrow latency deep dive with research-in-progress naming | Rename + trim | `.context/speech-latency-instrumentation.md` | Kept in `.context` because it is still a tricky cross-crate implementation topic, but removed stale framing and updated the crate paths. |
 | `docs/archive/unified-dcs-data-plane-postmortem.md` | Historical execution postmortem | Move + archive | `docs/archive/unified-dcs-data-plane-postmortem.md` | Archived out of `.context/` because it records a specific implementation run rather than a narrow technical topic. |
+| `docs/archive/jarvis-launcher-legacy-full.md` | Historical monolithic launcher reference | Move + archive | `docs/archive/jarvis-launcher-legacy-full.md` | Archived when the active launcher bucket was disbanded and launcher guidance moved into module-local docs plus canonical runbooks. |
 | major module docs under `crates/*/src/` | Local ownership docs | Keep | in place | Module docs remain close to code. |
 | `crates/kiki-runtime/README.md` | Runtime crate entry doc | Add and keep | `crates/kiki-runtime/README.md` | Added because `kiki-runtime` is a shared runtime boundary for desktop and headless modes. |
 | `crates/kiki-runtime/architecture.md` | Runtime crate-local topology and stage-order doc | Add and keep | `crates/kiki-runtime/architecture.md` | Added because `kiki-runtime` owns multi-stage startup, reusable runtime services, and non-obvious desktop versus headless boundaries. |
@@ -67,7 +70,6 @@
 ## Deferred Follow-Up
 
 - Revisit whether a generated secondary index is worth adding later. `MAP.md` remains canonical, and the current recommendation is to defer until a concrete machine-readable consumer exists.
-- Consider a later focused split of `docs/knowledge/launcher-and-toolchain.md` if its launcher/runtime and CI/toolchain notes continue to grow independently.
 
 ## Validation Used In This Pass
 

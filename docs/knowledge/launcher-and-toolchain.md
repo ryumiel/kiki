@@ -124,7 +124,7 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
 ## Related Docs
 
 - [Architecture Overview](../arch/overview.md)
-- [Launcher Overview](../launcher/README.md)
+- [Desktop Frontend README](../../desktop/README.md)
 - [Getting Started Guide](../getting-started.md)
 - [Documentation Standard](../guidelines/documentation-standard.md)
 - [VR Overlay SHM Protocol](../ipc/vr-overlay-shmem.md)

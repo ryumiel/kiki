@@ -30,10 +30,10 @@ This folder holds durable repository documentation. Start with [AGENTS.md](../AG
 - [knowledge/README.md](knowledge/README.md) — battle-tested domain knowledge and pitfalls
 - [vaicom/README.md](vaicom/README.md) — VAICOM integration entry point
 - [archive/README.md](archive/README.md) — historical planning and superseded docs
-- [launcher/README.md](launcher/README.md) — desktop-shell-specific guidance
+- [../desktop/README.md](../desktop/README.md) — desktop launcher frontend entry point and runbook links
 
 ## Notes
 
 - `docs/design/` remains active for feature design and implementation notes; active docs in that bucket now use lowercase kebab-case filenames.
-- Local module docs under `crates/*/src/README.md` and `architecture.md` remain the preferred place for module-specific ownership and testing notes.
+- Local module docs under `desktop/README.md`, `crates/*/src/README.md`, and `architecture.md` remain the preferred place for module-specific ownership and testing notes.
 - When files move, update [MAP.md](../MAP.md) in the same change.

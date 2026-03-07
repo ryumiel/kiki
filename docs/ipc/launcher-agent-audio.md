@@ -121,7 +121,7 @@ The Agent Service uses `PttChannelContext` to build a system prompt for the AI:
 ## Related
 
 - [Core-Agent IPC](core-agent.md) — Tool execution and telemetry (port 7200)
-- [Jarvis Launcher](../jarvis-launcher.md) — Full launcher documentation
+- [Desktop frontend README](../../desktop/README.md) — desktop launcher entry point, runbook links, and troubleshooting pointers
 
 ## Concurrency Model
 

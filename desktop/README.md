@@ -6,11 +6,20 @@
 
 Lightweight VR-ready native desktop application for Kiki. It handles audio capture, PTT detection, process orchestration, and DCS integration.
 
-## Documentation
+## Architecture Boundaries
 
-- Launcher overview: [docs/launcher/README.md](../docs/launcher/README.md)
-- Development workflow: [docs/launcher/development.md](../docs/launcher/development.md)
-- Operations and troubleshooting: [docs/launcher/operations.md](../docs/launcher/operations.md)
+- React frontend lives under `desktop/src/`.
+- Tauri backend commands and desktop integration live under `crates/kiki-desktop/src/`.
+- Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
+- Launcher-to-agent audio transport is documented in [docs/ipc/launcher-agent-audio.md](../docs/ipc/launcher-agent-audio.md).
+
+## Runbook and Module Docs
+
+- Setup, run modes, verification, and troubleshooting: [docs/getting-started.md](../docs/getting-started.md)
+- Desktop backend command surface and subsystems: [crates/kiki-desktop/src/README.md](../crates/kiki-desktop/src/README.md)
+- Shared runtime services, supervision, and PTT runtime: [crates/kiki-runtime/README.md](../crates/kiki-runtime/README.md)
+- Audio bridge behavior and failure modes: [docs/ipc/launcher-agent-audio.md](../docs/ipc/launcher-agent-audio.md)
+- VAICOM and DCS integration: [docs/vaicom/README.md](../docs/vaicom/README.md)
 
 ## Quick Start
 
@@ -39,5 +48,8 @@ Notes:
 - If CDP is unavailable, it auto-starts `cargo tauri dev` and waits for readiness.
 - If setup started Tauri, teardown kills the spawned process tree after tests finish.
 
----
-For more details on architecture, audio engine, or PTT implementation, see [docs/launcher/README.md](../docs/launcher/README.md).
+## Troubleshooting
+
+- Bring-up issues, mode selection, and port/process conflicts: [docs/getting-started.md](../docs/getting-started.md#troubleshooting)
+- Audio bridge failure modes: [docs/ipc/launcher-agent-audio.md](../docs/ipc/launcher-agent-audio.md#failure-modes)
+- VR shared-memory transport: [docs/ipc/vr-overlay-shmem.md](../docs/ipc/vr-overlay-shmem.md)

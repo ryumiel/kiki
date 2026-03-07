@@ -13,7 +13,7 @@ These notes complement the canonical docs in `docs/arch/`, `docs/ipc/`, `docs/ad
 | [Audio & PTT](audio-and-ptt.md) | CPAL capture, PTT bridge, audio streaming protocol, xAI Realtime API |
 | [VAICOM & DCS Integration](vaicom-and-dcs.md) | VAICOM PRO protocol, state assembly, radio gating, DCS-BIOS telemetry |
 | [Jester RIO](jester-rio.md) | Jester command sequences, intent matching, state awareness, AIRIO integration |
-| [Launcher, Settings & Toolchain](launcher-and-toolchain.md) | Tauri 2 patterns, config registry, app data dirs, CI caching, rust-lld, doc validation |
+| [Launcher, Settings & Toolchain](launcher-and-toolchain.md) | Desktop launcher/runtime behavior, settings flow, app data dirs, toolchain constraints, CI caching, doc validation |
 
 ## Canonical references
 

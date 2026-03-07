@@ -17,8 +17,8 @@ Lightweight VR-ready native desktop application that replaces the Electron-based
   - [Audio Engine](#audio-engine)
   - [PTT (Push-To-Talk)](#ptt-push-to-talk)
   - [DCS Integration](#dcs-integration)
-   - [Context Bridge](#context-bridge)
-   - [Debug Overlay](#debug-overlay)
+    - [Context Bridge](#context-bridge)
+    - [Debug Overlay](#debug-overlay)
 - [Technical Deep Dive](#technical-deep-dive)
 - [API Reference](#api-reference)
 - [Development Guide](#development-guide)
@@ -215,6 +215,7 @@ info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 ```
 
 **Managed Processes**:
+
 | Process | Path | Description |
 |---------|------|-------------|
 | `agent-service` | `agent-service/` (npm run dev) | xAI realtime voice |
@@ -250,6 +251,7 @@ Microphone -> cpal stream -> Ring Buffer (500ms) -> [PTT gate] -> Chunk Queue
 ```
 
 **Key Parameters**:
+
 | Parameter | Value | Rationale |
 |-----------|-------|-----------|
 | Sample Rate | 16kHz | Voice-optimized |
@@ -441,6 +443,7 @@ The bridge uses a **persistent writer actor** that owns the WebSocket connection
 See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for full protocol specification.
 
 **Latency Budget**:
+
 | Stage | Time |
 |-------|------|
 | PTT Detection | <5ms |
