@@ -115,8 +115,9 @@ if (Test-CdpReady) {
   Stop-StaleLauncherViteIfOwned -Port $vitePort -WorkspaceRoot $repoRoot
 
   Write-Host "Starting Tauri dev server..." -ForegroundColor Cyan
-  $npmArgs = if ($SkipBuild) { "/c npm run dev" } else { "/c npm run tauri dev" }
-  $tauriProcess = Start-Process -FilePath "cmd.exe" -ArgumentList $npmArgs -WorkingDirectory $launcherDir -RedirectStandardOutput $tauriLog -RedirectStandardError $tauriErrorLog -PassThru -NoNewWindow
+  $tauriArgs = if ($SkipBuild) { "/c npm run dev" } else { "/c cargo tauri dev" }
+  $tauriWorkDir = if ($SkipBuild) { $launcherDir } else { $repoRoot }
+  $tauriProcess = Start-Process -FilePath "cmd.exe" -ArgumentList $tauriArgs -WorkingDirectory $tauriWorkDir -RedirectStandardOutput $tauriLog -RedirectStandardError $tauriErrorLog -PassThru -NoNewWindow
 
   $startTime = Get-Date
   $deadline = $startTime.AddSeconds($TimeoutSeconds)

@@ -1,4 +1,4 @@
-# Launcher Development
+# Desktop Development
 
 > Status: active
 > Scope: local development, tests, and code locations
@@ -10,16 +10,21 @@ Canonical setup and environment prereqs are in [../getting-started.md](../gettin
 From repository root:
 
 ```powershell
-cd launcher
-npm install
-npm run tauri dev
+# Install frontend dependencies
+cd desktop && npm install
+
+# Run in development mode (from repo root)
+cargo tauri dev
 ```
 
 ## Build and test
 
 ```powershell
-cd launcher
-npm run tauri build
+# Build installer (from repo root)
+cargo tauri build
+
+# E2E tests (from desktop/)
+cd desktop
 npm run test:e2e
 ```
 
@@ -27,11 +32,11 @@ Additional workspace verification commands are centralized in [../getting-starte
 
 ## Key code locations
 
-- Frontend app and tabs: `launcher/src/`
-- Tauri backend commands: `src/ui-desktop/commands/`
-- Audio subsystem: `src/ui-desktop/audio/`
-- PTT subsystem: `src/ui-desktop/ptt/`
-- Process supervisor: `src/ui-desktop/supervisor/`
+- Frontend app and tabs: `desktop/src/`
+- Tauri backend commands: `crates/kiki-desktop/src/commands/`
+- Audio subsystem: `crates/kiki-desktop/src/audio/`
+- PTT subsystem: `crates/kiki-desktop/src/ptt/`
+- Process supervisor: `crates/kiki-runtime/src/supervisor/`
 
 ## Design references
 

@@ -307,8 +307,8 @@ npm run dev
 ### Terminal 3: Desktop
 
 ```bash
-cd desktop
-npm run tauri dev
+# From repo root
+cargo tauri dev
 ```
 
 **Expected output:**
@@ -325,7 +325,7 @@ powershell scripts/run-e2e-launcher.ps1
 npx playwright test --config e2e/playwright.config.ts
 ```
 
-`global-setup.ts` probes `http://127.0.0.1:9222/json/version`, auto-starts `npm run tauri dev` if needed, and tears down spawned processes after tests finish.
+`global-setup.ts` probes `http://127.0.0.1:9222/json/version`, auto-starts `cargo tauri dev` if needed, and tears down spawned processes after tests finish.
 
 ---
 

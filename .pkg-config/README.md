@@ -15,13 +15,13 @@ When running `tauri build --target x86_64-pc-windows-msvc` from Linux/WSL:
 Set `PKG_CONFIG_PATH` when building:
 
 ```bash
-PKG_CONFIG_PATH=.pkg-config npm run tauri build -- --target x86_64-pc-windows-msvc
+PKG_CONFIG_PATH=.pkg-config cargo tauri build --target x86_64-pc-windows-msvc
 ```
 
 Or add to your shell profile:
 
 ```bash
-export PKG_CONFIG_PATH=/path/to/jarvis/.pkg-config:$PKG_CONFIG_PATH
+export PKG_CONFIG_PATH=/path/to/kiki/.pkg-config:$PKG_CONFIG_PATH
 ```
 
 ## Files

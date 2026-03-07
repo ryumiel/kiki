@@ -35,8 +35,8 @@ Thumbs.db
 # IDE and build artifacts
 .vscode/
 test-results/
-launcher/test-results/
-agent-service/dist/
+desktop/test-results/
+rio/dist/
 
 # vr-compositor output artifacts
 vr-compositor/test-output/

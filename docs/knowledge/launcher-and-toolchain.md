@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Jarvis launcher is a Tauri 2 application (`launcher/`) that embeds the Rust Core as an in-process
+The Kiki desktop app is a Tauri 2 application (`desktop/` frontend, `crates/kiki-desktop/` backend) that embeds the Rust Core as an in-process
 library (`Arc<RwLock<CoreRuntime>>`), manages child processes (Agent Service), handles PTT/audio
 input, and publishes settings via a unified config registry backed by `.env` and `settings.json`.
 The Windows toolchain uses `rust-lld` (configured in `.cargo/config.toml`) to eliminate any
@@ -11,9 +11,8 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
 ## Key Learnings
 
 1. **Core is embedded in-process, not a separate process.**
-   `launcher/src-tauri/` was migrated to `src/ui-desktop/`. All Tauri backend source lives at
-   `src/ui-desktop/` (e.g., `src/ui-desktop/main.rs`, `src/ui-desktop/settings.rs`). References to
-   `src-tauri/src/` in any doc are stale and incorrect.
+   Tauri backend source lives at `crates/kiki-desktop/src/` (e.g., `crates/kiki-desktop/src/main.rs`).
+   The frontend lives at `desktop/src/`. References to `launcher/src-tauri/` or `src/ui-desktop/` are stale.
 
 2. **Config registry has 18 keys across five categories.**
    The authoritative registry is at `src/core/config_registry.rs`. Three keys carry meaningful
@@ -95,14 +94,14 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
     `tauri-specta` for auto-generated bindings.
 
 14. **E2E tests connect to the Tauri app via CDP on port 9222.**
-    Playwright config uses `baseURL: 'http://tauri.localhost'`. Tests require `npm run tauri dev`
-    running in `launcher/`. All E2E specs live in `launcher/e2e/specs/`. When CDP is unavailable,
+    Playwright config uses `baseURL: 'http://tauri.localhost'`. Tests require `cargo tauri dev`
+    running from the repo root. All E2E specs live in `desktop/e2e/specs/`. When CDP is unavailable,
     code-level verification (build + grep) is sufficient for structural assertions.
 
 ## Common Pitfalls
 
-- **Wrong source path**: All Rust backend files are under `src/ui-desktop/`, not
-  `launcher/src-tauri/src/`. Docs or grep patterns using the old path will find nothing.
+- **Wrong source path**: All Rust backend files are under `crates/kiki-desktop/src/`, not
+  `launcher/src-tauri/src/` or `src/ui-desktop/`. Docs or grep patterns using old paths will find nothing.
 - **Rebuilding VrBridge on settings change**: Calling `VrBridge::new()` or `VrBridge::with_settings()`
   at runtime drops the `ShmProducer`, disconnecting all consumers. Always use
   `update_settings(&mut self)` in-place.

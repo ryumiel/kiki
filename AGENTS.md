@@ -189,11 +189,11 @@ This project supports cross-compiling Windows executables from WSL/Linux.
 # Rust workspace (all crates)
 cargo build --workspace --target x86_64-pc-windows-msvc
 
-# Tauri app with Windows installer
-cd desktop && npm run tauri build -- --target x86_64-pc-windows-msvc
+# Tauri app with Windows installer (from repo root)
+cargo tauri build --target x86_64-pc-windows-msvc
 ```
 
-Output: `desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`
+Output: `target/x86_64-pc-windows-msvc/release/bundle/nsis/`
 
 > **Note**: The project's `.cargo/config.toml` sets the linker but relies on your global config for SDK paths.
 
