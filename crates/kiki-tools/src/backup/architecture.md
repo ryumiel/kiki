@@ -153,7 +153,7 @@
 ### 4. Timestamp Without Chrono
 
 **Decision:** Use `SystemTime::now()` instead of chrono crate  
-**Reason:** Keep dependency footprint minimal (chrono not needed elsewhere in kiki-utils)
+**Reason:** Keep dependency footprint minimal (chrono not needed elsewhere in kiki-tools)
 
 ## Failure Modes & Observability
 
@@ -237,5 +237,5 @@ backup/
 └── metadata.rs      - JSON metadata handling (uses serde, serde_json)
 ```
 
-**Key Import:** `use kiki_utils::patcher::operations::is_dcs_running`
+**Key Import:** `use kiki_tools::patcher::operations::is_dcs_running`
 **Reason:** Reuse existing DCS process detection logic (no duplication)

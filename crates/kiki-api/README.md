@@ -1,0 +1,36 @@
+# kiki-api
+
+## Purpose
+
+`kiki-api` owns the reusable HTTP and SSE surface around the unified world model. It exposes typed state shaping, stream broadcasting, subscription-delta handling, and the `ApiRuntime` trait that the runtime layer implements.
+
+This crate exists so the host runtime can offer a stable API boundary without mixing HTTP/SSE code into the desktop shell.
+
+## Public API And Entry Points
+
+- `server.rs` — `run_http_server()`, `build_unified_state()`, and `build_unified_state_typed()`.
+- `stream.rs` — `StreamBroadcaster`, `sse_response()`, `ReplayPlan`, and `StreamFrame`.
+- `subscriptions.rs` — per-client DCS-BIOS delta subscriptions and payload shaping.
+- `world_model/` — `WorldModel`, `RadioContext`, and `ToolValidationContext` used by the API layer.
+- `runtime_trait.rs` — `ApiRuntime`, the narrow trait surface the host runtime must implement.
+
+## Boundaries And Constraints
+
+- `kiki-api` depends on `kiki-core` for contracts, capability resolution, and validation types, and on `kiki-dcs` for telemetry/VAICOM payloads.
+- The HTTP server binds to `CORE_BIND_ADDR:7201`; bind failure disables the server instead of crashing the host runtime.
+- SSE delivery is intentionally bounded: up to 8 active clients, a 1024-frame replay ring buffer, and telemetry coalescing at 250 ms.
+- DCS-BIOS delta subscriptions are validated against the F-14 catalog and capped at 256 subscribed control IDs per client.
+
+## Quickstart
+
+```powershell
+cargo build -p kiki-api
+cargo test -p kiki-api
+```
+
+## Related Docs
+
+- [contracts/unified-state.schema.json](../../contracts/unified-state.schema.json)
+- [contracts/stream-frame.schema.json](../../contracts/stream-frame.schema.json)
+- [docs/arch/overview.md](../../docs/arch/overview.md)
+- [docs/arch/unified-dcs-data-plane.md](../../docs/arch/unified-dcs-data-plane.md)

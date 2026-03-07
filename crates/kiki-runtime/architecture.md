@@ -1,0 +1,88 @@
+# kiki-runtime Architecture
+
+## Data Flow
+
+```text
+Desktop launcher / headless binary
+  ↓
+RuntimeWiring::new()
+  ├─ Stage BOOTSTRAP
+  │   └─ CoreRuntime::start_with_runtime()
+  │      ├─ core_runtime
+  │      ├─ world_model
+  │      ├─ overlay_tx / transcript_tx / agent_status_tx
+  │      └─ agent_connected
+  ├─ Stage CONTEXT
+  │   ├─ resolve workspace root
+  │   ├─ locate intent_definitions/
+  │   └─ install ActiveTx watch receiver into WorldModel
+  ├─ Stage SERVICES
+  │   ├─ ProcessManager
+  │   ├─ AudioCapture
+  │   ├─ AudioMixer + SfxBank
+  │   └─ PttHandler
+  ├─ Stage SPEECH_PIPELINE
+  │   ├─ IntentCatalog + GrammarManager
+  │   ├─ RecipientResolver
+  │   ├─ RecognitionOrchestrator
+  │   └─ SpeechHandle
+  ├─ Stage SPEECH_HEALTH
+  │   └─ Vosk preflight + bounded health check
+  └─ Stage INTEGRATION
+      ├─ BridgeClient chunk observer → SpeechHandle (24 kHz fallback path)
+      └─ Audio playback sink wiring back into CoreRuntime
+  ↓
+restore_settings()
+  ↓
+wire_vr() (Windows desktop caller only)
+  ├─ flight-phase watch channel
+  ├─ overlay forwarding task
+  └─ earcon projector task
+  ↓
+start_services()
+  ├─ PTT event loop
+  ├─ joystick listener and bridge/background tasks
+  ├─ world-model / audio / process watchers
+  └─ runtime event projection into UX and event-bus sinks
+```
+
+## Ownership Boundary
+
+- `kiki-runtime` owns the reusable runtime layer shared by `kiki-desktop` and `kiki-headless`.
+- `kiki-core` remains the lower-level execution and state engine; dependency direction stays launcher/headless → runtime → core.
+- Tauri-specific UI state and command wiring remain outside this crate.
+
+## Key Design Decisions
+
+### 1. Staged startup via `RuntimeWiring`
+
+`RuntimeWiring::new()` is the canonical construction path for every subsystem that does not require a Tauri `AppHandle`. The fixed stage order keeps cross-service dependencies explicit and keeps the same startup surface available to the headless binary.
+
+### 2. Separate audio ingress paths for recognition and fallback
+
+- `AudioCapture` hands the speech actor its one-shot 16 kHz receiver for recognition.
+- `BridgeClient` forwards 24 kHz chunks into `SpeechHandle` for fallback-audio buffering.
+
+That split keeps the local recognizer on the low-latency path without losing full-fidelity audio for fallback dispatch.
+
+### 3. Startup speech health is advisory instead of fatal
+
+The runtime validates the Vosk model path and performs a bounded health probe, but it does not abort the full runtime if the speech backend is unavailable. The desktop and headless callers can still boot and surface a degraded-mode warning.
+
+### 4. Broadcast and watch channels are the integration seam
+
+`overlay_tx`, `transcript_tx`, `agent_status_tx`, and the `ActiveTx` watch channel are the stable way for desktop and headless callers to attach observers without reaching through the runtime into core internals.
+
+## Non-Obvious Constraints
+
+- `start_services()` must be called exactly once because it consumes the stored `ActiveTx` sender.
+- Workspace-root discovery walks upward until it finds `rio/`; unusual launch directories fall back to the current directory lineage instead of failing hard.
+- `AudioCapture::take_chunk_receiver_16k()` is a one-time handoff that is consumed during speech-pipeline construction.
+- Audio playback sink wiring is feature-gated by `audio-hardware`; non-audio builds keep the same runtime surface but skip the playback callback.
+- VR wiring is intentionally outside `RuntimeWiring::new()` so non-Windows and headless callers do not pay for that setup path.
+
+## Failure Modes And Observability
+
+- Speech backend unavailable: `startup_speech_error_for_ui()` exposes a user-facing warning while the rest of the runtime continues.
+- Agent bridge overload or actor backpressure: audio chunks are dropped with warnings instead of blocking the recognizer path.
+- Process, audio, and world-model watchers emit only on change, which keeps the UX/event sinks quieter and makes regressions easier to spot.

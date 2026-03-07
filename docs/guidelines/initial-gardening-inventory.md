@@ -1,6 +1,6 @@
 # Initial Gardening Inventory
 
-**Status:** Initial pass completed for root navigation and canonical doc buckets on 2026-03-07. Follow-up filename normalization, runtime breadcrumb updates, durable-decision promotions, initial `.context` cleanup, the first design-to-architecture promotions, and the borderline `.context` review were also applied on 2026-03-07.
+**Status:** Initial pass completed for root navigation and canonical doc buckets on 2026-03-07. Follow-up filename normalization, runtime breadcrumb updates, durable-decision promotions, initial `.context` cleanup, the first design-to-architecture promotions, the borderline `.context` review, and the first major-module breadcrumb coverage pass under `crates/` were also applied on 2026-03-07.
 
 **Purpose:** Capture the target structure, the first round of document classification, and the cleanup that is intentionally deferred after the initial AFDS migration pass.
 
@@ -19,7 +19,7 @@
 - `docs/archive/` for historical docs
 - `contracts/` for authoritative interfaces
 - `.context/` for narrowly scoped deep dives
-- module-local `README.md` and `architecture.md` files under major crates
+- module-local `README.md`, `architecture.md`, and tests breadcrumbs under major crates when complexity justifies them
 
 ## Classified Documents
 
@@ -47,6 +47,13 @@
 | `docs/archive/unified-dcs-data-plane-postmortem.md` | Historical execution postmortem | Move + archive | `docs/archive/unified-dcs-data-plane-postmortem.md` | Archived out of `.context/` because it records a specific implementation run rather than a narrow technical topic. |
 | major module docs under `crates/*/src/` | Local ownership docs | Keep | in place | Module docs remain close to code. |
 | `crates/kiki-runtime/README.md` | Runtime crate entry doc | Add and keep | `crates/kiki-runtime/README.md` | Added because `kiki-runtime` is a shared runtime boundary for desktop and headless modes. |
+| `crates/kiki-runtime/architecture.md` | Runtime crate-local topology and stage-order doc | Add and keep | `crates/kiki-runtime/architecture.md` | Added because `kiki-runtime` owns multi-stage startup, reusable runtime services, and non-obvious desktop versus headless boundaries. |
+| `crates/kiki-runtime/tests/README.md` | Runtime-local verification entry doc | Add and keep | `crates/kiki-runtime/tests/README.md` | Added because runtime tests are split across inline PTT event-loop coverage and feature-sensitive integration tests. |
+| `crates/kiki-vr/architecture.md` | VR runtime wrapper architecture doc | Add and keep | `crates/kiki-vr/architecture.md` | Added because `kiki-vr` isolates `!Send` overlay state behind a dedicated thread and owns local DND and SHM publication behavior. |
+| `crates/kiki-api/README.md` | HTTP and SSE crate entry doc | Add and keep | `crates/kiki-api/README.md` | Added because the reusable API boundary was large enough to justify a crate-level ownership and entry-points doc. |
+| `crates/kiki-tools/README.md` | Operations-tools crate entry doc | Add and keep | `crates/kiki-tools/README.md` | Added because the crate groups several binaries and deeper submodule docs without a crate-level breadcrumb. |
+| `crates/kiki-headless/` | Thin headless binary wrapper | Keep as-is | in place | No new breadcrumb doc yet; the binary stays small and delegates almost entirely to `kiki-runtime::wiring`. |
+| `crates/kiki-elevated-helper/` | Small elevated helper binary | Keep as-is | in place | No new breadcrumb doc yet; the binary remains single-purpose and below the major-module threshold. |
 
 ## Deferred Follow-Up
 

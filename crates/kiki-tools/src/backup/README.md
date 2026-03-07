@@ -66,7 +66,7 @@ pub struct BackupMetadata {
 ## Dependencies
 
 ### Internal
-- `kiki_utils::patcher` - DCS installation detection, `is_dcs_running()` check
+- `kiki_tools::patcher` - DCS installation detection, `is_dcs_running()` check
 
 ### External
 - `serde`, `serde_json` - Metadata serialization
@@ -77,7 +77,7 @@ pub struct BackupMetadata {
 ### As a Library
 
 ```rust
-use kiki_utils::backup::{backup_scripts, BackupConfig, BackupState};
+use kiki_tools::backup::{backup_scripts, BackupConfig, BackupState};
 use std::path::PathBuf;
 
 // Create backup configuration
@@ -110,11 +110,11 @@ See [architecture.md](architecture.md) for design decisions and data flow.
 
 Run all backup module tests:
 ```bash
-cargo test -p kiki-utils backup
+cargo test -p kiki-tools backup
 ```
 
 Run integration tests:
 ```bash
-cargo test -p kiki-utils --test backup_integration
+cargo test -p kiki-tools --test backup_integration
 ```
 

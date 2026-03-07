@@ -46,10 +46,13 @@
 - Where is the speech pipeline documented? → [crates/kiki-speech/README.md](crates/kiki-speech/README.md)
 - Where is the desktop backend documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md)
 - Where is the runtime services crate documented? → [crates/kiki-runtime/README.md](crates/kiki-runtime/README.md)
+- Where is the HTTP API layer documented? → [crates/kiki-api/README.md](crates/kiki-api/README.md)
+- Where is the VR runtime wrapper documented? → [crates/kiki-vr/README.md](crates/kiki-vr/README.md)
 - Where is the desktop frontend documented? → [desktop/README.md](desktop/README.md)
 - Where is the DCS-BIOS adapter documented? → [crates/kiki-dcs/src/dcs_bios/README.md](crates/kiki-dcs/src/dcs_bios/README.md)
 - Where is the DCS Lua adapter documented? → [crates/kiki-dcs/src/dcs_lua/README.md](crates/kiki-dcs/src/dcs_lua/README.md)
 - Where is the VR compositor documented? → [crates/kiki-vr-compositor/README.md](crates/kiki-vr-compositor/README.md)
+- Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
 - Where is the Agent Service documented? → [rio/README.md](rio/README.md)
 
 ## Supporting References
