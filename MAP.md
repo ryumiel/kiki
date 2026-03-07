@@ -3,6 +3,7 @@
 ## Start Here
 
 - What is this project at a glance? → [README.md](README.md)
+- Where is the deeper product interaction model? → [docs/specs/interaction-model.md](docs/specs/interaction-model.md)
 - How do I run the system locally? → [docs/getting-started.md](docs/getting-started.md)
 - How do I verify the workspace? → [docs/getting-started.md#verification](docs/getting-started.md#verification)
 - Where is the docs hub? → [docs/README.md](docs/README.md)
@@ -35,6 +36,7 @@
 
 ## Product, Domain, and Planning
 
+- Where are the Fast Lane, Smart Lane, realism modes, and persona boundaries documented? → [docs/specs/interaction-model.md](docs/specs/interaction-model.md)
 - Where are comm intent specs? → [docs/specs/comms-intents.md](docs/specs/comms-intents.md)
 - Where is the system actions behavior spec? → [docs/specs/system-actions.md](docs/specs/system-actions.md)
 - Where is the VAICOM adapter documented? → [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)

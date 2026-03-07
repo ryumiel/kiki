@@ -1,51 +1,51 @@
 # Kiki
 
-Naval Aviation Voice Companion for DCS World (F-14 Tomcat)
+## KIKI Is a Keyed Interaction Kernel
 
-## Status
+Kiki is a voice-first VR companion for real-time gameplay assistance, coaching, and contextual tool execution.
 
-**MVP Complete** — Voice-controlled comm automation, real-time DCS telemetry, checklists, and desktop overlay.
+It is being built to integrate deeply with the game you are playing, starting with DCS World, so it can understand the current situation, respond naturally over voice, assist with actions, and stay useful when your hands and eyes are already occupied.
 
-## Quick Start
-- **GUI mode (recommended):** follow [Getting Started → Running the System](docs/getting-started.md#running-the-system).
-- **Headless core mode:** follow [Getting Started → Running the System](docs/getting-started.md#running-the-system).
-- **Prerequisites and troubleshooting:** [Getting Started](docs/getting-started.md).
+## What Kiki Is
 
-## Documentation
+Kiki is designed to feel less like a command parser and more like a capable companion system: part wingmate, part RIO, part coach, and part tool router.
 
-| Document | Description |
-|----------|-------------|
-| [Architecture Overview](docs/arch/overview.md) | Current cross-module architecture and runtime topology |
-| [Getting Started](docs/getting-started.md) | Detailed setup and prerequisites |
-| [Repository Map](MAP.md) | "Where is X?" canonical index |
-| [Docs Hub](docs/README.md) | Documentation buckets, canonical entry points, and supporting references |
-| [IPC Overview](docs/ipc/README.md) | IPC entry points and contract links |
-| [AGENTS](AGENTS.md) | Contributor and agent entry point |
-| [OpenXR Layer](openxr-layer/README.md) | OpenXR layer module build/test/install entry point |
-| [Comms & Checklists](docs/specs/comms-intents.md) | Intent specifications and rubrics |
-| [Roadmap](docs/roadmap/README.md) | Post-MVP development plans |
+The core idea is simple: use live game context to power fast local actions, realistic radio interaction, richer conversational assistance, and VR-friendly support features.
 
-## Features
+## How It Works
 
-- **Voice Comms**: 12 comm intents (tanker, AWACS, ATC, carrier, wingman)
-- **Checklists**: 4 checklists with telemetry-driven auto-advance
-- **DCS Telemetry**: Real-time cockpit state via DCS-BIOS (25+ fields)
-- **Kiki App**: Tauri-based desktop app providing VR-friendly overlays, comm cards, and checklist widget
-- **System Actions**: Seat reset, overlay toggle with cooldowns and kill switch
+Kiki is built around three layers:
 
-## Learn More
+- **Context In**: live telemetry, cockpit state, radio state, mission context, and surrounding system state.
+- **Interaction Kernel**: routes speech and requests into the right lane for the moment.
+- **Actions Out**: in-game commands, radio actions, coaching feedback, tool execution, and overlay updates.
 
-The root README stays product-facing. Use these entry points when you need system shape, contracts, or contributor workflow details.
+The interaction model uses two complementary paths:
 
-- [docs/README.md](docs/README.md) — documentation hub and bucket guide
-- [docs/arch/overview.md](docs/arch/overview.md) — current cross-module architecture
-- [docs/ipc/README.md](docs/ipc/README.md) — IPC flows and contract links
-- [AGENTS.md](AGENTS.md) — contributor and agent entry point
-- [MAP.md](MAP.md) — canonical "where is X?" index
+- **Fast Lane** handles time-critical, high-confidence actions with bounded local recognition and execution.
+- **Smart Lane** handles richer reasoning such as coaching, explanation, phrase generation, and non-urgent tool use.
+
+## Why It Exists
+
+VR is immersive, but it is also demanding. In the middle of flying or operating under pressure, your hands, eyes, and attention are already busy. Kiki exists to reduce friction in those moments and make the experience feel more supported, responsive, and present.
+
+## Current Scope
+
+DCS World is the first target. The current repository already contains working foundations for DCS telemetry ingestion, voice and audio runtime wiring, comm automation, checklist support, desktop surfaces, and VR overlay integration while the broader companion platform continues to evolve.
+
+## Start Here
+
+- [docs/getting-started.md](docs/getting-started.md) for setup, run modes, and verification.
+- [docs/specs/interaction-model.md](docs/specs/interaction-model.md) for the product interaction model, realism modes, and persona boundaries.
+- [docs/arch/overview.md](docs/arch/overview.md) for the current cross-module architecture.
+- [docs/ipc/README.md](docs/ipc/README.md) for IPC flows and contract entry points.
+- [docs/README.md](docs/README.md) for the documentation hub.
+- [MAP.md](MAP.md) for the canonical "where is X?" index.
+- [AGENTS.md](AGENTS.md) for contributor and agent workflow guidance.
 
 ## Development
 
-See [AGENTS.md](AGENTS.md) for conventions and commands, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution policy.
+See [AGENTS.md](AGENTS.md) for the repo entry point, commands, and documentation rules, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution policy.
 
 ## License
 

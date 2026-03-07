@@ -89,6 +89,7 @@ Your repository **may** have:
 - `docs/knowledge/` — repo-authored integration knowledge about external systems the repo does not own; use it for stable quirks, operating notes, and field-proven guidance that do not fit the canonical owned docs
 - `docs/design/` — legacy transitional bucket only if the repo already has one; it is not part of the target steady-state model and new docs should not land here by default
 - `docs/references/` — external/vendor reference material that is useful locally but is not repo-owned truth
+- `README.md` — optional root landing page for first-visit context; helpful but not canonical for navigation or repo truth
 - `/.context/` — tightly scoped deep dives for tricky logic
 - per-module breadcrumb docs — for major modules only
 - `INDEX.json` or similar — only if generated from `MAP.md`
@@ -127,6 +128,28 @@ Your repository **may** have:
 - 5–8 top-level sections
 - keep sections short; if a section starts carrying subsystem detail, move that detail to a lower-level doc
 - prefer links outward over embedded detail
+
+---
+
+### 5.1A `README.md` (root, optional landing page)
+
+**Purpose:** Give first-visit readers a short answer to what the project is, why it exists, and what to open next.
+
+**If present, it may include:**
+
+- a concise product or repository overview
+- current scope or status at a high level
+- a short statement of user value or problem framing
+- links outward to canonical docs
+
+**Must not include:**
+
+- canonical navigation rules that compete with `MAP.md`
+- contributor workflow details that belong in `AGENTS.md`
+- detailed architecture that belongs in `docs/arch/`
+- authoritative behavior, contract, or policy definitions that belong elsewhere
+
+**Rule:** Root `README.md` is optional. If it exists, it is a landing page, not a canonical navigation or source-of-truth document.
 
 ---
 
@@ -463,6 +486,7 @@ Create a `.context` file only if code + normal docs are still insufficient for a
 
 Use this routing table when deciding where to put documentation:
 
+- “What is this project at a glance?” → `README.md` if present
 - “What is this repo and how do I start?” → `AGENTS.md`
 - “Where do I find X?” → `MAP.md`
 - “What is the system shape?” → `docs/arch/`
@@ -576,13 +600,15 @@ AFDS v2 recommends predictable, low-ambiguity naming for documentation files.
 
 #### Root-level canonical docs
 
-Use fixed canonical names for globally important entry documents:
+Use fixed conventional names for globally important root entry documents when they exist:
 
 - `AGENTS.md`
 - `MAP.md`
 - `README.md`
 
-Use uppercase only for repo-wide canonical entrypoint files that are intentionally special.
+`AGENTS.md` and `MAP.md` are canonical root entry documents. `README.md` is optional and, if present, serves as a landing page rather than a canonical source of truth.
+
+Use uppercase only for repo-wide entrypoint files that are intentionally special.
 
 #### General naming rule for normal docs
 

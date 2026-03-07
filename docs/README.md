@@ -1,13 +1,14 @@
 # Documentation
 
-This folder holds durable repository documentation. Start with [README.md](../README.md) for the product overview, [AGENTS.md](../AGENTS.md) for the engineering entry point, and [MAP.md](../MAP.md) for canonical file discovery.
+This folder holds durable repository documentation. Start with [README.md](../README.md) for the optional landing-page overview, [AGENTS.md](../AGENTS.md) for the engineering entry point, and [MAP.md](../MAP.md) for canonical file discovery.
 
 ## Start Here
 
-- [../README.md](../README.md) — product overview and high-level entry point
+- [../README.md](../README.md) — optional landing-page overview
 - [../AGENTS.md](../AGENTS.md) — contributor and agent entry point
 - [../MAP.md](../MAP.md) — canonical "where is X?" index
 - [Getting Started](getting-started.md) — setup, run modes, verification, troubleshooting
+- [Specs: Interaction Model](specs/interaction-model.md) — product interaction model, realism modes, and persona boundaries
 - [Architecture Overview](arch/overview.md) — system shape, topology, and data flow
 - [Documentation Standard](guidelines/documentation-standard.md) — AFDS v2 rules for steady-state docs
 - [Initial Gardening Guide](guidelines/initial-gardening-guide.md) — migration playbook for legacy docs
@@ -20,7 +21,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 | `docs/adr/` | Accepted architecture and design decisions | [adr/README.md](adr/README.md) |
 | `docs/ipc/` | Human-readable protocol docs, examples, and sequences | [ipc/README.md](ipc/README.md) |
 | `contracts/` | Authoritative machine-readable schemas and shared data files | [../contracts/](../contracts/) |
-| `docs/specs/` | Product and domain behavior | [specs/comms-intents.md](specs/comms-intents.md) |
+| `docs/specs/` | Product and domain behavior | [specs/interaction-model.md](specs/interaction-model.md) |
 | `docs/roadmap/` | Milestone-level direction and sequencing | [roadmap/README.md](roadmap/README.md) |
 | `docs/tech-debt/` | Structural debt that should survive individual tasks | [tech-debt/README.md](tech-debt/README.md) |
 | `docs/harness/` | External harness assumptions and integration boundary | [harness/external-harness-boundary.md](harness/external-harness-boundary.md) |
