@@ -13,7 +13,7 @@ Unlike [unified-dcs-data-plane.md](unified-dcs-data-plane.md), which owns the st
 
 ## Semantic Layer Taxonomy
 
-This implementation follows the 6-layer taxonomy established by [ADR-008](../adr/adr-008-dcs-source-selection.md). For the historical field-by-field mapping, refer to the appendix in [../archive/dcs-data-source-investigation-appendix.md](../archive/dcs-data-source-investigation-appendix.md).
+This implementation follows the 6-layer taxonomy established by [ADR-008](../adr/adr-008-dcs-source-selection.md).
 
 - **Actual**: Physics-engine truth (KikiExport LoGet APIs)
 - **Indicated**: Cockpit instrument readings (DCS-BIOS)
@@ -143,4 +143,3 @@ cd rio && npm run validate:contracts  # Schema validation
 - [unified-dcs-data-plane.md](unified-dcs-data-plane.md)
 - [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md)
 - [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md)
-- [../archive/dcs-data-source-investigation-appendix.md](../archive/dcs-data-source-investigation-appendix.md)

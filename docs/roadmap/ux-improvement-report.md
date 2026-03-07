@@ -392,7 +392,7 @@ Core OverlayPayload (broadcast channel)
 
 ### Related Documents
 
-- [UI Reorganization](../archive/ui-reorganization.md) — prior sidebar restructure
+- [../../desktop/README.md](../../desktop/README.md) — current desktop frontend entry point and module boundary
 - [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) — zone grid design, theme mockups
 - [UI Pipeline Implementation Plan](../roadmap/ui-pipeline/implementation-plan.md) — Phases 1-4 (all complete)
 - [Signal Catalog](../roadmap/ui-pipeline/signal-catalog.md) — 4 pilot-facing views (A/B/C/D)

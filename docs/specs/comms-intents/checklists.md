@@ -19,7 +19,3 @@
 - Telemetry-assisted steps may auto-verify only when runtime telemetry can confirm the required state; missing or ambiguous telemetry should fall back to explicit pilot progression.
 - Telemetry mismatches should hold the current checklist step and surface corrective feedback rather than silently advancing.
 - Phase-based checklist suggestions are implementation heuristics and do not redefine the canonical checklist content in [../../../contracts/checklists.json](../../../contracts/checklists.json).
-
-## Legacy detail
-
-- Previous long-form checklist draft content: [../../archive/legacy-comms-intents-full.md](../../archive/legacy-comms-intents-full.md)

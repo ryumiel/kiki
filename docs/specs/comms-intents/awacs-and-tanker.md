@@ -14,7 +14,3 @@
 - Recipient mapping and grammar tokens:
   - [../../../intent_definitions/_recipient_map.json](../../../intent_definitions/_recipient_map.json)
   - [../../../intent_definitions/_grammar_tokens.json](../../../intent_definitions/_grammar_tokens.json)
-
-## Legacy detail
-
-- Previous long-form phrase examples and rubrics: [../../archive/legacy-comms-intents-full.md](../../archive/legacy-comms-intents-full.md)

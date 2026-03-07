@@ -80,6 +80,5 @@ The state stream is reconnect-safe and bounded.
 - [agent-service-boundary.md](agent-service-boundary.md) — Core vs Agent contract rules
 - [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md) — durable source-selection rationale
 - [../knowledge/README.md](../knowledge/README.md) — external-system integration notes
-- [../archive/dcs-data-source-investigation-appendix.md](../archive/dcs-data-source-investigation-appendix.md) — historical source analysis behind ADR-008
 - [dcs-data-source-implementation.md](dcs-data-source-implementation.md) — implementation-specific merge and rollout notes
 - [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md) — catalog and subscription design details

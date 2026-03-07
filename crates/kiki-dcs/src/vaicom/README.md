@@ -53,15 +53,13 @@ specific execution layer used by the CLI and the runtime tool bridge.
 | [vaicom-patcher CLI](../../../../docs/tools/vaicom-patcher-cli.md) | Apply, inspect, and revert persistent VAICOM Lua patches |
 | [VAICOM Live Test](../../../../docs/tools/vaicom-live-test.md) | Validate the live VAICOM stack against a running DCS mission |
 
-## Supporting and Historical Docs
+## Supporting Docs
 
 | Document | Role |
 |----------|------|
 | [VAICOM & DCS Integration Knowledge](../../../../docs/knowledge/vaicom-and-dcs.md) | Practical integration pitfalls and field-proven notes |
 | [Jester RIO Knowledge](../../../../docs/knowledge/jester-rio.md) | Jester execution details, menu behavior, and matching heuristics |
 | [VAICOM Debugging Case Studies](../../../../docs/knowledge/vaicom-debugging-case-studies.md) | Debugging investigations and protocol failure patterns |
-| [Archived Jester deep-integration history](../../../../docs/archive/jester-deep-integration.md) | Historical design and rollout record preserved after the module-local Jester docs became canonical |
-| [VAICOM Integration Report](../../../../docs/archive/vaicom-integration-report.md) | Historical implementation report kept for reference |
 
 ## Key Constraints
 

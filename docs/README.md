@@ -37,14 +37,8 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 - [../desktop/README.md](../desktop/README.md) — desktop frontend entry point and runbook links
 - [../crates/kiki-dcs/src/vaicom/README.md](../crates/kiki-dcs/src/vaicom/README.md) — VAICOM adapter module entry point and local docs
 
-## Retiring Legacy Buckets
-
-- [design/README.md](design/README.md) — retiring transitional bucket; closed to new entries and slated for removal
-- [archive/README.md](archive/README.md) — retiring historical bucket; closed to new entries and slated for removal
-
 ## Notes
 
-- `docs/design/` and `docs/archive/` are repo-local retirement buckets. Do not add new files there; reclassify or delete existing files when touched.
 - `docs/knowledge/` is reserved for Kiki-authored external integration knowledge, while `docs/references/` is for upstream or vendor material that is useful locally but is not the canonical source of truth for repo behavior.
 - Local module docs under `desktop/README.md`, `crates/*/src/README.md`, and `architecture.md` remain the preferred place for module-specific ownership and testing notes.
 - When files move, update [MAP.md](../MAP.md) in the same change.

@@ -17,7 +17,3 @@
 
 - Field schemas and reason codes come from contracts, not this page.
 - If details differ between narrative docs and JSON definitions, the JSON definitions are authoritative.
-
-## Legacy detail
-
-- Previous long-form examples and scoring drafts: [../../archive/legacy-comms-intents-full.md](../../archive/legacy-comms-intents-full.md)

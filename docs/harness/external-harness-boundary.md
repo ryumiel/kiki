@@ -17,7 +17,7 @@ This repository is designed to work with external execution harnesses and AI age
 - [docs/tech-debt/](../tech-debt/) for structural debt that outlives a single task
 - module-local `README.md` and `architecture.md` files for code-adjacent ownership details
 
-Retiring legacy buckets such as `docs/design/`, `docs/archive/`, and `/.context/` are non-canonical and should be reclassified or deleted rather than treated as durable repo truth.
+Old scratch directories and recreated side buckets are non-canonical and should be reclassified or deleted rather than treated as durable repo truth.
 
 ## Harness-Owned Active State
 

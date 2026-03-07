@@ -91,7 +91,7 @@ the correct Device ID based on the command range:
 ## Related Docs
 
 * [../README.md](../README.md)
-* [docs/archive/jester-deep-integration.md](../../../../../docs/archive/jester-deep-integration.md)
+* [docs/knowledge/jester-rio.md](../../../../../docs/knowledge/jester-rio.md)
 * [docs/adr/adr-007-intent-routing-radio-gating.md](../../../../../docs/adr/adr-007-intent-routing-radio-gating.md)
 
 ## Source References

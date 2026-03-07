@@ -20,7 +20,7 @@ Kiki consumes overlapping DCS-adjacent data from KikiExport, DCS-BIOS, and VAICO
 ## Consequences
 
 - Implementation tracks mixed-source ownership by field type instead of forcing a single-source worldview.
-- Investigation findings remain available as a supporting appendix and implementation design input.
+- Implementation design input stays in the owning architecture and implementation docs rather than the ADR itself.
 - Multi-aircraft extension can stay source-agnostic by keeping reconciliation semantics in Core while individual aircraft profiles carry field mappings and calibration data.
 
 ## Multi-Aircraft Architecture Concept
@@ -29,7 +29,6 @@ The multi-aircraft extension path remains source-agnostic: each aircraft profile
 
 ## Related Docs
 
-- Historical appendix: [../archive/dcs-data-source-investigation-appendix.md](../archive/dcs-data-source-investigation-appendix.md)
 - Implementation design: [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md)
 - Unified data plane architecture: [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md)
 - System architecture overview: [../arch/overview.md](../arch/overview.md)

@@ -14,7 +14,3 @@
 
 - ICS and radio gating behavior: [../../adr/adr-007-intent-routing-radio-gating.md](../../adr/adr-007-intent-routing-radio-gating.md)
 - Recipient class map: [../../../intent_definitions/_recipient_map.json](../../../intent_definitions/_recipient_map.json)
-
-## Legacy detail
-
-- Previous long-form examples and historical rationale: [../../archive/legacy-comms-intents-full.md](../../archive/legacy-comms-intents-full.md)

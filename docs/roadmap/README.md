@@ -4,19 +4,19 @@ Milestone-level direction for Kiki. This document tracks completed phases, activ
 
 ## Completed
 
-Phases 21–25 were implemented via VAICOM PRO integration (3.0.8.1+). See the archive for the
-original phase planning and design rationale.
+Phases 21–25 were implemented via VAICOM PRO integration (3.0.8.1+). This roadmap keeps only the
+current milestone summary; removed phase-planning drafts live only in git history.
 
 <details>
-<summary>Original phase summary and architecture decisions</summary>
+<summary>Phase 21–25 summary and architecture decisions</summary>
 
-| Phase | Name | Doc |
-|-------|------|-----|
-| 21 | DCS Lua Integration | [archive](../archive/phase-21-dcs-lua-integration.md) |
-| 22 | Comm Menu Automation | [archive](../archive/phase-22-comm-automation.md) |
-| 23 | Jester Integration | [archive](../archive/phase-23-jester-integration.md) |
-| 24 | Mission Context | [archive](../archive/phase-24-mission-context.md) |
-| 25 | Message Interception | [archive](../archive/phase-25-message-interception.md) |
+| Phase | Name |
+|-------|------|
+| 21 | DCS Lua Integration |
+| 22 | Comm Menu Automation |
+| 23 | Jester Integration |
+| 24 | Mission Context |
+| 25 | Message Interception |
 
 **Key technical decisions from this era:**
 
@@ -210,8 +210,8 @@ These have been mentioned in design docs or planning sessions but are not yet de
   awareness of which data is available per context.
 - **AI personality / TTS** — xAI Realtime API supports TTS audio generation. Voice sample
   generation script (`scripts/generate-voice-samples.mjs`) exists but TTS in the main pipeline
-  is not yet wired. LiveKit voice agent design (`docs/design/livekit-voice-agent.md`) has a TTS
-  checkbox marked as future.
+  is not yet wired. [livekit-voice-agent.md](livekit-voice-agent.md) tracks the planned
+  LiveKit and xAI realtime path, and TTS remains future work there.
 - **Map-aware ATC filtering** — Restrict ATC grammar to the currently active/nearest airfield
   based on DCS telemetry. Mentioned in
   [`crates/kiki-speech/vosk-intent-recognizer.md`](../../crates/kiki-speech/vosk-intent-recognizer.md#future-work).

@@ -99,9 +99,6 @@ than a design-only follow-up.
 - Desktop and headless wrappers surface startup or PTT-time failures through
      overlay and UX feedback paths instead of leaving speech failure silent.
 
-The original rollout plan is preserved at
-[../../docs/archive/vosk-health-check.md](../../docs/archive/vosk-health-check.md).
-
 ## Observability
 
 Each recognition session produces a `SessionMetrics` record (defined in `src/core/speech/metrics.rs`) logged at `info!` level when the session ends.
@@ -171,7 +168,7 @@ When local recognition is insufficient, the system leverages cloud-based AI:
 ## Addressing Policy and Structured Command Parsing
 
 Recipient addressing is now owned by the implemented speech stack rather than a
-proposal in `docs/design/`.
+separate proposal document.
 
 - Speakable recipient tokens come from `intent_definitions/_recipient_map.json`
      and `intent_definitions/_grammar_tokens.json`; class keywords stay separate
@@ -182,11 +179,6 @@ proposal in `docs/design/`.
      the legacy `category` naming is no longer the canonical surface.
 - `CommandParser`, `RecipientResolver`, and `UniversalResolver` implement the
      universal-mode parsing and resolution flow described below.
-
-Historical proposal material is preserved at
-[../../docs/archive/speech-grammar-addressing-policy.md](../../docs/archive/speech-grammar-addressing-policy.md),
-[../../docs/archive/speech-grammar-addressing-policy-implementation-notes.md](../../docs/archive/speech-grammar-addressing-policy-implementation-notes.md),
-and [../../docs/archive/structured-commands.md](../../docs/archive/structured-commands.md).
 
 When an intent is recognized (especially for parameterized or structured commands), the text is parsed to extract semantic components:
 
@@ -204,10 +196,6 @@ When an intent is recognized (especially for parameterized or structured command
    - Fallback role: grammar prefix classification when primary context-derived map does not match
 
 3. **Dispatch** — `PttDispatcher::dispatch()` (in `speech/ptt_dispatcher.rs`) constructs the dispatch payload and calls `dispatch_tool_request()` internally to execute via the core runtime.
-
-The active structured-command and universal-mode behavior is documented in this
-section; the earlier design plan is preserved at
-[../../docs/archive/structured-commands.md](../../docs/archive/structured-commands.md).
 
 ## Components
 

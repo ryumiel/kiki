@@ -21,12 +21,11 @@ Intent validation previously accepted many commands without resolving recipient 
 - Recipient resolution may come from explicit payload data or the active radio frequency, but both paths converge on the same compatibility checks.
 - CLI workflows remain bypass-oriented for debugging.
 - Carrier and ATC overlap continues to require category-aware discrimination.
-- Detailed rationale, pseudocode, tables, and migration notes stay in the implementation appendix rather than the ADR itself.
+- Detailed routing behavior stays in the owning specs, architecture docs, and module-local execution notes rather than the ADR itself.
 
 ## Related Docs
 
 - Comms intent specs index: [../specs/comms-intents.md](../specs/comms-intents.md)
 - IPC and contracts overview: [../ipc/README.md](../ipc/README.md)
 - Architecture overview: [../arch/overview.md](../arch/overview.md)
-- Historical appendix: [../archive/intent-routing-and-radio-gating-appendix.md](../archive/intent-routing-and-radio-gating-appendix.md)
 - Related deep dive: [../knowledge/jester-rio.md](../knowledge/jester-rio.md)

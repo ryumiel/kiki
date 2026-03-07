@@ -73,8 +73,8 @@ The module implements a layered architecture:
 
 See [architecture.md](./architecture.md) for detailed data flow, thread models,
 recipient-addressing rules, structured command handling, and the implemented
-speech health gate. Historical design plans now live under
-[docs/archive/README.md](../../docs/archive/README.md).
+speech health gate. Superseded design drafts were removed during
+documentation cleanup and now live only in git history.
 
 ## Sub-modules
 

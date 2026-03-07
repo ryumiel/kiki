@@ -1,75 +1,81 @@
-# Design: LiveKit Voice Agent with xAI Grok
+# LiveKit Voice Agent with xAI Grok
 
-> **Status:** Stub / Planned
-> **Implementation:** `rio/src/livekit/` (xAI Grok Realtime integration)
-> **Priority:** HIGH
-> **Component:** rio/src/livekit/
+> **Status:** Planned
+> **Current implementation surface:** `rio/src/livekit/` (stub / partial integration)
+> **Priority:** High
+> **Owner area:** `rio/src/livekit/`
 
 ## Problem
 
-The agent service needs real-time voice capabilities:
-1. Speech-to-Text (STT) for pilot voice input
-2. Text-to-Speech (TTS) for AI responses
-3. Intent recognition from transcribed speech
-4. Low-latency for cockpit usability
+The Agent Service needs a low-latency voice path that can eventually provide:
 
-## Solution: xAI Grok Realtime API via LiveKit
+1. Speech-to-text for pilot voice input.
+2. Text-to-speech for AI responses.
+3. Intent recognition from transcribed speech.
+4. Cockpit-usable latency.
 
-xAI provides a Realtime API compatible with LiveKit Agents framework, enabling:
-- Streaming STT with word-level timestamps
-- Natural TTS with voice selection
-- Function calling for tool execution
-- Sub-second latency
+## Proposed Direction
 
-## Architecture
+Use xAI Grok Realtime through a LiveKit-compatible agent integration.
 
-```
+Expected capabilities:
+
+- Streaming STT with timestamps.
+- Natural TTS with voice selection.
+- Function calling for tool execution.
+- Sub-second response targets.
+
+## Architecture Sketch
+
+```text
 ┌─────────────────────────────────────────────────────────────────┐
-│                       Agent Service                              │
+│                       Agent Service                             │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
+│                                                                 │
 │  ┌─────────────┐      ┌─────────────────────┐                   │
 │  │   Pilot     │      │   xAI Grok          │                   │
 │  │   Mic       │─────►│   Realtime API      │                   │
 │  │   (WebRTC)  │      │   (STT + TTS)       │                   │
 │  └─────────────┘      └──────────┬──────────┘                   │
-│                                  │                               │
-│                                  ▼                               │
+│                                  │                              │
+│                                  ▼                              │
 │                       ┌─────────────────────┐                   │
 │                       │   Intent Handler    │                   │
 │                       │   (Function Calls)  │                   │
 │                       └──────────┬──────────┘                   │
-│                                  │                               │
-│                                  ▼                               │
+│                                  │                              │
+│                                  ▼                              │
 │                       ┌─────────────────────┐                   │
 │                       │   Core IPC          │                   │
 │                       │   (WebSocket)       │                   │
 │                       └─────────────────────┘                   │
-│                                                                  │
+│                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-## xAI Realtime API Integration
+## Current Constraints
 
-### Configuration
+- The `rio/src/livekit/` surface is not yet fully wired into the production audio path.
+- TTS remains a future capability rather than an active end-to-end feature.
+- MVP sequencing should keep text-mode and tool-calling validation ahead of full audio capture.
+
+## Configuration Shape
 
 ```typescript
-// Configuration sources
-// - Secrets: `.env` / injected env vars
-XAI_API_KEY=xai-...              // Required: xAI API key
+// Secrets: `.env` / injected env vars
+XAI_API_KEY=xai-... // Required: xAI API key
 
-// - Preferences: `<app-data>/config/settings.json`
-//   { "xai": { "model": "grok-2-realtime", "voice": "Ara" } }
+// Preferences: <app-data>/config/settings.json
+// { "xai": { "model": "grok-2-realtime", "voice": "Ara" } }
 ```
 
-### API Endpoint
+Expected realtime endpoint shape:
 
-xAI Realtime API uses WebSocket connection:
 - URL: `wss://api.x.ai/v1/realtime`
-- Authentication: Bearer token in header
+- Authentication: bearer token header
 - Protocol: OpenAI Realtime API compatible
 
-### Session Configuration
+## Planned Session Model
 
 ```typescript
 const sessionConfig = {
@@ -93,7 +99,7 @@ const sessionConfig = {
       parameters: {
         type: "object",
         properties: {
-          intent: { type: "string", enum: ["COMMS.TANKER_REQUEST_REFUEL", ...] },
+          intent: { type: "string", enum: ["COMMS.TANKER_REQUEST_REFUEL", "..."] },
           recipient: { type: "string" },
           callsign: { type: "string" }
         },
@@ -101,13 +107,13 @@ const sessionConfig = {
       }
     },
     {
-      type: "function", 
+      type: "function",
       name: "run_checklist",
       description: "Start or advance a checklist",
       parameters: {
         type: "object",
         properties: {
-          checklist_id: { type: "string", enum: ["landing", "startup", ...] },
+          checklist_id: { type: "string", enum: ["landing", "startup", "..."] },
           action: { type: "string", enum: ["start", "next", "abort"] }
         },
         required: ["checklist_id", "action"]
@@ -117,9 +123,7 @@ const sessionConfig = {
 };
 ```
 
-## Implementation
-
-### XaiRealtimeClient
+## Planned Implementation Shape
 
 ```typescript
 // rio/src/livekit/xai-realtime.ts
@@ -142,10 +146,10 @@ export class XaiRealtimeClient {
 
   async connect(): Promise<void> {
     const url = `wss://api.x.ai/v1/realtime?model=${this.config.model || 'grok-2-realtime'}`;
-    
+
     this.ws = new WebSocket(url, {
       headers: {
-        'Authorization': `Bearer ${this.config.apiKey}`,
+        Authorization: `Bearer ${this.config.apiKey}`,
         'OpenAI-Beta': 'realtime=v1'
       }
     });
@@ -201,68 +205,16 @@ export class XaiRealtimeClient {
 }
 ```
 
-### Audio Capture (Browser/Electron)
+## MVP Sequencing
 
-For VR headset microphone access, we'll need a browser or Electron client:
+1. Validate text-mode intent recognition and tool-calling first.
+2. Add `XaiRealtimeClient` with session configuration and function-call handling.
+3. Connect tool calls to existing Core IPC.
+4. Add full audio capture and realtime transport after text-mode flows are stable.
 
-```typescript
-// Future: desktop-client/src/audio-capture.ts
-const audioContext = new AudioContext({ sampleRate: 24000 });
-const mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-const source = audioContext.createMediaStreamSource(mediaStream);
-const processor = audioContext.createScriptProcessor(4096, 1, 1);
+## Related Docs
 
-processor.onaudioprocess = (e) => {
-  const inputData = e.inputBuffer.getChannelData(0);
-  const pcm16 = float32ToPcm16(inputData);
-  xaiClient.sendAudio(Buffer.from(pcm16.buffer));
-};
-```
-
-## Simplified MVP Approach
-
-For MVP, skip browser audio capture and use a simpler flow:
-
-1. **Text-based testing first**
-   - Agent receives transcript text via WebSocket from core
-   - Agent sends to xAI for intent recognition (text mode)
-   - Agent returns tool request to core
-
-2. **Add voice later**
-   - Integrate xAI Realtime with audio
-   - Add desktop client for mic capture
-
-## Implementation Steps
-
-1. Create `XaiRealtimeClient` class
-2. Add session configuration with tools
-3. Implement function call handling
-4. Wire to existing intent recognition
-5. Connect tool calls to core IPC
-6. Add text-mode fallback for testing
-
-## Dependencies
-
-```json
-{
-  "dependencies": {
-    "ws": "^8.16.0",
-    "dotenv": "^16.4.0"
-  }
-}
-```
-
-## Environment Setup
-
-```bash
-# .env (gitignored)
-XAI_API_KEY=xai-pzZ09CMsu00v4ibgO3OEZMHlAXdQG8LQ2LcwwZRVioS1fx2Xr0dSgZsOgHSnBFjLjoTFBgFqJAkB9Lfc
-```
-
-## Success Criteria
-
-- [ ] xAI Realtime connection established
-- [ ] Text transcripts processed for intent
-- [ ] Function calls trigger tool requests
-- [ ] Tool responses sent back to xAI
-- [ ] TTS audio generated (future)
+- [README.md](README.md)
+- [../roadmap/README.md](README.md)
+- [../../rio/README.md](../../rio/README.md)
+- [../../docs/ipc/desktop-agent-audio.md](../../docs/ipc/desktop-agent-audio.md)
