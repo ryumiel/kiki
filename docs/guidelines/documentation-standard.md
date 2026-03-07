@@ -86,7 +86,8 @@ Your repository **should** have:
 
 Your repository **may** have:
 
-- `docs/design/` — temporary unresolved design docs or implementation notes awaiting promotion into canonical buckets or archive; this should shrink over time and must not become a standing plan bucket
+- `docs/knowledge/` — repo-authored supporting analysis, investigations, appendices, and field notes that are not the canonical architecture/spec/ADR source of truth
+- `docs/design/` — legacy transitional bucket only if the repo already has one; it is not part of the target steady-state model and new docs should not land here by default
 - `docs/references/` — external/vendor reference material that is useful locally but is not repo-owned truth
 - `/.context/` — tightly scoped deep dives for tricky logic
 - per-module breadcrumb docs — for major modules only
@@ -145,7 +146,7 @@ Your repository **may** have:
 
 ### 5.3 `docs/arch/` (system architecture)
 
-**Purpose:** Explain the stable system shape.
+**Purpose:** Explain the current system-level, cross-module, and cross-cutting architecture.
 
 **Should cover:**
 
@@ -155,8 +156,14 @@ Your repository **may** have:
 - data/control flow between modules
 - boundaries and invariants
 - reliability, observability, and failure domains
+- cross-module architecture deep dives when they document the current chosen architecture
 
 **Rule:** System-wide structure belongs here, not in `AGENTS.md`.
+
+**Clarification:** Architecture docs may describe the current state, intended
+direction, active transitions, and in-progress seams. They do not need to
+pretend the system is fixed. Status belongs inside the document; folder choice
+follows scope.
 
 ---
 
@@ -248,32 +255,38 @@ Your repository **may** have:
 
 ---
 
-### 5.8A `docs/design/` (temporary unresolved design work)
+### 5.8A `docs/design/` (legacy transitional bucket)
 
-**Purpose:** Hold durable but unresolved design work that still shapes active implementation and does not yet fit a canonical bucket.
+**Purpose:** Describe how to handle repositories that already contain a
+`docs/design/` bucket.
 
 **Use only for:**
 
-- unresolved cross-cutting proposals
-- implementation notes that still materially shape active work
-- transition or migration notes for incomplete follow-up implementation
+- legacy documents pending reclassification during incremental gardening
+- temporary staging during an explicitly bounded cleanup pass when immediate reclassification is impractical
 
 **Must not become:**
 
-- a permanent catch-all bucket
+- a dumping ground for unrelated notes
 - a live task tracker
-- a general plan bucket
+- the default home for new docs
+- a permanent architecture or proposal bucket
 - a duplicate of `docs/arch/`, `docs/specs/`, `docs/adr/`, or `docs/roadmap/`
+- a substitute for module-local docs when the material is tightly owned by one module
 
-**Rule:** As soon as the material clearly fits a canonical home, move it.
+**Rule:** AFDS v2 does not require `docs/design/` in the target steady state.
+Put docs where their scope belongs, and keep status inside the document.
 
-- stable implemented system shape or boundaries → `docs/arch/`
+- current chosen system-level or cross-module architecture → `docs/arch/`
+- current module-owned subsystem architecture → module-local `architecture.md` or `README.md`
 - intended product or domain behavior → `docs/specs/`
 - accepted durable decision and rationale → `docs/adr/`
+- supporting analysis, investigations, appendices, and field notes → `docs/knowledge/` or module docs
 - milestone-level direction and sequencing → `docs/roadmap/`
 - completed, superseded, or deprecated work with historical value → `docs/archive/`
 
-**Steady state:** `docs/design/` should stay small and may reasonably become empty over time.
+**Steady state:** If `docs/design/` exists in a repo adopting AFDS v2, it
+should shrink toward zero and be removed rather than become a long-term bucket.
 
 ---
 
@@ -328,6 +341,29 @@ Your repository **may** have:
 - live task state
 - active progress notes
 - ephemeral plan history
+
+---
+
+### 5.11A `docs/knowledge/` (supporting knowledge)
+
+**Purpose:** Hold repo-authored supporting analysis that is useful but not
+canonical as architecture, spec, ADR, or contract truth.
+
+**Use for:**
+
+- investigations and appendices
+- implementation learnings and field notes
+- supporting evidence behind decisions or architecture docs
+- integration analysis that would overload canonical docs
+
+**Must not become:**
+
+- a shadow architecture tree
+- a shadow specs tree
+- a dumping ground for uncategorized notes
+
+**Rule:** If a document is useful context but not the canonical answer to how
+the system works or what it should do, `docs/knowledge/` is a good fit.
 
 ---
 
@@ -427,9 +463,11 @@ Use this routing table when deciding where to put documentation:
 - “How do these systems talk?” → `docs/ipc/`
 - “Why did we choose this design?” → `docs/adr/`
 - “What major work remains over time?” → `docs/roadmap/`
-- “What unresolved durable design work has not earned a canonical home yet?” → `docs/design/` (if present, temporarily)
+- “Where is the current or in-progress cross-module architecture for <area>?” → `docs/arch/`
+- “Where does module-owned subsystem architecture belong?” → module docs
+- “Where is the supporting investigation, appendix, or field analysis for <area>?” → `docs/knowledge/` or module docs
 - “What structural debt is known?” → `docs/tech-debt/`
-- “What are the stable team/repo rules?” → `docs/guidelines/`
+- “What are the team/repo rules?” → `docs/guidelines/`
 - “How does the external harness relate to this repo?” → `docs/harness/`
 - “Where is upstream/vendor reference material that is not repo-owned truth?” → `docs/references/` (if present)
 - “Where does repo-authored analysis about an external system belong?” → owned docs, `docs/knowledge/`, or module docs, not `docs/references/`
@@ -450,7 +488,7 @@ At minimum:
 - navigation index → `MAP.md`
 - interfaces → `contracts/`
 - architecture decisions → `docs/adr/`
-- stable architecture overview → `docs/arch/`
+- current system architecture overview → `docs/arch/`
 
 ### 7.2 Same-PR update rules
 
@@ -479,8 +517,10 @@ Every PR should answer:
   - add/update module breadcrumb docs
 - **New durable design decision made?**
   - add/update an ADR
-- **New doc added under `docs/design/`?**
-  - confirm it does not yet belong in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, or `docs/archive/`
+- **New architecture or analysis doc added?**
+  - confirm it is stored by scope: `docs/arch/` for repo-level architecture, module docs for owned subsystem architecture, `docs/specs/` for intended behavior, `docs/knowledge/` for supporting analysis, `docs/roadmap/` for milestone planning, and `docs/archive/` for historical material
+- **Legacy `docs/design/` doc touched?**
+  - confirm whether it can be reclassified now instead of keeping it in the transitional bucket
 - **New structural debt discovered?**
   - update `docs/tech-debt/`
 - **New tricky logic introduced?**
@@ -758,6 +798,7 @@ Recommended ongoing gardening activities:
 - update `docs/tech-debt/` when structural debt is discovered or resolved
 - add module docs only when a module becomes complex enough to justify them
 - add `.context` notes only for narrow tricky topics
+- shrink and remove any legacy `docs/design/` bucket over time by reclassifying docs by scope
 - remove or merge stale docs that no longer have clear ownership
 - keep examples, contracts, and tests aligned in the same PR
 - periodically run and fix doc validation checks
@@ -787,5 +828,5 @@ Do not bump major version for:
 
 AFDS v2 treats the repository as a durable, navigable system of record.
 
-It keeps root docs small, moves durable knowledge into structured locations, keeps contracts authoritative, uses local docs for major modules, keeps `.context` rare and sharp, and explicitly separates repository knowledge from external harness execution state.
+It keeps root docs small, moves durable knowledge into structured locations, keeps contracts authoritative, uses `docs/arch/` for current cross-module architecture, uses module docs for owned subsystem architecture, uses `docs/knowledge/` for supporting analysis, treats any `docs/design/` bucket as transitional rather than normative, keeps `.context` rare and sharp, and explicitly separates repository knowledge from external harness execution state.
 
