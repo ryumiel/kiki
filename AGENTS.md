@@ -35,7 +35,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `contracts/` is authoritative for cross-module interfaces; `docs/ipc/` explains sequences and examples.
 - `docs/arch/` owns system shape, `docs/adr/` owns durable decisions, and `docs/tech-debt/` owns known structural debt.
 - `docs/harness/` documents external orchestration assumptions; do not store live plan state in repo docs.
-- `docs/design/` is a legacy transitional bucket for docs awaiting reclassification; new durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, `docs/knowledge/`, or module docs. Update [docs/roadmap/README.md](docs/roadmap/README.md) when milestone status changes.
+- `docs/design/` is a legacy transitional bucket for docs awaiting reclassification; new durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, module docs, or `docs/knowledge/` when the topic is Kiki-authored external integration knowledge. Update [docs/roadmap/README.md](docs/roadmap/README.md) when milestone status changes.
 - Update `MAP.md` in the same PR when docs or code paths move.
 
 ## Where to find things
@@ -44,7 +44,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `docs/ipc/` — protocol narratives and message sequences
 - `contracts/` — authoritative schemas and shared data files
 - `docs/specs/` — domain behavior and intent specifications
-- `docs/knowledge/` — repo-authored supporting analysis, investigations, and field notes
+- `docs/knowledge/` — Kiki-authored integration knowledge about external systems we do not own
 - `docs/design/` — legacy transitional docs pending reclassification
 - `docs/roadmap/` — milestone-level direction
 - `docs/tech-debt/` — active structural debt register

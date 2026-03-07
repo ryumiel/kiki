@@ -9,7 +9,7 @@ This document defines the stable Core-owned data plane that reconciles DCS-BIOS,
 
 - Core owns source reconciliation, unit normalization, freshness/staleness, recipient identity, and derived gating fields.
 - Agent Service consumes Core-produced state through contracts and does not recreate DCS-specific semantics. See [agent-service-boundary.md](agent-service-boundary.md).
-- `docs/arch/` owns the current cross-module data-plane architecture. Supporting analysis is indexed from [../knowledge/README.md](../knowledge/README.md), even though some older deep dives for this area still remain under `docs/arch/` until a later bounded cleanup.
+- `docs/arch/` owns the current cross-module data-plane architecture. External-system integration notes and a few legacy analyses are indexed from [../knowledge/README.md](../knowledge/README.md), even though some older deep dives for this area still remain under `docs/arch/` until a later bounded cleanup.
 
 ## Sources and Responsibilities
 
@@ -79,7 +79,7 @@ The state stream is reconnect-safe and bounded.
 - [overview.md](overview.md) — system topology and runtime shape
 - [agent-service-boundary.md](agent-service-boundary.md) — Core vs Agent contract rules
 - [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md) — durable source-selection rationale
-- [../knowledge/README.md](../knowledge/README.md) — supporting analyses, appendices, and field notes
+- [../knowledge/README.md](../knowledge/README.md) — external-system integration notes and remaining legacy residents pending reclassification
 - [../knowledge/dcs-data-source-investigation-appendix.md](../knowledge/dcs-data-source-investigation-appendix.md) — supporting source analysis behind ADR-008
 - [../knowledge/dcs-data-source-implementation.md](../knowledge/dcs-data-source-implementation.md) — implementation-specific merge and rollout notes
 - [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md) — catalog and subscription design details

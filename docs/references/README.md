@@ -2,7 +2,7 @@
 
 This folder holds upstream or vendor documentation kept in the repo for local reference during Kiki development.
 
-These files are supporting references, not Kiki-owned truth. Kiki-authored analysis about DCS, DCS-BIOS, or VAICOM belongs in module docs, `docs/knowledge/`, or the canonical ownership buckets depending on scope.
+These files are supporting references, not Kiki-owned truth. Kiki-authored integration guidance about DCS, DCS-BIOS, VAICOM, or similar external systems belongs in `docs/knowledge/` or module docs, while canonical architecture, decision, and spec content belongs in the owned buckets.
 
 ## Documents
 

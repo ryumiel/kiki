@@ -6,8 +6,9 @@ inherited legacy material or when a bounded cleanup needs short-term staging
 before final placement.
 
 New durable docs should land by scope in `docs/arch/`, `docs/specs/`,
-`docs/adr/`, `docs/roadmap/`, `docs/knowledge/`, `docs/archive/`, or module
-docs. The intended steady state is that most durable material leaves this
+`docs/adr/`, `docs/roadmap/`, `docs/archive/`, module docs, or
+`docs/knowledge/` only when the topic is Kiki-authored external integration
+knowledge. The intended steady state is that most durable material leaves this
 bucket, making `docs/design/` small or empty rather than a default planning
 area.
 
@@ -33,8 +34,8 @@ area.
   `docs/arch/`.
 - Move intended product behavior and acceptance criteria into `docs/specs/`.
 - Move accepted durable decisions into `docs/adr/`.
-- Move repo-authored supporting analysis and appendices into
-  `docs/knowledge/` or module docs.
+- Move repo-authored external integration knowledge into `docs/knowledge/` or
+  module docs.
 - Move milestone-level direction into `docs/roadmap/`.
 - Move completed or superseded plans into `docs/archive/`.
 - Move deprecated feature-design docs into `docs/archive/` once they stop guiding active work but still retain historical value.

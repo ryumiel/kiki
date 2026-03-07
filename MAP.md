@@ -71,7 +71,7 @@
 - Where are focused deep dives for tricky topics? → [.context/README.md](.context/README.md)
 - Where are legacy transitional docs awaiting reclassification? → [docs/design/README.md](docs/design/README.md)
 - Where is the current Jester deep-integration design doc? → [docs/design/jester-deep-integration.md](docs/design/jester-deep-integration.md)
-- Where is repo-authored supporting analysis collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
+- Where is Kiki-authored external integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
 - Where is the DCS source-selection supporting appendix? → [docs/knowledge/dcs-data-source-investigation-appendix.md](docs/knowledge/dcs-data-source-investigation-appendix.md)
 - Where are DCS data source implementation notes? → [docs/knowledge/dcs-data-source-implementation.md](docs/knowledge/dcs-data-source-implementation.md)
 - Where is the intent routing and radio gating implementation appendix? → [docs/knowledge/intent-routing-and-radio-gating-appendix.md](docs/knowledge/intent-routing-and-radio-gating-appendix.md)

@@ -1,23 +1,29 @@
 # Knowledge Hub
 
-Repository-authored supporting analysis accumulated during Kiki development.
-Each topic doc captures investigations, implementation learnings, common
-pitfalls, and stable patterns that are useful context but are not the canonical
+Repository-authored integration knowledge about external systems that Kiki does
+not own. This bucket is reserved for field-proven notes, operating
+constraints, pitfalls, and usage guidance for systems such as DCS, DCS-BIOS,
+and VAICOM when that knowledge is useful locally but is not the canonical
 source of truth for architecture, specs, ADRs, or contracts.
 
 These notes complement the canonical docs in `docs/arch/`, `docs/ipc/`,
 `docs/adr/`, and `contracts/`. If a document becomes the canonical answer to
 system shape, intended behavior, or a durable decision, move it into
-`docs/arch/`, `docs/specs/`, `docs/adr/`, or a module-local doc.
+`docs/arch/`, `docs/specs/`, `docs/adr/`, or a module-local doc instead.
 
-This bucket is the default home for Kiki-authored supporting analysis,
-investigations, appendices, and field notes. Legacy transitional material that
-still awaits reclassification lives in [docs/design/README.md](../design/README.md),
-while upstream or vendor reference material lives in
+Do not use this bucket as a generic appendix or implementation-notes sink.
+Route narrow tricky internal topics to [../../.context/README.md](../../.context/README.md),
+distill durable architecture or decision evidence into owned docs, and archive
+or delete stale investigations once their important result has been merged
+upward. Upstream or vendor reference material lives in
 [docs/references/README.md](../references/README.md) so we do not mix
-repo-authored analysis with external reference snapshots.
+Kiki-authored integration guidance with external reference snapshots.
 
-## Topic Docs
+Some current files in this directory are legacy residents from earlier cleanup
+passes and still need later reclassification. Do not add more internal
+implementation or generic supporting-analysis docs here.
+
+## Current Docs
 
 | Doc | What it covers |
 |-----|---------------|
@@ -44,6 +50,7 @@ repo-authored analysis with external reference snapshots.
 - System architecture and current-vs-legacy transport: [docs/arch/overview.md](../arch/overview.md)
 - IPC docs and contract entry points: [docs/ipc/README.md](../ipc/README.md)
 - Authoritative schemas and data contracts: [contracts/](../../contracts/)
+- Narrow tricky internal topics: [../../.context/README.md](../../.context/README.md)
 
 ## Related Docs
 

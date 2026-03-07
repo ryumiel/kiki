@@ -86,7 +86,7 @@ Your repository **should** have:
 
 Your repository **may** have:
 
-- `docs/knowledge/` — repo-authored supporting analysis, investigations, appendices, and field notes that are not the canonical architecture/spec/ADR source of truth
+- `docs/knowledge/` — repo-authored integration knowledge about external systems the repo does not own; use it for stable quirks, operating notes, and field-proven guidance that do not fit the canonical owned docs
 - `docs/design/` — legacy transitional bucket only if the repo already has one; it is not part of the target steady-state model and new docs should not land here by default
 - `docs/references/` — external/vendor reference material that is useful locally but is not repo-owned truth
 - `/.context/` — tightly scoped deep dives for tricky logic
@@ -281,7 +281,9 @@ Put docs where their scope belongs, and keep status inside the document.
 - current module-owned subsystem architecture → module-local `architecture.md` or `README.md`
 - intended product or domain behavior → `docs/specs/`
 - accepted durable decision and rationale → `docs/adr/`
-- supporting analysis, investigations, appendices, and field notes → `docs/knowledge/` or module docs
+- durable supporting evidence that must travel with the chosen design → merge into `docs/arch/`, `docs/adr/`, or module docs
+- narrow tricky internal topics → `/.context/`
+- repo-authored integration knowledge about external systems the repo does not own → `docs/knowledge/` or module docs
 - milestone-level direction and sequencing → `docs/roadmap/`
 - completed, superseded, or deprecated work with historical value → `docs/archive/`
 
@@ -344,26 +346,32 @@ should shrink toward zero and be removed rather than become a long-term bucket.
 
 ---
 
-### 5.11A `docs/knowledge/` (supporting knowledge)
+### 5.11A `docs/knowledge/` (external integration knowledge)
 
-**Purpose:** Hold repo-authored supporting analysis that is useful but not
-canonical as architecture, spec, ADR, or contract truth.
+**Purpose:** Hold repo-authored knowledge about external systems the repo does
+not own when that knowledge is useful but is not the canonical architecture,
+spec, ADR, or contract truth.
 
 **Use for:**
 
-- investigations and appendices
-- implementation learnings and field notes
-- supporting evidence behind decisions or architecture docs
-- integration analysis that would overload canonical docs
+- stable operating notes about external systems or tools
+- field-proven integration quirks, pitfalls, and debugging guidance
+- Kiki-authored usage guidance for vendor or proprietary ecosystems when
+  module docs would be overloaded
 
 **Must not become:**
 
 - a shadow architecture tree
 - a shadow specs tree
 - a dumping ground for uncategorized notes
+- a generic appendix bucket for internal design work
+- an archive of decision-shaping research once the important result has been
+  merged into owned docs
 
-**Rule:** If a document is useful context but not the canonical answer to how
-the system works or what it should do, `docs/knowledge/` is a good fit.
+**Rule:** Use `docs/knowledge/` only for Kiki-authored external integration
+knowledge. Narrow internal tricky topics belong in `/.context/`; durable
+architecture, rationale, and spec content belong in owned docs; stale or
+superseded investigations should be merged upward, archived, or removed.
 
 ---
 
@@ -380,7 +388,7 @@ the system works or what it should do, `docs/knowledge/` is a good fit.
 **Rules:**
 
 - This bucket is optional and never canonical for repo behavior.
-- Keep repo-authored analysis, architecture implications, and operating guidance in owned docs such as `docs/arch/`, `docs/ipc/`, `docs/roadmap/`, `docs/knowledge/`, or module docs rather than mixing them here.
+- Keep repo-authored analysis, architecture implications, and operating guidance in owned docs. Only Kiki-authored knowledge about external systems belongs in `docs/knowledge/` or module docs rather than here.
 - Do not let this bucket become a shadow architecture or shadow specs tree.
 - Prefer small, clearly labeled references over dumping unrelated vendor docs.
 
@@ -465,12 +473,12 @@ Use this routing table when deciding where to put documentation:
 - “What major work remains over time?” → `docs/roadmap/`
 - “Where is the current or in-progress cross-module architecture for <area>?” → `docs/arch/`
 - “Where does module-owned subsystem architecture belong?” → module docs
-- “Where is the supporting investigation, appendix, or field analysis for <area>?” → `docs/knowledge/` or module docs
+- “Where is the supporting investigation, appendix, or field analysis for <area>?” → the canonical owned doc, module docs, `/.context/`, or `docs/archive/` depending on scope and ongoing value
 - “What structural debt is known?” → `docs/tech-debt/`
 - “What are the team/repo rules?” → `docs/guidelines/`
 - “How does the external harness relate to this repo?” → `docs/harness/`
 - “Where is upstream/vendor reference material that is not repo-owned truth?” → `docs/references/` (if present)
-- “Where does repo-authored analysis about an external system belong?” → owned docs, `docs/knowledge/`, or module docs, not `docs/references/`
+- “Where does Kiki-authored integration knowledge about an external system belong?” → `docs/knowledge/` or module docs, not `docs/references/`
 - “How does this module work locally?” → module docs
 - “Why is this one tricky thing the way it is?” → `/.context/`
 
@@ -518,7 +526,7 @@ Every PR should answer:
 - **New durable design decision made?**
   - add/update an ADR
 - **New architecture or analysis doc added?**
-  - confirm it is stored by scope: `docs/arch/` for repo-level architecture, module docs for owned subsystem architecture, `docs/specs/` for intended behavior, `docs/knowledge/` for supporting analysis, `docs/roadmap/` for milestone planning, and `docs/archive/` for historical material
+  - confirm it is stored by scope: `docs/arch/` for repo-level architecture, module docs for owned subsystem architecture, `docs/specs/` for intended behavior, `docs/knowledge/` only for Kiki-authored external integration knowledge, `/.context/` for narrow tricky internal topics, `docs/roadmap/` for milestone planning, and `docs/archive/` for historical material
 - **Legacy `docs/design/` doc touched?**
   - confirm whether it can be reclassified now instead of keeping it in the transitional bucket
 - **New structural debt discovered?**
@@ -828,5 +836,5 @@ Do not bump major version for:
 
 AFDS v2 treats the repository as a durable, navigable system of record.
 
-It keeps root docs small, moves durable knowledge into structured locations, keeps contracts authoritative, uses `docs/arch/` for current cross-module architecture, uses module docs for owned subsystem architecture, uses `docs/knowledge/` for supporting analysis, treats any `docs/design/` bucket as transitional rather than normative, keeps `.context` rare and sharp, and explicitly separates repository knowledge from external harness execution state.
+It keeps root docs small, moves durable knowledge into structured locations, keeps contracts authoritative, uses `docs/arch/` for current cross-module architecture, uses module docs for owned subsystem architecture, reserves `docs/knowledge/` for Kiki-authored external integration knowledge, treats any `docs/design/` bucket as transitional rather than normative, keeps `.context` rare and sharp, and explicitly separates repository knowledge from external harness execution state.
 

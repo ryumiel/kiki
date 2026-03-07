@@ -13,7 +13,7 @@ This repository is designed to work with external execution harnesses and AI age
 - [docs/adr/](../adr/) for accepted decisions
 - [docs/ipc/](../ipc/) for protocol narratives and examples
 - [contracts/](../../contracts/) for authoritative interfaces
-- [docs/knowledge/README.md](../knowledge/README.md) for repo-authored supporting analysis and appendices
+- [docs/knowledge/README.md](../knowledge/README.md) for Kiki-authored external integration knowledge and any remaining legacy residents pending reclassification
 - [docs/tech-debt/](../tech-debt/) for structural debt that outlives a single task
 - [docs/design/README.md](../design/README.md) only for legacy transitional docs that have not yet been reclassified
 - module-local `README.md` and `architecture.md` files for code-adjacent ownership details

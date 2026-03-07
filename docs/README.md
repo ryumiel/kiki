@@ -29,7 +29,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 ## Supporting Docs
 
 - [design/README.md](design/README.md) — legacy transitional docs pending reclassification
-- [knowledge/README.md](knowledge/README.md) — repo-authored supporting analysis, investigations, and field notes
+- [knowledge/README.md](knowledge/README.md) — Kiki-authored external integration knowledge plus a few legacy residents pending reclassification
 - [references/README.md](references/README.md) — external and vendor reference material, not Kiki-owned truth
 - [archive/README.md](archive/README.md) — historical planning and superseded docs
 - [../desktop/README.md](../desktop/README.md) — desktop launcher frontend entry point and runbook links
@@ -37,7 +37,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 
 ## Notes
 
-- `docs/design/` is a legacy transitional bucket. New docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, `docs/knowledge/`, or module docs; keep items here only when immediate reclassification is impractical.
-- `docs/knowledge/` is the home for Kiki-authored supporting analysis, investigations, appendices, and field notes, while `docs/references/` is for upstream or vendor material that is useful locally but is not the canonical source of truth for repo behavior.
+- `docs/design/` is a legacy transitional bucket. New docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, module docs, or `docs/knowledge/` only when the topic is Kiki-authored external integration knowledge; keep items here only when immediate reclassification is impractical.
+- `docs/knowledge/` is reserved for Kiki-authored external integration knowledge, while `docs/references/` is for upstream or vendor material that is useful locally but is not the canonical source of truth for repo behavior.
 - Local module docs under `desktop/README.md`, `crates/*/src/README.md`, and `architecture.md` remain the preferred place for module-specific ownership and testing notes.
 - When files move, update [MAP.md](../MAP.md) in the same change.
