@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+
+# Commit message hook: validate the repository's Conventional Commits policy.
+
+MESSAGE_FILE="$1"
+
+if [ -z "$MESSAGE_FILE" ]; then
+  echo "❌ Commit-msg hook failed: missing commit message file"
+  exit 1
+fi
+
+if ! node scripts/validate-commit-message.mjs "$MESSAGE_FILE"; then
+  echo "❌ Commit-msg hook failed: commit message validation failed"
+  exit 1
+fi
+
+exit 0

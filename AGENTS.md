@@ -24,6 +24,12 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `powershell scripts/run-ipc-smoke.ps1`
 - `node scripts/validate-doc-paths.mjs` and `node scripts/validate-doc-ports.mjs` when docs, file paths, or ports change
 
+## Contributing
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for commit policy, pull request policy, and shared hook usage.
+- This repository uses shared hooks from `scripts/hooks`; configure them once per clone with `git config core.hooksPath scripts/hooks`.
+- If you already use a custom `core.hooksPath`, merge these hooks into that setup instead of overwriting it blindly.
+- Optional convenience: `git config commit.template .gitmessage.txt`.
+
 ## Documentation Rules
 - `AGENTS.md` is the agent entry point; `MAP.md` is the canonical “where is X?” index.
 - `contracts/` is authoritative for cross-module interfaces; `docs/ipc/` explains sequences and examples.
@@ -47,6 +53,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `crates/*/src/README.md` and `architecture.md` — module-local entry points
 
 ## Index
+- [CONTRIBUTING.md](CONTRIBUTING.md)
 - [MAP.md](MAP.md)
 - [docs/getting-started.md](docs/getting-started.md)
 - [docs/arch/overview.md](docs/arch/overview.md)

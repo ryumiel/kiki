@@ -1,22 +1,28 @@
-# title : write a concise descriptions of the changes within 50 characters
-# <type>(<scope>): <subject>
+# subject: keep the header within 80 characters
+# canonical policy lives in CONTRIBUTING.md
+# <type>(<optional-scope>): <subject>
+# scope is optional; use it when it adds signal
+# enforced by scripts/hooks/commit-msg when core.hooksPath is configured
+# without that hook, this template is guidance only
 
 
-# <body> : write detailed descriptions about commit below
+# body: leave one blank line after the subject
+# wrap each body line at 80 characters and explain why or behavior change
+# leave the body blank only when the change is too trivial to need context
 
 
-# <footer> : Adds link to a issue or a notion page below
+# footer: optional; separate from the body with one blank line
+# use footers for issue links, follow-ups, or BREAKING CHANGE notes
 
 
-# Types: 
-# * API relevant changes
-#   * feat: Commits, that adds or remove a new feature
-#   * fix: Commits, that fixes a bug
-# * refactor: Commits, that rewrite/restructure your code, however does not change any API behaviour
-#   * perf: Commits are special refactor commits, that improve performance
-# * style: Commits, that do not affect the meaning (white-space, formatting, missing semi-colons, etc)
-# * test: Commits, that add missing tests or correcting existing tests
-# * docs: Commits, that affect documentation only
-# * build: Commits, that affect build components like build tool, ci pipeline, dependencies, project version, ...
-# * ops: Commits, that affect operational components like infrastructure, deployment, backup, recovery, ...
-# * chore: Miscellaneous commits e.g. modifying .gitignore
+# Types:
+# * feat: add or remove an externally visible feature or capability
+# * fix: fix a bug or regression
+# * refactor: restructure code without changing external behavior
+# * perf: improve performance without changing behavior
+# * style: formatting-only or non-semantic cleanup
+# * test: add or correct tests
+# * docs: documentation-only changes
+# * build: build tooling, CI, dependencies, versioning
+# * ops: deployment, backup, recovery, or infrastructure changes
+# * chore: miscellaneous maintenance work
