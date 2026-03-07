@@ -68,5 +68,5 @@ See [Architecture Overview](../../docs/arch/overview.md) for the system-level VR
 - [architecture.md](architecture.md) — local thread boundary, DND flow, and SHM publication path
 - [kiki-vr-compositor](../kiki-vr-compositor/README.md) — Standalone atlas rendering and SHM library
 - [VR Overlay SHM IPC](../../docs/ipc/vr-overlay-shmem.md) — Shared memory protocol
-- [VR Widget Zone Layout](../../docs/design/vr-widget-zone-layout.md) — Zone configuration design
+- [VR Widget Zone Layout](../../docs/arch/vr-widget-zone-layout.md) — Zone configuration design
 - [OpenXR Layer](../../openxr-layer/README.md) — SHM consumer (C++ OpenXR API layer)

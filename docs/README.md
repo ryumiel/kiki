@@ -26,7 +26,7 @@ This folder holds durable repository documentation. Start with [AGENTS.md](../AG
 
 ## Supporting Docs
 
-- [design/](design/) — active feature design docs and implementation notes
+- [design/README.md](design/README.md) — active feature design docs and implementation plans
 - [knowledge/README.md](knowledge/README.md) — Kiki-authored supporting knowledge, pitfalls, and field notes
 - [references/README.md](references/README.md) — external and vendor reference material, not Kiki-owned truth
 - [vaicom/README.md](vaicom/README.md) — Kiki-owned VAICOM integration entry point
@@ -35,7 +35,7 @@ This folder holds durable repository documentation. Start with [AGENTS.md](../AG
 
 ## Notes
 
-- `docs/design/` remains active for feature design and implementation notes; historical migration plans belong in `docs/archive/`, and roadmap source analyses can live in `docs/roadmap/` when they primarily drive milestone sequencing.
+- `docs/design/` remains active only for feature work that is still being shaped; stable implemented cross-cutting architecture belongs in `docs/arch/`, historical completed plans belong in `docs/archive/`, and roadmap source analyses can live in `docs/roadmap/` when they primarily drive milestone sequencing.
 - `docs/knowledge/` is for Kiki-authored supporting knowledge, while `docs/references/` is for upstream or vendor material that is useful locally but is not the canonical source of truth for repo behavior.
 - Local module docs under `desktop/README.md`, `crates/*/src/README.md`, and `architecture.md` remain the preferred place for module-specific ownership and testing notes.
 - When files move, update [MAP.md](../MAP.md) in the same change.

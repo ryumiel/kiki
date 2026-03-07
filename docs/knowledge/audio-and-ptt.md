@@ -10,7 +10,7 @@ concurrent audio sources — agent voice, SFX, and system samples — through a 
 stream. PTT (push-to-talk) is handled by a multi-channel `PttHandler` polled by a gilrs
 joystick listener.
 
-This note complements the canonical architecture and integration docs in [../arch/overview.md](../arch/overview.md), [../ipc/launcher-agent-audio.md](../ipc/launcher-agent-audio.md), and [../design/audio-mixer.md](../design/audio-mixer.md). It keeps the implementation learnings, tuning details, and failure cases that would be too low-level for those canonical docs.
+This note complements the canonical architecture and integration docs in [../arch/overview.md](../arch/overview.md), [../ipc/launcher-agent-audio.md](../ipc/launcher-agent-audio.md), and [../arch/audio-mixer.md](../arch/audio-mixer.md). It keeps the implementation learnings, tuning details, and failure cases that would be too low-level for those canonical docs.
 
 ## Key Learnings
 
@@ -209,6 +209,6 @@ The playback path resamples 24 kHz audio to the device's native rate using `Sinc
 
 ## Related Docs
 
-- [Audio Mixer Design](../design/audio-mixer.md)
+- [Audio Mixer Design](../arch/audio-mixer.md)
 - [Launcher-Agent Audio IPC](../ipc/launcher-agent-audio.md)
 - [Architecture Overview](../arch/overview.md)

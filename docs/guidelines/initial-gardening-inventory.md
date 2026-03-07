@@ -1,6 +1,6 @@
 # Initial Gardening Inventory
 
-**Status:** The initial AFDS gardening pass and the follow-up cleanups listed here, including the focused second-pass supporting-bucket classification work, were completed on 2026-03-07.
+**Status:** The initial AFDS gardening pass and the follow-up cleanups listed here, including the focused second-pass supporting-bucket classification work, the crate-local breadcrumb review, and the design-bucket promotion of stable implemented docs, were completed on 2026-03-07.
 
 ## Purpose
 
@@ -10,6 +10,8 @@ This inventory records:
 - the first-pass classification decisions for active and legacy docs
 - the focused second-pass classification decisions for supporting and mixed-responsibility doc buckets
 - follow-up cleanup already completed on the same date
+- the final follow-up limited to the two deferred crate-local breadcrumb candidates
+- the focused design-bucket promotion that moved stable implemented docs out of `docs/design/`
 - cleanup intentionally deferred for later gardening
 
 ## At a Glance
@@ -23,13 +25,18 @@ This inventory records:
 - initial `.context` cleanup, rename, and borderline-topic review
 - supporting-doc follow-up for `docs/knowledge/README.md`
 - focused second-pass classification of supporting and mixed-responsibility doc buckets
+- final follow-up limited to the deferred `kiki-api` and `kiki-tools` crate-local breadcrumb candidates
+- focused design-bucket promotion of stable implemented docs into `docs/arch/` and `docs/archive/`
 - stale-path refreshes across the remaining knowledge docs
 - launcher-guidance cleanup, including archive moves and deletion of the stale launcher shim
 
 ### Still intentionally deferred
 
 - a generated secondary index, unless a concrete machine-readable consumer appears
-- crate-level `architecture.md` and `tests/README.md` docs for `crates/kiki-api` and `crates/kiki-tools`
+
+### Closed by the final crate-local review
+
+- crate-level `architecture.md` and `tests/README.md` docs for `crates/kiki-api` and `crates/kiki-tools`; the final review kept them intentionally absent because neither crate currently has non-obvious local topology, extra harness setup, or a split verification path that would justify a second breadcrumb layer
 
 ## Target Structure
 
@@ -85,9 +92,9 @@ The tables below preserve the same inventory decisions as the original pass, but
 | `docs/arch/adr-005-headless-core-mode.md` | ADR stored in the wrong bucket | Move | `docs/adr/adr-005-headless-core-mode.md` | Accepted decision. |
 | `docs/design/adr-channel-assignment-rules.md` | ADR stored in the design bucket | Move + rename | `docs/adr/adr-006-channel-assignment-rules.md` | Accepted decision with a stable ADR id. |
 | `docs/roadmap/README.md` | Milestone roadmap mixed with an accepted limitation | Trim and keep | `docs/roadmap/README.md` + `docs/tech-debt/` | The SHM consumer gap moved into explicit tech debt. |
-| `docs/design/` | Feature design notes | Keep and normalize | `docs/design/` | Active docs now use lowercase kebab-case filenames; durable decisions live in `docs/adr/`, stable data-plane architecture has been promoted to `docs/arch/`, and implementation-specific companions remain in `docs/design/`. |
-| `docs/design/intent-routing-and-radio-gating.md` | Durable routing and gating decision | Move + promote | `docs/adr/adr-007-intent-routing-radio-gating.md` | Appendix remains in `docs/design/`. |
-| `docs/design/dcs-data-source-investigation.md` | Durable source-selection decision | Move + promote | `docs/adr/adr-008-dcs-source-selection.md` | Appendix and implementation design remain in `docs/design/`. |
+| `docs/design/` | Feature design notes | Keep and trim | `docs/design/` | `docs/design/` now holds only active feature work: the LiveKit voice-agent plan, the speech-grammar policy and implementation notes, structured commands, and the Vosk health-check follow-up. |
+| `docs/design/intent-routing-and-radio-gating.md` | Durable routing and gating decision | Move + promote | `docs/adr/adr-007-intent-routing-radio-gating.md` | The later implementation appendix was promoted from `docs/design/` to `docs/arch/intent-routing-and-radio-gating-appendix.md` when the active design bucket was trimmed. |
+| `docs/design/dcs-data-source-investigation.md` | Durable source-selection decision | Move + promote | `docs/adr/adr-008-dcs-source-selection.md` | The later supporting appendix and implementation companion were promoted from `docs/design/` to `docs/arch/` when the active design bucket was trimmed. |
 | `docs/design/persistent-core-loop.md` | Runtime loop sketch mixing stable architecture with implementation plan | Merge | `docs/arch/overview.md` | Persistent runtime lifecycle now lives in the canonical overview; stale implementation-step content was removed from the active design set. |
 | `docs/design/unified-dcs-data-plane.md` | Stable source-reconciliation and state-publication architecture | Move | `docs/arch/unified-dcs-data-plane.md` | Promoted because it defines durable system shape, publication surfaces, and reconciliation invariants rather than feature-local implementation detail. |
 | `docs/design/agent-context-frames.md` | Agent-facing slice of the Core state boundary | Merge | `docs/arch/agent-service-boundary.md` | Agent state-consumption rules now live with the canonical Core-versus-Agent boundary doc. |
@@ -117,6 +124,28 @@ The tables below preserve the same inventory decisions as the original pass, but
 | `docs/design/project-rename-and-restructure.md` | Historical migration plan | Move + archive | `docs/archive/project-rename-and-restructure.md` | Archived because it records a completed workspace rename and crate-split migration rather than active implementation design. |
 | `docs/design/ux-improvement-report.md` | UX analysis feeding an active roadmap | Move | `docs/roadmap/ux-improvement-report.md` | Re-homed with roadmap source material because it now acts as milestone input rather than active implementation design. |
 | `docs/design/ux-improvement-report-addendum.md` | Companion UX and architecture review feeding an active roadmap | Move | `docs/roadmap/ux-improvement-report-addendum.md` | Re-homed alongside the UX roadmap and source analysis it informs. |
+
+### Third-Pass Design Bucket Promotion
+
+This follow-up promoted stable implemented cross-cutting docs into `docs/arch/`, archived stale completed plans, and left `docs/design/` as the small active feature-design bucket.
+
+The keep-versus-promote rule for this pass was narrow: promote only docs that now describe stable implemented runtime boundaries, cross-cutting subsystem architecture, or enduring supporting appendices to accepted decisions; keep docs in `docs/design/` only when they still shape active feature work or incomplete follow-up implementation.
+
+| Path / bucket | Current role | Action | Destination | Notes |
+|---------------|--------------|--------|-------------|-------|
+| `docs/design/README.md` | Active design-bucket entry doc | Add and keep | `docs/design/README.md` | Added once stable implemented companions moved out of `docs/design/` so the remaining active design set stays discoverable. |
+| `docs/design/intent-audio-pipeline.md` | Cross-crate speech and audio architecture review | Move | `docs/arch/intent-audio-pipeline.md` | Promoted because it documents stable cross-cutting runtime wiring, actor boundaries, and verification seams rather than an active feature plan. |
+| `docs/design/vosk-intent-recognizer.md` | Implemented speech-recognition architecture | Move | `docs/arch/vosk-intent-recognizer.md` | Promoted because it defines the stable local speech pipeline, backend seam, and two-stage grammar-swap architecture. |
+| `docs/design/vaicom-comms-model.md` | Implemented comms world-model architecture | Move | `docs/arch/vaicom-comms-model.md` | Promoted because it describes stable VAICOM transport, identity, frequency normalization, and freshness semantics owned by the Core data plane. |
+| `docs/design/dcs-bios-catalog-and-subscriptions.md` | Implemented catalog and subscription architecture | Move | `docs/arch/dcs-bios-catalog-and-subscriptions.md` | Promoted because it defines stable catalog, delta, replay, and bounded-subscription behavior rather than an in-flight feature design. |
+| `docs/design/dcs-data-source-implementation.md` | Implemented data-plane companion | Move | `docs/arch/dcs-data-source-implementation.md` | Promoted because it documents the current multi-source merge strategy and published world-model structure used across the system. |
+| `docs/design/dcs-data-source-investigation-appendix.md` | Supporting source-analysis appendix | Move | `docs/arch/dcs-data-source-investigation-appendix.md` | Promoted alongside the unified data-plane family because it is now a stable supporting appendix for ADR-008 and the data-plane architecture docs. |
+| `docs/design/intent-routing-and-radio-gating-appendix.md` | Implementation appendix for ADR-007 | Move | `docs/arch/intent-routing-and-radio-gating-appendix.md` | Promoted because it now serves as the stable architecture companion to the accepted routing and radio-gating decision. |
+| `docs/design/audio-mixer.md` | Implemented audio playback architecture | Move | `docs/arch/audio-mixer.md` | Promoted because the lane-based mixer is a stable cross-cutting runtime architecture used by the desktop shell and agent audio path. |
+| `docs/design/vr-widget-zone-layout.md` | Implemented VR overlay layout architecture | Move | `docs/arch/vr-widget-zone-layout.md` | Promoted because it describes stable zone layout, theme, and SHM-published overlay behavior spanning desktop, VR runtime, and compositor components. |
+| `docs/design/system-actions.md` | Implemented system-actions architecture | Move | `docs/arch/system-actions.md` | Promoted because it documents the stable confirmation, cooldown, and execution path for the shipped `SYS.*` feature set. |
+| `docs/design/e2e-comm-flow.md` | Historical end-to-end implementation plan with stale checklist state | Move + archive | `docs/archive/e2e-comm-flow.md` | Archived because it records a completed implementation walkthrough rather than active design or canonical architecture. |
+| `docs/design/ui-reorganization.md` | Completed desktop sidebar restructure plan | Move + archive | `docs/archive/ui-reorganization.md` | Archived because it documents a completed launcher UI reshape that is now referenced only as historical prior work. |
 
 ### `.context` and Archive Decisions
 
@@ -150,6 +179,8 @@ The tables below preserve the same inventory decisions as the original pass, but
 ## Deferred Follow-Up
 
 - Revisit whether a generated secondary index is worth adding later. `MAP.md` remains canonical, and the current recommendation is to defer until a concrete machine-readable consumer exists.
+- The `kiki-api` and `kiki-tools` crate-local breadcrumb candidates were re-reviewed on 2026-03-07 and remain intentionally absent. Reopen them only if either crate gains non-obvious local topology, extra harness setup, or a split verification path that is no longer legible from the crate README plus nearby module docs.
+- With the final crate-local review and the focused design-bucket promotion complete, the remaining `docs/design/` set is limited to active feature work. Reopen design-bucket cleanup only if more stable implemented docs accumulate there again or if a concrete consumer justifies a generated secondary index.
 
 ## Validation Used In This Pass
 
@@ -161,4 +192,5 @@ The tables below preserve the same inventory decisions as the original pass, but
 - focused supporting-bucket reclassification into `docs/references/`, `docs/roadmap/`, `docs/archive/`, and `crates/kiki-dcs/src/dcs_bios/`
 - doc path validation after the second-pass moves
 - doc port validation after the second-pass moves
+- doc path and port validation after promoting stable implemented docs from `docs/design/` into `docs/arch/` and `docs/archive/`
 - markdown lint via the same `markdownlint-cli2` invocation used by `scripts/hooks/pre-commit`

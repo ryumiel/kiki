@@ -1,10 +1,12 @@
-# Design: Intent Routing and Radio Gating
+# Intent Routing and Radio Gating Appendix
 
-> **Status:** Implemented
+> **Status:** Supporting architecture appendix for ADR-007
 > **Implementation:** `crates/kiki-core/src/tool_bridge.rs`, `crates/kiki-core/src/world_model/mod.rs`, `crates/kiki-core/src/comms/`
 > **Priority:** HIGH
 > **Component:** Core (tool_bridge, world_model, contracts), Agent Service
 > **Canonical decision record:** [../adr/adr-007-intent-routing-radio-gating.md](../adr/adr-007-intent-routing-radio-gating.md)
+
+This appendix stays separate from [overview.md](overview.md) because it documents the detailed validation model, blocked-reason contract, and implementation shape behind ADR-007 rather than the broader system topology.
 
 ## Purpose
 

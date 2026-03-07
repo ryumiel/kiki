@@ -16,6 +16,8 @@ VAICOM provides the comms world model required for routing `COMMS.*` intents:
 
 Today, these are parsed but not surfaced as a unified state for the agent, and unit/freshness semantics can leak downstream.
 
+This companion document owns the VAICOM-specific comms lane and normalization rules. The cross-source publication boundary and snapshot or stream semantics remain canonical in [unified-dcs-data-plane.md](unified-dcs-data-plane.md).
+
 ## VAICOM transport
 
 - Commands: UDP `33491`

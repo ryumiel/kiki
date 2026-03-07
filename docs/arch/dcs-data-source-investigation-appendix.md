@@ -3,7 +3,7 @@
 > **Status:** Supporting appendix for [ADR-008](../adr/adr-008-dcs-source-selection.md)
 > **Implementation design:** [dcs-data-source-implementation.md](dcs-data-source-implementation.md)
 > **Phase:** 1 (Documentation)
-> **Component:** docs/design/
+> **Component:** docs/arch/
 
 ## TL;DR
 
@@ -11,7 +11,7 @@ Kiki should keep a three-source model with field-level primary and fallback deci
 DCS Lua export (KikiExport) is best for actual physics and inventory, DCS-BIOS is best for indicated cockpit state and panel discretes,
 and VAICOM Pro is best for comms world model. Current implementation already mixes sources, but two critical data orphans remain: Mach and radar altitude.
 
-The Core should continue to own normalization, freshness, and reconciliation semantics in line with [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md).
+The Core should continue to own normalization, freshness, and reconciliation semantics in line with [unified-dcs-data-plane.md](unified-dcs-data-plane.md).
 This investigation adds a curated matrix for F-14 fields and identifies where implementation can be extended without changing architecture.
 
 | Source | Best For | Key Limitation |
@@ -26,11 +26,11 @@ This document provides a field-level source analysis to inform future implementa
 
 - **[docs/adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md)** -- The accepted source-selection policy. This appendix carries the field-level evidence and supporting analysis behind that decision.
 
-- **[docs/arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md)** -- The implemented Core architecture for unified world model, data flow, and freshness semantics. This investigation document catalogs the *sources* that feed into that architecture; the architecture document defines how they are *integrated*.
+- **[docs/arch/unified-dcs-data-plane.md](unified-dcs-data-plane.md)** -- The implemented Core architecture for unified world model, data flow, and freshness semantics. This investigation document catalogs the *sources* that feed into that architecture; the architecture document defines how they are *integrated*.
 
-- **[docs/design/dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md)** -- Detailed DCS-BIOS control catalog and subscription strategy. This investigation document references that catalog and adds source-selection context.
+- **[docs/arch/dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md)** -- Detailed DCS-BIOS control catalog and subscription strategy. This investigation document references that catalog and adds source-selection context.
 
-- **[docs/arch/overview.md](../arch/overview.md)** -- System-level architecture and module responsibilities. This investigation document focuses on the data ingestion layer within the Core.
+- **[docs/arch/overview.md](overview.md)** -- System-level architecture and module responsibilities. This investigation document focuses on the data ingestion layer within the Core.
 
 **Role of this document**: Catalog all three DCS data sources (KikiExport Lua, DCS-BIOS, VAICOM Pro) field-by-field, recommend primary and fallback sources using semantic layer taxonomy, document calibration requirements, classify multiplayer safety, and provide a prototype Lua skeleton for proposed additions. This is *investigation and analysis*, not implementation.
 

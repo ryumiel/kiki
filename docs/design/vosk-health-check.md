@@ -3,7 +3,7 @@
 **Date:** 2026-03-01
 **Status:** Implemented (Phase 1) · Phase 2 not started
 **Scope:** `crates/kiki-core/src/speech/`, `crates/kiki-desktop/src/wiring.rs`, `crates/kiki-desktop/src/ptt/event_loop.rs`, `crates/kiki-desktop/src/ux_events.rs`, `crates/kiki-desktop/src/commands/status.rs`, `desktop/src/`
-**Prerequisite:** [Intent Recognition & Audio Pipeline — Architecture Review](intent-audio-pipeline.md)
+**Prerequisite:** [Intent Recognition & Audio Pipeline — Architecture Review](../arch/intent-audio-pipeline.md)
 
 ---
 

@@ -9,7 +9,7 @@ This document defines the stable Core-owned data plane that reconciles DCS-BIOS,
 
 - Core owns source reconciliation, unit normalization, freshness/staleness, recipient identity, and derived gating fields.
 - Agent Service consumes Core-produced state through contracts and does not recreate DCS-specific semantics. See [agent-service-boundary.md](agent-service-boundary.md).
-- Design notes that remain implementation-specific stay in [../design/](../design/), especially source investigation, catalog/subscription strategy, and lower-level implementation plans.
+- Active feature design work stays in [../design/README.md](../design/README.md), while stable implementation companions for this data plane now live alongside it in `docs/arch/`.
 
 ## Sources and Responsibilities
 
@@ -79,6 +79,6 @@ The state stream is reconnect-safe and bounded.
 - [overview.md](overview.md) — system topology and runtime shape
 - [agent-service-boundary.md](agent-service-boundary.md) — Core vs Agent contract rules
 - [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md) — durable source-selection rationale
-- [../design/dcs-data-source-investigation-appendix.md](../design/dcs-data-source-investigation-appendix.md) — supporting source analysis
-- [../design/dcs-data-source-implementation.md](../design/dcs-data-source-implementation.md) — implementation-specific merge and rollout notes
-- [../design/dcs-bios-catalog-and-subscriptions.md](../design/dcs-bios-catalog-and-subscriptions.md) — catalog and subscription design details
+- [dcs-data-source-investigation-appendix.md](dcs-data-source-investigation-appendix.md) — supporting source analysis
+- [dcs-data-source-implementation.md](dcs-data-source-implementation.md) — implementation-specific merge and rollout notes
+- [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md) — catalog and subscription design details

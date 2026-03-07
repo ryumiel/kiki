@@ -29,7 +29,7 @@ The multi-aircraft extension path remains source-agnostic: each aircraft profile
 
 ## Related Docs
 
-- Supporting appendix: [../design/dcs-data-source-investigation-appendix.md](../design/dcs-data-source-investigation-appendix.md)
-- Implementation design: [../design/dcs-data-source-implementation.md](../design/dcs-data-source-implementation.md)
+- Supporting appendix: [../arch/dcs-data-source-investigation-appendix.md](../arch/dcs-data-source-investigation-appendix.md)
+- Implementation design: [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md)
 - Unified data plane architecture: [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md)
 - System architecture overview: [../arch/overview.md](../arch/overview.md)

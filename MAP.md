@@ -6,7 +6,7 @@
 - How do I verify the workspace? → [docs/getting-started.md#verification](docs/getting-started.md#verification)
 - What is the documentation standard for this repo? → [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
 - How are we migrating legacy docs? → [docs/guidelines/initial-gardening-guide.md](docs/guidelines/initial-gardening-guide.md)
-- What was classified or deferred in the initial gardening pass? → [docs/guidelines/initial-gardening-inventory.md](docs/guidelines/initial-gardening-inventory.md)
+- What was classified, deferred, or closed in docs gardening? → [docs/guidelines/initial-gardening-inventory.md](docs/guidelines/initial-gardening-inventory.md)
 
 ## Architecture, Boundaries, Decisions
 
@@ -63,7 +63,7 @@
 
 - Where is the docs hub? → [docs/README.md](docs/README.md)
 - Where are focused deep dives for tricky topics? → [.context/README.md](.context/README.md)
-- Where are feature design docs and implementation notes? → [docs/design/](docs/design/)
+- Where are active feature design docs and implementation plans? → [docs/design/README.md](docs/design/README.md)
 - Where is integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
 - Where are external reference materials collected? → [docs/references/README.md](docs/references/README.md)
 

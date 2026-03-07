@@ -9,7 +9,7 @@ cylinder inside DCS World using an OpenXR implicit API layer. The Rust composito
 call. The Tauri desktop runtime (`crates/kiki-vr/`) sits between Core events and the compositor,
 translating `OverlayPayload` messages into zone-aware widget state.
 
-This note complements the canonical protocol and design docs in [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md), [../design/vr-widget-zone-layout.md](../design/vr-widget-zone-layout.md), and [../../crates/kiki-vr-compositor/README.md](../../crates/kiki-vr-compositor/README.md). It keeps the implementation details, failure modes, and preview/settings patterns that would overload those canonical docs.
+This note complements the canonical protocol and architecture docs in [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md), [../arch/vr-widget-zone-layout.md](../arch/vr-widget-zone-layout.md), and [../../crates/kiki-vr-compositor/README.md](../../crates/kiki-vr-compositor/README.md). It keeps the implementation details, failure modes, and preview/settings patterns that would overload those canonical docs.
 
 ## Key Learnings
 
@@ -58,7 +58,7 @@ structs.
   specifies this ratio).
 - Stacking uses `HashMap<AnchorZone, ZoneState>` with per-zone vertical/horizontal cursors.
 - Height scaling uses `radius_m / 1.5` so a 0.3m default height scales proportionally.
-- Design doc: `docs/design/vr-widget-zone-layout.md`
+- Design doc: `docs/arch/vr-widget-zone-layout.md`
 
 ### 4. VrBridge Zone State and Full Re-Render
 
@@ -184,5 +184,5 @@ The preview binary (`crates/kiki-vr-compositor/src/bin/preview.rs`) has three mo
 ## Related Docs
 
 - [VR Overlay Shared Memory IPC](../ipc/vr-overlay-shmem.md)
-- [VR Widget Zone Layout Design](../design/vr-widget-zone-layout.md)
+- [VR Widget Zone Layout Design](../arch/vr-widget-zone-layout.md)
 - [Architecture Overview](../arch/overview.md)
