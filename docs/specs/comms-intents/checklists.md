@@ -22,4 +22,4 @@
 
 ## Legacy detail
 
-- Previous long-form checklist draft content: [../_legacy-comms-intents-full.md](../_legacy-comms-intents-full.md)
+- Previous long-form checklist draft content: [../../archive/legacy-comms-intents-full.md](../../archive/legacy-comms-intents-full.md)

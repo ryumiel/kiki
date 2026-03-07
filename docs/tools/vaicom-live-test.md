@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-> **Quick Summary**: Step-by-step guide to run `vaicom-live-test` binary against live DCS World to validate the kiki-core communication stack.
+> **Quick Summary**: Step-by-step guide to run `vaicom-live-test` against live DCS World to validate Kiki's VAICOM runtime-backed CLI stack.
 > 
 > **Prerequisites**: DCS with mission loaded (VAICOM Pro Lua scripts installed)
 > 
@@ -15,13 +15,13 @@
 
 ### Architecture Overview
 
-**kiki-core replaces the VAICOM Pro Application**. It communicates directly with DCS World via the Lua scripts installed by VAICOM Pro. The VAICOM Pro Application must NOT be running during testing—both applications use the same UDP ports and cannot run simultaneously.
+**The `kiki-tools` VAICOM CLIs replace the VAICOM Pro Application** during testing. They communicate directly with DCS World via the Lua scripts installed by VAICOM Pro. The VAICOM Pro Application must NOT be running during testing because both surfaces use the same UDP ports.
 
 ```
 ┌─────────────────────┐     UDP (33491/33492/44111)     ┌─────────────────┐
-│      kiki-core      │◄──────────────────────────────►│    DCS World    │
-│   (replaces VAICOM  │                                │  (VAICOM Lua    │
-│    Pro Application) │                                │   scripts)      │
+│      kiki-tools     │◄──────────────────────────────►│    DCS World    │
+│ (runtime-backed CLI │                                │  (VAICOM Lua    │
+│   and test tools)   │                                │   scripts)      │
 └─────────────────────┘                                 └─────────────────┘
 ```
 
@@ -36,7 +36,7 @@ The `vaicom-live-test` harness validates:
 
 ### When to Use
 
-- After kiki-core VAICOM integration changes
+- After VAICOM adapter or `kiki-tools` CLI changes
 - Before deploying to live voice assistant testing
 - To diagnose "comms not working" issues
 - To capture evidence of VAICOM protocol behavior
@@ -53,7 +53,7 @@ The `vaicom-live-test` harness validates:
 | VAICOM Pro Lua Scripts | 3.0.8.1+ | Installed in DCS (via VAICOM Pro installer) |
 | Rust Toolchain | 1.70+ | `rustc --version` |
 
-**Important**: The VAICOM Pro **Application** must NOT be running. kiki-core replaces it and communicates directly with the VAICOM Lua scripts in DCS. Both cannot use the same UDP ports simultaneously.
+**Important**: The VAICOM Pro **Application** must NOT be running. The `kiki-tools` CLIs replace it during testing and communicate directly with the VAICOM Lua scripts in DCS.
 
 ### Mission Requirements
 
@@ -211,7 +211,7 @@ Options:
   -V, --version              Print version
 ```
 
-> **Note**: Both CLIs use the same intent table and command logic from `kiki-core`. The `vaicom-live-test` `--send-intent` delegates to core's `send_intent_direct()` — there is no duplicated logic.
+> **Note**: Both CLIs use the same workspace intent table and VAICOM command path. `vaicom-live-test --send-intent` delegates to the shared Rust `send_intent_direct()` flow rather than duplicating logic.
 
 ### Exit Codes
 

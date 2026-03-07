@@ -1,6 +1,7 @@
 # Design: Structured Voice Command Parsing
 
-> **Status:** In Progress
+> **Status:** Archived design record. Active structured-command behavior now
+> lives in [../../crates/kiki-speech/architecture.md](../../crates/kiki-speech/architecture.md).
 > **Implementation:** `crates/kiki-speech/src/command_parser.rs`, `crates/kiki-speech/src/recipient_resolver.rs`, `crates/kiki-speech/src/grammar.rs`, `crates/kiki-speech/src/orchestrator.rs`
 > **Priority:** HIGH
 > **Component:** crates/kiki-speech

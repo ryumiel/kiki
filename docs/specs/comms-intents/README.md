@@ -16,11 +16,11 @@
 
 - [ATC and Carrier](atc-and-carrier.md)
 - [AWACS and Tanker](awacs-and-tanker.md)
-- [Flight, Ground Crew, and Jester](flight-ground-jester.md)
+- [Flight, Ground Crew, Jester, and JTAC](flight-ground-jester-jtac.md)
 - [Checklists](checklists.md)
 
 ## Notes
 
 - This split keeps the root entry path stable: [../comms-intents.md](../comms-intents.md)
-- Full legacy draft remains available at [../_legacy-comms-intents-full.md](../_legacy-comms-intents-full.md)
+- Full legacy draft remains available at [../../archive/legacy-comms-intents-full.md](../../archive/legacy-comms-intents-full.md)
 - Use the legacy draft for old per-intent grading examples and historical wording, not as the active source of blocked-reason or checklist truth.

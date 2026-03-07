@@ -203,7 +203,7 @@ The "VR Overlay" settings tab will feature:
 
 4. **Actions**:
     - **Launch Preview**: Opens the `kiki-vr-compositor` preview window (SHM consumer mode, requires live VrBridge).
-    - **Preview Config**: Previews saved settings with realistic mock content via a separate SHM segment (`--config-preview`).
+    - **Preview Config**: Previews saved settings with realistic mock content via `preview --standalone --config <path>` (or `--headless --output <path> --config <path>` for export).
     - **Save Changes**: Persists to `settings.json`.
 
 ## Verification Plan

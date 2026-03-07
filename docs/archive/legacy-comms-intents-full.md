@@ -1,5 +1,9 @@
 # v0.4 — Comms Intent Spec Sheets (Complete Set) + Checklist Specs (Complete Set)
 
+Archived long-form draft retained after the active comms spec set moved to
+[../specs/comms-intents.md](../specs/comms-intents.md) and its focused family
+pages.
+
 > **Draft / evolving spec**: These sheets are intended to seed implementation and AI-agent workflows.
 > They are **not final** and may change as DCS module constraints, available telemetry, and UX learnings become clearer.
 

@@ -80,7 +80,7 @@ cargo run -p kiki-tools --bin vaicom-patcher -- -v `
 1. Close DCS and VAICOM Pro App
 2. Run `cargo run -p kiki-tools --bin vaicom-patcher -- apply` to patch DCS persistently
 3. Start DCS (patches remain active)
-4. Run `cargo run -p kiki-tools --bin vaicom-live-test` - kiki-core can now communicate with DCS directly
+4. Run `cargo run -p kiki-tools --bin vaicom-live-test` - the Kiki VAICOM CLI stack can now communicate with DCS directly
 5. When done testing, run `cargo run -p kiki-tools --bin vaicom-patcher -- revert` to restore vanilla DCS
 
 ## CLI Reference

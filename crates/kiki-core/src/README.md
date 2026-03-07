@@ -1,19 +1,32 @@
 # Core Module
 
 ## Purpose
-The `core` module is the authoritative local logic provider for the Kiki system. It handles DCS telemetry ingestion, world model state management, rule evaluation (checklists, coaching), and tool execution.
+
+`kiki-core` is the authoritative domain crate for Kiki. It owns the intent
+catalog, contracts, context snapshots, routing rules, checklist and coaching
+logic, and the pure data-model pieces that other wrappers build on.
+
+Runtime services such as audio, PTT, bridge wiring, and desktop integration do
+not live here; those moved to `kiki-runtime` and `kiki-desktop`.
 
 ## Public API / entry points
-- `CoreRuntime`: The primary async runtime that coordinates all core activities.
-- `WorldModel`: Unified state container for DCS telemetry (DCS-BIOS, Lua, VAICOM).
-- `ContextSnapshotV2`: The authoritative serialized state used by external services.
-- `AudioMixer`: Lane-based mixer for concurrent audio playback.
+
+- `IntentCatalog`, `RecipientClass`, and `RoutingCategory` in `intents/`
+- `ContextSnapshotV2` in `context_v2.rs`
+- Checklist runner modules in `checklists/`
+- Rule evaluation in `rules.rs`
+- Contract helpers in `contracts/`
 
 ## Dependencies
-- `tokio`: Async runtime.
-- `serde`: Serialization/deserialization.
-- `cpal`: Cross-platform audio library.
-- `gilrs`: Gamepad/Joystick input for PTT.
+
+- `tokio` — async synchronization primitives
+- `serde` / `serde_json` — serialization and contract loading
+- `jsonschema` — schema validation helpers
+- `uuid` — stable identifiers for runtime-facing records
+- `log` / `env_logger` — diagnostics
 
 ## Quickstart
-The core is typically used as a library by the `launcher` or as a standalone binary via `src/cli/`.
+
+This crate is consumed by `kiki-runtime`, `kiki-tools`, `kiki-headless`, and
+other wrappers. There is no crate-local CLI in `kiki-core`; use
+`crates/kiki-tools` for `kiki-cli` and other operational binaries.

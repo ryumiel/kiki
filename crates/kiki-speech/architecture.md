@@ -85,6 +85,23 @@ The speech actor auto-finalizes any recognition session that exceeds the configu
 
 See [`.context/speech-vad-and-session-timeout.md`](../../.context/speech-vad-and-session-timeout.md) for race condition analysis and timeout value rationale.
 
+## Speech Health Gate
+
+Speech backend health is now an implemented startup and runtime boundary rather
+than a design-only follow-up.
+
+- `validate_vosk_prerequisites()` performs fast model-path checks before the
+     backend is used.
+- `SpeechHandle::health_check()` and backend `health_check()` expose readiness
+     through the actor boundary.
+- `kiki-runtime/src/wiring.rs` probes backend health during startup and stores
+     `startup_speech_error` without failing the rest of the runtime.
+- Desktop and headless wrappers surface startup or PTT-time failures through
+     overlay and UX feedback paths instead of leaving speech failure silent.
+
+The original rollout plan is preserved at
+[../../docs/archive/vosk-health-check.md](../../docs/archive/vosk-health-check.md).
+
 ## Observability
 
 Each recognition session produces a `SessionMetrics` record (defined in `src/core/speech/metrics.rs`) logged at `info!` level when the session ends.
@@ -147,7 +164,25 @@ When local recognition is insufficient, the system leverages cloud-based AI:
 5. **Transmission**: `FallbackContext` sent as JSON text frame, then audio as two binary frames (data with `is_final=false`, empty sentinel with `is_final=true`) to Agent Service via WebSocket. The two-frame protocol aligns with the Agent Service `onAudio` state machine's setup/teardown contract.
 6. **Resolution**: Agent Service performs cloud recognition and sends a `tool_request` back to the Core's command port.
 
-## Structured Command Parsing
+## Addressing Policy and Structured Command Parsing
+
+Recipient addressing is now owned by the implemented speech stack rather than a
+proposal in `docs/design/`.
+
+- Speakable recipient tokens come from `intent_definitions/_recipient_map.json`
+     and `intent_definitions/_grammar_tokens.json`; class keywords stay separate
+     from grammar-facing address tokens.
+- `GroundCrew` and `Jester` are distinct recipient classes with their own
+     routing and addressing behavior.
+- `routing_category` is the intent-definition routing hint used by the runtime;
+     the legacy `category` naming is no longer the canonical surface.
+- `CommandParser`, `RecipientResolver`, and `UniversalResolver` implement the
+     universal-mode parsing and resolution flow described below.
+
+Historical proposal material is preserved at
+[../../docs/archive/speech-grammar-addressing-policy.md](../../docs/archive/speech-grammar-addressing-policy.md),
+[../../docs/archive/speech-grammar-addressing-policy-implementation-notes.md](../../docs/archive/speech-grammar-addressing-policy-implementation-notes.md),
+and [../../docs/archive/structured-commands.md](../../docs/archive/structured-commands.md).
 
 When an intent is recognized (especially for parameterized or structured commands), the text is parsed to extract semantic components:
 
@@ -166,7 +201,9 @@ When an intent is recognized (especially for parameterized or structured command
 
 3. **Dispatch** — `PttDispatcher::dispatch()` (in `speech/ptt_dispatcher.rs`) constructs the dispatch payload and calls `dispatch_tool_request()` internally to execute via the core runtime.
 
-For detailed design and examples, see [docs/design/structured-commands.md](../../docs/design/structured-commands.md).
+The active structured-command and universal-mode behavior is documented in this
+section; the earlier design plan is preserved at
+[../../docs/archive/structured-commands.md](../../docs/archive/structured-commands.md).
 
 ## Components
 

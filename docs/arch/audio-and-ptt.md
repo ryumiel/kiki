@@ -70,8 +70,8 @@ Audio is transmitted as binary WebSocket frames with a 6-byte fixed header:
   match arms, or binary frames are silently dropped.
 - `isJsonBuffer()` heuristic: first byte `0x7b` (`{`) or `0x5b` (`[`) → JSON; otherwise
   binary audio.
-- Code: `src/adapters/transport/binary_audio.rs`, `agent-service/src/transport/binary-audio.ts`,
-  `agent-service/src/transport/audio-ws.ts`, `src/ui-desktop/bridge/stream.rs`
+- Code: `rio/src/transport/binary-audio.ts`, `rio/src/transport/audio-ws.ts`,
+  `crates/kiki-runtime/src/bridge/stream.rs`
 - IPC doc: `../ipc/launcher-agent-audio.md`
 
 ### 4. xAI Audio Pipeline and PTT Lifecycle
@@ -95,7 +95,7 @@ The PTT press-hold-release cycle drives the xAI buffer lifecycle:
   cumulative — accumulate until `.done`.
 - xAI-native session config: `audio.input.format: {type: "audio/pcm", rate: 24000}`,
   `turn_detection: {type: null}` (disables VAD for PTT mode). Voice: `"Sal"`.
-- Code: `agent-service/src/livekit/xai-realtime.ts`, `agent-service/src/index.ts`
+- Code: `rio/src/livekit/xai-realtime.ts`, `rio/src/index.ts`
 
 ### 5. Writer-Actor Pattern for BridgeClient
 
@@ -117,7 +117,7 @@ writer actor:
   `active_tx` via watch channel (no world-model write lock in the handler).
 - Stale-event coalescing: drain the PTT event queue with `try_recv()` (last-wins) before
   processing one final event.
-- Code: `src/ui-desktop/bridge/stream.rs`, `src/ui-desktop/bridge/README.md`
+- Code: `crates/kiki-runtime/src/bridge/stream.rs`, `crates/kiki-runtime/src/wiring.rs`
 
 ### 6. PttHandler: Multi-Channel and Race Conditions
 
@@ -139,8 +139,8 @@ Bindings are stored as `HashMap<PttTxSlot, PttBindingConfig>` with a first-press
 - gilrs (`joystick.rs`): `Gilrs::new()` succeeds on Windows without connected gamepads; uses
   a 4 ms sleep in the poll loop. Disconnect events trigger `release_all()`.
 - UUID from `gamepad.uuid()` is a `[u8; 16]` formatted manually as hyphenated hex.
-- Code: `src/ui-desktop/ptt/handler.rs`, `src/ui-desktop/ptt/joystick.rs`,
-  `src/ui-desktop/ptt/channel.rs`, `src/ui-desktop/ptt/README.md`
+- Code: `crates/kiki-runtime/src/ptt/handler.rs`, `crates/kiki-runtime/src/ptt/joystick.rs`,
+  `crates/kiki-runtime/src/ptt/channel.rs`, `crates/kiki-runtime/src/ptt/event_loop.rs`
 
 ### 7. Transcript Handling
 
@@ -159,8 +159,8 @@ Transcripts flow: Agent Service → Core WS (`TranscriptEvent` broadcast channel
   `#[serde(rename_all = "snake_case")]`. TypeScript internal variable names stay camelCase.
 - Silent message drops occur when using `if let Ok(envelope)` instead of `match` — always log
   deserialization errors with a truncated raw payload (200 chars) for debuggability.
-- Code: `launcher/src/lib/transcript-dedup.ts`, `launcher/src/App.tsx`,
-  `src/core/runtime.rs` (TranscriptEvent, transcript_tx)
+- Code: `desktop/src/lib/transcript-dedup.ts`, `desktop/src/App.tsx`,
+  `crates/kiki-runtime/src/runtime/ws_inbound.rs` and `crates/kiki-desktop/src/wiring.rs`
 
 ### 8. Audio Buffer and Playback Resampling
 
@@ -172,12 +172,12 @@ The playback path resamples 24 kHz audio to the device's native rate using `Sinc
   convert to f32 as `sample as f32 / 32768.0`.
 - The cpal output stream ring buffer uses `HeapRb` split into producer/consumer; the CPAL
   callback pops samples and fills silence (0.0) on underrun.
-- Code: `src/ui-desktop/audio/` (deprecated `playback.rs` replaced by `mixer.rs`)
+- Code: `crates/kiki-runtime/src/audio/` (`playback.rs` replacement lives in `mixer.rs`)
 
 ## Common Pitfalls
 
 1. **`input_audio_buffer.clear` crashes xAI** — this event is not in the xAI Realtime API.
-   Sending it disconnects the WebSocket. A comment in `agent-service/src/index.ts` explicitly
+  Sending it disconnects the WebSocket. A comment in `rio/src/index.ts` explicitly
    documents why it must not be used.
 
 2. **Binary frame handler order** — `Message::Binary` must appear before `_ => {}` in the

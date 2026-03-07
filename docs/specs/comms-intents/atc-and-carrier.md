@@ -20,4 +20,4 @@
 
 ## Legacy detail
 
-- Previous long-form examples and scoring drafts: [../_legacy-comms-intents-full.md](../_legacy-comms-intents-full.md)
+- Previous long-form examples and scoring drafts: [../../archive/legacy-comms-intents-full.md](../../archive/legacy-comms-intents-full.md)

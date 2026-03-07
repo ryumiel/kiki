@@ -30,16 +30,16 @@ AI: "Resetting seat position"
 AI: "Done"
 ```
 
-### SYS.TOGGLE_OVERLAY
+### SYS.TOGGLE_PERF_OVERLAY
 
 | Field | Value |
 |-------|-------|
-| Intent ID | `SYS.TOGGLE_OVERLAY` |
-| Purpose | Show or hide the desktop or VR overlay |
+| Intent ID | `SYS.TOGGLE_PERF_OVERLAY` |
+| Purpose | Show or hide the performance overlay |
 | Trigger phrases | "hide overlay", "show overlay", "toggle overlay" |
 | Confirmation | Not required by default |
 | Cooldown | 1 second |
-| User-visible outcome | Overlay visibility toggles and Kiki confirms the new state |
+| User-visible outcome | The performance overlay toggles and Kiki confirms the new state |
 
 Expected interaction:
 
@@ -61,7 +61,7 @@ AI: "Overlay hidden"
 Confirmation is part of the product behavior, not a UI-only embellishment.
 
 - `SYS.RESET_SEAT_POSITION` requires an explicit confirm or cancel step by default.
-- `SYS.TOGGLE_OVERLAY` executes immediately by default.
+- `SYS.TOGGLE_PERF_OVERLAY` executes immediately by default.
 - Confirmation policy may be implementation-configurable, but any configuration must preserve the allowlist and kill-switch rules.
 
 State model:
@@ -83,7 +83,7 @@ When the kill switch is enabled:
 ## Verification Expectations
 
 - "Reset seat" recenters the current view when the kill switch is off.
-- "Toggle overlay" changes overlay visibility when the kill switch is off.
+- "Toggle overlay" changes the performance overlay visibility when the kill switch is off.
 - Confirmation is enforced for seat reset.
 - Cooldowns block repeated rapid invocations.
 - Kill switch blocks both supported actions.

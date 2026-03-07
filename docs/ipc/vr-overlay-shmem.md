@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Provide a low-latency, lock-free IPC path for VR overlays by publishing the latest **bitmap atlas** + **layout descriptor** to a Windows named shared memory block. This output is intended to be consumed by a VR renderer (planned: OpenXR API layer).
+Provide a low-latency, lock-free IPC path for VR overlays by publishing the latest **bitmap atlas** + **layout descriptor** to a Windows named shared memory block. The current in-repo consumer is the Windows OpenXR API layer in `openxr-layer/`.
 
 ## Contract(s)
 
@@ -67,16 +67,10 @@ In the desktop app, this is implemented by `kiki-vr/src/vr_bridge.rs` using `kik
 | Segment | Name | Producer | Purpose |
 |---------|------|----------|---------|
 | Live | `Local\KikiVROverlay` | VrBridge | Real-time overlay during DCS session |
-| Config preview | `Local\KikiVROverlayConfigPreview` | Preview binary (`--config-preview`) | Previews saved settings with mock content |
 
-The config-preview segment uses the same protocol (v3) and layout format. It is isolated from the live segment so both can coexist without interference.
-
-### Config preview sequence
-
-1. Preview binary loads `settings.json` and builds a realistic mock atlas using the real widget rendering pipeline.
-2. Preview creates `ShmProducer` on the config-preview segment, writes layout + atlas, bumps heartbeat.
-3. Preview opens `ShmConsumer` on the same segment and enters the normal render loop.
-4. Producer stays alive (in-process) for the window lifetime; SHM is released on exit.
+Saved-config previewing now uses the preview binary's `--standalone --config <path>`
+or `--headless --output <path> --config <path>` modes instead of a second SHM
+segment.
 
 ## Invariants & edge cases
 
@@ -85,4 +79,4 @@ The config-preview segment uses the same protocol (v3) and layout format. It is 
 - **Producer restart**: mapping contents may be reset on producer start; consumers must tolerate sudden resets.
 - **Heartbeat semantics**: heartbeat is a liveness signal only; it is not a timestamp.
 - **Consumer heartbeat**: the OpenXR layer writes `consumer_heartbeat` each frame. The producer detects consumer death by tracking changes — if no change is observed for 5 seconds, the consumer is considered dead. This is surfaced in the System Health UI as "VR Overlay: connected / disconnected".
-- **Config preview isolation**: the config-preview segment is independent of the live segment; running both simultaneously is safe.
+- **Standalone preview isolation**: config-driven standalone or headless previewing does not touch the live SHM segment.

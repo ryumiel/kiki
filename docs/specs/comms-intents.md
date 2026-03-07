@@ -16,14 +16,14 @@ This file is the stable entry point for comms intent documentation. The previous
 - Index: [comms-intents/README.md](comms-intents/README.md)
 - ATC and Carrier intents: [comms-intents/atc-and-carrier.md](comms-intents/atc-and-carrier.md)
 - AWACS and Tanker intents: [comms-intents/awacs-and-tanker.md](comms-intents/awacs-and-tanker.md)
-- Flight, Ground Crew, and Jester intents: [comms-intents/flight-ground-jester.md](comms-intents/flight-ground-jester.md)
+- Flight, Ground Crew, Jester, and JTAC intents: [comms-intents/flight-ground-jester-jtac.md](comms-intents/flight-ground-jester-jtac.md)
 - Checklist specs: [comms-intents/checklists.md](comms-intents/checklists.md)
 
 ## Legacy deep reference
 
 The original long-form spec is preserved at:
 
-- [_legacy-comms-intents-full.md](_legacy-comms-intents-full.md)
+- [../archive/legacy-comms-intents-full.md](../archive/legacy-comms-intents-full.md)
 
 Use the legacy document when you need historical draft wording, old scoring examples, or prior appendix sections.
 

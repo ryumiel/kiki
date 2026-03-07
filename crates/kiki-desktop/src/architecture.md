@@ -83,7 +83,7 @@ single source of truth — consult it when modifying initialization order.
 
 ## Runtime Wiring Stages (Canonical)
 
-Source of truth for canonical stage labels: `src/ui-desktop/wiring.rs`.
+Source of truth for canonical stage labels: `wiring.rs`.
 
 | Stage Label | Owner Boundary |
 |---|---|

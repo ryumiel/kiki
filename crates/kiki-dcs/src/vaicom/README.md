@@ -60,7 +60,7 @@ specific execution layer used by the CLI and the runtime tool bridge.
 | [VAICOM & DCS Integration Knowledge](../../../../docs/knowledge/vaicom-and-dcs.md) | Practical integration pitfalls and field-proven notes |
 | [Jester RIO Knowledge](../../../../docs/knowledge/jester-rio.md) | Jester execution details, menu behavior, and matching heuristics |
 | [VAICOM Debugging Case Studies](../../../../docs/knowledge/vaicom-debugging-case-studies.md) | Debugging investigations and protocol failure patterns |
-| [Jester Deep Integration](../../../../docs/design/jester-deep-integration.md) | Active Jester follow-up design work that still shapes implementation |
+| [Archived Jester deep-integration history](../../../../docs/archive/jester-deep-integration.md) | Historical design and rollout record preserved after the module-local Jester docs became canonical |
 | [VAICOM Integration Report](../../../../docs/archive/vaicom-integration-report.md) | Historical implementation report kept for reference |
 
 ## Key Constraints

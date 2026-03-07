@@ -1,4 +1,4 @@
-# Flight, Ground Crew, and Jester Intents
+# Flight, Ground Crew, Jester, and JTAC Intents
 
 > Status: active
 > Scope: non-ATC comm intent families
@@ -17,4 +17,4 @@
 
 ## Legacy detail
 
-- Previous long-form examples and historical rationale: [../_legacy-comms-intents-full.md](../_legacy-comms-intents-full.md)
+- Previous long-form examples and historical rationale: [../../archive/legacy-comms-intents-full.md](../../archive/legacy-comms-intents-full.md)

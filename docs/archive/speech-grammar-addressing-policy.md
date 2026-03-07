@@ -1,5 +1,9 @@
 # Speech Grammar Addressing Policy (Vosk)
 
+Archived proposal retained after recipient-addressing rules became part of the
+active speech module documentation in
+[../../crates/kiki-speech/architecture.md](../../crates/kiki-speech/architecture.md).
+
 ## Summary
 
 This document proposes a data-driven way to control **how users address recipients** in Vosk grammars (radio + ICS), without relying on recipient class names being speakable.

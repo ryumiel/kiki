@@ -55,11 +55,11 @@ impl Default for SystemConfig {
     fn default() -> Self {
         let mut require_confirmation = HashMap::new();
         require_confirmation.insert("SYS.RESET_SEAT_POSITION".to_string(), true);
-        require_confirmation.insert("SYS.TOGGLE_OVERLAY".to_string(), false);
+    require_confirmation.insert("SYS.TOGGLE_PERF_OVERLAY".to_string(), false);
 
         let mut cooldowns = HashMap::new();
         cooldowns.insert("SYS.RESET_SEAT_POSITION".to_string(), Duration::from_secs(5));
-        cooldowns.insert("SYS.TOGGLE_OVERLAY".to_string(), Duration::from_secs(1));
+    cooldowns.insert("SYS.TOGGLE_PERF_OVERLAY".to_string(), Duration::from_secs(1));
 
         let mut key_bindings = HashMap::new();
         key_bindings.insert("SYS.RESET_SEAT_POSITION".to_string(), KeySequence::single(VK_F12));
@@ -91,7 +91,7 @@ impl ToolBridge {
 
         match intent {
             "SYS.RESET_SEAT_POSITION" => self.reset_seat_position(),
-            "SYS.TOGGLE_OVERLAY" => self.toggle_overlay(),
+          "SYS.TOGGLE_PERF_OVERLAY" => self.toggle_overlay(),
             _ => ToolResponse::blocked("INTENT_NOT_ALLOWLISTED", "Unknown system action"),
         }
     }
@@ -120,7 +120,7 @@ export const SYSTEM_INTENTS = [
     confirmation_prompt: "Reset seat position?"
   },
   {
-    id: "SYS.TOGGLE_OVERLAY",
+    id: "SYS.TOGGLE_PERF_OVERLAY",
     patterns: [
       /(hide|show|toggle)\s*(the\s*)?overlay/i,
       /overlay\s*(on|off)/i,
@@ -134,7 +134,7 @@ export const SYSTEM_INTENTS = [
 ## Platform Notes
 
 - `SYS.RESET_SEAT_POSITION` currently maps to a Windows keypress path.
-- `SYS.TOGGLE_OVERLAY` currently maps to overlay IPC.
+- `SYS.TOGGLE_PERF_OVERLAY` currently maps to overlay IPC.
 - The implementation remains intentionally narrow so `SYS.*` does not become a general-purpose automation channel.
 
 ## Dependencies

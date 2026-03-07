@@ -1,7 +1,8 @@
 # Startup Vosk Health Check + Error UX Path — Design Plan (v3.1)
 
 **Date:** 2026-03-01
-**Status:** Implemented (Phase 1) · Phase 2 not started
+**Status:** Archived design record. The speech health gate is implemented and
+documented in [../../crates/kiki-speech/architecture.md](../../crates/kiki-speech/architecture.md).
 **Scope:** `crates/kiki-core/src/speech/`, `crates/kiki-desktop/src/wiring.rs`, `crates/kiki-desktop/src/ptt/event_loop.rs`, `crates/kiki-desktop/src/ux_events.rs`, `crates/kiki-desktop/src/commands/status.rs`, `desktop/src/`
 **Prerequisite:** [Speech Module Architecture](../../crates/kiki-speech/architecture.md)
 

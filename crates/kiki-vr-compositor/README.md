@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`kiki-vr-compositor` is a standalone Rust library for producing VR overlay visuals (subtitles, comm cards, checklists) as a bitmap atlas and publishing the latest atlas + layout via Windows named shared memory for consumption by a VR renderer (planned: OpenXR API layer).
+`kiki-vr-compositor` is a standalone Rust library for producing VR overlay visuals (subtitles, comm cards, checklists) as a bitmap atlas and publishing the latest atlas + layout via Windows named shared memory for consumption by a VR renderer (the current consumer is `openxr-layer/`).
 
 This crate is intentionally **standalone** and does not depend on `kiki-core`. The desktop app hosts the bridge that maps `OverlayPayload` into `kiki-vr-compositor` widget types.
 
@@ -45,8 +45,7 @@ cargo run -p kiki-vr-compositor --bin preview
 cargo run -p kiki-vr-compositor --bin preview -- --standalone
 
 # Preview saved VR overlay config with realistic mock content
-# Writes to a separate SHM segment (Local\KikiVROverlayConfigPreview)
-cargo run -p kiki-vr-compositor --bin preview -- --config-preview --config path/to/settings.json
+cargo run -p kiki-vr-compositor --bin preview -- --standalone --config path/to/settings.json
 ```
 
 ## Integration (Launcher via kiki-vr)

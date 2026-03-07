@@ -22,7 +22,7 @@ Windows named shared memory (Local\KikiVROverlay)
 Consumers
   ├─ Preview binary (default SHM mode)
   │    - reads pre-computed layout + atlas from ShmConsumer
-  └─ VR renderer (planned: OpenXR API layer)
+  └─ VR renderer (`openxr-layer/`)
        - reads latest published atlas + layout
        - submits quads to the VR runtime
 ```
@@ -31,7 +31,7 @@ The Preview binary supports three modes:
 
 - **SHM consumer** (default): reads live data from `Local\KikiVROverlay` published by VrBridge.
 - **Standalone** (`--standalone`): builds a local atlas with sample data, no SHM dependency.
-- **Config preview** (`--config-preview --config <path>`): loads saved `settings.json`, renders realistic mock content using the real widget pipeline (DirectWrite/Direct2D), writes to a separate SHM segment (`Local\KikiVROverlayConfigPreview`), then consumes it in the same process. The producer is kept alive for the window lifetime. This mode never conflicts with a live VrBridge session.
+- **Configured standalone/headless render** (`--config <path>` with `--standalone` or `--headless`): loads saved `settings.json`, renders realistic mock content using the real widget pipeline, and either shows the local preview or writes a PNG when used with `--headless --output <path>`.
 
 ## Shared Memory Protocol
 

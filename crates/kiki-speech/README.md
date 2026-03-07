@@ -71,8 +71,10 @@ The module implements a layered architecture:
 5. **Resolution**: `RecipientResolver` maps tokens to `RecipientClass`; `CommandParser` extracts command structure.
 6. **Fallback**: On failure or uncertainty, buffered 24 kHz audio is forwarded to the Agent Service.
 
-See [architecture.md](./architecture.md) for detailed data flow and thread models.
-For structured command design details, see [docs/design/structured-commands.md](../../docs/design/structured-commands.md).
+See [architecture.md](./architecture.md) for detailed data flow, thread models,
+recipient-addressing rules, structured command handling, and the implemented
+speech health gate. Historical design plans now live under
+[docs/archive/README.md](../../docs/archive/README.md).
 
 ## Sub-modules
 
@@ -113,8 +115,8 @@ For Vosk vocabulary constraints, OOV workarounds, phonetic substitutes, ICAO num
 
 - **Architecture**: [Speech Architecture](./architecture.md)
 - **Recognizer Deep Dive**: [Vosk Intent Recognizer](./vosk-intent-recognizer.md)
-- **Health Check Design**: [docs/design/vosk-health-check.md](../../docs/design/vosk-health-check.md)
-- **Structured Commands Design**: [docs/design/structured-commands.md](../../docs/design/structured-commands.md)
+- **Recipient addressing, structured parsing, and health gate**: [Speech Architecture](./architecture.md)
+- **Vosk vocabulary and grammar authoring**: [Intent Definitions README](../../intent_definitions/README.md)
 - **Intent Definitions**: `intent_definitions/` (JSON source for grammars)
 - **Contracts**: [Intent Definition Schema](../../contracts/intent-definition.schema.json)
 - **Parent Module**: [Core Module](../kiki-core/src/README.md)

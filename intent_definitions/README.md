@@ -121,5 +121,5 @@ All numbers in phrases **must be written as words, never as digits**. Vosk canno
 ## Related
 
 - **Speech Module**: [kiki-speech/README.md](../crates/kiki-speech/README.md)
-- **Structured Commands Design**: [docs/design/structured-commands.md](../docs/design/structured-commands.md)
+- **Structured command and addressing behavior**: [crates/kiki-speech/architecture.md](../crates/kiki-speech/architecture.md)
 - **Intent Definition Schema**: [contracts/intent-definition.schema.json](../contracts/intent-definition.schema.json)

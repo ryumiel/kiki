@@ -15,10 +15,7 @@ Kiki-authored external-system integration notes are indexed from
 
 The system follows a **Library + wrappers architecture** with a separate AI orchestration service:
 
-1. **Unified Core Library** (`crates/`) - Authoritative local logic handling DCS telemetry, context management, rule evaluation, and tool execution.
-   - Wrapped by **Kiki App** (Tauri GUI in `crates/kiki-desktop/src/`).
-   - Wrapped by **Headless CLI** (binary in `crates/kiki-tools/src/cli/`).
-   - Wrapped by **Headless Runtime** (`crates/kiki-headless/`) — full flight assistant without desktop UI.
+1. **Unified Core Library** (`crates/`) - Authoritative local logic handling DCS telemetry, context management, rule evaluation, and tool execution. It is wrapped by the Tauri app in `crates/kiki-desktop/src/`, the runtime-backed CLI and ops tools in `crates/kiki-tools/src/cli/main.rs` and `crates/kiki-tools/src/bin/`, and the headless runtime in `crates/kiki-headless/`.
 2. **Platform Services** (`crates/kiki-runtime/`) - Runtime services (audio, PTT, speech wiring, bridge, settings, supervisor) extracted from the launcher. Compiles without Tauri. Used by both the launcher and headless binary.
 3. **Agent Service** (`rio/`) - Node/TypeScript service handling voice agent, intent recognition, and AI orchestration.
 
@@ -28,29 +25,25 @@ On Windows, the `kiki-vr` crate provides a Send+Sync `VrOverlayHandle` that mana
 
 | Crate | Role | Key Dependencies |
 |-------|------|-----------------|
-| `kiki-core` (lib), `kiki-cli` (bin) | Domain logic, context, rules, speech recognition, CLI | None from platform layer |
+| `kiki-core` | Domain logic, context snapshots, rules, contracts, intent catalog | None from platform layer |
 | `kiki-runtime` | Runtime services: audio, PTT, bridge, settings, wiring | `kiki-core`, `kiki-vr` (Windows) |
 | `kiki-desktop` (Tauri) | Desktop GUI shell, Tauri command wrappers | `kiki-runtime`, `kiki-core` |
 | `kiki-headless` | Headless binary — full runtime without desktop UI | `kiki-runtime`, `kiki-core` |
 | `kiki-vr` | VR overlay handle, bridge, settings, profiles | `kiki-vr-compositor` |
 | `kiki-vr-compositor` | Atlas rendering, zone layout, shared memory | None |
-| `kiki-tools` | CLI tools (VAICOM patcher, DCS backup) | `kiki-core` |
+| `kiki-tools` | `kiki-cli` plus VAICOM and DCS operational CLIs | `kiki-runtime`, `kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api` |
 
 ### Crate Dependency Graph
 
 ```
-kiki-core (lib) / kiki-cli (bin)   kiki-vr        kiki-vr-compositor    kiki-tools
-        ^           ^                  ^                  ^
-        |           |                  |                  |
-        |           +---+--------------+------------------+
-        |               |
-        |        kiki-runtime
-        |           ^          ^
-        |           |          |
-        |      kiki-desktop    kiki-headless
-        |      (Tauri)         (headless binary)
-        |
-        +--- kiki-cli binary stays here (no kiki-runtime dep)
+kiki-tools (kiki-cli, ops CLIs) --> kiki-runtime --> kiki-core
+kiki-headless --------------------^
+kiki-desktop ---------------------^
+
+kiki-runtime --> kiki-vr (Windows) --> kiki-vr-compositor
+
+kiki-tools also depends on kiki-dcs, kiki-api, and kiki-speech for its
+non-desktop operational commands.
 ```
 
 Key invariant: `kiki-core` never depends on `kiki-runtime`. See [ADR-005](../adr/adr-005-headless-core-mode.md) for rationale.
@@ -240,8 +233,8 @@ Key design decisions:
 - **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the speech actor; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
 - **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The launcher never imports backend types directly — this eliminates the layer violation.
 - **SpeechHandle actor** (`speech/actor.rs`): Owns live PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.
-- **Authoritative timeout terminal signaling** (`speech/actor.rs` → `ui-desktop/ptt/event_loop.rs`): When session timeout auto-finalizes, the actor publishes a terminal timeout event (`session_id`, cause, in-process monotonic timestamp). The PTT loop consumes this as the authoritative boundary for immediate timeout overlay/SFX feedback and exactly-once timeout classification.
-- **Configurable speech session timeout** (`ui-desktop/settings.rs`, `ui-desktop/wiring.rs`): Session timeout is settings-backed (`speech_session_timeout_secs`) with default `20`, min `5`, max `120`, applied during `SpeechHandle` construction.
+- **Authoritative timeout terminal signaling** (`crates/kiki-speech/src/actor.rs` → `crates/kiki-runtime/src/ptt/event_loop.rs`): When session timeout auto-finalizes, the actor publishes a terminal timeout event (`session_id`, cause, in-process monotonic timestamp). The PTT loop consumes this as the authoritative boundary for immediate timeout overlay/SFX feedback and exactly-once timeout classification.
+- **Configurable speech session timeout** (`crates/kiki-runtime/src/settings.rs`, `crates/kiki-runtime/src/wiring.rs`): Session timeout is settings-backed (`speech_session_timeout_secs`) with default `20`, min `5`, max `120`, applied during `SpeechHandle` construction.
 - **Dynamic radio session grammar** (`speech/radio_session.rs`): For radio contexts, core builds per-session structured grammar variants (`<message>`, `<recipient> <message>`, `<recipient> <sender> <message>`) and starts recognition via structured session API. The `build_radio_session_start_config()` orchestrator is decomposed into private helpers (`build_recipient_prefixes`, `build_sender_prefixes`, `build_class_grammar_phrases`, `build_require_explicit_recipient`). All addressing policy evaluation (template resolution, explicit-recipient requirements, sender-prefix filtering) is delegated to methods on `AddressingPolicy` in `speech/addressing_policy.rs` — `radio_session.rs` never pattern-matches on policy fields directly.
 - **Numbered callsign normalization** (`speech/callsign.rs`): Callsign parsing is centralized into `base_token + numeric_suffix` with shared helpers for grammar expansion and parser suffix consumption. ICAO/plain variants (for example, `tree/three`, `fife/five`, `niner/nine`) are normalized consistently. **Canonical suffix format**: Suffix comparisons use digits-only canonicalization so DCS variants like `uzi21`, `uzi 21`, and `uzi 2-1` match. **Risk note**: This intentionally treats `"2-1"` and `"21"` as equivalent; execution uses `payload.recipient` (real on-frequency callsign). See [.context/callsign-numbered-prefix-normalization.md](../../.context/callsign-numbered-prefix-normalization.md).
 - **Grammar/parser split for prefixes** (`speech/radio_session.rs`): Grammar prefixes include bounded numbered variants derived from the current radio context; parser-known prefixes remain base tokens and resolver tokens to avoid over-broad parsing.
@@ -255,7 +248,7 @@ Key design decisions:
 Implementation note:
 - Numbered recipient/sender forms such as `arco one one` and `colt one` are supported in dynamic radio sessions. See [.context/callsign-numbered-prefix-normalization.md](../../.context/callsign-numbered-prefix-normalization.md) for normalization and disambiguation details.
 
-For universal mode details, see [Structured Commands](../design/structured-commands.md).
+For universal-mode details, see [Speech Module Architecture](../../crates/kiki-speech/architecture.md).
 
 ## VR Overlay Pipeline
 

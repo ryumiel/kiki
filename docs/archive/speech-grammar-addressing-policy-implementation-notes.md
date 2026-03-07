@@ -1,5 +1,8 @@
 # Speech Grammar Addressing Policy — Implementation Notes
 
+Archived migration note retained after the `routing_category`, `GroundCrew`,
+and `Jester` changes landed in code and active speech module docs.
+
 This document complements the policy in `speech-grammar-addressing-policy.md`.
 It captures codebase-alignment details, migration steps, and known mismatches
 between the current repository state and the desired policy.

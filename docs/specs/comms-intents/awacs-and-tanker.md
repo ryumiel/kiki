@@ -17,4 +17,4 @@
 
 ## Legacy detail
 
-- Previous long-form phrase examples and rubrics: [../_legacy-comms-intents-full.md](../_legacy-comms-intents-full.md)
+- Previous long-form phrase examples and rubrics: [../../archive/legacy-comms-intents-full.md](../../archive/legacy-comms-intents-full.md)

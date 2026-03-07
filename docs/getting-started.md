@@ -84,7 +84,7 @@ Ensure these ports are available and not blocked by firewall.
 ### Configuration
 1. Install VAICOM PRO in DCS
 2. Launch DCS World
-3. Launch Kiki Core and Agent Service
+3. Launch `kiki-cli`, `kiki-headless`, or the desktop runtime alongside the Agent Service
 4. Kiki will automatically connect to VAICOM
 
 For detailed integration information, see [crates/kiki-dcs/src/vaicom/README.md](../crates/kiki-dcs/src/vaicom/README.md).
@@ -113,7 +113,7 @@ cd ../desktop
 npm install
 ```
 
-### 3. Build the Core
+### 3. Build the Rust Workspace
 
 ```bash
 # Windows: Works from any terminal (uses rust-lld linker)
@@ -246,7 +246,7 @@ KIKI_DATA_DIR=/mnt/data/kiki cargo run --bin kiki-cli
 
 Start all three services in separate terminals:
 
-### Terminal 1: Core Service (CLI)
+### Terminal 1: Runtime-backed CLI (`kiki-cli`)
 
 ```bash
 cargo run --bin kiki-cli
@@ -341,7 +341,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
 ```
 
 **Linux/Manual:**
-Start the Agent Service in one terminal (`cd rio && npm run dev`) and the Core in another (`cargo run --bin kiki-cli`). Look for:
+Start the Agent Service in one terminal (`cd rio && npm run dev`) and `kiki-cli` in another (`cargo run --bin kiki-cli`). Look for:
 - Agent: `[INFO] Connected to core`
 - Core: `[INFO] Agent connection established`
 
@@ -391,7 +391,7 @@ With xAI configured, try these voice commands:
 **Symptom:** "Connection refused" errors
 
 **Checklist:**
-1. Is core running and listening on port 7200?
+1. Is `kiki-cli`, `kiki-headless`, or the desktop runtime running and listening on port 7200?
 2. Check firewall rules for localhost WebSocket
 3. Try: `curl http://127.0.0.1:7201/health`
 
@@ -452,18 +452,13 @@ npm run validate:contracts
 ```
 kiki/
 ├── crates/
-│   ├── kiki-core/      # Domain logic (lib) and kiki-cli binary
-│   │   └── src/
-│   │       ├── core/           # Domain logic
-│   │       ├── api/            # HTTP/WS servers
-│   │       ├── adapters/       # External integrations (kiki-dcs)
-│   │       ├── cli/            # kiki-cli entry point
-│   │       └── ui-desktop/     # Tauri GUI shell (kiki-desktop)
-│   ├── kiki-runtime/   # Runtime services (audio, PTT, bridge, settings, wiring)
-│   ├── kiki-headless/  # Headless binary (full runtime without Tauri)
-│   ├── kiki-vr/        # VR overlay runtime (Windows)
-│   ├── kiki-vr-compositor/ # VR atlas rendering and layout
-│   └── kiki-tools/     # CLI tools (VAICOM patcher, DCS backup)
+│   ├── kiki-core/            # Domain logic, contracts, rules, intent catalog
+│   ├── kiki-runtime/         # Runtime services (audio, PTT, bridge, settings, wiring)
+│   ├── kiki-desktop/         # Desktop backend / Tauri shell wiring
+│   ├── kiki-headless/        # Headless binary (full runtime without Tauri)
+│   ├── kiki-vr/              # VR overlay runtime bridge (Windows)
+│   ├── kiki-vr-compositor/   # VR atlas rendering and shared-memory producer
+│   └── kiki-tools/           # `kiki-cli` plus VAICOM and DCS operational CLIs
 ├── rio/                # Node/TypeScript agent service
 ├── desktop/            # Tauri frontend and build config
 ├── contracts/          # JSON schemas and contracts

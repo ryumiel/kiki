@@ -1,13 +1,17 @@
 # Jester Deep Integration: Architecture & Roadmap
 
-Living architecture document for Jester (F-14 AI RIO) voice control integration via VAICOM PRO.
+Archived design and rollout record for Jester (F-14 AI RIO) voice control
+integration via VAICOM PRO. Current canonical ownership lives in
+[../../crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md)
+and
+[../../crates/kiki-dcs/src/vaicom/jester/architecture.md](../../crates/kiki-dcs/src/vaicom/jester/architecture.md).
 
 **Last updated**: 2026-02-26
 **Status**: Catalog-driven Jester voice control is implemented end-to-end. Next: expand direct-command coverage (discover `command_defs.lua` IDs) and refresh this document to match current code.
 
-This remains an active design note. Some completed sections preserve historical
-implementation detail from before the current crate layout; use the current
-links in this repo's navigation docs when jumping from this file into code.
+This file is historical. Some completed sections preserve implementation detail
+from before the current crate layout; use the current module-local docs when
+jumping from this file into code.
 
 ---
 
@@ -716,7 +720,7 @@ Root Menu (Options 1-8)
    - `VAICOM/RIO/Atoms.cs` -- Direct command IDs
    - `VAICOM/Server/ServerStateUpdate.cs` -- Chunk 10 RIO state
 3. **Jester SET Commands**: <https://forum.dcs.world/topic/311033-jester-set-commands-full-list/>
-4. **VAICOM Integration Report**: [../archive/vaicom-integration-report.md](../archive/vaicom-integration-report.md)
+4. **VAICOM Integration Report**: [vaicom-integration-report.md](vaicom-integration-report.md)
 5. **VAICOM <-> DCS UDP**: [../ipc/vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md)
 6. **Intent Definition Schema**: [contracts/intent-definition.schema.json](../../contracts/intent-definition.schema.json)
 

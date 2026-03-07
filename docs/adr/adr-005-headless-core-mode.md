@@ -5,7 +5,11 @@
 
 ## Decision
 
-Extract runtime services (audio, PTT, speech pipeline, bridge, settings, supervisor, wiring) from the `desktop` crate into a new `kiki-runtime` crate with feature-gated hardware dependencies. A new `kiki-headless` crate provides the headless binary, depending on `kiki-runtime` and `kiki-core` (lib). The existing CLI binary in `kiki-core` remains unchanged with no new dependencies.
+Extract runtime services (audio, PTT, speech pipeline, bridge, settings, supervisor, wiring) from the `desktop` crate into a new `kiki-runtime` crate with feature-gated hardware dependencies. A new `kiki-headless` crate provides the headless binary, depending on `kiki-runtime` and `kiki-core` (lib).
+
+Implementation note (2026-03-07): `kiki-cli` later moved into `kiki-tools`, but
+the core invariant from this ADR still stands: `kiki-core` never depends on
+`kiki-runtime`.
 
 ## Drivers
 
@@ -28,8 +32,8 @@ kiki-core (lib+bin)   kiki-vr        kiki-vr-compositor    kiki-tools
         |      desktop     kiki-headless (NEW)
         |      (Tauri)     (headless binary)
         |
-        +--- CLI binary stays here (no kiki-runtime dep)
-             (kiki-core status/doctor/trace/etc.)
+           +--- higher-level wrappers and CLIs depend on runtime; `kiki-core`
+                   remains below the runtime layer
 ```
 
 **Key invariant:** `kiki-core` (both lib and bin) NEVER depends on `kiki-runtime`. The dependency arrow is strictly downward.
