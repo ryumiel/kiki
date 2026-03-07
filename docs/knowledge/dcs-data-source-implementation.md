@@ -7,9 +7,9 @@
 
 ## Overview
 
-This document defines the implementation strategy for the DCS data source integration, building upon the accepted source-selection policy in [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md). It addresses the technical requirements for multi-source reconciliation, unit normalization, and cold-dark detection to provide a robust world model for the Agent Service.
+This supporting implementation note defines the DCS data source integration strategy, building upon the accepted source-selection policy in [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md). It addresses the technical requirements for multi-source reconciliation, unit normalization, and cold-dark detection to provide a robust world model for the Agent Service.
 
-Unlike [unified-dcs-data-plane.md](unified-dcs-data-plane.md), which owns the stable publication boundary and state-plane contract, this companion document stays focused on source-merge behavior, section ownership, and implementation-facing reconciliation details.
+Unlike [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md), which owns the stable publication boundary and state-plane contract, this companion document stays focused on source-merge behavior, section ownership, and implementation-facing reconciliation details.
 
 ## Semantic Layer Taxonomy
 
@@ -140,7 +140,7 @@ cd rio && npm test    # Agent Service tests
 cd rio && npm run validate:contracts  # Schema validation
 ```
 
-- [unified-dcs-data-plane.md](unified-dcs-data-plane.md)
-- [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md)
+- [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md)
+- [../arch/dcs-bios-catalog-and-subscriptions.md](../arch/dcs-bios-catalog-and-subscriptions.md)
 - [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md)
 - [dcs-data-source-investigation-appendix.md](dcs-data-source-investigation-appendix.md)

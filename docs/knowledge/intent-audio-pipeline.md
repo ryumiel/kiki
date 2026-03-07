@@ -5,6 +5,8 @@
 **Scope:** `crates/kiki-core/src/speech/`, `crates/kiki-core/src/intents/`, `crates/kiki-desktop/src/ptt/`, `crates/kiki-desktop/src/audio/`, `crates/kiki-desktop/src/wiring.rs`, `rio/src/` (audio/voice paths)
 **Codebase footprint:** ~49 files in scope (line counts are intentionally omitted here because they drift quickly)
 
+This review is supporting analysis for the speech and audio stack. The canonical cross-module architecture remains in [../arch/overview.md](../arch/overview.md).
+
 ---
 
 ## 1. Architecture Overview

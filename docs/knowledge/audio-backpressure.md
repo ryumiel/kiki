@@ -5,6 +5,11 @@ pipeline, covering all branch points from the CPAL callback to the Vosk
 recognizer. It serves as the prerequisite gate for the dual-resampling
 optimization (Step 7) that adds a direct device-to-16 kHz path for Vosk.
 
+It is a supporting failure-mode analysis for the speech and audio stack rather
+than the canonical cross-module architecture. See [../arch/overview.md](../arch/overview.md)
+for the system topology and [intent-audio-pipeline.md](intent-audio-pipeline.md)
+for the broader pipeline review.
+
 ## Pipeline Topology (Post-Step-7)
 
 ```text

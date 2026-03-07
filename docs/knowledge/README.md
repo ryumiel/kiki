@@ -27,6 +27,11 @@ repo-authored analysis with external reference snapshots.
 | [VAICOM Debugging Case Studies](vaicom-debugging-case-studies.md) | Protocol debugging investigations, relay-chain failures, and diagnostic patterns |
 | [Jester RIO](jester-rio.md) | Jester command sequences, intent matching, state awareness, AIRIO integration |
 | [Launcher, Settings & Toolchain](launcher-and-toolchain.md) | Desktop launcher/runtime behavior, settings flow, app data dirs, toolchain constraints, CI caching, doc validation |
+| [DCS Data Source Investigation](dcs-data-source-investigation-appendix.md) | Field-level source-selection evidence and supporting analysis behind ADR-008 |
+| [DCS Data Source Implementation](dcs-data-source-implementation.md) | Implementation-facing source-merge behavior, section ownership, and rollout notes |
+| [Intent Routing & Radio Gating Appendix](intent-routing-and-radio-gating-appendix.md) | Detailed validation model and blocked-reason contract behind ADR-007 |
+| [Intent Recognition & Audio Pipeline Review](intent-audio-pipeline.md) | Speech and audio pipeline review covering boundaries, testability, and risks |
+| [Audio Pipeline Backpressure Model](audio-backpressure.md) | Failure propagation and buffering analysis for the dual-rate speech pipeline |
 
 ## Canonical references
 
