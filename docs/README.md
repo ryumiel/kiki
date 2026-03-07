@@ -27,7 +27,7 @@ This folder holds durable repository documentation. Start with [AGENTS.md](../AG
 ## Supporting Docs
 
 - [design/](design/) — feature design docs and implementation notes
-- [knowledge/COMMON.md](knowledge/COMMON.md) — battle-tested domain knowledge and pitfalls
+- [knowledge/README.md](knowledge/README.md) — battle-tested domain knowledge and pitfalls
 - [vaicom/README.md](vaicom/README.md) — VAICOM integration entry point
 - [archive/README.md](archive/README.md) — historical planning and superseded docs
 - [launcher/README.md](launcher/README.md) — desktop-shell-specific guidance

@@ -1,6 +1,6 @@
 # Initial Gardening Inventory
 
-**Status:** Initial pass completed for root navigation and canonical doc buckets on 2026-03-07. Follow-up filename normalization, runtime breadcrumb updates, durable-decision promotions, initial `.context` cleanup, the first design-to-architecture promotions, the borderline `.context` review, and the first major-module breadcrumb coverage pass under `crates/` were also applied on 2026-03-07.
+**Status:** Initial pass completed for root navigation and canonical doc buckets on 2026-03-07. Follow-up filename normalization, runtime breadcrumb updates, durable-decision promotions, initial `.context` cleanup, the first design-to-architecture promotions, the borderline `.context` review, and the first major-module breadcrumb coverage pass under `crates/` were also applied on 2026-03-07. A narrow AFDS 5.12 follow-up on 2026-03-07 kept `crates/kiki-api` and `crates/kiki-tools` at README-only crate breadcrumbs, with crate-level architecture and tests docs still deferred. A supporting-doc follow-up on 2026-03-07 renamed the knowledge hub to `docs/knowledge/README.md` and recorded file-level keep versus deferred-refresh decisions across the knowledge bucket.
 
 **Purpose:** Capture the target structure, the first round of document classification, and the cleanup that is intentionally deferred after the initial AFDS migration pass.
 
@@ -39,7 +39,12 @@
 | `docs/design/persistent-core-loop.md` | Runtime loop sketch mixing stable architecture with implementation plan | Merge | `docs/arch/overview.md` | Persistent runtime lifecycle now lives in the canonical overview; stale implementation-step content was removed from the active design set. |
 | `docs/design/unified-dcs-data-plane.md` | Stable source-reconciliation and state-publication architecture | Move | `docs/arch/unified-dcs-data-plane.md` | Promoted because it defines durable system shape, publication surfaces, and reconciliation invariants rather than feature-local implementation detail. |
 | `docs/design/agent-context-frames.md` | Agent-facing slice of the Core state boundary | Merge | `docs/arch/agent-service-boundary.md` | Agent state-consumption rules now live with the canonical Core-versus-Agent boundary doc. |
-| `docs/knowledge/` | Supporting knowledge base | Keep | `docs/knowledge/` | Audit found the current files are supporting references, not immediate promotion candidates. |
+| `docs/knowledge/README.md` | Supporting knowledge hub | Rename + keep | `docs/knowledge/README.md` | Renamed from `COMMON.md` so the folder has a conventional entry doc while remaining a supporting-reference bucket rather than a canonical source of truth. |
+| `docs/knowledge/audio-and-ptt.md` | Audio and PTT implementation learnings | Keep | in place | Keep as a supporting reference for mixer, binary audio, and PTT race-condition pitfalls; canonical ownership remains in `docs/arch/`, `docs/ipc/`, and `docs/design/`. |
+| `docs/knowledge/jester-rio.md` | Jester execution and routing learnings | Keep | in place | Keep as a supporting reference for device-ID routing, wheel sequences, and matcher heuristics; durable intent-routing policy remains in `docs/adr/adr-007-intent-routing-radio-gating.md` and `docs/vaicom/`. |
+| `docs/knowledge/launcher-and-toolchain.md` | Desktop shell, settings, and toolchain learnings | Keep + defer split | in place | Still useful, but broad enough to justify a later targeted split or refresh against the current `crates/kiki-desktop/`, `desktop/`, and `rio/` layout instead of a noisy rewrite in this pass. |
+| `docs/knowledge/vaicom-and-dcs.md` | VAICOM, DCS-BIOS, and Lua integration learnings | Keep + defer refresh | in place | Keep as a supporting reference for field-proven integration pitfalls, but several inline code paths and legacy names still reflect pre-crate layout and should be refreshed in a later targeted pass. |
+| `docs/knowledge/vr-system.md` | VR overlay implementation learnings | Keep + defer refresh | in place | Keep as a supporting reference for SHM, atlas, preview, and OpenXR failure modes, with a later refresh reserved for stale frontend path references. |
 | `.context/` | Focused deep dives | Keep | `.context/` | README now lists only narrow deep dives; shallow checklist and grading summaries were merged into `docs/specs/`, and the speech latency note was tightened and renamed. |
 | `.context/checklist-state-machine.md` | Shallow checklist summary overlapping active specs | Merge + delete | `docs/specs/comms-intents/checklists.md` | Kept only stable checklist behavior boundaries and removed stale prose duplication. |
 | `.context/voice-grading.md` | Shallow grading summary overlapping shared comms conventions | Merge + delete | `docs/specs/comms-intents/README.md` | Moved durable phrasing and grading guidance into the active comms spec set. |
@@ -51,13 +56,18 @@
 | `crates/kiki-runtime/tests/README.md` | Runtime-local verification entry doc | Add and keep | `crates/kiki-runtime/tests/README.md` | Added because runtime tests are split across inline PTT event-loop coverage and feature-sensitive integration tests. |
 | `crates/kiki-vr/architecture.md` | VR runtime wrapper architecture doc | Add and keep | `crates/kiki-vr/architecture.md` | Added because `kiki-vr` isolates `!Send` overlay state behind a dedicated thread and owns local DND and SHM publication behavior. |
 | `crates/kiki-api/README.md` | HTTP and SSE crate entry doc | Add and keep | `crates/kiki-api/README.md` | Added because the reusable API boundary was large enough to justify a crate-level ownership and entry-points doc. |
+| `crates/kiki-api/architecture.md` | Crate-local API flow doc candidate | Defer | not added | The crate README already captures ownership, public surface, runtime dependency, and the key HTTP/SSE constraints; a second local architecture doc would mostly duplicate `docs/arch/unified-dcs-data-plane.md` plus the crate's source layout. |
+| `crates/kiki-api/tests/README.md` | Crate-local test guide candidate | Defer | not added | `cargo test -p kiki-api` already covers the unit-heavy `world_model`, `stream`, `subscriptions`, and `server` coverage plus `tests/stream_integration.rs`, and there are no extra fixtures or env vars that justify a separate test breadcrumb yet. |
 | `crates/kiki-tools/README.md` | Operations-tools crate entry doc | Add and keep | `crates/kiki-tools/README.md` | Added because the crate groups several binaries and deeper submodule docs without a crate-level breadcrumb. |
+| `crates/kiki-tools/architecture.md` | Crate-level toolbox architecture candidate | Defer | not added | The crate is intentionally a collection of divergent CLIs rather than one coherent runtime topology; the crate README plus `src/backup/architecture.md` already cover the only deeper local design that currently crosses the threshold. |
+| `crates/kiki-tools/tests/README.md` | Crate-local test guide candidate | Defer | not added | `cargo test -p kiki-tools` already exercises the scattered unit coverage plus `tests/backup_integration.rs` and `tests/vaicom_live_test.rs` without extra harness setup, so a crate-level test README would mainly restate file names. |
 | `crates/kiki-headless/` | Thin headless binary wrapper | Keep as-is | in place | No new breadcrumb doc yet; the binary stays small and delegates almost entirely to `kiki-runtime::wiring`. |
 | `crates/kiki-elevated-helper/` | Small elevated helper binary | Keep as-is | in place | No new breadcrumb doc yet; the binary remains single-purpose and below the major-module threshold. |
 
 ## Deferred Follow-Up
 
 - Revisit whether a generated secondary index is worth adding later. `MAP.md` remains canonical, and the current recommendation is to defer until a concrete machine-readable consumer exists.
+- Refresh stale inline implementation paths and legacy `Jarvis` references inside `docs/knowledge/` as a separate targeted cleanup, starting with `vaicom-and-dcs.md`, `launcher-and-toolchain.md`, and `vr-system.md`.
 
 ## Validation Used In This Pass
 

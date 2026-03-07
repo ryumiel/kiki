@@ -1,6 +1,6 @@
 # Knowledge Hub
 
-Development knowledge accumulated during Jarvis development. Each topic doc captures key
+Development knowledge accumulated during Kiki development. Each topic doc captures key
 learnings, common pitfalls, and stable patterns confirmed across multiple sessions.
 
 These notes complement the canonical docs in `docs/arch/`, `docs/ipc/`, `docs/adr/`, and `contracts/`. They are supporting references, not the source of truth for architecture, contracts, or accepted decisions.

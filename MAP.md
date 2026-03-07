@@ -60,6 +60,6 @@
 - Where is the docs hub? → [docs/README.md](docs/README.md)
 - Where are focused deep dives for tricky topics? → [.context/README.md](.context/README.md)
 - Where are feature design docs and implementation notes? → [docs/design/](docs/design/)
-- Where is integration knowledge collected? → [docs/knowledge/COMMON.md](docs/knowledge/COMMON.md)
+- Where is integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
 
 
