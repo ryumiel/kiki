@@ -82,7 +82,9 @@ fi
 if [ -n "$HAS_MD" ]; then
   MD_FILES=$(echo "$STAGED_FILES" | grep -E '\.md$')
   if command -v npx >/dev/null 2>&1; then
-    if ! npx --no markdownlint-cli2 --config .markdownlint.json $MD_FILES 2>/dev/null; then
+    # Current npx is npm exec; use an explicit "--" so markdownlint-cli2
+    # receives its own flags instead of npm trying to parse them.
+    if ! npx --yes -- markdownlint-cli2 --config .markdownlint.json $MD_FILES 2>/dev/null; then
       echo "❌ Pre-commit hook failed: Markdown lint errors found"
       VALIDATION_FAILED=1
     fi
