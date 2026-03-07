@@ -14,7 +14,7 @@ AFDS v2 refines AFDS v1 around a few practical lessons:
 - Durable knowledge belongs in the repository, not scattered across chat threads or human memory.
 - Documentation should be structured by responsibility, not convenience.
 - Contracts, architecture boundaries, and quality rules must be mechanically enforceable where possible.
-- Deep context is useful, but only when narrowly scoped.
+- Tricky material still needs to be documented, but it should live in the owning doc rather than in a generic side bucket.
 - If execution plans are managed by an external harness, the repository should document the **boundary and assumptions**, not duplicate live plan state.
 
 AFDS v2 is therefore a **repository legibility standard**, not a task-planning standard.
@@ -87,12 +87,12 @@ Your repository **should** have:
 Your repository **may** have:
 
 - `docs/knowledge/` — repo-authored integration knowledge about external systems the repo does not own; use it for stable quirks, operating notes, and field-proven guidance that do not fit the canonical owned docs
-- `docs/design/` — legacy transitional bucket only if the repo already has one; it is not part of the target steady-state model and new docs should not land here by default
 - `docs/references/` — external/vendor reference material that is useful locally but is not repo-owned truth
 - `README.md` — optional root landing page for first-visit context; helpful but not canonical for navigation or repo truth
-- `/.context/` — tightly scoped deep dives for tricky logic
 - per-module breadcrumb docs — for major modules only
 - `INDEX.json` or similar — only if generated from `MAP.md`
+
+**Legacy note:** AFDS v2 does not define generic `docs/design/`, `docs/archive/`, or `/.context/` buckets. If a repo already has them, treat them as retiring migration leftovers: do not add new entries, and reclassify or delete contents until the buckets disappear.
 
 ---
 
@@ -275,43 +275,9 @@ follows scope.
 
 - a live task tracker
 - a duplicate of external harness plans
+- a storage area for completed phase history or retired planning docs
 
----
-
-### 5.8A `docs/design/` (legacy transitional bucket)
-
-**Purpose:** Describe how to handle repositories that already contain a
-`docs/design/` bucket.
-
-**Use only for:**
-
-- legacy documents pending reclassification during incremental gardening
-- temporary staging during an explicitly bounded cleanup pass when immediate reclassification is impractical
-
-**Must not become:**
-
-- a dumping ground for unrelated notes
-- a live task tracker
-- the default home for new docs
-- a permanent architecture or proposal bucket
-- a duplicate of `docs/arch/`, `docs/specs/`, `docs/adr/`, or `docs/roadmap/`
-- a substitute for module-local docs when the material is tightly owned by one module
-
-**Rule:** AFDS v2 does not require `docs/design/` in the target steady state.
-Put docs where their scope belongs, and keep status inside the document.
-
-- current chosen system-level or cross-module architecture → `docs/arch/`
-- current module-owned subsystem architecture → module-local `architecture.md` or `README.md`
-- intended product or domain behavior → `docs/specs/`
-- accepted durable decision and rationale → `docs/adr/`
-- durable supporting evidence that must travel with the chosen design → merge into `docs/arch/`, `docs/adr/`, or module docs
-- narrow tricky internal topics → `/.context/`
-- repo-authored integration knowledge about external systems the repo does not own → `docs/knowledge/` or module docs
-- milestone-level direction and sequencing → `docs/roadmap/`
-- completed, superseded, or deprecated work with historical value → `docs/archive/`
-
-**Steady state:** If `docs/design/` exists in a repo adopting AFDS v2, it
-should shrink toward zero and be removed rather than become a long-term bucket.
+**Rule:** `docs/roadmap/` stays forward-looking. Once milestone history stops guiding active work, fold any durable conclusion into owned docs and delete the stale standalone plan.
 
 ---
 
@@ -392,9 +358,11 @@ spec, ADR, or contract truth.
   merged into owned docs
 
 **Rule:** Use `docs/knowledge/` only for Kiki-authored external integration
-knowledge. Narrow internal tricky topics belong in `/.context/`; durable
-architecture, rationale, and spec content belong in owned docs; stale or
-superseded investigations should be merged upward, archived, or removed.
+knowledge. Internal tricky logic belongs in module docs if one module owns it,
+in `docs/arch/` if it crosses module boundaries, and in `docs/harness/` when
+it is really a harness or environment assumption. Stale or superseded
+investigations should be merged upward and the standalone note deleted once its
+durable result lives in owned docs.
 
 ---
 
@@ -435,6 +403,8 @@ Each **major module** should include:
 - Use these for major modules, not every tiny helper package.
 - Keep them local and scoped.
 - Do not duplicate system-wide architecture that belongs in `docs/arch/`.
+- Put tricky algorithms, non-obvious invariants, and implementation constraints
+  here when one module clearly owns them.
 
 **Use when:**
 
@@ -445,40 +415,6 @@ A module has enough complexity that a reader cannot answer the following from co
 - What are its boundaries?
 - How do I test it?
 - What non-obvious constraints matter?
-
----
-
-### 5.14 `/.context/` (optional deep dives)
-
-**Purpose:** Pull-on-demand explanation for hard, narrow topics.
-
-**Use for:**
-
-- subtle algorithms
-- unusual invariants
-- tricky edge cases
-- integration quirks
-- “why this ugly thing must exist” explanations
-
-**Rules:**
-
-- One topic per file.
-- Keep files small and sharply scoped.
-- Link from `MAP.md`, module docs, or relevant architecture docs.
-- Do not use as a dumping ground.
-- Do not duplicate authoritative docs.
-
-**Do not use for:**
-
-- general architecture overviews
-- random scratch notes
-- roadmap tracking
-- plan/progress logs
-- broad product documentation
-
-**Decision test:**
-
-Create a `.context` file only if code + normal docs are still insufficient for a competent engineer/agent to understand a narrow tricky topic correctly.
 
 ---
 
@@ -497,14 +433,14 @@ Use this routing table when deciding where to put documentation:
 - “What major work remains over time?” → `docs/roadmap/`
 - “Where is the current or in-progress cross-module architecture for <area>?” → `docs/arch/`
 - “Where does module-owned subsystem architecture belong?” → module docs
-- “Where is the supporting investigation, appendix, or field analysis for <area>?” → the canonical owned doc, module docs, `/.context/`, or `docs/archive/` depending on scope and ongoing value
+- “Where is the supporting investigation, appendix, or field analysis for <area>?” → merge its durable result into the canonical owned doc; use module docs for module-owned internals, `docs/knowledge/` for external systems we do not own, and `docs/harness/` for harness or environment assumptions
 - “What structural debt is known?” → `docs/tech-debt/`
 - “What are the team/repo rules?” → `docs/guidelines/`
 - “How does the external harness relate to this repo?” → `docs/harness/`
 - “Where is upstream/vendor reference material that is not repo-owned truth?” → `docs/references/` (if present)
 - “Where does Kiki-authored integration knowledge about an external system belong?” → `docs/knowledge/` or module docs, not `docs/references/`
 - “How does this module work locally?” → module docs
-- “Why is this one tricky thing the way it is?” → `/.context/`
+- “Why is this one tricky thing the way it is?” → module docs if one module owns it, `docs/arch/` if it is cross-module, `docs/knowledge/` if it is an external-system quirk, or `docs/harness/` if it is really a harness/environment constraint
 
 ---
 
@@ -533,32 +469,11 @@ A PR must update docs when it changes:
 - run/test/debug procedures
 - tricky logic requiring new local context
 
-### 7.3 PR checklist (required)
+### 7.3 Review checklists
 
-Every PR should answer:
-
-- **Interface changed?**
-  - update `contracts/`
-  - update related `docs/ipc/` examples/explanations
-  - update affected tests/e2e scenarios
-- **Docs/code moved or new major path added?**
-  - update `MAP.md`
-- **Root workflow changed?**
-  - update `AGENTS.md`
-- **Major module added or reshaped?**
-  - add/update module breadcrumb docs
-- **New durable design decision made?**
-  - add/update an ADR
-- **New architecture or analysis doc added?**
-  - confirm it is stored by scope: `docs/arch/` for repo-level architecture, module docs for owned subsystem architecture, `docs/specs/` for intended behavior, `docs/knowledge/` only for Kiki-authored external integration knowledge, `/.context/` for narrow tricky internal topics, `docs/roadmap/` for milestone planning, and `docs/archive/` for historical material
-- **Legacy `docs/design/` doc touched?**
-  - confirm whether it can be reclassified now instead of keeping it in the transitional bucket
-- **New structural debt discovered?**
-  - update `docs/tech-debt/`
-- **New tricky logic introduced?**
-  - add a focused `.context` note and link it
-- **Harness boundary changed?**
-  - update `docs/harness/`
+Use [documentation-checklists.md](documentation-checklists.md) for the quick
+review checklist and gardening checklist. AFDS defines the policy; the
+checklist doc is the fast operational lookup.
 
 ### 7.4 Mechanical validation (recommended)
 
@@ -576,8 +491,8 @@ Repositories adopting AFDS v2 should add automated checks where practical:
 
 - `AGENTS.md`: scannable in under 2 minutes; roughly 400–900 words; 5–8 top-level sections
 - `MAP.md`: compact but useful
-- `.context/*`: one topic, small and focused
 - module `README.md`: short, operational, local
+- module `architecture.md`: focused on ownership, data flow, tricky constraints, and failure modes
 
 ---
 
@@ -612,7 +527,7 @@ Use uppercase only for repo-wide entrypoint files that are intentionally special
 
 #### General naming rule for normal docs
 
-For most documentation files under `docs/`, modules, and `/.context/`:
+For most documentation files under `docs/` and modules:
 
 - use lowercase `kebab-case`
 - use `.md` for prose docs unless another format is required
@@ -687,128 +602,20 @@ For example:
 - `docs/specs/feature-a.md`, `docs/specs/feature-b.md`
 - `docs/arch/overview.md`, `docs/arch/runtime-topology.md`
 - `docs/adr/adr-0001-contract-first-interfaces.md`
-- `.context/recipient-resolution.md`
+- `crates/example-module/architecture.md`
 
 **Rule:** Prefer names that help a reader predict the file’s purpose before opening it.
 
 ---
 
-## 9) Templates
+## 9) Reference Docs
 
-### 9.1 `AGENTS.md`
+Use standalone reference documents instead of copying template blocks out of
+AFDS itself.
 
-```md
-# AGENTS
-
-## What this repo is
-<One paragraph>
-
-## Golden Path
-1. <Step> → <doc/code>
-2. <Step> → <doc/code>
-3. <Step> → <doc/code>
-
-## How to run
-- Prereqs:
-- Setup:
-- Run:
-- Common env vars:
-
-## How to test
-- Unit:
-- Integration:
-- E2E:
-
-## Where to find things
-- /docs/arch/ — system architecture
-- /docs/ipc/ — protocols and examples
-- /docs/specs/ — product/domain specs
-- /contracts/ — authoritative schemas
-- /docs/guidelines/ — repo rules
-- /docs/harness/ — external harness boundary
-- /.context/ — tricky deep dives (if present)
-
-## Index
-- MAP.md
-- <top doc 1>
-- <top doc 2>
-```
-
-### 9.2 `MAP.md`
-
-```md
-# MAP
-
-## Common questions → best file
-- How do I run the project locally? → AGENTS.md
-- What is the overall architecture? → docs/arch/overview.md
-- Where are the interface contracts? → contracts/
-- How do systems A and B communicate? → docs/ipc/<name>.md
-- Where is the <feature> spec? → docs/specs/<feature>.md
-- Why was <decision> made? → docs/adr/adr-<id>-<title>.md
-- What tech debt is known here? → docs/tech-debt/
-- How does the external harness integrate? → docs/harness/
-- Where is the tricky logic for <topic>? → .context/<topic>.md
-```
-
-### 9.3 ADR template
-
-```md
-# ADR-<id>: <Title>
-
-## Status
-Proposed | Accepted | Superseded
-
-## Context
-<Problem and constraints>
-
-## Decision
-<What was decided>
-
-## Consequences
-<Tradeoffs, follow-on effects>
-
-## Alternatives considered
-- <Option A>
-- <Option B>
-```
-
-### 9.4 Module docs mini-template
-
-``
-
-```md
-# <Module>
-
-## Purpose
-## Public API / entry points
-## Dependencies
-## Quickstart
-```
-
-``
-
-```md
-# <Module> Architecture
-
-## Ownership
-## Data flow
-## Key decisions
-## Non-obvious constraints
-## Failure modes & observability
-```
-
-### 9.5 `.context/<topic>.md`
-
-```md
-# <Topic>
-
-## Why this exists
-## The tricky rule
-## Invariants / edge cases
-## Failure modes
-## Related files
-```
+- ADR template: [adr-template.md](adr-template.md)
+- Module doc template: [module-doc-template.md](module-doc-template.md)
+- Review and gardening checklists: [documentation-checklists.md](documentation-checklists.md)
 
 ---
 
@@ -831,8 +638,8 @@ Recommended ongoing gardening activities:
 - add ADRs when durable decisions are made
 - update `docs/tech-debt/` when structural debt is discovered or resolved
 - add module docs only when a module becomes complex enough to justify them
-- add `.context` notes only for narrow tricky topics
-- shrink and remove any legacy `docs/design/` bucket over time by reclassifying docs by scope
+- capture tricky behavior in module docs, `docs/arch/`, `docs/knowledge/`, or `docs/harness/` based on ownership
+- reclassify or delete files that still live in repo-local retirement buckets until those buckets disappear
 - remove or merge stale docs that no longer have clear ownership
 - keep examples, contracts, and tests aligned in the same PR
 - periodically run and fix doc validation checks
@@ -862,5 +669,5 @@ Do not bump major version for:
 
 AFDS v2 treats the repository as a durable, navigable system of record.
 
-It keeps root docs small, moves durable knowledge into structured locations, keeps contracts authoritative, uses `docs/arch/` for current cross-module architecture, uses module docs for owned subsystem architecture, reserves `docs/knowledge/` for Kiki-authored external integration knowledge, treats any `docs/design/` bucket as transitional rather than normative, keeps `.context` rare and sharp, and explicitly separates repository knowledge from external harness execution state.
+It keeps root docs small, moves durable knowledge into structured locations, keeps contracts authoritative, uses `docs/arch/` for current cross-module architecture, uses module docs for owned subsystem architecture, reserves `docs/knowledge/` for Kiki-authored external integration knowledge, keeps generic side buckets out of the normative documentation model, and explicitly separates repository knowledge from external harness execution state.
 

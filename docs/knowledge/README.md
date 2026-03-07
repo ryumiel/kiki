@@ -12,9 +12,10 @@ system shape, intended behavior, or a durable decision, move it into
 `docs/arch/`, `docs/specs/`, `docs/adr/`, or a module-local doc instead.
 
 Do not use this bucket as a generic appendix or implementation-notes sink.
-Route narrow tricky internal topics to [../../.context/README.md](../../.context/README.md),
-distill durable architecture or decision evidence into owned docs, and archive
-or delete stale investigations once their important result has been merged
+Route narrow tricky internal topics to module docs or [../arch/overview.md](../arch/overview.md),
+route harness or environment assumptions to [../harness/external-harness-boundary.md](../harness/external-harness-boundary.md),
+distill durable architecture or decision evidence into owned docs, and delete
+stale investigations once their important result has been merged upward.
 Upstream or vendor reference material lives in
 [docs/references/README.md](../references/README.md) so we do not mix
 Kiki-authored integration guidance with external reference snapshots.
@@ -34,7 +35,7 @@ Kiki-authored integration guidance with external reference snapshots.
 - System architecture and current-vs-legacy transport: [docs/arch/overview.md](../arch/overview.md)
 - IPC docs and contract entry points: [docs/ipc/README.md](../ipc/README.md)
 - Authoritative schemas and data contracts: [contracts/](../../contracts/)
-- Narrow tricky internal topics: [../../.context/README.md](../../.context/README.md)
+- Harness and environment boundary: [docs/harness/external-harness-boundary.md](../harness/external-harness-boundary.md)
 
 ## Related Docs
 

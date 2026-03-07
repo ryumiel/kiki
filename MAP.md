@@ -9,6 +9,9 @@
 - How do I verify the workspace? → [docs/getting-started.md#verification](docs/getting-started.md#verification)
 - Where is the docs hub? → [docs/README.md](docs/README.md)
 - What is the documentation standard for this repo? → [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
+- Where are the documentation review and gardening checklists? → [docs/guidelines/documentation-checklists.md](docs/guidelines/documentation-checklists.md)
+- Where is the ADR template? → [docs/guidelines/adr-template.md](docs/guidelines/adr-template.md)
+- Where is the module-doc template? → [docs/guidelines/module-doc-template.md](docs/guidelines/module-doc-template.md)
 - How are we migrating legacy docs? → [docs/guidelines/initial-gardening-guide.md](docs/guidelines/initial-gardening-guide.md)
 
 ## Architecture, Boundaries, Decisions
@@ -47,7 +50,7 @@
 - Where is the VAICOM patcher runbook? → [docs/tools/vaicom-patcher-cli.md](docs/tools/vaicom-patcher-cli.md)
 - Where is the VAICOM live-test guide? → [docs/tools/vaicom-live-test.md](docs/tools/vaicom-live-test.md)
 - Where is the milestone roadmap? → [docs/roadmap/README.md](docs/roadmap/README.md)
-- Where is archived historical planning? → [docs/archive/README.md](docs/archive/README.md)
+- Where are remaining legacy historical docs pending deletion? → [docs/archive/README.md](docs/archive/README.md)
 - Where are external or vendor reference docs? → [docs/references/README.md](docs/references/README.md)
 - Where is the DCS Sim Control API reference? → [docs/references/Sim_ControlAPI.md](docs/references/Sim_ControlAPI.md)
 - Where is the historical project rename and restructure plan? → [docs/archive/project-rename-and-restructure.md](docs/archive/project-rename-and-restructure.md)
@@ -74,8 +77,8 @@
 ## Supporting References
 
 - Where is the docs hub? → [docs/README.md](docs/README.md)
-- Where are focused deep dives for tricky topics? → [.context/README.md](.context/README.md)
-- Where are legacy transitional docs awaiting reclassification? → [docs/design/README.md](docs/design/README.md)
+- Where are remaining legacy deep dives pending reclassification? → [.context/README.md](.context/README.md)
+- Where are remaining legacy transitional docs pending removal? → [docs/design/README.md](docs/design/README.md)
 - Where is the Jester execution architecture documented? → [crates/kiki-dcs/src/vaicom/jester/architecture.md](crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - Where is the archived Jester deep-integration history? → [docs/archive/jester-deep-integration.md](docs/archive/jester-deep-integration.md)
 - Where is Kiki-authored external integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)

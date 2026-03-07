@@ -16,7 +16,7 @@ This guide covers something different:
 - how to inventory and classify current docs
 - how to reduce duplication and drift
 - how to reorganize without destabilizing the repo
-- how to decide what to keep, split, move, archive, or delete
+- how to decide what to keep, split, move, merge, or delete
 
 This is a **migration guide**, not an enduring policy document.
 
@@ -38,8 +38,8 @@ This is a **migration guide**, not an enduring policy document.
    Each important document should have a clear reason to exist.
 6. **Prioritize high-traffic, high-authority docs first.**
    Fix the documents most likely to shape navigation, architecture understanding, and agent behavior before spending time on low-impact cleanup.
-7. **Archive or delete aggressively when appropriate.**
-   Old, ownerless, duplicated docs are liabilities.
+7. **Prefer merge-and-delete over historical side buckets.**
+   Old, ownerless, duplicated docs are liabilities; preserve durable conclusions in owned docs, then delete stale standalone files.
 8. **Add validation early.**
    Even basic link/path checks help stop regression during migration.
 9. **Use triage only for order of work, not for lowering the standard.**
@@ -55,7 +55,7 @@ By the end of an initial gardening pass, the repo should have:
 - a reliable `MAP.md`
 - a clear destination for architecture, specs, contracts, ADRs, guidelines, and tech debt
 - a clear separation between system-wide docs and local/module docs
-- a narrow, controlled use of `/.context/`
+- a clear rule that tricky material lives in owning docs rather than in side buckets
 - reduced duplication
 - explicit handling of stale or legacy docs
 - at least minimal automated doc validation
@@ -80,7 +80,6 @@ At minimum, decide:
 - what stays at root
 - whether `docs/specs/`, `docs/adr/`, `docs/guidelines/`, `docs/roadmap/`, `docs/tech-debt/`, and `docs/harness/` will exist
 - which modules count as “major modules” and therefore need local docs
-- whether `/.context/` will be used initially or introduced later
 - what validation can be added immediately
 
 **Deliverable:** a simple target tree and ownership map.
@@ -122,7 +121,7 @@ Suggested columns:
 - Canonical / Supporting / Shadow
 - Durable or Transient
 - Priority / Impact
-- Keep / Split / Move / Merge / Archive / Delete / Defer
+- Keep / Split / Move / Merge / Delete / Defer
 - Destination
 - Notes
 
@@ -135,8 +134,7 @@ Classify each existing document into one of these actions:
 - **Keep** — already in the right place and role
 - **Move** — useful, but belongs elsewhere
 - **Split** — mixes multiple roles and should be separated
-- **Merge** — should be folded into an existing canonical doc
-- **Archive** — useful historically, but not active truth
+- **Merge** — should be folded into an existing canonical doc and then removed as a standalone shadow copy
 - **Delete** — stale, duplicated, or ownerless
 - **Defer** — not worth resolving in the initial pass, but intentionally left for later gardening
 
@@ -176,10 +174,6 @@ Merge if multiple docs try to explain the same thing.
 
 Choose one destination as canonical and fold the others into it.
 
-#### Archive
-
-Archive if the material still has historical value but should not remain active truth.
-
 #### Delete
 
 Delete if the document:
@@ -188,6 +182,7 @@ Delete if the document:
 - duplicates a better source
 - has no owner or consumer
 - contains only transient task context
+- has only historical wording that can be recovered from version control if needed
 
 #### Defer
 
@@ -226,7 +221,7 @@ Do **not** rename a document when:
 
 - the current name is already clear and stable **and** the rename does not improve AFDS consistency, discoverability, or canonicality
 - the rename would create unnecessary review churn without improving discoverability or naming consistency
-- the document is likely to be deleted, merged, or archived soon anyway
+- the document is likely to be deleted or merged soon anyway
 
 #### Renaming rules during migration
 
@@ -353,19 +348,19 @@ Do **not** force these onto tiny helper modules.
 
 ---
 
-### Phase 6 — Introduce `.context` carefully
+### Phase 6 — Keep tricky material in owning docs
 
-Do not create `/.context/` as a general notes bucket.
+Do not create a new generic deep-dive, appendix, or context bucket.
 
-Only add a `.context` file when a narrow tricky topic clearly needs extra explanation beyond code + normal docs.
+Route tricky material by ownership:
 
-A good test is:
+- module-owned algorithms, invariants, and implementation constraints → module docs
+- cross-module tricky behavior and boundaries → `docs/arch/`
+- external-system quirks we do not own → `docs/knowledge/`
+- harness or environment assumptions → `docs/harness/`
 
-> Would a competent engineer or agent still misunderstand this narrow topic even after reading the module docs and system docs?
-
-If yes, a `.context` file may be justified.
-
-If no, do not create one.
+If a narrow investigation does not justify a durable owned doc, extract the
+important result into the right destination and delete the standalone note.
 
 ---
 
@@ -399,7 +394,7 @@ Look for:
 
 - duplicated architecture explanations
 - stale root files
-- old planning docs that should be archived
+- old planning docs that should be merged upward or deleted
 - prose docs restating contracts
 - abandoned troubleshooting notes
 - historical files still discoverable but no longer correct
@@ -420,9 +415,9 @@ A practical order for most repos is:
 6. Move architecture and contract truth first
 7. Move guidelines and decisions
 8. Add module docs for major modules
-9. Add `.context` only where justified
+9. Capture tricky ownership in module docs, `docs/arch/`, `docs/knowledge/`, or `docs/harness/`
 10. Add validation
-11. Remove/archive shadow docs
+11. Remove/delete shadow docs
 
 This order tends to reduce confusion early while deferring polish.
 
@@ -438,7 +433,7 @@ Avoid these traps:
 - leaving duplicate truth “temporarily” for too long
 - creating many new folders without clear responsibility
 - forcing module docs onto every package
-- turning `/.context/` into a note graveyard
+- creating a new appendix or deep-dive side bucket instead of documenting the owning subsystem
 - mixing roadmap, architecture, and task history into one file
 - keeping large root documents because “they still contain useful info”
 - delaying validation until after migration is “fully done”
@@ -453,34 +448,23 @@ Split the initial gardening into multiple PRs when:
 - multiple subsystems have different owners
 - a large doc move would obscure unrelated code changes
 - validation or CI changes need isolated review
-- archiving/deleting historical docs could be controversial
+- deleting historical docs could be controversial
 
 A reasonable split is:
 
 - PR 1: root cleanup (`AGENTS.md`, `MAP.md`, target tree)
 - PR 2: architecture/contracts move
 - PR 3: guidelines/ADRs/tech debt/harness buckets
-- PR 4+: module docs and selective `.context`
+- PR 4+: module docs and tricky-ownership cleanup
 - final PR: validation and cleanup of shadow docs
 
 ---
 
 ## 8) Suggested audit questions
 
-Use these during migration reviews:
-
-- Are any deferred items actually canonical or source-of-truth problems that must be fixed now?
-
-- Are we fixing the highest-traffic, highest-authority docs first?
-- Can a newcomer find the main architectural overview quickly?
-- Can an agent answer “where is X?” from `MAP.md` reliably?
-- Is every important interface owned by `contracts/`?
-- Does `AGENTS.md` stay navigational rather than encyclopedic?
-- Are there any duplicate sources of truth left?
-- Are module docs only present where they are justified?
-- Is `.context` being used narrowly?
-- Is the external harness boundary clearly documented?
-- Can doc validation catch obvious regression?
+Use the gardening review checklist in
+[documentation-checklists.md](documentation-checklists.md) during migration
+reviews.
 
 ---
 
@@ -492,8 +476,8 @@ The initial gardening pass is complete when:
 - `MAP.md` is accurate and useful
 - architecture, contracts, and integration docs have clear homes
 - major modules have local docs where justified
-- `.context` is controlled and intentional
-- stale shadow docs have been archived or removed
+- tricky material lives in owning docs rather than in side buckets
+- stale shadow docs have been deleted after useful content was merged upward
 - every remaining active doc has a clear owner/bucket or is explicitly deferred for later gardening
 - at least minimal validation is running
 - ongoing doc maintenance can realistically happen within normal PR flow

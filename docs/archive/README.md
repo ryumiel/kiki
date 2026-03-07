@@ -1,6 +1,15 @@
 # Archive
 
-Historical documentation preserved for reference.
+This bucket is a retiring repo-local cleanup area from earlier gardening. It
+is closed to new entries and should shrink toward removal rather than become a
+permanent documentation home.
+
+Do not add new files here. When touching an archived file, either extract any
+still-useful durable content into owned docs and delete the old file, or delete
+the file outright if it no longer justifies separate retention.
+
+Historical documentation preserved for reference while the remaining items are
+being reclassified or retired.
 
 ## MVP Development
 

@@ -1,0 +1,37 @@
+# Documentation Checklists
+
+Quick operational checklists that complement
+[documentation-standard.md](documentation-standard.md) and
+[initial-gardening-guide.md](initial-gardening-guide.md). Keep policy and
+rationale in those docs; use this file for fast review and migration lookup.
+
+## Change Review Checklist
+
+- Contracts or interfaces changed: update `contracts/`, related `docs/ipc/` material, and affected tests or e2e scenarios.
+- Docs or code moved, or a new major path was added: update `MAP.md`.
+- Root workflow changed: update `AGENTS.md`.
+- Major module added or reshaped: add or update the module `README.md`, `architecture.md`, and local test docs when needed.
+- Durable design decision changed: add or update an ADR.
+- New or updated doc stored by scope: use `docs/arch/` for cross-module architecture, module docs for module-owned algorithms and internals, `docs/specs/` for intended behavior, `docs/knowledge/` only for external systems we do not own, `docs/harness/` for harness or environment assumptions, and `docs/roadmap/` only for forward-looking milestone direction.
+- Legacy bucket file touched: reclassify or delete it; do not add new files to retirement buckets.
+- Structural debt discovered or resolved: update `docs/tech-debt/`.
+- Validation needed: run markdown lint, doc path validation, and doc port validation when applicable.
+
+## Gardening Review Checklist
+
+- Can a newcomer find the root overview, `MAP.md`, and the main architecture doc quickly?
+- Is every important interface owned by `contracts/`?
+- Does every active doc have one clear owning bucket?
+- Has durable content been merged into owned docs instead of parked in a side bucket?
+- Are external-system quirks in `docs/knowledge/` rather than internal design docs?
+- Are harness and environment assumptions in `docs/harness/` rather than knowledge or roadmap docs?
+- Does module-specific tricky logic live in module docs?
+- Does cross-module tricky behavior live in `docs/arch/`?
+- Have stale shadow docs been deleted after useful content was extracted?
+- Do validation checks catch obvious link or path drift?
+
+## Validation Commands
+
+- `npx --yes -- markdownlint-cli2 --config .markdownlint.json <changed markdown files>`
+- `node scripts/validate-doc-paths.mjs`
+- `node scripts/validate-doc-ports.mjs` when architecture docs or port references change

@@ -15,8 +15,9 @@ This repository is designed to work with external execution harnesses and AI age
 - [contracts/](../../contracts/) for authoritative interfaces
 - [docs/knowledge/README.md](../knowledge/README.md) for Kiki-authored external integration knowledge
 - [docs/tech-debt/](../tech-debt/) for structural debt that outlives a single task
-- [docs/design/README.md](../design/README.md) only for legacy transitional docs that have not yet been reclassified
 - module-local `README.md` and `architecture.md` files for code-adjacent ownership details
+
+Retiring legacy buckets such as `docs/design/`, `docs/archive/`, and `/.context/` are non-canonical and should be reclassified or deleted rather than treated as durable repo truth.
 
 ## Harness-Owned Active State
 

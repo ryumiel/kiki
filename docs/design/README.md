@@ -1,25 +1,26 @@
 # Design
 
-This bucket is a legacy transitional area for docs that have not yet been
-reclassified into their steady-state homes. Keep files here only when they are
-inherited legacy material or when a bounded cleanup needs short-term staging
-before final placement.
+This bucket is a retiring repo-local cleanup area. It is no longer part of the
+target documentation model and is closed to new entries.
+
+Do not add new files here. When touching a file in this directory, either
+reclassify it into its steady-state home or delete it after extracting any
+durable content into owned docs.
 
 New durable docs should land by scope in `docs/arch/`, `docs/specs/`,
-`docs/adr/`, `docs/roadmap/`, `docs/archive/`, module docs, or
+`docs/adr/`, `docs/roadmap/`, module docs, or
 `docs/knowledge/` only when the topic is Kiki-authored external integration
-knowledge. The intended steady state is that most durable material leaves this
-bucket, making `docs/design/` small or empty rather than a default planning
-area.
+knowledge. The intended steady state is that this directory disappears once the
+remaining files are reclassified or deleted.
 
 ## Current Docs
 
 - [livekit-voice-agent.md](livekit-voice-agent.md) — planned LiveKit and xAI
   realtime voice agent integration.
 
-Most previously active files in this bucket were either promoted into module-
-local owning docs or archived once implementation landed. Keep this directory
-small and future-facing rather than treating it as a second canonical doc tree.
+Most previously active files in this bucket were already promoted into module-
+local owning docs or otherwise retired once implementation landed. Keep this
+directory shrinking rather than treating it as a second canonical doc tree.
 
 ## Placement Rules
 
@@ -30,8 +31,11 @@ small and future-facing rather than treating it as a second canonical doc tree.
 - Move repo-authored external integration knowledge into `docs/knowledge/` or
   module docs.
 - Move milestone-level direction into `docs/roadmap/`.
-- Move completed or superseded plans into `docs/archive/`.
-- Move deprecated feature-design docs into `docs/archive/` once they stop guiding active work but still retain historical value.
-- Do not land new docs here by default.
+- Extract any durable rationale from completed or superseded plans into owned
+  docs, then delete the stale standalone plan.
+- Extract any lasting constraint from deprecated feature-design docs into
+  `docs/arch/`, `docs/adr/`, module docs, or `docs/knowledge/` as appropriate,
+  then delete the stale design doc.
+- Do not add new files here.
 - Do not use this bucket as a live task tracker or a permanent general plan bucket.
 - Update [../MAP.md](../MAP.md) in the same change when files move.

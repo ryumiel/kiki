@@ -1,8 +1,18 @@
-# Context Knowledge Base
+# Context
 
-This directory contains narrowly scoped deep dives for Kiki. Use these notes when code, module docs, and canonical docs still leave a tricky topic unclear.
+This directory is a retiring repo-local cleanup area. It is closed to new
+entries and should disappear over time rather than remain a durable
+documentation bucket.
 
-These files are supporting context, not canonical architecture, ADR, or contract sources. Historical postmortems and run-specific analysis belong in [docs/archive/](../docs/archive/README.md), not here.
+Do not add new files here. When touching an existing file, move its durable
+content into the owning docs and then delete the legacy note:
+
+- module-owned algorithms, invariants, and implementation constraints → module docs
+- cross-module tricky behavior and boundaries → [docs/arch/](../docs/arch/)
+- external-system quirks we do not own → [docs/knowledge/README.md](../docs/knowledge/README.md)
+- harness and environment assumptions → [docs/harness/external-harness-boundary.md](../docs/harness/external-harness-boundary.md)
+
+If a note has no durable value after extraction, delete it outright.
 
 ## Topic Files
 
