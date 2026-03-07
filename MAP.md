@@ -11,6 +11,7 @@
 ## Architecture, Boundaries, Decisions
 
 - What is the overall system architecture? → [docs/arch/overview.md](docs/arch/overview.md)
+- Where is the unified DCS data plane architecture? → [docs/arch/unified-dcs-data-plane.md](docs/arch/unified-dcs-data-plane.md)
 - Where is the Core vs Agent boundary? → [docs/arch/agent-service-boundary.md](docs/arch/agent-service-boundary.md)
 - Where are accepted architecture decisions? → [docs/adr/README.md](docs/adr/README.md)
 - Why does headless mode live in `kiki-runtime` + `kiki-headless`? → [docs/adr/adr-005-headless-core-mode.md](docs/adr/adr-005-headless-core-mode.md)

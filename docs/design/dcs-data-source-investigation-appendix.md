@@ -11,7 +11,7 @@ Kiki should keep a three-source model with field-level primary and fallback deci
 DCS Lua export (KikiExport) is best for actual physics and inventory, DCS-BIOS is best for indicated cockpit state and panel discretes,
 and VAICOM Pro is best for comms world model. Current implementation already mixes sources, but two critical data orphans remain: Mach and radar altitude.
 
-The Core should continue to own normalization, freshness, and reconciliation semantics in line with `docs/design/unified-dcs-data-plane.md`.
+The Core should continue to own normalization, freshness, and reconciliation semantics in line with [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md).
 This investigation adds a curated matrix for F-14 fields and identifies where implementation can be extended without changing architecture.
 
 | Source | Best For | Key Limitation |
@@ -26,7 +26,7 @@ This document provides a field-level source analysis to inform future implementa
 
 - **[docs/adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md)** -- The accepted source-selection policy. This appendix carries the field-level evidence and supporting analysis behind that decision.
 
-- **[docs/design/unified-dcs-data-plane.md](unified-dcs-data-plane.md)** -- The implemented Core architecture for unified world model, data flow, and freshness semantics. This investigation document catalogs the *sources* that feed into that architecture; the architecture document defines how they are *integrated*.
+- **[docs/arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md)** -- The implemented Core architecture for unified world model, data flow, and freshness semantics. This investigation document catalogs the *sources* that feed into that architecture; the architecture document defines how they are *integrated*.
 
 - **[docs/design/dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md)** -- Detailed DCS-BIOS control catalog and subscription strategy. This investigation document references that catalog and adds source-selection context.
 

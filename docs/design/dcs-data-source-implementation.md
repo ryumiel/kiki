@@ -138,7 +138,7 @@ cd rio && npm test    # Agent Service tests
 cd rio && npm run validate:contracts  # Schema validation
 ```
 
-- [unified-dcs-data-plane.md](unified-dcs-data-plane.md)
+- [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md)
 - [dcs-bios-catalog-and-subscriptions.md](dcs-bios-catalog-and-subscriptions.md)
 - [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md)
 - [dcs-data-source-investigation-appendix.md](dcs-data-source-investigation-appendix.md)

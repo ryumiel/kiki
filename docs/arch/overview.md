@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** March 7, 2026 (Phase 3: project rename from Jarvis to Kiki)
+> **Last Updated:** March 7, 2026 (AFDS architecture promotion pass)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Kiki".
 
@@ -114,6 +114,18 @@ The system uses a **two-lane architecture** to balance reliability with AI capab
 - Comm phrasing and grading
 - Tool call decisions
 
+## Persistent Runtime Orchestration
+
+The runtime is a long-lived service boundary shared by the desktop and headless wrappers. `kiki-runtime` supervises the persistent tasks that keep the system alive until explicit shutdown:
+
+- DCS-BIOS ingest and reconciliation into the Core world model
+- VAICOM state and event listeners
+- Optional DCS Lua client ingest
+- WebSocket command IPC and HTTP/SSE state surfaces
+- Speech, audio, PTT, and overlay wiring
+
+All source updates reconcile into the Core-owned `WorldModel` and `ContextSnapshotV2` before tool execution or client publication. Agent disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
+
 ---
 
 ## Data Flow
@@ -163,6 +175,8 @@ DCS World                                     Kiki App (Core Library)
 
 - **VAICOM Integration**: State and event listeners on ports 33491-33492, 44111. Enables comm menu automation, message interception with enriched events, and terrain-specific radio presets (Sinai, Kola). See [VAICOM docs](../vaicom/README.md).
 - **V2 Data Flow**: The system has migrated to `ContextSnapshotV2` as the authoritative world model. It provides a logically sectioned model (Kinematics, Engine, Fuel, Controls, etc.) with improved multi-source reconciliation. The original `ContextSnapshot` (v1) is deprecated and used only for internal phase heuristics.
+
+For the stable source-reconciliation and state-streaming boundary, see [Unified DCS Data Plane](unified-dcs-data-plane.md).
 
 
 ---
@@ -275,6 +289,7 @@ See [VR Widget Zone Layout](../design/vr-widget-zone-layout.md) for zone configu
 ## Authoritative Resources
 
 - **Communication Protocol**: See [IPC Documentation](../ipc/core-agent.md) for WebSocket and JSON schema details.
+- **Unified DCS Data Plane**: See [unified-dcs-data-plane.md](unified-dcs-data-plane.md) for Core-owned source reconciliation, state snapshotting, and SSE stream semantics.
 - **VR Overlay Shared Memory**: See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md) for the atlas + layout shared memory protocol.
 - **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, `/v1/command`, `/v1/stream` (SSE), `/v1/transcripts`, and `/v1/briefing` endpoints. See `crates/kiki-api/src/server.rs`.
 - **Audio Streaming**: See [Launcher-Agent Audio](../ipc/launcher-agent-audio.md) for PTT-gated audio streaming with channel context.

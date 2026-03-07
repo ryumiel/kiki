@@ -9,7 +9,7 @@ broadcasting. The Jarvis Core reconciles VAICOM state, DCS-BIOS telemetry, and D
 data into a unified `WorldModel` (`src/core/world_model/mod.rs`) backed by `ContextSnapshotV2`
 (`src/core/context_v2.rs`).
 
-This note complements the canonical VAICOM, architecture, and design docs in [../vaicom/README.md](../vaicom/README.md), [../design/vaicom-comms-model.md](../design/vaicom-comms-model.md), and [../design/unified-dcs-data-plane.md](../design/unified-dcs-data-plane.md). It keeps the practical integration findings and source-specific pitfalls that would otherwise become shadow architecture prose.
+This note complements the canonical VAICOM, architecture, and design docs in [../vaicom/README.md](../vaicom/README.md), [../design/vaicom-comms-model.md](../design/vaicom-comms-model.md), and [../arch/unified-dcs-data-plane.md](../arch/unified-dcs-data-plane.md). It keeps the practical integration findings and source-specific pitfalls that would otherwise become shadow architecture prose.
 
 ## Key Learnings
 
@@ -235,7 +235,7 @@ were current.
 - [Protocol & Ports](../vaicom/architecture/protocol-and-ports.md)
 - [Dynamic Patching](../vaicom/architecture/dynamic-patching.md)
 - [F-14 PROXY Device Architecture](../vaicom/architecture/f14-proxy-device.md)
-- [Unified DCS Data Plane Design](../design/unified-dcs-data-plane.md)
+- [Unified DCS Data Plane Architecture](../arch/unified-dcs-data-plane.md)
 - [VAICOM Comms Model Design](../design/vaicom-comms-model.md)
 - [DCS-BIOS Catalog and Subscriptions](../design/dcs-bios-catalog-and-subscriptions.md)
 - [DCS Data Source Implementation](../design/dcs-data-source-implementation.md)
