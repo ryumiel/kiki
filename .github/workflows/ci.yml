@@ -31,11 +31,15 @@ jobs:
       - name: Cargo test
         run: cargo test -p kiki-core --verbose
 
+      - name: Build CLI binary
+        run: cargo build -p kiki-tools --bin kiki-cli --verbose
+
       - name: Upload core binary
         uses: actions/upload-artifact@v4
         with:
           name: core-binary
           path: target/debug/kiki-cli.exe
+          if-no-files-found: error
           retention-days: 1
 
   typescript-tests:
