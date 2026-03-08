@@ -152,6 +152,21 @@ The preview binary (`crates/kiki-vr-compositor/src/bin/preview.rs`) has three mo
   `desktop/src/components/settings/VrOverlaySettings.tsx`,
   `desktop/src/hooks/useDebounce.ts`
 
+### 9. Overlay Profiles
+
+`kiki-vr` exposes four named overlay profiles through `crates/kiki-vr/src/vr_profiles.rs`:
+`Minimal`, `Standard`, `Full HUD`, and `Custom`.
+
+- Profiles primarily change widget density, enabled zones, and default dismissal behavior.
+- Applying a built-in profile preserves the user's `theme_preset`, geometry, safe-zone, and
+  `style_overrides` fields so aesthetic choices survive profile switches.
+- `Custom` returns the current `VrSettings` unchanged and represents the user-authored layout.
+- The desktop launcher surfaces these through the Tauri commands `list_vr_profiles`,
+  `get_active_vr_profile`, and `apply_vr_profile`, then pushes the resulting settings through
+  `update_vr_preview` for live preview.
+- Code: `crates/kiki-vr/src/vr_profiles.rs`, `crates/kiki-desktop/src/commands/vr.rs`,
+  `desktop/src/core/vrApi.ts`
+
 ## Common Pitfalls
 
 1. **Read-only SHM mapping** — always use `FILE_MAP_ALL_ACCESS` for the triple-buffer consumer

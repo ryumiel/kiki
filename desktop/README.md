@@ -13,12 +13,27 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
 - Desktop-to-agent audio transport is documented in [docs/ipc/desktop-agent-audio.md](../docs/ipc/desktop-agent-audio.md).
 
+## Current UI Model
+
+- Navigation is grouped into **Pre-Flight**, **Settings**, and **Monitor & Debug** surfaces.
+- The pre-flight flow centers on **Launch Readiness** and **System Health**.
+- Settings surfaces cover **Audio & PTT**, **VR Overlay**, and general configuration.
+- Monitor and debugging surfaces include **Voice HUD**, **Radio Panel**, **Action Feedback**,
+  **Session Timeline**, **Callability**, and **Intent Testing**.
+- Frontend state is partitioned into `useWorldStore`, `useSessionStore`, and `useUiStore` under
+  `desktop/src/stores/`.
+- Cross-module signal ownership and event correlation live in
+  [docs/arch/ui-observability.md](../docs/arch/ui-observability.md).
+- VR configuration exposes built-in overlay profiles (`Minimal`, `Standard`, `Full HUD`,
+  `Custom`) plus live preview; runtime behavior lives in [docs/arch/vr-system.md](../docs/arch/vr-system.md).
+
 ## Runbook and Module Docs
 
 - Setup, run modes, verification, and troubleshooting: [docs/getting-started.md](../docs/getting-started.md)
 - Desktop backend command surface and subsystems: [crates/kiki-desktop/src/README.md](../crates/kiki-desktop/src/README.md)
 - Shared runtime services, supervision, and PTT runtime: [crates/kiki-runtime/README.md](../crates/kiki-runtime/README.md)
 - Audio bridge behavior and failure modes: [docs/ipc/desktop-agent-audio.md](../docs/ipc/desktop-agent-audio.md)
+- UI feedback surfaces and signal ownership: [docs/arch/ui-observability.md](../docs/arch/ui-observability.md)
 - VAICOM adapter and DCS integration: [crates/kiki-dcs/src/vaicom/README.md](../crates/kiki-dcs/src/vaicom/README.md)
 
 ## Quick Start

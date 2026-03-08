@@ -34,6 +34,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 
 - [knowledge/README.md](knowledge/README.md) — Kiki-authored external integration knowledge about systems we do not own
 - [references/README.md](references/README.md) — external and vendor reference material, not Kiki-owned truth
+- [arch/ui-observability.md](arch/ui-observability.md) — desktop and VR feedback surfaces, signal ownership, and correlation model
 - [../desktop/README.md](../desktop/README.md) — desktop frontend entry point and runbook links
 - [../crates/kiki-dcs/src/vaicom/README.md](../crates/kiki-dcs/src/vaicom/README.md) — VAICOM adapter module entry point and local docs
 

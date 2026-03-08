@@ -85,6 +85,7 @@
 - Where are DCS data source implementation notes? → [docs/arch/dcs-data-source-implementation.md](docs/arch/dcs-data-source-implementation.md)
 - Where is the intent routing and radio gating decision documented? → [docs/adr/adr-007-intent-routing-radio-gating.md](docs/adr/adr-007-intent-routing-radio-gating.md)
 - Where is the audio and PTT architecture note? → [docs/arch/audio-and-ptt.md](docs/arch/audio-and-ptt.md)
+- Where are desktop UI signal and pilot-feedback surfaces documented? → [docs/arch/ui-observability.md](docs/arch/ui-observability.md)
 - Where is the speech module architecture documented? → [crates/kiki-speech/architecture.md](crates/kiki-speech/architecture.md)
 - Where is the audio backpressure model? → [crates/kiki-speech/audio-pipeline.md](crates/kiki-speech/audio-pipeline.md)
 - Where are VAD thresholds and speech timeout semantics documented? → [crates/kiki-speech/audio-pipeline.md](crates/kiki-speech/audio-pipeline.md)
