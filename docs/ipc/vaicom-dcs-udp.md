@@ -90,7 +90,9 @@ VAICOM broadcasts state in **11 chunks**, each with a `cid` (chunk ID):
 | 10 | F-14 RIO state plus player and camera position |
 | 11 | Aircraft payload information |
 
-**Note**: Chunk 12 is defined in VAICOM source but never sent—the Lua loop is `for i=1,11 do`.
+**Note**: Chunk 12 is defined in VAICOM source but never sent by the live patched DCS loop—the
+Lua send loop is `for i=1,11 do`. Rust mocks and harness emitters may still generate a reserved
+chunk 12 heartbeat marker for testing.
 
 Example Chunk 2 (player state):
 ```json
@@ -150,7 +152,7 @@ Radio message events emitted by `RadioCommandDialogsPanel.lua`. There are two pa
 ```json
 {
   "domsg": false,
-  "fsm": "Idle"
+  "fsm": "idle"
 }
 ```
 

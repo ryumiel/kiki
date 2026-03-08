@@ -9,7 +9,18 @@
       "const": "ptt_start"
     },
     "session_id": {
-      "type": ["string", "null"]
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "ptt_start_ms": {
       "type": "integer",

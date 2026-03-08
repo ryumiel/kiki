@@ -2,7 +2,11 @@
 
 ## Purpose
 
-Kiki Desktop streams PTT-gated audio from the pilot's microphone to the Agent Service for voice recognition. Each audio message includes channel context (radio, frequency, recipient) sourced from the `WorldModel` so the AI can tailor its responses to the communication context.
+Kiki Desktop streams PTT-gated audio from the pilot's microphone to the Agent Service for voice recognition. Each steady-state PTT session begins with a `ptt_start` JSON frame that carries channel context (radio, frequency, recipient) sourced from the `WorldModel`; subsequent binary audio frames reuse that session context on the agent side.
+
+The same audio WebSocket is also used by the runtime fallback sender when local Vosk recognition
+fails or is unavailable. That fallback path sends metadata first, then the same binary
+`audio_capture` frames used by the steady-state PTT stream.
 
 This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). Kiki Desktop connects directly to the Agent Service's audio server.
 
@@ -20,7 +24,7 @@ This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). Ki
 | Protocol | WebSocket (JSON + Binary) |
 | Endpoint | `ws://localhost:8080/audio` |
 | Direction | Desktop -> Agent Service |
-| Trigger | PTT joystick button press |
+| Trigger | PTT joystick button press, plus fallback handoff on local-recognition miss |
 
 ## Message Format
 
@@ -33,15 +37,22 @@ Sent as a text frame once per PTT press to establish context.
 ```json
 {
   "type": "ptt_start",
+  "session_id": 42,
+  "ptt_start_ms": 1741460000123,
   "ptt_channel": {
     "channel": "TX1",
     "radio_name": "UHF",
     "frequency_mhz": 265.0,
     "recipient": "Texaco",
-    "recipient_type": "Radio"
+    "recipient_type": "Radio",
+    "recipient_category": "Tanker"
   }
 }
 ```
+
+The live writer actor also includes a monotonic per-process `session_id` for stale-frame rejection
+and latency correlation. This ID comes from `BridgeClient::session_counter`, so it is stable within
+the running process but is not a cross-restart UUID.
 
 ### 2. Audio Capture (Binary)
 
@@ -56,6 +67,25 @@ All subsequent audio chunks (including pre-roll) are sent as binary frames.
 
 - **is_final**: Bit 0 of the flags byte. When set to `1` (on PTT release), it signals the end of the transmission.
 
+### 3. Fallback Audio Metadata (JSON, fallback path only)
+
+When local Vosk recognition fails or is unavailable, `AgentAudioSender` opens the same audio
+WebSocket and sends a `fallback_audio` metadata frame before the binary audio frames.
+
+```json
+{
+  "type": "fallback_audio",
+  "session_id": "550e8400-e29b-41d4-a716-446655440000",
+  "recipient_class": "Tanker"
+}
+```
+
+The agent uses this metadata to synthesize a fallback channel context with `is_fallback: true`
+before processing the following `audio_capture` frames.
+
+Unlike the steady-state PTT writer path, this fallback `session_id` comes from the speech-layer
+`FallbackContext` and is a session UUID rather than the bridge actor's monotonic counter.
+
 ### PttChannelContext
 
 The `PttChannelContext` is constructed by the desktop app by querying the `WorldModel`. While the fields remain compatible with the previous VAICOM-direct implementation, the `WorldModel` now serves as the authoritative source, integrating both cockpit telemetry and communication state.
@@ -63,10 +93,17 @@ The `PttChannelContext` is constructed by the desktop app by querying the `World
 | Field | Type | Description |
 |-------|------|-------------|
 | `channel` | `PttTxSlot` | Enum: `TX1`, `TX2`, `TX3`, `TX4` |
-| `radio_name` | `string?` | Radio name (e.g., "UHF", "VHF/AM") — null for ICS/SystemAgent |
-| `frequency_mhz` | `f64?` | Tuned frequency in MHz — null for ICS/SystemAgent |
-| `recipient` | `string?` | Resolved recipient (e.g., "Texaco", "Jester") — null if unknown |
+| `radio_name` | `string?` | Radio label resolved from the active slot (for example, "UHF" or "ICS") — null for `SystemAgent` |
+| `frequency_mhz` | `f64?` | Tuned frequency in MHz when the slot resolves through a radio context — null for `SystemAgent` |
+| `recipient` | `string?` | Resolved recipient (for example, "Texaco", "Jester", or "Kiki") — null if unknown |
+| `recipient_category` | `string?` | Resolved category (for example, `Tanker`, `ATC`, `System`) — null if unknown |
 | `recipient_type` | `RecipientType` | Enum: `Radio`, `Ics`, `SystemAgent` |
+
+Current resolution behavior in the press path:
+
+- `TX1` and `TX2` resolve through radio indices `0` and `1` and emit `recipient_type: Radio`.
+- `TX3` resolves through radio index `2`. It emits `recipient_type: Ics` when the resolved `RadioContext` is marked intercom; otherwise it emits `Radio`.
+- `TX4` resolves as `SystemAgent`; the press path synthesizes recipient `Kiki` / category `System` but does not do radio-frequency lookup.
 
 ## Sequences
 
@@ -107,6 +144,7 @@ The Agent Service uses `PttChannelContext` to build a system prompt for the AI:
 | `Radio` (with recipient) | Respond as the addressed station (e.g., Texaco tanker) |
 | `Ics` | Internal crew communication, casual tone |
 | `SystemAgent` | Direct interaction with the Kiki assistant |
+| `fallback_audio` metadata | Cloud-recovery path keyed by recipient class after a local-recognition miss |
 
 ## Invariants
 
@@ -133,6 +171,9 @@ The Context Bridge uses a persistent writer actor pattern to eliminate deadlocks
 - **Session-Based Routing**: Monotonic session IDs ensure stale chunks from previous PTT presses are discarded
 - **Timeout Guards**: 5s per WS send, 10s for connection handshake
 
+The fallback sender is separate from that persistent writer actor. It is a fire-and-forget path:
+connect, send `fallback_audio`, send binary frames, send final sentinel, disconnect.
+
 The deadlock this replaces was a shared WebSocket mutex held across `send().await`
 while the sequential PTT loop also needed the same socket to flush the final
 frame. Moving socket ownership into the writer actor removes that lock-sharing
@@ -150,11 +191,15 @@ Additional implementation invariants:
 
 ## Correlation and Latency Signals
 
-The bridge and agent ingest path carry a two-part session key across the
+The steady-state bridge path carries a two-part session key across the
 boundary:
 
 - `session_id` for monotonic per-press identity
 - `ptt_start_ms` for wall-clock correlation from the original press event
+
+The fallback sender only preserves `session_id`. Because `fallback_audio`
+metadata does not carry `ptt_start_ms`, `rio` synthesizes the fallback session
+timestamp from local receipt time.
 
 Operationally useful log boundaries:
 

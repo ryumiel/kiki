@@ -11,8 +11,8 @@ Use these docs for behavior, sequencing, and integration guidance.
 
 ## Sub-modules
 
-- [Core <-> Agent Service](core-agent.md): High-speed WebSocket JSON protocol for tool execution, state sync, and telemetry.
-- [Desktop -> Agent Audio](desktop-agent-audio.md): PTT-gated audio streaming with channel context.
+- [Core <-> Agent Service](core-agent.md): WebSocket command/control IPC with optional capability snapshots, plus related HTTP/SSE state-stream guidance.
+- [Desktop -> Agent Audio](desktop-agent-audio.md): PTT-gated audio streaming with channel context, session metadata, and fallback-audio handoff.
 - [VAICOM <-> DCS UDP](vaicom-dcs-udp.md): VAICOM transport ports, wire frames, state chunks, and event flow between Kiki and patched DCS Lua.
 - [VR Overlay Shared Memory](vr-overlay-shmem.md): Windows named shared memory block for VR overlay atlas + layout (vr-compositor).
 

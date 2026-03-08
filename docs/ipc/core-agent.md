@@ -1,7 +1,11 @@
 # Core-Agent IPC
 
 ## Purpose
-The Core-Agent IPC facilitates bidirectional communication between the **Rust Core** (local system orchestrator) and the **Agent Service** (Node.js/TypeScript intelligence layer). It handles tool execution requests, real-time DCS telemetry, voice transcripts, and UI overlay updates.
+The Core-Agent IPC connects the local runtime WebSocket server in `kiki-runtime` to the `rio`
+agent service. It carries handshake and tool-execution traffic, transcript and agent-status
+signals, optional capability snapshots and deltas, and agent-to-core audio playback frames.
+High-rate world-state publication now lives on the HTTP/SSE surface at port `7201` rather than
+on the command socket itself.
 
 ## Contract(s)
 Message structures are governed by JSON schemas in `contracts/`. Do not restate fields here; refer to the authoritative schemas:
@@ -11,15 +15,24 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 - [Transcripts Response](../../contracts/transcripts-response.schema.json)
 - [Unified State](../../contracts/unified-state.schema.json)
 - [Stream Frame](../../contracts/stream-frame.schema.json)
-- [Audio Response (DEPRECATED FOR IPC)](../../contracts/audio-response.schema.json)
+- [Audio Response](../../contracts/audio-response.schema.json) — legacy JSON/base64 compatibility envelope
+
+Capability snapshot and delta envelopes are currently code-defined in
+`crates/kiki-dcs/src/transport/ws.rs`, emitted by
+`crates/kiki-runtime/src/runtime/ws_capability_stream.rs`, and consumed by
+`rio/src/agent/coordinator.ts`; they are not yet backed by a standalone schema
+under `contracts/`.
 
 ## Message Types
-- `handshake` — version/role negotiation at connection start.
+- `handshake` — version/role negotiation at connection start, plus optional `capability_stream_v1` feature negotiation.
 - `tool_request` / `tool_response` — command execution path; see request/response schemas.
-- `overlay` — Core-to-UI state updates.
 - `transcript` — Agent-to-Core transcript streaming.
-- `audio_data` — Agent-to-Core binary audio frames.
-- `health` / `health_ack` / `agent_status` — liveness and status signaling.
+- `agent_status` — agent-side lifecycle state (`idle`, `listening`, `processing`, `responding`).
+- `health` / `health_ack` — liveness and status signaling.
+- `capability_request` / `capability_snapshot` / `capability_delta` — optional WS capability mirror when both sides negotiate support.
+- `overlay` — Core-originated compatibility envelope; current `rio` coordinator does not actively consume it.
+- `audio_response` — legacy JSON/base64 audio envelope still accepted by Core.
+- `audio_data` — live Agent-to-Core binary audio frame type (`msg_type = 0x01`).
 
 Examples in this document are illustrative and non-authoritative; schema files in `contracts/` define canonical fields.
 
@@ -28,7 +41,8 @@ Examples in this document are illustrative and non-authoritative; schema files i
 ### Handshake Sequence
 1. Core and Agent exchange `handshake` envelopes.
 2. Both sides validate supported version and role.
-3. On mismatch, connection is rejected.
+3. `capability_stream_v1` is negotiated during the handshake. Capability snapshots only flow when both peers advertise support, `CORE_ENABLE_CAPABILITY_STREAM` enables runtime emission, and the `rio` side has `AGENT_ENABLE_CAPABILITY_STREAM` enabled.
+4. On mismatch, connection is rejected.
 
 ### Tool Execution
 1. Agent Service sends a `tool_request` with a unique `traceId`.
@@ -36,11 +50,12 @@ Examples in this document are illustrative and non-authoritative; schema files i
 3. Core returns a `tool_response` with the matching `traceId`.
 
 **Bypass & Contexts:**
-- `contextId: "voice"`: Default path for agent-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
+- `contextId: "xai-voice"`: Current `rio` coordinator path for live agent-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
+- `contextId: "voice"`: Legacy or test-server path still used by simpler `rio` transport examples and tests.
 - `contextId: "cli"`: Bypass path used by the Core CLI; skips most gating checks for debugging.
 
 **Blocked Reasons:**
-If execution fails due to gating, the `tool_response` will include a `reason` code. See [Blocked Reasons](../../contracts/blocked-reasons.json) for the full list of canonical codes.
+If execution fails due to gating, the `tool_response` will include a `blockedReason` code. See [Blocked Reasons](../../contracts/blocked-reasons.json) for the full list of canonical codes.
 
 **Example:**
 ```json
@@ -50,7 +65,7 @@ If execution fails due to gating, the `tool_response` will include a `reason` co
   "payload": {
     "version": "1.0.0",
     "intent": "COMMS.TANKER_REQUEST_REFUEL",
-    "contextId": "voice",
+    "contextId": "xai-voice",
     "traceId": "550e8400-e29b-41d4-a716-446655440000",
     "timestamp": "2026-02-05T12:00:00.000Z",
     "payload": {
@@ -72,8 +87,10 @@ If execution fails due to gating, the `tool_response` will include a `reason` co
 }
 ```
 
-### Overlay Streaming
-The Core broadcasts `overlay` messages to update the UI state based on system events or agent output.
+### Overlay Envelope
+The Rust runtime can broadcast `overlay` envelopes on this socket, but the current `rio`
+coordinator path does not actively consume them. Desktop and VR overlays are driven locally,
+outside the agent WebSocket loop.
 
 **Example:**
 ```json
@@ -118,13 +135,16 @@ For canonical shape and downstream query payloads, use [transcripts-response.sch
 ```
 
 ### Audio Response Streaming
-The Agent Service sends synthesized voice audio to the Core using **binary WebSocket frames** (`Message::Binary`). Non-audio messages continue using JSON text frames.
+The live `rio` path sends synthesized voice audio to the Core using **binary WebSocket frames**
+(`Message::Binary`). The Core also still accepts the legacy JSON `audio_response` envelope with a
+base64 payload for compatibility, but the current agent coordinator emits binary frames.
 
 #### Binary Frame Notes (non-authoritative)
 
 Audio frames use a fixed header followed by PCM16 payload. Implementation details are maintained in code and may evolve independently from prose docs:
-- Core receiver path: `crates/kiki-api/src/websocket.rs`
-- Agent sender path: `rio/src/`
+- Core binary receiver path: `crates/kiki-runtime/src/runtime/ws_connection.rs`
+- Core legacy JSON compatibility path: `crates/kiki-runtime/src/runtime/ws_inbound.rs`
+- Agent sender path: `rio/src/agent/coordinator.ts`
 
 Quick reference (non-authoritative):
 
@@ -152,18 +172,47 @@ The Core provides a high-efficiency state and telemetry stream using Server-Sent
 
 | Channel | Protocol | Port | Purpose |
 |---------|----------|------|---------|
-| **Tool IPC** | WebSocket | 7200 | Bidirectional command execution and transcripts |
+| **Tool IPC** | WebSocket | 7200 | Bidirectional command execution, transcripts, status, and optional capability mirror |
 | **State Stream**| SSE | 7201 | Unidirectional high-frequency state updates |
 
 ### SSE Endpoint: `GET /v1/stream`
 
 The stream is organized into **lanes** (SSE `event` types). Each event contains a JSON [StreamFrame](../../contracts/stream-frame.schema.json).
 
+`GET /v1/stream` also accepts optional query parameters:
+- `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery.
+- `clientId`: caller-supplied SSE client identifier. If omitted, the Core generates one.
+
+Use the same `clientId` when calling `POST /v1/subscriptions` for incremental updates.
+
 #### Lanes
 - **telemetry**: High-frequency (4Hz) kinematic and flight phase updates.
 - **state**: Differential updates to the cockpit state (DCS-BIOS) or communications context (VAICOM).
 - **event**: Discrete system or game events (e.g., mission start, landing detected).
 - **status**: Source connection health and epoch changes.
+
+### Subscription Updates: `POST /v1/subscriptions`
+
+Clients can update their subscribed DCS-BIOS control IDs without reconnecting the SSE stream.
+`GET /v1/stream` handles initial registration, while
+`POST /v1/subscriptions?clientId=<id>` applies incremental `subscribe` /
+`unsubscribe` changes for that same connected SSE client.
+
+## Capability Stream
+
+When `capability_stream_v1` is enabled on both peers, the command socket also carries a lightweight
+mirror of current callability state.
+
+In the current `rio` implementation, `AgentCoordinator` keeps a local capability mirror,
+requests a fresh snapshot on session start, and asks for resync if snapshot/delta sequence
+numbers become invalid.
+
+- `capability_request` asks Core to send a fresh snapshot.
+- `capability_snapshot` publishes the full current set of `CallabilityEntry` records.
+- `capability_delta` publishes only changed entries when callability, blocked reason, or cooldown changes.
+
+This stream is separate from the SSE state feed: it reflects command availability, not cockpit or
+telemetry state directly.
 
 ### Reconnection and History
 The Core maintains a small ring buffer of recent frames. Clients can reconnect without losing data by providing the `Last-Event-ID` HTTP header.
