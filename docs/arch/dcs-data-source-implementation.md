@@ -117,6 +117,8 @@ The `KikiExport.lua` script has been extended with the following APIs:
 - `LoGetAltitude`: Provides barometric altitude (ALWAYS-available). Converted from meters to feet (× 3.28084).
 - `afterburner`: State captured for both engines.
 
+Detailed DCS Lua surface coverage, return shapes, capability gates, and cockpit/UI APIs live in [../knowledge/dcs-lua-api.md](../knowledge/dcs-lua-api.md).
+
 ## Implementation References
 
 - `crates/kiki-core/src/context_v2.rs` — ContextSnapshotV2 and all sub-structs

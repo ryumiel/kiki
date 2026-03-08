@@ -50,8 +50,8 @@
 - Where is the VAICOM patcher runbook? → [docs/tools/vaicom-patcher-cli.md](docs/tools/vaicom-patcher-cli.md)
 - Where is the VAICOM live-test guide? → [docs/tools/vaicom-live-test.md](docs/tools/vaicom-live-test.md)
 - Where is the milestone roadmap? → [docs/roadmap/README.md](docs/roadmap/README.md)
+- Where is the Kiki-owned DCS Lua API guide? → [docs/knowledge/dcs-lua-api.md](docs/knowledge/dcs-lua-api.md)
 - Where are external or vendor reference docs? → [docs/references/README.md](docs/references/README.md)
-- Where is the DCS Sim Control API reference? → [docs/references/Sim_ControlAPI.md](docs/references/Sim_ControlAPI.md)
 - Where are CLI tool docs? → [docs/tools/dcs-backup-cli.md](docs/tools/dcs-backup-cli.md)
 
 ## Major Modules
@@ -80,6 +80,7 @@
 - Where is the planned LiveKit voice-agent roadmap doc? → [docs/roadmap/livekit-voice-agent.md](docs/roadmap/livekit-voice-agent.md)
 - Where is the Jester execution architecture documented? → [crates/kiki-dcs/src/vaicom/jester/architecture.md](crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - Where is Kiki-authored external integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
+- Where is the owned DCS Lua API reference? → [docs/knowledge/dcs-lua-api.md](docs/knowledge/dcs-lua-api.md)
 - Where is the DCS source-selection decision documented? → [docs/adr/adr-008-dcs-source-selection.md](docs/adr/adr-008-dcs-source-selection.md)
 - Where are DCS data source implementation notes? → [docs/arch/dcs-data-source-implementation.md](docs/arch/dcs-data-source-implementation.md)
 - Where is the intent routing and radio gating decision documented? → [docs/adr/adr-007-intent-routing-radio-gating.md](docs/adr/adr-007-intent-routing-radio-gating.md)

@@ -239,6 +239,7 @@ were current.
 
 ## Related Docs
 
+- [DCS Lua Script API Guide](dcs-lua-api.md)
 - [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
 - [VAICOM <-> DCS UDP](../ipc/vaicom-dcs-udp.md)
 - [VAICOM Patcher Architecture](../../crates/kiki-tools/src/patcher/architecture.md)

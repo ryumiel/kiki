@@ -24,6 +24,7 @@ Kiki-authored integration guidance with external reference snapshots.
 
 | Doc | What it covers |
 |-----|---------------|
+| [DCS Lua Script API Guide](dcs-lua-api.md) | Kiki-owned guide to DCS mission, hook, export, and cockpit/UI Lua APIs, including return shapes and Kiki-used `Lo*` calls |
 | [VAICOM & DCS Integration](vaicom-and-dcs.md) | VAICOM PRO protocol, state assembly, radio gating, DCS-BIOS telemetry |
 | [VAICOM Debugging Case Studies](vaicom-debugging-case-studies.md) | Protocol debugging investigations, relay-chain failures, and diagnostic patterns |
 | [Jester RIO](jester-rio.md) | Jester command sequences, intent matching, state awareness, AIRIO integration |
