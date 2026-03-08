@@ -66,7 +66,7 @@ encode rules by intent category. See [ADR-007](../adr/adr-007-intent-routing-rad
 
 ### Custom DCS Lua Telemetry Gaps
 
-Group A telemetry is complete. The next roadmap item is Group B slow systems such as electrical,
+Group A telemetry is complete. The next phase is Group B slow systems such as electrical,
 hydraulics, caution lights, and other fields still missing or unreliable via current sources. See
 [vaicom-comms-model.md](../arch/vaicom-comms-model.md) and
 [ADR-008](../adr/adr-008-dcs-source-selection.md).
