@@ -5,22 +5,30 @@ on:
   push:
     branches: [main, master]
     paths:
+      - '.github/workflows/docs.yml'
       - 'docs/**'
       - '**/*.md'
       - 'crates/**/*.rs'
       - 'rio/src/**/*.ts'
       - 'contracts/**'
       - 'scripts/validate-doc-*.mjs'
+      - 'scripts/validate-mermaid.mjs'
+      - 'package.json'
+      - 'package-lock.json'
       - 'lychee.toml'
       - '.markdownlint.json'
   pull_request:
     paths:
+      - '.github/workflows/docs.yml'
       - 'docs/**'
       - '**/*.md'
       - 'crates/**/*.rs'
       - 'rio/src/**/*.ts'
       - 'contracts/**'
       - 'scripts/validate-doc-*.mjs'
+      - 'scripts/validate-mermaid.mjs'
+      - 'package.json'
+      - 'package-lock.json'
       - 'lychee.toml'
       - '.markdownlint.json'
 
@@ -55,9 +63,6 @@ jobs:
   validate-docs:
     name: Validate Documentation
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: rio
     steps:
       - uses: actions/checkout@v4
 
@@ -69,13 +74,16 @@ jobs:
         with:
           node-version: 20
           cache: 'npm'
-          cache-dependency-path: rio/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
+      - name: Validate Mermaid diagrams
+        run: node scripts/validate-mermaid.mjs
+
       - name: Validate doc ports
-        run: node ../scripts/validate-doc-ports.mjs
+        run: node scripts/validate-doc-ports.mjs
 
       - name: Validate doc paths
-        run: node ../scripts/validate-doc-paths.mjs
+        run: node scripts/validate-doc-paths.mjs

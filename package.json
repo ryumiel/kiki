@@ -4,7 +4,11 @@
   "description": "Naval Aviation Voice Companion for DCS World",
   "type": "module",
   "private": true,
+  "scripts": {
+    "validate:mermaid": "node scripts/validate-mermaid.mjs"
+  },
   "devDependencies": {
+    "@mermaid-js/mermaid-cli": "^11.12.0",
     "ws": "^8.17.0"
   }
 }

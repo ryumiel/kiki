@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 
-# Pre-commit hook: Validate documentation paths and port references
+# Pre-commit hook: Validate documentation links, ports, and Mermaid diagrams
 # This hook runs before each commit to ensure:
 # - Documentation links are not broken
 # - Port references in code match documented ports
+# - Mermaid diagrams are syntactically valid
 
 # Get list of staged files
 STAGED_FILES=$(git diff --cached --name-only)
@@ -81,6 +82,12 @@ fi
 # Run markdownlint on staged .md files
 if [ -n "$HAS_MD" ]; then
   MD_FILES=$(echo "$STAGED_FILES" | grep -E '\.md$')
+
+  if ! node scripts/validate-mermaid.mjs $MD_FILES; then
+    echo "❌ Pre-commit hook failed: Mermaid validation failed"
+    VALIDATION_FAILED=1
+  fi
+
   if command -v npx >/dev/null 2>&1; then
     # Current npx is npm exec; use an explicit "--" so markdownlint-cli2
     # receives its own flags instead of npm trying to parse them.
