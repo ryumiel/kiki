@@ -10,7 +10,7 @@ Ground truth for this document is the local material we actually work against:
 - [../../scripts/dcs/KikiExport.lua](../../scripts/dcs/KikiExport.lua)
 - [../../scripts/dcs-sample/export.lua](../../scripts/dcs-sample/export.lua)
 - [../../scripts/dcs-sample/VAICOMPRO/VAICOMPRO.export.lua](../../scripts/dcs-sample/VAICOMPRO/VAICOMPRO.export.lua)
-- [../../third_party/VAICOM-Community/VAICOM/Resources/Files/Append.Core.RadioCommandDialogsPanel.lua](../../third_party/VAICOM-Community/VAICOM/Resources/Files/Append.Core.RadioCommandDialogsPanel.lua)
+- When the optional `third_party/VAICOM-Community` submodule is initialized locally, `VAICOM/Resources/Files/Append.Core.RadioCommandDialogsPanel.lua` is the cockpit/UI patch reference we compare against. Do not treat it as a repo-stable navigable doc link.
 
 Secondary references used to reconcile naming, older documentation gaps, and runtime context:
 

@@ -149,4 +149,4 @@ queries through Tauri.
 - [`kiki-runtime/src/ptt/`](../../kiki-runtime/src/ptt/) (PTT implementation)
 - [desktop-settings-and-toolchain.md](desktop-settings-and-toolchain.md)
 - [Speech Pipeline](../../kiki-speech/README.md)
-- [Architecture Overview](../../docs/arch/overview.md)
+- [Architecture Overview](../../../docs/arch/overview.md)

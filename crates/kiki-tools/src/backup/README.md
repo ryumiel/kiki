@@ -100,7 +100,7 @@ match backup_scripts(&config) {
 
 ### As a CLI Tool
 
-See [docs/tools/dcs-backup-cli.md](../../../docs/tools/dcs-backup-cli.md) for CLI usage.
+See [docs/tools/dcs-backup-cli.md](../../../../docs/tools/dcs-backup-cli.md) for CLI usage.
 
 ## Architecture
 
