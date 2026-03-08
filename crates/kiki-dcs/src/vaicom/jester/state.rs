@@ -2,10 +2,10 @@ use super::commands::JesterCommand;
 use crate::vaicom::chunks::{Chunk10Payload, TomcatState};
 use std::time::Instant;
 
-/// Radar mode as reported by RIO state (Chunk11).
+/// Radar mode inferred from VAICOM Tomcat state snapshots.
 ///
-/// NOTE: This is a stub for Sprint 3 Chunk11 integration.
-/// Values default to `Unknown` until Chunk11 parsing is implemented.
+/// Current inference uses the `Chunk10Payload` `TomcatState` booleans exposed by
+/// the VAICOM adapter. Any unsupported or missing state remains `Unknown`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum RadarMode {
     #[default]
@@ -32,9 +32,7 @@ impl RadarMode {
     }
 }
 
-/// Weapon type as reported by RIO state (Chunk11).
-///
-/// NOTE: This is a stub for Sprint 3 Chunk11 integration.
+/// Weapon type inferred from VAICOM Tomcat state snapshots.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum WeaponType {
     #[default]
@@ -57,12 +55,12 @@ impl WeaponType {
 
 #[derive(Debug, Clone)]
 pub struct JesterState {
-    // Execution tracking (existing from Sprint 1)
+    // Execution tracking for recent Jester commands.
     pub last_command: Option<JesterCommand>,
     pub last_command_time: Option<Instant>,
     pub menu_open: bool,
 
-    // RIO state stubs (populated by Sprint 3 Chunk11 integration)
+    // Best-effort RIO state inferred from current VAICOM Tomcat payloads.
     pub radar_mode: RadarMode,
     pub selected_weapon: WeaponType,
     pub datalink_active: bool,

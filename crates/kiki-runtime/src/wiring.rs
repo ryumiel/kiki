@@ -1,4 +1,4 @@
-//! RuntimeWiring — subsystem construction and lifecycle management for kiki-platform.
+//! RuntimeWiring — subsystem construction and lifecycle management for kiki-runtime callers.
 //!
 //! This module owns the multi-stage initialization sequence that builds every
 //! runtime subsystem that does **not** require a Tauri `AppHandle`. The Tauri

@@ -2,73 +2,26 @@
 
 ## Data Flow
 
-```
+```text
 main()
-  ↓
-RuntimeWiring::new(handle)
-  ├─ CoreRuntime::start_with_runtime()
-  │   └─ Initializes SpeechHandle, WorldModel, audio playback sink
-  ├─ AudioMixer, AudioCapture, PttHandler initialization
-  ├─ BridgeClient wired with audio chunk observer
-  └─ SessionOwner mutex (Idle | Ptt | Test)
+    ↓
+kiki_runtime::wiring::RuntimeWiring::new(rt)
+    ├─ constructs reusable runtime subsystems
+    ├─ starts CoreRuntime and shared world-model state
+    └─ returns handles for desktop attachment
 
-RuntimeWiring::wire_tauri(app)
-  ├─ Install Tauri managed state (AppState)
-  ├─ VR overlay setup (Windows): VrOverlayHandle on dedicated thread
-  ├─ Joystick listener (dedicated thread via gilrs)
-  ├─ PTT event loop spawned (async task)
-  ├─ Transcript emitter (async task)
-  └─ Agent status emitter (async task)
+crate::wiring::wire_tauri(app)
+    ├─ restore settings
+    ├─ optionally wire VR (Windows)
+    ├─ attach Tauri UX sink + event bus
+    ├─ start runtime services
+    ├─ forward captured-binding notifications and heartbeat events
+    └─ register AppState / PreviewProcess for Tauri commands
 
-PTT Event Loop (ptt/event_loop.rs)
-  ├─ Wait for PttEvent (press/release)
-  ├─ Drain and coalesce stale events
-  ├─ On press:
-  │   ├─ Abort stale session (if any)
-  │   ├─ Guard: skip if SessionOwner != Idle
-  │   ├─ Start audio capture (if not already)
-  │   ├─ Drain pending chunks + capture preroll
-  │   ├─ Emit PTT SFX
-  │   ├─ Update ActiveTx watch channel
-  │   ├─ Resolve radio context (frequency, recipient)
-  │   ├─ Check has_listener (skip if no listener on freq)
-  │   ├─ Call SpeechHandle::press(rctx)
-  │   ├─ Feed preroll samples to Vosk
-  │   ├─ Start audio capture producer (bridge client)
-  │   ├─ Background WS reconnect (lazy, non-blocking)
-  │   ├─ Send WS start command (if connected)
-  │   ├─ Spawn partial transcript forwarder task
-  │   └─ Spawn backpressure monitor task
-  └─ On release:
-      ├─ Abort partial + backpressure tasks
-      ├─ Play PttReleased SFX
-      ├─ Stop audio capture + get remaining samples
-      ├─ Push remaining audio to speech handle
-      ├─ SpeechHandle::release() → RecognitionResult
-      ├─ PttDispatcher::dispatch(result, radioCtx) → DispatchOutcome
-      ├─ Emit recognition UX events
-      ├─ Log differential latency breakdown
-      ├─ Emit ptt_session_end event
-      └─ Clear ActiveTx → None
-
-Audio Pipeline
-  ├─ AudioCapture (main task): WASAPI mic input → ring buffer with preroll
-  ├─ BridgeClient observer: on_audio_chunk_24k() → feeds SpeechHandle
-  └─ SpeechHandle (core):
-      ├─ Resample 24kHz → 16kHz
-      ├─ Feed to RecognizerBackend (Vosk)
-      ├─ Grammar swap on PTT press (two-stage)
-      └─ On release: dispatch intent or fallback to agent service
-
-Audio Playback (Agent Responses)
-  ├─ CoreRuntime calls MixerHandle::write_samples()
-  ├─ MixerHandle delegates to AudioMixer::write_samples(lane=Agent)
-  └─ Mixer outputs to WASAPI playback device
-
-Overlay (Windows)
-  ├─ CoreRuntime emits VR payloads via broadcast channel (overlay_tx)
-  ├─ VrOverlayHandle task receives payloads
-  └─ Sends VrCommand to !Send thread-local handle
+Tauri commands
+    ├─ call runtime-backed services through AppState
+    ├─ expose desktop-only helpers (env editing, preview launch, window/tray actions)
+    └─ surface runtime state to the frontend
 ```
 
 ## RuntimeWiring Initialization Dependency Graph
@@ -93,12 +46,15 @@ Source of truth for canonical stage labels: `wiring.rs`.
 | Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new()` |
 | Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new()` |
 | Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new()` |
-| Stage UI_ATTACH — UI Runtime Attachment (Tauri) | `RuntimeWiring::wire_tauri()` |
 
 **Design choice:** The dependency graph is documented via phase comments and a
 doc-comment DAG rather than a builder pattern. A builder would add indirection
 and an "uninitialized" intermediate state for what is a linear, run-once
 construction path. The real need is clarity, not abstraction.
+
+`wire_tauri()` is a desktop adapter layered on top of the canonical runtime
+stages above; it is intentionally not part of the runtime crate's canonical
+stage table.
 
 ## Key Design Decisions
 
@@ -174,32 +130,35 @@ impl AudioPlaybackSink for MixerHandle {
 
 **Why**: Core audio processing must not block on UI/device I/O. Mixer queue decouples core from playback timing.
 
-### 6. Refactoring Boundary
+### 6. Current Ownership Boundary
 
 ```
 ┌──────────────────────────────────────────┐
-│ UI Desktop                               │
-│ ├─ main.rs: Lifecycle, window, tray      │
-│ ├─ wiring.rs: RuntimeWiring (subsystem   │
-│ │   init, Tauri state install)            │
-│ ├─ ptt/event_loop.rs: PTT orchestrator   │
-│ ├─ commands/: Tauri @command handlers    │
-│ ├─ audio/: Capture, mixer, SFX adapters  │
-│ └─ bridge/: WS client to agent service   │
+│ Desktop Tauri shell                      │
+│ ├─ main.rs: bootstrap, tray, invoke map  │
+│ ├─ wiring.rs: RuntimeWiring attachment   │
+│ ├─ commands/: desktop IPC surface        │
+│ ├─ ux_events.rs / overlay_bridge.rs      │
+│ ├─ env_config.rs: config editing bridge  │
+│ └─ re-export seams: audio/ptt/etc.       │
 └──────────────────────────────────────────┘
               ↓ (owns, calls)
 ┌──────────────────────────────────────────┐
-│ Core (naval_aviation_core)               │
-│ ├─ CoreRuntime                           │
-│ ├─ SpeechHandle (actor)                  │
-│ ├─ PttDispatcher (dispatch orchestrator) │
-│ ├─ WorldModel                            │
-│ └─ Business logic                        │
+│ Reusable runtime crates                  │
+│ ├─ kiki-runtime: wiring, PTT, audio, WS  │
+│ ├─ kiki-speech: actor, parsing, dispatch │
+│ ├─ kiki-api: unified state projection    │
+│ ├─ kiki-vr: overlay handle and profiles  │
+│ ├─ kiki-tools: DCS path detection        │
+│ └─ kiki-core: config, contracts, paths   │
 └──────────────────────────────────────────┘
 ```
 
-**UI owns**: Lifecycle, wiring, I/O adapters, PTT event orchestration.
-**Core owns**: Intent recognition, command dispatch, state management.
+**Desktop owns**: Tauri bootstrap, tray/window behavior, `AppState` registration, desktop-only command handlers, preview-process lifecycle, and translation between runtime events and frontend events.
+
+**Desktop adapters**: `wiring.rs`, `ux_events.rs`, `overlay_bridge.rs`, `env_config.rs`, and the small re-export modules exist to bind reusable services to Tauri APIs. They are integration seams, not the primary home of business logic.
+
+**Reusable crates own**: runtime construction, speech recognition and dispatch, world-model state, shared contracts/configuration, VR runtime behavior, and DCS/tooling logic.
 
 ## Non-Obvious Constraints
 

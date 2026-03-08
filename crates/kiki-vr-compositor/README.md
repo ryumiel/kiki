@@ -28,7 +28,7 @@ This crate is intentionally **standalone** and does not depend on `kiki-core`. T
 ## Contracts
 
 - Shared memory protocol contract: `contracts/vr-overlay-shmem.schema.json`
-- C header for non-Rust consumers: `kiki-vr-compositor/include/protocol.h`
+- Consumer-facing C header: `openxr-layer/include/protocol.h`
 
 ## Quickstart
 
@@ -60,7 +60,7 @@ Data flow: Core broadcasts `OverlayPayload` → Launcher subscribes and forwards
 
 ## Architecture
 
-See `kiki-vr-compositor/architecture.md`.
+See [architecture.md](architecture.md).
 
 ## Testing
 
@@ -72,4 +72,4 @@ cargo test -p kiki-vr-compositor
 cargo test -p kiki-vr-compositor --test integration
 ```
 
-See `kiki-vr-compositor/tests/README.md`.
+See [tests/README.md](tests/README.md).

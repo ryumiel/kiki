@@ -13,7 +13,7 @@ Runtime intent catalog and definition management. The `IntentCatalog` is the sol
 - `find_by_id(id)` — Searches all intents for a matching intent ID (e.g., `"COMMS.ATC_INBOUND"`).
 - `find_by_text(text)` — Searches all intents for a match against `triggers` field (if present) or `phrases` field (fallback).
 - `get_all()` — Returns all intents across all recipient classes.
-- `get_by_category(category)` — Returns all intents matching a specific category (case-insensitive).
+- `get_by_category(category)` — Returns all intents matching a specific typed `RoutingCategory` enum value (not a case-insensitive string lookup).
 - `get_grammar_phrases(class)` — Returns all trigger phrases for a specific recipient class.
 - `resolve_phrase(class, phrase)` — Maps a recognized phrase to a canonical intent ID for a specific recipient class.
 - `intents_for_class(class)` — Enumerates all available intents for a recipient class.
@@ -47,7 +47,7 @@ Do not restate schema fields here; refer to the contract for field definitions a
 
 ## VAICOM Integration
 
-The legacy `COMM_INTENTS` static array has been deleted. The `CommIntentCategory` enum has been deleted and replaced with a typed `RoutingCategory` enum (in `src/core/intents/catalog.rs`). The `IntentCatalog` is the authoritative runtime source for all intent data, and routing/validation is performed using the typed `RoutingCategory` for each intent.
+The legacy `COMM_INTENTS` static array has been deleted. The `CommIntentCategory` enum has been deleted and replaced with the typed `RoutingCategory` enum used by `catalog.rs`. The `IntentCatalog` is the authoritative runtime source for all intent data, and routing/validation is performed using the typed `RoutingCategory` for each intent.
 
 ## RoutingCategory
 
@@ -81,13 +81,13 @@ context rather than with a separate transport string.
 
 The module includes tests to ensure the `IntentCatalog` meets completeness requirements:
 
-- All 8 active JSON files load successfully
-- At least 237 intents are loaded (baseline from legacy `COMM_INTENTS`)
+- All active non-underscore JSON files in the default directory load successfully
+- At least 225 intents are loaded (the current completeness floor enforced by tests)
 - All intents have required fields: `id`, `description`, `phrases`, `routing_category`
 - All intent IDs are unique and match the pattern `COMMS.[A-Z0-9_]+`
 - All routing categories are valid lowercase values: `tanker`, `awacs`, `atc`, `carrier`, `wingman`, `ground`, `jester`, `jtac`
 - No duplicate phrases within a recipient class
-- Bidirectional sync with VAICOM intent mappings
+- Loaded recipient classes and routing categories parse to the typed enums used by the runtime and VAICOM adapter
 
 ## Related
 

@@ -101,7 +101,7 @@ than a design-only follow-up.
 
 ## Observability
 
-Each recognition session produces a `SessionMetrics` record (defined in `src/core/speech/metrics.rs`) logged at `info!` level when the session ends.
+Each recognition session produces a `SessionMetrics` record (defined in `metrics.rs`) logged at `info!` level when the session ends.
 
 **Fields captured:**
 
@@ -129,7 +129,7 @@ Future work: surface metrics as Tauri events for real-time UI display.
 
 ## Dispatch Layer
 
-`ptt_dispatcher.rs` provides `PttDispatcher::dispatch()` which is the high-level dispatch orchestrator. It accepts a `RecognitionResult` + `RadioContext`, builds the dispatch payload, handles ambiguous recipients, and calls `dispatch_tool_request()` internally. Returns high-level `DispatchOutcome` enum: `Dispatched { intent_id }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
+`ptt_dispatcher.rs` provides `PttDispatcher::dispatch()` which is the high-level dispatch orchestrator. It accepts a `RecognitionResult` + `RadioContext`, builds the dispatch payload, handles ambiguous recipients, and calls `dispatch_tool_request()` internally. Returns high-level `DispatchOutcome` enum: `Dispatched { intent_id }`, `Blocked { intent_id, blocked_reason }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
 
 `dispatch.rs` provides the low-level `dispatch_tool_request()` which encapsulates ToolRequest construction and execution via the `IntentExecutor` trait:
 
@@ -138,7 +138,7 @@ Future work: surface metrics as Tauri events for real-time UI display.
 - Calls `executor.execute()` through the `IntentExecutor` trait abstraction
 - Returns `ToolDispatchResult { intent_id, executed, blocked_reason }`
 
-This keeps business logic in `src/core/` while the UI layer handles only lock acquisition and logging.
+This keeps speech-dispatch business logic in `kiki-speech` while UI and runtime layers handle lock acquisition, event routing, and user-facing logging.
 
 ## Grammar Lifecycle
 
@@ -160,7 +160,7 @@ When local recognition is insufficient, the system leverages cloud-based AI:
 
 1. **Trigger**: `RecognitionOutcome` is `Unknown`, `Timeout`, `Overloaded`, or `Error`.
 2. **Buffering**: `AgentAudioBuffer` drains its 24 kHz ring buffer containing the full utterance (all audio is stored unconditionally, independent of VAD).
-3. **Context**: `FallbackContext` (defined in `src/core/speech/mod.rs`) captures session ID and recipient class for the Agent Service.
+3. **Context**: `FallbackContext` (defined in `lib.rs`) captures session ID and recipient class for the Agent Service.
 4. **Dispatch**: `AgentAudioSender` spawns a fire-and-forget task.
 5. **Transmission**: `FallbackContext` sent as JSON text frame, then audio as two binary frames (data with `is_final=false`, empty sentinel with `is_final=true`) to Agent Service via WebSocket. The two-frame protocol aligns with the Agent Service `onAudio` state machine's setup/teardown contract.
 6. **Resolution**: Agent Service performs cloud recognition and sends a `tool_request` back to the Core's command port.
@@ -223,11 +223,11 @@ When an intent is recognized (especially for parameterized or structured command
 - `StructuredCommand` — Parsed output type with extracted fields
 
 **Outcome Types:**
-- `PttPressOutcome::SessionStarted { recipient_class }` — Session successfully started (defined in `speech::mod`)
+- `PttPressOutcome::SessionStarted { recipient_class, session_id }` — Session successfully started (defined in `lib.rs`)
 - `PttPressOutcome::UnmappedCategory { category }` — Radio context category not recognized
-- `ptt_dispatcher::DispatchOutcome` enum — High-level dispatch result: `Dispatched { intent_id }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)` (defined in `speech::ptt_dispatcher`)
+- `ptt_dispatcher::DispatchOutcome` enum — High-level dispatch result: `Dispatched { intent_id }`, `Blocked { intent_id, blocked_reason }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)` (defined in `speech::ptt_dispatcher`)
 - `ToolDispatchResult { intent_id, executed, blocked_reason }` — Result of low-level ToolRequest dispatch (defined in `speech::dispatch`)
-- `RecognitionResult` enum: `Dispatched(intent_id)`, `DispatchedWithParameter { intent_id, parameter }`, `DispatchedStructured { intent_id, resolved_class, command }`, `Fallback`, `Error(String)`
+- `RecognitionResult` enum: `Dispatched { intent_id, raw_transcript, session_id }`, `DispatchedWithParameter { intent_id, parameter, session_id }`, `DispatchedStructured { intent_id, resolved_class, command, session_id }`, `Fallback`, `Error(String)`
 
 ## Separability Boundary
 

@@ -1,9 +1,9 @@
 # Vosk Intent Recognizer
 
 > **Status:** Implemented (including two-stage grammar swap)
-> **Implementation:** `crates/kiki-core/src/speech/`, `crates/kiki-core/src/comms/`, `rio/`
+> **Implementation:** `crates/kiki-speech/`, `crates/kiki-runtime/src/agent_audio_sender.rs`, `rio/`
 > **Priority:** HIGH
-> **Component:** crates/kiki-core/src/speech, crates/kiki-core/src/comms, rio/
+> **Component:** crates/kiki-speech, crates/kiki-runtime/src/agent_audio_sender.rs, rio/
 
 This supporting subsystem note captures the recognizer boundary, worker model,
 and grammar mechanics behind Kiki's speech stack. The canonical cross-module
@@ -25,12 +25,12 @@ The system is built around a "separability boundary" using the `RecognizerBacken
 ### Components
 
 - **RecognizerBackend (Trait):** Defines the interface for speech-to-intent engines. Control-plane methods are async (`start_session`, `swap_grammar`, `partial_result`, `end_session`) while high-rate audio ingestion remains non-blocking (`push_audio` via bounded `try_send`).
-- **VoskInProcess (`crates/kiki-core/src/speech/worker.rs`):** Local `RecognizerBackend` implementation using Vosk. It runs on a dedicated worker thread and processes commands through async channel operations (`send().await` / oneshot `.await`) instead of Tokio blocking channel APIs.
-- **SpeechHandle (`crates/kiki-core/src/speech/actor.rs`):** Async actor API for desktop/PTT integration. Exposes `press`, bounded enqueue `push_audio_chunk_24k`, and `release`.
-- **RecognitionOrchestrator (`crates/kiki-core/src/speech/orchestrator.rs`):** Coordinates PTT lifecycle, grammar selection via `IntentCatalog`, and fallback behavior while being driven from actor-owned async context.
-- **GrammarManager (`crates/kiki-core/src/speech/grammar.rs`):** Generates Vosk-compatible JSON grammars from the `IntentCatalog` for each `RecipientClass`.
-- **AudioDualBuffer (`crates/kiki-core/src/speech/audio_buffer.rs`):** Captures 24kHz audio from the device and is wired into `SpeechOrchestrator`. It provides a 16kHz stream for Vosk (via `resampler.rs`) and retains a 24kHz ring buffer (up to 10s) for rio fallback.
-- **AgentFallbackSender (`crates/kiki-core/src/speech/fallback.rs`):** Handles the handoff to rio when local recognition fails, is uncertain, or errors out. Uses `FallbackContext` (defined in `crates/kiki-core/src/speech/mod.rs`) to track session and recipient information.
+- **VoskInProcess (`crates/kiki-speech/src/worker.rs`):** Local `RecognizerBackend` implementation using Vosk. It runs on a dedicated worker thread and processes commands through async channel operations (`send().await` / oneshot `.await`) instead of Tokio blocking channel APIs.
+- **SpeechHandle (`crates/kiki-speech/src/actor.rs`):** Async actor API for desktop/PTT integration. Exposes `press`, bounded enqueue `push_audio_chunk_24k`, and `release`.
+- **RecognitionOrchestrator (`crates/kiki-speech/src/orchestrator.rs`):** Coordinates PTT lifecycle, grammar selection via `IntentCatalog`, and fallback behavior while being driven from actor-owned async context.
+- **GrammarManager (`crates/kiki-speech/src/grammar.rs`):** Generates Vosk-compatible JSON grammars from the `IntentCatalog` for each `RecipientClass`.
+- **AgentAudioBuffer (`crates/kiki-speech/src/audio_buffer.rs`):** Retains 24 kHz fallback audio while 16 kHz recognition audio arrives on the separate direct path.
+- **AgentAudioSender (`crates/kiki-runtime/src/agent_audio_sender.rs`):** Handles the handoff to rio when local recognition fails or is unavailable. Uses `FallbackContext` from `crates/kiki-speech/src/lib.rs` to track session and recipient information.
 - **IntentCatalog (`crates/kiki-core/src/intents/catalog.rs`):** Authoritative source of intent definitions and phrases, used to map transcribed text back to canonical `IntentId`s.
 
 ### Implementation Details
@@ -70,22 +70,21 @@ pub trait RecognizerBackend: Send + Sync + 'static {
 ```
 PTT Press → SpeechHandle.press() → RecipientClass session
     ↓
-Audio callback → SpeechHandle.push_audio_chunk_24k() (bounded try_send)
+Audio callback / drain thread → SpeechHandle.push_audio_chunk_24k() (bounded try_send)
   ↓
-AudioDualBuffer.push_chunk_24k()
-    ├─ resample_24k_to_16k() ──→ Vosk Worker → RecognitionOutcome
-    └─ 24k Ring Buffer ──────────────────────→ (on fallback) AgentFallbackSender
+AgentAudioBuffer.push_chunk_24k_only()
+    └─ 24k Ring Buffer ──────────────────────→ (on fallback) AgentAudioSender
 ```
 
 1. **PTT Press:** The pilot activates a radio or ICS. The `main.rs` PTT loop identifies the `RecipientClass` based on the PTT channel.
 2. **Grammar Loading:** `GrammarManager` provides the pre-generated JSON grammar for that class.
-3. **Audio Capture:** `AudioDualBuffer` receives 24kHz samples.
-   - It stores up to 10 seconds of raw 24kHz audio in a `VecDeque` ring buffer.
-   - It resamples the chunk to 16kHz and streams it to the `VoskInProcess` worker.
+3. **Audio Capture:** the runtime drain thread fans device audio into a 24 kHz fallback path and a direct 16 kHz recognition path.
+    - `AgentAudioBuffer` stores up to 10 seconds of raw 24kHz audio in a ring buffer.
+    - The direct 16 kHz path streams voiced chunks to the `VoskInProcess` worker.
 4. **Recognition:** The worker processes audio against the constrained grammar.
 5. **Outcome:**
-   - **Intent:** `RecognitionOrchestrator` uses `IntentCatalog.resolve_phrase()` to find the canonical `IntentId`. If found, it returns `RecognitionResult::Dispatched(id)`.
-   - **Unknown/Timeout/Overloaded/Error:** The 24kHz audio buffer is drained and sent to the Agent Service via `AgentFallbackSender.send_audio_for_recognition()`.
+    - **Intent:** `RecognitionOrchestrator` resolves the canonical intent through the catalog/finalizer path and returns a structured `RecognitionResult`.
+    - **Unknown/Timeout/Overloaded/Error:** The 24kHz audio buffer is drained and sent to the Agent Service via `AgentAudioSender::send_audio_for_recognition()`.
 
 ## Two-Stage Grammar Swap
 
@@ -142,7 +141,7 @@ allowing O(1) lookup during the swap.
 ```
 PTT Press → RecipientClass → stage-1 grammar
     │
-    ├─ AudioDualBuffer → 16kHz chunks → VoskInProcess (stage-1 grammar)
+    ├─ direct 16kHz path → VoskInProcess (stage-1 grammar)
     │       │
     │       └─ every 4 chunks: backend.partial_result()
     │               │
@@ -151,7 +150,7 @@ PTT Press → RecipientClass → stage-1 grammar
     │                       ▼
     │               backend.swap_grammar(parameter_grammar_json)
     │
-    ├─ AudioDualBuffer → 16kHz chunks → VoskInProcess (stage-2 grammar)
+    ├─ direct 16kHz path → VoskInProcess (stage-2 grammar)
     │
 PTT Release → backend.end_session() → Intent { raw_text = parameter }
     │
@@ -162,8 +161,8 @@ PTT Release → backend.end_session() → Intent { raw_text = parameter }
 
 1. **Dedicated Worker Thread:** Vosk is CPU-intensive and synchronous. We use a long-lived `std::thread` with bounded channels instead of `tokio::spawn_blocking` to ensure predictable performance and avoid executor starvation.
 2. **Bounded Channels:** Interaction with the worker thread uses bounded channels (size 32). If the worker is overloaded, the system immediately falls back to the Agent Service.
-3. **Linear Resampling:** Simple 3:2 linear interpolation is used for 24kHz to 16kHz conversion, providing a good balance between performance and quality for speech recognition.
-4. **Stateless Resampling:** The resampler is stateless, processing chunks independently.
+3. **Dual-path ingest:** production recognition uses a direct 16kHz path from the runtime drain thread while retaining a 24kHz fallback buffer for cloud handoff.
+4. **Retained resampler utility:** the 24kHz→16kHz polyphase resampler remains available for standalone processing and validation, but it is no longer the hot-path production ingest step.
 5. **Session-Locked Grammar:** The grammar is fixed at the start of the PTT start. Rapid re-presses or state changes during a transmission do not affect the current recognition session.
 6. **Feature Flagging:** Vosk dependency is optional via the `vosk-recognition` Cargo feature, allowing the core to build on platforms where libvosk is unavailable.
 

@@ -1,21 +1,61 @@
 # Core Architecture
 
-## Data Flow
-Telemetry data enters the core via various adapters (DCS-BIOS UDP, DCS Lua TCP, VAICOM UDP). This data is ingested by the `WorldModel`, which reconciles multiple sources into a single consistent state.
+## Ownership Boundary
 
-```
-Adapters (BIOS, Lua, VAICOM) -> WorldModel -> ContextSnapshotV2 -> IPC Consumers
+`kiki-core` owns the runtime-agnostic domain layer for Kiki. The crate is the
+authoritative home for:
+
+- intent catalog loading, recipient and routing enums, and capability metadata
+- context snapshot types (`ContextSnapshot`, `ContextSnapshotV2`) and related
+  validation/context helpers
+- checklist and rule evaluation logic
+- mission, transcript, overlay, session-log, config, path, and logging helpers
+- contract loading and schema validation utilities used by higher layers
+
+It does **not** own network listeners, HTTP/SSE, world-model aggregation,
+process supervision, audio capture/mixing, or desktop integration. Those live
+in `kiki-api`, `kiki-runtime`, `kiki-desktop`, and `kiki-dcs`.
+
+## Data Flow
+
+```text
+contracts/ + intent_definitions/
+                ↓
+contract helpers / IntentCatalog / ChecklistRuntime
+                ↓
+ContextSnapshotV2 + routing + validation types
+                ↓
+rules / overlay / transcript / session-log utilities
+                ↓
+kiki-api / kiki-runtime / kiki-tools consumers
 ```
 
 ## Key Decisions
-- **Two-Lane Model**: Separation of high-speed deterministic local logic (Core) from high-latency AI logic (Agent Service).
-- **V2 Migration**: Move to `ContextSnapshotV2` for structured, multi-source telemetry with explicit priority rules.
-- **Lane-Based Audio**: Fixed lanes (Agent, SFX, System) to prevent sound source starvation and simplify volume management.
 
-## Non-obvious Constraints
-- **Lock Contention**: The `WorldModel` is often accessed via `Arc<RwLock>`, so long-held write locks must be avoided to prevent starving readers (like the UI or Agent Service).
-- **Audio Callback**: The `cpal` callback must never block or perform heavy allocations.
+- **Keep the core pure**: crate APIs stay reusable from desktop, headless,
+  API, and tooling surfaces without dragging in platform or transport code.
+- **`ContextSnapshotV2` is the canonical telemetry shape**: higher layers may
+  merge external sources, but the stable snapshot and phase heuristics live
+  here.
+- **Separate speech grammar from execution routing**:
+  `RecipientClass` models grammar groupings, while `RoutingCategory` models
+  execution and validation behavior.
 
-## Failure Modes & Observability
-- **Stale Telemetry**: Each source in `UnifiedState` has a `stale` flag and `lastSeenAt` timestamp.
-- **Port Conflicts**: Core defaults to ports 7200 (WS), 7201 (HTTP), and 5010 (UDP).
+## Non-Obvious Constraints
+
+- Default loaders rely on `paths.rs` and repository/install layout helpers to
+  find `intent_definitions/`, `contracts/`, and app data locations.
+- Contract and catalog helpers intentionally fail fast on malformed JSON or
+  missing required fields so higher layers do not run against partial domain
+  data.
+- Types in this crate are shared widely, so serialization shape and public enum
+  names form part of the cross-crate compatibility surface.
+
+## Failure Modes And Observability
+
+- Missing or invalid `intent_definitions/` or `contracts/` data surfaces as
+  startup or test failures during catalog/schema loading.
+- Rule and checklist logic is deterministic and side-effect free; callers own
+  timing, retries, and user-facing feedback.
+- Structured logging, transcript records, and session-log helpers are provided
+  here, while transport-specific reporting remains outside this crate.

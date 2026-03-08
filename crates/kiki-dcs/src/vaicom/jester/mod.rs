@@ -1,22 +1,22 @@
-//! Jester (F-14 AI RIO) voice control integration.
+//! Jester (F-14 AI RIO) command surface for VAICOM execution.
 //!
-//! This module provides:
-//! - Intent-based command matching from voice transcripts
-//! - Jester wheel menu navigation via VAICOM DeviceControl
-//! - Direct command execution (TWS, RWS, break lock, silence)
-//! - JesterController for stateful, serialized command execution
+//! This module owns:
+//! - intent-to-command matching via `IntentMatcher`
+//! - serialized execution through `JesterController`
+//! - menu-sequence and direct PROXY/JESTER device actions
+//! - lightweight state tracking used for redundancy checks
 //!
 //! # Architecture
 //!
 //! ```text
-//! Voice Input → IntentMatcher::match_intent() → JesterCommand → execute_command() → VAICOM UDP
+//! transcript -> IntentMatcher::match_intent() -> JesterCommand -> JesterController::execute() -> VAICOM UDP
 //! ```
 //!
 //! # Example
 //!
 //! ```ignore
-//! use naval_aviation_core::vaicom::{VaicomClient, jester::JesterController};
-//! use naval_aviation_core::intents::catalog::IntentCatalog;
+//! use kiki_core::intents::catalog::IntentCatalog;
+//! use kiki_dcs::vaicom::{JesterController, VaicomClient};
 //! use std::sync::Arc;
 //!
 //! # tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -24,19 +24,10 @@
 //! let catalog = IntentCatalog::load_default().unwrap();
 //! let controller = JesterController::new(client, &catalog);
 //!
-//! // From voice: "set radar to track while scan"
 //! controller.execute_from_voice("track while scan").await.unwrap();
-//!
-//! // Direct command
 //! controller.set_silenced(true).await.unwrap();
 //! # });
 //! ```
-//!
-//! # Sprint Status
-//!
-//! - Sprint 1: Foundation (COMPLETE) - Module structure, 10 intents
-//! - Sprint 2: Full Coverage (IN PROGRESS) - 22 intents, JesterController
-//! - Sprint 3: State Awareness (PLANNED) - Chunk11 integration
 
 use kiki_core::intents::catalog::IntentCatalog;
 use crate::vaicom::client::VaicomClient;

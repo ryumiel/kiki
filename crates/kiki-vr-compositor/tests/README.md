@@ -4,10 +4,10 @@
 
 ```powershell
 # All tests (unit + integration)
-cargo test -p vr-compositor
+cargo test -p kiki-vr-compositor
 
 # Integration tests only
-cargo test -p vr-compositor --test integration
+cargo test -p kiki-vr-compositor --test integration
 ```
 
 ## What is covered

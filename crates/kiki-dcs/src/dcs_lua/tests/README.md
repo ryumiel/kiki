@@ -1,14 +1,27 @@
 # DCS Lua Adapter Tests
 
-## How to run tests
+## How To Run
+
 ```bash
-cargo test -p kiki-core --lib adapters::dcs_lua
+cargo test -p kiki-dcs dcs_lua
 ```
 
-## Local Dependencies
-Requires a simulated TCP client or a running DCS instance with `Kiki.lua` active.
+## Where Tests Live
 
-## Scenario Coverage
-- **Handshake**: Verifying the initial connection and protocol version check.
-- **Payload Parsing**: Ensuring all `TelemetryPayload` fields (engine, fuel, identity) are correctly mapped from JSON.
-- **Stale Handling**: Verifying the world model correctly handles source timeouts.
+There is no standalone `tests/` target for the DCS Lua adapter. Coverage lives
+next to the implementation in:
+
+- `client.rs`
+- `commands.rs`
+- `protocol.rs`
+
+This README is the module-local test entry point only.
+
+## Coverage Highlights
+
+- JSON protocol parsing and event/response discrimination
+- command-builder helpers for DCS Lua commands
+- disconnected-client behavior and request/response error handling
+
+These unit tests do not require a live DCS instance. Live bridge validation is
+handled separately through runtime or harness workflows.

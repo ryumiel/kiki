@@ -35,7 +35,7 @@ The Preview binary supports three modes:
 
 ## Shared Memory Protocol
 
-The shared memory block is defined by `vr-compositor/src/protocol.rs` (`#[repr(C)]`), with a generated C header at `vr-compositor/include/protocol.h`.
+The shared memory block is defined by `src/protocol.rs` (`#[repr(C)]`), with a corresponding consumer header in `openxr-layer/include/protocol.h`.
 
 Contract-first reference lives in `contracts/vr-overlay-shmem.schema.json`.
 
@@ -58,7 +58,7 @@ Key elements:
 - Consumer always gets the most recently published slot.
 - The protocol assumes **single producer** and **single consumer**.
 
-### 3) Cylindrical layout representation (Protocol v2)
+### 3) Cylindrical layout representation (Protocol v3 / `SHM_VERSION = 3`)
 
 - Layout output is expressed as a virtual cylinder placement: `[yaw_rad, height_m, width_m, depth_m]`.
 - Layout descriptor includes `cylinder_radius_m` (meters) with a `0.0` sentinel for a 1.5m fallback.

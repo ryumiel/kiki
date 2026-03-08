@@ -2,15 +2,17 @@
 
 ## Purpose
 
-Tauri GUI entry point and desktop integration layer. This is a **thin wrapper** — business logic delegates to `src/core/` (especially `speech/actor.rs` `SpeechHandle` for PTT and `speech/dispatch.rs` for intent dispatch).
+Tauri GUI entry point and desktop integration layer. This crate is the desktop
+Tauri shell around `kiki-runtime`, `kiki-speech`, and `kiki-vr`: it owns app
+bootstrap, tray/window lifecycle, Tauri commands, and frontend event wiring,
+while the reusable runtime services live outside this crate.
 
 Responsibilities:
 - Tauri window and system tray lifecycle
-- Audio device management (input/output)
-- PTT event loop and voice pipeline orchestration
-- Process management (agent service supervision)
-- VR overlay integration (Windows)
-- Settings persistence (audio levels, PTT bindings)
+- Tauri IPC surface over runtime audio, PTT, process, status, and test-recognition services
+- desktop-only configuration and environment editing commands
+- preview and VR command forwarding on Windows
+- Tauri event-bus / UX event bridging
 
 ## Public API
 
@@ -78,84 +80,68 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 
 ## Sub-Modules
 
-- **`audio/`** — Audio capture, device enumeration, mixer, SFX bank
-  - `capture.rs` — Mic input with ring buffer preroll
-  - `codec.rs` — OGG/Opus decoding for voice sample playback
-  - `devices.rs` — CPAL device enumeration (`get_input_devices`, `get_output_devices`)
-  - `mixer.rs` — Lane-based mixing (agent, sfx, system)
-  - `sfx.rs` — Sound effect playback + resampling
-
-- **`bridge.rs`** — Re-export shim for `kiki_platform::bridge` (WebSocket client)
-
-- **`commands/`** — Tauri command handlers extracted by domain
-  - `audio.rs` — Audio capture/playback commands
-  - `ptt.rs` — PTT state, bindings, smoke test
-  - `status.rs` — Core health, DCS paths, app mode
-  - `process.rs` — Window management, core/agent lifecycle
-  - `vr.rs` — VR preview and overlay settings
-  - `test_recognition.rs` — Intent testing tab commands
-
-- **`ptt/`** — PTT detection, channel routing, and event loop
-  - `event_loop.rs` — Central PTT press/release orchestrator
-  - `channel.rs` — Channel context resolution (TX slot → frequency → recipient)
-  - `handler.rs` — Joystick button → PTT event production
-  - `joystick.rs` — gilrs joystick listener (dedicated thread)
-  - `event_loop_tests.rs` — Integration tests for PTT event loop
-  - See [`kiki-runtime/src/ptt/`](../../kiki-runtime/src/ptt/) for implementation
-
-- **`overlay_bridge.rs`** — Helper for emitting overlay messages to frontend
-
-- **`supervisor/`** — Process spawning and monitoring (agent service)
-  - Port conflict detection via TCP bind
-
-- **`wiring.rs`** — `RuntimeWiring` struct — Tauri-independent subsystem init
-  - `new(Handle)` — Builds all subsystems (testable without Tauri)
-  - `wire_tauri(app)` — Connects Tauri-dependent pieces (PTT loop, VR, joystick, event forwarding)
-
-- **`ux_events.rs`** — UX event payload types and fire-and-forget emission helpers
-  - `UxEventSink` trait with `AppHandle` and test `CollectingEventSink` impls
-
-- **`settings.rs`** — JSON settings file I/O (audio, PTT, VR, DCS, services)
-
-- **`env_config.rs`** — Tauri environment variable access layer
-
-- **`platform.rs`** — Platform detection (Linux/WSL, tray functionality)
+- **`audio.rs`** — re-export shim for `kiki_runtime::audio` plus Tauri device-enumeration commands and local voice-sample playback wrapper.
+- **`bridge.rs`** — re-export shim for `kiki_runtime::bridge::stream`.
+- **`ptt.rs`** — re-export shim for `kiki_runtime::ptt`.
+- **`supervisor.rs`** — re-export shim for `kiki_runtime::supervisor`.
+- **`settings.rs`** — thin Tauri wrappers around `kiki_runtime::settings`.
+- **`commands/`** — desktop command handlers grouped by domain:
+  - `audio.rs` — audio capture/playback and lane-volume commands
+  - `ptt.rs` — PTT state, bindings, slot info, simulation, smoke test
+  - `status.rs` — embedded-core health/state, app mode, DCS path detection
+  - `process.rs` — window management and agent/core lifecycle commands
+  - `vr.rs` — VR preview, profiles, and health commands
+  - `test_recognition.rs` — recognition-fixture and intent-test commands
+  - `session_events.rs` — session event surfaces for the frontend
+- **`wiring.rs`** — `wire_tauri()` adapter that attaches `kiki_runtime::wiring::RuntimeWiring` to Tauri.
+- **`ux_events.rs`** — Tauri implementation of the runtime UX event sink.
+- **`overlay_bridge.rs`** — helper for emitting overlay-trigger events to the frontend.
+- **`env_config.rs`** — Tauri environment/config editing layer backed by `kiki_core::config_registry`.
+- **`platform.rs`** — Linux/WSL and tray-behavior helpers.
+- **`main.rs`** — Tauri app bootstrap, tray setup, app state registration, and command wiring.
 
 ## Dependencies
 
-- `tauri` (v2) — Desktop app framework, IPC
-- `naval_aviation_core` — `CoreRuntime`, `SpeechHandle`, `PttDispatcher`, `WorldModel`, `IntentCatalog`, `GrammarManager`
-- `kiki-vr` — VR overlay (Windows, !Send COM types)
-- `kiki-utils` — DCS installation detection
-- `gilrs` — Joystick input
-- `cpal` — Audio device enumeration and capture/playback streams
-- `tokio` — Async runtime
-- `tokio-tungstenite` — WebSocket client (bridge)
-- `futures-util` — Sink/Stream utilities (bridge WS)
-- `opusic_c` — Opus audio codec (voice sample playback)
-- `rubato` — Audio resampling (SincFixedIn)
-- `ringbuf` — Lock-free ring buffer for audio preroll
-- `ogg` — OGG container demuxing
-- `parking_lot::Mutex` — Fast mutual exclusion
-- `tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch}` — Channel primitives
+- `tauri` (v2) — desktop app framework and IPC surface
+- `kiki-runtime` — reusable runtime services and staged startup
+- `kiki-speech` — speech actor and recognition types surfaced through desktop state
+- `kiki-api` — unified state shaping used by desktop status commands
+- `kiki-tools` — DCS installation detection utilities used by desktop status commands
+- `kiki-vr` — VR overlay integration on Windows
+- `kiki-core` — shared config, intent, contract, and path types
+
+## Current Ownership Boundary
+
+**Desktop shell owns**: Tauri bootstrap, tray/window behavior, `AppState`
+registration, desktop-only command handlers, preview-process lifecycle, and
+translation between runtime events and frontend events.
+
+**Desktop adapter layer**: `wiring.rs`, `ux_events.rs`, `overlay_bridge.rs`,
+`env_config.rs`, and the small re-export modules bind reusable services to
+Tauri APIs. They are integration seams, not the primary home of business logic.
+
+**Reusable crates own**: runtime construction, speech recognition and dispatch,
+world-model state, shared contracts/configuration, VR runtime behavior, and
+DCS/tooling logic.
 
 ## Architecture Highlights
 
-**Thin wrapper design**: UI owns lifecycle management (window, tray, process spawn). Business logic resides in `src/core/`:
-- Intent recognition → `naval_aviation_core::speech::SpeechHandle` (actor) + `speech::ptt_dispatcher::PttDispatcher`
-- Audio playback → Implements `AudioPlaybackSink` trait, delegates to `AudioMixer`
-- World model updates → Monitored via read-only `RwLock<WorldModel>` snapshots
+**Desktop shell design**: this crate owns lifecycle management, tray/window
+behavior, and frontend command/event bridging, while reusable business logic
+lives in `kiki-runtime`, `kiki-speech`, `kiki-api`, `kiki-vr`, and related
+support crates.
 
-**PTT event loop** (`ptt/event_loop.rs`):
-- Drains and coalesces stale events for latency reduction
-- Lazy bridge reconnection on PTT press (not at startup)
-- Updates `ActiveTx` watch channel for world model broadcast
-- Handles radio (context-aware), ICS, and SystemAgent channels
-- Intent dispatch via `PttDispatcher::dispatch()` on release
+**Runtime attachment**: `main.rs` constructs `kiki_runtime::wiring::RuntimeWiring`
+inside Tauri setup and `wiring.rs` attaches Tauri-specific pieces such as the
+event bus, UX sink, heartbeat, captured-binding forwarding, and app state.
 
-**Non-blocking audio callback**: `MixerHandle` implements `AudioPlaybackSink`, allowing core to write PCM16 samples without blocking the recognizer thread.
+**Desktop-local commands**: this crate adds Tauri-only wrappers where the UI
+needs frontend-specific behavior, such as voice-sample playback, environment
+editing, preview-process management, and event emission.
 
-**VR overlay isolation**: `VrOverlayHandle` (Windows) runs on dedicated thread due to !Send COM constraints. Main thread sends payloads via broadcast channel.
+**VR overlay isolation**: `kiki-vr` still runs the VR overlay on a dedicated
+thread behind a `VrOverlayHandle`; this crate only forwards commands and health
+queries through Tauri.
 
 ## Related Documentation
 

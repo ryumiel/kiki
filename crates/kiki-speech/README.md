@@ -16,7 +16,7 @@ Local speech recognition engine for DCS communication intent detection. This mod
 - `health_check()` → `Result<BackendHealthStatus, String>` — Probe backend readiness (Err = actor offline)
 
 **`PttDispatcher`** (`ptt_dispatcher.rs`) — High-level dispatch orchestrator:
-- `new(core_runtime, world_model)` — Create dispatcher with runtime and world model handles
+- `new(core_runtime, validation_source, context_id)` — Create dispatcher with executor, validation source, and caller context
 - `dispatch(result, radio_context)` → `DispatchOutcome` — Dispatch a recognition result through the tool request pipeline
 
 **`dispatch_tool_request()`** (`dispatch.rs`) — ToolRequest construction and dispatch via `IntentExecutor` trait:
@@ -25,10 +25,10 @@ Local speech recognition engine for DCS communication intent detection. This mod
 
 **`RecognitionOrchestrator`** — Core orchestration layer for the speech pipeline:
 - `new()` — Create orchestrator with intent catalog and backend
-- `on_ptt_start(recipient, grammar_json)` — Initialize a new recognition session
+- `on_ptt_start_async(mode)` — Initialize a new recognition session using per-class, universal, or structured mode
 - `on_audio_chunk_24k_only(samples)` — Store 24 kHz audio in fallback ring buffer only
 - `on_audio_chunk_16k_async(samples)` — VAD pre-filter + push to Vosk recognition (16 kHz path)
-- `on_ptt_release()` — End session and retrieve `RecognitionResult` (Dispatched, Fallback, or Error)
+- `on_ptt_release_async()` — End session and retrieve `RecognitionResult`
 
 **`RecognizerBackend` trait** — Interface for pluggable recognition engines:
 - `VoskInProcess` — Primary implementation using in-process Vosk library
@@ -42,8 +42,8 @@ Local speech recognition engine for DCS communication intent detection. This mod
 
 ## Key Types
 
-- **`PttPressOutcome`** — Result of PTT press: `SessionStarted { recipient_class }`, `UnmappedCategory { category }`, `Error(String)`. Defined in `speech::mod`.
-- **`ptt_dispatcher::DispatchOutcome`** — High-level dispatch result: `Dispatched { intent_id }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
+- **`PttPressOutcome`** — Result of PTT press: `SessionStarted { recipient_class, session_id }`, `UnmappedCategory { category }`, `Error(String)`. Defined in `lib.rs`.
+- **`ptt_dispatcher::DispatchOutcome`** — High-level dispatch result: `Dispatched { intent_id }`, `Blocked { intent_id, blocked_reason }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
 - **`ToolDispatchResult`** — Result of low-level ToolRequest dispatch: `{ intent_id, executed, blocked_reason }`. Defined in `speech::dispatch`.
 - **`RadioContext`** — Radio state and context from `world_model.rs`, used for recipient resolution.
 - **`RecipientClass`** — Classification for grammar selection: ATC, Carrier, AWACS, Tanker, Flight, GroundCrew, JTAC, Jester.
@@ -98,7 +98,6 @@ documentation cleanup and now live only in git history.
 - **`audio_buffer`** — 24 kHz ring buffer for fallback audio (pure storage, no resampling)
 - **`resampler`** — 24 kHz → 16 kHz polyphase FIR decimation (anti-aliased, 18-tap Kaiser-windowed sinc)
 - **`worker`** — Vosk worker thread and `RecognizerBackend` trait implementation
-- **`agent_audio_sender`** — Agent Service audio transmission (WebSocket fire-and-forget)
 
 ## Vosk Vocabulary & Grammar
 

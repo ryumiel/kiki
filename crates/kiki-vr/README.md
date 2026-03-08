@@ -47,13 +47,13 @@ VR Thread
 # Build (cross-platform — VR code is cfg(windows)-gated)
 cargo build -p kiki-vr
 
-# Tests (24 tests: VrBridge + VrSettings + Send/Sync compile checks)
+# Tests
 cargo test -p kiki-vr
 ```
 
 ## Integration
 
-The desktop app (`desktop/src-tauri/`) depends on `kiki-vr` and wires it into the overlay event flow:
+The desktop launcher depends on `kiki-vr` and wires it into the overlay event flow:
 
 1. Core creates `broadcast::channel<OverlayPayload>(64)` in `CoreRuntime`
 2. Launcher subscribes to the broadcast and creates `VrOverlayHandle::new(&vr_settings)`
