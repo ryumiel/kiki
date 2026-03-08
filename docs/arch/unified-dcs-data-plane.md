@@ -1,9 +1,9 @@
 # Unified DCS Data Plane
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** March 7, 2026 (AFDS architecture promotion pass)
+> **Last Updated:** March 8, 2026 (AFDS architecture promotion pass)
 
-This document defines the stable Core-owned data plane that reconciles DCS-BIOS, VAICOM, and the optional DCS Lua export into one world model and exposes that state to local runtime consumers and the Agent Service. [ADR-008](../adr/adr-008-dcs-source-selection.md) owns the durable source-selection policy; this document owns the system shape, invariants, and publication surfaces that implement that policy.
+This document defines the stable runtime-side data plane that reconciles DCS-BIOS, VAICOM, and the optional DCS Lua export into one world model and exposes that state to local runtime consumers and the Agent Service. [ADR-008](../adr/adr-008-dcs-source-selection.md) owns the durable source-selection policy; this document owns the system shape, invariants, and publication surfaces that implement that policy.
 
 ## Boundary
 
@@ -22,9 +22,9 @@ This document defines the stable Core-owned data plane that reconciles DCS-BIOS,
 
 The three-source model is semantic rather than source-loyal. DCS-BIOS remains the default source for indicated cockpit state, VAICOM remains authoritative for the comms world model, and DCS Lua contributes high-fidelity physics and inventory where available.
 
-## Core-Owned World Model
+## World Model Ownership
 
-The data plane converges in the Core-owned `WorldModel`, with `ContextSnapshotV2` as the externally published snapshot shape. The model separates concerns into four broad categories:
+The data plane converges in `kiki-api::WorldModel`, with `ContextSnapshotV2` as the externally published snapshot shape. The model separates concerns into four broad categories:
 
 - `telemetry`: small fast-changing flight fields used for gating and high-rate updates
 - `state`: slower-changing aircraft, systems, and comms sections
@@ -50,6 +50,13 @@ Freshness is explicit. Each source tracks whether it is connected, when it was l
 - Contract: [../../contracts/stream-frame.schema.json](../../contracts/stream-frame.schema.json)
 - Frame lanes: `telemetry`, `state`, `event`, `status`
 - Used by the Agent Service to maintain an authoritative local cache without re-deriving DCS semantics
+
+### Subscription Surface
+
+The stream registration path and the explicit update path are both implemented.
+
+- `GET /v1/stream` accepts optional `clientId` and `subscribe` query parameters during first registration
+- `POST /v1/subscriptions` applies incremental subscribe or unsubscribe updates for a connected SSE client without reconnecting
 
 ### Command Surface Relationship
 

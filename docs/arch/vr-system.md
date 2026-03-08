@@ -72,6 +72,8 @@ widgets → compute zone placements → publish to SHM + bump heartbeat.
   (that would break the existing SHM segment handle).
 - Latest-wins coalescing for `VrCommand::UpdateSettings`: drain the command queue, apply
   intermediate `Payload` messages immediately, call `update_settings()` once with the latest.
+- Non-warning payloads are queued during DND phases (capacity 16) and replayed when the phase
+  exits; warning widgets bypass the queue so critical alerts still render immediately.
 - When DCS has been offline >5s (no `update()` call), `update_settings()` injects mock widgets
   from `crates/kiki-vr/src/mock_data.rs` to keep the preview meaningful.
 - `VrOverlay` contains COM interfaces (`IWICImagingFactory`) which are `!Send`. Create it
@@ -99,7 +101,7 @@ inject overlay quad layers in VIEW space.
 
 - `static_assert(std::atomic_ref<uint8_t>::is_always_lock_free)` compiles and passes on MSVC
   x64; confirms single-byte atomics are lock-free for the triple-buffer consumer.
-- Protocol struct sizes verified via `static_assert` in C++: ShmHeader=32, WidgetEntry=40,
+- Protocol struct sizes verified via `static_assert` in C++: ShmHeader=48, WidgetEntry=40,
   LayoutDescriptor=1288, AtlasHeader=16.
 - MSVC `cl.exe` does not support `_Static_assert` in C mode without `/C11`. Use the
   `typedef char` trick: `typedef char size_check[(sizeof(S) == N) ? 1 : -1];`

@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** March 7, 2026 (AFDS architecture promotion pass)
+> **Last Updated:** March 8, 2026 (implementation verification + Mermaid refresh)
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Kiki".
 
@@ -13,78 +13,123 @@ Kiki-authored external-system integration notes are indexed from
 
 ## System Overview
 
-The system follows a **Library + wrappers architecture** with a separate AI orchestration service:
+The system follows a **domain crates + runtime wrappers** architecture with a separate AI orchestration service:
 
-1. **Unified Core Library** (`crates/`) - Authoritative local logic handling DCS telemetry, context management, rule evaluation, and tool execution. It is wrapped by the Tauri app in `crates/kiki-desktop/src/`, the runtime-backed CLI and ops tools in `crates/kiki-tools/src/cli/main.rs` and `crates/kiki-tools/src/bin/`, and the headless runtime in `crates/kiki-headless/`.
-2. **Platform Services** (`crates/kiki-runtime/`) - Runtime services (audio, PTT, speech wiring, bridge, settings, supervisor) factored out of the desktop shell. Compiles without Tauri. Used by both the desktop app and headless binary.
-3. **Agent Service** (`rio/`) - Node/TypeScript service handling voice agent, intent recognition, and AI orchestration.
+1. **Domain and API crates** (`kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`) - Authoritative local logic, telemetry/domain adapters, speech grammars, unified state shaping, and contract-bound HTTP/SSE surfaces.
+2. **Platform runtime** (`crates/kiki-runtime/`) - Long-lived supervisor for audio, PTT, speech wiring, DCS/VAICOM ingest, overlay broadcast bootstrap, settings, and bridge services. Compiles without Tauri. Used by both desktop and headless wrappers.
+3. **Wrappers and operator entry points** (`kiki-desktop`, `kiki-headless`, `kiki-tools`) - Tauri desktop shell, headless runtime host, and CLI/ops tools.
+4. **Agent Service** (`rio/`) - Node/TypeScript service handling voice-agent orchestration, AI fallback, and Core IPC.
 
-On Windows, the `kiki-vr` crate provides a Send+Sync `VrOverlayHandle` that manages VR overlay rendering on a dedicated thread. It receives overlay payloads from the Core via the desktop app, renders them to an atlas using `kiki-vr-compositor`, and publishes the result to named shared memory for the OpenXR API layer (`openxr-layer/`).
+On Windows, `kiki-runtime` bootstraps a typed overlay broadcast, the desktop app subscribes to it, and `kiki-vr` provides a Send+Sync `VrOverlayHandle` that renders overlay payloads on a dedicated thread. `kiki-vr` translates `kiki-core` overlay contracts into atlas updates via `kiki-vr-compositor` and publishes them to named shared memory for the OpenXR API layer (`openxr-layer/`).
 
 ### Crate Roles & Responsibilities
 
+Selected crates with cross-module architectural significance:
+
 | Crate | Role | Key Dependencies |
 |-------|------|-----------------|
-| `kiki-core` | Domain logic, context snapshots, rules, contracts, intent catalog | None from platform layer |
-| `kiki-runtime` | Runtime services: audio, PTT, bridge, settings, wiring | `kiki-core`, `kiki-vr` (Windows) |
-| `kiki-desktop` (Tauri) | Desktop GUI shell, Tauri command wrappers | `kiki-runtime`, `kiki-core` |
+| `kiki-api` | HTTP/SSE API layer, unified state shaping, `WorldModel` | `kiki-core`, `kiki-dcs` |
+| `kiki-core` | Domain logic, rules, contracts, intent catalog, overlay abstractions | None from platform layer |
+| `kiki-dcs` | DCS-BIOS, DCS Lua, and VAICOM domain adapters and protocol types | `kiki-core` |
+| `kiki-speech` | Speech actor, grammars, recipient resolution, recognizer orchestration | `kiki-core` |
+| `kiki-runtime` | Runtime supervisor: ingest tasks, audio, PTT, bridge, settings, overlay bootstrap | `kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`, `kiki-vr` (Windows) |
+| `kiki-desktop` (Tauri) | Desktop GUI shell and platform commands over the shared runtime | `kiki-runtime`, `kiki-core`, `kiki-api`, `kiki-dcs`, `kiki-speech`, `kiki-vr` (Windows) |
 | `kiki-headless` | Headless binary — full runtime without desktop UI | `kiki-runtime`, `kiki-core` |
-| `kiki-vr` | VR overlay handle, bridge, settings, profiles | `kiki-vr-compositor` |
+| `kiki-vr` | VR overlay handle, bridge, settings, profiles | `kiki-core`, `kiki-vr-compositor` |
 | `kiki-vr-compositor` | Atlas rendering, zone layout, shared memory | None |
 | `kiki-tools` | `kiki-cli` plus VAICOM and DCS operational CLIs | `kiki-runtime`, `kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api` |
 
+`kiki-runtime` defaults to the `audio-hardware`, `gamepad`, and `vosk-recognition` feature set so reduced builds can compile without local device backends when needed.
+
 ### Crate Dependency Graph
 
-```
-kiki-tools (kiki-cli, ops CLIs) --> kiki-runtime --> kiki-core
-kiki-headless --------------------^
-kiki-desktop ---------------------^
+```mermaid
+flowchart TD
+    subgraph Domain[Domain and API crates]
+        KC[kiki-core]
+        KD[kiki-dcs]
+        KS[kiki-speech]
+        KA[kiki-api]
+    end
 
-kiki-runtime --> kiki-vr (Windows) --> kiki-vr-compositor
+    KR[kiki-runtime]
+    KDESK[kiki-desktop]
+    KHEAD[kiki-headless]
+    KTOOLS[kiki-tools]
+    KVR["kiki-vr (Windows only)"]
+    KCOMP[kiki-vr-compositor]
 
-kiki-tools also depends on kiki-dcs, kiki-api, and kiki-speech for its
-non-desktop operational commands.
+    KD --> KC
+    KS --> KC
+    KA --> KC
+    KA --> KD
+
+    KR --> KC
+    KR --> KD
+    KR --> KS
+    KR --> KA
+    KR --> KVR
+
+    KDESK --> KR
+    KDESK --> KC
+    KDESK --> KD
+    KDESK --> KS
+    KDESK --> KA
+    KDESK --> KVR
+
+    KHEAD --> KR
+    KHEAD --> KC
+
+    KTOOLS --> KR
+    KTOOLS --> KC
+    KTOOLS --> KD
+    KTOOLS --> KS
+    KTOOLS --> KA
+
+    KVR --> KC
+    KVR --> KCOMP
 ```
 
 Key invariant: `kiki-core` never depends on `kiki-runtime`. See [ADR-005](../adr/adr-005-headless-core-mode.md) for rationale.
 
+```mermaid
+flowchart LR
+    DCS[DCS World]
+
+    subgraph Local[Local runtime surfaces]
+        KDESK["kiki-desktop (Tauri wrapper)"]
+        KHEAD["kiki-headless (headless wrapper)"]
+        KR["kiki-runtime (supervisor, PTT, audio, bridge)"]
+        KC["kiki-core (rules, overlays, tool execution)"]
+        KA["kiki-api (WorldModel, HTTP, SSE)"]
+        KS["kiki-speech (local recognition)"]
+        KVR["kiki-vr + kiki-vr-compositor (Windows VR overlay path)"]
+    end
+
+    RIO["rio (Agent WS :7210, Audio WS :8080)"]
+    XAI[LiveKit + xAI Grok]
+    OXR[openxr-layer]
+
+    KDESK --> KR
+    KHEAD --> KR
+    KR --> KC
+    KR --> KA
+    KR --> KS
+
+    DCS -->|UDP 239.255.50.10:5010 DCS-BIOS| KR
+    DCS -->|UDP 33491-33492 / 44111 VAICOM state and events| KR
+    DCS -->|Optional TCP :44100 DCS Lua export| KR
+
+    RIO -->|Core WS :7200 tool_request / tool_response| KR
+    RIO -->|Core HTTP/SSE :7201| KA
+    KDESK -->|PTT-gated audio WS :8080| RIO
+    RIO --> XAI
+
+    KR --> KVR
+    KVR -->|SHM Local\\KikiVROverlay| OXR
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                              Kiki App (Tauri)                               │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │                            Core Library                               │  │
-│  │   (DCS-BIOS, VAICOM, Context, Rules, Checklists, CoreRuntime)         │  │
-│  └───────────────────▲──────────────────────────────────────▲────────────┘  │
-│                      │                                      │               │
-│  ┌───────────────────┴──────────────────────────────────────┘               │
-│  │  PTT Subsystem (gilrs joystick → SpeechHandle → dispatch_tool_request)   │
-│  └───────────────────┬─────────────────────────────────────────────────────┘│
-└──────────────────────┼──────────────────────────────────────┼───────────────┘
-                       │                                      │
-        ┌──────────────┼──────────────┐                       │
-        │              │              │                       │
-   WS:7200        HTTP:7201      WS:7210              UDP:5010 (Multicast)
-   (JSON IPC)   (REST + SSE)   (Agent WS)                      │
-        │              │              │                       ▼
-        ▼              ▼              ▼                       ▼
-┌─────────────────────────────┐               ┌─────────────────────────────┐
-│     Agent Service           │               │        DCS World            │
-│     (AI/Voice)              │               │        (DCS-BIOS)           │
-│                             │               │        (VAICOM Lua)         │
-│                             │               │        (DCS Lua TCP:44100*) │
-└──────────────┬──────────────┘               └─────────────────────────────┘
-               │
-               ▼
-┌─────────────────────────────┐
-│    LiveKit + xAI Grok       │
-│    (Realtime Voice)         │
-└─────────────────────────────┘
 
-Audio Streaming: WS:8080 (PTT-gated audio from Desktop to Agent)
-
-VR Overlay (Windows): Core → Desktop App → kiki-vr → SHM Local\\KikiVROverlay → openxr-layer
 Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md).
-```
 
 *`44100` is an optional DCS Lua export channel. The Core connects as a TCP client to a DCS-hosted server; comm/Jester command control over this channel is legacy and not used in current `vaicom_mode`.
 
@@ -99,60 +144,55 @@ The system uses a **two-lane architecture** to balance reliability with AI capab
 | **Local Lane** | Safety/latency-critical | Deterministic, works offline, hard-realtime |
 | **AI Lane** | Natural dialogue, coaching | Cloud-dependent, best-effort latency |
 
+Recognition responsibility is split: local Vosk sessions remain the default path for all PTT slots, while the AI lane augments or takes over only when the local path cannot confidently resolve the utterance.
+
 **Local Lane** (Core Library) handles:
 - Checklist triggers and execution
 - On-speed AOA coaching callouts
 - Rate-limited warnings
 - Blocked reason generation
+- Primary structured speech recognition and grammar-based intent extraction via Vosk
 
 **AI Lane** (Agent Service) handles:
-- Voice transcription (STT)
-- Intent recognition and slot extraction
+- Cloud STT/TTS and realtime conversation
+- Semantic fallback for low-confidence or failed local recognition
 - Comm phrasing and grading
-- Tool call decisions
+- Tool call decisions when the AI path is engaged
 
 ## Persistent Runtime Orchestration
 
 The runtime is a long-lived service boundary shared by the desktop and headless wrappers. `kiki-runtime` supervises the persistent tasks that keep the system alive until explicit shutdown:
 
-- DCS-BIOS ingest and reconciliation into the Core world model
+- DCS-BIOS ingest and reconciliation into `kiki-api::WorldModel`
 - VAICOM state and event listeners
 - Optional DCS Lua client ingest
 - WebSocket command IPC and HTTP/SSE state surfaces
 - Speech, audio, PTT, and overlay wiring
 
-All source updates reconcile into the Core-owned `WorldModel` and `ContextSnapshotV2` before tool execution or client publication. Agent disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
+`kiki-runtime` updates both the local `CoreRuntime` snapshot used for rules and tool execution and the `kiki-api::WorldModel`, whose `snapshot_v2` drives HTTP/SSE publication and radio-context resolution. Agent disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
 
 ---
 
 ## Data Flow
 
-```
-DCS World                                     Kiki App (Core Library)
-    │                                                │
-    ▼                                                ▼
-┌─────────────┐                              ┌─────────────────┐
-│  DCS-BIOS   │──UDP multicast──────────────►│   UdpListener   │
-│  Export.lua  │  239.255.50.10:5010          └────────┬────────┘
-│             │                                       │
-└─────────────┘                                       ▼
-                                                ┌─────────────────┐
-                                                │  DcsBiosParser  │
-                                                │  (sync+frames)  │
-                                                └────────┬────────┘
-                                                         │
-                                                         ▼
-                                                 ┌─────────────────┐
-                                                 │   WorldModel    │◄──VAICOM State/Events
-                                                 │ (unified state) │
-                                                 └────────┬────────┘
-                                                          │
-                                                          ▼
-                                                 ┌─────────────────┐
-                                                 │  ContextSnapshotV2
-                                                 │ (Authoritative)
-                                                 └─────────────────┘
+```mermaid
+flowchart LR
+    BIOS[DCS-BIOS UDP multicast]
+    LUA[Optional DCS Lua TCP export]
+    VAICOM[VAICOM state and events]
+    RT[kiki-runtime ingest tasks]
+    WM[kiki-api::WorldModel]
+    SNAP[kiki-core::ContextSnapshotV2]
+    CORE["kiki-core::CoreRuntime (rules, checklists, tool bridge)"]
+    API[HTTP/SSE publication and radio context]
 
+    BIOS --> RT
+    LUA --> RT
+    VAICOM --> RT
+    RT --> WM
+    WM -->|snapshot_v2| SNAP
+    SNAP --> CORE
+    WM --> API
 ```
 
 **Additional Data Paths:**
@@ -171,7 +211,7 @@ DCS World                                     Kiki App (Core Library)
     | **Shared** | Last-writer-wins | `ias_kts`, `vs_fpm`, `mach_number` |
 
 - **VAICOM Adapter**: State and event listeners on ports 33491-33492, 44111. Enables comm menu automation, message interception with enriched events, and terrain-specific radio presets (Sinai, Kola). See [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
-- **V2 Data Flow**: The system has migrated to `ContextSnapshotV2` as the authoritative world model. It provides a logically sectioned model (Kinematics, Engine, Fuel, Controls, etc.) with improved multi-source reconciliation. The original `ContextSnapshot` (v1) is deprecated and used only for internal phase heuristics.
+- **V2 Data Flow**: `kiki-api::WorldModel` is the reconciliation point for external sources and carries `snapshot_v2`, the authoritative published world model. It provides a logically sectioned model (Kinematics, Engine, Fuel, Controls, etc.) with improved multi-source reconciliation. The original `ContextSnapshot` (v1) is deprecated and retained only for internal phase heuristics.
 
 For the stable source-reconciliation and state-streaming boundary, see [Unified DCS Data Plane](unified-dcs-data-plane.md).
 
@@ -182,20 +222,18 @@ For the stable source-reconciliation and state-streaming boundary, see [Unified 
 
 The Core uses a lane-based `AudioMixer` to support simultaneous playback of multiple audio sources through a single `cpal` output stream. See [Audio Mixer Design](../../crates/kiki-runtime/audio-mixer.md) for detailed lane specifications.
 
-```
-Agent Service           SFX Bank            Voice Samples
-(Agent Lane)           (SFX Lane)           (System Lane)
-     │                     │                     │
-     ▼                     ▼                     ▼
-┌──────────────┐      ┌──────────────┐      ┌──────────────┐
-│  Agent Lane  │      │   SFX Lane   │      │ System Lane  │
-│ (24k PCM16)  │      │ (48k Opus)   │      │ (48k Opus)   │
-└──────┬───────┘      └──────┬───────┘      └──────┬───────┘
-       │                     │                     │
-       └───────────┬─────────┴───────────┬─────────┘
-                   │                     │
-                   ▼                     ▼
-             Sum + Clamp  ───────────►  cpal Output
+```mermaid
+flowchart LR
+    AGENT["rio audio frames (Agent lane, 24k PCM16)"]
+    SFX["SFX bank (SFX lane, pre-resampled)"]
+    SYSTEM["Voice samples (System lane, pre-resampled)"]
+    MIX["AudioMixer (sum + clamp)"]
+    CPAL[cpal output stream]
+
+    AGENT --> MIX
+    SFX --> MIX
+    SYSTEM --> MIX
+    MIX --> CPAL
 ```
 
 Key design decisions:
@@ -210,26 +248,30 @@ Key design decisions:
 
 The speech recognition pipeline handles PTT-driven intent recognition, transforming pilot voice input into structured intents for execution.
 
-```
-PTT Press (any TX slot: TX1/TX2 Radio, TX3 ICS, TX4 System+Agent)
-    │
-    ├─► drain_pending_chunks() — discard stale audio from prior sessions
-    ├─► SpeechHandle.press() — begin recognition session
-    ├─► Feed preroll samples to Vosk
-    ├─► BridgeClient.start_capture() — audio producer
-    ├─► chunk_observer → SpeechHandle.push_audio_chunk_24k() (bounded try_send)
-    └─► Background WS connect to Agent Service (optional, non-blocking)
-    │
-Audio chunks → Speech actor queue (Vosk path) + optional WS forwarding
-    │
-PTT Release → SpeechHandle.release()
-    │
-    ▼
-Dispatch to intent execution or fallback handling
+```mermaid
+flowchart TD
+    PRESS[PTT press on TX1, TX2, TX3, or TX4]
+    SETUP["Drain stale chunks; SpeechHandle.press; feed preroll"]
+    STREAM["BridgeClient.start_capture with 24 kHz audio chunks"]
+    VOSK["Vosk speech actor (primary path)"]
+    WS["Optional Audio WS :8080 (non-blocking forwarding)"]
+    RELEASE[PTT release]
+    FINALIZE[SpeechHandle.release]
+    DECIDE{Local result sufficient?}
+    LOCAL[Dispatch intent locally]
+    FALLBACK[rio fallback / AI lane]
+
+    PRESS --> SETUP --> STREAM
+    STREAM --> VOSK
+    STREAM --> WS
+    STREAM --> RELEASE --> FINALIZE --> DECIDE
+    DECIDE -->|Yes| LOCAL
+    DECIDE -->|No or fallback| FALLBACK
 ```
 
 Key design decisions:
 - **Vosk-first for all channels**: All PTT TX slots (TX1/TX2 Radio, TX3 ICS, TX4 System+Agent) route through local Vosk recognition. ICS resolves with Crew grammar, System+Agent with System grammar. Agent Service is an optional fallback, not required for intent recognition.
+- **Fallback boundary**: WS forwarding to rio is best-effort and non-blocking. The local path remains authoritative when it produces a confident structured result; rio handles low-confidence or fallback sessions.
 - **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the speech actor; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
 - **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The desktop shell never imports backend types directly — this eliminates the layer violation.
 - **SpeechHandle actor** (`speech/actor.rs`): Owns live PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.
@@ -254,28 +296,25 @@ For universal-mode details, see [Speech Module Architecture](../../crates/kiki-s
 
 On Windows, the Core produces overlay events (`OverlayPayload`) which are rendered into a VR-ready atlas and published to shared memory for the OpenXR API layer. The `kiki-vr` crate owns the VR runtime, isolating `!Send` COM/DirectWrite dependencies from the async Tauri context.
 
-```
-CoreRuntime (Overlay::emit)
-     │
-     ▼ broadcast::channel(64)
-Desktop App (overlay subscriber)
-     │
-     ▼ VrOverlayHandle::send() — bounded sync_channel(64)
-Dedicated VR Thread (kiki-vr)
-     │
-     ├─► VrOverlay::update(payload)
-     │       └─► VrBridge: OverlayPayload → VrWidget
-     │               ├─ Zone assignment (3x3 grid)
-     │               ├─ FIFO eviction + auto-dismiss
-     │               ├─ Atlas render (DirectWrite/Direct2D)
-     │               └─ ShmProducer publish (triple-buffered)
-     │
-     └─► VrOverlay::tick() every 250ms
-             └─► Auto-dismiss expired widgets, re-render
+```mermaid
+flowchart TD
+    EMIT["kiki-core::Overlay::emit"]
+    BROAD["broadcast::channel(64) bootstrapped by kiki-runtime"]
+    DESK[Desktop overlay subscriber]
+    HANDLE["VrOverlayHandle::send via sync_channel(64)"]
+    THREAD[Dedicated VR thread]
+    UPDATE[VrOverlay::update and tick]
+    BRIDGE["VrBridge: zone layout, FIFO eviction, atlas render"]
+    SHM["Shared memory Local\\KikiVROverlay (triple-buffered)"]
+    OXR[openxr-layer consumer]
+    HEALTH["250 ms tick: auto-dismiss and health refresh"]
+
+    EMIT --> BROAD --> DESK --> HANDLE --> THREAD --> UPDATE --> BRIDGE --> SHM --> OXR
+    UPDATE --> HEALTH
 ```
 
 Key design decisions:
-- **Core is sole overlay producer**: All overlay events originate from `Overlay::emit()` in the Core library via a typed `broadcast::channel<OverlayPayload>(64)`.
+- **Core is sole overlay producer; runtime owns the fan-out bootstrap**: Overlay payloads originate from `Overlay::emit()` in `kiki-core`, while `kiki-runtime` bootstraps the typed `broadcast::channel<OverlayPayload>(64)` used by desktop consumers.
 - **kiki-vr crate** (`crates/kiki-vr/`): Standalone workspace crate containing `VrOverlayHandle`, `VrOverlay`, `VrBridge`, and `VrSettings`. Windows-only VR code is `cfg(windows)`-gated.
 - **VrOverlayHandle**: Send+Sync wrapper that spawns a dedicated thread for `VrOverlay` (which is `!Send` due to COM). Uses bounded `sync_channel(64)` with backpressure (drops on full). Implements `Drop` for graceful shutdown via channel disconnect + thread join.
 - **VrBridge**: Translates `OverlayPayload` into `VrWidget` entries, manages zone-based layout (9-anchor grid), enforces FIFO eviction and global widget caps, renders to a 2048x2048 RGBA atlas via DirectWrite, and publishes to shared memory.

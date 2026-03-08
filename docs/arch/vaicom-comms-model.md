@@ -1,9 +1,9 @@
 # Design: VAICOM Comms Model (Radios, Recipients, Events)
 
 > **Status:** Implemented
-> **Implementation:** `crates/kiki-dcs/src/vaicom/` (protocol, state, recipients, events)
+> **Implementation:** `crates/kiki-dcs/src/vaicom/` (protocol, state, recipients, events), `crates/kiki-runtime/src/runtime/vaicom_task.rs`
 > **Priority:** HIGH
-> **Component:** crates/kiki-dcs/src/vaicom, crates/kiki-runtime/src/mod.rs, contracts/
+> **Component:** crates/kiki-dcs/src/vaicom, crates/kiki-runtime/src/runtime/vaicom_task.rs, crates/kiki-api/src/stream.rs, contracts/
 
 ## Problem
 
@@ -14,7 +14,7 @@ VAICOM provides the comms world model required for routing `COMMS.*` intents:
 - mission metadata (briefing, theatre)
 - radio message events
 
-Today, these are parsed but not surfaced as a unified state for the agent, and unit/freshness semantics can leak downstream.
+Today, these are normalized into the unified comms state and companion stream events, but the VAICOM-specific ingestion rules still need a dedicated note so unit, freshness, and dedupe semantics do not drift downstream.
 
 This companion document owns the VAICOM-specific comms lane and normalization rules. The cross-source publication boundary and snapshot or stream semantics remain canonical in [unified-dcs-data-plane.md](unified-dcs-data-plane.md).
 
@@ -43,7 +43,7 @@ VAICOM also emits plain-text beacons on the state channel:
 - `missiondata.update.beacon.lock` (mission start)
 - `missiondata.update.beacon.unlock` (mission end)
 
-These should be modeled as `event` frames and also update `status` and the comms world model.
+These are modeled as mission lifecycle `event` frames and also update source status plus the comms world model.
 
 ## Events (radio messages)
 
@@ -65,7 +65,7 @@ In addition to base fields, we now capture:
 - `speech`: Contextual data about the voice clip being played.
 - `fsm`: The current state of the Radio Command FSM (Finite State Machine).
 
-The unified data plane forwards these as `event` frames.
+The unified data plane forwards these as `event` frames, including `radio_message` payloads on the stream surface.
 
 > **Future Note**: While VAICOM provides excellent coverage, we plan to implement custom DCS Lua scripts to fill gaps in telemetry and event capture that VAICOM does not expose.
 

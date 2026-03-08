@@ -1,9 +1,9 @@
 # DCS Data Source Implementation
 
 > **Status:** Implemented
-> **Implementation:** `crates/kiki-core/src/world_model/mod.rs`, `crates/kiki-core/src/context_v2.rs`, `crates/kiki-dcs/src/dcs_bios/`
+> **Implementation:** `crates/kiki-api/src/world_model/mod.rs`, `crates/kiki-api/src/world_model/bios_mapping.rs`, `crates/kiki-dcs/src/ingest.rs`
 > **Priority:** HIGH
-> **Component:** `crates/kiki-core/src/world_model/mod.rs`, `crates/kiki-core/src/context_v2.rs`, `crates/kiki-dcs/src/dcs_bios/`, `scripts/dcs/KikiExport.lua`
+> **Component:** `crates/kiki-api/src/world_model/`, `crates/kiki-dcs/src/ingest.rs`, `crates/kiki-dcs/src/dcs_bios/`, `scripts/dcs/KikiExport.lua`
 
 ## Overview
 
@@ -24,21 +24,15 @@ This implementation follows the 6-layer taxonomy established by [ADR-008](../adr
 
 ## Data Flow
 
-```text
-DCS-BIOS ──────────┐
-(UDP Multicast)    │
-                   ▼
-             F14Telemetry ──────┐
-                                │
-DCS-Lua ───────────┐            │
-(TCP 44100)        │            ▼
-                   ▼       IngestCoordinator ───► ContextSnapshotV2 ───► SSE/Consumers
-            TelemetryPayload ───┤                    (WorldModel)
-                                │
-VAICOM Pro ────────┐            │
-(UDP 33491/2)      │            │
-                   ▼            │
-             VaicomState ───────┘
+```mermaid
+flowchart LR
+      DcsBios["DCS-BIOS UDP multicast"] --> Ingest["IngestCoordinator"]
+      Lua["DCS Lua export TCP 44100"] --> Ingest
+      Ingest --> Snapshot["ContextSnapshotV2 patches"]
+      Snapshot --> WorldModel["kiki-api WorldModel"]
+      Vaicom["VAICOM UDP 33492 and 44111"] --> WorldModel
+      WorldModel --> State["/v1/state"]
+      WorldModel --> Stream["/v1/stream and local consumers"]
 ```
 
 ## DCS-BIOS ID Correction Map
@@ -98,6 +92,14 @@ The `WorldModel` performs partial updates to the `ContextSnapshotV2` based on th
 ## V2 Migration (Complete)
 
 The v2 migration is complete. `ContextSnapshotV2` is now the authoritative data model used across the entire system.
+
+## Current Path to Implementation
+
+- `crates/kiki-dcs/src/ingest.rs` wires the DCS-BIOS ingest coordinator and packet readers.
+- `crates/kiki-api/src/world_model/bios_mapping.rs` owns the DCS-BIOS to `ContextSnapshotV2` mapping rules.
+- `crates/kiki-api/src/world_model/mod.rs` owns the authoritative `WorldModel` used for reconciliation and publication.
+- `crates/kiki-runtime/src/runtime/mod.rs` starts the DCS-facing tasks and feeds their outputs into the runtime.
+- `scripts/dcs/KikiExport.lua` remains the optional Lua-side companion for host metadata and harness-driven flows.
 
 ### Summary of Changes
 
