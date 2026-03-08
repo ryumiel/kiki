@@ -12,7 +12,7 @@ rationale in those docs; use this file for fast review and migration lookup.
 - Root workflow changed: update `AGENTS.md`.
 - Major module added or reshaped: add or update the module `README.md`, `architecture.md`, and local test docs when needed.
 - Durable design decision changed: add or update an ADR.
-- New or updated doc stored by scope: use `docs/arch/` for cross-module architecture, module docs for module-owned algorithms and internals, `docs/specs/` for intended behavior, `docs/knowledge/` only for external systems we do not own, `docs/harness/` for harness or environment assumptions, and `docs/roadmap/` only for forward-looking milestone direction.
+- New or updated doc stored by scope: use `docs/arch/` for cross-module architecture, module docs for module-owned algorithms and internals, `docs/specs/` for intended behavior, `docs/knowledge/` only for external systems we do not own, `docs/harness/` for harness or environment assumptions, and `docs/roadmap/` only for forward-looking roadmap direction and target outcomes.
 - Legacy bucket file touched: reclassify or delete it; do not add new files to retirement buckets.
 - Structural debt discovered or resolved: update `docs/tech-debt/`.
 - Validation needed: run markdown lint, doc path validation, and doc port validation when applicable.
