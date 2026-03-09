@@ -35,7 +35,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `contracts/` is authoritative for cross-module interfaces; `docs/ipc/` explains sequences and examples.
 - `docs/arch/` owns system shape, `docs/adr/` owns durable decisions, and `docs/tech-debt/` owns known structural debt.
 - `docs/harness/` documents external orchestration assumptions; do not store live plan state in repo docs.
-- New durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, module docs, `docs/knowledge/`, or `docs/harness/` based on ownership. Update [docs/roadmap/README.md](docs/roadmap/README.md) when roadmap-item status changes.
+- New durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, module docs, `docs/knowledge/`, or `docs/harness/` based on ownership. Update [docs/roadmap/README.md](docs/roadmap/README.md) when roadmap item status changes.
 - Update `MAP.md` in the same PR when docs or code paths move.
 
 ## Where to find things

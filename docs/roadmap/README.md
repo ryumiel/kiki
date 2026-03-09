@@ -4,7 +4,7 @@ Project-level direction for Kiki. This document tracks active roadmap items, nea
 work, and future ideas that still affect planning. It is not a day-to-day task log, changelog,
 or architecture deep dive; durable implementation details live in [docs/arch/overview.md](../arch/overview.md),
 [docs/adr/README.md](../adr/README.md), module docs, and [docs/tech-debt/README.md](../tech-debt/README.md).
-Retired roadmap-item implementation history belongs in owning docs or git history, not here.
+Retired roadmap item implementation history belongs in owning docs or git history, not here.
 
 ## Current Baseline
 
@@ -43,7 +43,7 @@ VR-first UX improvement across the desktop launcher and VR overlay. The foundati
 are complete; the remaining work is the architecture and operability follow-through that still
 blocks the full target experience.
 
-Open roadmap-item focus:
+Open roadmap item focus:
 - Phase 5.2 Multi-Consumer SHM: allow Preview and the OpenXR layer to consume the overlay stream
   simultaneously without data loss. See [ux-overhaul.md](ux-overhaul.md#52-multi-consumer-shm)
   and [vr-shm-multi-consumer.md](../tech-debt/vr-shm-multi-consumer.md).
