@@ -35,7 +35,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `contracts/` is authoritative for cross-module interfaces; `docs/ipc/` explains sequences and examples.
 - `docs/arch/` owns system shape, `docs/adr/` owns durable decisions, and `docs/tech-debt/` owns known structural debt.
 - `docs/harness/` documents external orchestration assumptions; do not store live plan state in repo docs.
-- New durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, module docs, `docs/knowledge/`, or `docs/harness/` based on ownership. Update [docs/roadmap/README.md](docs/roadmap/README.md) when milestone status changes.
+- New durable docs should land by scope in `docs/arch/`, `docs/specs/`, `docs/adr/`, `docs/roadmap/`, module docs, `docs/knowledge/`, or `docs/harness/` based on ownership. Update [docs/roadmap/README.md](docs/roadmap/README.md) when roadmap item status changes.
 - Update `MAP.md` in the same PR when docs or code paths move.
 
 ## Where to find things
@@ -45,7 +45,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - `contracts/` — authoritative schemas and shared data files
 - `docs/specs/` — domain behavior and intent specifications
 - `docs/knowledge/` — Kiki-authored integration knowledge about external systems we do not own
-- `docs/roadmap/` — milestone-level direction
+- `docs/roadmap/` — roadmap direction and target outcomes
 - `docs/tech-debt/` — active structural debt register
 - `docs/harness/` — external harness boundary and assumptions
 - `docs/guidelines/` — documentation and engineering rules
@@ -61,6 +61,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
 - [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)
 - [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
+- [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)
 - [docs/guidelines/documentation-checklists.md](docs/guidelines/documentation-checklists.md)
 - [docs/guidelines/adr-template.md](docs/guidelines/adr-template.md)
 - [docs/guidelines/module-doc-template.md](docs/guidelines/module-doc-template.md)

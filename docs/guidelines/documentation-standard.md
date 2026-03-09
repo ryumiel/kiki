@@ -78,7 +78,7 @@ Your repository **should** have:
 - `docs/specs/` — product/domain/feature specifications
 - `docs/adr/` — architecture decision records
 - `docs/guidelines/` — engineering, testing, logging, schema, and doc rules
-- `docs/roadmap/` — milestone-level direction and sequencing
+- `docs/roadmap/` — roadmap direction, target outcomes, and sequencing
 - `docs/tech-debt/` — known debt and cleanup backlog
 - `docs/harness/` — external harness boundary, assumptions, and integration notes
 - `docs/generated/` — generated references derived from source-of-truth artifacts
@@ -205,6 +205,10 @@ follows scope.
 
 **Rule:** Specs describe intended behavior, not implementation detail.
 
+**Clarification:** If a document defines intended behavior, goals, constraints, or success criteria,
+it belongs in `docs/specs/`. If it describes current system shape or module boundaries, it belongs
+in `docs/arch/`. If it records a decision and its rationale, it belongs in `docs/adr/`.
+
 ---
 
 ### 5.5 `docs/ipc/` (protocols & integration)
@@ -262,13 +266,13 @@ follows scope.
 
 ### 5.8 `docs/roadmap/` (direction, not live plans)
 
-**Purpose:** Describe milestone-level direction and sequencing.
+**Purpose:** Describe roadmap direction, roadmap items, and sequencing.
 
 **May include:**
 
 - phases
-- capability milestones
-- dependencies between milestones
+- roadmap items or other target outcomes
+- dependencies between roadmap items
 - exit criteria for major stages
 
 **Must not become:**
@@ -277,13 +281,17 @@ follows scope.
 - a duplicate of external harness plans
 - a storage area for completed phase history or retired planning docs
 
-**Rule:** `docs/roadmap/` stays forward-looking. Once milestone history stops guiding active work, fold any durable conclusion into owned docs and delete the stale standalone plan.
+**Rule:** `docs/roadmap/` stays forward-looking. Once a roadmap item stops guiding active work, fold any durable conclusion into owned docs and delete the stale standalone plan.
 
 ---
 
 ### 5.9 `docs/tech-debt/` (debt register)
 
 **Purpose:** Track known structural debt that should survive beyond any one run or PR.
+
+**Clarification:** Tech debt is a class of future problem or issue, not a roadmap item by default.
+If resolving a debt item becomes a project-level target outcome, the roadmap may reference that debt,
+but the debt record still belongs in `docs/tech-debt/`.
 
 **Recommended fields:**
 
@@ -670,4 +678,3 @@ Do not bump major version for:
 AFDS v2 treats the repository as a durable, navigable system of record.
 
 It keeps root docs small, moves durable knowledge into structured locations, keeps contracts authoritative, uses `docs/arch/` for current cross-module architecture, uses module docs for owned subsystem architecture, reserves `docs/knowledge/` for Kiki-authored external integration knowledge, keeps generic side buckets out of the normative documentation model, and explicitly separates repository knowledge from external harness execution state.
-

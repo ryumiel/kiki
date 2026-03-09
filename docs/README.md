@@ -11,6 +11,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 - [Specs Index](specs/README.md) — local entry point for product and domain specs
 - [Architecture Overview](arch/overview.md) — system shape, topology, and data flow
 - [Documentation Standard](guidelines/documentation-standard.md) — AFDS v2 rules for steady-state docs
+- [Project Management Model](guidelines/project-management-model.md) — planning vocabulary, ownership, and system-of-record rules
 - [Initial Gardening Guide](guidelines/initial-gardening-guide.md) — migration playbook for legacy docs
 - [Documentation Checklists](guidelines/documentation-checklists.md) — quick review and gardening checklists
 - [ADR Template](guidelines/adr-template.md) — standalone ADR template
@@ -25,7 +26,7 @@ This folder holds durable repository documentation. Start with [README.md](../RE
 | `docs/ipc/` | Human-readable protocol docs, examples, and sequences | [ipc/README.md](ipc/README.md) |
 | `contracts/` | Authoritative machine-readable schemas and shared data files | [../contracts/](../contracts/) |
 | `docs/specs/` | Product and domain behavior | [specs/README.md](specs/README.md) |
-| `docs/roadmap/` | Milestone-level direction and sequencing | [roadmap/README.md](roadmap/README.md) |
+| `docs/roadmap/` | Roadmap direction, target outcomes, and sequencing | [roadmap/README.md](roadmap/README.md) |
 | `docs/tech-debt/` | Structural debt that should survive individual tasks | [tech-debt/README.md](tech-debt/README.md) |
 | `docs/harness/` | External harness assumptions and integration boundary | [harness/external-harness-boundary.md](harness/external-harness-boundary.md) |
 | `docs/guidelines/` | Stable repo guidance and process rules | [guidelines/documentation-standard.md](guidelines/documentation-standard.md) |

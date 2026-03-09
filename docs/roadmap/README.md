@@ -1,10 +1,10 @@
 # Roadmap
 
-Milestone-level direction for Kiki. This document tracks active milestones, near-term follow-up
+Project-level direction for Kiki. This document tracks active roadmap items, near-term follow-up
 work, and future ideas that still affect planning. It is not a day-to-day task log, changelog,
 or architecture deep dive; durable implementation details live in [docs/arch/overview.md](../arch/overview.md),
 [docs/adr/README.md](../adr/README.md), module docs, and [docs/tech-debt/README.md](../tech-debt/README.md).
-Retired milestone implementation history belongs in owning docs or git history, not here.
+Retired roadmap item implementation history belongs in owning docs or git history, not here.
 
 ## Current Baseline
 
@@ -24,18 +24,18 @@ Retired milestone implementation history belongs in owning docs or git history, 
 
 ## Roadmap Folder Shape
 
-- `README.md` is the roadmap index: active milestones, short baseline context, and unscheduled
+- `README.md` is the roadmap index: active roadmap items, short baseline context, and unscheduled
   ideas that still affect sequencing.
-- Each active or genuinely planned milestone gets a single doc with status, problem statement,
+- Each active or genuinely planned roadmap item gets a single doc with status, problem statement,
   remaining work, dependencies, exit criteria, and the owning docs that must be updated when the
-  milestone closes.
+  roadmap item closes.
 - Reports, architecture deep dives, code sketches, and completed phase logs do not stay in
   `docs/roadmap/` once their durable conclusions land elsewhere.
-- When a milestone completes, move its durable results into `docs/arch/`, `docs/ipc/`,
+- When a roadmap item completes, move its durable results into `docs/arch/`, `docs/ipc/`,
   `docs/specs/`, `docs/adr/`, `docs/tech-debt/`, or module docs, then delete the stale roadmap
   artifact.
 
-## Active Milestones
+## Active Roadmap Items
 
 ### UX Overhaul (Phases 5.2-5.3 remaining)
 
@@ -43,14 +43,14 @@ VR-first UX improvement across the desktop launcher and VR overlay. The foundati
 are complete; the remaining work is the architecture and operability follow-through that still
 blocks the full target experience.
 
-Open milestone focus:
+Open roadmap item focus:
 - Phase 5.2 Multi-Consumer SHM: allow Preview and the OpenXR layer to consume the overlay stream
   simultaneously without data loss. See [ux-overhaul.md](ux-overhaul.md#52-multi-consumer-shm)
   and [vr-shm-multi-consumer.md](../tech-debt/vr-shm-multi-consumer.md).
 - Phase 5.3 First-Run Onboarding Wizard: guide microphone, PTT, and VR profile setup on first
   launch. See [ux-overhaul.md](ux-overhaul.md#53-first-run-onboarding-wizard).
 
-## Planned Milestones
+## Planned Roadmap Items
 
 ### LiveKit Voice Agent
 
@@ -66,7 +66,7 @@ encode rules by intent category. See [ADR-007](../adr/adr-007-intent-routing-rad
 
 ### Custom DCS Lua Telemetry Gaps
 
-Group A telemetry is complete. The next milestone is Group B slow systems such as electrical,
+Group A telemetry is complete. The next phase is Group B slow systems such as electrical,
 hydraulics, caution lights, and other fields still missing or unreliable via current sources. See
 [vaicom-comms-model.md](../arch/vaicom-comms-model.md) and
 [ADR-008](../adr/adr-008-dcs-source-selection.md).
@@ -83,7 +83,7 @@ share the same broader category. See [ADR-007](../adr/adr-007-intent-routing-rad
 
 ## Future Ideas
 
-These ideas are intentionally unscheduled. Keep them here only while they help future milestone
+These ideas are intentionally unscheduled. Keep them here only while they help future roadmap
 planning.
 
 - **Multi-aircraft support** - Generic field namespace in Core with per-airframe mapping tables
