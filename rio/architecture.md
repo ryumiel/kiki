@@ -1,7 +1,8 @@
 # Agent Service Architecture
 
 ## Data Flow
-1. **Pilot Voice**: Captured via LiveKit/Desktop client and streamed to xAI Grok.
+1. **Pilot Voice**: Captured from the desktop/runtime audio path and streamed to the current
+   xAI Grok Realtime client.
 2. **Transcript/Tool Call**: xAI returns a transcript or a function call representing an intent.
 3. **Intent Handling**: The `AgentCoordinator` maps the intent to a structured `tool_request`.
 4. **IPC Dispatch**: The request is wrapped in an envelope and sent to the Core over WebSocket.
@@ -11,6 +12,8 @@
 - **Contract-First**: All IPC messages are validated against JSON schemas in [contracts/](../contracts/) using AJV before dispatch.
 - **xAI Grok Realtime**: Chosen for low-latency, high-fidelity aviation intent recognition and natural TTS.
 - **Decoupled Logic**: Intent recognition is isolated from transport logic to allow for easy testing and multiple input sources (voice/text).
+- **Provider transport follow-through remains open**: the current xAI path is real; LiveKit-specific
+  transport is still future or partial follow-through rather than the active production path.
 
 ## Non-obvious Constraints
 - **Canonical Port**: Always connects to the Core on port `7200`.

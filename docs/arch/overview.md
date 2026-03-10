@@ -107,7 +107,7 @@ flowchart LR
     end
 
     RIO["rio (Agent WS :7210, Audio WS :8080)"]
-    XAI[LiveKit + xAI Grok]
+    XAI["xAI Realtime (current) / provider transport (follow-through)"]
     OXR[openxr-layer]
 
     KDESK --> KR
