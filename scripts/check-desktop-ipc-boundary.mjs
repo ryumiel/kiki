@@ -1,12 +1,12 @@
 /**
- * check-invoke.mjs
+ * check-desktop-ipc-boundary.mjs
  *
  * CI lint rule: ensure no raw invoke() calls exist in .tsx/.ts files outside
  * the core/ typed SDK directory. Prevents regressions where Tauri invoke()
  * calls bypass the typed API modules.
  *
  * Usage:
- *   node scripts/check-invoke.mjs [--verbose]
+ *   node scripts/check-desktop-ipc-boundary.mjs [--verbose]
  */
 import fs from "fs";
 import path from "path";

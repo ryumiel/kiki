@@ -128,8 +128,8 @@ jobs:
       - name: Simulate transcripts
         run: npm run simulate:transcripts
 
-  launcher-lint:
-    name: Desktop Lint
+  desktop-ipc-boundary:
+    name: Desktop IPC Boundary
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -138,8 +138,8 @@ jobs:
         with:
           node-version: 20
 
-      - name: Check invoke() usage
-        run: node scripts/check-invoke.mjs
+      - name: Check desktop IPC boundary
+        run: node scripts/check-desktop-ipc-boundary.mjs
 
   ipc-smoke:
     name: IPC Smoke Test

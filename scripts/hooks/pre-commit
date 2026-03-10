@@ -65,9 +65,9 @@ if ! node scripts/validate-doc-paths.mjs; then
   VALIDATION_FAILED=1
 fi
 
-# Run check-invoke.mjs if launcher TS/TSX files are staged
+# Run check-desktop-ipc-boundary.mjs if launcher TS/TSX files are staged
 if [ -n "$HAS_LAUNCHER_TS" ]; then
-  if ! node scripts/check-invoke.mjs; then
+  if ! node scripts/check-desktop-ipc-boundary.mjs; then
     echo "❌ Pre-commit hook failed: invoke() calls found outside core/"
     VALIDATION_FAILED=1
   fi
