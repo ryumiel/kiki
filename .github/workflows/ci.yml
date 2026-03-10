@@ -9,8 +9,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust-tests:
-    name: Rust Tests
+  rust-clippy:
+    name: Rust Clippy
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,22 +22,57 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: "windows-ci"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: "true"
+          save-if: "false"
           cache-on-failure: "true"
 
       - name: Cargo clippy
         run: cargo clippy --workspace -- -D warnings
 
+  rust-core-tests:
+    name: Rust Core Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-ci"
+          cache-workspace-crates: "true"
+          save-if: "false"
+          cache-on-failure: "true"
+
       - name: Cargo test
         run: cargo test -p kiki-core --verbose
+
+  rust-cli-build:
+    name: Rust CLI Build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-ci"
+          cache-workspace-crates: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: "true"
 
       - name: Build CLI binary
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
 
-      - name: Upload core binary
+      - name: Upload CLI binary
         uses: actions/upload-artifact@v4
         with:
-          name: core-binary
+          name: cli-binary
           path: target/debug/kiki-cli.exe
           if-no-files-found: error
           retention-days: 1
@@ -93,8 +128,8 @@ jobs:
       - name: Simulate transcripts
         run: npm run simulate:transcripts
 
-  launcher-lint:
-    name: Desktop Lint
+  desktop-ipc-boundary:
+    name: Desktop IPC Boundary
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -103,19 +138,17 @@ jobs:
         with:
           node-version: 20
 
-      - name: Check invoke() usage
-        run: node scripts/check-invoke.mjs
+      - name: Check desktop IPC boundary
+        run: node scripts/check-desktop-ipc-boundary.mjs
 
   ipc-smoke:
     name: IPC Smoke Test
     runs-on: windows-latest
-    needs: [rust-tests, typescript-tests]
+    needs: [rust-clippy, rust-core-tests, rust-cli-build, typescript-tests]
     steps:
       - uses: actions/checkout@v4
         with:
           lfs: true
-
-      - uses: dtolnay/rust-toolchain@stable
 
       - uses: actions/setup-node@v4
         with:
@@ -123,15 +156,10 @@ jobs:
           cache: 'npm'
           cache-dependency-path: rio/package-lock.json
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "windows-ci"
-          save-if: "false"
-
-      - name: Download core binary
+      - name: Download CLI binary
         uses: actions/download-artifact@v4
         with:
-          name: core-binary
+          name: cli-binary
           path: target/debug/
 
       - name: Install agent dependencies
