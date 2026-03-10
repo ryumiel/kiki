@@ -23,7 +23,7 @@ jobs:
         with:
           shared-key: "windows-ci"
           cache-workspace-crates: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: "false"
           cache-on-failure: "true"
 
       - name: Cargo clippy
@@ -43,7 +43,7 @@ jobs:
         with:
           shared-key: "windows-ci"
           cache-workspace-crates: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: "false"
           cache-on-failure: "true"
 
       - name: Cargo test
