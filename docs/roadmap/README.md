@@ -72,6 +72,7 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
 - **Status:** `Active follow-through`
 - **Outcome:** Kiki should feel designed for VR-first use, with desktop acting as the setup and
   debugging surface rather than a required second cockpit.
+- **Roadmap doc:** [vr-native-operator-experience.md](vr-native-operator-experience.md)
 - **Current baseline:** the desktop launcher, VR overlay runtime, UI observability model, and
   headless runtime split are already in place.
 - **Remaining follow-through:** shared-memory multi-consumer support and a first-run onboarding
@@ -81,7 +82,7 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
   [../arch/vr-system.md](../arch/vr-system.md), and
   [../tech-debt/vr-shm-multi-consumer.md](../tech-debt/vr-shm-multi-consumer.md).
 
-### Realtime Provider Voice Path
+### Provider-Backed Realtime Voice Path
 
 - **Status:** `Active follow-through`
 - **Outcome:** The xAI-backed realtime path already exists, but the broader provider transport,
