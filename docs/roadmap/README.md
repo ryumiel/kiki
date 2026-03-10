@@ -28,7 +28,8 @@ Retired roadmap item implementation history belongs in owning docs or git histor
   ideas that still affect sequencing.
 - Each active or genuinely planned roadmap item gets a single doc with status, problem statement,
   remaining work, dependencies, exit criteria, and the owning docs that must be updated when the
-  roadmap item closes.
+  roadmap item closes. Use the [roadmap item template](../guidelines/roadmap-item-template.md)
+  when creating new items.
 - Reports, architecture deep dives, code sketches, and completed phase logs do not stay in
   `docs/roadmap/` once their durable conclusions land elsewhere.
 - When a roadmap item completes, move its durable results into `docs/arch/`, `docs/ipc/`,

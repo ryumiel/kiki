@@ -14,3 +14,4 @@ This directory tracks structural debt that should survive individual tasks or PR
 - Add or update an entry when a structural limitation is discovered or resolved.
 - Link roadmap items here instead of burying accepted gaps in roadmap item prose.
 - Prefer one file per debt item when explanation, cleanup triggers, or mitigation details need more than a sentence.
+- Use the [tech debt template](../guidelines/tech-debt-template.md) when creating new items.

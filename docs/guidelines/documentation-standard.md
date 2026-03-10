@@ -623,6 +623,8 @@ AFDS itself.
 
 - ADR template: [adr-template.md](adr-template.md)
 - Module doc template: [module-doc-template.md](module-doc-template.md)
+- Roadmap item template: [roadmap-item-template.md](roadmap-item-template.md)
+- Tech debt template: [tech-debt-template.md](tech-debt-template.md)
 - Review and gardening checklists: [documentation-checklists.md](documentation-checklists.md)
 
 ---
