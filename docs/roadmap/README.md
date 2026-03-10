@@ -1,97 +1,136 @@
 # Roadmap
 
-Project-level direction for Kiki. This document tracks active roadmap items, near-term follow-up
-work, and future ideas that still affect planning. It is not a day-to-day task log, changelog,
-or architecture deep dive; durable implementation details live in [docs/arch/overview.md](../arch/overview.md),
-[docs/adr/README.md](../adr/README.md), module docs, and [docs/tech-debt/README.md](../tech-debt/README.md).
-Retired roadmap item implementation history belongs in owning docs or git history, not here.
+Project-level direction for Kiki. This index tracks the major roadmap items for the project as a
+whole and marks where each one stands today. It is not an issue tracker, changelog, or phase log;
+durable implementation detail belongs in [../arch/overview.md](../arch/overview.md),
+[../adr/README.md](../adr/README.md), module docs, and [../tech-debt/README.md](../tech-debt/README.md).
+
+## Status Legend
+
+- `Complete` - the roadmap item delivered its intended outcome; durable results now live in owning
+  docs
+- `Active` - currently in delivery and still changing project sequencing
+- `Active follow-through` - the core outcome shipped, but important follow-through remains
+- `Planned` - committed direction, not yet in active delivery
+- `Exploratory` - worth shaping, but not yet committed as active roadmap work
 
 ## Current Baseline
 
-- Phases 21-25 are complete. The current comms integration baseline lives in
-  [vaicom-comms-model.md](../arch/vaicom-comms-model.md),
-  [vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md), and
-  [vaicom-and-dcs.md](../knowledge/vaicom-and-dcs.md).
-- Completed desktop launcher surfaces now live in [../../desktop/README.md](../../desktop/README.md).
-- Completed UI signal and feedback behavior now lives in [../arch/ui-observability.md](../arch/ui-observability.md).
-- UX overhaul phases 0-4 and phase 5.1 are complete. The remaining open UX work is phase 5.2
-  multi-consumer SHM and phase 5.3 onboarding. See [ux-overhaul.md](ux-overhaul.md).
-- Headless core mode is complete and now defines the desktop/headless runtime split. See
+- Kiki now runs on the shared runtime plus domain-crates architecture described in
+  [../arch/overview.md](../arch/overview.md).
+- The current comms baseline is VAICOM-centered and already covers the major post-MVP DCS
+  integration outcomes. See [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md),
+  [../ipc/vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md), and
+  [../knowledge/vaicom-and-dcs.md](../knowledge/vaicom-and-dcs.md).
+- The desktop launcher, VR overlay runtime, headless split, and speech pipeline foundations are
+  already in place. See [../../desktop/README.md](../../desktop/README.md),
+  [../arch/vr-system.md](../arch/vr-system.md),
+  [../arch/audio-and-ptt.md](../arch/audio-and-ptt.md), and
   [ADR-005](../adr/adr-005-headless-core-mode.md).
-- Current audio/PTT behavior, VR preview transport, and parameterized Vosk recognition now live
-  in [audio-and-ptt.md](../arch/audio-and-ptt.md), [vr-system.md](../arch/vr-system.md), and
-  [vosk-intent-recognizer.md](../../crates/kiki-speech/vosk-intent-recognizer.md#two-stage-grammar-swap).
 
-## Roadmap Folder Shape
+## Roadmap Item Inventory
 
-- `README.md` is the roadmap index: active roadmap items, short baseline context, and unscheduled
-  ideas that still affect sequencing.
-- Each active or genuinely planned roadmap item gets a single doc with status, problem statement,
-  remaining work, dependencies, exit criteria, and the owning docs that must be updated when the
-  roadmap item closes. Use the [roadmap item template](../guidelines/roadmap-item-template.md)
-  when creating new items.
-- Reports, architecture deep dives, code sketches, and completed phase logs do not stay in
-  `docs/roadmap/` once their durable conclusions land elsewhere.
-- When a roadmap item completes, move its durable results into `docs/arch/`, `docs/ipc/`,
-  `docs/specs/`, `docs/adr/`, `docs/tech-debt/`, or module docs, then delete the stale roadmap
-  artifact.
+### Foundation and DCS Companion MVP
 
-## Active Roadmap Items
+- **Status:** `Complete`
+- **Outcome:** Kiki is a usable in-cockpit assistant for the F-14 with contract-defined Core-Agent
+  boundaries, telemetry-aware assistance, tool execution, and the baseline runtime surfaces needed
+  for real mission use.
+- **Owning docs:** [../arch/overview.md](../arch/overview.md),
+  [../ipc/core-agent.md](../ipc/core-agent.md), [../../contracts/](../../contracts/),
+  [../specs/interaction-model.md](../specs/interaction-model.md), and
+  [../arch/system-actions-flow.md](../arch/system-actions-flow.md).
 
-### UX Overhaul (Phases 5.2-5.3 remaining)
+### Comms and Role Integration Baseline
 
-VR-first UX improvement across the desktop launcher and VR overlay. The foundational UX phases
-are complete; the remaining work is the architecture and operability follow-through that still
-blocks the full target experience.
+- **Status:** `Complete`
+- **Outcome:** Kiki supports the current DCS communication baseline across radio recipients,
+  mission-context discovery, Jester integration, and message feedback using the VAICOM-centered
+  path that replaced the earlier custom-Lua-first plan.
+- **Owning docs:** [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md),
+  [../ipc/vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md),
+  [../knowledge/vaicom-and-dcs.md](../knowledge/vaicom-and-dcs.md), and
+  [ADR-007](../adr/adr-007-intent-routing-radio-gating.md).
 
-Open roadmap item focus:
-- Phase 5.2 Multi-Consumer SHM: allow Preview and the OpenXR layer to consume the overlay stream
-  simultaneously without data loss. See [ux-overhaul.md](ux-overhaul.md#52-multi-consumer-shm)
-  and [vr-shm-multi-consumer.md](../tech-debt/vr-shm-multi-consumer.md).
-- Phase 5.3 First-Run Onboarding Wizard: guide microphone, PTT, and VR profile setup on first
-  launch. See [ux-overhaul.md](ux-overhaul.md#53-first-run-onboarding-wizard).
+### Natural and Low-Latency Voice Control
 
-## Planned Roadmap Items
+- **Status:** `Active follow-through`
+- **Outcome:** Pilots can use natural phrasing and still get low-latency, dependable control for
+  time-critical radio and system interactions.
+- **Roadmap doc:** [natural-and-low-latency-voice-control.md](natural-and-low-latency-voice-control.md)
+- **Current baseline:** local speech handling, structured command parsing, parameterized grammar
+  swap, dynamic radio grammar, and the two-lane local-versus-agent model are already in place.
+- **Remaining follow-through:** flight phase filtering and recipient unit-type discrimination still
+  need to close important safety and realism gaps. See
+  [ADR-006](../adr/adr-006-channel-assignment-rules.md),
+  [ADR-007](../adr/adr-007-intent-routing-radio-gating.md),
+  [../arch/audio-and-ptt.md](../arch/audio-and-ptt.md), and
+  [../../crates/kiki-speech/vosk-intent-recognizer.md](../../crates/kiki-speech/vosk-intent-recognizer.md).
 
-### LiveKit Voice Agent
+### VR-Native Operator Experience
 
-Planned provider-backed realtime voice path for the Agent Service with staged rollout from
-tool-calling validation to full audio I/O and operability. See
-[livekit-voice-agent.md](livekit-voice-agent.md).
+- **Status:** `Active follow-through`
+- **Outcome:** Kiki should feel designed for VR-first use, with desktop acting as the setup and
+  debugging surface rather than a required second cockpit.
+- **Current baseline:** the desktop launcher, VR overlay runtime, UI observability model, and
+  headless runtime split are already in place.
+- **Remaining follow-through:** shared-memory multi-consumer support and a first-run onboarding
+  path still remain open. See [vr-native-operator-experience.md](vr-native-operator-experience.md),
+  [../../desktop/README.md](../../desktop/README.md),
+  [../arch/ui-observability.md](../arch/ui-observability.md),
+  [../arch/vr-system.md](../arch/vr-system.md), and
+  [../tech-debt/vr-shm-multi-consumer.md](../tech-debt/vr-shm-multi-consumer.md).
 
-### Flight Phase Filtering
+### Realtime Provider Voice Path
 
-Add phase-based intent gating so impossible requests are rejected by flight context rather than
-routed optimistically. The required flight-phase inputs already exist; the remaining work is to
-encode rules by intent category. See [ADR-007](../adr/adr-007-intent-routing-radio-gating.md).
+- **Status:** `Active follow-through`
+- **Outcome:** The xAI-backed realtime path already exists, but the broader provider transport,
+  naming, tooling parity, and operability story still need follow-through before this capability is
+  cleanly complete.
+- **Roadmap doc:** [provider-backed-realtime-voice-path.md](provider-backed-realtime-voice-path.md)
+- **Primary dependencies:** [../ipc/desktop-agent-audio.md](../ipc/desktop-agent-audio.md),
+  [../ipc/core-agent.md](../ipc/core-agent.md), and
+  [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md).
 
-### Custom DCS Lua Telemetry Gaps
+### Telemetry Completeness and Source Quality
 
-Group A telemetry is complete. The next phase is Group B slow systems such as electrical,
-hydraulics, caution lights, and other fields still missing or unreliable via current sources. See
-[vaicom-comms-model.md](../arch/vaicom-comms-model.md) and
-[ADR-008](../adr/adr-008-dcs-source-selection.md).
+- **Status:** `Planned`
+- **Outcome:** Expand the world-model baseline beyond the current telemetry coverage so slow
+  systems and other still-missing fields become reliable inputs for voice, rules, and UX.
+- **Roadmap doc:** [telemetry-completeness-and-source-quality.md](telemetry-completeness-and-source-quality.md)
+- **Current boundary:** Group A telemetry is complete; the next major expansion is Group B slow
+  systems such as electrical, hydraulics, caution lights, and similar gaps.
+- **Primary references:** [ADR-008](../adr/adr-008-dcs-source-selection.md),
+  [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md), and
+  [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md).
 
-### Recipient Unit-Type Discrimination
+## Future Direction
 
-Refine recipient compatibility so carrier-only intents do not resolve against shore ATC when both
-share the same broader category. See [ADR-007](../adr/adr-007-intent-routing-radio-gating.md).
+These matter for long-term direction but are not yet committed as active roadmap items.
 
-## Related Tech Debt
+### Multi-Aircraft Support
 
-- [VR SHM multi-consumer gap](../tech-debt/vr-shm-multi-consumer.md) - the current shared-memory
-  transport only supports one reliable consumer at a time.
+- **Status:** `Exploratory`
+- **Outcome:** Grow Kiki beyond the current F-14-first model through a generic field namespace and
+  per-airframe adapters rather than one-off architectural forks.
+- **Primary reference:** [ADR-008 multi-aircraft concept](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept)
 
-## Future Ideas
+### Other Uncommitted Ideas
 
-These ideas are intentionally unscheduled. Keep them here only while they help future roadmap
-planning.
-
-- **Multi-aircraft support** - Generic field namespace in Core with per-airframe mapping tables
-  in adapters. See [ADR-008](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept).
 - **Multiplayer safety** - DCS Lua export has MP permission gates; a multiplayer-safe mode needs
   explicit awareness of which data is available in each context.
 - **Map-aware ATC filtering** - Restrict ATC grammar to the current or nearest airfield based on
-  DCS telemetry. See [vosk-intent-recognizer.md future work](../../crates/kiki-speech/vosk-intent-recognizer.md#future-work).
+  DCS telemetry. See [vosk future work](../../crates/kiki-speech/vosk-intent-recognizer.md#future-work).
 - **Configurable theme presets** - `theme_preset` exists in VR settings, but only the default
   preset is supported end to end.
+
+## How This Folder Works
+
+- `README.md` is the roadmap index: the full set of major roadmap items, their statuses, and the
+  small set of future directions that still affect planning.
+- Each active or genuinely planned roadmap item should have one doc in `docs/roadmap/` using the
+  [roadmap item template](../guidelines/roadmap-item-template.md).
+- Completed roadmap items stay visible here as project-level progress markers, but their durable
+  conclusions belong in owning docs rather than in stale standalone roadmap files.
+- Reports, architecture deep dives, code sketches, and issue-by-issue delivery detail do not live
+  in `docs/roadmap/`.
