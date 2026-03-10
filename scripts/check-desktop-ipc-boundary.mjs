@@ -2,8 +2,8 @@
  * check-desktop-ipc-boundary.mjs
  *
  * CI lint rule: ensure no raw invoke() calls exist in .tsx/.ts files outside
- * the core/ typed SDK directory. Prevents regressions where Tauri invoke()
- * calls bypass the typed API modules.
+ * desktop/src/core/. Prevents regressions where Tauri invoke() calls bypass
+ * the typed desktop IPC modules.
  *
  * Usage:
  *   node scripts/check-desktop-ipc-boundary.mjs [--verbose]
@@ -72,7 +72,7 @@ for (const file of files) {
 
 if (violations > 0) {
   console.error(
-    `\nFAILED: ${violations} file(s) contain invoke() calls outside core/`,
+    `\nFAILED: ${violations} file(s) contain invoke() calls outside desktop/src/core/`,
   );
   console.error(
     "Migrate these calls to use the typed API modules in desktop/src/core/",
@@ -83,5 +83,5 @@ if (violations > 0) {
 if (verbose) {
   console.log(`Checked ${files.length} files`);
 }
-console.log("OK: No invoke() calls found outside core/");
+console.log("OK: No invoke() calls found outside desktop/src/core/");
 process.exit(0);

@@ -68,7 +68,7 @@ fi
 # Run check-desktop-ipc-boundary.mjs if launcher TS/TSX files are staged
 if [ -n "$HAS_LAUNCHER_TS" ]; then
   if ! node scripts/check-desktop-ipc-boundary.mjs; then
-    echo "❌ Pre-commit hook failed: invoke() calls found outside core/"
+    echo "❌ Pre-commit hook failed: invoke() calls found outside desktop/src/core/"
     VALIDATION_FAILED=1
   fi
 fi
