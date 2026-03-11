@@ -7,6 +7,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
   rust-clippy:
@@ -25,9 +26,10 @@ jobs:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+            target
+          key: ${{ runner.os }}-rust-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-rust-v1-
 
       - name: Cargo clippy
         run: cargo clippy --workspace -- -D warnings
@@ -48,9 +50,10 @@ jobs:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+            target
+          key: ${{ runner.os }}-rust-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-rust-v1-
 
       - name: Cargo test
         run: cargo test -p kiki-core --verbose
@@ -72,9 +75,10 @@ jobs:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+            target
+          key: ${{ runner.os }}-rust-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-rust-v1-
 
       - name: Build CLI binary
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
@@ -86,6 +90,7 @@ jobs:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
+            target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Upload CLI binary
