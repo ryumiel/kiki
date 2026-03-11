@@ -9,7 +9,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_CACHE_SCOPE: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
-  RUST_CACHE_FINGERPRINT: ${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
 
 jobs:
   rust-clippy:
@@ -31,7 +30,7 @@ jobs:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-          key: ${{ runner.os }}-cargo-deps-v1-${{ env.RUST_CACHE_FINGERPRINT }}
+          key: ${{ runner.os }}-cargo-deps-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
             ${{ runner.os }}-cargo-deps-v1-
 
@@ -40,7 +39,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: target/clippy
-          key: ${{ runner.os }}-rust-target-v1-clippy-${{ env.RUST_CACHE_SCOPE }}-${{ env.RUST_CACHE_FINGERPRINT }}
+          key: ${{ runner.os }}-rust-target-v1-clippy-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
             ${{ runner.os }}-rust-target-v1-clippy-${{ env.RUST_CACHE_SCOPE }}-
             ${{ runner.os }}-rust-target-v1-clippy-main-
@@ -74,7 +73,7 @@ jobs:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-          key: ${{ runner.os }}-cargo-deps-v1-${{ env.RUST_CACHE_FINGERPRINT }}
+          key: ${{ runner.os }}-cargo-deps-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
             ${{ runner.os }}-cargo-deps-v1-
 
@@ -83,7 +82,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: target/test
-          key: ${{ runner.os }}-rust-target-v1-test-${{ env.RUST_CACHE_SCOPE }}-${{ env.RUST_CACHE_FINGERPRINT }}
+          key: ${{ runner.os }}-rust-target-v1-test-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
             ${{ runner.os }}-rust-target-v1-test-${{ env.RUST_CACHE_SCOPE }}-
             ${{ runner.os }}-rust-target-v1-test-main-
@@ -117,7 +116,7 @@ jobs:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-          key: ${{ runner.os }}-cargo-deps-v1-${{ env.RUST_CACHE_FINGERPRINT }}
+          key: ${{ runner.os }}-cargo-deps-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
             ${{ runner.os }}-cargo-deps-v1-
 
@@ -126,7 +125,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: target/build
-          key: ${{ runner.os }}-rust-target-v1-build-${{ env.RUST_CACHE_SCOPE }}-${{ env.RUST_CACHE_FINGERPRINT }}
+          key: ${{ runner.os }}-rust-target-v1-build-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
             ${{ runner.os }}-rust-target-v1-build-${{ env.RUST_CACHE_SCOPE }}-
             ${{ runner.os }}-rust-target-v1-build-main-
