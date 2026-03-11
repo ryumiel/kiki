@@ -110,7 +110,7 @@ before creating a new one.
 
 The following paths are performance-sensitive:
 
-- DCS-BIOS ingestion at ~4 Hz update rate
+- DCS-BIOS UDP frame ingestion at ~30 Hz (memory map updates); downstream telemetry events throttled to ~4 Hz
 - Audio mixing in real-time callbacks
 - SSE state streaming to connected clients
 
