@@ -8,6 +8,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  RUST_CACHE_SCOPE: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
 
 jobs:
   rust-clippy:
@@ -27,9 +28,10 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             target
-          key: ${{ runner.os }}-rust-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-v1-
+            ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-
+            ${{ runner.os }}-rust-v1-main-
 
       - name: Cargo clippy
         run: cargo clippy --workspace -- -D warnings
@@ -51,9 +53,10 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             target
-          key: ${{ runner.os }}-rust-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-v1-
+            ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-
+            ${{ runner.os }}-rust-v1-main-
 
       - name: Cargo test
         run: cargo test -p kiki-core --verbose
@@ -76,9 +79,10 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             target
-          key: ${{ runner.os }}-rust-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-v1-
+            ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-
+            ${{ runner.os }}-rust-v1-main-
 
       - name: Build CLI binary
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
