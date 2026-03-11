@@ -80,7 +80,7 @@ jobs:
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
 
       - name: Save Cargo cache
-        if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: |
