@@ -15,6 +15,10 @@
 - Where is the module-doc template? → [docs/guidelines/module-doc-template.md](docs/guidelines/module-doc-template.md)
 - Where is the roadmap item template? → [docs/guidelines/roadmap-item-template.md](docs/guidelines/roadmap-item-template.md)
 - Where is the tech debt template? → [docs/guidelines/tech-debt-template.md](docs/guidelines/tech-debt-template.md)
+- What are the code review expectations? → [docs/guidelines/code-review-guideline.md](docs/guidelines/code-review-guideline.md)
+- Where are Rust-specific review checks? → [docs/guidelines/review-rust.md](docs/guidelines/review-rust.md)
+- Where are TypeScript-specific review checks? → [docs/guidelines/review-typescript.md](docs/guidelines/review-typescript.md)
+- Where are Kiki domain-specific review checks? → [docs/guidelines/review-domain.md](docs/guidelines/review-domain.md)
 - How are we migrating legacy docs? → [docs/guidelines/initial-gardening-guide.md](docs/guidelines/initial-gardening-guide.md)
 
 ## Architecture, Boundaries, Decisions

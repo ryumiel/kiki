@@ -1,8 +1,9 @@
 # Documentation Checklists
 
 Quick operational checklists that complement
-[documentation-standard.md](documentation-standard.md) and
-[initial-gardening-guide.md](initial-gardening-guide.md). Keep policy and
+[documentation-standard.md](documentation-standard.md),
+[initial-gardening-guide.md](initial-gardening-guide.md), and
+[code-review-guideline.md](code-review-guideline.md). Keep policy and
 rationale in those docs; use this file for fast review and migration lookup.
 
 ## Change Review Checklist
