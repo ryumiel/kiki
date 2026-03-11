@@ -9,11 +9,14 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_CACHE_SCOPE: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
+  RUST_CACHE_FINGERPRINT: ${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
 
 jobs:
   rust-clippy:
     name: Rust Clippy
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: target/clippy
     steps:
       - uses: actions/checkout@v6
         with:
@@ -21,24 +24,42 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Restore Cargo cache
+      - id: cargo-deps-cache
+        name: Restore Cargo dependencies cache
         uses: actions/cache/restore@v5
         with:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-            target
-          key: ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-cargo-deps-v1-${{ env.RUST_CACHE_FINGERPRINT }}
           restore-keys: |
-            ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-
-            ${{ runner.os }}-rust-v1-main-
+            ${{ runner.os }}-cargo-deps-v1-
+
+      - id: rust-target-cache
+        name: Restore Clippy target cache
+        uses: actions/cache/restore@v5
+        with:
+          path: target/clippy
+          key: ${{ runner.os }}-rust-target-v1-clippy-${{ env.RUST_CACHE_SCOPE }}-${{ env.RUST_CACHE_FINGERPRINT }}
+          restore-keys: |
+            ${{ runner.os }}-rust-target-v1-clippy-${{ env.RUST_CACHE_SCOPE }}-
+            ${{ runner.os }}-rust-target-v1-clippy-main-
 
       - name: Cargo clippy
         run: cargo clippy --workspace -- -D warnings
 
+      - name: Save Clippy target cache
+        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.rust-target-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: target/clippy
+          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
+
   rust-core-tests:
     name: Rust Core Tests
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: target/test
     steps:
       - uses: actions/checkout@v6
         with:
@@ -46,24 +67,42 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Restore Cargo cache
+      - id: cargo-deps-cache
+        name: Restore Cargo dependencies cache
         uses: actions/cache/restore@v5
         with:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-            target
-          key: ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-cargo-deps-v1-${{ env.RUST_CACHE_FINGERPRINT }}
           restore-keys: |
-            ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-
-            ${{ runner.os }}-rust-v1-main-
+            ${{ runner.os }}-cargo-deps-v1-
+
+      - id: rust-target-cache
+        name: Restore test target cache
+        uses: actions/cache/restore@v5
+        with:
+          path: target/test
+          key: ${{ runner.os }}-rust-target-v1-test-${{ env.RUST_CACHE_SCOPE }}-${{ env.RUST_CACHE_FINGERPRINT }}
+          restore-keys: |
+            ${{ runner.os }}-rust-target-v1-test-${{ env.RUST_CACHE_SCOPE }}-
+            ${{ runner.os }}-rust-target-v1-test-main-
 
       - name: Cargo test
         run: cargo test -p kiki-core --verbose
 
+      - name: Save test target cache
+        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.rust-target-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: target/test
+          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
+
   rust-cli-build:
     name: Rust CLI Build
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: target/build
     steps:
       - uses: actions/checkout@v6
         with:
@@ -71,37 +110,51 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - id: cargo-cache
-        name: Restore Cargo cache
+      - id: cargo-deps-cache
+        name: Restore Cargo dependencies cache
         uses: actions/cache/restore@v5
         with:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-            target
-          key: ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-cargo-deps-v1-${{ env.RUST_CACHE_FINGERPRINT }}
           restore-keys: |
-            ${{ runner.os }}-rust-v1-${{ env.RUST_CACHE_SCOPE }}-
-            ${{ runner.os }}-rust-v1-main-
+            ${{ runner.os }}-cargo-deps-v1-
+
+      - id: rust-target-cache
+        name: Restore build target cache
+        uses: actions/cache/restore@v5
+        with:
+          path: target/build
+          key: ${{ runner.os }}-rust-target-v1-build-${{ env.RUST_CACHE_SCOPE }}-${{ env.RUST_CACHE_FINGERPRINT }}
+          restore-keys: |
+            ${{ runner.os }}-rust-target-v1-build-${{ env.RUST_CACHE_SCOPE }}-
+            ${{ runner.os }}-rust-target-v1-build-main-
 
       - name: Build CLI binary
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
 
-      - name: Save Cargo cache
-        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.cargo-cache.outputs.cache-hit != 'true'
+      - name: Save Cargo dependencies cache
+        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.cargo-deps-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-            target
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+          key: ${{ steps.cargo-deps-cache.outputs.cache-primary-key }}
+
+      - name: Save build target cache
+        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.rust-target-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: target/build
+          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
 
       - name: Upload CLI binary
         uses: actions/upload-artifact@v7
         with:
           name: cli-binary
-          path: target/debug/kiki-cli.exe
+          path: target/build/debug/kiki-cli.exe
           if-no-files-found: error
           retention-days: 1
 
