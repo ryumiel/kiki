@@ -21,7 +21,7 @@ The world model was initially built alongside the API server for rapid iteration
 
 - Extract WorldModel reconciliation into a dedicated crate (e.g., kiki-world-model) that owns BIOS field mapping, VAICOM state reconciliation, and preset loading.
 - Let kiki-api become a pure HTTP/SSE surface that consumes a reconciled WorldModel without importing DCS adapter internals.
-- Update crates/kiki-api/src/world_model/bios_mapping.rs to accept a trait-based telemetry interface rather than the concrete F14Telemetry type.
+- Update the BIOS mapping module to accept a trait-based telemetry interface rather than the concrete F14Telemetry type.
 
 ## Cleanup Trigger
 

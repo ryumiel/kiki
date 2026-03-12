@@ -7,6 +7,7 @@ Accepted debt
 ## Affected Modules
 
 - `crates/kiki-runtime`
+- `crates/kiki-core` (AudioHealthSnapshot)
 
 ## Impact
 

@@ -1,4 +1,4 @@
-# IPC Version Compatibility Policy
+# Exact-Match-Only IPC Version Checking
 
 ## Status
 

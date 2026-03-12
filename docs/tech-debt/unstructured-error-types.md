@@ -39,3 +39,4 @@ Medium
 ## Related Docs
 
 - [docs/arch/overview.md](../arch/overview.md)
+- [docs/arch/agent-service-boundary.md](../arch/agent-service-boundary.md)

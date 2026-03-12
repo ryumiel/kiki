@@ -12,7 +12,7 @@ This directory tracks structural debt that should survive individual tasks or PR
 | [Unstructured error types](unstructured-error-types.md) | Accepted debt | workspace-wide | Errors propagated as String / Box\<dyn Error\> rather than typed enums; callers cannot match on variants. |
 | [Code-driven rule engine](code-driven-rule-engine.md) | Accepted debt | `kiki-core` | RuleEngine uses hard-coded if statements; adding rules requires a code change and recompile. |
 | [Audio callback panic safety](audio-callback-panic-safety.md) | Accepted debt | `kiki-runtime` | cpal audio callback has no catch_unwind; a panic silently kills the OS audio thread. |
-| [IPC version compatibility policy](no-ipc-version-negotiation.md) | Accepted debt | `contracts/`, `kiki-runtime`, `kiki-dcs`, `rio/` | WebSocket handshake checks exact version match but has no semantic versioning range or graceful degradation. |
+| [Exact-match-only IPC version checking](no-ipc-version-negotiation.md) | Accepted debt | `contracts/`, `kiki-runtime`, `kiki-dcs`, `rio/` | WebSocket handshake checks exact version match but has no semantic versioning range or graceful degradation. |
 
 ## Single-PR Fixes
 
