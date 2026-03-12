@@ -8,7 +8,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  RUST_CACHE_SCOPE: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
 
 jobs:
   rust-clippy:
@@ -39,16 +38,15 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: target/clippy
-          key: ${{ runner.os }}-rust-target-v1-clippy-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-target-v1-clippy-main-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v1-clippy-${{ env.RUST_CACHE_SCOPE }}-
             ${{ runner.os }}-rust-target-v1-clippy-main-
 
       - name: Cargo clippy
         run: cargo clippy --workspace -- -D warnings
 
       - name: Save Clippy target cache
-        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.rust-target-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: target/clippy
@@ -82,16 +80,15 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: target/test
-          key: ${{ runner.os }}-rust-target-v1-test-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-target-v1-test-main-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v1-test-${{ env.RUST_CACHE_SCOPE }}-
             ${{ runner.os }}-rust-target-v1-test-main-
 
       - name: Cargo test
         run: cargo test -p kiki-core --verbose
 
       - name: Save test target cache
-        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.rust-target-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: target/test
@@ -125,16 +122,15 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: target/build
-          key: ${{ runner.os }}-rust-target-v1-build-${{ env.RUST_CACHE_SCOPE }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-target-v1-build-main-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v1-build-${{ env.RUST_CACHE_SCOPE }}-
             ${{ runner.os }}-rust-target-v1-build-main-
 
       - name: Build CLI binary
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
 
       - name: Save Cargo dependencies cache
-        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.cargo-deps-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.cargo-deps-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: |
@@ -143,7 +139,7 @@ jobs:
           key: ${{ steps.cargo-deps-cache.outputs.cache-primary-key }}
 
       - name: Save build target cache
-        if: (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.rust-target-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: target/build
