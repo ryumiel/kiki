@@ -26,6 +26,7 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
+          enableCrossOsArchive: true
 
   rust-clippy:
     name: Rust Clippy

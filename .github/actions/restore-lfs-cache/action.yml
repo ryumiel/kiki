@@ -24,6 +24,7 @@ runs:
         path: .git/lfs
         key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
         restore-keys: lfs-v1-
+        enableCrossOsArchive: true
 
     - name: Download LFS objects
       if: steps.lfs-cache.outputs.cache-hit != 'true'
