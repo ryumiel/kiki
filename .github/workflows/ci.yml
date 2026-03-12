@@ -22,6 +22,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - id: rust-version
+        name: Resolve Rust version
+        run: |
+          $rustc = rustc -Vv
+          $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
+          $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
+          $host = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
+          "cache-key=$release-$commit-$host" >> $env:GITHUB_OUTPUT
+
       - id: cargo-deps-cache
         name: Restore Cargo dependencies cache
         uses: actions/cache/restore@v5
@@ -38,9 +47,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: target/clippy
-          key: ${{ runner.os }}-rust-target-v1-clippy-main-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-target-v2-clippy-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v1-clippy-main-
+            ${{ runner.os }}-rust-target-v2-clippy-main-
 
       - name: Cargo clippy
         run: cargo clippy --workspace -- -D warnings
@@ -64,6 +73,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - id: rust-version
+        name: Resolve Rust version
+        run: |
+          $rustc = rustc -Vv
+          $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
+          $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
+          $host = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
+          "cache-key=$release-$commit-$host" >> $env:GITHUB_OUTPUT
+
       - id: cargo-deps-cache
         name: Restore Cargo dependencies cache
         uses: actions/cache/restore@v5
@@ -80,9 +98,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: target/test
-          key: ${{ runner.os }}-rust-target-v1-test-main-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-target-v2-test-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v1-test-main-
+            ${{ runner.os }}-rust-target-v2-test-main-
 
       - name: Cargo test
         run: cargo test -p kiki-core --verbose
@@ -106,6 +124,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - id: rust-version
+        name: Resolve Rust version
+        run: |
+          $rustc = rustc -Vv
+          $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
+          $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
+          $host = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
+          "cache-key=$release-$commit-$host" >> $env:GITHUB_OUTPUT
+
       - id: cargo-deps-cache
         name: Restore Cargo dependencies cache
         uses: actions/cache/restore@v5
@@ -122,9 +149,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: target/build
-          key: ${{ runner.os }}-rust-target-v1-build-main-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-target-v2-build-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v1-build-main-
+            ${{ runner.os }}-rust-target-v2-build-main-
 
       - name: Build CLI binary
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
