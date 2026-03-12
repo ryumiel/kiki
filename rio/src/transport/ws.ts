@@ -54,6 +54,7 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
       try {
         payload = JSON.parse(data.toString()) as AgentEnvelope;
       } catch {
+        console.warn("[AgentServer] Failed to parse incoming message, dropping");
         return;
       }
 

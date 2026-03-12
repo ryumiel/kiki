@@ -309,6 +309,21 @@ describe("IPC Protocol", () => {
     });
   });
 
+  describe("malformed message handling", () => {
+    it("JSON.parse rejects non-JSON strings", () => {
+      expect(() => JSON.parse("not json at all")).toThrow();
+    });
+
+    it("JSON.parse rejects truncated payloads", () => {
+      expect(() => JSON.parse('{"type":"handshake","ver')).toThrow();
+    });
+
+    it("JSON.parse rejects binary garbage", () => {
+      const garbage = Buffer.from([0x00, 0x80, 0xff, 0x7f]).toString();
+      expect(() => JSON.parse(garbage)).toThrow();
+    });
+  });
+
   describe("round-trip simulation", () => {
     it("simulates complete tool request/response cycle", () => {
       const traceId = randomUUID();

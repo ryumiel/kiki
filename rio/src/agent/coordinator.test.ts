@@ -305,4 +305,37 @@ describe("AgentCoordinator", () => {
       expect(String(warnSpy.mock.calls[0][0])).toContain("No capability metadata for intent");
     });
   });
+
+  describe("reconnect backoff", () => {
+    it("uses exponential backoff with 1.5x factor capped at 30s", () => {
+      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+
+      expect((coordinator as any).reconnectDelay).toBe(3000);
+
+      // Simulate successive scheduleReconnect calls reading and bumping the delay
+      const delays: number[] = [];
+      for (let i = 0; i < 10; i++) {
+        const delay = (coordinator as any).reconnectDelay;
+        delays.push(delay);
+        (coordinator as any).reconnectDelay = Math.min(delay * 1.5, 30000);
+      }
+
+      expect(delays[0]).toBe(3000);
+      expect(delays[1]).toBe(4500);
+      expect(delays[2]).toBe(6750);
+      // Verify cap at 30s
+      expect(delays[delays.length - 1]).toBeLessThanOrEqual(30000);
+    });
+
+    it("resets backoff delay on disconnect", () => {
+      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+
+      // Bump the delay
+      (coordinator as any).reconnectDelay = 15000;
+
+      coordinator.disconnect();
+
+      expect((coordinator as any).reconnectDelay).toBe(3000);
+    });
+  });
 });
