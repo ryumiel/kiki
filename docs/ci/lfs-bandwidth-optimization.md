@@ -137,6 +137,7 @@ The cache is saved in the `hydrate-lfs` job on cache miss:
   with:
     path: .git/lfs
     key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
+    enableCrossOsArchive: true
 ```
 
 - **Save on miss**: ensures the cache is warm for both downstream jobs in the same
@@ -157,7 +158,7 @@ The cache is saved in the `hydrate-lfs` job on cache miss:
 | `rust-clippy` | `lfs: true` (~163 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
 | `rust-core-tests` | `lfs: true` (~163 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
 | `rust-cli-build` | `lfs: true` (~163 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
-| `ipc-smoke` | `lfs: true` (~163 MB) | `restore-lfs-cache` (0 MB on hit, transitively depends on `hydrate-lfs`) |
+| `ipc-smoke` | `lfs: true` (~163 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
 
 Jobs that do not use LFS (`typescript-tests`, `contract-validation`,
 `desktop-ipc-boundary`) are unchanged and run in parallel with `hydrate-lfs`.
