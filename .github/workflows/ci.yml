@@ -7,73 +7,176 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
   rust-clippy:
     name: Rust Clippy
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: target/clippy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           lfs: true
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - id: rust-version
+        name: Resolve Rust version
+        run: |
+          $rustc = rustc -Vv
+          $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
+          $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
+          $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
+          "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
+
+      - id: cargo-deps-cache
+        name: Restore Cargo dependencies cache
+        uses: actions/cache/restore@v5
         with:
-          shared-key: "windows-ci"
-          cache-workspace-crates: "true"
-          save-if: "false"
-          cache-on-failure: "true"
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+          key: ${{ runner.os }}-cargo-deps-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-deps-v1-
+
+      - id: rust-target-cache
+        name: Restore Clippy target cache
+        uses: actions/cache/restore@v5
+        with:
+          path: target/clippy
+          key: ${{ runner.os }}-rust-target-v2-clippy-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-target-v2-clippy-main-
 
       - name: Cargo clippy
         run: cargo clippy --workspace -- -D warnings
 
+      - name: Save Clippy target cache
+        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: target/clippy
+          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
+
   rust-core-tests:
     name: Rust Core Tests
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: target/test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           lfs: true
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - id: rust-version
+        name: Resolve Rust version
+        run: |
+          $rustc = rustc -Vv
+          $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
+          $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
+          $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
+          "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
+
+      - id: cargo-deps-cache
+        name: Restore Cargo dependencies cache
+        uses: actions/cache/restore@v5
         with:
-          shared-key: "windows-ci"
-          cache-workspace-crates: "true"
-          save-if: "false"
-          cache-on-failure: "true"
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+          key: ${{ runner.os }}-cargo-deps-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-deps-v1-
+
+      - id: rust-target-cache
+        name: Restore test target cache
+        uses: actions/cache/restore@v5
+        with:
+          path: target/test
+          key: ${{ runner.os }}-rust-target-v2-test-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-target-v2-test-main-
 
       - name: Cargo test
         run: cargo test -p kiki-core --verbose
 
+      - name: Save test target cache
+        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: target/test
+          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
+
   rust-cli-build:
     name: Rust CLI Build
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: target/build
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           lfs: true
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - id: rust-version
+        name: Resolve Rust version
+        run: |
+          $rustc = rustc -Vv
+          $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
+          $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
+          $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
+          "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
+
+      - id: cargo-deps-cache
+        name: Restore Cargo dependencies cache
+        uses: actions/cache/restore@v5
         with:
-          shared-key: "windows-ci"
-          cache-workspace-crates: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: "true"
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+          key: ${{ runner.os }}-cargo-deps-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-deps-v1-
+
+      - id: rust-target-cache
+        name: Restore build target cache
+        uses: actions/cache/restore@v5
+        with:
+          path: target/build
+          key: ${{ runner.os }}-rust-target-v2-build-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-target-v2-build-main-
 
       - name: Build CLI binary
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
 
+      - name: Save Cargo dependencies cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+          key: ${{ steps.cargo-deps-cache.outputs.cache-primary-key }}
+
+      - name: Save build target cache
+        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: target/build
+          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
+
       - name: Upload CLI binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cli-binary
-          path: target/debug/kiki-cli.exe
+          path: target/build/debug/kiki-cli.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -84,9 +187,9 @@ jobs:
       run:
         working-directory: rio
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: 'npm'
@@ -108,9 +211,9 @@ jobs:
       run:
         working-directory: rio
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: 'npm'
@@ -132,9 +235,9 @@ jobs:
     name: Desktop IPC Boundary
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 20
 
@@ -146,18 +249,18 @@ jobs:
     runs-on: windows-latest
     needs: [rust-clippy, rust-core-tests, rust-cli-build, typescript-tests]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           lfs: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: 'npm'
           cache-dependency-path: rio/package-lock.json
 
       - name: Download CLI binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: cli-binary
           path: target/debug/
