@@ -10,15 +10,35 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  hydrate-lfs:
+    name: Hydrate LFS Cache
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Restore LFS cache
+        id: lfs
+        uses: ./.github/actions/restore-lfs-cache
+
+      - name: Save LFS cache
+        if: steps.lfs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .git/lfs
+          key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
+
   rust-clippy:
     name: Rust Clippy
+    needs: [hydrate-lfs]
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: target/clippy
     steps:
       - uses: actions/checkout@v6
-        with:
-          lfs: true
+
+      - name: Restore LFS cache
+        id: lfs
+        uses: ./.github/actions/restore-lfs-cache
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -63,13 +83,16 @@ jobs:
 
   rust-core-tests:
     name: Rust Core Tests
+    needs: [hydrate-lfs]
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: target/test
     steps:
       - uses: actions/checkout@v6
-        with:
-          lfs: true
+
+      - name: Restore LFS cache
+        id: lfs
+        uses: ./.github/actions/restore-lfs-cache
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -114,13 +137,16 @@ jobs:
 
   rust-cli-build:
     name: Rust CLI Build
+    needs: [hydrate-lfs]
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: target/build
     steps:
       - uses: actions/checkout@v6
-        with:
-          lfs: true
+
+      - name: Restore LFS cache
+        id: lfs
+        uses: ./.github/actions/restore-lfs-cache
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -250,8 +276,10 @@ jobs:
     needs: [rust-clippy, rust-core-tests, rust-cli-build, typescript-tests]
     steps:
       - uses: actions/checkout@v6
-        with:
-          lfs: true
+
+      - name: Restore LFS cache
+        id: lfs
+        uses: ./.github/actions/restore-lfs-cache
 
       - uses: actions/setup-node@v6
         with:

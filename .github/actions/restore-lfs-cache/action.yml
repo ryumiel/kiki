@@ -1,0 +1,36 @@
+name: Restore LFS cache
+description: >
+  Restore Git LFS objects from Actions cache instead of downloading from the
+  LFS server on every run.  On cache hit the working-tree files are populated
+  via `git lfs checkout` (no network).  On miss, `git lfs pull` downloads
+  objects and the caller can persist the cache with actions/cache/save.
+
+outputs:
+  cache-hit:
+    description: "'true' when the exact LFS cache key was restored"
+    value: ${{ steps.lfs-cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Generate LFS file list for cache key
+      shell: bash
+      run: git lfs ls-files -l | cut -d' ' -f1 | sort > .lfs-assets-id
+
+    - name: Restore LFS cache
+      id: lfs-cache
+      uses: actions/cache/restore@v5
+      with:
+        path: .git/lfs
+        key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
+        restore-keys: lfs-v1-
+
+    - name: Download LFS objects
+      if: steps.lfs-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: git lfs pull
+
+    - name: Checkout LFS files from cache
+      if: steps.lfs-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: git lfs checkout
