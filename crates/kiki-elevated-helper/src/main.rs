@@ -95,9 +95,21 @@ fn install_vaicom() -> Result<String, String> {
     let target_file = target_dir.join("RadioCommandDialogsPanel.lua");
     let backup_file = target_dir.join("RadioCommandDialogsPanel.lua.bak");
 
-    let patch_file = PathBuf::from(
-        r"third_party\VAICOM-Community\VAICOM\Resources\Files\Append.Core.RadioCommandDialogsPanel.lua",
-    );
+    let patch_rel =
+        r"third_party\VAICOM-Community\VAICOM\Resources\Files\Append.Core.RadioCommandDialogsPanel.lua";
+    let patch_file = {
+        // CWD-relative (development: cargo run from workspace root)
+        let cwd_candidate = PathBuf::from(patch_rel);
+        if cwd_candidate.exists() {
+            cwd_candidate
+        } else {
+            // Exe-relative (production: patch files bundled alongside the binary)
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join(patch_rel)))
+                .unwrap_or(cwd_candidate)
+        }
+    };
 
     if !source_file.exists() {
         return Err(format!("DCS source file not found at: {:?}", source_file));

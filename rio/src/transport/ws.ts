@@ -50,7 +50,12 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
     socket.send(JSON.stringify(handshake));
 
     socket.on("message", (data) => {
-      const payload = JSON.parse(data.toString()) as AgentEnvelope;
+      let payload: AgentEnvelope;
+      try {
+        payload = JSON.parse(data.toString()) as AgentEnvelope;
+      } catch {
+        return;
+      }
 
       if (isHandshake(payload)) {
         if (payload.version !== CONTRACT_VERSION) {

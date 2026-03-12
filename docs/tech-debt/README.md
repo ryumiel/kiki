@@ -14,18 +14,6 @@ This directory tracks structural debt that should survive individual tasks or PR
 | [Audio callback panic safety](audio-callback-panic-safety.md) | Accepted debt | `kiki-runtime` | cpal audio callback has no catch_unwind; a panic silently kills the OS audio thread. |
 | [Exact-match-only IPC version checking](no-ipc-version-negotiation.md) | Accepted debt | `contracts/`, `kiki-runtime`, `kiki-dcs`, `rio/` | WebSocket handshake checks exact version match but has no semantic versioning range or graceful degradation. |
 
-## Single-PR Fixes
-
-Small items that do not need their own debt file but should not be forgotten:
-
-| Item | Affected areas | Summary |
-|------|----------------|---------|
-| Unguarded JSON.parse in Agent WS handler | `rio/src/transport/ws.ts` | `JSON.parse` has no try-catch; a malformed payload crashes the message handler. The audio WS already does this correctly. |
-| AgentCoordinator reconnect uses fixed interval | `rio/src/agent/coordinator.ts` | `setInterval(5000)` with no backoff, unlike CoreStateClient which uses exponential backoff. |
-| Unsafe Send+Sync on ProcessManager undocumented | `kiki-runtime` | `unsafe impl Send` and `unsafe impl Sync` for a Windows HANDLE with no `// SAFETY:` comment. |
-| Elevated helper uses relative patch path | `kiki-elevated-helper` | Patch file path is relative to CWD; should resolve via `std::env::current_exe()`. |
-| Speech engine health check is startup-only | `kiki-runtime`, `kiki-speech` | `RecognizerBackend::health_check()` runs once at startup with no periodic re-check during runtime. |
-
 ## Update Rules
 
 - Add or update an entry when a structural limitation is discovered or resolved.
