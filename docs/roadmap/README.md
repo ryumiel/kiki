@@ -93,6 +93,27 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
   [../ipc/core-agent.md](../ipc/core-agent.md), and
   [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md).
 
+### Operational Infrastructure Maturity
+
+- **Status:** `Planned`
+- **Outcome:** Bring logging, network security, health reporting, and runtime observability to
+  production grade across both Rust and TypeScript sides so the system can be operated and diagnosed
+  under real conditions.
+- **Roadmap doc:** [operational-infrastructure-maturity.md](operational-infrastructure-maturity.md)
+- **Primary references:** [../arch/overview.md](../arch/overview.md),
+  [../ipc/core-agent.md](../ipc/core-agent.md), and
+  [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md).
+
+### CI and Contract Confidence
+
+- **Status:** `Planned`
+- **Outcome:** CI exercises all workspace crates on every merge and cross-module contracts are
+  validated automatically, so regressions and schema drift are caught before they reach a mission.
+- **Roadmap doc:** [ci-and-contract-confidence.md](ci-and-contract-confidence.md)
+- **Primary references:** [../../contracts/](../../contracts/),
+  [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml), and
+  [../ipc/core-agent.md](../ipc/core-agent.md).
+
 ### Telemetry Completeness and Source Quality
 
 - **Status:** `Planned`

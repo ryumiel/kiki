@@ -38,6 +38,12 @@ What is still incomplete or misleading:
   transport story
 - the xAI tool surface is not yet a full mirror of the agent handler surface; for example,
   `execute_jester` exists in the coordinator path but not in the current realtime tool catalog
+- the xAI Realtime WebSocket has no reconnection logic; if the connection drops due to a network
+  hiccup, API rate limit, or server timeout, the voice AI lane dies permanently until the Agent
+  Service is restarted — AgentCoordinator already has `scheduleReconnect()` but the realtime
+  transport does not
+- the xAI tool catalog hard-codes only 12 intents in `NAVAL_AVIATION_TOOLS` rather than loading
+  from the intent catalog at startup
 
 ## Pilot-Visible Outcomes
 
@@ -56,6 +62,8 @@ When this roadmap item closes:
 - parity review between the realtime tool catalog and the coordinator's supported handler surface
 - documentation that clearly separates the local lane, the current xAI-backed provider path, and
   any future LiveKit or other provider transport
+- reconnection with exponential backoff for the provider WebSocket, matching the pattern already
+  used by CoreStateClient
 
 ## Key Risks / Unknowns
 
@@ -65,6 +73,8 @@ When this roadmap item closes:
   current xAI-specific path
 - full tool parity and safe failure handling need validation before the provider path can be
   treated as complete rather than an augmentation path
+- DCS World sessions last hours; network interruptions during a session will permanently disable
+  the provider voice path without reconnection handling
 
 ## Dependencies
 
@@ -83,6 +93,7 @@ When this roadmap item closes:
 - the realtime tool catalog covers the intended supported handler surface or explicitly documents
   any intentional gaps
 - owning docs are updated so this roadmap item no longer carries durable implementation detail
+- the provider transport reconnects automatically with backoff after transient failures
 
 ## Non-Goals
 
