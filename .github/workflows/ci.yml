@@ -28,8 +28,8 @@ jobs:
           $rustc = rustc -Vv
           $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
           $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
-          $host = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
-          "cache-key=$release-$commit-$host" >> $env:GITHUB_OUTPUT
+          $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
+          "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
 
       - id: cargo-deps-cache
         name: Restore Cargo dependencies cache
@@ -79,8 +79,8 @@ jobs:
           $rustc = rustc -Vv
           $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
           $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
-          $host = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
-          "cache-key=$release-$commit-$host" >> $env:GITHUB_OUTPUT
+          $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
+          "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
 
       - id: cargo-deps-cache
         name: Restore Cargo dependencies cache
@@ -130,8 +130,8 @@ jobs:
           $rustc = rustc -Vv
           $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
           $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
-          $host = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
-          "cache-key=$release-$commit-$host" >> $env:GITHUB_OUTPUT
+          $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
+          "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
 
       - id: cargo-deps-cache
         name: Restore Cargo dependencies cache
