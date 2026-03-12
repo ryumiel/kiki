@@ -802,6 +802,7 @@ impl RuntimeWiring {
                         }
                         Ok(Err(e)) => {
                             log::warn!("[speech-health] actor offline: {e}");
+                            break;
                         }
                         Err(_) => {
                             log::warn!("[speech-health] health check timed out");

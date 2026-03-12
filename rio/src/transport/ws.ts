@@ -50,13 +50,17 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
     socket.send(JSON.stringify(handshake));
 
     socket.on("message", (data) => {
-      let payload: AgentEnvelope;
+      let parsed: unknown;
       try {
-        payload = JSON.parse(data.toString()) as AgentEnvelope;
+        parsed = JSON.parse(data.toString());
       } catch {
         console.warn("[AgentServer] Failed to parse incoming message, dropping");
         return;
       }
+      if (!parsed || typeof parsed !== "object" || typeof (parsed as { type?: unknown }).type !== "string") {
+        return;
+      }
+      const payload = parsed as AgentEnvelope;
 
       if (isHandshake(payload)) {
         if (payload.version !== CONTRACT_VERSION) {

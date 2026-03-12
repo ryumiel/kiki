@@ -337,5 +337,16 @@ describe("AgentCoordinator", () => {
 
       expect((coordinator as any).reconnectDelay).toBe(3000);
     });
+
+    it("does not schedule reconnect after explicit disconnect", () => {
+      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+
+      // Simulate an active reconnect timer
+      (coordinator as any).reconnectTimer = setTimeout(() => {}, 60000);
+
+      coordinator.disconnect();
+
+      expect((coordinator as any).reconnectTimer).toBeNull();
+    });
   });
 });
