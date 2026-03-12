@@ -15,7 +15,7 @@ Accepted debt
 
 ## Impact
 
-Both Rust and TypeScript sides propagate errors as String or Box<dyn Error> rather than typed error enums. Callers cannot match on error variants and must resort to string matching, which is fragile and makes error handling coarse-grained. This makes it harder to distinguish between transient failures (retry-safe) and permanent errors (fail-fast), and prevents callers from providing meaningful recovery behavior.
+Both Rust and TypeScript sides propagate errors as `String` or `Box<dyn Error>` rather than typed error enums. Callers cannot match on error variants and must resort to string matching, which is fragile and makes error handling coarse-grained. This makes it harder to distinguish between transient failures (retry-safe) and permanent errors (fail-fast), and prevents callers from providing meaningful recovery behavior.
 
 ## Why It Exists
 
