@@ -80,6 +80,10 @@
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
 - Where is the Agent Service documented? → [rio/README.md](rio/README.md)
 
+## CI and Infrastructure
+
+- Where is the CI LFS caching strategy documented? → [docs/ci/lfs-bandwidth-optimization.md](docs/ci/lfs-bandwidth-optimization.md)
+
 ## Supporting References
 
 - Where is the docs hub? → [docs/README.md](docs/README.md)

@@ -273,7 +273,7 @@ jobs:
   ipc-smoke:
     name: IPC Smoke Test
     runs-on: windows-latest
-    needs: [rust-clippy, rust-core-tests, rust-cli-build, typescript-tests]
+    needs: [hydrate-lfs, rust-clippy, rust-core-tests, rust-cli-build, typescript-tests]
     steps:
       - uses: actions/checkout@v6
 
