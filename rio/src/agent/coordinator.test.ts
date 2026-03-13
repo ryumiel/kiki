@@ -359,7 +359,7 @@ describe("AgentCoordinator", () => {
       expect((coordinator as any).reconnectTimer).toBeNull();
     });
 
-    it("does not schedule reconnect after explicit disconnect", () => {
+    it("clears pending reconnect timer on disconnect", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
 
       // Start a reconnect timer
