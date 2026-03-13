@@ -307,42 +307,64 @@ describe("AgentCoordinator", () => {
   });
 
   describe("reconnect backoff", () => {
-    it("uses exponential backoff with 1.5x factor capped at 30s", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("schedules reconnect with exponential backoff capped at 30s", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const setTimeoutSpy = vi.spyOn(global, "setTimeout");
 
-      expect((coordinator as any).reconnectDelay).toBe(3000);
+      // First call: delay should be 3000ms (base)
+      (coordinator as any).scheduleReconnect();
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 3000);
 
-      // Simulate successive scheduleReconnect calls reading and bumping the delay
-      const delays: number[] = [];
-      for (let i = 0; i < 10; i++) {
-        const delay = (coordinator as any).reconnectDelay;
-        delays.push(delay);
-        (coordinator as any).reconnectDelay = Math.min(delay * 1.5, 30000);
+      // Clear the timer so we can call again
+      (coordinator as any).reconnectTimer = null;
+
+      // Second call: delay should be 4500ms (3000 * 1.5)
+      (coordinator as any).scheduleReconnect();
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 4500);
+
+      (coordinator as any).reconnectTimer = null;
+
+      // Third call: delay should be 6750ms (4500 * 1.5)
+      (coordinator as any).scheduleReconnect();
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 6750);
+
+      // Verify delay is capped at 30s after many calls
+      for (let i = 0; i < 20; i++) {
+        (coordinator as any).reconnectTimer = null;
+        (coordinator as any).scheduleReconnect();
       }
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 30000);
 
-      expect(delays[0]).toBe(3000);
-      expect(delays[1]).toBe(4500);
-      expect(delays[2]).toBe(6750);
-      // Verify cap at 30s
-      expect(delays[delays.length - 1]).toBeLessThanOrEqual(30000);
+      setTimeoutSpy.mockRestore();
+      coordinator.disconnect();
     });
 
     it("resets backoff delay on disconnect", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
 
-      // Bump the delay
-      (coordinator as any).reconnectDelay = 15000;
+      (coordinator as any).scheduleReconnect();
+      expect((coordinator as any).reconnectDelay).toBeGreaterThan(3000);
 
       coordinator.disconnect();
 
       expect((coordinator as any).reconnectDelay).toBe(3000);
+      expect((coordinator as any).reconnectTimer).toBeNull();
     });
 
     it("does not schedule reconnect after explicit disconnect", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
 
-      // Simulate an active reconnect timer
-      (coordinator as any).reconnectTimer = setTimeout(() => {}, 60000);
+      // Start a reconnect timer
+      (coordinator as any).scheduleReconnect();
+      expect((coordinator as any).reconnectTimer).not.toBeNull();
 
       coordinator.disconnect();
 

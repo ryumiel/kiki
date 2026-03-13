@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { randomUUID } from "crypto";
 import {
   CONTRACT_VERSION,
@@ -309,21 +309,6 @@ describe("IPC Protocol", () => {
     });
   });
 
-  describe("malformed message handling", () => {
-    it("JSON.parse rejects non-JSON strings", () => {
-      expect(() => JSON.parse("not json at all")).toThrow();
-    });
-
-    it("JSON.parse rejects truncated payloads", () => {
-      expect(() => JSON.parse('{"type":"handshake","ver')).toThrow();
-    });
-
-    it("JSON.parse rejects binary garbage", () => {
-      const garbage = Buffer.from([0x00, 0x80, 0xff, 0x7f]).toString();
-      expect(() => JSON.parse(garbage)).toThrow();
-    });
-  });
-
   describe("round-trip simulation", () => {
     it("simulates complete tool request/response cycle", () => {
       const traceId = randomUUID();
@@ -373,5 +358,94 @@ describe("IPC Protocol", () => {
         expect(responseParsed.payload.traceId).toBe(traceId);
       }
     });
+  });
+});
+
+// ── Handler-level tests using mock WS server ─────────────────────────
+
+type ConnectionHandler = (socket: {
+  on: (event: string, handler: (data: Buffer | string) => void) => void;
+  send: (data: string) => void;
+  close: (code: number, reason: string) => void;
+}) => void;
+
+const mockServerState: {
+  connectionHandler: ConnectionHandler | null;
+} = { connectionHandler: null };
+
+vi.mock("ws", () => {
+  function MockWebSocketServer(this: any) {
+    this.on = (event: string, handler: ConnectionHandler): void => {
+      if (event === "connection") {
+        mockServerState.connectionHandler = handler;
+      }
+    };
+  }
+  return { WebSocketServer: MockWebSocketServer };
+});
+
+describe("Agent WS handler malformed messages", () => {
+  beforeEach(() => {
+    mockServerState.connectionHandler = null;
+    vi.resetModules();
+  });
+
+  function createMockSocket() {
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+      send: vi.fn(),
+      close: vi.fn(),
+    };
+    return { socket, messageHandlers };
+  }
+
+  it("drops non-JSON messages without crashing", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { startAgentServer } = await import("./ws");
+
+    startAgentServer({ port: 7201 });
+
+    const { socket, messageHandlers } = createMockSocket();
+    mockServerState.connectionHandler?.(socket);
+
+    // Handshake is sent on connection
+    expect(socket.send).toHaveBeenCalledTimes(1);
+
+    // Send malformed data — should not throw
+    expect(() => messageHandlers.message?.(Buffer.from("not json"))).not.toThrow();
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to parse incoming message")
+    );
+
+    warnSpy.mockRestore();
+  });
+
+  it("drops messages with null parsed value without crashing", async () => {
+    const { startAgentServer } = await import("./ws");
+
+    startAgentServer({ port: 7202 });
+
+    const { socket, messageHandlers } = createMockSocket();
+    mockServerState.connectionHandler?.(socket);
+
+    // JSON.parse("null") returns null — should be dropped silently
+    expect(() => messageHandlers.message?.(Buffer.from("null"))).not.toThrow();
+  });
+
+  it("drops messages without a string type field", async () => {
+    const { startAgentServer } = await import("./ws");
+
+    startAgentServer({ port: 7203 });
+
+    const { socket, messageHandlers } = createMockSocket();
+    mockServerState.connectionHandler?.(socket);
+
+    // Valid JSON but no type field
+    expect(() => messageHandlers.message?.(Buffer.from('{"foo":"bar"}'))).not.toThrow();
+    // Array — valid JSON but not an envelope
+    expect(() => messageHandlers.message?.(Buffer.from("[1,2,3]"))).not.toThrow();
   });
 });
