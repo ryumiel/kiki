@@ -31,7 +31,8 @@ export class AgentCoordinator {
   private coreSocket: WebSocket | null = null;
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private coreUrl: string;
-  private reconnectInterval: NodeJS.Timeout | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnectDelay = 3000;
   private capabilityMirror: Map<string, CallabilityEntry> = new Map();
   private capabilitySeq = 0;
   private capabilityDigest: string | null = null;
@@ -89,19 +90,22 @@ export class AgentCoordinator {
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectInterval) return;
+    if (this.reconnectTimer) return;
 
-    this.reconnectInterval = setInterval(() => {
+    const delay = this.reconnectDelay;
+    this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, 30000);
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       console.log("[AgentCoordinator] Attempting reconnect to core...");
       this.connectToCore()
         .then(() => {
-          if (this.reconnectInterval) {
-            clearInterval(this.reconnectInterval);
-            this.reconnectInterval = null;
-          }
+          this.reconnectDelay = 3000;
         })
-        .catch(() => {});
-    }, 5000);
+        .catch(() => {
+          this.scheduleReconnect();
+        });
+    }, delay);
   }
 
   private handleCoreMessage(data: string): void {
@@ -341,9 +345,9 @@ export class AgentCoordinator {
   }
 
   disconnect(): void {
-    if (this.reconnectInterval) {
-      clearInterval(this.reconnectInterval);
-      this.reconnectInterval = null;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
     }
     if (this.coreSocket) {
       this.coreSocket.close();
@@ -357,6 +361,7 @@ export class AgentCoordinator {
     this.capabilitySeq = 0;
     this.capabilityDigest = null;
     this.capabilityStale = true;
+    this.reconnectDelay = 3000;
     this.unknownInputFallbackWarned.clear();
   }
 }

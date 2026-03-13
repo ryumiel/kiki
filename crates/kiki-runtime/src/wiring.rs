@@ -789,7 +789,30 @@ impl RuntimeWiring {
             }
         });
 
-        // 4. Spawn 6 event bus consumers
+        // 4. Periodic speech health check
+        {
+            let speech = self.speech_handle.clone();
+            self.rt.spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    match tokio::time::timeout(Duration::from_secs(5), speech.health_check()).await {
+                        Ok(Ok(BackendHealthStatus::Healthy)) => {}
+                        Ok(Ok(BackendHealthStatus::Unavailable { reason })) => {
+                            log::warn!("[speech-health] backend unavailable: {reason}");
+                        }
+                        Ok(Err(e)) => {
+                            log::warn!("[speech-health] actor offline: {e}");
+                            break;
+                        }
+                        Err(_) => {
+                            log::warn!("[speech-health] health check timed out");
+                        }
+                    }
+                }
+            });
+        }
+
+        // 5. Spawn event bus consumers
         self.spawn_event_bus_consumers(event_bus);
     }
 

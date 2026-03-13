@@ -305,4 +305,70 @@ describe("AgentCoordinator", () => {
       expect(String(warnSpy.mock.calls[0][0])).toContain("No capability metadata for intent");
     });
   });
+
+  describe("reconnect backoff", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("schedules reconnect with exponential backoff capped at 30s", () => {
+      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const setTimeoutSpy = vi.spyOn(global, "setTimeout");
+
+      // First call: delay should be 3000ms (base)
+      (coordinator as any).scheduleReconnect();
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 3000);
+
+      // Clear the timer so we can call again
+      (coordinator as any).reconnectTimer = null;
+
+      // Second call: delay should be 4500ms (3000 * 1.5)
+      (coordinator as any).scheduleReconnect();
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 4500);
+
+      (coordinator as any).reconnectTimer = null;
+
+      // Third call: delay should be 6750ms (4500 * 1.5)
+      (coordinator as any).scheduleReconnect();
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 6750);
+
+      // Verify delay is capped at 30s after many calls
+      for (let i = 0; i < 20; i++) {
+        (coordinator as any).reconnectTimer = null;
+        (coordinator as any).scheduleReconnect();
+      }
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 30000);
+
+      setTimeoutSpy.mockRestore();
+      coordinator.disconnect();
+    });
+
+    it("resets backoff delay on disconnect", () => {
+      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+
+      (coordinator as any).scheduleReconnect();
+      expect((coordinator as any).reconnectDelay).toBeGreaterThan(3000);
+
+      coordinator.disconnect();
+
+      expect((coordinator as any).reconnectDelay).toBe(3000);
+      expect((coordinator as any).reconnectTimer).toBeNull();
+    });
+
+    it("clears pending reconnect timer on disconnect", () => {
+      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+
+      // Start a reconnect timer
+      (coordinator as any).scheduleReconnect();
+      expect((coordinator as any).reconnectTimer).not.toBeNull();
+
+      coordinator.disconnect();
+
+      expect((coordinator as any).reconnectTimer).toBeNull();
+    });
+  });
 });

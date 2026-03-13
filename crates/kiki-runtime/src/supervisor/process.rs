@@ -58,7 +58,17 @@ pub struct ProcessManager {
     process_group: Arc<Mutex<Option<i32>>>,
 }
 
+// SAFETY: The only non-Send field is `job_handle: HANDLE` (a raw Windows handle).
+// The HANDLE is created once in `new()`, is immutable for the lifetime of the
+// struct, and is closed in `Drop`. Windows HANDLEs are plain pointer-sized values
+// that are safe to use from any thread. The HANDLE is never aliased or sent to
+// another thread independently.
+#[cfg(windows)]
 unsafe impl Send for ProcessManager {}
+// SAFETY: All mutable state is behind Arc<Mutex<..>>. The `job_handle` field is
+// immutable after construction and Windows HANDLEs are safe to use concurrently
+// from multiple threads, so concurrent `&ProcessManager` access is safe.
+#[cfg(windows)]
 unsafe impl Sync for ProcessManager {}
 
 impl ProcessManager {

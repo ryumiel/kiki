@@ -20,11 +20,7 @@ Small items that do not need their own debt file but should not be forgotten:
 
 | Item | Affected areas | Summary |
 |------|----------------|---------|
-| Unguarded JSON.parse in Agent WS handler | `rio/src/transport/ws.ts` | `JSON.parse` has no try-catch; a malformed payload crashes the message handler. The audio WS already does this correctly. |
-| AgentCoordinator reconnect uses fixed interval | `rio/src/agent/coordinator.ts` | `setInterval(5000)` with no backoff, unlike CoreStateClient which uses exponential backoff. |
-| Unsafe Send+Sync on ProcessManager undocumented | `kiki-runtime` | `unsafe impl Send` and `unsafe impl Sync` for a Windows HANDLE with no `// SAFETY:` comment. |
-| Elevated helper uses relative patch path | `kiki-elevated-helper` | Patch file path is relative to CWD; should resolve via `std::env::current_exe()`. |
-| Speech engine health check is startup-only | `kiki-runtime`, `kiki-speech` | `RecognizerBackend::health_check()` runs once at startup with no periodic re-check during runtime. |
+| AgentCoordinator disconnect does not suppress reconnect | `rio/src/agent/coordinator.ts` | `disconnect()` closes the socket but the `close` event handler unconditionally calls `scheduleReconnect()`, causing a reconnect attempt after an explicit disconnect. Needs a `shouldReconnect` flag like `CoreStateClient`. |
 
 ## Update Rules
 
