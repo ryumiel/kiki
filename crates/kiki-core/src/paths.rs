@@ -58,7 +58,12 @@ impl AppPaths {
         std::fs::create_dir_all(&self.dcs_backups)?;
         std::fs::create_dir_all(&self.runtime)?;
         std::fs::create_dir_all(&self.sessions)?;
+        std::fs::create_dir_all(self.root.join("aircraft"))?;
         Ok(())
+    }
+
+    pub fn aircraft_dir(&self, aircraft_id: &str) -> PathBuf {
+        self.root.join("aircraft").join(aircraft_id)
     }
 
     pub fn settings_file(&self) -> PathBuf {
@@ -329,5 +334,34 @@ mod tests {
             resolved.settings_file(),
             resolved.config.join("settings.json")
         );
+    }
+
+    #[test]
+    #[serial]
+    fn aircraft_dir_returns_correct_path() {
+        let root = unique_temp_dir("aircraft");
+        let _custom = EnvGuard::set("KIKI_DATA_DIR", root.to_string_lossy().as_ref());
+        let _dev = EnvGuard::remove("KIKI_DEV");
+
+        let resolved = AppPaths::resolve().expect("resolve should work");
+        assert_eq!(
+            resolved.aircraft_dir("F-14"),
+            resolved.root.join("aircraft").join("F-14")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn ensure_dirs_creates_aircraft_base_directory() {
+        let root = unique_temp_dir("aircraft-ensure");
+        let _custom = EnvGuard::set("KIKI_DATA_DIR", root.to_string_lossy().as_ref());
+        let _dev = EnvGuard::remove("KIKI_DEV");
+
+        let resolved = AppPaths::resolve().expect("resolve should work");
+        resolved
+            .ensure_dirs()
+            .expect("ensure_dirs should create all folders");
+
+        assert!(resolved.root.join("aircraft").exists());
     }
 }

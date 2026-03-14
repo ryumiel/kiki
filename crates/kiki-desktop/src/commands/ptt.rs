@@ -1,5 +1,6 @@
 use crate::AppState;
 use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
+use kiki_runtime::ptt::{ptt_bindings_to_config};
 use kiki_runtime::settings;
 use std::time::{Duration, Instant};
 use tauri::State;
@@ -89,17 +90,47 @@ pub async fn get_ptt_slot_info(state: State<'_, AppState>) -> Result<Vec<PttSlot
 }
 
 #[tauri::command]
-pub fn set_ptt_binding(state: State<AppState>, channel: PttTxSlot, binding: Option<PttBinding>) {
+pub async fn set_ptt_binding(
+    state: State<'_, AppState>,
+    channel: PttTxSlot,
+    binding: Option<PttBinding>,
+) -> Result<(), String> {
     let binding_for_settings = binding.clone();
     state.ptt_handler.set_binding(channel, binding);
 
-    if let Err(error) = (|| -> Result<(), String> {
-        let mut current_settings = settings::get_settings()?;
-        crate::apply_ptt_binding_to_settings(&mut current_settings, channel, binding_for_settings);
-        settings::save_settings(current_settings)
-    })() {
-        eprintln!("[PTT] Failed to persist PTT binding: {}", error);
+    let aircraft_id = {
+        let wm = state.world_model.read().await;
+        wm.aircraft_definition.as_ref().map(|d| d.id.clone())
+    };
+
+    if let Some(id) = aircraft_id {
+        // Aircraft is active: save full binding snapshot to per-aircraft file
+        let all_bindings = ptt_bindings_to_config(&state.ptt_handler.get_bindings());
+        state
+            .aircraft_ptt_store
+            .save_bindings(&id, &all_bindings)
+            .await
+            .map_err(|e| {
+                eprintln!("[PTT] Failed to persist per-aircraft PTT binding: {e}");
+                e
+            })?;
+    } else {
+        // No aircraft: save to global settings.json (existing behavior)
+        if let Err(error) = (|| -> Result<(), String> {
+            let mut current_settings = settings::get_settings()?;
+            crate::apply_ptt_binding_to_settings(
+                &mut current_settings,
+                channel,
+                binding_for_settings,
+            );
+            settings::save_settings(current_settings)
+        })() {
+            eprintln!("[PTT] Failed to persist PTT binding: {}", error);
+            return Err(error);
+        }
     }
+
+    Ok(())
 }
 
 #[tauri::command]

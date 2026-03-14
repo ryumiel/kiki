@@ -22,7 +22,7 @@ use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank, Sf
 use crate::audio::{resolve_sfx_dir, MixerHandle};
 use crate::bridge::stream::BridgeClient;
 use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
-use crate::ptt::PttHandler;
+use crate::ptt::{ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, PttHandler};
 use crate::supervisor::ProcessManager;
 use crate::ux_events::UxEventSink;
 use crate::SessionOwner;
@@ -199,6 +199,12 @@ pub struct RuntimeWiring {
     // SpeechHandle; keeping it here ensures the allocation survives.
     #[allow(dead_code)]
     grammar_manager: Arc<GrammarManager>,
+    /// Per-aircraft PTT binding store — shared with the aircraft watcher task
+    /// and with Tauri desktop commands via AppState.
+    pub aircraft_ptt_store: Arc<AircraftPttStore>,
+    /// World-model broadcast sender hoisted from spawn_event_bus_consumers so
+    /// the aircraft PTT watcher can subscribe via `.subscribe()`.
+    pub(crate) world_state_tx: broadcast::Sender<kiki_api::UnifiedStateResponse>,
 }
 
 #[cfg(test)]
@@ -292,6 +298,12 @@ impl RuntimeWiring {
         );
 
         let (feedback_tx, _feedback_rx) = broadcast::channel::<crate::ptt::feedback_event::PttFeedbackEvent>(64);
+        let (world_state_tx, _) = broadcast::channel::<kiki_api::UnifiedStateResponse>(16);
+
+        let aircraft_ptt_root = kiki_core::paths::AppPaths::resolve()
+            .map(|p| p.root.clone())
+            .map_err(|e| format!("Failed to resolve app paths for aircraft PTT store: {e}"))?;
+        let aircraft_ptt_store = Arc::new(AircraftPttStore::new(aircraft_ptt_root));
 
         Ok(RuntimeWiring {
             rt,
@@ -316,6 +328,8 @@ impl RuntimeWiring {
             grammar_manager: speech_pipeline.grammar_manager,
             startup_speech_error,
             feedback_tx,
+            aircraft_ptt_store,
+            world_state_tx,
         })
     }
 
@@ -814,13 +828,60 @@ impl RuntimeWiring {
 
         // 5. Spawn event bus consumers
         self.spawn_event_bus_consumers(event_bus);
+
+        // 6. Aircraft PTT watcher
+        {
+            let mut world_rx = self.world_state_tx.subscribe();
+            let world_model = self.world_model.clone();
+            let ptt_handler = self.ptt_handler.clone();
+            let store = self.aircraft_ptt_store.clone();
+            self.rt.spawn(async move {
+                let mut last_aircraft_id: Option<String> = None;
+                loop {
+                    let should_check = match world_rx.recv().await {
+                        Ok(_) => true,
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            log::warn!("[PTT] Aircraft watcher lagged {n} messages, re-checking state");
+                            true // re-read current state after lag
+                        }
+                        Err(_) => break,
+                    };
+                    if !should_check {
+                        continue;
+                    }
+                    let aircraft_id = {
+                        let wm = world_model.read().await;
+                        wm.aircraft_definition.as_ref().map(|d| d.id.clone())
+                    };
+                    if aircraft_id == last_aircraft_id {
+                        continue;
+                    }
+                    match &aircraft_id {
+                        Some(id) => {
+                            let current = ptt_bindings_to_config(&ptt_handler.get_bindings());
+                            let loaded = store.load_or_seed(id, &current).await;
+                            ptt_handler.replace_all_bindings(ptt_config_to_bindings(&loaded));
+                            log::info!("[PTT] Loaded per-aircraft bindings for {id}");
+                        }
+                        None => {
+                            if let Ok(settings) = crate::settings::get_settings() {
+                                let global = ptt_config_to_bindings(&settings.ptt.bindings);
+                                ptt_handler.replace_all_bindings(global);
+                                log::info!("[PTT] Restored global PTT bindings");
+                            }
+                        }
+                    }
+                    last_aircraft_id = aircraft_id;
+                }
+            });
+        }
     }
 
     fn spawn_event_bus_consumers(&self, event_bus: Arc<dyn RuntimeEventBus>) {
         // ── World model ──────────────────────────────────────────────
         {
-            let (world_tx, mut world_rx) =
-                broadcast::channel::<kiki_api::UnifiedStateResponse>(16);
+            let world_tx = self.world_state_tx.clone();
+            let mut world_rx = self.world_state_tx.subscribe();
             self.rt.spawn(watch_world_model(
                 self.world_model.clone(),
                 self.agent_connected.clone(),

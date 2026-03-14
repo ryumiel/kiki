@@ -166,6 +166,7 @@ pub(crate) fn wire_tauri(
         session_owner: wiring.session_owner.clone(),
         test_session_generation: Arc::new(AtomicU64::new(0)),
         workspace_path: wiring.workspace_path.clone(),
+        aircraft_ptt_store: wiring.aircraft_ptt_store.clone(),
     });
     app.manage(PreviewProcess(Mutex::new(None)));
 

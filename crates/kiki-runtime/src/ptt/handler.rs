@@ -146,6 +146,16 @@ impl PttHandler {
         self.state.lock().bindings.clone()
     }
 
+    /// Replace all bindings atomically with the provided map.
+    /// Slots not present in the new map are removed.
+    pub fn replace_all_bindings(&self, bindings: HashMap<PttTxSlot, PttBinding>) {
+        {
+            let mut state = self.state.lock();
+            state.bindings = bindings;
+        }
+        self.notify_state_change();
+    }
+
     /// Start listening for a joystick button press to bind to the given
     /// channel.
     pub fn start_listening(&self, channel: PttTxSlot) {
@@ -876,5 +886,98 @@ mod tests {
         let captured = captured.unwrap();
         assert_eq!(captured.channel, PttTxSlot::TX3);
         assert_eq!(captured.binding.button.button_code, 7);
+    }
+
+    // ── replace_all_bindings ──
+
+    #[test]
+    fn test_replace_all_bindings_fewer_than_current() {
+        let handler = PttHandler::new();
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        handler.set_binding(PttTxSlot::TX2, Some(make_binding("Warthog", 1)));
+        handler.set_binding(PttTxSlot::TX3, Some(make_binding("Warthog", 2)));
+
+        let mut new_bindings = HashMap::new();
+        new_bindings.insert(PttTxSlot::TX1, make_binding("Warthog", 10));
+
+        handler.replace_all_bindings(new_bindings);
+
+        let bindings = handler.get_bindings();
+        assert_eq!(bindings.len(), 1);
+        assert!(bindings.contains_key(&PttTxSlot::TX1));
+        assert_eq!(bindings[&PttTxSlot::TX1].button.button_code, 10);
+        assert!(!bindings.contains_key(&PttTxSlot::TX2));
+        assert!(!bindings.contains_key(&PttTxSlot::TX3));
+    }
+
+    #[test]
+    fn test_replace_all_bindings_more_than_current() {
+        let handler = PttHandler::new();
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+
+        let mut new_bindings = HashMap::new();
+        new_bindings.insert(PttTxSlot::TX1, make_binding("Warthog", 10));
+        new_bindings.insert(PttTxSlot::TX2, make_binding("Warthog", 20));
+        new_bindings.insert(PttTxSlot::TX3, make_binding("Warthog", 30));
+        new_bindings.insert(PttTxSlot::TX4, make_binding("Warthog", 40));
+
+        handler.replace_all_bindings(new_bindings);
+
+        let bindings = handler.get_bindings();
+        assert_eq!(bindings.len(), 4);
+        assert_eq!(bindings[&PttTxSlot::TX1].button.button_code, 10);
+        assert_eq!(bindings[&PttTxSlot::TX2].button.button_code, 20);
+        assert_eq!(bindings[&PttTxSlot::TX3].button.button_code, 30);
+        assert_eq!(bindings[&PttTxSlot::TX4].button.button_code, 40);
+    }
+
+    #[test]
+    fn test_replace_all_bindings_with_empty_clears_all() {
+        let handler = PttHandler::new();
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        handler.set_binding(PttTxSlot::TX2, Some(make_binding("Warthog", 1)));
+
+        handler.replace_all_bindings(HashMap::new());
+
+        assert!(handler.get_bindings().is_empty());
+    }
+
+    #[test]
+    fn test_replace_all_bindings_emits_exactly_one_notification() {
+        let handler = PttHandler::new();
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        // Drain the notification from set_binding
+        let mut rx = handler.subscribe_state();
+
+        let mut new_bindings = HashMap::new();
+        new_bindings.insert(PttTxSlot::TX2, make_binding("Warthog", 5));
+        new_bindings.insert(PttTxSlot::TX3, make_binding("Warthog", 6));
+
+        handler.replace_all_bindings(new_bindings);
+
+        // Exactly one notification
+        let first = rx.try_recv();
+        assert!(first.is_ok(), "Should receive exactly one notification");
+        let second = rx.try_recv();
+        assert!(second.is_err(), "Should not receive a second notification");
+    }
+
+    #[test]
+    fn test_replace_all_bindings_removes_slots_not_in_new_map() {
+        let handler = PttHandler::new();
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
+        handler.set_binding(PttTxSlot::TX2, Some(make_binding("Warthog", 1)));
+
+        let mut new_bindings = HashMap::new();
+        new_bindings.insert(PttTxSlot::TX3, make_binding("Virpil", 99));
+
+        handler.replace_all_bindings(new_bindings);
+
+        let bindings = handler.get_bindings();
+        // TX1 and TX2 must be gone (full replacement, not merge)
+        assert!(!bindings.contains_key(&PttTxSlot::TX1));
+        assert!(!bindings.contains_key(&PttTxSlot::TX2));
+        assert!(bindings.contains_key(&PttTxSlot::TX3));
+        assert_eq!(bindings[&PttTxSlot::TX3].button.button_code, 99);
     }
 }
