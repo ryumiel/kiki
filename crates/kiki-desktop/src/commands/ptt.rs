@@ -1,6 +1,6 @@
 use crate::AppState;
 use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
-use kiki_runtime::ptt::{ptt_bindings_to_config};
+use kiki_runtime::ptt::ptt_bindings_to_config;
 use kiki_runtime::settings;
 use std::time::{Duration, Instant};
 use tauri::State;

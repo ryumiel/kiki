@@ -212,8 +212,13 @@ Both installed and dev modes use the same internal structure:
 ├── config/           # Configuration files (settings.json, etc.)
 ├── logs/             # Application logs
 ├── dcs-backups/      # DCS script backups (created by dcs-backup CLI)
+├── aircraft/         # Per-aircraft user config (auto-created on first encounter)
+│   └── F-14/
+│       └── ptt-bindings.json   # PTT button-to-TX-slot mappings for F-14
 └── runtime/          # Runtime state and temporary files
 ```
+
+Per-aircraft PTT bindings are loaded automatically when Kiki detects an aircraft change via VAICOM. The first time an aircraft is detected, bindings are seeded from the current global `settings.json` configuration.
 
 ### Environment Variables
 

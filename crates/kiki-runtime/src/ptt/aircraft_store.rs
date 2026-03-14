@@ -28,12 +28,13 @@ impl AircraftPttStore {
     /// Returns the path to the per-aircraft PTT bindings file.
     /// Pure path computation — no I/O.
     fn bindings_path(&self, aircraft_id: &str) -> PathBuf {
-        debug_assert!(
-            !aircraft_id.contains("..")
-                && !aircraft_id.contains('/')
-                && !aircraft_id.contains('\\'),
-            "aircraft_id must not contain path separators or traversal sequences"
-        );
+        if aircraft_id.contains("..") || aircraft_id.contains('/') || aircraft_id.contains('\\') {
+            log::error!(
+                "[AircraftPttStore] Rejecting aircraft_id with path traversal characters: {aircraft_id}"
+            );
+            // Return a path that won't match any real file, preventing traversal
+            return self.root.join("aircraft").join("_invalid").join("ptt-bindings.json");
+        }
         self.root
             .join("aircraft")
             .join(aircraft_id)

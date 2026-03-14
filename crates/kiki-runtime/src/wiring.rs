@@ -838,16 +838,12 @@ impl RuntimeWiring {
             self.rt.spawn(async move {
                 let mut last_aircraft_id: Option<String> = None;
                 loop {
-                    let should_check = match world_rx.recv().await {
-                        Ok(_) => true,
+                    match world_rx.recv().await {
+                        Ok(_) => {}
                         Err(broadcast::error::RecvError::Lagged(n)) => {
                             log::warn!("[PTT] Aircraft watcher lagged {n} messages, re-checking state");
-                            true // re-read current state after lag
                         }
                         Err(_) => break,
-                    };
-                    if !should_check {
-                        continue;
                     }
                     let aircraft_id = {
                         let wm = world_model.read().await;
