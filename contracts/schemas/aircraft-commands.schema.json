@@ -61,7 +61,7 @@
         },
         "command_type": {
           "type": "string",
-          "enum": ["direct", "menu"],
+          "enum": ["direct", "menu", "set"],
           "description": "How the command is executed"
         },
         "device_id": {

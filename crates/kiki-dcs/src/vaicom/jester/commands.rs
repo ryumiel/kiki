@@ -96,18 +96,36 @@ impl JesterCommand {
         let commands = AircraftCommands::load_f14();
         match commands.lookup_by_intent_id(self.intent_id()) {
             Some(entry) => match entry.command_type.as_str() {
-                "direct" => CommandType::Direct {
-                    device: entry.device_id.unwrap_or(62),
-                    command: entry.command_id.unwrap_or(0),
-                    value: entry.value.unwrap_or(0.0),
-                },
+                "direct" => {
+                    let (Some(device), Some(command)) = (entry.device_id, entry.command_id) else {
+                        log::warn!(
+                            "Direct command '{}' missing device_id or command_id in commands.json",
+                            entry.id
+                        );
+                        return CommandType::Unverified;
+                    };
+                    CommandType::Direct {
+                        device,
+                        command,
+                        value: entry.value.unwrap_or(0.0),
+                    }
+                }
                 "menu" => CommandType::MenuSequence(
                     entry.sequence.clone().unwrap_or_default(),
                 ),
-                "set" => CommandType::SetCommand {
-                    command: entry.command_id.unwrap_or(0),
-                    value: entry.value.unwrap_or(0.0),
-                },
+                "set" => {
+                    let Some(command) = entry.command_id else {
+                        log::warn!(
+                            "Set command '{}' missing command_id in commands.json",
+                            entry.id
+                        );
+                        return CommandType::Unverified;
+                    };
+                    CommandType::SetCommand {
+                        command,
+                        value: entry.value.unwrap_or(0.0),
+                    }
+                }
                 _ => CommandType::Unverified,
             },
             None => CommandType::Unverified,
