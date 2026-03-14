@@ -250,6 +250,6 @@ const rustLines = [
   "",
 ];
 
-const rustDir = path.join(rootDir, "src", "core", "contracts");
+const rustDir = path.join(rootDir, "crates", "kiki-core", "src", "contracts");
 fs.mkdirSync(rustDir, { recursive: true });
 fs.writeFileSync(path.join(rustDir, "mod.rs"), rustLines.join("\n"));
