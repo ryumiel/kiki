@@ -14,7 +14,7 @@ export class JesterHandler {
 
   constructor(private coordinator: AgentCoordinator) {
     const data = loadJesterIntents();
-    this.intents = new Map(data.intents.map((i) => [i.id, i]));
+    this.intents = new Map(data.commands.map((i) => [i.id, i]));
   }
 
   async execute(intentId: string): Promise<JesterResult> {

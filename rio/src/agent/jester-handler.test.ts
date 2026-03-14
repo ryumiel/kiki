@@ -20,14 +20,14 @@ describe("JesterHandler", () => {
 
   const mockIntents = {
     version: "1.0.0",
-    intents: [
+    commands: [
       {
         id: "JESTER.TEST_INTENT",
         voice_feedback: "Acknowledged, test intent",
         sequence: [1, 2, 3],
         triggers: ["test intent"],
         category: "radar",
-        type: "direct",
+        command_type: "direct",
         verified: true,
         description: "Test intent"
       }
