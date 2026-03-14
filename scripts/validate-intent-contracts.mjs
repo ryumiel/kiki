@@ -156,12 +156,36 @@ const collectLexicalMismatches = (catalogPhrasesById) => {
   return mismatches;
 };
 
+const collectJesterCommandsJsonIds = () => {
+  const commandsPath = path.join(contractsDir, "aircraft/f-14/commands.json");
+  if (!fs.existsSync(commandsPath)) {
+    return new Set();
+  }
+  const doc = readJson(commandsPath);
+  return new Set((doc.commands ?? []).map((c) => c.id).filter(Boolean));
+};
+
+const validateJesterCommandsCoverage = (catalogIds, commandsJsonIds) => {
+  const jesterCatalogIds = [...catalogIds].filter((id) => id.startsWith("JESTER."));
+  const missing = jesterCatalogIds.filter((id) => !commandsJsonIds.has(id));
+  if (missing.length > 0) {
+    return `JESTER intents in intent_definitions/jester.json missing from contracts/aircraft/f-14/commands.json (${missing.length}):\n  ${missing.join("\n  ")}`;
+  }
+  return null;
+};
+
 const run = () => {
   const errors = [];
   const { ids: catalogIds, phrasesById: catalogPhrasesById } = collectCatalogIntents();
   const exportMetadata = collectExportMetadataIntents();
   const exportedIds = new Set([...exportMetadata.system, ...exportMetadata.checklists]);
   const uxIds = collectUxIntentIds();
+  const commandsJsonIds = collectJesterCommandsJsonIds();
+
+  const jesterCoverageError = validateJesterCommandsCoverage(catalogIds, commandsJsonIds);
+  if (jesterCoverageError) {
+    errors.push(jesterCoverageError);
+  }
 
   const uxSubsetError = findSubsetViolations(
     uxIds,

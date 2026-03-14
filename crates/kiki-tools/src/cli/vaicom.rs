@@ -381,9 +381,6 @@ async fn run_vaicom_recipients(category: Option<String>, raw: bool, timeout_ms: 
 }
 
 async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
-    use kiki_dcs::vaicom::jester::{
-        CMD_SET_TUNE_ARC182, CMD_SET_TUNE_TACAN, PROXY_DEVICE_ID,
-    };
     use kiki_dcs::vaicom::protocol::{DeviceAction, VaicomCommand};
 
     let client = VaicomClient::new()
@@ -404,8 +401,8 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
                 command: None,
                 value: None,
                 extsequence: vec![DeviceAction {
-                    device: PROXY_DEVICE_ID,
-                    command: CMD_SET_TUNE_ARC182,
+                    device: 1, // PROXY device
+                    command: 10015, // CMD_SET_TUNE_ARC182
                     value,
                 }],
                 devsequence: Vec::new(),
@@ -438,8 +435,8 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
                 command: None,
                 value: None,
                 extsequence: vec![DeviceAction {
-                    device: PROXY_DEVICE_ID,
-                    command: CMD_SET_TUNE_TACAN,
+                    device: 1, // PROXY device
+                    command: 10016, // CMD_SET_TUNE_TACAN
                     value,
                 }],
                 devsequence: Vec::new(),

@@ -1,7 +1,7 @@
 //! Integration tests for Jester command execution.
 
 use kiki_dcs::vaicom::jester::{
-    build_command_actions, CommandType, IntentMatcher, JesterCommand, JESTER_DEVICE_ID,
+    build_command_actions, CommandType, IntentMatcher, JesterCommand,
 };
 
 #[test]
@@ -79,9 +79,9 @@ fn test_menu_sequences_have_correct_structure() {
 
     for (cmd, expected_seq) in menu_commands {
         match cmd.command_type() {
-            CommandType::MenuSequence(seq) => {
+            CommandType::MenuSequence(ref seq) => {
                 assert_eq!(
-                    seq, expected_seq,
+                    seq.as_slice(), expected_seq,
                     "Command {:?} should have sequence {:?}",
                     cmd, expected_seq
                 );
@@ -127,7 +127,7 @@ fn test_direct_commands_have_single_action() {
             cmd
         );
         assert_eq!(
-            actions[0].device, JESTER_DEVICE_ID,
+            actions[0].device, 62,
             "Direct command {:?} should target device 62",
             cmd
         );

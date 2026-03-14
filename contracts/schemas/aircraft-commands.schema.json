@@ -1,0 +1,121 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "aircraft-commands.schema.json",
+  "title": "AircraftCommands",
+  "description": "Aircraft command definitions mapping intent IDs to DCS input commands",
+  "type": "object",
+  "required": ["version", "menu_constants", "commands"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "Schema version (semver)"
+    },
+    "menu_constants": {
+      "type": "object",
+      "description": "DCS command IDs for Jester menu control",
+      "required": ["menu_toggle", "menu_options", "menu_close"],
+      "additionalProperties": false,
+      "properties": {
+        "menu_toggle": {
+          "type": "integer",
+          "description": "Command ID to toggle the Jester menu"
+        },
+        "menu_options": {
+          "type": "array",
+          "description": "Command IDs for menu option slots 1-8",
+          "items": { "type": "integer" },
+          "minItems": 8,
+          "maxItems": 8
+        },
+        "menu_close": {
+          "type": "integer",
+          "description": "Command ID to close the Jester menu"
+        }
+      }
+    },
+    "commands": {
+      "type": "array",
+      "description": "List of aircraft commands",
+      "items": { "$ref": "#/definitions/CommandEntry" }
+    }
+  },
+  "definitions": {
+    "CommandEntry": {
+      "type": "object",
+      "required": ["id", "name", "category", "command_type", "label", "description", "voice_feedback", "triggers", "verified"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Intent ID (e.g. JESTER.RADAR_TWS)"
+        },
+        "name": {
+          "type": "string",
+          "description": "Snake-case name for programmatic use"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["radar", "weapons", "navigation", "datalink", "countermeasures", "crew"],
+          "description": "Command category"
+        },
+        "command_type": {
+          "type": "string",
+          "enum": ["direct", "menu"],
+          "description": "How the command is executed"
+        },
+        "device_id": {
+          "type": ["integer", "null"],
+          "description": "DCS device ID for direct commands; null for menu commands"
+        },
+        "command_id": {
+          "type": ["integer", "null"],
+          "description": "DCS command ID for direct commands; null for menu commands"
+        },
+        "value": {
+          "type": ["number", "null"],
+          "description": "DCS command value for direct commands; null for menu commands"
+        },
+        "sequence": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 1, "maximum": 8 },
+              "minItems": 1,
+              "description": "Menu option sequence for menu commands"
+            },
+            { "type": "null" }
+          ],
+          "description": "Menu navigation sequence; null for direct commands"
+        },
+        "label": {
+          "type": "string",
+          "description": "Human-readable label"
+        },
+        "description": {
+          "type": "string",
+          "description": "Description of what the command does"
+        },
+        "voice_feedback": {
+          "type": "string",
+          "description": "Audio feedback spoken after command execution"
+        },
+        "triggers": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "description": "Voice trigger phrases"
+        },
+        "slots": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional named slots for parameterized commands"
+        },
+        "verified": {
+          "type": "boolean",
+          "description": "Whether the command has been verified against DCS"
+        }
+      }
+    }
+  }
+}

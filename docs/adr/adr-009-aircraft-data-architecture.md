@@ -9,7 +9,7 @@ F-14-specific data is scattered across Rust constants, JSON intent definitions, 
 
 1. **TX slot mapping bug** — `context.rs` maps TX1→`radio[0]`, TX2→`radio[1]`, TX3→`radio[2]` positionally. The F-14's VAICOM chunk 2 radio array includes ICS (device 2) via Lua `pairs()` iteration in non-deterministic order. When ICS lands at index 0, TX1 talks to the intercom instead of the UHF radio.
 
-2. **Triple source of truth** — Jester commands are defined in `commands.rs` (23 constants), `intent_definitions/jester.json` (21 intents), and `shared/schemas/jester-intents.json` (22 intents). Silent divergence risk across three files.
+2. **Triple source of truth** — Jester commands were defined in `commands.rs` (23 constants), `intent_definitions/jester.json` (21 intents), and `shared/schemas/jester-intents.json` (22 intents). Silent divergence risk across three files. Resolved in Phase 2: constants moved to `contracts/aircraft/f-14/commands.json`, `shared/schemas/jester-intents.json` deleted.
 
 3. **No aircraft abstraction** — Aircraft identity uses substring matching (`id.contains("f-14")`). Device IDs, radio properties, and copilot config are hardcoded with no path to supporting a second aircraft.
 
