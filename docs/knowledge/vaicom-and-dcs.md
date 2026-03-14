@@ -22,9 +22,10 @@ would otherwise become shadow architecture prose.
 ### 1. RequestUpdate Must Include a `debug` Field
 
 VAICOM Lua calls `debugmode(message.debug)` in `ApplySettings()`. If the JSON payload has no
-`debug` field, the Lua call fails silently — DCS emits no error, but VAICOM stops processing and
-never sends any state chunks on UDP 33492. The fix is to include `"debug": false` in every
-`RequestUpdate` message.
+`debug` field, `nil` is passed to `dcsoptions.setOption()`, which may set an unintended debug
+configuration value. Processing continues normally — state chunks will still be sent — but
+including `"debug": false` in every `RequestUpdate` message is recommended to avoid unexpected
+config side effects. The VAICOM Pro app always includes this field.
 
 - Protocol variant: `crates/kiki-dcs/src/vaicom/protocol.rs` — `VaicomCommand::RequestUpdate { debug: bool }`
 - All construction sites must supply `debug: false` (client, mock, live-test helpers)
@@ -214,7 +215,8 @@ were current.
 
 - **Silent Lua failures**: VAICOM Lua errors produce no visible output in DCS. If state chunks
   never arrive on port 33492, the most likely cause is a malformed `RequestUpdate` payload
-  (missing `debug` field is the most common). Consult `third_party/VAICOM-Community/` source.
+  (wrong `type` string is the most common — see Case Study above). Consult
+  `third_party/VAICOM-Community/` source.
 
 - **Wrong protocol string constants**: A single character difference in a message type string
   causes complete protocol mismatch. If the official VAICOM app works but Kiki does not, the

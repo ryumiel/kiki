@@ -59,10 +59,21 @@ pub async fn get_ptt_slot_info(state: State<'_, AppState>) -> Result<Vec<PttSlot
         }
     };
 
+    // Resolve radio indices by device-ID when an aircraft definition is available,
+    // falling back to positional indexing.
+    let resolve_radio_index = |slot_name: &str, positional: usize| -> Option<usize> {
+        if let Some(def) = model.aircraft_definition.as_ref() {
+            if let Some(device_id) = def.resolve_tx_device_id(slot_name) {
+                return radios.iter().position(|r| r.device_id == Some(device_id));
+            }
+        }
+        if radios.len() > positional { Some(positional) } else { None }
+    };
+
     let slots = vec![
-        make_radio_slot(PttTxSlot::TX1, if !radios.is_empty() { Some(0) } else { None }, "Radio 1"),
-        make_radio_slot(PttTxSlot::TX2, if radios.len() > 1 { Some(1) } else { None }, "Radio 2"),
-        make_radio_slot(PttTxSlot::TX3, if radios.len() > 2 { Some(2) } else { None }, "Radio 3"),
+        make_radio_slot(PttTxSlot::TX1, resolve_radio_index("tx1", 0), "Radio 1"),
+        make_radio_slot(PttTxSlot::TX2, resolve_radio_index("tx2", 1), "Radio 2"),
+        make_radio_slot(PttTxSlot::TX3, resolve_radio_index("tx3", 2), "Radio 3"),
         PttSlotInfo {
             slot: PttTxSlot::TX4,
             label: "System+Agent".to_string(),

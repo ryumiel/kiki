@@ -76,16 +76,29 @@ impl VaicomState {
             .map(JesterState::from_chunk10)
     }
 
-    /// Check if current aircraft is F-14
+    /// Check if current aircraft is F-14.
+    ///
+    /// Uses the aircraft definition's variants list for exact (case-insensitive) matching.
+    /// Logs a warning if the ID looks F-14-like but doesn't match any known variant,
+    /// to catch future DCS variants that need to be added to `definition.json`.
     pub fn is_f14(&self) -> bool {
-        self.chunk2
-            .as_ref()
-            .and_then(|c| c.id.as_ref())
-            .map(|id| {
-                let lower = id.to_lowercase();
-                lower.contains("f-14") || lower.contains("f14")
-            })
-            .unwrap_or(false)
+        let id = match self.chunk2.as_ref().and_then(|c| c.id.as_ref()) {
+            Some(id) => id,
+            None => return false,
+        };
+        if let Some(def) = kiki_core::aircraft::AircraftDefinition::load(id) {
+            def.id == "F-14"
+        } else {
+            let lower = id.to_lowercase();
+            if lower.contains("f-14") || lower.contains("f14") {
+                log::warn!(
+                    "[VAICOM] Aircraft ID '{}' looks like F-14 but is not in the known variants list — \
+                     update contracts/aircraft/f-14/definition.json if this is a valid F-14 variant",
+                    id
+                );
+            }
+            false
+        }
     }
 
     /// Check if Jester is available

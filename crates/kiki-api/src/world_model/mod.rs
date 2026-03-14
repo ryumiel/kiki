@@ -34,6 +34,8 @@ pub struct WorldModel {
     pub sources: SourceStatusMap,
     pub revision: u64,
     pub last_updated: Instant,
+    /// Aircraft definition loaded when VAICOM chunk2 `id` matches a known aircraft.
+    pub aircraft_definition: Option<kiki_core::aircraft::AircraftDefinition>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -77,6 +79,9 @@ pub struct CommsRadio {
     /// True when this entry is an intercom (ICS), not an actual radio.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intercom: Option<bool>,
+    /// DCS device ID for this radio entry, propagated from VAICOM RadioInfo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<u32>,
 }
 
 impl Default for WorldModel {
@@ -96,6 +101,7 @@ impl Default for WorldModel {
             sources,
             revision: 0,
             last_updated: Instant::now(),
+            aircraft_definition: None,
         }
     }
 }
@@ -145,10 +151,19 @@ impl WorldModel {
                         volume: radio.volume,
                         guard: radio.guard,
                         intercom: radio.intercom,
+                        device_id: radio.deviceid,
                     })
                     .collect()
             })
             .unwrap_or_default();
+
+        // Load aircraft definition when chunk2 has an id that matches a known aircraft.
+        let aircraft_definition = state
+            .chunk2
+            .as_ref()
+            .and_then(|c| c.id.as_deref())
+            .and_then(kiki_core::aircraft::AircraftDefinition::load)
+            .or_else(|| self.aircraft_definition.clone());
 
         let presets = state.theatre().and_then(load_presets_for_theatre);
 
@@ -185,6 +200,7 @@ impl WorldModel {
         };
 
         self.comms = Some(comms);
+        self.aircraft_definition = aircraft_definition;
         self.touch_source(SOURCE_VAICOM_STATE);
         self.bump_revision();
     }
@@ -209,6 +225,12 @@ impl WorldModel {
         self.active_radio_frequency_for(*self.active_tx_rx.borrow())
     }
 
+    /// Get the frequency of the radio at the given `ActiveTx` index.
+    ///
+    /// Note: `ActiveTx::Radio(index)` carries a **resolved** array index into `comms.radios`,
+    /// not a raw TX slot number. The runtime's `active_tx_for_slot` resolves the correct index
+    /// via device-ID lookup (when an `AircraftDefinition` is loaded) or positional fallback.
+    /// This method is therefore correct by convention — it does not need its own device-ID lookup.
     pub(super) fn active_radio_frequency_for(&self, active_tx: ActiveTx) -> Option<f64> {
         let index = match active_tx {
             ActiveTx::Radio(index) => index,
@@ -447,5 +469,103 @@ mod tests {
             SimPttEvent::Pressed(2),
             "coalescing must preserve only the most recent event"
         );
+    }
+
+    fn f14_vaicom_state_with_device_ids() -> VaicomState {
+        VaicomState {
+            chunk2: Some(Chunk2Payload {
+                id: Some("F-14B".to_string()),
+                radios: Some(vec![
+                    RadioInfo {
+                        name: "ICS".to_string(),
+                        freq: 0.0,
+                        modulation: None,
+                        volume: None,
+                        guard: None,
+                        on: None,
+                        intercom: Some(true),
+                        deviceid: Some(2),
+                        isavailable: None,
+                        am: None,
+                        fm: None,
+                    },
+                    RadioInfo {
+                        name: "AN/ARC-159".to_string(),
+                        freq: 251_000_000.0,
+                        modulation: Some("AM".to_string()),
+                        volume: Some(1.0),
+                        guard: Some(false),
+                        on: None,
+                        intercom: None,
+                        deviceid: Some(3),
+                        isavailable: None,
+                        am: None,
+                        fm: None,
+                    },
+                    RadioInfo {
+                        name: "VHF/UHF ARC-182".to_string(),
+                        freq: 132_550_000.0,
+                        modulation: Some("AM".to_string()),
+                        volume: Some(1.0),
+                        guard: Some(false),
+                        on: None,
+                        intercom: None,
+                        deviceid: Some(4),
+                        isavailable: None,
+                        am: None,
+                        fm: None,
+                    },
+                ]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn device_id_propagated_from_radio_info_to_comms_radio() {
+        let mut model = WorldModel::default();
+        model.update_from_vaicom_state(&f14_vaicom_state_with_device_ids());
+
+        let comms = model.comms.as_ref().unwrap();
+        assert_eq!(comms.radios[0].device_id, Some(2));
+        assert_eq!(comms.radios[1].device_id, Some(3));
+        assert_eq!(comms.radios[2].device_id, Some(4));
+    }
+
+    #[test]
+    fn aircraft_definition_loaded_when_f14b_variant_in_chunk2() {
+        let mut model = WorldModel::default();
+        model.update_from_vaicom_state(&f14_vaicom_state_with_device_ids());
+
+        assert!(model.aircraft_definition.is_some());
+        assert_eq!(model.aircraft_definition.as_ref().unwrap().id, "F-14");
+    }
+
+    #[test]
+    fn aircraft_definition_not_loaded_for_unknown_aircraft() {
+        let mut model = WorldModel::default();
+        let state = VaicomState {
+            chunk2: Some(Chunk2Payload {
+                id: Some("FA-18C".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        model.update_from_vaicom_state(&state);
+
+        assert!(model.aircraft_definition.is_none());
+    }
+
+    #[test]
+    fn aircraft_definition_retained_when_chunk2_id_absent() {
+        let mut model = WorldModel::default();
+        // First update loads the definition
+        model.update_from_vaicom_state(&f14_vaicom_state_with_device_ids());
+        assert!(model.aircraft_definition.is_some());
+
+        // Second update without id — definition should be retained
+        model.update_from_vaicom_state(&sample_vaicom_state());
+        assert!(model.aircraft_definition.is_some());
     }
 }

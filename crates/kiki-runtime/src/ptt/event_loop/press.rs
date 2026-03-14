@@ -93,7 +93,7 @@ pub(crate) async fn handle_pressed(
     );
 
     let previous_active_tx = *ctx.active_tx_tx.borrow();
-    let next_active_tx: ActiveTx = active_tx_for_slot(channel);
+    let next_active_tx: ActiveTx = active_tx_for_slot(channel, ctx.world_model.as_ref()).await;
     if let Err(error) = ctx.active_tx_tx.send(next_active_tx) {
         log::warn!(
             "[{}] ActiveTx update failed {:?} -> {:?}: {}",

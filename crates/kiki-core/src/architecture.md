@@ -6,6 +6,7 @@
 authoritative home for:
 
 - intent catalog loading, recipient and routing enums, and capability metadata
+- aircraft definition loading and per-aircraft data types (`aircraft/` module)
 - context snapshot types (`ContextSnapshot`, `ContextSnapshotV2`) and related
   validation/context helpers
 - checklist and rule evaluation logic
@@ -19,9 +20,9 @@ in `kiki-api`, `kiki-runtime`, `kiki-desktop`, and `kiki-dcs`.
 ## Data Flow
 
 ```text
-contracts/ + intent_definitions/
+contracts/ + intent_definitions/ + contracts/aircraft/
                 ↓
-contract helpers / IntentCatalog / ChecklistRuntime
+contract helpers / IntentCatalog / AircraftDefinition / ChecklistRuntime
                 ↓
 ContextSnapshotV2 + routing + validation types
                 ↓

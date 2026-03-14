@@ -83,7 +83,7 @@ VAICOM broadcasts state in **11 chunks**, each with a `cid` (chunk ID):
 | 1 | Client info, DCS version, theatre, mission options |
 | 2 | Player state (callsign, aircraft, radios) |
 | 3 | Mission briefing |
-| 4 | Recipients: Tanker, AWACS, Flight, JTAC |
+| 4 | Recipients: Player, Flight, JTAC, AWACS, Tanker, Crew, Aux, Cargo, Moose |
 | 5-6 | Recipients: ATC |
 | 7-8 | Recipients: Allies |
 | 9 | Menu/cargo auxiliary data |

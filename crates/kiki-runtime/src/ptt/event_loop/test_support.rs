@@ -496,6 +496,7 @@ pub(crate) async fn setup_comms_for_jester(ctx: &PttEventLoopContext) {
             volume: None,
             guard: None,
             intercom: None,
+            device_id: None,
         }],
         recipients: recipients_map,
         ..Default::default()

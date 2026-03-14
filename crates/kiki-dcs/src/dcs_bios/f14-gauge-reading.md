@@ -494,6 +494,6 @@ These need special handling — `extract_normalized()` returns `0.0–1.0` even 
 ## Related Files
 
 - [telemetry.rs](telemetry.rs) — current telemetry extraction
-- [contracts/f14-catalog.json](../../../../contracts/f14-catalog.json) — full DCS-BIOS control catalog
+- [contracts/aircraft/f-14/dcs-bios-catalog.json](../../../../contracts/aircraft/f-14/dcs-bios-catalog.json) — full DCS-BIOS control catalog
 - [third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua](../../../../third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua) — F-14 module definitions
 - [third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/Module.lua](../../../../third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/Module.lua) — `defineFloat` / `valueConvert` / `build_gauge_from_arguments`

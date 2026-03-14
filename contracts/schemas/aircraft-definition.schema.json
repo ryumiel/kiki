@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AircraftDefinition",
+  "description": "Definition contract for a supported DCS aircraft, including device mapping and TX slot assignment.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": {
+      "type": "string",
+      "description": "Canonical aircraft identifier (e.g. 'F-14')"
+    },
+    "variants": {
+      "type": "array",
+      "description": "Known variant IDs as reported by VAICOM.",
+      "items": { "type": "string" },
+      "minItems": 1
+    },
+    "display_name": {
+      "type": "string",
+      "description": "Human-readable aircraft name (e.g. 'F-14 Tomcat')"
+    },
+    "properties": {
+      "type": "object",
+      "description": "Aircraft-specific behavioural properties.",
+      "additionalProperties": false,
+      "properties": {
+        "theme":                   { "type": "string" },
+        "single_hotkey":           { "type": "boolean" },
+        "radio_delay_ms":          { "type": "integer" },
+        "has_copilot":             { "type": "boolean" },
+        "copilot_name":            { "type": "string" },
+        "copilot_recipient_class": { "type": "string" }
+      }
+    },
+    "devices": {
+      "type": "object",
+      "description": "Named DCS devices for this aircraft.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id":   { "type": "integer" },
+          "name": { "type": "string" },
+          "role": { "type": "string" },
+          "am":   { "type": "boolean" },
+          "fm":   { "type": "boolean" }
+        },
+        "required": ["id", "name"]
+      }
+    },
+    "tx_assignment": {
+      "type": "object",
+      "description": "PTT TX slot to device mapping.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "device_id": { "type": "integer" },
+          "label":     { "type": "string" }
+        },
+        "required": ["device_id", "label"]
+      }
+    },
+    "intercom": {
+      "type": "object",
+      "description": "Intercom device and recipient list.",
+      "additionalProperties": false,
+      "properties": {
+        "device_id":  { "type": "integer" },
+        "label":      { "type": "string" },
+        "recipients": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["device_id", "label", "recipients"]
+    }
+  },
+  "required": ["id", "variants", "display_name"]
+}

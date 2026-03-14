@@ -288,7 +288,7 @@ fn main() {
     let root = find_project_root();
     let lua_path =
         root.join("third_party/dcs-bios/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua");
-    let output_path = root.join("contracts/f14-catalog.json");
+    let output_path = root.join("contracts/aircraft/f-14/dcs-bios-catalog.json");
 
     // Graceful handling of missing submodule
     if !lua_path.exists() {
