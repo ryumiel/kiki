@@ -9,13 +9,27 @@ const rootDir = path.resolve(__dirname, "..");
 const readJson = (filePath) => JSON.parse(fs.readFileSync(filePath, "utf8"));
 
 const contractsDir = path.join(rootDir, "contracts");
-const intentDefsDir = path.join(rootDir, "intent_definitions");
+const intentDefsDir = path.join(rootDir, "contracts", "intents");
+
+/** Collect all non-underscore JSON files from dir and its immediate subdirectories. */
+const collectIntentFiles = (dir) => {
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      for (const sub of fs.readdirSync(path.join(dir, entry.name), { withFileTypes: true })) {
+        if (sub.isFile() && sub.name.endsWith(".json") && !sub.name.startsWith("_")) {
+          files.push(path.join(dir, entry.name, sub.name));
+        }
+      }
+    } else if (entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("_")) {
+      files.push(path.join(dir, entry.name));
+    }
+  }
+  return files;
+};
 
 const collectCatalogIntents = () => {
-  const files = fs
-    .readdirSync(intentDefsDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("_"))
-    .map((entry) => path.join(intentDefsDir, entry.name));
+  const files = collectIntentFiles(intentDefsDir);
 
   const ids = new Set();
   const phrasesById = new Map();
@@ -169,7 +183,7 @@ const validateJesterCommandsCoverage = (catalogIds, commandsJsonIds) => {
   const jesterCatalogIds = [...catalogIds].filter((id) => id.startsWith("JESTER."));
   const missing = jesterCatalogIds.filter((id) => !commandsJsonIds.has(id));
   if (missing.length > 0) {
-    return `JESTER intents in intent_definitions/jester.json missing from contracts/aircraft/f-14/commands.json (${missing.length}):\n  ${missing.join("\n  ")}`;
+    return `JESTER intents in contracts/intents/f-14/jester.json missing from contracts/aircraft/f-14/commands.json (${missing.length}):\n  ${missing.join("\n  ")}`;
   }
   return null;
 };

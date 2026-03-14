@@ -149,7 +149,7 @@ mod vosk_integration {
     /// Build an orchestrator wired to a real Vosk backend and the production intent catalog.
     fn build_orchestrator(model_path: &str) -> (RecognitionOrchestrator, GrammarManager) {
         let catalog = Arc::new(
-            IntentCatalog::load(Path::new("intent_definitions"))
+            IntentCatalog::load(Path::new("contracts/intents"))
                 .expect("intent catalog should load"),
         );
         let grammar_manager = GrammarManager::from_catalog(catalog.as_ref());

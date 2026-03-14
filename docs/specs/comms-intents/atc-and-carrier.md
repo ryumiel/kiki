@@ -5,8 +5,8 @@
 
 ## Canonical intent definitions
 
-- ATC intents: [../../../intent_definitions/atc.json](../../../intent_definitions/atc.json)
-- Carrier intents: [../../../intent_definitions/carrier.json](../../../intent_definitions/carrier.json)
+- ATC intents: [../../../contracts/intents/common/atc.json](../../../contracts/intents/common/atc.json)
+- Carrier intents: [../../../contracts/intents/common/carrier.json](../../../contracts/intents/common/carrier.json)
 
 ## Runtime behavior references
 

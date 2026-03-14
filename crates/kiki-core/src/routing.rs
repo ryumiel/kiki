@@ -14,7 +14,7 @@
 //!   canonical internal names (`Flight`, `GroundCrew`, `AWACS`).
 //!
 //! - [`RoutingCategory`] — **intent definition domain.** Deserialized
-//!   from `intent_definitions/*.json` files and used for VAICOM wire
+//!   from `contracts/intents/**/*.json` files and used for VAICOM wire
 //!   protocol mapping. Variants use DCS-facing names (`Wingman`,
 //!   `Ground`, `Awacs`) that match what appears in JSON files.
 //!
@@ -150,7 +150,7 @@ impl FromStr for RecipientClass {
     }
 }
 
-/// Intent routing category as it appears in `intent_definitions/*.json`.
+/// Intent routing category as it appears in `contracts/intents/**/*.json`.
 ///
 /// Maps to lowercase JSON values via `#[serde(rename_all = "lowercase")]`.
 /// Distinct from [`RecipientClass`] because:

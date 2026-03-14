@@ -101,7 +101,7 @@ documentation cleanup and now live only in git history.
 
 ## Vosk Vocabulary & Grammar
 
-For Vosk vocabulary constraints, OOV workarounds, phonetic substitutes, ICAO number pronunciation rules, and intent definition authoring guidelines, see the [Intent Definitions README](../../intent_definitions/README.md).
+For Vosk vocabulary constraints, OOV workarounds, phonetic substitutes, ICAO number pronunciation rules, and intent definition authoring guidelines, see the [Intent Definitions README](../../contracts/intents/README.md).
 
 ## Dependencies
 
@@ -117,7 +117,7 @@ For Vosk vocabulary constraints, OOV workarounds, phonetic substitutes, ICAO num
 - **Dynamic radio grammar and numbered callsigns**: [Radio Session Grammar](./radio-session-grammar.md)
 - **Recognizer Deep Dive**: [Vosk Intent Recognizer](./vosk-intent-recognizer.md)
 - **Recipient addressing, structured parsing, and health gate**: [Speech Architecture](./architecture.md)
-- **Vosk vocabulary and grammar authoring**: [Intent Definitions README](../../intent_definitions/README.md)
-- **Intent Definitions**: `intent_definitions/` (JSON source for grammars)
+- **Vosk vocabulary and grammar authoring**: [Intent Definitions README](../../contracts/intents/README.md)
+- **Intent Definitions**: `contracts/intents/` (JSON source for grammars)
 - **Contracts**: [Intent Definition Schema](../../contracts/intent-definition.schema.json)
 - **Parent Module**: [Core Module](../kiki-core/src/README.md)

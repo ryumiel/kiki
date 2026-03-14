@@ -111,9 +111,9 @@ fn is_target_build_path(path: &Path) -> bool {
 ///
 /// Resolution order:
 /// 1. `INTENT_DEFINITIONS_DIR` env var (if set and points to an existing directory)
-/// 2. `find_repo_root_from(current_exe)` + `/intent_definitions`
-/// 3. `find_repo_root_from(current_dir)` + `/intent_definitions`
-/// 4. Relative `intent_definitions/` fallback
+/// 2. `find_repo_root_from(current_exe)` + `/contracts/intents`
+/// 3. `find_repo_root_from(current_dir)` + `/contracts/intents`
+/// 4. Relative `contracts/intents/` fallback
 pub fn resolve_intent_definitions_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("INTENT_DEFINITIONS_DIR") {
         let path = PathBuf::from(&dir);
@@ -123,7 +123,7 @@ pub fn resolve_intent_definitions_dir() -> PathBuf {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(root) = find_repo_root_from(&exe) {
-            let candidate = root.join("intent_definitions");
+            let candidate = root.join("contracts").join("intents");
             if candidate.is_dir() {
                 return candidate;
             }
@@ -131,13 +131,13 @@ pub fn resolve_intent_definitions_dir() -> PathBuf {
     }
     if let Ok(cwd) = std::env::current_dir() {
         if let Some(root) = find_repo_root_from(&cwd) {
-            let candidate = root.join("intent_definitions");
+            let candidate = root.join("contracts").join("intents");
             if candidate.is_dir() {
                 return candidate;
             }
         }
     }
-    PathBuf::from("intent_definitions")
+    PathBuf::from("contracts/intents")
 }
 
 fn installed_root() -> io::Result<PathBuf> {

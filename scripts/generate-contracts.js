@@ -7,23 +7,36 @@ const __dirname = path.dirname(__filename);
 
 const rootDir = path.resolve(__dirname, "..");
 const contractsDir = path.join(rootDir, "contracts");
-const intentDefsDir = path.join(rootDir, "intent_definitions");
+const intentDefsDir = path.join(rootDir, "contracts", "intents");
 
 const readJson = (file) =>
   JSON.parse(fs.readFileSync(path.join(contractsDir, file), "utf8"));
 
+/** Collect all non-underscore JSON files from dir and its immediate subdirectories. */
+const collectIntentFiles = (dir) => {
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      for (const sub of fs.readdirSync(path.join(dir, entry.name), { withFileTypes: true })) {
+        if (sub.isFile() && sub.name.endsWith(".json") && !sub.name.startsWith("_")) {
+          files.push(path.join(dir, entry.name, sub.name));
+        }
+      }
+    } else if (entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("_")) {
+      files.push(path.join(dir, entry.name));
+    }
+  }
+  return files;
+};
+
 const readCatalogIntents = () => {
-  const files = fs
-    .readdirSync(intentDefsDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("_"))
-    .map((entry) => entry.name)
-    .sort((a, b) => a.localeCompare(b));
+  const files = collectIntentFiles(intentDefsDir).sort((a, b) => a.localeCompare(b));
 
   const comms = [];
   const jester = [];
 
   for (const file of files) {
-    const doc = JSON.parse(fs.readFileSync(path.join(intentDefsDir, file), "utf8"));
+    const doc = JSON.parse(fs.readFileSync(file, "utf8"));
     for (const intent of doc.intents ?? []) {
       if (typeof intent?.id !== "string") {
         continue;

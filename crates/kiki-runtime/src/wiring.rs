@@ -383,7 +383,7 @@ impl RuntimeWiring {
         });
 
         ContextStageOutputs {
-            intent_dir: workspace_path.join("intent_definitions"),
+            intent_dir: workspace_path.join("contracts").join("intents"),
             workspace_path,
             active_tx_tx,
         }
@@ -1120,7 +1120,7 @@ mod tests {
         // Walk up to find workspace root
         let mut candidate = workspace.as_path();
         let intent_dir = loop {
-            let dir = candidate.join("intent_definitions");
+            let dir = candidate.join("contracts").join("intents");
             if dir.is_dir() {
                 break dir;
             }
@@ -1138,7 +1138,7 @@ mod tests {
         let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut candidate = workspace.as_path();
         let intent_dir = loop {
-            let dir = candidate.join("intent_definitions");
+            let dir = candidate.join("contracts").join("intents");
             if dir.is_dir() {
                 break dir;
             }

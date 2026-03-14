@@ -8,8 +8,8 @@
 //! # Working Directory Requirement
 //!
 //! [`make_speech_handle`] and [`make_speech_handle_with_backend`] call
-//! `IntentCatalog::load(Path::new("intent_definitions"))` and
-//! `RecipientResolver::load(Path::new("intent_definitions"))`.
+//! `IntentCatalog::load(resolve_intent_definitions_dir())` and
+//! `RecipientResolver::load(resolve_intent_definitions_dir())`.
 //! These helpers require tests to run from the repository root (i.e.,
 //! `cargo test` invoked from `D:/workspace/kiki`). They will panic with a
 //! descriptive message if the working directory is incorrect.
@@ -494,8 +494,8 @@ pub fn make_speech_handle(push_delay: Duration) -> SpeechHandle {
 
 /// Build a [`SpeechHandle`] backed by an arbitrary [`RecognizerBackend`].
 ///
-/// Loads `IntentCatalog` and `RecipientResolver` from `intent_definitions/`
-/// relative to the current working directory.
+/// Loads `IntentCatalog` and `RecipientResolver` from `contracts/intents/`
+/// via `resolve_intent_definitions_dir()`.
 ///
 /// Requires the test to run from the repository root — see module-level doc.
 pub fn make_speech_handle_with_backend(backend: Box<dyn RecognizerBackend>) -> SpeechHandle {

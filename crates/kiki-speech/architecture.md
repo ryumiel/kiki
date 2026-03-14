@@ -144,7 +144,7 @@ This keeps speech-dispatch business logic in `kiki-speech` while UI and runtime 
 
 Grammars are dynamic and context-sensitive:
 
-1. **Definitions**: `intent_definitions/*.json` files define intents and their triggering phrases.
+1. **Definitions**: `contracts/intents/**/*.json` files define intents and their triggering phrases.
 2. **Cataloging**: `IntentCatalog` loads these files into an immutable lookup structure.
 3. **Selection**: On PTT press, the `RecipientClass` (e.g., ATC, Tanker) determines which intent set to use.
 4. **Generation**: `GrammarManager` converts phrases into a JSON array for Vosk.
@@ -170,8 +170,8 @@ When local recognition is insufficient, the system leverages cloud-based AI:
 Recipient addressing is now owned by the implemented speech stack rather than a
 separate proposal document.
 
-- Speakable recipient tokens come from `intent_definitions/_recipient_map.json`
-     and `intent_definitions/_grammar_tokens.json`; class keywords stay separate
+- Speakable recipient tokens come from `contracts/intents/_recipient_map.json`
+     and `contracts/intents/_grammar_tokens.json`; class keywords stay separate
      from grammar-facing address tokens.
 - `GroundCrew` and `Jester` are distinct recipient classes with their own
      routing and addressing behavior.

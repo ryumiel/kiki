@@ -19,7 +19,7 @@ The rule engine was built with a small, fixed set of flight-phase rules that did
 ## Suggested Cleanup Direction
 
 - Define a declarative rule format (JSON or YAML) that maps flight phases and conditions to actions (checklist suggestions, callouts, state transitions).
-- Load rules at startup from a rules directory, similar to how intent_definitions/ works for the intent catalog.
+- Load rules at startup from a rules directory, similar to how contracts/intents/ works for the intent catalog.
 - Keep the Rust evaluation engine but make it interpret data-driven rule definitions rather than hard-coded conditions.
 
 ## Cleanup Trigger

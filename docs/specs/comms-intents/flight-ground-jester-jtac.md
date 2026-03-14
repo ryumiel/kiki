@@ -5,12 +5,12 @@
 
 ## Canonical intent definitions
 
-- Flight intents: [../../../intent_definitions/flight.json](../../../intent_definitions/flight.json)
-- Ground Crew intents: [../../../intent_definitions/groundcrew.json](../../../intent_definitions/groundcrew.json)
-- Jester intents: [../../../intent_definitions/jester.json](../../../intent_definitions/jester.json)
-- JTAC intents: [../../../intent_definitions/jtac.json](../../../intent_definitions/jtac.json)
+- Flight intents: [../../../contracts/intents/common/flight.json](../../../contracts/intents/common/flight.json)
+- Ground Crew intents: [../../../contracts/intents/common/groundcrew.json](../../../contracts/intents/common/groundcrew.json)
+- Jester intents: [../../../contracts/intents/f-14/jester.json](../../../contracts/intents/f-14/jester.json)
+- JTAC intents: [../../../contracts/intents/common/jtac.json](../../../contracts/intents/common/jtac.json)
 
 ## Input model references
 
 - ICS and radio gating behavior: [../../adr/adr-007-intent-routing-radio-gating.md](../../adr/adr-007-intent-routing-radio-gating.md)
-- Recipient class map: [../../../intent_definitions/_recipient_map.json](../../../intent_definitions/_recipient_map.json)
+- Recipient class map: [../../../contracts/intents/_recipient_map.json](../../../contracts/intents/_recipient_map.json)

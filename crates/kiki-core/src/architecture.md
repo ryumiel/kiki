@@ -20,7 +20,7 @@ in `kiki-api`, `kiki-runtime`, `kiki-desktop`, and `kiki-dcs`.
 ## Data Flow
 
 ```text
-contracts/ + intent_definitions/ + contracts/aircraft/
+contracts/ (including contracts/intents/ + contracts/aircraft/)
                 ↓
 contract helpers / IntentCatalog / AircraftDefinition / ChecklistRuntime
                 ↓
@@ -45,7 +45,7 @@ kiki-api / kiki-runtime / kiki-tools consumers
 ## Non-Obvious Constraints
 
 - Default loaders rely on `paths.rs` and repository/install layout helpers to
-  find `intent_definitions/`, `contracts/`, and app data locations.
+  find `contracts/intents/`, `contracts/`, and app data locations.
 - Contract and catalog helpers intentionally fail fast on malformed JSON or
   missing required fields so higher layers do not run against partial domain
   data.
@@ -54,7 +54,7 @@ kiki-api / kiki-runtime / kiki-tools consumers
 
 ## Failure Modes And Observability
 
-- Missing or invalid `intent_definitions/` or `contracts/` data surfaces as
+- Missing or invalid `contracts/intents/` or `contracts/` data surfaces as
   startup or test failures during catalog/schema loading.
 - Rule and checklist logic is deterministic and side-effect free; callers own
   timing, retries, and user-facing feedback.

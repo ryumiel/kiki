@@ -6,7 +6,7 @@
 ## Shared conventions
 
 - Canonical blocked reasons: [../../../contracts/blocked-reasons.json](../../../contracts/blocked-reasons.json)
-- Canonical intent data: [../../../intent_definitions/](../../../intent_definitions/)
+- Canonical intent data: [../../../contracts/intents/](../../../contracts/intents/)
 - Canonical checklist data: [../../../contracts/checklists.json](../../../contracts/checklists.json)
 - Supported phrasing styles remain `NATOPS-ish` and `DCS-practical`; individual intent families may accept both while keeping execution semantics consistent.
 - Intent grading remains a 0-10 rubric, but exact weighting is intent-family-specific. Stable shared dimensions are recipient identification, command clarity, required slot coverage, supporting context such as own callsign or position, and brevity.

@@ -20,7 +20,7 @@ Introduce per-aircraft JSON definition files in `contracts/aircraft/{id}/` as th
 - **Phase 0** — Expand CI test coverage to `cargo test --workspace` (safety net).
 - **Phase 1** — Create `contracts/aircraft/f-14/definition.json`, add `kiki-core::aircraft` module with `AircraftDefinition` struct and loader, fix TX mapping via device-ID lookup, move DCS-BIOS catalog to `contracts/aircraft/f-14/`.
 - **Phase 2** — Externalize command constants from `commands.rs` to `contracts/aircraft/f-14/commands.json`, merge the triple source of truth.
-- **Phase 3** — Restructure `intent_definitions/` into `contracts/intents/` with aircraft-aware hierarchy.
+- **Phase 3** — Restructure into `contracts/intents/` with aircraft-aware hierarchy.
 - **Phase 4** (optional) — Per-aircraft PTT bindings in user config.
 
 Key design choices:
