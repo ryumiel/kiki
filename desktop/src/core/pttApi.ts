@@ -40,7 +40,29 @@ export interface PttSlotInfo {
   recipients: SlotRecipient[];
 }
 
+export interface AircraftSummary {
+  id: string;
+  display_name: string;
+}
+
+export interface AircraftTxSlotDef {
+  slot: PttTxSlot;
+  label: string;
+}
+
 // ── Commands ───────────────────────────────────────────────────────────────
+
+export async function getAvailableAircraft(): Promise<AircraftSummary[]> {
+  return invoke<AircraftSummary[]>("get_available_aircraft");
+}
+
+export async function getAircraftTxSlots(aircraftId: string): Promise<AircraftTxSlotDef[]> {
+  return invoke<AircraftTxSlotDef[]>("get_aircraft_tx_slots", { aircraftId });
+}
+
+export async function getAircraftPttBindings(aircraftId: string): Promise<Record<string, PttBinding>> {
+  return invoke<Record<string, PttBinding>>("get_aircraft_ptt_bindings", { aircraftId });
+}
 
 export async function getPttState(): Promise<PttState> {
   return invoke<PttState>("get_ptt_state");
@@ -50,8 +72,8 @@ export async function getPttSlotInfo(): Promise<PttSlotInfo[]> {
   return invoke<PttSlotInfo[]>("get_ptt_slot_info");
 }
 
-export async function setPttBinding(channel: PttTxSlot, binding: PttBinding | null): Promise<void> {
-  await invoke("set_ptt_binding", { channel, binding });
+export async function setPttBinding(channel: PttTxSlot, binding: PttBinding | null, aircraftId?: string): Promise<void> {
+  await invoke("set_ptt_binding", { channel, binding, aircraftId: aircraftId ?? null });
 }
 
 export async function startPttListening(channel: PttTxSlot): Promise<void> {
@@ -60,6 +82,10 @@ export async function startPttListening(channel: PttTxSlot): Promise<void> {
 
 export async function pollCapturedBinding(): Promise<CapturedBinding | null> {
   return invoke<CapturedBinding | null>("poll_captured_binding");
+}
+
+export async function stopPttListening(): Promise<void> {
+  await invoke("stop_ptt_listening");
 }
 
 export async function simulatePtt(channel: PttTxSlot, pressed: boolean): Promise<void> {

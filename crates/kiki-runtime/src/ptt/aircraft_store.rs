@@ -26,19 +26,18 @@ impl AircraftPttStore {
     }
 
     /// Returns the path to the per-aircraft PTT bindings file.
-    /// Pure path computation — no I/O.
-    fn bindings_path(&self, aircraft_id: &str) -> PathBuf {
+    /// Returns `Err` if the aircraft_id contains path traversal characters.
+    fn bindings_path(&self, aircraft_id: &str) -> Result<PathBuf, String> {
         if aircraft_id.contains("..") || aircraft_id.contains('/') || aircraft_id.contains('\\') {
             log::error!(
                 "[AircraftPttStore] Rejecting aircraft_id with path traversal characters: {aircraft_id}"
             );
-            // Return a path that won't match any real file, preventing traversal
-            return self.root.join("aircraft").join("_invalid").join("ptt-bindings.json");
+            return Err(format!("Invalid aircraft_id: {aircraft_id}"));
         }
-        self.root
+        Ok(self.root
             .join("aircraft")
             .join(aircraft_id)
-            .join("ptt-bindings.json")
+            .join("ptt-bindings.json"))
     }
 
     /// Load bindings for the given aircraft from disk.
@@ -49,7 +48,13 @@ impl AircraftPttStore {
         aircraft_id: &str,
     ) -> Option<HashMap<PttTxSlot, PttBindingConfig>> {
         let _guard = self.io_guard.lock().await;
-        let path = self.bindings_path(aircraft_id);
+        let path = match self.bindings_path(aircraft_id) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("[AircraftPttStore] {e}");
+                return None;
+            }
+        };
         if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
             return None;
         }
@@ -83,7 +88,7 @@ impl AircraftPttStore {
         bindings: &HashMap<PttTxSlot, PttBindingConfig>,
     ) -> Result<(), String> {
         let _guard = self.io_guard.lock().await;
-        let path = self.bindings_path(aircraft_id);
+        let path = self.bindings_path(aircraft_id)?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
@@ -234,11 +239,19 @@ mod tests {
     async fn test_bindings_path_format() {
         let root = PathBuf::from("/some/root");
         let store = AircraftPttStore::new(root.clone());
-        let path = store.bindings_path("F-14");
+        let path = store.bindings_path("F-14").unwrap();
         assert_eq!(
             path,
             root.join("aircraft").join("F-14").join("ptt-bindings.json")
         );
+    }
+
+    #[test]
+    fn test_bindings_path_rejects_traversal() {
+        let store = AircraftPttStore::new(PathBuf::from("/root"));
+        assert!(store.bindings_path("../etc").is_err());
+        assert!(store.bindings_path("foo/bar").is_err());
+        assert!(store.bindings_path("foo\\bar").is_err());
     }
 
     #[tokio::test]
@@ -305,7 +318,7 @@ mod tests {
         let store = AircraftPttStore::new(root.clone());
 
         // Create parent dir and write invalid (empty) content
-        let path = store.bindings_path("F-16");
+        let path = store.bindings_path("F-16").unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "").unwrap();
 

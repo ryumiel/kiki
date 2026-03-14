@@ -205,7 +205,10 @@ export const useWorldStore = create<WorldState>((set, get) => ({
     unlisteners.push(unlistenAudio);
 
     // Subscribe to ptt-binding-captured push events
-    // When a joystick button is captured during PTT bind mode, persist the binding
+    // When a joystick button is captured during PTT bind mode, persist the binding.
+    // Note: AudioPttTab also listens for this event and re-saves with an explicit
+    // aircraftId when the settings panel is open. The double-write is harmless
+    // (identical data) and avoids coupling the store to component-level state.
     const unlistenCaptured = await listen<CapturedBinding>(
       "ptt-binding-captured",
       async (event) => {

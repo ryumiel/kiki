@@ -1,5 +1,6 @@
 use crate::AppState;
 use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
+use kiki_core::aircraft::AircraftDefinition;
 use kiki_runtime::ptt::ptt_bindings_to_config;
 use kiki_runtime::settings;
 use std::time::{Duration, Instant};
@@ -18,6 +19,92 @@ pub struct PttSlotInfo {
     pub radio_name: Option<String>,
     pub frequency_mhz: Option<f64>,
     pub recipients: Vec<SlotRecipient>,
+}
+
+/// Summary of an available aircraft for UI dropdowns.
+#[derive(serde::Serialize, Clone)]
+pub struct AircraftSummary {
+    pub id: String,
+    pub display_name: String,
+}
+
+/// A TX slot definition derived from an aircraft's definition.json.
+#[derive(serde::Serialize, Clone)]
+pub struct AircraftTxSlotDef {
+    pub slot: PttTxSlot,
+    pub label: String,
+}
+
+#[tauri::command]
+pub fn get_available_aircraft() -> Vec<AircraftSummary> {
+    AircraftDefinition::available()
+        .into_iter()
+        .map(|d| AircraftSummary {
+            id: d.id.clone(),
+            display_name: d.display_name.clone(),
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn get_aircraft_tx_slots(aircraft_id: String) -> Result<Vec<AircraftTxSlotDef>, String> {
+    let def = AircraftDefinition::load_by_id(&aircraft_id)
+        .ok_or_else(|| format!("Unknown aircraft: {aircraft_id}"))?;
+
+    fn key_to_slot(key: &str) -> Option<PttTxSlot> {
+        match key {
+            "tx1" => Some(PttTxSlot::TX1),
+            "tx2" => Some(PttTxSlot::TX2),
+            "tx3" => Some(PttTxSlot::TX3),
+            // TX4 is always appended as System+Agent; skip if defined in tx_assignment
+            "tx4" => None,
+            _ => None,
+        }
+    }
+
+    fn slot_order(s: &PttTxSlot) -> u8 {
+        match s {
+            PttTxSlot::TX1 => 1,
+            PttTxSlot::TX2 => 2,
+            PttTxSlot::TX3 => 3,
+            PttTxSlot::TX4 => 4,
+        }
+    }
+
+    // Collect defined TX slots, sorted by slot number
+    let mut slots: Vec<AircraftTxSlotDef> = def
+        .tx_assignment
+        .iter()
+        .filter_map(|(key, entry)| {
+            key_to_slot(key).map(|slot| AircraftTxSlotDef {
+                slot,
+                label: entry.label.clone(),
+            })
+        })
+        .collect();
+    slots.sort_by_key(|s| slot_order(&s.slot));
+
+    // Always append TX4 (System+Agent)
+    slots.push(AircraftTxSlotDef {
+        slot: PttTxSlot::TX4,
+        label: "System+Agent".to_string(),
+    });
+
+    Ok(slots)
+}
+
+#[tauri::command]
+pub async fn get_aircraft_ptt_bindings(
+    state: State<'_, AppState>,
+    aircraft_id: String,
+) -> Result<std::collections::HashMap<PttTxSlot, PttBinding>, String> {
+    let configs = state
+        .aircraft_ptt_store
+        .load_bindings(&aircraft_id)
+        .await
+        .unwrap_or_default();
+
+    Ok(kiki_runtime::ptt::ptt_config_to_bindings(&configs))
 }
 
 #[tauri::command]
@@ -94,17 +181,22 @@ pub async fn set_ptt_binding(
     state: State<'_, AppState>,
     channel: PttTxSlot,
     binding: Option<PttBinding>,
+    aircraft_id: Option<String>,
 ) -> Result<(), String> {
     let binding_for_settings = binding.clone();
     state.ptt_handler.set_binding(channel, binding);
 
-    let aircraft_id = {
-        let wm = state.world_model.read().await;
-        wm.aircraft_definition.as_ref().map(|d| d.id.clone())
+    // Use explicit aircraft_id if provided, otherwise check world model
+    let resolved_aircraft_id = match aircraft_id {
+        Some(id) => Some(id),
+        None => {
+            let wm = state.world_model.read().await;
+            wm.aircraft_definition.as_ref().map(|d| d.id.clone())
+        }
     };
 
-    if let Some(id) = aircraft_id {
-        // Aircraft is active: save full binding snapshot to per-aircraft file
+    if let Some(id) = resolved_aircraft_id {
+        // Aircraft known: save full binding snapshot to per-aircraft file
         let all_bindings = ptt_bindings_to_config(&state.ptt_handler.get_bindings());
         state
             .aircraft_ptt_store

@@ -20,7 +20,8 @@
   },
   "tx_assignment": {
     "tx1": { "device_id": 3, "label": "AN/ARC-159" },
-    "tx2": { "device_id": 4, "label": "VHF/UHF ARC-182" }
+    "tx2": { "device_id": 4, "label": "VHF/UHF ARC-182" },
+    "tx3": { "device_id": 2, "label": "ICS" }
   },
   "intercom": {
     "device_id": 2,

@@ -73,6 +73,21 @@ pub struct AircraftDefinition {
 }
 
 impl AircraftDefinition {
+    /// Return all available aircraft definitions.
+    pub fn available() -> Vec<&'static AircraftDefinition> {
+        vec![&*F14_DEFINITION]
+    }
+
+    /// Load aircraft definition by canonical ID (e.g., `"F-14"`).
+    ///
+    /// Returns `None` if no definition with that ID exists.
+    pub fn load_by_id(id: &str) -> Option<Self> {
+        Self::available()
+            .into_iter()
+            .find(|d| d.id.eq_ignore_ascii_case(id))
+            .cloned()
+    }
+
     /// Load aircraft definition for a given aircraft type ID (e.g., `"F-14B"`).
     ///
     /// Matches case-insensitively against the `variants` list.
@@ -88,7 +103,7 @@ impl AircraftDefinition {
 
     /// Resolve TX slot to device ID.
     ///
-    /// e.g., `"tx1"` → `Some(3)`, `"tx2"` → `Some(4)`, `"tx3"` → `None`
+    /// e.g., `"tx1"` → `Some(3)`, `"tx2"` → `Some(4)`, `"tx3"` → `Some(2)`
     pub fn resolve_tx_device_id(&self, slot: &str) -> Option<u32> {
         self.tx_assignment.get(slot).map(|entry| entry.device_id)
     }

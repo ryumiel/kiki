@@ -44,9 +44,9 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_tx_device_id_tx3_none() {
+    fn test_resolve_tx_device_id_tx3_ics() {
         let def = AircraftDefinition::load("F-14B").unwrap();
-        assert_eq!(def.resolve_tx_device_id("tx3"), None);
+        assert_eq!(def.resolve_tx_device_id("tx3"), Some(2));
     }
 
     #[test]
