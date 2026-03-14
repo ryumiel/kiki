@@ -5,12 +5,12 @@
 
 ## Canonical intent definitions
 
-- AWACS intents: [../../../intent_definitions/awacs.json](../../../intent_definitions/awacs.json)
-- Tanker intents: [../../../intent_definitions/tanker.json](../../../intent_definitions/tanker.json)
+- AWACS intents: [../../../contracts/intents/common/awacs.json](../../../contracts/intents/common/awacs.json)
+- Tanker intents: [../../../contracts/intents/common/tanker.json](../../../contracts/intents/common/tanker.json)
 
 ## Runtime behavior references
 
 - Routing and gating decisions: [../../adr/adr-007-intent-routing-radio-gating.md](../../adr/adr-007-intent-routing-radio-gating.md)
 - Recipient mapping and grammar tokens:
-  - [../../../intent_definitions/_recipient_map.json](../../../intent_definitions/_recipient_map.json)
-  - [../../../intent_definitions/_grammar_tokens.json](../../../intent_definitions/_grammar_tokens.json)
+  - [../../../contracts/intents/_recipient_map.json](../../../contracts/intents/_recipient_map.json)
+  - [../../../contracts/intents/_grammar_tokens.json](../../../contracts/intents/_grammar_tokens.json)

@@ -287,7 +287,7 @@ mod tests {
         // Set the intent definitions directory for the test
         // The working directory during tests is the crate directory, so we need to go up to the workspace root
         let cwd = std::env::current_dir().unwrap();
-        let intent_dir = cwd.parent().unwrap().join("intent_definitions");
+        let intent_dir = cwd.parent().unwrap().join("contracts").join("intents");
         std::env::set_var("INTENT_DEFINITIONS_DIR", &intent_dir);
         
         assert_eq!(

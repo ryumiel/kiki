@@ -2,13 +2,13 @@
 
 ## Purpose
 
-Runtime intent catalog and definition management. The `IntentCatalog` is the sole source of intent data at runtime, loading all communication intent definitions from JSON files in the `intent_definitions/` directory. This module provides lookup APIs for grammar phrases, intent resolution, and per-class intent enumeration.
+Runtime intent catalog and definition management. The `IntentCatalog` is the sole source of intent data at runtime, loading all communication intent definitions from JSON files in the `contracts/intents/` directory tree (with subdirectories `common/` and `f-14/`). This module provides lookup APIs for grammar phrases, intent resolution, and per-class intent enumeration.
 
 ## Public API / Entry Points
 
 **`IntentCatalog`** — Immutable runtime index of all communication intents:
 
-- `load_default()` — Loads all `.json` files from the `intent_definitions/` directory (or `INTENT_DEFINITIONS_DIR` env var override). Returns an error if fewer than 8 active files are found.
+- `load_default()` — Loads all `.json` files from the `contracts/intents/` directory tree (or `INTENT_DEFINITIONS_DIR` env var override). Returns an error if fewer than 8 active files are found.
 - `load(dir)` — Loads all `.json` files from a specified directory (skipping those starting with `_`).
 - `find_by_id(id)` — Searches all intents for a matching intent ID (e.g., `"COMMS.ATC_INBOUND"`).
 - `find_by_text(text)` — Searches all intents for a match against `triggers` field (if present) or `phrases` field (fallback).
@@ -20,7 +20,7 @@ Runtime intent catalog and definition management. The `IntentCatalog` is the sol
 
 ## Intent Definition Files
 
-Intents are defined in JSON files within the `intent_definitions/` directory. The module loads the 8 active intent-definition files:
+Intents are defined in JSON files within the `contracts/intents/` directory tree. The module loads the 8 active intent-definition files from subdirectories:
 
 - `atc.json` — Air Traffic Control intents
 - `carrier.json` — Carrier operations intents
@@ -43,7 +43,7 @@ Do not restate schema fields here; refer to the contract for field definitions a
 
 ## Environment Variables
 
-- `INTENT_DEFINITIONS_DIR` — Override the default `intent_definitions/` directory path. If not set, defaults to `intent_definitions/` relative to the working directory.
+- `INTENT_DEFINITIONS_DIR` — Override the default `contracts/intents/` directory path. If not set, defaults to `contracts/intents/` relative to the repository root.
 
 ## VAICOM Integration
 
@@ -94,4 +94,4 @@ The module includes tests to ensure the `IntentCatalog` meets completeness requi
 - **Schema**: [contracts/intent-definition.schema.json](../../../contracts/intent-definition.schema.json)
 - **Speech Module**: [kiki-speech](../../../kiki-speech/README.md) (primary consumer)
 - **VAICOM Adapter**: [kiki-dcs/src/vaicom/README.md](../../../kiki-dcs/src/vaicom/README.md)
-- **Intent Definitions**: `intent_definitions/` (JSON source files)
+- **Intent Definitions**: `contracts/intents/` (JSON source files)

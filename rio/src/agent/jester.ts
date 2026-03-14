@@ -6,8 +6,8 @@ export interface JesterIntent {
   category: "radar" | "weapons" | "navigation" | "datalink" | "countermeasures" | "crew";
   triggers: string[];
   sequence?: number[];
-  type: "direct" | "menu" | "unverified";
-  commandId?: number;
+  command_type: "direct" | "menu" | "unverified";
+  command_id?: number;
   value?: number;
   verified: boolean;
   description: string;
@@ -38,7 +38,7 @@ export function isRedundant(intent: JesterIntent, state: JesterState): boolean {
 
 export interface JesterIntentsData {
   version: string;
-  intents: JesterIntent[];
+  commands: JesterIntent[];
 }
 
 let cachedIntents: JesterIntentsData | null = null;
@@ -48,14 +48,14 @@ export function loadJesterIntents(): JesterIntentsData {
     return cachedIntents;
   }
 
-  const schemaPath = join(__dirname, "../../../shared/schemas/jester-intents.json");
+  const schemaPath = join(__dirname, "../../../contracts/aircraft/f-14/commands.json");
   try {
     const raw = readFileSync(schemaPath, "utf-8");
     cachedIntents = JSON.parse(raw) as JesterIntentsData;
     return cachedIntents;
   } catch {
-    console.warn("Failed to load jester-intents.json, using empty defaults");
-    return { version: "0.0.0", intents: [] };
+    console.warn("Failed to load commands.json, using empty defaults");
+    return { version: "0.0.0", commands: [] };
   }
 }
 
@@ -71,8 +71,8 @@ export function recognizeJesterIntent(transcript: string): JesterMatch | null {
     return null;
   }
 
-  const { intents } = loadJesterIntents();
-  const match = intents.find((intent) =>
+  const { commands } = loadJesterIntents();
+  const match = commands.find((intent) =>
     intent.triggers.some((trigger) => normalized.includes(trigger.toLowerCase()))
   );
 

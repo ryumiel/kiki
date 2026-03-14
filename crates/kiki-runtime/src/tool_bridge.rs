@@ -335,9 +335,9 @@ fn normalized_request(
 impl Default for ToolBridge {
     fn default() -> Self {
         let catalog = Arc::new(
-            IntentCatalog::load(std::path::Path::new("intent_definitions"))
-                .or_else(|_| IntentCatalog::load(std::path::Path::new("../intent_definitions")))
-                .or_else(|_| IntentCatalog::load(std::path::Path::new("../../intent_definitions")))
+            IntentCatalog::load(std::path::Path::new("contracts/intents"))
+                .or_else(|_| IntentCatalog::load(std::path::Path::new("../contracts/intents")))
+                .or_else(|_| IntentCatalog::load(std::path::Path::new("../../contracts/intents")))
                 .unwrap_or_else(|_| {
                     IntentCatalog::load(std::path::Path::new("nonexistent")).unwrap()
                 }),
@@ -406,7 +406,7 @@ mod tests {
     fn make_bridge() -> ToolBridge {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let catalog = Arc::new(
-            IntentCatalog::load(&manifest_dir.join("../../intent_definitions"))
+            IntentCatalog::load(&manifest_dir.join("../../contracts/intents"))
                 .unwrap_or_else(|e| panic!("Failed to load intent catalog: {e}")),
         );
         ToolBridge::new(catalog)

@@ -1,6 +1,6 @@
 //! Runtime loader for intent definition JSON files.
 //!
-//! The [`IntentCatalog`] loads all `intent_definitions/*.json` files at startup
+//! The [`IntentCatalog`] loads all `contracts/intents/**/*.json` files at startup
 //! and provides lookup APIs for grammar phrases, intent resolution, and
 //! per-class intent enumeration. The catalog is immutable after loading and
 //! safe to share via `Arc`.
@@ -128,17 +128,17 @@ impl IntentCatalog {
         };
 
         let mut candidates: Vec<PathBuf> = Vec::new();
-        candidates.push(PathBuf::from("intent_definitions"));
+        candidates.push(PathBuf::from("contracts/intents"));
 
         if let Some(exe_path) = exe_path {
             if let Some(repo_root) = find_repo_root_from(&exe_path) {
-                candidates.push(repo_root.join("intent_definitions"));
+                candidates.push(repo_root.join("contracts").join("intents"));
             }
         }
 
         if let Some(cwd) = cwd {
             if let Some(repo_root) = find_repo_root_from(&cwd) {
-                candidates.push(repo_root.join("intent_definitions"));
+                candidates.push(repo_root.join("contracts").join("intents"));
             }
         }
 
@@ -170,19 +170,8 @@ impl IntentCatalog {
             ));
         }
 
-        let json_file_count = fs::read_dir(dir)
-            .map_err(|e| format!("Failed to read directory {}: {}", dir.display(), e))?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension().and_then(|e| e.to_str()) == Some("json")
-                    && !path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("")
-                        .starts_with('_')
-            })
-            .count();
+        // Count intent JSON files across subdirectories (common/, f-14/, etc.)
+        let json_file_count = Self::collect_intent_files(dir).len();
 
         if json_file_count < 8 {
             return Err(format!(
@@ -195,7 +184,42 @@ impl IntentCatalog {
         Ok(())
     }
 
-    /// Load all intent definition JSON files from the given directory.
+    /// Collect all non-underscore JSON files from the directory and its immediate subdirectories.
+    fn collect_intent_files(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        let Ok(read_dir) = fs::read_dir(dir) else {
+            return files;
+        };
+        for entry in read_dir.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                // Scan immediate subdirectories (common/, f-14/, etc.)
+                if let Ok(sub_read) = fs::read_dir(&path) {
+                    for sub_entry in sub_read.filter_map(Result::ok) {
+                        let sub_path = sub_entry.path();
+                        if Self::is_intent_json(&sub_path) {
+                            files.push(sub_path);
+                        }
+                    }
+                }
+            } else if Self::is_intent_json(&path) {
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    fn is_intent_json(path: &Path) -> bool {
+        path.extension().and_then(|e| e.to_str()) == Some("json")
+            && !path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .starts_with('_')
+    }
+
+    /// Load all intent definition JSON files from the given directory and its
+    /// immediate subdirectories (e.g. `common/`, `f-14/`).
     ///
     /// Skips files whose name starts with `_` (e.g., `_example.json`).
     /// Returns an empty catalog if the directory does not exist.
@@ -213,24 +237,9 @@ impl IntentCatalog {
             });
         }
 
-        let read_dir = fs::read_dir(dir)
-            .map_err(|e| format!("Failed to read directory {}: {}", dir.display(), e))?;
+        let intent_files = Self::collect_intent_files(dir);
 
-        for dir_entry in read_dir {
-            let dir_entry =
-                dir_entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
-            let path = dir_entry.path();
-
-            let ext = path.extension().and_then(|e| e.to_str());
-            if ext != Some("json") {
-                continue;
-            }
-
-            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if file_name.starts_with('_') {
-                continue;
-            }
-
+        for path in intent_files {
             let content = fs::read_to_string(&path)
                 .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
             let def: IntentDefinitionFile = serde_json::from_str(&content)
@@ -424,7 +433,7 @@ mod tests {
             return;
         }
 
-        // Find workspace root (has intent_definitions/ directory)
+        // Find workspace root (has contracts/intents/ directory)
         let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let workspace_root = crate_dir.parent().and_then(|p| p.parent())
             .expect("workspace root not found");
@@ -436,7 +445,7 @@ mod tests {
         );
 
         let catalog = IntentCatalog::load_default_from(None, Some(&nested))
-            .expect("load_default should find repo intent_definitions from nested cwd");
+            .expect("load_default should find repo contracts/intents from nested cwd");
 
         assert!(
             catalog.find_by_id("COMMS.TANKER_INTENT_TO_REFUEL").is_some(),
@@ -446,7 +455,7 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_skips_example_file() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
         let all_ids: HashSet<&str> = catalog
             .entries
             .values()
@@ -492,14 +501,14 @@ mod tests {
 
     #[test]
     fn test_get_grammar_phrases_unknown_class() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
         let phrases = catalog.get_grammar_phrases(RecipientClass::JTAC);
         println!("JTAC grammar phrases: {}", phrases.len());
     }
 
     #[test]
     fn test_resolve_phrase_returns_none_for_unknown() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
         assert!(catalog
             .resolve_phrase(RecipientClass::ATC, "nonexistent phrase xyz")
             .is_none());
@@ -507,7 +516,7 @@ mod tests {
 
     #[test]
     fn test_intents_for_class_empty() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
         let intents = catalog.intents_for_class(RecipientClass::JTAC);
         println!("JTAC intents: {}", intents.len());
     }
@@ -600,7 +609,7 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_no_duplicate_phrases() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
 
         if catalog.entries.is_empty() {
             eprintln!("SKIP: No intent definition files found");
@@ -675,7 +684,7 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_resolve_phrase_known() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
         if catalog.entries.is_empty() {
             eprintln!("SKIP: No intent definition files found");
             return;
@@ -802,7 +811,7 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_intents_for_class_counts() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
         if catalog.entries.is_empty() {
             eprintln!("SKIP: No intent definition files found");
             return;
@@ -817,7 +826,7 @@ mod tests {
 
     #[test]
     fn test_intent_catalog_all_phrases_lowercase() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
 
         if catalog.entries.is_empty() {
             eprintln!("SKIP: No intent definition files found");
@@ -842,7 +851,7 @@ mod tests {
 
     #[test]
     fn grammar_validation_no_single_word_phrases() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
         if catalog.entries.is_empty() {
             eprintln!("SKIP: No intent definition files found");
             return;
@@ -887,7 +896,7 @@ mod tests {
 
     #[test]
     fn grammar_validation_cross_class_uniqueness() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
         if catalog.entries.is_empty() {
             eprintln!("SKIP: No intent definition files found");
             return;
@@ -948,7 +957,7 @@ mod tests {
 
     #[test]
     fn grammar_validation_intent_id_format() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
         if catalog.entries.is_empty() {
             eprintln!("SKIP: No intent definition files found");
             return;
@@ -977,7 +986,7 @@ mod tests {
 
     #[test]
     fn grammar_validation_minimum_phrases_per_intent() {
-        let catalog = IntentCatalog::load(Path::new("intent_definitions")).unwrap();
+        let catalog = IntentCatalog::load(Path::new("contracts/intents")).unwrap();
         if catalog.entries.is_empty() {
             eprintln!("SKIP: No intent definition files found");
             return;
@@ -1192,7 +1201,7 @@ mod tests {
             .parent()
             .and_then(|p| p.parent())
             .expect("workspace root not found");
-        let map_path = workspace_root.join("intent_definitions/_recipient_map.json");
+        let map_path = workspace_root.join("contracts/intents/_recipient_map.json");
         let content = std::fs::read_to_string(&map_path)
             .expect("failed to read _recipient_map.json");
         let map: serde_json::Value = serde_json::from_str(&content)

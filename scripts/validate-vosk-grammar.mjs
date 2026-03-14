@@ -24,7 +24,7 @@ const VOCAB_PATH = path.join(
   "vosk-model-small-en-us-0.15.txt"
 );
 
-const INTENT_DIR = path.join(ROOT, "intent_definitions");
+const INTENT_DIR = path.join(ROOT, "contracts", "intents");
 
 // ── Load vocabulary ─────────────────────────────────────────────────────────
 
@@ -83,21 +83,30 @@ function main() {
     }
   }
 
-  // 1. Intent definition files (non-_ prefixed)
-  const intentFiles = fs
-    .readdirSync(INTENT_DIR)
-    .filter((f) => f.endsWith(".json") && !f.startsWith("_"));
+  // 1. Intent definition files (non-_ prefixed) from subdirectories
+  const intentFiles = [];
+  for (const entry of fs.readdirSync(INTENT_DIR, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      for (const sub of fs.readdirSync(path.join(INTENT_DIR, entry.name), { withFileTypes: true })) {
+        if (sub.isFile() && sub.name.endsWith(".json") && !sub.name.startsWith("_")) {
+          intentFiles.push({ name: sub.name, path: path.join(INTENT_DIR, entry.name, sub.name) });
+        }
+      }
+    } else if (entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("_")) {
+      intentFiles.push({ name: entry.name, path: path.join(INTENT_DIR, entry.name) });
+    }
+  }
 
   for (const file of intentFiles) {
-    const filePath = path.join(INTENT_DIR, file);
+    const filePath = file.path;
     const data = JSON.parse(fs.readFileSync(filePath, "utf8"));
 
     for (const intent of data.intents || []) {
       for (const phrase of intent.phrases || []) {
-        checkPhrase(phrase, `${file} (${intent.id})`);
+        checkPhrase(phrase, `${file.name} (${intent.id})`);
       }
       for (const phrase of intent.parameter_grammar || []) {
-        checkPhrase(phrase, `${file} (${intent.id} parameter_grammar)`);
+        checkPhrase(phrase, `${file.name} (${intent.id} parameter_grammar)`);
       }
     }
   }

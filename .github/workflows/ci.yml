@@ -127,7 +127,7 @@ jobs:
             ${{ runner.os }}-rust-target-v2-test-main-
 
       - name: Cargo test
-        run: cargo test -p kiki-core --verbose
+        run: cargo test --workspace --exclude kiki-elevated-helper --verbose
 
       - name: Save test target cache
         if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'

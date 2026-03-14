@@ -31,12 +31,19 @@
 - What are the normative PTT channel assignment rules? → [docs/adr/adr-006-channel-assignment-rules.md](docs/adr/adr-006-channel-assignment-rules.md)
 - Where are intent routing and radio gating rules documented? → [docs/adr/adr-007-intent-routing-radio-gating.md](docs/adr/adr-007-intent-routing-radio-gating.md)
 - Where is the DCS source-selection policy documented? → [docs/adr/adr-008-dcs-source-selection.md](docs/adr/adr-008-dcs-source-selection.md)
+- Where is the aircraft data architecture decision documented? → [docs/adr/adr-009-aircraft-data-architecture.md](docs/adr/adr-009-aircraft-data-architecture.md)
 - Where is external harness integration documented? → [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 
 ## Contracts and IPC
 
 - Where are the authoritative schemas? → [contracts/](contracts/)
+- Where are per-aircraft data files? → [contracts/aircraft/](contracts/aircraft/)
+- Where is the F-14 aircraft definition? → [contracts/aircraft/f-14/definition.json](contracts/aircraft/f-14/definition.json)
+- Where is the F-14 DCS-BIOS catalog? → [contracts/aircraft/f-14/dcs-bios-catalog.json](contracts/aircraft/f-14/dcs-bios-catalog.json)
+- Where is the F-14 Jester commands contract? → [contracts/aircraft/f-14/commands.json](contracts/aircraft/f-14/commands.json)
+- Where is the aircraft definition schema? → [contracts/schemas/aircraft-definition.schema.json](contracts/schemas/aircraft-definition.schema.json)
+- Where is the aircraft commands schema? → [contracts/schemas/aircraft-commands.schema.json](contracts/schemas/aircraft-commands.schema.json)
 - How do the Core and Agent communicate? → [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
 - How does desktop-to-agent audio streaming work? → [docs/ipc/desktop-agent-audio.md](docs/ipc/desktop-agent-audio.md)
 - Where is the VAICOM <-> DCS UDP transport documented? → [docs/ipc/vaicom-dcs-udp.md](docs/ipc/vaicom-dcs-udp.md)
@@ -65,6 +72,9 @@
 ## Major Modules
 
 - Where is the Rust core documented? → [crates/kiki-core/src/README.md](crates/kiki-core/src/README.md)
+- Where is the aircraft definition module? → [crates/kiki-core/src/aircraft/](crates/kiki-core/src/aircraft/)
+- Where is the per-aircraft PTT binding store? → [crates/kiki-runtime/src/ptt/aircraft_store.rs](crates/kiki-runtime/src/ptt/aircraft_store.rs)
+- Where are per-aircraft PTT bindings stored at runtime? → `{AppPaths.root}/aircraft/{id}/ptt-bindings.json`
 - Where is the speech pipeline documented? → [crates/kiki-speech/README.md](crates/kiki-speech/README.md)
 - Where is the desktop backend documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md)
 - Where is the runtime services crate documented? → [crates/kiki-runtime/README.md](crates/kiki-runtime/README.md)

@@ -58,7 +58,12 @@ impl AppPaths {
         std::fs::create_dir_all(&self.dcs_backups)?;
         std::fs::create_dir_all(&self.runtime)?;
         std::fs::create_dir_all(&self.sessions)?;
+        std::fs::create_dir_all(self.root.join("aircraft"))?;
         Ok(())
+    }
+
+    pub fn aircraft_dir(&self, aircraft_id: &str) -> PathBuf {
+        self.root.join("aircraft").join(aircraft_id)
     }
 
     pub fn settings_file(&self) -> PathBuf {
@@ -111,9 +116,9 @@ fn is_target_build_path(path: &Path) -> bool {
 ///
 /// Resolution order:
 /// 1. `INTENT_DEFINITIONS_DIR` env var (if set and points to an existing directory)
-/// 2. `find_repo_root_from(current_exe)` + `/intent_definitions`
-/// 3. `find_repo_root_from(current_dir)` + `/intent_definitions`
-/// 4. Relative `intent_definitions/` fallback
+/// 2. `find_repo_root_from(current_exe)` + `/contracts/intents`
+/// 3. `find_repo_root_from(current_dir)` + `/contracts/intents`
+/// 4. Relative `contracts/intents/` fallback
 pub fn resolve_intent_definitions_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("INTENT_DEFINITIONS_DIR") {
         let path = PathBuf::from(&dir);
@@ -123,7 +128,7 @@ pub fn resolve_intent_definitions_dir() -> PathBuf {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(root) = find_repo_root_from(&exe) {
-            let candidate = root.join("intent_definitions");
+            let candidate = root.join("contracts").join("intents");
             if candidate.is_dir() {
                 return candidate;
             }
@@ -131,13 +136,13 @@ pub fn resolve_intent_definitions_dir() -> PathBuf {
     }
     if let Ok(cwd) = std::env::current_dir() {
         if let Some(root) = find_repo_root_from(&cwd) {
-            let candidate = root.join("intent_definitions");
+            let candidate = root.join("contracts").join("intents");
             if candidate.is_dir() {
                 return candidate;
             }
         }
     }
-    PathBuf::from("intent_definitions")
+    PathBuf::from("contracts/intents")
 }
 
 fn installed_root() -> io::Result<PathBuf> {
@@ -329,5 +334,34 @@ mod tests {
             resolved.settings_file(),
             resolved.config.join("settings.json")
         );
+    }
+
+    #[test]
+    #[serial]
+    fn aircraft_dir_returns_correct_path() {
+        let root = unique_temp_dir("aircraft");
+        let _custom = EnvGuard::set("KIKI_DATA_DIR", root.to_string_lossy().as_ref());
+        let _dev = EnvGuard::remove("KIKI_DEV");
+
+        let resolved = AppPaths::resolve().expect("resolve should work");
+        assert_eq!(
+            resolved.aircraft_dir("F-14"),
+            resolved.root.join("aircraft").join("F-14")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn ensure_dirs_creates_aircraft_base_directory() {
+        let root = unique_temp_dir("aircraft-ensure");
+        let _custom = EnvGuard::set("KIKI_DATA_DIR", root.to_string_lossy().as_ref());
+        let _dev = EnvGuard::remove("KIKI_DEV");
+
+        let resolved = AppPaths::resolve().expect("resolve should work");
+        resolved
+            .ensure_dirs()
+            .expect("ensure_dirs should create all folders");
+
+        assert!(resolved.root.join("aircraft").exists());
     }
 }

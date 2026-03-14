@@ -31,6 +31,7 @@ const EXCLUDE_DIRS = new Set([
   ".git",
   ".sisyphus",
   ".omc",
+  "notes",
   "build",
   "build-ninja",
 ]);

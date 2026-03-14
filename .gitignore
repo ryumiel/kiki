@@ -50,6 +50,9 @@ openxr-layer/src/compile_flags.txt
 # Lock files (optional - team decision)
 # package-lock.json
 
+# Working notes (local-only, not for version control)
+docs/notes/
+
 # Oh-My-ClaudeCode
 .omc
 

@@ -132,10 +132,15 @@ These matter for long-term direction but are not yet committed as active roadmap
 
 ### Multi-Aircraft Support
 
-- **Status:** `Exploratory`
-- **Outcome:** Grow Kiki beyond the current F-14-first model through a generic field namespace and
-  per-airframe adapters rather than one-off architectural forks.
-- **Primary reference:** [ADR-008 multi-aircraft concept](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept)
+- **Status:** `Planned`
+- **Outcome:** Grow Kiki beyond the current F-14-first model through per-aircraft definition files
+  and device-ID-based mapping rather than one-off architectural forks.
+- **Primary references:** [ADR-009](../adr/adr-009-aircraft-data-architecture.md),
+  [ADR-008 multi-aircraft concept](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept)
+- **Current baseline:** Phase 1 of the aircraft data architecture is complete — per-aircraft
+  definition files in `contracts/aircraft/`, `AircraftDefinition` loader in `kiki-core`, and
+  device-ID-based TX mapping in the runtime. Phases 2–3 (command externalization, intent
+  directory restructure) are next.
 
 ### Other Uncommitted Ideas
 

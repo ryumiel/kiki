@@ -95,7 +95,7 @@ fn load_runtime_json() -> String {
 }
 
 fn load_catalog_json() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/f14-catalog.json");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/aircraft/f-14/dcs-bios-catalog.json");
     fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!("failed to read catalog JSON at {}: {error}", path.display())
     })

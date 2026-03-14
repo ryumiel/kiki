@@ -33,16 +33,27 @@ chunk2:
   intercom: "ALL"
   fsmstate: "flight"
   radios:
-    - name: "AN/ARC-182"
-      freq: 251.0
+    - name: "ICS"
+      freq: 0.0
       modulation: "AM"
       volume: 1.0
       guard: false
+      deviceid: 2
+      intercom: true
     - name: "AN/ARC-159"
       freq: 265.0
       modulation: "AM"
       volume: 1.0
       guard: false
+      deviceid: 3
+      intercom: false
+    - name: "AN/ARC-182"
+      freq: 251.0
+      modulation: "AM"
+      volume: 1.0
+      guard: false
+      deviceid: 4
+      intercom: false
 
 chunk3:
   missiontitle: "Minimal Test Mission"

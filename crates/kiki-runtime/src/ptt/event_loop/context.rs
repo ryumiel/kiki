@@ -9,21 +9,40 @@ pub(crate) struct PttPressContext {
     pub(crate) has_listener: bool,
 }
 
+/// Resolve the radio context for a TX slot, using device-ID lookup when an
+/// aircraft definition is available, falling back to positional indexing.
+fn resolve_radio_ctx_for_slot(
+    slot_name: &str,
+    positional_index: usize,
+    model: &WorldModel,
+) -> RadioContext {
+    // Try device-ID lookup from aircraft definition.
+    if let Some(def) = model.aircraft_definition.as_ref() {
+        if let Some(device_id) = def.resolve_tx_device_id(slot_name) {
+            if let Some(rctx) = model.resolve_radio_context_by_device_id(device_id) {
+                return rctx;
+            }
+        }
+    }
+    // Fall back to positional index (non-F-14 aircraft or missing device_id data).
+    model.resolve_radio_context(positional_index)
+}
+
 pub(crate) async fn resolve_press_context(
     channel: PttTxSlot,
     world_model: &tokio::sync::RwLock<WorldModel>,
 ) -> PttPressContext {
     let (bridge_context, radio_ctx) = match channel {
         PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
-            let radio_index = match channel {
-                PttTxSlot::TX1 => 0usize,
-                PttTxSlot::TX2 => 1,
-                PttTxSlot::TX3 => 2,
+            let (slot_name, positional_index) = match channel {
+                PttTxSlot::TX1 => ("tx1", 0usize),
+                PttTxSlot::TX2 => ("tx2", 1),
+                PttTxSlot::TX3 => ("tx3", 2),
                 _ => unreachable!(),
             };
             let rctx = {
                 let model = world_model.read().await;
-                model.resolve_radio_context(radio_index)
+                resolve_radio_ctx_for_slot(slot_name, positional_index, &model)
             };
             let bridge_ctx = PttChannelContext {
                 channel,
@@ -72,26 +91,54 @@ pub(crate) async fn resolve_release_radio_context(
 ) -> Option<RadioContext> {
     match channel {
         PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
-            let radio_index = match channel {
-                PttTxSlot::TX1 => 0usize,
-                PttTxSlot::TX2 => 1,
-                PttTxSlot::TX3 => 2,
+            let (slot_name, positional_index) = match channel {
+                PttTxSlot::TX1 => ("tx1", 0usize),
+                PttTxSlot::TX2 => ("tx2", 1),
+                PttTxSlot::TX3 => ("tx3", 2),
                 _ => unreachable!(),
             };
             let model = world_model.read().await;
-            let rctx = model.resolve_radio_context(radio_index);
-            Some(rctx)
+            Some(resolve_radio_ctx_for_slot(slot_name, positional_index, &model))
         }
         PttTxSlot::TX4 => None,
     }
 }
 
-pub(crate) fn active_tx_for_slot(channel: PttTxSlot) -> ActiveTx {
+/// Resolve the `ActiveTx` for a PTT slot.
+///
+/// When an aircraft definition is available, finds the correct radio array
+/// index by matching the slot's device ID against `CommsRadio.device_id`,
+/// returning `ActiveTx::Radio(correct_index)`.  Falls back to positional
+/// indexing when no definition is loaded or the device ID is not present.
+pub(crate) async fn active_tx_for_slot(
+    channel: PttTxSlot,
+    world_model: &tokio::sync::RwLock<WorldModel>,
+) -> ActiveTx {
     match channel {
-        PttTxSlot::TX1 => ActiveTx::Radio(0),
-        PttTxSlot::TX2 => ActiveTx::Radio(1),
-        PttTxSlot::TX3 => ActiveTx::Radio(2),
         PttTxSlot::TX4 => ActiveTx::None,
+        PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
+            let (slot_name, positional_index) = match channel {
+                PttTxSlot::TX1 => ("tx1", 0usize),
+                PttTxSlot::TX2 => ("tx2", 1),
+                PttTxSlot::TX3 => ("tx3", 2),
+                _ => unreachable!(),
+            };
+            let model = world_model.read().await;
+            if let Some(def) = model.aircraft_definition.as_ref() {
+                if let Some(device_id) = def.resolve_tx_device_id(slot_name) {
+                    if let Some(comms) = model.comms.as_ref() {
+                        if let Some(idx) = comms
+                            .radios
+                            .iter()
+                            .position(|r| r.device_id == Some(device_id))
+                        {
+                            return ActiveTx::Radio(idx);
+                        }
+                    }
+                }
+            }
+            ActiveTx::Radio(positional_index)
+        }
     }
 }
 
@@ -126,18 +173,95 @@ pub(crate) fn has_listener_stub(context: &PttChannelContext) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn active_tx_mapping_matches_slots() {
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX1), ActiveTx::Radio(0));
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX2), ActiveTx::Radio(1));
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX3), ActiveTx::Radio(2));
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX4), ActiveTx::None);
-    }
+    use kiki_api::world_model::{CommsRadio, CommsState};
+    use kiki_core::aircraft::AircraftDefinition;
 
     #[test]
     fn stub_listener_is_true_for_system_agent() {
         let stub = create_stub_channel_context(PttTxSlot::TX4);
         assert!(has_listener_stub(&stub));
+    }
+
+    #[tokio::test]
+    async fn active_tx_for_slot_positional_fallback() {
+        let model = tokio::sync::RwLock::new(WorldModel::default());
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX1, &model).await, ActiveTx::Radio(0));
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX2, &model).await, ActiveTx::Radio(1));
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX3, &model).await, ActiveTx::Radio(2));
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX4, &model).await, ActiveTx::None);
+    }
+
+    /// Build a WorldModel with F-14 aircraft definition and radios in non-positional order:
+    /// index 0 = ICS (device 2), index 1 = UHF (device 3), index 2 = VHF (device 4).
+    fn make_f14_world_model() -> WorldModel {
+        let mut model = WorldModel::default();
+        let def = AircraftDefinition::load("F-14B")
+            .expect("F-14B should match definition");
+        model.aircraft_definition = Some(def);
+        let mut comms = CommsState::default();
+        comms.radios = vec![
+            CommsRadio {
+                name: "ICS".to_string(),
+                frequency_mhz: 0.0,
+                modulation: None,
+                volume: None,
+                guard: None,
+                intercom: Some(true),
+                device_id: Some(2),
+            },
+            CommsRadio {
+                name: "AN/ARC-159".to_string(),
+                frequency_mhz: 251.0,
+                modulation: Some("AM".to_string()),
+                volume: None,
+                guard: None,
+                intercom: None,
+                device_id: Some(3),
+            },
+            CommsRadio {
+                name: "VHF/UHF ARC-182".to_string(),
+                frequency_mhz: 132.55,
+                modulation: Some("AM".to_string()),
+                volume: None,
+                guard: None,
+                intercom: None,
+                device_id: Some(4),
+            },
+        ];
+        model.comms = Some(comms);
+        model
+    }
+
+    #[tokio::test]
+    async fn active_tx_for_slot_uses_device_id_for_f14() {
+        let model = tokio::sync::RwLock::new(make_f14_world_model());
+        // TX1 should resolve to index 1 (UHF, device 3), not index 0 (ICS)
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX1, &model).await, ActiveTx::Radio(1));
+        // TX2 should resolve to index 2 (VHF, device 4)
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX2, &model).await, ActiveTx::Radio(2));
+        // TX4 always None
+        assert_eq!(active_tx_for_slot(PttTxSlot::TX4, &model).await, ActiveTx::None);
+    }
+
+    #[tokio::test]
+    async fn resolve_press_context_tx1_resolves_to_uhf_not_ics() {
+        let model = tokio::sync::RwLock::new(make_f14_world_model());
+        let ctx = resolve_press_context(PttTxSlot::TX1, &model).await;
+
+        let rctx = ctx.radio_ctx.expect("should have radio context");
+        assert_eq!(rctx.radio_name.as_deref(), Some("AN/ARC-159"),
+            "TX1 must resolve to UHF radio, not ICS");
+        assert!(!rctx.is_intercom, "TX1 must not be intercom");
+    }
+
+    #[tokio::test]
+    async fn resolve_release_radio_context_tx1_resolves_to_uhf() {
+        let model = tokio::sync::RwLock::new(make_f14_world_model());
+        let rctx = resolve_release_radio_context(PttTxSlot::TX1, &model)
+            .await
+            .expect("should have radio context");
+
+        assert_eq!(rctx.radio_name.as_deref(), Some("AN/ARC-159"));
+        assert!(!rctx.is_intercom);
     }
 }

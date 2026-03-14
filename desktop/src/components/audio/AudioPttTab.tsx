@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { listen } from "@tauri-apps/api/event";
 import * as audioApi from "../../core/audioApi";
 import * as pttApi from "../../core/pttApi";
 import * as settingsApi from "../../core/settingsApi";
-import type { PttTxSlot } from "../../core/pttApi";
+import type { PttTxSlot, AircraftSummary, AircraftTxSlotDef, CapturedBinding } from "../../core/pttApi";
 import { useWorldStore } from "../../stores/worldStore";
 import { useUiStore } from "../../stores/uiStore";
 import { useAutoSave } from "../../hooks/useAutoSave";
@@ -147,8 +148,8 @@ export function AudioPttTab() {
 
   const handleClearBinding = async (channel: PttTxSlot) => {
     try {
-      await pttApi.setPttBinding(channel, null);
-      // ptt-state-changed push event will update the store automatically
+      await pttApi.setPttBinding(channel, null, selectedAircraft ?? undefined);
+      if (selectedAircraft) loadAircraftData(selectedAircraft);
     } catch (e) {
       console.error("Failed to clear PTT binding:", e);
       showToast("error", "Failed to clear PTT binding");
@@ -178,13 +179,67 @@ export function AudioPttTab() {
     }
   };
 
-  const pttChannels: PttTxSlot[] = ["TX1", "TX2", "TX3", "TX4"];
-  const pttChannelLabels: Record<PttTxSlot, string> = {
-    TX1: "TX1 (Radio 1 / ARC-159)",
-    TX2: "TX2 (Radio 2 / ARC-182)",
-    TX3: "TX3 (ICS)",
-    TX4: "TX4 (System+Agent)",
-  };
+  // Aircraft & dynamic TX slot state
+  const [availableAircraft, setAvailableAircraft] = useState<AircraftSummary[]>([]);
+  const [selectedAircraft, setSelectedAircraft] = useState<string | null>(null);
+  const [txSlots, setTxSlots] = useState<AircraftTxSlotDef[]>([]);
+  const [aircraftBindings, setAircraftBindings] = useState<Record<string, pttApi.PttBinding>>({});
+
+  // Load available aircraft on mount
+  useEffect(() => {
+    pttApi.getAvailableAircraft().then((aircraft) => {
+      setAvailableAircraft(aircraft);
+      if (aircraft.length > 0 && !selectedAircraft) {
+        setSelectedAircraft(aircraft[0].id);
+      }
+    }).catch((e) => console.error("Failed to load aircraft list:", e));
+  }, []);
+
+  // Load TX slots and bindings when aircraft changes
+  const loadAircraftData = useCallback((aircraftId: string) => {
+    pttApi.getAircraftTxSlots(aircraftId)
+      .then(setTxSlots)
+      .catch((e) => console.error("Failed to load TX slots:", e));
+    pttApi.getAircraftPttBindings(aircraftId)
+      .then(setAircraftBindings)
+      .catch((e) => console.error("Failed to load aircraft bindings:", e));
+  }, []);
+
+  useEffect(() => {
+    if (selectedAircraft) {
+      loadAircraftData(selectedAircraft);
+    }
+  }, [selectedAircraft, loadAircraftData]);
+
+  // Track selectedAircraft in a ref so the captured-binding listener always
+  // sees the latest value without needing to re-subscribe on every change.
+  const selectedAircraftRef = useRef(selectedAircraft);
+  selectedAircraftRef.current = selectedAircraft;
+
+  // Listen for ptt-binding-captured events and re-save with the correct aircraftId.
+  // This ensures per-aircraft persistence even when DCS is not running.
+  useEffect(() => {
+    let cancelled = false;
+    const setup = listen<CapturedBinding>("ptt-binding-captured", async (event) => {
+      if (cancelled) return;
+      const { channel, binding } = event.payload;
+      const aircraft = selectedAircraftRef.current;
+      if (aircraft) {
+        try {
+          await pttApi.setPttBinding(channel, binding, aircraft);
+          loadAircraftData(aircraft);
+        } catch (e) {
+          console.error("Failed to persist captured binding for aircraft:", e);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+      setup.then((unlisten) => unlisten());
+      // Cancel listening mode if component unmounts while listening
+      pttApi.stopPttListening().catch(() => {});
+    };
+  }, [loadAircraftData]);
 
   return (
     <div className="tab-content audio-tab">
@@ -381,6 +436,26 @@ export function AudioPttTab() {
       <div className="panel" style={{ marginTop: '20px' }}>
         <h2>Push-To-Talk Bindings</h2>
 
+        <div className="form-group" style={{ marginBottom: '15px' }}>
+          <label style={{ display: 'block', marginBottom: '5px' }}>Aircraft</label>
+          <select
+            value={selectedAircraft || ''}
+            onChange={(e) => setSelectedAircraft(e.target.value || null)}
+            style={{
+              width: '100%',
+              padding: '8px',
+              borderRadius: '4px',
+              border: '1px solid #555',
+              backgroundColor: '#2a2a2a',
+              color: '#fff',
+            }}
+          >
+            {availableAircraft.map((a) => (
+              <option key={a.id} value={a.id}>{a.display_name}</option>
+            ))}
+          </select>
+        </div>
+
         {pttState?.is_listening && (
           <div style={{
             padding: '15px',
@@ -395,22 +470,22 @@ export function AudioPttTab() {
         )}
 
         <div className="ptt-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 2fr 100px', gap: '10px', alignItems: 'center' }}>
-          <div className="grid-header" style={{ fontWeight: 'bold', borderBottom: '1px solid #444', paddingBottom: '5px' }}>Channel</div>
+          <div className="grid-header" style={{ fontWeight: 'bold', borderBottom: '1px solid #444', paddingBottom: '5px' }}>TX Slot</div>
           <div className="grid-header" style={{ fontWeight: 'bold', borderBottom: '1px solid #444', paddingBottom: '5px' }}>Binding</div>
           <div className="grid-header" style={{ fontWeight: 'bold', borderBottom: '1px solid #444', paddingBottom: '5px' }}>Actions</div>
 
-          {pttChannels.map(channel => {
-            const binding = pttState?.bindings?.[channel];
-            const isListening = pttState?.listening_channel === channel;
-            const isActive = pttState?.active_channel === channel || devPttOverrides[channel];
+          {txSlots.map(({ slot, label }) => {
+            const binding = aircraftBindings[slot] ?? pttState?.bindings?.[slot];
+            const isListening = pttState?.listening_channel === slot;
+            const isActive = pttState?.active_channel === slot || devPttOverrides[slot];
 
             return (
-              <React.Fragment key={channel}>
+              <React.Fragment key={slot}>
                 <div className={`channel-label ${isActive ? 'active-channel' : ''}`} style={{
                   color: isActive ? '#4caf50' : '#ccc',
                   fontWeight: isActive ? 'bold' : 'normal'
                 }}>
-                  {pttChannelLabels[channel]} {isActive && '(TX)'}
+                  {slot} ({label}) {isActive && '(TX)'}
                 </div>
                 <div className="channel-binding" style={{
                   fontFamily: 'monospace',
@@ -423,7 +498,7 @@ export function AudioPttTab() {
                   {!binding ? (
                     <button
                       className="control-btn small"
-                      onClick={() => handleStartListening(channel)}
+                      onClick={() => handleStartListening(slot)}
                       disabled={pttState?.is_listening}
                       style={{ padding: '2px 8px', fontSize: '12px' }}
                     >
@@ -432,7 +507,7 @@ export function AudioPttTab() {
                   ) : (
                     <button
                       className="control-btn small stop"
-                      onClick={() => handleClearBinding(channel)}
+                      onClick={() => handleClearBinding(slot)}
                       style={{ padding: '2px 8px', fontSize: '12px' }}
                     >
                       Clear

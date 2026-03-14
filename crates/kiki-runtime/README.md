@@ -18,7 +18,7 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 ## Key Subsystems
 
 - `audio/` — capture, mixer, codecs, sound effects, and null audio implementations.
-- `ptt/` — PTT handler, joystick listener, event loop, channel resolution, and earcon feedback events.
+- `ptt/` — PTT handler, joystick listener, event loop, channel resolution, per-aircraft binding store, and earcon feedback events.
 - `bridge/` and `agent_audio_sender.rs` — agent-service WebSocket bridge and fallback audio handoff.
 - `runtime/` — `CoreRuntime`, HTTP and WebSocket serving, telemetry ingestion, and VAICOM/DCS task orchestration.
 - `settings.rs` — settings I/O, `VrSettingsCompat`, and persisted runtime configuration.

@@ -28,9 +28,9 @@ node scripts/validate-vosk-grammar.mjs --verbose # show word counts and sources
 ```
 
 The script checks all words from:
-- Intent definition phrases and `parameter_grammar` (`intent_definitions/*.json`)
-- Grammar token lists (`intent_definitions/_grammar_tokens.json`)
-- Recipient map keys (`intent_definitions/_recipient_map.json`)
+- Intent definition phrases and `parameter_grammar` (`contracts/intents/*.json`)
+- Grammar token lists (`contracts/intents/_grammar_tokens.json`)
+- Recipient map keys (`contracts/intents/_recipient_map.json`)
 
 ### Common workarounds for OOV words
 
@@ -120,6 +120,6 @@ All numbers in phrases **must be written as words, never as digits**. Vosk canno
 
 ## Related
 
-- **Speech Module**: [kiki-speech/README.md](../crates/kiki-speech/README.md)
-- **Structured command and addressing behavior**: [crates/kiki-speech/architecture.md](../crates/kiki-speech/architecture.md)
-- **Intent Definition Schema**: [contracts/intent-definition.schema.json](../contracts/intent-definition.schema.json)
+- **Speech Module**: [kiki-speech/README.md](../../crates/kiki-speech/README.md)
+- **Structured command and addressing behavior**: [crates/kiki-speech/architecture.md](../../crates/kiki-speech/architecture.md)
+- **Intent Definition Schema**: [contracts/intent-definition.schema.json](../intent-definition.schema.json)

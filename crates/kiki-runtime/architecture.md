@@ -14,7 +14,7 @@ RuntimeWiring::new()
   │      └─ agent_connected
   ├─ Stage CONTEXT
   │   ├─ resolve workspace root
-  │   ├─ locate intent_definitions/
+  │   ├─ locate contracts/intents/
   │   └─ install ActiveTx watch receiver into WorldModel
   ├─ Stage SERVICES
   │   ├─ ProcessManager

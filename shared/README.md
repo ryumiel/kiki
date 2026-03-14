@@ -16,7 +16,7 @@ Do not restate these fields in other documentation.
 | [blocked-reasons.json](../contracts/blocked-reasons.json) | Valid reasons for tool request blockage. |
 | [checklists.json](../contracts/checklists.json) | Definitions for checklist steps and IDs. |
 | [checklists.schema.json](../contracts/checklists.schema.json) | Schema for validating checklist definitions. |
-| [intent-definition.schema.json](../contracts/intent-definition.schema.json) | Schema for `intent_definitions/*.json` catalog files. |
+| [intent-definition.schema.json](../contracts/intent-definition.schema.json) | Schema for `contracts/intents/*.json` catalog files. |
 | [intent-ux.json](../contracts/intent-ux.json) | Agent UX metadata (triggers, slots, gold lines). |
 | [intent-ux.schema.json](../contracts/intent-ux.schema.json) | Schema for validating intent UX metadata. |
 | [intent-export-metadata.json](../contracts/intent-export-metadata.json) | Static export metadata for non-catalog families (currently `SYS.*`). |

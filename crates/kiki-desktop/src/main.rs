@@ -17,6 +17,7 @@ use audio::{AudioCapture, AudioMixer, SfxBank};
 use bridge::stream::BridgeClient;
 use kiki_api::world_model::WorldModel;
 use kiki_core::intents::catalog::IntentCatalog;
+use kiki_runtime::ptt::AircraftPttStore;
 use kiki_runtime::runtime::CoreRuntime;
 use kiki_speech::actor::SpeechHandle;
 use parking_lot::Mutex;
@@ -60,6 +61,8 @@ pub(crate) struct AppState {
     pub(crate) test_session_generation: Arc<AtomicU64>,
     /// Workspace root directory for resolving test fixtures and other resources.
     pub(crate) workspace_path: PathBuf,
+    /// Per-aircraft PTT binding store — used by set_ptt_binding to route saves.
+    pub(crate) aircraft_ptt_store: Arc<AircraftPttStore>,
 }
 
 #[cfg(windows)]
@@ -255,6 +258,9 @@ fn main() {
             commands::audio::set_output_device,
             commands::audio::set_lane_volume,
             commands::audio::play_voice_sample,
+            commands::ptt::get_available_aircraft,
+            commands::ptt::get_aircraft_tx_slots,
+            commands::ptt::get_aircraft_ptt_bindings,
             commands::ptt::get_ptt_state,
             commands::ptt::get_ptt_slot_info,
             commands::ptt::set_ptt_binding,

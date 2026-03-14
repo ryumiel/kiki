@@ -1,0 +1,31 @@
+{
+  "$schema": "../../schemas/aircraft-definition.schema.json",
+  "id": "F-14",
+  "variants": ["F-14B", "F-14A-135-GR", "F-14A-135-GR-Early"],
+  "display_name": "F-14 Tomcat",
+  "properties": {
+    "theme": "Navy",
+    "single_hotkey": false,
+    "radio_delay_ms": 500,
+    "has_copilot": true,
+    "copilot_name": "Jester",
+    "copilot_recipient_class": "Jester"
+  },
+  "devices": {
+    "proxy":   { "id": 1,  "name": "PROXY" },
+    "ics":     { "id": 2,  "name": "ICS" },
+    "uhf":     { "id": 3,  "name": "AN/ARC-159",       "role": "radio", "am": true,  "fm": false },
+    "vhf_uhf": { "id": 4,  "name": "VHF/UHF ARC-182",  "role": "radio", "am": true,  "fm": true },
+    "copilot": { "id": 62, "name": "JESTERAI" }
+  },
+  "tx_assignment": {
+    "tx1": { "device_id": 3, "label": "AN/ARC-159" },
+    "tx2": { "device_id": 4, "label": "VHF/UHF ARC-182" },
+    "tx3": { "device_id": 2, "label": "ICS" }
+  },
+  "intercom": {
+    "device_id": 2,
+    "label": "ICS",
+    "recipients": ["Jester", "Ground Crew"]
+  }
+}

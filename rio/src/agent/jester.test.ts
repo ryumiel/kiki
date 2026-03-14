@@ -5,7 +5,7 @@ describe("Jester Intent Recognition", () => {
     const match = recognizeJesterIntent("Jester, TWS");
     expect(match).not.toBeNull();
     expect(match!.intent.id).toBe("JESTER.RADAR_TWS");
-    expect(match!.intent.commandId).toBe(3589);
+    expect(match!.intent.command_id).toBe(3589);
   });
 
   it("recognizes Phoenix weapon intent", () => {

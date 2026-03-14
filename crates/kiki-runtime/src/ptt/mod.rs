@@ -1,3 +1,4 @@
+pub mod aircraft_store;
 pub mod channel;
 pub mod event_loop;
 pub mod feedback_event;
@@ -6,6 +7,9 @@ pub mod handler;
 #[cfg(feature = "gamepad")]
 pub mod joystick;
 
+pub use aircraft_store::{
+    ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, SharedAircraftPttStore,
+};
 pub use handler::{
     CapturedBinding, JoystickButton, PttBinding, PttEvent, PttHandler, PttState, PttTxSlot,
 };

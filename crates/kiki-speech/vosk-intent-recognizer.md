@@ -173,7 +173,7 @@ PTT Release → backend.end_session() → Intent { raw_text = parameter }
 - **Session Isolation:** Only one recognition session can be active at a time per Core instance.
 - **No AIRIO/Jester Support:** Jester commands use a different menu-based approach and are not yet integrated into the constrained grammar system.
 - **Windows Path:** `libvosk.dll` must be present in the system PATH or application directory on Windows.
-- **Grammar Constraints:** Phrases not explicitly in the `intent_definitions` JSON files will be treated as `[unk]` and fall back to the Agent Service.
+- **Grammar Constraints:** Phrases not explicitly in the `contracts/intents` JSON files will be treated as `[unk]` and fall back to the Agent Service.
 
 ## Future Work
 

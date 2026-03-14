@@ -74,6 +74,20 @@ impl WorldModel {
         }
     }
 
+    /// Resolve radio context by DCS device ID.
+    ///
+    /// Searches the current comms radios for an entry whose `device_id` matches
+    /// `device_id`, then delegates to [`resolve_radio_context`] with that index.
+    /// Returns `None` if no radio with the given device ID is present.
+    pub fn resolve_radio_context_by_device_id(&self, device_id: u32) -> Option<RadioContext> {
+        let comms = self.comms.as_ref()?;
+        let index = comms
+            .radios
+            .iter()
+            .position(|r| r.device_id == Some(device_id))?;
+        Some(self.resolve_radio_context(index))
+    }
+
     /// Resolve radio context for a given radio index (0 = Radio1, 1 = Radio2).
     ///
     /// Resolves recipients against the specified radio's frequency directly,
@@ -370,5 +384,103 @@ mod tests {
             Some(false),
             "validation_context should reflect updated v2 value"
         );
+    }
+
+    fn vaicom_state_with_device_ids() -> VaicomState {
+        use kiki_dcs::vaicom::chunks::{Chunk2Payload, RadioInfo};
+        VaicomState {
+            chunk2: Some(Chunk2Payload {
+                id: Some("F-14B".to_string()),
+                radios: Some(vec![
+                    RadioInfo {
+                        name: "ICS".to_string(),
+                        freq: 0.0,
+                        modulation: None,
+                        volume: None,
+                        guard: None,
+                        on: None,
+                        intercom: Some(true),
+                        deviceid: Some(2),
+                        isavailable: None,
+                        am: None,
+                        fm: None,
+                    },
+                    RadioInfo {
+                        name: "AN/ARC-159".to_string(),
+                        freq: 251_000_000.0,
+                        modulation: Some("AM".to_string()),
+                        volume: Some(1.0),
+                        guard: Some(false),
+                        on: None,
+                        intercom: None,
+                        deviceid: Some(3),
+                        isavailable: None,
+                        am: None,
+                        fm: None,
+                    },
+                    RadioInfo {
+                        name: "VHF/UHF ARC-182".to_string(),
+                        freq: 132_550_000.0,
+                        modulation: Some("AM".to_string()),
+                        volume: Some(1.0),
+                        guard: Some(false),
+                        on: None,
+                        intercom: None,
+                        deviceid: Some(4),
+                        isavailable: None,
+                        am: None,
+                        fm: None,
+                    },
+                ]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resolve_radio_context_by_device_id_finds_uhf_radio() {
+        let mut model = WorldModel::default();
+        model.update_from_vaicom_state(&vaicom_state_with_device_ids());
+
+        let ctx = model.resolve_radio_context_by_device_id(3).unwrap();
+        assert_eq!(ctx.radio_name.as_deref(), Some("AN/ARC-159"));
+        assert_eq!(ctx.frequency_mhz, Some(251.0));
+        assert!(!ctx.is_intercom);
+    }
+
+    #[test]
+    fn resolve_radio_context_by_device_id_finds_vhf_radio() {
+        let mut model = WorldModel::default();
+        model.update_from_vaicom_state(&vaicom_state_with_device_ids());
+
+        let ctx = model.resolve_radio_context_by_device_id(4).unwrap();
+        assert_eq!(ctx.radio_name.as_deref(), Some("VHF/UHF ARC-182"));
+        assert_eq!(ctx.frequency_mhz, Some(132.55));
+        assert!(!ctx.is_intercom);
+    }
+
+    #[test]
+    fn resolve_radio_context_by_device_id_finds_ics() {
+        let mut model = WorldModel::default();
+        model.update_from_vaicom_state(&vaicom_state_with_device_ids());
+
+        let ctx = model.resolve_radio_context_by_device_id(2).unwrap();
+        assert_eq!(ctx.radio_name.as_deref(), Some("ICS"));
+        assert!(ctx.is_intercom);
+    }
+
+    #[test]
+    fn resolve_radio_context_by_device_id_returns_none_for_unknown_device() {
+        let mut model = WorldModel::default();
+        model.update_from_vaicom_state(&vaicom_state_with_device_ids());
+
+        assert!(model.resolve_radio_context_by_device_id(99).is_none());
+    }
+
+    #[test]
+    fn resolve_radio_context_by_device_id_returns_none_when_no_comms() {
+        let model = WorldModel::default();
+        assert!(model.resolve_radio_context_by_device_id(3).is_none());
     }
 }

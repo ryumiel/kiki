@@ -7,7 +7,7 @@ This file is the stable entry point for comms intent documentation. The previous
 
 ## Canonical sources
 
-- Intent definitions and routing categories: [../../intent_definitions/](../../intent_definitions/)
+- Intent definitions and routing categories: [../../contracts/intents/](../../contracts/intents/)
 - Blocked reason definitions: [../../contracts/blocked-reasons.json](../../contracts/blocked-reasons.json)
 - Checklist definitions: [../../contracts/checklists.json](../../contracts/checklists.json)
 

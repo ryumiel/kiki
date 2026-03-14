@@ -41,12 +41,7 @@ pub mod intents;
 pub mod sequences;
 pub mod state;
 
-pub use commands::{
-    CommandType, JesterCommand, CMD_JESTER_QUIET, CMD_MENU_CLOSE, CMD_MENU_TOGGLE,
-    CMD_RADAR_BREAK_LOCK, CMD_RADAR_RWS, CMD_RADAR_TWS, CMD_SET_DISABLE, CMD_SET_LANTIRN_AUTO,
-    CMD_SET_SILENCE, CMD_SET_TRACK_UNIT, CMD_SET_TRACK_ZONE, CMD_SET_TUNE_ARC182,
-    CMD_SET_TUNE_TACAN, JESTER_DEVICE_ID, PROXY_DEVICE_ID,
-};
+pub use commands::{CommandType, JesterCommand};
 pub use intents::{IntentMatch, IntentMatcher, OwnedIntentPattern};
 pub use sequences::{build_command_actions, build_direct_action, build_menu_sequence};
 pub use state::{JesterState, RadarMode, WeaponType};
@@ -150,7 +145,7 @@ impl JesterController {
         use crate::vaicom::protocol::DeviceAction;
 
         let action = DeviceAction {
-            device: PROXY_DEVICE_ID,
+            device: 1, // PROXY device ID (routes SET commands to internal handlers)
             command,
             value,
         };
