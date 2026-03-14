@@ -126,21 +126,21 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
   [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md), and
   [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md).
 
+### Multi-Aircraft Support
+
+- **Status:** `Complete`
+- **Outcome:** The per-aircraft data architecture is fully in place — per-aircraft definition files
+  in `contracts/aircraft/`, externalized commands in `contracts/aircraft/f-14/commands.json`,
+  aircraft-aware intent hierarchy in `contracts/intents/`, `AircraftDefinition` loader in
+  `kiki-core`, device-ID-based TX mapping, and per-aircraft PTT bindings in user config. Adding a
+  second aircraft type is now a data-driven exercise rather than an architectural fork.
+- **Owning docs:** [ADR-009](../adr/adr-009-aircraft-data-architecture.md),
+  [ADR-008 multi-aircraft concept](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept),
+  [contracts/aircraft/](../../contracts/aircraft/), and [contracts/intents/](../../contracts/intents/).
+
 ## Future Direction
 
 These matter for long-term direction but are not yet committed as active roadmap items.
-
-### Multi-Aircraft Support
-
-- **Status:** `Planned`
-- **Outcome:** Grow Kiki beyond the current F-14-first model through per-aircraft definition files
-  and device-ID-based mapping rather than one-off architectural forks.
-- **Primary references:** [ADR-009](../adr/adr-009-aircraft-data-architecture.md),
-  [ADR-008 multi-aircraft concept](../adr/adr-008-dcs-source-selection.md#multi-aircraft-architecture-concept)
-- **Current baseline:** Phase 1 of the aircraft data architecture is complete — per-aircraft
-  definition files in `contracts/aircraft/`, `AircraftDefinition` loader in `kiki-core`, and
-  device-ID-based TX mapping in the runtime. Phases 2–3 (command externalization, intent
-  directory restructure) are next.
 
 ### Other Uncommitted Ideas
 

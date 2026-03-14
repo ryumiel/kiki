@@ -12,6 +12,7 @@ not live here; those moved to `kiki-runtime` and `kiki-desktop`.
 ## Public API / entry points
 
 - `IntentCatalog`, `RecipientClass`, and `RoutingCategory` in `intents/`
+- `AircraftDefinition` and aircraft loader in `aircraft/`
 - `ContextSnapshotV2` in `context_v2.rs`
 - Checklist runner modules in `checklists/`
 - Rule evaluation in `rules.rs`

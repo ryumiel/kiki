@@ -35,8 +35,8 @@ Key design choices:
 - TX1 deterministically resolves to device 3 (AN/ARC-159 UHF) regardless of `pairs()` iteration order.
 - Aircraft data has a single source of truth in `contracts/aircraft/f-14/definition.json`.
 - The JSON schema is cheap to evolve for future aircraft without Rust code changes.
-- 5 PRs instead of 1; temporary coexistence of old patterns during transition phases.
-- `commands.rs` constants remain until Phase 2 completes.
+- All phases (0–4) delivered in a single PR; the scattered F-14 data is fully consolidated into
+  `contracts/aircraft/` and `contracts/intents/`.
 
 ## Alternatives considered
 

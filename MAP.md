@@ -38,6 +38,7 @@
 ## Contracts and IPC
 
 - Where are the authoritative schemas? → [contracts/](contracts/)
+- Where are intent definitions and grammar data? → [contracts/intents/](contracts/intents/)
 - Where are per-aircraft data files? → [contracts/aircraft/](contracts/aircraft/)
 - Where is the F-14 aircraft definition? → [contracts/aircraft/f-14/definition.json](contracts/aircraft/f-14/definition.json)
 - Where is the F-14 DCS-BIOS catalog? → [contracts/aircraft/f-14/dcs-bios-catalog.json](contracts/aircraft/f-14/dcs-bios-catalog.json)
