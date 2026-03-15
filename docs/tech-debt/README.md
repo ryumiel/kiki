@@ -13,7 +13,6 @@ This directory tracks structural debt that should survive individual tasks or PR
 | [Code-driven rule engine](code-driven-rule-engine.md) | Accepted debt | `kiki-core` | RuleEngine uses hard-coded if statements; adding rules requires a code change and recompile. |
 | [Audio callback panic safety](audio-callback-panic-safety.md) | Accepted debt | `kiki-runtime` | cpal audio callback has no catch_unwind; a panic silently kills the OS audio thread. |
 | [Exact-match-only IPC version checking](no-ipc-version-negotiation.md) | Accepted debt | `contracts/`, `kiki-runtime`, `kiki-dcs`, `rio/` | WebSocket handshake checks exact version match but has no semantic versioning range or graceful degradation. |
-| AgentCoordinator disconnect does not suppress reconnect | Accepted debt | `rio/src/agent/coordinator.ts` | `disconnect()` closes the socket but the `close` event handler unconditionally calls `scheduleReconnect()`, causing a reconnect attempt after an explicit disconnect. Needs a `shouldReconnect` flag like `CoreStateClient`. |
 
 ## Update Rules
 
