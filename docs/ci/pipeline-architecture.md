@@ -183,7 +183,7 @@ burning runner minutes (default GitHub timeout is 6 hours):
 | Job | Timeout |
 |-----|---------|
 | `hydrate-lfs` | 10 min |
-| `rust` | 30 min |
+| `rust` | 50 min |
 | `typescript-tests` | 10 min |
 | `contract-validation` | 10 min |
 | `desktop-ipc-boundary` | 5 min |
