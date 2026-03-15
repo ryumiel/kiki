@@ -88,7 +88,7 @@ fn config_get(paths: &AppPaths, key: &str) -> Result<(), String> {
 
 fn config_set(paths: &AppPaths, key: &str, value: &str) -> Result<(), String> {
     find_key(key).ok_or_else(|| format!("Unknown key: {}", key))?;
-    validate_value(key, value)?;
+    validate_value(key, value).map_err(|e| e.to_string())?;
 
     let config_key = find_key(key).unwrap();
     match config_key.file {

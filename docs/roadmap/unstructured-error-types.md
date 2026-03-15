@@ -20,9 +20,11 @@ structured at the point of origin.
 
 ## Current Status
 
-No structured error types exist in the Rust workspace today. All error propagation uses either
-`String`, `Box<dyn Error>`, or ad-hoc string formatting at call sites. There is no `thiserror`
-or `anyhow` dependency in any crate. The problem is uniformly distributed across all crates.
+`kiki-core` has been migrated: `thiserror` added, `CoreError` enum (`#[non_exhaustive]`) with
+6 variants replaces all `Result<_, String>` in `intents/catalog.rs` and `config_registry.rs`.
+Downstream callers use `.map_err(|e| e.to_string())` as a temporary shim until their own
+crates are migrated. Remaining crates still use `String`, `Box<dyn Error>`, or ad-hoc string
+formatting at call sites.
 
 Migration order (dependency-safe):
 

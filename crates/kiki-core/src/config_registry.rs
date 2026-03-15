@@ -8,6 +8,8 @@
 /// - Complete key enumeration for CLI and UI tools
 use std::str::FromStr;
 
+use crate::error::CoreError;
+
 /// Enum representing the storage location of a configuration key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigFile {
@@ -428,7 +430,7 @@ pub fn all_keys() -> &'static [ConfigKey] {
 ///
 /// # Returns
 /// * `Ok(())` if value is valid for the key's type
-/// * `Err(String)` with error message if validation fails
+/// * `Err(CoreError)` if the key is unknown or the value fails type validation
 ///
 /// # Example
 /// ```
@@ -438,24 +440,31 @@ pub fn all_keys() -> &'static [ConfigKey] {
 /// assert!(validate_value("dcs.auto-detect", "true").is_ok());
 /// assert!(validate_value("agent.ws-port", "7210").is_ok());
 /// ```
-pub fn validate_value(key: &str, value: &str) -> Result<(), String> {
-    let config_key = find_key(key).ok_or_else(|| format!("Unknown key: {}", key))?;
+pub fn validate_value(key: &str, value: &str) -> Result<(), CoreError> {
+    let config_key =
+        find_key(key).ok_or_else(|| CoreError::ConfigUnknownKey(key.to_string()))?;
 
     match config_key.value_type {
         ConfigType::String => Ok(()),
-        ConfigType::Float => f32::from_str(value)
-            .map(|_| ())
-            .map_err(|_| format!("Invalid float value for {}: {}", key, value)),
+        ConfigType::Float => f32::from_str(value).map(|_| ()).map_err(|_| {
+            CoreError::ConfigInvalidValue {
+                key: key.to_string(),
+                message: format!("invalid float: {}", value),
+            }
+        }),
         ConfigType::Bool => match value.to_lowercase().as_str() {
             "true" | "false" => Ok(()),
-            _ => Err(format!(
-                "Invalid bool value for {}: {} (expected 'true' or 'false')",
-                key, value
-            )),
+            _ => Err(CoreError::ConfigInvalidValue {
+                key: key.to_string(),
+                message: format!("invalid bool: {} (expected 'true' or 'false')", value),
+            }),
         },
-        ConfigType::Int => i32::from_str(value)
-            .map(|_| ())
-            .map_err(|_| format!("Invalid int value for {}: {}", key, value)),
+        ConfigType::Int => i32::from_str(value).map(|_| ()).map_err(|_| {
+            CoreError::ConfigInvalidValue {
+                key: key.to_string(),
+                message: format!("invalid int: {}", value),
+            }
+        }),
     }
 }
 
@@ -471,7 +480,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<(), String> {
 /// # Returns
 /// * Masked value if key is secret
 /// * Original value if key is not secret
-/// * Error if key not found
+/// * `Err(CoreError::ConfigUnknownKey)` if key not found
 ///
 /// # Example
 /// ```
@@ -497,8 +506,9 @@ pub fn resolve_vosk_model_path() -> String {
         .to_string()
 }
 
-pub fn mask_secret(key: &str, value: &str) -> Result<String, String> {
-    let config_key = find_key(key).ok_or_else(|| format!("Unknown key: {}", key))?;
+pub fn mask_secret(key: &str, value: &str) -> Result<String, CoreError> {
+    let config_key =
+        find_key(key).ok_or_else(|| CoreError::ConfigUnknownKey(key.to_string()))?;
 
     if !config_key.secret {
         return Ok(value.to_string());
@@ -585,8 +595,7 @@ mod tests {
     #[test]
     fn test_validate_value_unknown_key() {
         let result = validate_value("unknown.key", "value");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Unknown key"));
+        assert!(matches!(result, Err(CoreError::ConfigUnknownKey(_))));
     }
 
     #[test]
@@ -610,8 +619,7 @@ mod tests {
     #[test]
     fn test_mask_secret_unknown_key() {
         let result = mask_secret("unknown.key", "value");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Unknown key"));
+        assert!(matches!(result, Err(CoreError::ConfigUnknownKey(_))));
     }
 
     #[test]
