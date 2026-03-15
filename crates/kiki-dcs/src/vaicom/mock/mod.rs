@@ -120,7 +120,7 @@ async fn run_state_sender(
     heartbeat_interval_ms: u64,
     running: Arc<AtomicBool>,
     shutdown: Arc<Notify>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<(), crate::error::DcsError> {
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
     let target = format!("127.0.0.1:{}", state_port);
     let mut interval =

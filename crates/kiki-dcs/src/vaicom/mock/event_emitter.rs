@@ -20,7 +20,7 @@ impl EventEmitter {
     pub async fn inject_event(
         &self,
         event: &RadioEvent,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<(), crate::error::DcsError> {
         let socket = UdpSocket::bind("0.0.0.0:0").await?;
         let target = format!("127.0.0.1:{}", self.port);
         let json = serde_json::to_vec(event)?;

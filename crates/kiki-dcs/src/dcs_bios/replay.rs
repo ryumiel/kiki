@@ -1,5 +1,6 @@
 use super::parser::DcsBiosParser;
 use super::telemetry::F14Telemetry;
+use crate::error::DcsError;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -17,10 +18,17 @@ pub struct ReplayHarness {
 }
 
 impl ReplayHarness {
-    pub fn from_json_file<P: AsRef<Path>>(path: P) -> Result<Self, String> {
-        let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    pub fn from_json_file<P: AsRef<Path>>(path: P) -> Result<Self, DcsError> {
+        let path = path.as_ref();
+        let content = fs::read_to_string(path).map_err(|source| DcsError::ReplayIo {
+            path: path.to_path_buf(),
+            source,
+        })?;
         let messages: Vec<CapturedMessage> =
-            serde_json::from_str(&content).map_err(|e| e.to_string())?;
+            serde_json::from_str(&content).map_err(|source| DcsError::ReplayParse {
+                path: path.to_path_buf(),
+                source,
+            })?;
 
         Ok(Self {
             parser: DcsBiosParser::new(),
@@ -111,12 +119,12 @@ impl ReplayFrame {
     }
 }
 
-pub fn run_replay_test<P: AsRef<Path>>(path: P) -> Result<(), String> {
+pub fn run_replay_test<P: AsRef<Path>>(path: P) -> Result<(), DcsError> {
     let mut harness = ReplayHarness::from_json_file(path)?;
 
     println!("Loaded {} messages", harness.message_count());
 
-    let first = harness.step().ok_or("No messages")?;
+    let first = harness.step().ok_or(DcsError::ReplayEmpty)?;
     println!("Initial: {}", first.describe());
 
     let frames = harness.step_n(9);

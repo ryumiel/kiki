@@ -209,7 +209,7 @@ pub async fn execute_command(
 pub async fn execute_jester_command(
     client: &VaicomClient,
     sequence: Vec<u8>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), crate::error::DcsError> {
     let mut extsequence = Vec::new();
 
     // Kiki uses "Device 62, Command 3550, Value 1" for "Open Wheel".

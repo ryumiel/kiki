@@ -1,8 +1,9 @@
 use super::replay::ReplayHarness;
+use crate::dcs_bios::F14Telemetry;
+use crate::error::DcsError;
+use crate::ingest::IngestCoordinator;
 use kiki_core::context::FlightPhase;
 use kiki_core::context_v2::{update_phase_v2, ContextSnapshotV2};
-use crate::dcs_bios::F14Telemetry;
-use crate::ingest::IngestCoordinator;
 use std::path::Path;
 
 pub struct FlightCheckpoint {
@@ -207,7 +208,7 @@ fn checkpoint_snapshot_v2(
     snapshot
 }
 
-pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResult>, String> {
+pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResult>, DcsError> {
     let mut harness = ReplayHarness::from_json_file(&path)?;
     let ingest = IngestCoordinator::new();
     let mut results = Vec::new();

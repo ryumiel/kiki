@@ -332,7 +332,7 @@ pub async fn run_trace(
 }
 
 pub fn run_replay(file: PathBuf) -> Result<(), String> {
-    let mut harness = ReplayHarness::from_json_file(&file)?;
+    let mut harness = ReplayHarness::from_json_file(&file).map_err(|e| e.to_string())?;
     let total = harness.message_count();
     println!("[Replay] Loaded {} messages", total);
 
