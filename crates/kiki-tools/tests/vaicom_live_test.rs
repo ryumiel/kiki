@@ -47,8 +47,8 @@ command_tests: []
 
 #[test]
 fn test_binary_help_output() {
-    let output = Command::new("cargo")
-        .args(["run", "--bin", "vaicom-live-test", "--", "--help"])
+    let output = Command::new(env!("CARGO_BIN_EXE_vaicom-live-test"))
+        .arg("--help")
         .output()
         .expect("Failed to execute command");
 
