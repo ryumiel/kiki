@@ -367,7 +367,7 @@ pub fn run_intents(
     recipient: Option<&str>,
     raw_json: bool,
 ) -> Result<(), String> {
-    let catalog = IntentCatalog::load_default()?;
+    let catalog = IntentCatalog::load_default().map_err(|e| e.to_string())?;
 
     let filter_category: Option<String> = match recipient {
         Some(name) => {
@@ -537,7 +537,7 @@ pub fn run_send(
     intent_id: &str,
     recipient: Option<&str>,
 ) -> Result<(), String> {
-    let catalog = IntentCatalog::load_default()?;
+    let catalog = IntentCatalog::load_default().map_err(|e| e.to_string())?;
     if catalog.find_by_id(intent_id).is_none() {
         return Err(format!(
             "Unknown intent '{}'. Run 'intents' to see available IDs.",

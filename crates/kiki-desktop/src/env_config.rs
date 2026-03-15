@@ -78,7 +78,7 @@ pub fn set_env_value(app: AppHandle, key: String, value: String) -> Result<(), S
         return Err(format!("Key '{}' is not an environment variable", key));
     }
 
-    validate_value(&key, &value)?;
+    validate_value(&key, &value).map_err(|e| e.to_string())?;
 
     let env_var =
         dot_key_to_env_var(&key).ok_or_else(|| format!("No env var mapping for key: {}", key))?;

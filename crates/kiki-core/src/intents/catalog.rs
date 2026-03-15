@@ -11,6 +11,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 pub use crate::routing::{RecipientClass, RoutingCategory};
+use crate::error::CoreError;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectCommand {
@@ -97,13 +98,13 @@ struct RawIntentEntry {
     keywords: Option<Vec<String>>,
 }
 
-fn parse_recipient_class(s: &str) -> Result<RecipientClass, String> {
+fn parse_recipient_class(s: &str) -> Result<RecipientClass, CoreError> {
     RecipientClass::from_category(s)
-        .ok_or_else(|| format!("Unknown recipient class: {}", s))
+        .ok_or_else(|| CoreError::UnknownRecipientClass(s.to_string()))
 }
 
 impl IntentCatalog {
-    pub fn load_default() -> Result<IntentCatalog, String> {
+    pub fn load_default() -> Result<IntentCatalog, CoreError> {
         let dir = crate::paths::resolve_intent_definitions_dir();
         Self::validate_default_dir(&dir)?;
         Self::load(&dir)
@@ -113,7 +114,7 @@ impl IntentCatalog {
     fn load_default_from(
         exe_path_override: Option<&Path>,
         cwd_override: Option<&Path>,
-    ) -> Result<IntentCatalog, String> {
+    ) -> Result<IntentCatalog, CoreError> {
         use std::path::PathBuf;
         use crate::paths::find_repo_root_from;
 
@@ -152,33 +153,33 @@ impl IntentCatalog {
 
             match Self::validate_default_dir(&dir) {
                 Ok(()) => return Self::load(&dir),
-                Err(err) => errors.push(err),
+                Err(err) => errors.push(err.to_string()),
             }
         }
 
-        Err(format!(
+        Err(CoreError::CatalogValidation(format!(
             "Unable to locate intent definitions directory from default locations: {}",
             errors.join(" | ")
-        ))
+        )))
     }
 
-    fn validate_default_dir(dir: &Path) -> Result<(), String> {
+    fn validate_default_dir(dir: &Path) -> Result<(), CoreError> {
         if !dir.exists() {
-            return Err(format!(
+            return Err(CoreError::CatalogValidation(format!(
                 "Intent definitions directory not found: {}",
                 dir.display()
-            ));
+            )));
         }
 
         // Count intent JSON files across subdirectories (common/, f-14/, etc.)
         let json_file_count = Self::collect_intent_files(dir).len();
 
         if json_file_count < 8 {
-            return Err(format!(
+            return Err(CoreError::CatalogValidation(format!(
                 "Intent definitions directory {} has {} JSON files; expected at least 8",
                 dir.display(),
                 json_file_count
-            ));
+            )));
         }
 
         Ok(())
@@ -224,7 +225,7 @@ impl IntentCatalog {
     /// Skips files whose name starts with `_` (e.g., `_example.json`).
     /// Returns an empty catalog if the directory does not exist.
     /// Returns an error if any non-skipped file fails to parse.
-    pub fn load(dir: &Path) -> Result<IntentCatalog, String> {
+    pub fn load(dir: &Path) -> Result<IntentCatalog, CoreError> {
         let mut entries: HashMap<RecipientClass, Vec<IntentEntry>> = HashMap::new();
         let mut phrase_index: HashMap<RecipientClass, HashMap<String, String>> = HashMap::new();
         let mut grammar_phrases: HashMap<RecipientClass, Vec<String>> = HashMap::new();
@@ -240,10 +241,15 @@ impl IntentCatalog {
         let intent_files = Self::collect_intent_files(dir);
 
         for path in intent_files {
-            let content = fs::read_to_string(&path)
-                .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-            let def: IntentDefinitionFile = serde_json::from_str(&content)
-                .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))?;
+            let content = fs::read_to_string(&path).map_err(|e| CoreError::CatalogIo {
+                path: path.clone(),
+                source: e,
+            })?;
+            let def: IntentDefinitionFile =
+                serde_json::from_str(&content).map_err(|e| CoreError::CatalogParse {
+                    path: path.clone(),
+                    source: e,
+                })?;
 
             let class = parse_recipient_class(&def.recipient_class)?;
 
@@ -263,7 +269,12 @@ impl IntentCatalog {
                     .as_deref()
                     .map(|s| s.parse::<RoutingCategory>())
                     .transpose()
-                    .map_err(|e| format!("Invalid routing_category in {}: {}", raw.id, e))?;
+                    .map_err(|e| {
+                        CoreError::CatalogValidation(format!(
+                            "Invalid routing_category in {}: {}",
+                            raw.id, e
+                        ))
+                    })?;
                 class_entries.push(IntentEntry {
                     id: raw.id,
                     description: raw.description,
@@ -396,7 +407,7 @@ mod tests {
         let missing_err = IntentCatalog::validate_default_dir(Path::new("nonexistent_dir_98765"))
             .expect_err("missing directory should fail validation");
         assert!(
-            missing_err.contains("directory not found"),
+            missing_err.to_string().contains("directory not found"),
             "missing-dir error should mention missing directory, got: {missing_err}"
         );
 
@@ -417,7 +428,7 @@ mod tests {
         let too_few_err = IntentCatalog::validate_default_dir(&dir)
             .expect_err("directory with too few json files should fail validation");
         assert!(
-            too_few_err.contains("expected at least 8"),
+            too_few_err.to_string().contains("expected at least 8"),
             "too-few-files error should mention minimum file count, got: {too_few_err}"
         );
 
@@ -650,7 +661,7 @@ mod tests {
 
         match result {
             Err(err) => assert!(
-                err.contains("bad.json"),
+                err.to_string().contains("bad.json"),
                 "error should contain filename, got: {err}"
             ),
             Ok(_) => panic!("malformed JSON should return Err"),

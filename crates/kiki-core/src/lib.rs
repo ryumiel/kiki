@@ -1,4 +1,5 @@
 pub mod aircraft;
+pub mod error;
 pub mod audio_health;
 pub mod checklists;
 pub mod comms;

@@ -181,7 +181,7 @@ fn run_vaicom_list_intents() -> Result<(), String> {
     );
     println!("{}", "-".repeat(120));
 
-    let catalog = IntentCatalog::load_default()?;
+    let catalog = IntentCatalog::load_default().map_err(|e| e.to_string())?;
     for (intent_id, dcsid, wmsg_id) in INTENT_TO_VAICOM {
         if let Some(intent) = catalog.find_by_id(intent_id) {
             println!(
