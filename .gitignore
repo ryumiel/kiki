@@ -58,3 +58,6 @@ docs/notes/
 
 # Claude Code
 .claude
+
+# CI-generated files
+.lfs-assets-id

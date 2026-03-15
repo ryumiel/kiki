@@ -93,6 +93,7 @@
 
 ## CI and Infrastructure
 
+- Where is the CI pipeline architecture documented? → [docs/ci/pipeline-architecture.md](docs/ci/pipeline-architecture.md)
 - Where is the CI LFS caching strategy documented? → [docs/ci/lfs-bandwidth-optimization.md](docs/ci/lfs-bandwidth-optimization.md)
 
 ## Supporting References

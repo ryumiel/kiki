@@ -30,8 +30,8 @@ of a silent regression compounds as the system grows.
 
 Today's CI picture:
 
-- the `rust-core-tests` job runs `cargo test -p kiki-core` only; clippy covers all workspace
-  crates for static analysis but not test execution
+- the consolidated `rust` job runs clippy, `cargo test --workspace`, and CLI build sequentially
+  in a single Windows runner
 - TypeScript tests (~300) run in CI and the `validate-contracts.js` script runs against the
   `contracts/` directory on every push
 - binary wire contract fixtures in `contracts/fixtures/` are consumed by both Rust and TypeScript

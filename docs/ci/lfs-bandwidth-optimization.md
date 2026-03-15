@@ -105,12 +105,12 @@ difference is that only `hydrate-lfs` performs the cache save.
 
 ```
                   hydrate-lfs  (ubuntu, cache save)
-                 /     |     \
-                v      v      v
-  rust-clippy  core-tests  cli-build   typescript-tests  contract-validation  desktop-ipc-boundary
-        \          |          /              |
-         v         v         v              v
-                ipc-smoke (needs all four)
+                       |
+                       v
+           rust (clippy+test+build)   typescript-tests  contract-validation  desktop-ipc-boundary
+                       |                     |
+                       v                     v
+                    ipc-smoke (needs rust + typescript-tests)
 ```
 
 ### Cache key design
@@ -155,9 +155,7 @@ The cache is saved in the `hydrate-lfs` job on cache miss:
 | Job | Before | After |
 |-----|--------|-------|
 | *(new)* `hydrate-lfs` | -- | restore + pull + save (ubuntu-latest) |
-| `rust-clippy` | `lfs: true` (~163 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
-| `rust-core-tests` | `lfs: true` (~163 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
-| `rust-cli-build` | `lfs: true` (~163 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
+| `rust` (clippy+test+build) | 3 jobs × `lfs: true` (~489 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
 | `ipc-smoke` | `lfs: true` (~163 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
 
 Jobs that do not use LFS (`typescript-tests`, `contract-validation`,
@@ -176,7 +174,7 @@ warm for nearly every CI run.
 
 ## Latency impact
 
-The `hydrate-lfs` job adds a serial dependency for the three Rust jobs. Typical
+The `hydrate-lfs` job adds a serial dependency for the `rust` job. Typical
 overhead:
 
 - **Cache hit** (common case): ~15-25 seconds (ubuntu runner startup + checkout +
@@ -216,21 +214,14 @@ error.
 
 ## Future optimization opportunities
 
-1. **Skip LFS for `rust-clippy`**: `cargo clippy` performs type checking and linting
+1. **Skip LFS for clippy step**: `cargo clippy` performs type checking and linting
    without linking. The `rustc-link-search` directive emitted by build.rs is ignored
-   since no binary is produced. If confirmed to work without LFS, this job could drop
-   the `restore-lfs-cache` step entirely.
+   since no binary is produced. However, since clippy, test, and build now run in a
+   single consolidated `rust` job, selective LFS pull is no longer practical — the
+   job needs all LFS objects for the test and build steps.
 
-2. **Selective LFS pull per job**: Instead of pulling all ~163 MB, each job could
-   pull only what it needs:
-   - `rust-clippy`: `git lfs pull --include="third_party/vosk-win64-*/*.lib"` (~16 MB)
-   - `rust-core-tests`: `git lfs pull --include="test-data/**"` (~23 MB)
-   - `rust-cli-build`: `git lfs pull --include="third_party/vosk-win64-*/**"` (~70 MB)
-   - `ipc-smoke`: `git lfs pull` (all ~163 MB)
-
-   This would reduce cold-cache download sizes but adds maintenance burden. Not
-   implemented since the hydration job already limits cold-cache downloads to a
-   single ~163 MB pull.
+2. **Selective LFS pull**: No longer applicable since the three Rust steps are
+   consolidated into a single `rust` job that needs all LFS objects.
 
 3. **Remove vosk from LFS entirely**: The `scripts/download-vosk.ps1` script already
    downloads vosk from upstream releases. CI could use this script instead of LFS,

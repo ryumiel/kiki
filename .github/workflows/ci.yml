@@ -5,6 +5,13 @@ on:
     branches: [main, master]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -13,6 +20,7 @@ jobs:
   hydrate-lfs:
     name: Hydrate LFS Cache
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
 
@@ -28,12 +36,11 @@ jobs:
           key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
           enableCrossOsArchive: true
 
-  rust-clippy:
-    name: Rust Clippy
+  rust:
+    name: Rust (Clippy + Test + Build)
     needs: [hydrate-lfs]
     runs-on: windows-latest
-    env:
-      CARGO_TARGET_DIR: target/clippy
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
@@ -58,136 +65,53 @@ jobs:
           "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
 
       - id: rust-target-cache
-        name: Restore Clippy target cache
+        name: Restore Rust target cache
         uses: actions/cache/restore@v5
         with:
           path: |
-            ~\.cargo\registry
+            ~\.cargo\registry\index
+            ~\.cargo\registry\src
             ~\.cargo\git
-            target/clippy
-          key: ${{ runner.os }}-rust-target-v4-clippy-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+            target
+          key: ${{ runner.os }}-rust-target-v5-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v4-clippy-main-
+            ${{ runner.os }}-rust-target-v5-main-
 
       - name: Cargo clippy
+        env:
+          CARGO_TARGET_DIR: target/clippy
         run: cargo clippy --workspace -- -D warnings
 
-      - name: Save Clippy target cache
-        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~\.cargo\registry
-            ~\.cargo\git
-            target/clippy
-          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
-
-  rust-core-tests:
-    name: Rust Core Tests
-    needs: [hydrate-lfs]
-    runs-on: windows-latest
-    env:
-      CARGO_TARGET_DIR: target/test
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Restore LFS cache
-        id: lfs
-        uses: ./.github/actions/restore-lfs-cache
-
-      - name: Restore source file timestamps
-        uses: chetan/git-restore-mtime-action@d186aca54f8760da4dec55313195e51ed3ebb0b3 # v2
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - id: rust-version
-        name: Resolve Rust version
-        run: |
-          $rustc = rustc -Vv
-          $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
-          $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
-          $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
-          "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
-
-      - id: rust-target-cache
-        name: Restore test target cache
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            ~\.cargo\registry
-            ~\.cargo\git
-            target/test
-          key: ${{ runner.os }}-rust-target-v4-test-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
-          restore-keys: |
-            ${{ runner.os }}-rust-target-v4-test-main-
-
       - name: Cargo test
+        env:
+          CARGO_TARGET_DIR: target/test
         run: cargo test --workspace --exclude kiki-elevated-helper --verbose
 
-      - name: Save test target cache
-        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~\.cargo\registry
-            ~\.cargo\git
-            target/test
-          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
-
-  rust-cli-build:
-    name: Rust CLI Build
-    needs: [hydrate-lfs]
-    runs-on: windows-latest
-    env:
-      CARGO_TARGET_DIR: target/build
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Restore LFS cache
-        id: lfs
-        uses: ./.github/actions/restore-lfs-cache
-
-      - name: Restore source file timestamps
-        uses: chetan/git-restore-mtime-action@d186aca54f8760da4dec55313195e51ed3ebb0b3 # v2
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - id: rust-version
-        name: Resolve Rust version
-        run: |
-          $rustc = rustc -Vv
-          $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
-          $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
-          $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
-          "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
-
-      - id: rust-target-cache
-        name: Restore build target cache
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            ~\.cargo\registry
-            ~\.cargo\git
-            target/build
-          key: ${{ runner.os }}-rust-target-v4-build-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
-          restore-keys: |
-            ${{ runner.os }}-rust-target-v4-build-main-
-
       - name: Build CLI binary
+        env:
+          CARGO_TARGET_DIR: target/build
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
 
-      - name: Save build target cache
+      - name: Strip debug symbols and downloaded crates before cache save
+        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          # Remove .pdb debug symbols (~400 MB)
+          Get-ChildItem -Path target -Recurse -Filter *.pdb -ErrorAction SilentlyContinue |
+            Remove-Item -Force
+          # Safety net: remove .crate tarballs even if save paths change later
+          $cacheDir = Join-Path $env:USERPROFILE '.cargo' 'registry' 'cache'
+          if (Test-Path $cacheDir) { Remove-Item -Recurse -Force $cacheDir }
+
+      - name: Save Rust target cache
         if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: |
-            ~\.cargo\registry
+            ~\.cargo\registry\index
+            ~\.cargo\registry\src
             ~\.cargo\git
-            target/build
+            target
           key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
 
       - name: Upload CLI binary
@@ -201,6 +125,7 @@ jobs:
   typescript-tests:
     name: TypeScript Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: rio
@@ -225,6 +150,7 @@ jobs:
   contract-validation:
     name: Contract Validation
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: rio
@@ -252,6 +178,7 @@ jobs:
   desktop-ipc-boundary:
     name: Desktop IPC Boundary
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
 
@@ -265,7 +192,9 @@ jobs:
   ipc-smoke:
     name: IPC Smoke Test
     runs-on: windows-latest
-    needs: [hydrate-lfs, rust-clippy, rust-core-tests, rust-cli-build, typescript-tests]
+    timeout-minutes: 15
+    # typescript-tests is a quality gate, not a data dependency
+    needs: [hydrate-lfs, rust, typescript-tests]
     steps:
       - uses: actions/checkout@v6
 
@@ -295,8 +224,14 @@ jobs:
 
       - name: IPC smoke test
         id: smoke
+        continue-on-error: true
         run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/debug/kiki-cli.exe"
 
       - name: IPC smoke retry
+        id: smoke-retry
         if: steps.smoke.outcome == 'failure'
         run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/debug/kiki-cli.exe"
+
+      - name: Fail if both smoke attempts failed
+        if: always() && steps.smoke.outcome == 'failure' && steps.smoke-retry.outcome == 'failure'
+        run: exit 1
