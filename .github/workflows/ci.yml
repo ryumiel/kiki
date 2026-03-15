@@ -36,10 +36,15 @@ jobs:
       CARGO_TARGET_DIR: target/clippy
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Restore LFS cache
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
+
+      - name: Restore source file timestamps
+        uses: chetan/git-restore-mtime-action@d186aca54f8760da4dec55313195e51ed3ebb0b3 # v2
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -60,9 +65,9 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             target/clippy
-          key: ${{ runner.os }}-rust-target-v3-clippy-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-target-v4-clippy-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v3-clippy-main-
+            ${{ runner.os }}-rust-target-v4-clippy-main-
 
       - name: Cargo clippy
         run: cargo clippy --workspace -- -D warnings
@@ -85,10 +90,15 @@ jobs:
       CARGO_TARGET_DIR: target/test
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Restore LFS cache
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
+
+      - name: Restore source file timestamps
+        uses: chetan/git-restore-mtime-action@d186aca54f8760da4dec55313195e51ed3ebb0b3 # v2
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -109,9 +119,9 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             target/test
-          key: ${{ runner.os }}-rust-target-v3-test-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-target-v4-test-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v3-test-main-
+            ${{ runner.os }}-rust-target-v4-test-main-
 
       - name: Cargo test
         run: cargo test --workspace --exclude kiki-elevated-helper --verbose
@@ -134,10 +144,15 @@ jobs:
       CARGO_TARGET_DIR: target/build
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Restore LFS cache
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
+
+      - name: Restore source file timestamps
+        uses: chetan/git-restore-mtime-action@d186aca54f8760da4dec55313195e51ed3ebb0b3 # v2
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -158,9 +173,9 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             target/build
-          key: ${{ runner.os }}-rust-target-v3-build-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-target-v4-build-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v3-build-main-
+            ${{ runner.os }}-rust-target-v4-build-main-
 
       - name: Build CLI binary
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
