@@ -13,7 +13,7 @@ use kiki_speech::actor::SpeechHandle;
 use kiki_speech::grammar::GrammarManager;
 use kiki_speech::orchestrator::RecognitionOrchestrator;
 use kiki_speech::ptt_dispatcher::PttDispatcher;
-use kiki_speech::{AudioChunk, FallbackRequest, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle};
+use kiki_speech::{AudioChunk, FallbackRequest, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle, SpeechError};
 use kiki_api::world_model::{ActiveTx, WorldModel};
 use crate::runtime::CoreRuntime;
 use parking_lot::Mutex as ParkingMutex;
@@ -190,11 +190,11 @@ pub(crate) struct StubRecognizerBackend;
 
 #[async_trait]
 impl RecognizerBackend for StubRecognizerBackend {
-    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String> {
+    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError> {
         Ok(SessionHandle::new(config.session_id.len() as u64))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
         Ok(())
     }
 
@@ -202,15 +202,15 @@ impl RecognizerBackend for StubRecognizerBackend {
         &self,
         _session: &SessionHandle,
         _grammar_json: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpeechError> {
         Ok(())
     }
 
-    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: String::new(),
         })
@@ -233,16 +233,16 @@ impl FailableStubBackend {
 
 #[async_trait]
 impl RecognizerBackend for FailableStubBackend {
-    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, SpeechError> {
         if self.should_fail.load(Ordering::SeqCst) {
-            return Err("injected session start failure".to_string());
+            return Err(SpeechError::SessionInitFailed("injected session start failure".to_string()));
         }
         Ok(SessionHandle::new(
             self.next_handle.fetch_add(1, Ordering::SeqCst),
         ))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
         Ok(())
     }
 
@@ -250,15 +250,15 @@ impl RecognizerBackend for FailableStubBackend {
         &self,
         _session: &SessionHandle,
         _grammar_json: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpeechError> {
         Ok(())
     }
 
-    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: String::new(),
         })
@@ -281,13 +281,13 @@ impl IntentReturningBackend {
 
 #[async_trait]
 impl RecognizerBackend for IntentReturningBackend {
-    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, SpeechError> {
         Ok(SessionHandle::new(
             self.next_handle.fetch_add(1, Ordering::SeqCst),
         ))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
         Ok(())
     }
 
@@ -295,15 +295,15 @@ impl RecognizerBackend for IntentReturningBackend {
         &self,
         _session: &SessionHandle,
         _grammar_json: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpeechError> {
         Ok(())
     }
 
-    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
         Ok(self
             .outcome
             .lock()
@@ -328,13 +328,13 @@ impl PartialEmittingBackend {
 
 #[async_trait]
 impl RecognizerBackend for PartialEmittingBackend {
-    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, SpeechError> {
         Ok(SessionHandle::new(
             self.next_handle.fetch_add(1, Ordering::SeqCst),
         ))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
         Ok(())
     }
 
@@ -342,11 +342,11 @@ impl RecognizerBackend for PartialEmittingBackend {
         &self,
         _session: &SessionHandle,
         _grammar_json: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpeechError> {
         Ok(())
     }
 
-    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
         Ok(self
             .partial_texts
             .lock()
@@ -355,7 +355,7 @@ impl RecognizerBackend for PartialEmittingBackend {
             .unwrap_or_default())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: String::new(),
         })

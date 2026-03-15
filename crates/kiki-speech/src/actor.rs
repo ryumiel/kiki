@@ -16,6 +16,7 @@ use crate::orchestrator::{RecognitionOrchestrator, SessionMode};
 use crate::BackendHealthStatus;
 use crate::RecognitionResult;
 use crate::PttPressOutcome;
+use crate::SpeechError;
 use crate::radio_session::{build_legacy_radio_session_start_config, build_radio_session_start_config, RadioSessionStartConfig};
 use crate::RecipientClass;
 use kiki_core::world_model_types::RadioContext;
@@ -58,7 +59,7 @@ enum ControlCommand {
     },
     StartTest {
         class: RecipientClass,
-        reply: oneshot::Sender<Result<(), String>>,
+        reply: oneshot::Sender<Result<(), SpeechError>>,
     },
     StopTest {
         reply: oneshot::Sender<RecognitionResult>,
@@ -186,7 +187,7 @@ impl SpeechHandle {
             .try_send(ControlCommand::SetCaptureDrops { count, count_16k });
     }
 
-    pub async fn start_test(&self, class: RecipientClass) -> Result<(), String> {
+    pub async fn start_test(&self, class: RecipientClass) -> Result<(), SpeechError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.control_tx
             .send(ControlCommand::StartTest {
@@ -194,11 +195,11 @@ impl SpeechHandle {
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| "speech actor offline".to_string())?;
+            .map_err(|_| SpeechError::ActorOffline)?;
 
         reply_rx
             .await
-            .map_err(|_| "speech actor offline".to_string())?
+            .map_err(|_| SpeechError::ActorOffline)?
     }
 
     pub async fn stop_test(&self) -> RecognitionResult {
@@ -232,17 +233,17 @@ impl SpeechHandle {
     /// Probe the underlying recognition backend for readiness.
     ///
     /// Returns `Ok(BackendHealthStatus)` if the actor responded, or
-    /// `Err(String)` if the actor itself is offline (control channel closed).
-    pub async fn health_check(&self) -> Result<BackendHealthStatus, String> {
+    /// `Err(SpeechError::ActorOffline)` if the actor itself is offline (control channel closed).
+    pub async fn health_check(&self) -> Result<BackendHealthStatus, SpeechError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.control_tx
             .send(ControlCommand::HealthCheck { reply: reply_tx })
             .await
-            .map_err(|_| "speech actor offline".to_string())?;
+            .map_err(|_| SpeechError::ActorOffline)?;
 
         reply_rx
             .await
-            .map_err(|_| "speech actor offline".to_string())
+            .map_err(|_| SpeechError::ActorOffline)
     }
 
     pub async fn shutdown(&self) {
@@ -300,7 +301,7 @@ async fn start_structured_session(
         }
         Err(error) => {
             session_active.store(false, Ordering::SeqCst);
-            PttPressOutcome::Error(error)
+            PttPressOutcome::Error(error.to_string())
         }
     }
 }

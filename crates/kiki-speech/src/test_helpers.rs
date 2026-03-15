@@ -34,7 +34,7 @@ use crate::orchestrator::RecognitionOrchestrator;
 use crate::recipient_resolver::RecipientResolver;
 use crate::{
     AudioChunk, BackendHealthStatus, FallbackRequest, RecognitionOutcome, RecognizerBackend,
-    SessionConfig, SessionHandle,
+    SessionConfig, SessionHandle, SpeechError,
 };
 
 /// Build and block on a one-shot tokio current-thread runtime.
@@ -53,13 +53,13 @@ where
 pub struct MockState {
     pub next_handle: AtomicU64,
     pub end_calls: Mutex<Vec<SessionHandle>>,
-    pub outcomes: Mutex<VecDeque<Result<RecognitionOutcome, String>>>,
+    pub outcomes: Mutex<VecDeque<Result<RecognitionOutcome, SpeechError>>>,
     pub partial_results: Mutex<VecDeque<String>>,
-    pub swap_results: Mutex<VecDeque<Result<(), String>>>,
+    pub swap_results: Mutex<VecDeque<Result<(), SpeechError>>>,
 }
 
 impl MockState {
-    pub fn new(outcomes: Vec<Result<RecognitionOutcome, String>>) -> Self {
+    pub fn new(outcomes: Vec<Result<RecognitionOutcome, SpeechError>>) -> Self {
         Self {
             next_handle: AtomicU64::new(1),
             end_calls: Mutex::new(Vec::new()),
@@ -77,17 +77,17 @@ pub struct MockBackend {
 
 #[async_trait]
 impl RecognizerBackend for MockBackend {
-    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, SpeechError> {
         Ok(SessionHandle::new(
             self.state.next_handle.fetch_add(1, Ordering::SeqCst),
         ))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
         Ok(())
     }
 
-    async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String> {
+    async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
         self.state.end_calls.lock().unwrap().push(session);
         self.state
             .outcomes
@@ -101,7 +101,7 @@ impl RecognizerBackend for MockBackend {
             })
     }
 
-    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
         Ok(self
             .state
             .partial_results
@@ -115,7 +115,7 @@ impl RecognizerBackend for MockBackend {
         &self,
         _session: &SessionHandle,
         _grammar_json: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpeechError> {
         self.state
             .swap_results
             .lock()
@@ -302,13 +302,13 @@ impl SlowBackend {
 
 #[async_trait]
 impl RecognizerBackend for SlowBackend {
-    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, SpeechError> {
         Ok(SessionHandle::new(
             self.next_handle.fetch_add(1, Ordering::SeqCst),
         ))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
         if !self.push_delay.is_zero() {
             thread::sleep(self.push_delay);
         }
@@ -319,15 +319,15 @@ impl RecognizerBackend for SlowBackend {
         &self,
         _session: &SessionHandle,
         _grammar_json: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpeechError> {
         Ok(())
     }
 
-    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: String::new(),
         })
@@ -353,7 +353,7 @@ impl CapturingBackend {
 
 #[async_trait]
 impl RecognizerBackend for CapturingBackend {
-    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String> {
+    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError> {
         self.sessions
             .lock()
             .expect("sessions mutex poisoned")
@@ -363,7 +363,7 @@ impl RecognizerBackend for CapturingBackend {
         ))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
         Ok(())
     }
 
@@ -371,15 +371,15 @@ impl RecognizerBackend for CapturingBackend {
         &self,
         _session: &SessionHandle,
         _grammar_json: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpeechError> {
         Ok(())
     }
 
-    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: String::new(),
         })
@@ -405,13 +405,13 @@ impl ConfigurableBackend {
 
 #[async_trait]
 impl RecognizerBackend for ConfigurableBackend {
-    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, SpeechError> {
         Ok(SessionHandle::new(
             self.next_handle.fetch_add(1, Ordering::SeqCst),
         ))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
         Ok(())
     }
 
@@ -419,15 +419,15 @@ impl RecognizerBackend for ConfigurableBackend {
         &self,
         _session: &SessionHandle,
         _grammar_json: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpeechError> {
         Ok(())
     }
 
-    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
         Ok(self.outcome.clone())
     }
 }
@@ -453,28 +453,28 @@ impl FailingHealthBackend {
 
 #[async_trait]
 impl RecognizerBackend for FailingHealthBackend {
-    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, String> {
-        Err(self.reason.clone())
+    async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, SpeechError> {
+        Err(SpeechError::SessionInitFailed(self.reason.clone()))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), String> {
-        Err(self.reason.clone())
+    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
+        Err(SpeechError::WorkerOffline)
     }
 
     async fn swap_grammar(
         &self,
         _session: &SessionHandle,
         _grammar_json: &str,
-    ) -> Result<(), String> {
-        Err(self.reason.clone())
+    ) -> Result<(), SpeechError> {
+        Err(SpeechError::WorkerOffline)
     }
 
-    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, String> {
-        Err(self.reason.clone())
+    async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
+        Err(SpeechError::WorkerOffline)
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, String> {
-        Err(self.reason.clone())
+    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+        Err(SpeechError::WorkerOffline)
     }
 
     async fn health_check(&self) -> BackendHealthStatus {

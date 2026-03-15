@@ -8,6 +8,7 @@ use std::time::Instant;
 use kiki_core::intents::catalog::IntentCatalog;
 use crate::audio_buffer::AgentAudioBuffer;
 use crate::command_parser::CommandParserConfig;
+use crate::SpeechError;
 use crate::vad::{VadConfig, VadState};
 use crate::{AudioChunk, FallbackContext, RecipientClass, SessionHandle};
 
@@ -257,7 +258,7 @@ impl ActiveSession {
     }
 
     /// Apply the result of a grammar swap attempt, transitioning the stage accordingly.
-    pub(super) fn apply_swap_result(&mut self, intent_id: String, result: Result<(), String>) {
+    pub(super) fn apply_swap_result(&mut self, intent_id: String, result: Result<(), SpeechError>) {
         match result {
             Ok(()) => {
                 self.stage = RecognitionStage::Parameter {
@@ -483,7 +484,7 @@ mod tests {
         };
         session.apply_swap_result(
             "COMMS.ATC_TUNE_RADIO".to_string(),
-            Err("swap failed".to_string()),
+            Err(SpeechError::InvalidGrammar("swap failed".to_string())),
         );
         assert!(matches!(session.stage, RecognitionStage::Command));
         assert!(session.swap_attempted);
