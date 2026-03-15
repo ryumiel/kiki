@@ -52,25 +52,17 @@ jobs:
           $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
           "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
 
-      - id: cargo-deps-cache
-        name: Restore Cargo dependencies cache
+      - id: rust-target-cache
+        name: Restore Clippy target cache
         uses: actions/cache/restore@v5
         with:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-          key: ${{ runner.os }}-cargo-deps-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+            target/clippy
+          key: ${{ runner.os }}-rust-target-v3-clippy-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-deps-v1-
-
-      - id: rust-target-cache
-        name: Restore Clippy target cache
-        uses: actions/cache/restore@v5
-        with:
-          path: target/clippy
-          key: ${{ runner.os }}-rust-target-v2-clippy-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
-          restore-keys: |
-            ${{ runner.os }}-rust-target-v2-clippy-main-
+            ${{ runner.os }}-rust-target-v3-clippy-main-
 
       - name: Cargo clippy
         run: cargo clippy --workspace -- -D warnings
@@ -79,7 +71,10 @@ jobs:
         if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: target/clippy
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            target/clippy
           key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
 
   rust-core-tests:
@@ -106,25 +101,17 @@ jobs:
           $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
           "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
 
-      - id: cargo-deps-cache
-        name: Restore Cargo dependencies cache
+      - id: rust-target-cache
+        name: Restore test target cache
         uses: actions/cache/restore@v5
         with:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-          key: ${{ runner.os }}-cargo-deps-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+            target/test
+          key: ${{ runner.os }}-rust-target-v3-test-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-deps-v1-
-
-      - id: rust-target-cache
-        name: Restore test target cache
-        uses: actions/cache/restore@v5
-        with:
-          path: target/test
-          key: ${{ runner.os }}-rust-target-v2-test-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
-          restore-keys: |
-            ${{ runner.os }}-rust-target-v2-test-main-
+            ${{ runner.os }}-rust-target-v3-test-main-
 
       - name: Cargo test
         run: cargo test --workspace --exclude kiki-elevated-helper --verbose
@@ -133,7 +120,10 @@ jobs:
         if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: target/test
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            target/test
           key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
 
   rust-cli-build:
@@ -160,43 +150,29 @@ jobs:
           $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
           "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
 
-      - id: cargo-deps-cache
-        name: Restore Cargo dependencies cache
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            ~\.cargo\registry
-            ~\.cargo\git
-          key: ${{ runner.os }}-cargo-deps-v1-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-deps-v1-
-
       - id: rust-target-cache
         name: Restore build target cache
         uses: actions/cache/restore@v5
         with:
-          path: target/build
-          key: ${{ runner.os }}-rust-target-v2-build-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
-          restore-keys: |
-            ${{ runner.os }}-rust-target-v2-build-main-
-
-      - name: Build CLI binary
-        run: cargo build -p kiki-tools --bin kiki-cli --verbose
-
-      - name: Save Cargo dependencies cache
-        if: github.ref == 'refs/heads/main' && steps.cargo-deps-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
           path: |
             ~\.cargo\registry
             ~\.cargo\git
-          key: ${{ steps.cargo-deps-cache.outputs.cache-primary-key }}
+            target/build
+          key: ${{ runner.os }}-rust-target-v3-build-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-target-v3-build-main-
+
+      - name: Build CLI binary
+        run: cargo build -p kiki-tools --bin kiki-cli --verbose
 
       - name: Save build target cache
         if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: target/build
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            target/build
           key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
 
       - name: Upload CLI binary
