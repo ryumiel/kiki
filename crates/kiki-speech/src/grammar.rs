@@ -27,16 +27,16 @@ pub struct GrammarTokens {
 
 impl GrammarTokens {
     /// Load grammar tokens from `_grammar_tokens.json` in the given directory.
-    pub fn load(dir: &Path) -> Result<Self, String> {
+    pub fn load(dir: &Path) -> Result<Self, crate::SpeechError> {
         let path = dir.join("_grammar_tokens.json");
         let content = fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+            .map_err(|e| crate::SpeechError::GrammarIo { path: path.clone(), source: e })?;
         serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))
+            .map_err(|e| crate::SpeechError::GrammarParse { path, source: e })
     }
 
     /// Load grammar tokens from the default intent definitions directory.
-    pub fn load_default() -> Result<Self, String> {
+    pub fn load_default() -> Result<Self, crate::SpeechError> {
         let dir = kiki_core::paths::resolve_intent_definitions_dir();
         Self::load(&dir)
     }

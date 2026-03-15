@@ -502,7 +502,8 @@ impl RuntimeWiring {
         let model_path = kiki_speech::resolve_model_path(workspace_path);
         let preflight_error =
             kiki_speech::vosk_preflight::validate_vosk_prerequisites(&model_path)
-                .err();
+                .err()
+                .map(|e| e.to_string());
         if let Some(ref error) = preflight_error {
             log::warn!("[startup] Vosk pre-flight: {error}");
         }
@@ -514,7 +515,10 @@ impl RuntimeWiring {
             )
             .await
         });
-        let startup_speech_error = Self::derive_startup_speech_error(preflight_error, health_result);
+        let startup_speech_error = Self::derive_startup_speech_error(
+            preflight_error,
+            health_result.map(|r| r.map_err(|e| e.to_string())),
+        );
 
         if let Some(ref error) = startup_speech_error {
             log::error!("[startup] Speech engine unhealthy: {error}");

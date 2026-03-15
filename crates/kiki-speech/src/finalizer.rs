@@ -62,7 +62,7 @@ impl<'a> SessionFinalizer<'a> {
                 error!("[speech::orchestrator] end_session failed: {err}");
                 self.fallback_router
                     .send_if_enabled(fin.audio_buffer.drain_24k_buffer(), fallback_context);
-                return RecognitionResult::Error(err);
+                return RecognitionResult::Error(err.to_string());
             }
         };
 
@@ -121,7 +121,7 @@ impl<'a> SessionFinalizer<'a> {
                 error!("[speech::orchestrator] end_session (parameter stage) failed: {err}");
                 self.fallback_router
                     .send_if_enabled(audio_buffer.drain_24k_buffer(), context);
-                return RecognitionResult::Error(err);
+                return RecognitionResult::Error(err.to_string());
             }
         };
 
@@ -234,7 +234,7 @@ mod tests {
     impl FinalizerHarness {
         fn new(
             catalog: Arc<IntentCatalog>,
-            outcomes: Vec<Result<RecognitionOutcome, String>>,
+            outcomes: Vec<Result<RecognitionOutcome, crate::SpeechError>>,
         ) -> Self {
             let state = Arc::new(MockState::new(outcomes));
             let backend: Box<dyn RecognizerBackend> =
@@ -410,7 +410,7 @@ mod tests {
         let catalog = load_test_catalog();
         let mut h = FinalizerHarness::new(
             catalog,
-            vec![Err("backend exploded".to_string())],
+            vec![Err(crate::SpeechError::WorkerOffline)],
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
@@ -424,7 +424,7 @@ mod tests {
             session_id: None,
         };
         let result = run_async(h.finalizer().finalize_command_session(handle, ctx, &mut fin));
-        assert_eq!(result, RecognitionResult::Error("backend exploded".to_string()));
+        assert_eq!(result, RecognitionResult::Error("worker offline".to_string()));
         assert!(h.fallback_rx.try_recv().is_ok());
     }
 

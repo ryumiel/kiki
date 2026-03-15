@@ -10,7 +10,7 @@ use crate::command_parser::CommandParserConfig;
 use crate::grammar::GrammarManager;
 use crate::recipient_resolver::RecipientResolver;
 use crate::universal_resolver::UniversalResolver;
-use crate::{RecipientClass, RecognizerBackend, SessionConfig};
+use crate::{RecipientClass, RecognizerBackend, SessionConfig, SpeechError};
 
 /// Selects which recognition strategy to use when starting a PTT session.
 #[derive(Debug, Clone)]
@@ -128,7 +128,7 @@ impl RecognitionOrchestrator {
     /// - [`SessionMode::Universal`] – universal grammar; recipient resolved from transcript.
     /// - [`SessionMode::Structured`] – caller-supplied dynamic grammar with a
     ///   [`CommandParserConfig`] for recipient/sender prefix resolution.
-    pub async fn on_ptt_start_async(&mut self, mode: SessionMode) -> Result<String, String> {
+    pub async fn on_ptt_start_async(&mut self, mode: SessionMode) -> Result<String, SpeechError> {
         match mode {
             SessionMode::PerClass {
                 recipient_class,
@@ -149,10 +149,10 @@ impl RecognitionOrchestrator {
                 require_explicit_recipient,
             } => {
                 if require_explicit_recipient && parser_config.known_recipients.is_empty() {
-                    return Err(
+                    return Err(SpeechError::SessionInitFailed(
                         "structured recognition requires known recipients when explicit recipient is required"
                             .to_string(),
-                    );
+                    ));
                 }
                 self.start_session_internal(
                     fallback_class,
@@ -173,7 +173,7 @@ impl RecognitionOrchestrator {
         universal_mode: bool,
         parser_config: Option<CommandParserConfig>,
         require_explicit_recipient: bool,
-    ) -> Result<String, String> {
+    ) -> Result<String, SpeechError> {
         self.last_partial_text = None;
         self.drop_active_session().await;
 
@@ -411,7 +411,7 @@ impl RecognitionOrchestrator {
                             }),
                         None => {
                             warn!("[speech::orchestrator] no parameter grammar for intent {intent_id}; continuing with normal flow");
-                            Err(format!("no parameter grammar for {intent_id}"))
+                            Err(SpeechError::NoParameterGrammar { intent_id: intent_id.clone() })
                         }
                     };
                 self.active_session

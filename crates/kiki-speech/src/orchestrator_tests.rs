@@ -15,9 +15,9 @@ trait OrchestratorTestExt {
         &mut self,
         recipient_class: RecipientClass,
         grammar_json: String,
-    ) -> Result<(), String>;
+    ) -> Result<(), SpeechError>;
     fn on_ptt_start_universal(&mut self, fallback_class: RecipientClass)
-        -> Result<(), String>;
+        -> Result<(), SpeechError>;
     fn on_audio_24k_only(&mut self, samples: &[i16]);
     fn on_audio_16k(&mut self, samples: Vec<i16>);
     fn on_ptt_release(&mut self) -> RecognitionResult;
@@ -28,7 +28,7 @@ impl OrchestratorTestExt for RecognitionOrchestrator {
         &mut self,
         recipient_class: RecipientClass,
         grammar_json: String,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpeechError> {
         run_async(self.on_ptt_start_async(SessionMode::PerClass {
             recipient_class,
             grammar_json,
@@ -39,7 +39,7 @@ impl OrchestratorTestExt for RecognitionOrchestrator {
     fn on_ptt_start_universal(
         &mut self,
         fallback_class: RecipientClass,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpeechError> {
         run_async(self.on_ptt_start_async(SessionMode::Universal { fallback_class }))
             .map(|_| ())
     }
@@ -286,7 +286,7 @@ fn empty_audio_chunk_is_noop() {
 
 #[test]
 fn rapid_session_cycling_does_not_panic() {
-    let outcomes: Vec<Result<RecognitionOutcome, String>> = (0..10)
+    let outcomes: Vec<Result<RecognitionOutcome, SpeechError>> = (0..10)
         .map(|_| {
             Ok(RecognitionOutcome::Unknown {
                 raw_text: "cycling".to_string(),
@@ -386,7 +386,7 @@ fn two_stage_flow_produces_dispatched_with_parameter() {
         .swap_results
         .lock()
         .unwrap()
-        .push_back(Err("swap not supported".to_string()));
+        .push_back(Err(SpeechError::InvalidGrammar("swap not supported".to_string())));
     state
         .partial_results
         .lock()

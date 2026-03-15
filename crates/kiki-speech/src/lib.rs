@@ -11,6 +11,7 @@ pub mod actor;
 pub mod callsign;
 pub mod command_parser;
 pub mod agent_audio_router;
+pub mod error;
 pub mod finalizer;
 pub mod grammar;
 pub mod metrics;
@@ -35,6 +36,7 @@ use std::fmt;
 use async_trait::async_trait;
 use uuid::Uuid;
 
+pub use error::SpeechError;
 pub use kiki_core::routing::RecipientClass;
 pub use metrics::AudioHealthSnapshot;
 pub use orchestrator::SessionMode;
@@ -220,7 +222,7 @@ impl fmt::Display for RecognitionOutcome {
 /// Trait for pluggable speech recognition backends.
 ///
 /// Implementations (e.g., VoskInProcess, VoskRemote) handle the actual recognition logic.
-/// The trait uses simple `Result<T, String>` for error handling to keep the interface lightweight.
+/// The trait uses `Result<T, SpeechError>` for structured error handling.
 ///
 /// # Lifecycle
 /// 1. Call `start_session()` to initialize a session with a specific grammar
@@ -233,7 +235,7 @@ impl fmt::Display for RecognitionOutcome {
 #[async_trait]
 pub trait RecognizerBackend: Send + Sync + 'static {
     /// Start a new recognition session.
-    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String>;
+    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError>;
 
     /// Push an audio chunk to an active session.
     ///
@@ -242,17 +244,21 @@ pub trait RecognizerBackend: Send + Sync + 'static {
     /// Implementations **must** be non-blocking. This method is called from the
     /// speech actor's single-threaded tokio runtime — any blocking stalls the
     /// entire recognition pipeline.
-    fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), String>;
+    fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), SpeechError>;
 
     /// Swap the active grammar mid-session for two-stage parameterized recognition.
     async fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str)
-        -> Result<(), String>;
+        -> Result<(), SpeechError>;
 
     /// Get the current partial (in-progress) recognition result for a session.
-    async fn partial_result(&self, session: &SessionHandle) -> Result<String, String>;
+    async fn partial_result(&self, session: &SessionHandle) -> Result<String, SpeechError>;
 
     /// End a session and retrieve the recognition result.
-    async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
+    ///
+    /// Returns `Err(SpeechError)` for infrastructure failures (session not found,
+    /// worker offline, channel closed). Recognizer-internal failures are returned
+    /// as `Ok(RecognitionOutcome::Error(...))`.
+    async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, SpeechError>;
 
     /// Probe backend readiness.
     async fn health_check(&self) -> BackendHealthStatus {

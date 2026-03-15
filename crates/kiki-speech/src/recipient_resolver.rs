@@ -44,18 +44,18 @@ impl RecipientResolver {
 
     /// Try to create a resolver from the default intent definitions directory.
     /// Returns an error if the file is missing or malformed.
-    pub fn try_new() -> Result<Self, String> {
+    pub fn try_new() -> Result<Self, crate::SpeechError> {
         let dir = kiki_core::paths::resolve_intent_definitions_dir();
         Self::load(&dir)
     }
 
     /// Load the recipient mapping from `_recipient_map.json` in the given directory.
-    pub fn load(dir: &Path) -> Result<Self, String> {
+    pub fn load(dir: &Path) -> Result<Self, crate::SpeechError> {
         let path = dir.join("_recipient_map.json");
         let content = fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+            .map_err(|e| crate::SpeechError::GrammarIo { path: path.clone(), source: e })?;
         let map: RecipientMapFile = serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))?;
+            .map_err(|e| crate::SpeechError::GrammarParse { path, source: e })?;
 
         Ok(Self {
             callsigns: map.callsigns,

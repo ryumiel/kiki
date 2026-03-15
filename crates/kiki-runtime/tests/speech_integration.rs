@@ -37,16 +37,16 @@ mod vosk_integration {
             &mut self,
             recipient_class: RecipientClass,
             grammar_json: String,
-        ) -> Result<(), String>;
+        ) -> Result<(), kiki_speech::SpeechError>;
         fn on_ptt_start_universal(&mut self, fallback_class: RecipientClass)
-            -> Result<(), String>;
+            -> Result<(), kiki_speech::SpeechError>;
         fn on_ptt_start_structured(
             &mut self,
             fallback_class: RecipientClass,
             grammar_json: String,
             parser_config: CommandParserConfig,
             require_explicit_recipient: bool,
-        ) -> Result<(), String>;
+        ) -> Result<(), kiki_speech::SpeechError>;
         fn on_audio_24k_only(&mut self, samples: &[i16]);
         fn on_audio_16k(&mut self, samples: Vec<i16>);
         fn on_ptt_release(&mut self) -> RecognitionResult;
@@ -57,7 +57,7 @@ mod vosk_integration {
             &mut self,
             recipient_class: RecipientClass,
             grammar_json: String,
-        ) -> Result<(), String> {
+        ) -> Result<(), kiki_speech::SpeechError> {
             run_async(self.on_ptt_start_async(SessionMode::PerClass {
                 recipient_class,
                 grammar_json,
@@ -68,7 +68,7 @@ mod vosk_integration {
         fn on_ptt_start_universal(
             &mut self,
             fallback_class: RecipientClass,
-        ) -> Result<(), String> {
+        ) -> Result<(), kiki_speech::SpeechError> {
             run_async(self.on_ptt_start_async(SessionMode::Universal { fallback_class }))
                 .map(|_| ())
         }
@@ -79,7 +79,7 @@ mod vosk_integration {
             grammar_json: String,
             parser_config: CommandParserConfig,
             require_explicit_recipient: bool,
-        ) -> Result<(), String> {
+        ) -> Result<(), kiki_speech::SpeechError> {
             run_async(self.on_ptt_start_async(SessionMode::Structured {
                 fallback_class,
                 grammar_json,
