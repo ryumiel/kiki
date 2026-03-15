@@ -319,6 +319,9 @@ describe("AgentCoordinator", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
       const setTimeoutSpy = vi.spyOn(global, "setTimeout");
 
+      // Enable reconnect (normally set by connectToCore)
+      (coordinator as any).shouldReconnect = true;
+
       // First call: delay should be 3000ms (base)
       (coordinator as any).scheduleReconnect();
       expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 3000);
@@ -350,6 +353,7 @@ describe("AgentCoordinator", () => {
     it("resets backoff delay on disconnect", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
 
+      (coordinator as any).shouldReconnect = true;
       (coordinator as any).scheduleReconnect();
       expect((coordinator as any).reconnectDelay).toBeGreaterThan(3000);
 
@@ -363,12 +367,42 @@ describe("AgentCoordinator", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
 
       // Start a reconnect timer
+      (coordinator as any).shouldReconnect = true;
       (coordinator as any).scheduleReconnect();
       expect((coordinator as any).reconnectTimer).not.toBeNull();
 
       coordinator.disconnect();
 
       expect((coordinator as any).reconnectTimer).toBeNull();
+    });
+
+    it("disconnect suppresses reconnect from close event", () => {
+      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const setTimeoutSpy = vi.spyOn(global, "setTimeout");
+      const callsBefore = setTimeoutSpy.mock.calls.length;
+
+      coordinator.disconnect();
+      (coordinator as any).scheduleReconnect();
+
+      expect(setTimeoutSpy.mock.calls.length).toBe(callsBefore);
+      expect((coordinator as any).reconnectTimer).toBeNull();
+
+      setTimeoutSpy.mockRestore();
+    });
+
+    it("connectToCore after disconnect re-enables reconnect", () => {
+      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+
+      coordinator.disconnect();
+      expect((coordinator as any).shouldReconnect).toBe(false);
+
+      // Simulate connectToCore setting the flag (without actual WebSocket)
+      (coordinator as any).shouldReconnect = true;
+      (coordinator as any).scheduleReconnect();
+
+      expect((coordinator as any).reconnectTimer).not.toBeNull();
+
+      coordinator.disconnect();
     });
   });
 });

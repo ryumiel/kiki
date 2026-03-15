@@ -33,6 +33,7 @@ export class AgentCoordinator {
   private coreUrl: string;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectDelay = 3000;
+  private shouldReconnect = false;
   private capabilityMirror: Map<string, CallabilityEntry> = new Map();
   private capabilitySeq = 0;
   private capabilityDigest: string | null = null;
@@ -47,6 +48,7 @@ export class AgentCoordinator {
   }
 
   async connectToCore(): Promise<void> {
+    this.shouldReconnect = true;
     return new Promise((resolve, reject) => {
       this.coreSocket = new WebSocket(this.coreUrl);
 
@@ -90,6 +92,7 @@ export class AgentCoordinator {
   }
 
   private scheduleReconnect(): void {
+    if (!this.shouldReconnect) return;
     if (this.reconnectTimer) return;
 
     const delay = this.reconnectDelay;
@@ -345,6 +348,7 @@ export class AgentCoordinator {
   }
 
   disconnect(): void {
+    this.shouldReconnect = false;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
