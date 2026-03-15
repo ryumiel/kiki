@@ -27,9 +27,17 @@ The core UX baseline is already implemented:
 What remains open:
 
 - the shared-memory overlay transport is still effectively single-consumer, so desktop preview and
-  in-headset rendering cannot reliably consume the same live stream at the same time
+  in-headset rendering cannot reliably consume the same live stream at the same time. The current
+  triple-buffer design is fundamentally SPSC — two consumers swapping the same atomic indices
+  corrupt each other's reads. The atlas is approximately 50 MB per triple-buffer set, so naive
+  consumer duplication doubles memory. The recommended approach is a sequence-counter read model
+  where the producer publishes a `latest_index` and all consumers read from it without swapping;
+  this avoids atlas duplication and eliminates the SPSC constraint. A protocol version bump from 3
+  to 4 is required, and the C++ OpenXR layer consumer must be updated in lockstep.
 - the desktop app has Launch Readiness and settings surfaces, but there is still no guided
-  first-run onboarding flow for microphone, PTT, and VR setup
+  first-run onboarding flow for microphone, PTT, and VR setup. No implementation exists. Minimum
+  viable scope: mic selection, PTT binding, and VR profile selection (when VR is detected). The
+  flow should wrap existing settings components in a sequential wizard rather than duplicate them.
 
 ## Pilot-Visible Outcomes
 

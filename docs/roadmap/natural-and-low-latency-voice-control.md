@@ -27,9 +27,18 @@ The core voice-control baseline is already in place:
 
 What remains open:
 
-- flight phase filtering is still not encoded as a full intent-level rule set
+- flight phase filtering is still not encoded as a full intent-level rule set. The comms
+  validation pipeline is entirely phase-unaware: no intent JSON has an `allowed_phases` field,
+  the validation context does not carry `FlightPhase`, and no `PHASE_BLOCKED` reason code exists.
+  The intent schema uses `additionalProperties: false`, so a schema change is required before
+  any intent can be annotated. Phase filtering would be post-recognition validation only —
+  grammar selection is unaffected. 222 intents across 8 files need potential annotation; tier-1
+  scope is approximately 47 ground-crew and carrier intents.
 - recipient unit-type discrimination still needs refinement so carrier-only intents do not resolve
-  against shore ATC just because they share a broader category
+  against shore ATC just because they share a broader category. Root cause: both carrier and ATC
+  routing categories map to the same VAICOM wire string, so the category compatibility check
+  loses the carrier-vs-ATC distinction. The fix is small: compare routing category enum values
+  directly instead of going through the wire string.
 
 ## Pilot-Visible Outcomes
 
@@ -51,7 +60,8 @@ When this roadmap item closes:
 ## Key Risks / Unknowns
 
 - flight-phase rules can become too permissive or too strict without careful category-by-category
-  tuning
+  tuning; the schema design (allow-list vs deny-list) and the phase confidence threshold both
+  affect this balance
 - recipient discrimination can drift if compatibility rules are split across multiple layers
   instead of staying Core-owned
 - improving realism must not weaken the current low-latency path or make successful phrases

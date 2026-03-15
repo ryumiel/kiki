@@ -11,27 +11,23 @@ caught before they affect real missions.
 
 ## Why This Is A Roadmap Item
 
-CI currently builds and tests only one of eleven Rust crates. The remaining workspace — VAICOM
-protocol handling, PTT event loop concurrency, audio mixing, VR pipeline integration, world model
-logic, and more — runs only when a developer manually invokes `cargo test --workspace`. That is
-roughly 1,390 of 1,560 Rust tests that are invisible to the merge gate.
-
-The contract layer has a similar gap. Binary wire fixtures are already shared between Rust and
-TypeScript test suites, which is the right pattern. But the unified-state schema — the largest
-and most important cross-module schema — has no automated drift detection. TypeScript types for
-state structures in the Agent Service are hand-maintained against `contracts/` rather than
-generated from them, and the capability stream envelope types have no standalone schema at all.
+The contract layer has a gap that workspace test coverage alone does not close. Binary wire
+fixtures are already shared between Rust and TypeScript test suites, which is the right pattern.
+But the unified-state schema — the largest and most important cross-module schema — has no
+automated drift detection. TypeScript types for state structures in the Agent Service are
+hand-maintained against `contracts/` rather than generated from them, and the capability stream
+envelope types have no standalone schema at all.
 
 Any future work on telemetry expansion, the provider voice path, or VR improvements assumes these
-code paths are sound. Without CI coverage and contract drift detection, they are not, and the cost
-of a silent regression compounds as the system grows.
+code paths are sound. Without contract drift detection and schema validation in CI, silent
+regressions can still accumulate as the system grows.
 
 ## Current Status
 
-Today's CI picture:
+The largest gap — workspace test coverage — is now closed. CI runs
+`cargo test --workspace --exclude kiki-elevated-helper` (10 of 11 crates) on every merge as of
+commit 4ae3ab4. What remains is contract validation and test infrastructure:
 
-- the consolidated `rust` job runs clippy, `cargo test --workspace`, and CLI build sequentially
-  in a single Windows runner
 - TypeScript tests (~300) run in CI and the `validate-contracts.js` script runs against the
   `contracts/` directory on every push
 - binary wire contract fixtures in `contracts/fixtures/` are consumed by both Rust and TypeScript
@@ -60,8 +56,6 @@ When this roadmap item closes:
 
 ## Technical Enablers
 
-- CI expanded to run `cargo test --workspace`, or equivalent parallel per-crate jobs, so all
-  crates with tests participate in the merge gate
 - a Rust-side test that serializes a representative `WorldModel` or `UnifiedState` to JSON and
   validates the output against `unified-state.schema.json`, using the same fixture-based pattern
   already established in `contracts/fixtures/`
@@ -77,9 +71,6 @@ When this roadmap item closes:
 
 ## Key Risks / Unknowns
 
-- expanding to `cargo test --workspace` may surface pre-existing test failures in crates that
-  have not been exercised in CI; those failures need triage before the full workspace gate can
-  go green
 - generating TypeScript types from JSON schemas requires selecting a codegen tool and integrating
   it into the existing `rio/` build pipeline without disrupting the current Agent Service build
 - running speech integration tests against a real Vosk model in CI requires either downloading a
@@ -94,8 +85,6 @@ When this roadmap item closes:
 
 ## Exit Criteria
 
-- CI runs `cargo test` for all workspace crates that have tests, and every such crate is green on
-  the merge gate
 - `unified-state.schema.json` has automated Rust-side validation that fails CI on schema drift
 - capability stream envelopes have standalone schemas in `contracts/`
 - Agent Service TypeScript state types are generated from `contracts/` schemas rather than

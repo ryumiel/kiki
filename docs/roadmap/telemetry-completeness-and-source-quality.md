@@ -25,8 +25,25 @@ The source-quality baseline is already implemented:
 
 What remains open:
 
+- **Group A bug (fix immediately):** `fuel_lbs` from DCS-BIOS is extracted into `F14Telemetry` and
+  mapped to `SnapshotFuel.total_lbs` by `ingest.rs`, but that path writes to
+  `CoreRuntime.snapshot` (used only for internal rule evaluation). The published `WorldModel`
+  path in `bios_mapping.rs` skips `fuel_lbs` entirely, so `fuel.total_lbs` is always `None` in
+  the `/v1/state` API and SSE stream. The same gap affects `warn_bingo`, `warn_fuel_low_l`, and
+  `warn_fuel_low_r` — mapped into `SnapshotFuel` by `ingest.rs` but only into
+  `SnapshotWarnings` (not `SnapshotFuel`) by `bios_mapping.rs`.
+- the DCS-BIOS catalog has 1,041 controls; only 53 are mapped today. Approximately 45
+  `PLT_WARN_*` warning controls are available but unmapped — these cover engine fire, oil,
+  hydraulic, oxygen, and canopy warnings, all of which are safety-critical.
+- several Group A fields are mapped but consumed by nothing: `hyd_press_comb`, `afcs_pitch`, and
+  `master_caution` are ingested but referenced by zero rules, prompts, or UX surfaces.
 - Group B slow systems such as electrical, hydraulics, caution lights, and related gaps still
-  need reliable source coverage
+  need reliable source coverage. Group B needs a concrete field manifest with tiers before work
+  begins. Suggested breakdown: Tier 1 — approximately 10 safety-critical warnings (engine fire,
+  oil, fuel pressure, hydraulic, oxygen); Tier 2 — approximately 15 flight-control warnings;
+  Tier 3 — advisory lights and environment controls.
+- each new field should have a confirmed consumption path (rule, prompt, or UX surface) before
+  being added to the mapping, to avoid growing the set of mapped-but-unused fields.
 - some fields still need validation on source priority, availability, or operational reliability
   before they should become trusted inputs for higher-level features
 

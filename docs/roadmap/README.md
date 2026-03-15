@@ -30,27 +30,47 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
 
 ## Roadmap Item Inventory
 
-### Foundation and DCS Companion MVP
+Foundations and structural health are sequenced before feature follow-through. New features built
+on unresolved error propagation, incomplete CI coverage, or opaque observability carry hidden
+risk; fixing the substrate first reduces that risk for everything that follows.
 
-- **Status:** `Complete`
-- **Outcome:** Kiki is a usable in-cockpit assistant for the F-14 with contract-defined Core-Agent
-  boundaries, telemetry-aware assistance, tool execution, and the baseline runtime surfaces needed
-  for real mission use.
-- **Owning docs:** [../arch/overview.md](../arch/overview.md),
-  [../ipc/core-agent.md](../ipc/core-agent.md), [../../contracts/](../../contracts/),
-  [../specs/interaction-model.md](../specs/interaction-model.md), and
-  [../arch/system-actions-flow.md](../arch/system-actions-flow.md).
+### Unstructured Error Types
 
-### Comms and Role Integration Baseline
+- **Status:** `Planned`
+- **Outcome:** Replace stringly-typed error propagation workspace-wide so error paths are
+  machine-inspectable, testable, and meaningful to callers without parsing strings.
+- **Roadmap doc:** [unstructured-error-types.md](unstructured-error-types.md)
+- **Scope:** 215 `Result<_, String>` across 55 files, 49 `Box<dyn Error>` across 24 files, zero
+  `thiserror`/`anyhow` in any crate. Migration order: `kiki-core` → `kiki-speech` + `kiki-dcs`
+  → `kiki-api` → `kiki-runtime` → `kiki-desktop`. Estimated ~2–3 weeks.
 
-- **Status:** `Complete`
-- **Outcome:** Kiki supports the current DCS communication baseline across radio recipients,
-  mission-context discovery, Jester integration, and message feedback using the VAICOM-centered
-  path that replaced the earlier custom-Lua-first plan.
-- **Owning docs:** [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md),
-  [../ipc/vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md),
-  [../knowledge/vaicom-and-dcs.md](../knowledge/vaicom-and-dcs.md), and
-  [ADR-007](../adr/adr-007-intent-routing-radio-gating.md).
+### CI and Contract Confidence
+
+- **Status:** `Planned`
+- **Outcome:** CI exercises all workspace crates on every merge and cross-module contracts are
+  validated automatically, so regressions and schema drift are caught before they reach a mission.
+- **Roadmap doc:** [ci-and-contract-confidence.md](ci-and-contract-confidence.md)
+- **Current baseline:** `cargo test --workspace` (10 of 11 crates) now runs on every merge as of
+  commit 4ae3ab4. Remaining scope: `ToolSchemaValidator` tests, unified-state schema Rust
+  validation, capability stream schemas, TypeScript state type codegen, and speech test CI
+  strategy. Estimated ~1–2 weeks remaining.
+- **Primary references:** [../../contracts/](../../contracts/),
+  [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml), and
+  [../ipc/core-agent.md](../ipc/core-agent.md).
+
+### Operational Infrastructure Maturity
+
+- **Status:** `Planned`
+- **Outcome:** Bring logging, network security, health reporting, and runtime observability to
+  production grade across both Rust and TypeScript sides so the system can be operated and diagnosed
+  under real conditions.
+- **Roadmap doc:** [operational-infrastructure-maturity.md](operational-infrastructure-maturity.md)
+- **Quantified gaps:** ~208 `println!`/`eprintln!` in non-tools Rust code, `init_logging()`
+  strips timestamps and log levels, `rio/` has ~93 `console.*` calls, `/health` reports only
+  status and version, Node WebSocket servers bind to `0.0.0.0`.
+- **Primary references:** [../arch/overview.md](../arch/overview.md),
+  [../ipc/core-agent.md](../ipc/core-agent.md), and
+  [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md).
 
 ### Natural and Low-Latency Voice Control
 
@@ -93,27 +113,6 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
   [../ipc/core-agent.md](../ipc/core-agent.md), and
   [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md).
 
-### Operational Infrastructure Maturity
-
-- **Status:** `Planned`
-- **Outcome:** Bring logging, network security, health reporting, and runtime observability to
-  production grade across both Rust and TypeScript sides so the system can be operated and diagnosed
-  under real conditions.
-- **Roadmap doc:** [operational-infrastructure-maturity.md](operational-infrastructure-maturity.md)
-- **Primary references:** [../arch/overview.md](../arch/overview.md),
-  [../ipc/core-agent.md](../ipc/core-agent.md), and
-  [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md).
-
-### CI and Contract Confidence
-
-- **Status:** `Planned`
-- **Outcome:** CI exercises all workspace crates on every merge and cross-module contracts are
-  validated automatically, so regressions and schema drift are caught before they reach a mission.
-- **Roadmap doc:** [ci-and-contract-confidence.md](ci-and-contract-confidence.md)
-- **Primary references:** [../../contracts/](../../contracts/),
-  [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml), and
-  [../ipc/core-agent.md](../ipc/core-agent.md).
-
 ### Telemetry Completeness and Source Quality
 
 - **Status:** `Planned`
@@ -121,10 +120,33 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
   systems and other still-missing fields become reliable inputs for voice, rules, and UX.
 - **Roadmap doc:** [telemetry-completeness-and-source-quality.md](telemetry-completeness-and-source-quality.md)
 - **Current boundary:** Group A telemetry is complete; the next major expansion is Group B slow
-  systems such as electrical, hydraulics, caution lights, and similar gaps.
+  systems such as electrical, hydraulics, caution lights, and similar gaps. Note: a `fuel_lbs`
+  BIOS mapping bug was discovered during analysis (Group A fix needed before Group B expansion).
 - **Primary references:** [ADR-008](../adr/adr-008-dcs-source-selection.md),
   [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md), and
   [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md).
+
+### Foundation and DCS Companion MVP
+
+- **Status:** `Complete`
+- **Outcome:** Kiki is a usable in-cockpit assistant for the F-14 with contract-defined Core-Agent
+  boundaries, telemetry-aware assistance, tool execution, and the baseline runtime surfaces needed
+  for real mission use.
+- **Owning docs:** [../arch/overview.md](../arch/overview.md),
+  [../ipc/core-agent.md](../ipc/core-agent.md), [../../contracts/](../../contracts/),
+  [../specs/interaction-model.md](../specs/interaction-model.md), and
+  [../arch/system-actions-flow.md](../arch/system-actions-flow.md).
+
+### Comms and Role Integration Baseline
+
+- **Status:** `Complete`
+- **Outcome:** Kiki supports the current DCS communication baseline across radio recipients,
+  mission-context discovery, Jester integration, and message feedback using the VAICOM-centered
+  path that replaced the earlier custom-Lua-first plan.
+- **Owning docs:** [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md),
+  [../ipc/vaicom-dcs-udp.md](../ipc/vaicom-dcs-udp.md),
+  [../knowledge/vaicom-and-dcs.md](../knowledge/vaicom-and-dcs.md), and
+  [ADR-007](../adr/adr-007-intent-routing-radio-gating.md).
 
 ### Multi-Aircraft Support
 

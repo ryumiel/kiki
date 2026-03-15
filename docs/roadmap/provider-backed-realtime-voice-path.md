@@ -30,20 +30,22 @@ The current implementation already covers substantial groundwork:
 
 What is still incomplete or misleading:
 
-- the LiveKit-specific client is still only a stub that reports connected state without performing
-  real session, room, token, or track handling
+- the LiveKit-specific client is still only a stub — 29 lines of no-op code that logs "LiveKit
+  status connected" without performing real session, room, token, or track handling. `xai-realtime.ts`
+  is 532 lines of real, active code; `client.ts` is 29 lines and a pure stub.
 - `rio/src/livekit/` contains both real xAI code and placeholder LiveKit code, so the ownership
   boundary is not yet clean
 - current docs still blur together LiveKit intent, xAI Realtime reality, and the broader provider
   transport story
-- the xAI tool surface is not yet a full mirror of the agent handler surface; for example,
-  `execute_jester` exists in the coordinator path but not in the current realtime tool catalog
-- the xAI Realtime WebSocket has no reconnection logic; if the connection drops due to a network
-  hiccup, API rate limit, or server timeout, the voice AI lane dies permanently until the Agent
-  Service is restarted — AgentCoordinator already has `scheduleReconnect()` but the realtime
-  transport does not
-- the xAI tool catalog hard-codes only 12 intents in `NAVAL_AVIATION_TOOLS` rather than loading
-  from the intent catalog at startup
+- the xAI tool surface is not yet a full mirror of the agent handler surface. The tool catalog
+  hard-codes 12 of 245 COMMS intents and 0 of 23 Jester intents. `execute_jester` is handled in
+  the callback but is never registered as a tool.
+- the xAI Realtime WebSocket has confirmed zero reconnection logic. If the connection drops due to
+  a network hiccup, API rate limit, or server timeout, the voice AI lane dies permanently until the
+  Agent Service is restarted. Both `AgentCoordinator` and `CoreStateClient` already implement
+  reconnection with exponential backoff — the same pattern should be applied here.
+- the stale checklist enum includes `"taxi"` and `"shutdown"` which do not exist in the
+  `CHECKLIST_INTENTS` contract (only `startup`, `takeoff`, `landing`, and `refuel` are defined).
 
 ## Pilot-Visible Outcomes
 

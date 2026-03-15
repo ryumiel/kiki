@@ -101,6 +101,7 @@
 - Where is the docs hub? → [docs/README.md](docs/README.md)
 - Where is the speech audio pipeline deep dive? → [crates/kiki-speech/audio-pipeline.md](crates/kiki-speech/audio-pipeline.md)
 - Where is the radio-session grammar deep dive? → [crates/kiki-speech/radio-session-grammar.md](crates/kiki-speech/radio-session-grammar.md)
+- Where is the unstructured error types roadmap doc? → [docs/roadmap/unstructured-error-types.md](docs/roadmap/unstructured-error-types.md)
 - Where is the natural and low-latency voice control roadmap doc? → [docs/roadmap/natural-and-low-latency-voice-control.md](docs/roadmap/natural-and-low-latency-voice-control.md)
 - Where is the telemetry completeness and source quality roadmap doc? → [docs/roadmap/telemetry-completeness-and-source-quality.md](docs/roadmap/telemetry-completeness-and-source-quality.md)
 - Where is the provider-backed realtime voice path roadmap doc? → [docs/roadmap/provider-backed-realtime-voice-path.md](docs/roadmap/provider-backed-realtime-voice-path.md)
