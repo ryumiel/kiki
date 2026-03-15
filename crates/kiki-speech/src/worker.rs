@@ -363,7 +363,7 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
         match command {
             WorkerCommand::StartSession { config, reply } => {
                 let Some(model_ref) = model.as_ref() else {
-                    let _ = reply.send(Err(SpeechError::ModelLoadFailed("failed to load Vosk model".to_string())));
+                    let _ = reply.send(Err(SpeechError::ModelLoadFailed(format!("Vosk model not loaded from {model_path}"))));
                     continue;
                 };
 
@@ -400,7 +400,7 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
                 reply,
             } => {
                 let Some(model_ref) = model.as_ref() else {
-                    let _ = reply.send(Err(SpeechError::ModelLoadFailed("failed to load Vosk model".to_string())));
+                    let _ = reply.send(Err(SpeechError::ModelLoadFailed(format!("Vosk model not loaded from {model_path}"))));
                     continue;
                 };
 
