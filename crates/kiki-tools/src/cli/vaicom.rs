@@ -110,9 +110,7 @@ async fn run_vaicom_send_intent(
     let catalog = IntentCatalog::load_default()?;
 
     if recipient.is_none() && unit_id.is_none() {
-        send_intent_direct(&client, &catalog, &intent_id)
-            .await
-            .map_err(|e| CliError::invalid_argument(format!("failed to send {intent_id}: {e}")))?;
+        send_intent_direct(&client, &catalog, &intent_id).await?;
 
         println!("Sent intent {}", intent_id);
         return Ok(());
