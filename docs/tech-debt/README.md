@@ -13,6 +13,8 @@ This directory tracks structural debt that should survive individual tasks or PR
 | [Code-driven rule engine](code-driven-rule-engine.md) | Accepted debt | `kiki-core` | RuleEngine uses hard-coded if statements; adding rules requires a code change and recompile. |
 | [Audio callback panic safety](audio-callback-panic-safety.md) | Accepted debt | `kiki-runtime` | Audio callbacks have no `catch_unwind`; thread death goes silent with no detection. See doc for per-callback risk analysis. |
 | [Exact-match-only IPC version checking](no-ipc-version-negotiation.md) | Accepted debt | `contracts/`, `kiki-runtime`, `kiki-dcs`, `rio/` | WebSocket handshake checks exact version match but has no semantic versioning range or graceful degradation. |
+| [Desktop Tauri error payload E2E gap](desktop-tauri-error-payload-e2e-gap.md) | Accepted debt | `crates/kiki-desktop`, `desktop/src/core`, Tauri IPC boundary | Structured desktop command errors do not yet have an end-to-end test proving rejected Tauri calls arrive in JS with `kind`, `code`, and `message`. |
+| [Desktop CSS minify warning](desktop-css-minify-warning.md) | Accepted debt | `desktop/`, frontend build pipeline | `npm run build` succeeds but still emits an esbuild CSS minify warning, reducing confidence in clean frontend validation output. |
 
 ## Update Rules
 
