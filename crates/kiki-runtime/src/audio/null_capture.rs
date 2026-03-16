@@ -2,6 +2,7 @@
 //! Implements `AudioSource` with no-op methods returning silence/defaults.
 
 use crate::audio::{AudioCaptureStatus, AudioSource};
+use crate::RuntimeError;
 use kiki_speech::AudioHealthSnapshot;
 
 pub struct NullAudioCapture;
@@ -20,10 +21,7 @@ impl NullAudioCapture {
 }
 
 impl AudioSource for NullAudioCapture {
-    fn start(
-        &self,
-        _device: Option<String>,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    fn start(&self, _device: Option<String>) -> Result<(), RuntimeError> {
         log::warn!("[audio] start() called on NullAudioCapture (no-op)");
         Ok(())
     }

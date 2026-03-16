@@ -1,5 +1,5 @@
-use crate::AppState;
 use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
+use crate::AppState;
 use kiki_core::aircraft::AircraftDefinition;
 use kiki_runtime::ptt::ptt_bindings_to_config;
 use kiki_runtime::settings;
@@ -116,36 +116,45 @@ pub fn get_ptt_state(state: State<AppState>) -> PttState {
 pub async fn get_ptt_slot_info(state: State<'_, AppState>) -> Result<Vec<PttSlotInfo>, String> {
     let model = state.world_model.read().await;
 
-    let radios = model.comms.as_ref().map(|c| &c.radios).cloned().unwrap_or_default();
+    let radios = model
+        .comms
+        .as_ref()
+        .map(|c| &c.radios)
+        .cloned()
+        .unwrap_or_default();
 
-    let make_radio_slot = |slot: PttTxSlot, radio_idx: Option<usize>, fallback: &str| -> PttSlotInfo {
-        match radio_idx {
-            Some(idx) => {
-                let rctx = model.resolve_radio_context(idx);
-                PttSlotInfo {
-                    slot,
-                    label: rctx.radio_name.clone().unwrap_or_else(|| fallback.to_string()),
-                    radio_name: rctx.radio_name.clone(),
-                    frequency_mhz: rctx.frequency_mhz,
-                    recipients: rctx
-                        .recipients_on_frequency
-                        .iter()
-                        .map(|(cs, cat)| SlotRecipient {
-                            callsign: cs.clone(),
-                            category: cat.clone(),
-                        })
-                        .collect(),
+    let make_radio_slot =
+        |slot: PttTxSlot, radio_idx: Option<usize>, fallback: &str| -> PttSlotInfo {
+            match radio_idx {
+                Some(idx) => {
+                    let rctx = model.resolve_radio_context(idx);
+                    PttSlotInfo {
+                        slot,
+                        label: rctx
+                            .radio_name
+                            .clone()
+                            .unwrap_or_else(|| fallback.to_string()),
+                        radio_name: rctx.radio_name.clone(),
+                        frequency_mhz: rctx.frequency_mhz,
+                        recipients: rctx
+                            .recipients_on_frequency
+                            .iter()
+                            .map(|(cs, cat)| SlotRecipient {
+                                callsign: cs.clone(),
+                                category: cat.clone(),
+                            })
+                            .collect(),
+                    }
                 }
+                None => PttSlotInfo {
+                    slot,
+                    label: fallback.to_string(),
+                    radio_name: None,
+                    frequency_mhz: None,
+                    recipients: vec![],
+                },
             }
-            None => PttSlotInfo {
-                slot,
-                label: fallback.to_string(),
-                radio_name: None,
-                frequency_mhz: None,
-                recipients: vec![],
-            },
-        }
-    };
+        };
 
     // Resolve radio indices by device-ID when an aircraft definition is available,
     // falling back to positional indexing.
@@ -155,7 +164,11 @@ pub async fn get_ptt_slot_info(state: State<'_, AppState>) -> Result<Vec<PttSlot
                 return radios.iter().position(|r| r.device_id == Some(device_id));
             }
         }
-        if radios.len() > positional { Some(positional) } else { None }
+        if radios.len() > positional {
+            Some(positional)
+        } else {
+            None
+        }
     };
 
     let slots = vec![
@@ -204,18 +217,19 @@ pub async fn set_ptt_binding(
             .await
             .map_err(|e| {
                 eprintln!("[PTT] Failed to persist per-aircraft PTT binding: {e}");
-                e
+                e.to_string()
             })?;
     } else {
         // No aircraft: save to global settings.json (existing behavior)
         if let Err(error) = (|| -> Result<(), String> {
-            let mut current_settings = settings::get_settings()?;
+            let mut current_settings =
+                settings::get_settings().map_err(|error| error.to_string())?;
             crate::apply_ptt_binding_to_settings(
                 &mut current_settings,
                 channel,
                 binding_for_settings,
             );
-            settings::save_settings(current_settings)
+            settings::save_settings(current_settings).map_err(|error| error.to_string())
         })() {
             eprintln!("[PTT] Failed to persist PTT binding: {}", error);
             return Err(error);
@@ -241,7 +255,11 @@ pub fn poll_captured_binding(state: State<AppState>) -> Option<CapturedBinding> 
 }
 
 #[tauri::command]
-pub fn simulate_ptt(state: State<AppState>, channel: PttTxSlot, pressed: bool) -> Result<(), String> {
+pub fn simulate_ptt(
+    state: State<AppState>,
+    channel: PttTxSlot,
+    pressed: bool,
+) -> Result<(), String> {
     if pressed {
         state
             .ptt_handler

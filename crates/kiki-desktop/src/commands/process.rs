@@ -1,5 +1,5 @@
-use crate::AppState;
 use crate::supervisor::ProcessStatus;
+use crate::AppState;
 use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
@@ -33,17 +33,27 @@ pub fn stop_core(state: State<AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn start_agent(state: State<AppState>) -> Result<(), String> {
-    state.process_manager.start_agent()
+    state
+        .process_manager
+        .start_agent()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub fn stop_agent(state: State<AppState>) -> Result<(), String> {
-    state.process_manager.stop_agent()
+    state
+        .process_manager
+        .stop_agent()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub async fn restart_agent(state: State<'_, AppState>) -> Result<(), String> {
-    state.process_manager.restart_agent().await
+    state
+        .process_manager
+        .restart_agent()
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

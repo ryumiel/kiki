@@ -9,6 +9,7 @@ pub mod agent_audio_sender;
 pub mod audio;
 pub mod bridge;
 pub mod capabilities;
+pub mod error;
 pub mod event_bus;
 pub mod headless;
 pub mod ptt;
@@ -19,6 +20,7 @@ pub mod tool_bridge;
 pub mod ux_events;
 pub mod wiring;
 
+pub use error::{BridgeError, RuntimeError, WiringError};
 use kiki_speech::RecipientClass;
 
 /// Tracks who currently owns the PTT / test session.

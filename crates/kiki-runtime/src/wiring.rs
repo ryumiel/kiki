@@ -17,24 +17,25 @@
 //! | SPEECH_HEALTH      | `RuntimeWiring::new()`      |
 //! | INTEGRATION        | `RuntimeWiring::new()`      |
 
-use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank, SfxId};
+use crate::agent_audio_sender::{AgentAudioSender, DEFAULT_AGENT_URL};
 #[cfg(feature = "audio-hardware")]
 use crate::audio::{resolve_sfx_dir, MixerHandle};
+use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank, SfxId};
 use crate::bridge::stream::BridgeClient;
 use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
 use crate::ptt::{ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, PttHandler};
+use crate::runtime::{CoreRuntime, CoreRuntimeConfig};
 use crate::supervisor::ProcessManager;
 use crate::ux_events::UxEventSink;
 use crate::SessionOwner;
+use crate::WiringError;
+use kiki_api::world_model::{ActiveTx, WorldModel};
 use kiki_core::intents::catalog::IntentCatalog;
 use kiki_speech::actor::SpeechHandle;
-use crate::agent_audio_sender::{AgentAudioSender, DEFAULT_AGENT_URL};
 use kiki_speech::grammar::{GrammarManager, GrammarTokens};
 use kiki_speech::orchestrator::{FallbackRequest, RecognitionOrchestrator};
 use kiki_speech::recipient_resolver::RecipientResolver;
 use kiki_speech::BackendHealthStatus;
-use kiki_api::world_model::{ActiveTx, WorldModel};
-use crate::runtime::{CoreRuntime, CoreRuntimeConfig};
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -260,7 +261,7 @@ impl RuntimeWiring {
     ///
     /// # Parameters
     /// * `rt` — a Tokio runtime handle used for async initialisation.
-    pub fn new(rt: tokio::runtime::Handle) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(rt: tokio::runtime::Handle) -> Result<Self, WiringError> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
         let session_dir = kiki_core::paths::AppPaths::resolve()
             .ok()
@@ -297,12 +298,16 @@ impl RuntimeWiring {
             &bootstrap.core_runtime,
         );
 
-        let (feedback_tx, _feedback_rx) = broadcast::channel::<crate::ptt::feedback_event::PttFeedbackEvent>(64);
+        let (feedback_tx, _feedback_rx) =
+            broadcast::channel::<crate::ptt::feedback_event::PttFeedbackEvent>(64);
         let (world_state_tx, _) = broadcast::channel::<kiki_api::UnifiedStateResponse>(16);
 
         let aircraft_ptt_root = kiki_core::paths::AppPaths::resolve()
             .map(|p| p.root.clone())
-            .map_err(|e| format!("Failed to resolve app paths for aircraft PTT store: {e}"))?;
+            .map_err(|source| WiringError::AppPaths {
+                context: "aircraft PTT store",
+                source,
+            })?;
         let aircraft_ptt_store = Arc::new(AircraftPttStore::new(aircraft_ptt_root));
 
         Ok(RuntimeWiring {
@@ -340,7 +345,10 @@ impl RuntimeWiring {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let runtime_handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
-                CoreRuntimeConfig { vaicom_mode: true, session_dir },
+                CoreRuntimeConfig {
+                    vaicom_mode: true,
+                    session_dir,
+                },
                 shutdown_rx,
             )
             .await
@@ -403,21 +411,13 @@ impl RuntimeWiring {
         }
     }
 
-    fn build_stage_services(
-        workspace_path: &Path,
-    ) -> Result<ServicesStageOutputs, Box<dyn std::error::Error>> {
+    fn build_stage_services(workspace_path: &Path) -> Result<ServicesStageOutputs, WiringError> {
         let process_manager = Arc::new(ProcessManager::new(workspace_path.to_path_buf())?);
         let audio_capture = Arc::new(AudioCapture::new());
-        let initial_mixer = AudioMixer::new(None).map_err(|error| {
-            std::io::Error::other(format!(
-                "Failed to create lane-based audio mixer: {error}"
-            ))
-        })?;
+        let initial_mixer = AudioMixer::new(None)?;
         #[cfg(feature = "audio-hardware")]
-        let initial_sfx_bank = SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
-            .map_err(|error| {
-                std::io::Error::other(format!("Failed to load sound effect bank: {error}"))
-            })?;
+        let initial_sfx_bank =
+            SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_sfx_bank = SfxBank;
 
@@ -435,17 +435,11 @@ impl RuntimeWiring {
         intent_dir: &Path,
         workspace_path: &Path,
         audio_capture: &Arc<AudioCapture>,
-    ) -> Result<SpeechPipelineStageOutputs, Box<dyn std::error::Error>> {
-        let catalog = Arc::new(IntentCatalog::load(intent_dir).map_err(|error| {
-            std::io::Error::other(format!("Failed to load intent catalog: {error}"))
-        })?);
+    ) -> Result<SpeechPipelineStageOutputs, WiringError> {
+        let catalog = Arc::new(IntentCatalog::load(intent_dir)?);
         let intent_catalog = Arc::clone(&catalog);
-        let tokens = GrammarTokens::load(intent_dir).map_err(|error| {
-            std::io::Error::other(format!("Failed to load grammar tokens: {error}"))
-        })?;
-        let recipient_resolver = RecipientResolver::load(intent_dir).map_err(|error| {
-            std::io::Error::other(format!("Failed to load recipient resolver: {error}"))
-        })?;
+        let tokens = GrammarTokens::load(intent_dir)?;
+        let recipient_resolver = RecipientResolver::load(intent_dir)?;
         let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
         let fallback_sender = AgentAudioSender::new(DEFAULT_AGENT_URL.to_string());
@@ -475,7 +469,9 @@ impl RuntimeWiring {
                     "[settings] failed to load speech_session_timeout_secs; using default: {}",
                     error
                 );
-                crate::settings::resolve_speech_session_timeout_secs(&crate::settings::Settings::default())
+                crate::settings::resolve_speech_session_timeout_secs(
+                    &crate::settings::Settings::default(),
+                )
             });
         let audio_rx_16k = audio_capture
             .take_chunk_receiver_16k()
@@ -500,10 +496,9 @@ impl RuntimeWiring {
         speech_handle: &Arc<SpeechHandle>,
     ) -> Option<String> {
         let model_path = kiki_speech::resolve_model_path(workspace_path);
-        let preflight_error =
-            kiki_speech::vosk_preflight::validate_vosk_prerequisites(&model_path)
-                .err()
-                .map(|e| e.to_string());
+        let preflight_error = kiki_speech::vosk_preflight::validate_vosk_prerequisites(&model_path)
+            .err()
+            .map(|e| e.to_string());
         if let Some(ref error) = preflight_error {
             log::warn!("[startup] Vosk pre-flight: {error}");
         }
@@ -591,7 +586,10 @@ impl RuntimeWiring {
                         "Speech engine startup timed out (>5 s). Pre-flight: {detail}."
                     ))
                 } else {
-                    Some("Speech engine startup timed out (>5 s). It may still be loading.".to_string())
+                    Some(
+                        "Speech engine startup timed out (>5 s). It may still be loading."
+                            .to_string(),
+                    )
                 }
             }
         }
@@ -628,9 +626,7 @@ impl RuntimeWiring {
     /// task and an earcon/overlay-forwarding task.  Returns the handle so the
     /// caller can store it in Tauri managed state.
     #[cfg(windows)]
-    pub fn wire_vr(
-        &self,
-    ) -> Result<Arc<kiki_vr::VrOverlayHandle>, Box<dyn std::error::Error>> {
+    pub fn wire_vr(&self) -> Result<Arc<kiki_vr::VrOverlayHandle>, Box<dyn std::error::Error>> {
         let vr_settings = crate::settings::get_settings()
             .map(|s| kiki_vr::VrSettings::from(s.vr))
             .unwrap_or_default();
@@ -680,16 +676,16 @@ impl RuntimeWiring {
                             .map(|s| s.vr.earcons.clone())
                             .unwrap_or_default();
                         if earcon_cfg.enabled {
-                            use kiki_core::contracts::{
-                                OverlayPayload as P, OverlayStatus,
-                            };
+                            use kiki_core::contracts::{OverlayPayload as P, OverlayStatus};
                             let sfx_id = match &payload {
-                                P::CommsCard { status: OverlayStatus::Executed, .. } => {
-                                    Some(SfxId::EarconConfirmed)
-                                }
-                                P::CommsCard { status: OverlayStatus::Blocked, .. } => {
-                                    Some(SfxId::EarconBlocked)
-                                }
+                                P::CommsCard {
+                                    status: OverlayStatus::Executed,
+                                    ..
+                                } => Some(SfxId::EarconConfirmed),
+                                P::CommsCard {
+                                    status: OverlayStatus::Blocked,
+                                    ..
+                                } => Some(SfxId::EarconBlocked),
                                 // Invariant: Subtitle earcons are handled exclusively by the PTT earcon
                                 // projector via feedback_tx. This arm forwards to VR only — no earcon.
                                 P::Subtitle { .. } => None,
@@ -698,17 +694,14 @@ impl RuntimeWiring {
                             if let Some(id) = sfx_id {
                                 if let Some(buf) = earcon_sfx.lock().get(id) {
                                     let volume = earcon_cfg.volume.clamp(0.0, 1.0);
-                                    let scaled: Vec<f32> =
-                                        buf.iter().map(|s| s * volume).collect();
-                                    earcon_mixer
-                                        .lock()
-                                        .play_oneshot(AudioLane::Sfx, &scaled);
+                                    let scaled: Vec<f32> = buf.iter().map(|s| s * volume).collect();
+                                    earcon_mixer.lock().play_oneshot(AudioLane::Sfx, &scaled);
                                 }
                             }
                         }
                         // Intentional: send() logs internally on Full/Disconnected.
-                        let _ = vr_handle_for_task
-                            .send(kiki_vr::handle::VrCommand::Payload(payload));
+                        let _ =
+                            vr_handle_for_task.send(kiki_vr::handle::VrCommand::Payload(payload));
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         log::warn!("[VrOverlay] Lagged by {n} messages");
@@ -737,7 +730,9 @@ impl RuntimeWiring {
                             if let Some(buf) = earcon_proj_sfx.lock().get(id) {
                                 let volume = earcon_cfg.volume.clamp(0.0, 1.0);
                                 let scaled: Vec<f32> = buf.iter().map(|s| s * volume).collect();
-                                earcon_proj_mixer.lock().play_oneshot(AudioLane::Sfx, &scaled);
+                                earcon_proj_mixer
+                                    .lock()
+                                    .play_oneshot(AudioLane::Sfx, &scaled);
                             }
                         }
                     }
@@ -783,7 +778,8 @@ impl RuntimeWiring {
             overlay_tx: self.overlay_tx.clone(),
             feedback_tx: self.feedback_tx.clone(),
         };
-        self.rt.spawn(crate::ptt::event_loop::run_ptt_event_loop(ptt_ctx));
+        self.rt
+            .spawn(crate::ptt::event_loop::run_ptt_event_loop(ptt_ctx));
 
         // 2. Joystick listener
         let joystick_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -813,7 +809,8 @@ impl RuntimeWiring {
             self.rt.spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(30)).await;
-                    match tokio::time::timeout(Duration::from_secs(5), speech.health_check()).await {
+                    match tokio::time::timeout(Duration::from_secs(5), speech.health_check()).await
+                    {
                         Ok(Ok(BackendHealthStatus::Healthy)) => {}
                         Ok(Ok(BackendHealthStatus::Unavailable { reason })) => {
                             log::warn!("[speech-health] backend unavailable: {reason}");
@@ -845,7 +842,9 @@ impl RuntimeWiring {
                     match world_rx.recv().await {
                         Ok(_) => {}
                         Err(broadcast::error::RecvError::Lagged(n)) => {
-                            log::warn!("[PTT] Aircraft watcher lagged {n} messages, re-checking state");
+                            log::warn!(
+                                "[PTT] Aircraft watcher lagged {n} messages, re-checking state"
+                            );
                         }
                         Err(_) => break,
                     }
@@ -971,10 +970,10 @@ impl RuntimeWiring {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::test_stage_metadata::{
         CRITICAL_OPERATION_ORDER, NEW_STAGE_SEQUENCE, STAGE_OWNER_BOUNDARY,
     };
+    use super::*;
     use crate::ptt::PttTxSlot;
 
     /// Helper: build a tokio runtime for tests.
@@ -1032,10 +1031,8 @@ mod tests {
 
     #[test]
     fn derive_startup_speech_error_healthy_returns_none() {
-        let result = RuntimeWiring::derive_startup_speech_error(
-            None,
-            Ok(Ok(BackendHealthStatus::Healthy)),
-        );
+        let result =
+            RuntimeWiring::derive_startup_speech_error(None, Ok(Ok(BackendHealthStatus::Healthy)));
         assert!(result.is_none());
     }
 
@@ -1088,18 +1085,14 @@ mod tests {
         // We can test via wiring with a healthy state by using derive_startup_speech_error
         let error: Option<String> = None;
         // Simulate what startup_speech_error_for_ui does
-        let ui_msg = error
-            .as_ref()
-            .map(|e| format!("[Speech Offline] {e}"));
+        let ui_msg = error.as_ref().map(|e| format!("[Speech Offline] {e}"));
         assert!(ui_msg.is_none());
     }
 
     #[test]
     fn startup_speech_error_for_ui_formats_prefix() {
         let error = Some("Speech backend unavailable. Restart the app to retry.".to_string());
-        let ui_msg = error
-            .as_ref()
-            .map(|e| format!("[Speech Offline] {e}"));
+        let ui_msg = error.as_ref().map(|e| format!("[Speech Offline] {e}"));
         assert!(ui_msg.is_some());
         let msg = ui_msg.unwrap();
         assert!(msg.starts_with("[Speech Offline]"));
@@ -1153,7 +1146,10 @@ mod tests {
         let handler = PttHandler::new();
         // Default state: no bindings set
         let binding = handler.get_binding(PttTxSlot::TX1);
-        assert!(binding.is_none(), "Fresh PttHandler should have no bindings");
+        assert!(
+            binding.is_none(),
+            "Fresh PttHandler should have no bindings"
+        );
     }
 
     #[test]
@@ -1173,13 +1169,18 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
-                CoreRuntimeConfig { vaicom_mode: true, session_dir: None },
+                CoreRuntimeConfig {
+                    vaicom_mode: true,
+                    session_dir: None,
+                },
                 shutdown_rx,
             )
             .await
         });
         assert!(
-            !handles.agent_connected.load(std::sync::atomic::Ordering::Relaxed),
+            !handles
+                .agent_connected
+                .load(std::sync::atomic::Ordering::Relaxed),
             "Agent should not be connected at init"
         );
         // Clean shutdown
@@ -1249,16 +1250,18 @@ mod tests {
             }
         };
 
-        let process_manager = Arc::new(
-            ProcessManager::new(workspace_path).expect("ProcessManager should construct"),
-        );
+        let process_manager =
+            Arc::new(ProcessManager::new(workspace_path).expect("ProcessManager should construct"));
         let (tx, mut rx) = broadcast::channel(16);
 
         let handle = tokio::spawn(watch_process_status(process_manager, tx));
 
         // Should receive first event within 500ms + some margin
         let result = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
-        assert!(result.is_ok(), "Should receive process status event within 2s");
+        assert!(
+            result.is_ok(),
+            "Should receive process status event within 2s"
+        );
         let _status = result.unwrap().unwrap();
         // The meaningful assertion is receiving the event within the timeout above.
 
@@ -1300,17 +1303,16 @@ mod tests {
         let ptt_handler = Arc::new(PttHandler::new());
         let (tx, mut rx) = broadcast::channel(16);
 
-        let handle = tokio::spawn(watch_audio_health(
-            audio_capture,
-            ptt_handler,
-            tx,
-        ));
+        let handle = tokio::spawn(watch_audio_health(audio_capture, ptt_handler, tx));
 
         // Should receive first payload quickly (within idle rate of 1s)
         let result = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
         assert!(result.is_ok(), "Should receive audio health event");
         let payload = result.unwrap().unwrap();
-        assert!(!payload.is_running, "AudioCapture should not be running in test");
+        assert!(
+            !payload.is_running,
+            "AudioCapture should not be running in test"
+        );
         assert!(!payload.is_ptt_active, "PTT should not be active in test");
 
         handle.abort();

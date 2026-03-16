@@ -77,15 +77,15 @@ pub(crate) fn apply_ptt_binding_to_settings(
 ) {
     match binding {
         Some(binding) => {
-            settings
-                .ptt
-                .bindings
-                .insert(channel, PttBindingConfig {
+            settings.ptt.bindings.insert(
+                channel,
+                PttBindingConfig {
                     device_uuid: binding.button.device_uuid,
                     device_name: binding.button.device_name,
                     button_code: binding.button.button_code,
                     display_name: binding.display_name,
-                });
+                },
+            );
         }
         None => {
             settings.ptt.bindings.remove(&channel);
@@ -193,8 +193,7 @@ fn main() {
             let rt = tokio::runtime::Handle::current();
             let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
-            wiring::wire_tauri(wiring, app)
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            wiring::wire_tauri(wiring, app).map_err(|e| std::io::Error::other(e.to_string()))?;
 
             // On Linux: handle tray setup with fallback for environments without system tray
             #[cfg(target_os = "linux")]
@@ -206,11 +205,9 @@ fn main() {
                     false
                 } else {
                     match setup_tray(app.handle()) {
-                        Ok(()) => {
-                            platform::is_tray_functional(
-                                std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref()
-                            )
-                        }
+                        Ok(()) => platform::is_tray_functional(
+                            std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
+                        ),
                         Err(e) => {
                             eprintln!("Tray setup failed: {e}, falling back to visible window");
                             false
@@ -380,6 +377,11 @@ mod tests {
     #[test]
     fn test_decode_invalid_ogg_opus_returns_descriptive_error() {
         let error = decode_ogg_opus_pcm16_mono_48khz(Cursor::new([0xFF, 0xFF, 0xFF])).unwrap_err();
-        assert!(error.contains("Opus") || error.contains("invalid") || error.contains("Invalid"));
+        let error_text = error.to_string();
+        assert!(
+            error_text.contains("Opus")
+                || error_text.contains("invalid")
+                || error_text.contains("Invalid")
+        );
     }
 }

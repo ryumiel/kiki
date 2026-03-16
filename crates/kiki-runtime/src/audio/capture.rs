@@ -3,15 +3,17 @@ use cpal::Stream;
 use parking_lot::Mutex;
 use ringbuf::traits::{Consumer, Producer, RingBuffer, Split};
 use ringbuf::HeapRb;
-use std::thread;
-use std::time::Duration;
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 use tokio::sync::mpsc;
+
+use crate::RuntimeError;
 
 pub const CHUNK_SAMPLES: usize = 480;
 pub const TARGET_SAMPLE_RATE: u32 = 24000;
@@ -216,10 +218,8 @@ impl DrainPipeline {
             for &sample in &output.preroll_samples {
                 self.acc_24k.push(sample);
                 if self.acc_24k.len() >= CHUNK_SAMPLES {
-                    let chunk = std::mem::replace(
-                        &mut self.acc_24k,
-                        Vec::with_capacity(CHUNK_SAMPLES),
-                    );
+                    let chunk =
+                        std::mem::replace(&mut self.acc_24k, Vec::with_capacity(CHUNK_SAMPLES));
                     output.chunks_24k.push(chunk);
                 }
             }
@@ -239,10 +239,8 @@ impl DrainPipeline {
             for &sample in &resampled_16k {
                 self.acc_16k.push(sample);
                 if self.acc_16k.len() >= CHUNK_SAMPLES_16K {
-                    let chunk = std::mem::replace(
-                        &mut self.acc_16k,
-                        Vec::with_capacity(CHUNK_SAMPLES_16K),
-                    );
+                    let chunk =
+                        std::mem::replace(&mut self.acc_16k, Vec::with_capacity(CHUNK_SAMPLES_16K));
                     output.chunks_16k.push(chunk);
                 }
             }
@@ -323,9 +321,11 @@ fn channel_rank(channels: u16) -> u8 {
 /// Tier 1: Target sample rate, mono, f32
 /// Tier 2: Target sample rate, any channels, prefer f32
 /// Tier 3: Highest max sample rate, prefer f32
-pub fn pick_best_config(ranges: &[ConfigRangeSpec]) -> Result<ConfigSelection, String> {
+pub fn pick_best_config(ranges: &[ConfigRangeSpec]) -> Result<ConfigSelection, RuntimeError> {
     if ranges.is_empty() {
-        return Err("No supported input configurations found".to_string());
+        return Err(RuntimeError::AudioConfig(
+            "no supported input configurations found".to_string(),
+        ));
     }
 
     let contains_target = |spec: &ConfigRangeSpec| {
@@ -382,8 +382,9 @@ pub fn pick_best_config(ranges: &[ConfigRangeSpec]) -> Result<ConfigSelection, S
         )
     });
 
-    let (range_index, spec) =
-        tier3.ok_or_else(|| "No supported input configurations found".to_string())?;
+    let (range_index, spec) = tier3.ok_or_else(|| {
+        RuntimeError::AudioConfig("no supported input configurations found".to_string())
+    })?;
 
     Ok(ConfigSelection {
         range_index,
@@ -406,10 +407,10 @@ fn sample_format_tag(format: cpal::SampleFormat) -> SampleFormatTag {
 /// Convert CPAL device ranges into a negotiated stream config.
 pub fn select_device_config(
     device: &cpal::Device,
-) -> Result<(cpal::SupportedStreamConfig, bool), String> {
+) -> Result<(cpal::SupportedStreamConfig, bool), RuntimeError> {
     let ranges: Vec<cpal::SupportedStreamConfigRange> = device
         .supported_input_configs()
-        .map_err(|e| e.to_string())?
+        .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?
         .collect();
 
     let specs: Vec<ConfigRangeSpec> = ranges
@@ -423,12 +424,14 @@ pub fn select_device_config(
         .collect();
 
     let selection = pick_best_config(&specs)?;
-    let range = ranges
-        .get(selection.range_index)
-        .ok_or_else(|| "Selected configuration index out of bounds".to_string())?;
+    let range = ranges.get(selection.range_index).ok_or_else(|| {
+        RuntimeError::AudioConfig("selected configuration index out of bounds".to_string())
+    })?;
     let config = (*range)
         .try_with_sample_rate(selection.sample_rate)
-        .ok_or_else(|| "Selected sample rate not supported by device".to_string())?;
+        .ok_or_else(|| {
+            RuntimeError::AudioConfig("selected sample rate not supported by device".to_string())
+        })?;
 
     Ok((config, selection.needs_resampling))
 }
@@ -505,21 +508,22 @@ impl AudioCapture {
         }
     }
 
-    pub fn start(&self, device_name: Option<String>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub fn start(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
         self.stop();
 
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
-            host.input_devices()?
+            host.input_devices()
+                .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?
                 .find(|x| {
                     x.description()
                         .map(|d| d.name() == name.as_str())
                         .unwrap_or(false)
                 })
-                .ok_or_else(|| format!("Device not found: {}", name))?
+                .ok_or_else(|| RuntimeError::AudioInputDeviceNotFound(name.clone()))?
         } else {
             host.default_input_device()
-                .ok_or("No default input device found")?
+                .ok_or(RuntimeError::AudioNoDefaultInputDevice)?
         };
 
         let actual_device_name = device.description().ok().map(|d| d.name().to_string());
@@ -528,8 +532,10 @@ impl AudioCapture {
         let device_rate = supported_config.sample_rate();
         let device_channels = supported_config.channels();
 
-        let resampler = AudioResampler::new(device_rate, device_channels, TARGET_SAMPLE_RATE)?;
-        let resampler_16k = AudioResampler::new(device_rate, device_channels, 16000)?;
+        let resampler = AudioResampler::new(device_rate, device_channels, TARGET_SAMPLE_RATE)
+            .map_err(|error| RuntimeError::AudioConfig(error.to_string()))?;
+        let resampler_16k = AudioResampler::new(device_rate, device_channels, 16000)
+            .map_err(|error| RuntimeError::AudioConfig(error.to_string()))?;
 
         let config: cpal::StreamConfig = supported_config.clone().into();
 
@@ -587,8 +593,7 @@ impl AudioCapture {
                     // Publish our thread handle so the CPAL callback can unpark us.
                     let _ = drain_thread_tx.send(thread::current());
 
-                    let mut pipeline =
-                        DrainPipeline::new(resampler, resampler_16k, channels);
+                    let mut pipeline = DrainPipeline::new(resampler, resampler_16k, channels);
                     let mut raw_buf: Vec<f32> = Vec::with_capacity(4096);
 
                     // Helper closure: flush internal accumulators into Arc<Mutex>
@@ -670,38 +675,41 @@ impl AudioCapture {
         };
 
         // Block until the drain thread publishes its handle (rendezvous channel).
-        let drain_thread_handle =
-            Arc::new(drain_thread_rx.recv().expect("drain thread handle"));
+        let drain_thread_handle = Arc::new(drain_thread_rx.recv().expect("drain thread handle"));
 
         *self.drain_thread.lock() = Some(drain_handle);
 
-        let stream = device.build_input_stream(
-            &config,
-            move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                // Zero mutex acquisitions on the hot audio thread.
-                let rms = compute_rms(data);
-                rms_level.store(rms.to_bits(), Ordering::Relaxed);
+        let stream = device
+            .build_input_stream(
+                &config,
+                move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                    // Zero mutex acquisitions on the hot audio thread.
+                    let rms = compute_rms(data);
+                    rms_level.store(rms.to_bits(), Ordering::Relaxed);
 
-                for &sample in data {
-                    if raw_producer.try_push(sample).is_err() {
-                        spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
+                    for &sample in data {
+                        if raw_producer.try_push(sample).is_err() {
+                            spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
-                }
 
-                // Wake the drain thread immediately so it processes the new
-                // samples without waiting for the park_timeout to expire.
-                // Thread::unpark() is lock-free and a no-op if not parked.
-                drain_thread_handle.unpark();
-            },
-            move |err| {
-                eprintln!("Audio input stream error: {}", err);
-                error_flag.store(true, Ordering::Release);
-                *last_error.lock() = Some(err.to_string());
-            },
-            None,
-        )?;
+                    // Wake the drain thread immediately so it processes the new
+                    // samples without waiting for the park_timeout to expire.
+                    // Thread::unpark() is lock-free and a no-op if not parked.
+                    drain_thread_handle.unpark();
+                },
+                move |err| {
+                    eprintln!("Audio input stream error: {}", err);
+                    error_flag.store(true, Ordering::Release);
+                    *last_error.lock() = Some(err.to_string());
+                },
+                None,
+            )
+            .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
 
-        stream.play()?;
+        stream
+            .play()
+            .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
         *self.stream.lock() = Some(stream);
         *self.current_device.lock() = actual_device_name;
 
@@ -868,7 +876,7 @@ impl AudioCapture {
 }
 
 impl super::AudioSource for AudioCapture {
-    fn start(&self, device: Option<String>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    fn start(&self, device: Option<String>) -> Result<(), RuntimeError> {
         AudioCapture::start(self, device)
     }
 
@@ -1241,13 +1249,21 @@ mod tests {
         // 500 mono frames → only 480 should be consumed (1 chunk @ 48→24 kHz = 240 out).
         let input = vec![0.5f32; 500];
         let output = resampler.process_samples(&input);
-        assert_eq!(output.len(), 240, "should produce exactly one chunk of output");
+        assert_eq!(
+            output.len(),
+            240,
+            "should produce exactly one chunk of output"
+        );
 
         // Simulate caller carrying over the tail 20 frames + new 460 = 480.
         let mut leftover = input[480..].to_vec(); // 20 frames
         leftover.extend_from_slice(&vec![0.5f32; 460]);
         let output2 = resampler.process_samples(&leftover);
-        assert_eq!(output2.len(), 240, "carried-over tail should form a full chunk");
+        assert_eq!(
+            output2.len(),
+            240,
+            "carried-over tail should form a full chunk"
+        );
     }
 
     /// Stereo carry-over: verify frame alignment with interleaved channels.
@@ -1312,7 +1328,8 @@ mod tests {
     /// For non-aligned inputs, use `stereo_48k_pipeline()` which goes through rubato
     /// and naturally agrees on consumed frame counts.
     fn identity_pipeline(channels: usize) -> DrainPipeline {
-        let r24 = AudioResampler::new(TARGET_SAMPLE_RATE, channels as u16, TARGET_SAMPLE_RATE).unwrap();
+        let r24 =
+            AudioResampler::new(TARGET_SAMPLE_RATE, channels as u16, TARGET_SAMPLE_RATE).unwrap();
         let r16 = AudioResampler::new(16000, channels as u16, 16000).unwrap();
         DrainPipeline::new(r24, r16, channels)
     }
@@ -1398,10 +1415,16 @@ mod tests {
 
         // With PTT active, the 240 resampled samples go into acc_24k.
         // 240 < CHUNK_SAMPLES (480), so no complete chunk yet.
-        assert!(out.chunks_24k.is_empty(), "240 < 480, no complete 24k chunk");
+        assert!(
+            out.chunks_24k.is_empty(),
+            "240 < 480, no complete 24k chunk"
+        );
 
         // 16 kHz path: 48k→16k → 160 samples. 160 < CHUNK_SAMPLES_16K (320).
-        assert!(out.chunks_16k.is_empty(), "160 < 320, no complete 16k chunk");
+        assert!(
+            out.chunks_16k.is_empty(),
+            "160 < 320, no complete 16k chunk"
+        );
 
         // Feed another 480 frames → total resampled: 480 (24k), 320 (16k)
         let out2 = pipe.process_raw(&raw, true);
@@ -1469,7 +1492,10 @@ mod tests {
         let raw = vec![0.5f32; 960]; // 480 stereo frames
 
         let out_off = pipe.process_raw(&raw, false);
-        assert!(!out_off.preroll_samples.is_empty(), "preroll fills with PTT off");
+        assert!(
+            !out_off.preroll_samples.is_empty(),
+            "preroll fills with PTT off"
+        );
 
         // Reset pipeline for clean comparison
         let mut pipe2 = stereo_48k_pipeline();
@@ -1576,10 +1602,18 @@ mod tests {
         // 4800 frames → 10 chunks consumed (10 × 480), 0 leftover
         // Each 480-frame input chunk → 240 output samples @ 24k
         // 10 × 240 = 2400 accumulated → 5 complete chunks of 480
-        assert_eq!(out.chunks_24k.len(), 5, "should produce 5 × 480 = 2400 samples");
+        assert_eq!(
+            out.chunks_24k.len(),
+            5,
+            "should produce 5 × 480 = 2400 samples"
+        );
 
         // 10 × 160 = 1600 accumulated @ 16k → 5 complete chunks of 320
-        assert_eq!(out.chunks_16k.len(), 5, "should produce 5 × 320 = 1600 samples");
+        assert_eq!(
+            out.chunks_16k.len(),
+            5,
+            "should produce 5 × 320 = 1600 samples"
+        );
     }
 
     #[test]

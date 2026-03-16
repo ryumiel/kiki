@@ -8,13 +8,13 @@
 //! Design: fire-and-forget. Each fallback spawns a tokio task that connects,
 //! sends audio, and disconnects. No persistent connection is maintained.
 
-use kiki_dcs::transport::binary_audio::{
-    encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE,
-};
-use kiki_speech::FallbackContext;
 use futures_util::{SinkExt, StreamExt};
+use kiki_dcs::transport::binary_audio::{encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE};
+use kiki_speech::FallbackContext;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
+
+use crate::RuntimeError;
 
 /// Default Agent Service WebSocket URL for audio fallback.
 pub const DEFAULT_AGENT_URL: &str = "ws://127.0.0.1:8080";
@@ -54,7 +54,7 @@ impl AgentAudioSender {
         &self,
         audio_24k: Vec<i16>,
         context: FallbackContext,
-    ) -> Result<(), String> {
+    ) -> Result<(), RuntimeError> {
         let url = self.agent_url.clone();
         let sample_count = audio_24k.len();
 
@@ -92,19 +92,22 @@ async fn send_audio_task(
     url: &str,
     audio_24k: Vec<i16>,
     context: &FallbackContext,
-) -> Result<(), String> {
+) -> Result<(), RuntimeError> {
     let connect_result =
         tokio::time::timeout(std::time::Duration::from_secs(5), connect_async(url))
             .await
-            .map_err(|_| format!("connection timeout after 5s to {url}"))?;
+            .map_err(|_| {
+                RuntimeError::AgentAudio(format!("connection timeout after 5s to {url}"))
+            })?;
 
-    let (ws_stream, _) = connect_result.map_err(|e| format!("WebSocket connect failed: {e}"))?;
+    let (ws_stream, _) = connect_result
+        .map_err(|error| RuntimeError::AgentAudio(format!("WebSocket connect failed: {error}")))?;
     let (mut sink, _read) = ws_stream.split();
 
     let metadata = build_metadata_json(context);
     sink.send(Message::Text(metadata))
         .await
-        .map_err(|e| format!("failed to send metadata: {e}"))?;
+        .map_err(|error| RuntimeError::AgentAudio(format!("failed to send metadata: {error}")))?;
 
     // Frame 1: audio data with is_final=false — triggers setup (updateChannelContext) on agent side
     let payload = pcm16_to_bytes(&audio_24k);
@@ -116,7 +119,9 @@ async fn send_audio_task(
     };
     sink.send(Message::Binary(encode(&data_frame)))
         .await
-        .map_err(|e| format!("failed to send audio data frame: {e}"))?;
+        .map_err(|error| {
+            RuntimeError::AgentAudio(format!("failed to send audio data frame: {error}"))
+        })?;
 
     // Frame 2: empty sentinel with is_final=true — triggers teardown (commitAndRespond) on agent side
     let sentinel_frame = BinaryAudioFrame {
@@ -127,7 +132,9 @@ async fn send_audio_task(
     };
     sink.send(Message::Binary(encode(&sentinel_frame)))
         .await
-        .map_err(|e| format!("failed to send sentinel frame: {e}"))?;
+        .map_err(|error| {
+            RuntimeError::AgentAudio(format!("failed to send sentinel frame: {error}"))
+        })?;
 
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sink.close()).await;
 
@@ -244,7 +251,10 @@ mod tests {
         };
 
         let result = sender.send_audio_for_recognition(vec![0i16; 100], context);
-        assert!(result.is_ok(), "fire-and-forget API should not fail on send");
+        assert!(
+            result.is_ok(),
+            "fire-and-forget API should not fail on send"
+        );
 
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -254,10 +264,15 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
-        let addr = listener.local_addr().expect("listener should have local addr");
+        let addr = listener
+            .local_addr()
+            .expect("listener should have local addr");
 
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("server should accept client");
+            let (stream, _) = listener
+                .accept()
+                .await
+                .expect("server should accept client");
             let mut ws = accept_async(stream)
                 .await
                 .expect("server should upgrade websocket");
@@ -322,7 +337,10 @@ mod tests {
         let sentinel = decode(&sentinel_binary).expect("sentinel frame should decode");
         assert_eq!(sentinel.msg_type, MSG_TYPE_AUDIO_CAPTURE);
         assert_eq!(sentinel.sample_rate, 24000);
-        assert!(sentinel.is_final, "sentinel frame should have is_final=true");
+        assert!(
+            sentinel.is_final,
+            "sentinel frame should have is_final=true"
+        );
         assert!(
             sentinel.payload.is_empty(),
             "sentinel frame should have empty payload"
