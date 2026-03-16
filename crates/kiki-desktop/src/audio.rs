@@ -8,11 +8,11 @@ pub mod tauri_commands {
 
     #[tauri::command]
     pub fn get_input_devices() -> Result<Vec<AudioDevice>, String> {
-        super::devices::get_input_devices()
+        super::devices::get_input_devices().map_err(|error| error.to_string())
     }
 
     #[tauri::command]
     pub fn get_output_devices() -> Result<Vec<AudioDevice>, String> {
-        super::devices::get_output_devices()
+        super::devices::get_output_devices().map_err(|error| error.to_string())
     }
 }

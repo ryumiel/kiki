@@ -3,19 +3,23 @@
 use crate::audio::{AudioMixer, AudioSource, SfxBank};
 use crate::bridge::stream::BridgeClient;
 use crate::ux_events::{CollectingEventSink, UxEventSink};
+use crate::RuntimeError;
 use crate::SessionOwner;
 
+use crate::runtime::CoreRuntime;
 use async_trait::async_trait;
+use kiki_api::world_model::{ActiveTx, WorldModel};
 use kiki_core::contracts::OverlayPayload;
-use kiki_dcs::dcs_lua::DcsCommand;
 use kiki_core::intents::catalog::IntentCatalog;
+use kiki_dcs::dcs_lua::DcsCommand;
 use kiki_speech::actor::SpeechHandle;
 use kiki_speech::grammar::GrammarManager;
 use kiki_speech::orchestrator::RecognitionOrchestrator;
 use kiki_speech::ptt_dispatcher::PttDispatcher;
-use kiki_speech::{AudioChunk, FallbackRequest, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle, SpeechError};
-use kiki_api::world_model::{ActiveTx, WorldModel};
-use crate::runtime::CoreRuntime;
+use kiki_speech::{
+    AudioChunk, FallbackRequest, RecognitionOutcome, RecognizerBackend, SessionConfig,
+    SessionHandle, SpeechError,
+};
 use parking_lot::Mutex as ParkingMutex;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -103,13 +107,10 @@ impl MockAudioSource {
 }
 
 impl AudioSource for MockAudioSource {
-    fn start(
-        &self,
-        _device: Option<String>,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    fn start(&self, _device: Option<String>) -> Result<(), RuntimeError> {
         if self.start_should_fail.load(Ordering::SeqCst) {
             let msg = self.start_error_msg.lock().clone();
-            return Err(msg.into());
+            return Err(RuntimeError::AudioConfig(msg));
         }
         self.running.store(true, Ordering::SeqCst);
         self.active.store(true, Ordering::SeqCst);
@@ -210,7 +211,10 @@ impl RecognizerBackend for StubRecognizerBackend {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+    async fn end_session(
+        &self,
+        _session: SessionHandle,
+    ) -> Result<RecognitionOutcome, SpeechError> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: String::new(),
         })
@@ -235,7 +239,9 @@ impl FailableStubBackend {
 impl RecognizerBackend for FailableStubBackend {
     async fn start_session(&self, _config: SessionConfig) -> Result<SessionHandle, SpeechError> {
         if self.should_fail.load(Ordering::SeqCst) {
-            return Err(SpeechError::SessionInitFailed("injected session start failure".to_string()));
+            return Err(SpeechError::SessionInitFailed(
+                "injected session start failure".to_string(),
+            ));
         }
         Ok(SessionHandle::new(
             self.next_handle.fetch_add(1, Ordering::SeqCst),
@@ -258,7 +264,10 @@ impl RecognizerBackend for FailableStubBackend {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+    async fn end_session(
+        &self,
+        _session: SessionHandle,
+    ) -> Result<RecognitionOutcome, SpeechError> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: String::new(),
         })
@@ -303,7 +312,10 @@ impl RecognizerBackend for IntentReturningBackend {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+    async fn end_session(
+        &self,
+        _session: SessionHandle,
+    ) -> Result<RecognitionOutcome, SpeechError> {
         Ok(self
             .outcome
             .lock()
@@ -355,7 +367,10 @@ impl RecognizerBackend for PartialEmittingBackend {
             .unwrap_or_default())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+    async fn end_session(
+        &self,
+        _session: SessionHandle,
+    ) -> Result<RecognitionOutcome, SpeechError> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: String::new(),
         })
@@ -425,8 +440,12 @@ pub(crate) fn make_test_context_with_config(
     );
     let grammar_manager = Arc::new(GrammarManager::new(catalog.clone()));
     let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(8);
-    let orchestrator =
-        RecognitionOrchestrator::new(catalog, config.backend, fallback_tx, grammar_manager.clone());
+    let orchestrator = RecognitionOrchestrator::new(
+        catalog,
+        config.backend,
+        fallback_tx,
+        grammar_manager.clone(),
+    );
     let (_audio_tx_16k, audio_rx_16k) = mpsc::channel::<Vec<i16>>(256);
     let speech_handle = Arc::new(SpeechHandle::new(
         orchestrator,
@@ -471,8 +490,8 @@ pub(crate) fn make_dispatcher(ctx: &PttEventLoopContext) -> PttDispatcher {
 }
 
 pub(crate) async fn setup_comms_for_jester(ctx: &PttEventLoopContext) {
-    use kiki_dcs::vaicom::chunks::Recipient;
     use kiki_api::world_model::{CommsRadio, CommsState};
+    use kiki_dcs::vaicom::chunks::Recipient;
     use std::collections::HashMap;
 
     let mut recipients_map: HashMap<String, HashMap<u64, Recipient>> = HashMap::new();

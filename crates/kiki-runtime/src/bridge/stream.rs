@@ -1,9 +1,8 @@
 use crate::audio::AudioSource;
 use crate::ptt::channel::PttChannelContext;
+use crate::BridgeError;
 use futures_util::{Sink, SinkExt, StreamExt};
-use kiki_dcs::transport::binary_audio::{
-    encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE,
-};
+use kiki_dcs::transport::binary_audio::{encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -12,8 +11,8 @@ use tokio::sync::mpsc;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Message;
 
 /// Callback invoked with each audio chunk captured from the stream.
 type ChunkObserver = Option<Arc<dyn Fn(&[i16]) + Send + Sync>>;
@@ -119,9 +118,7 @@ where
             Err(())
         }
         Err(_) => {
-            log::warn!(
-                "[Bridge] WebSocket send timeout for {frame_name} (session {session_id})"
-            );
+            log::warn!("[Bridge] WebSocket send timeout for {frame_name} (session {session_id})");
             close_sink_with_timeout(sink).await;
             Err(())
         }
@@ -132,8 +129,7 @@ async fn writer_loop<S>(
     mut sink: S,
     mut control_rx: mpsc::Receiver<WriterControl>,
     mut audio_rx: mpsc::Receiver<AudioChunk>,
-)
-where
+) where
     S: Sink<Message> + Unpin,
     <S as Sink<Message>>::Error: std::fmt::Display,
 {
@@ -195,7 +191,8 @@ where
                 preroll,
                 ptt_start_ms,
             } => {
-                let channel_name = context.as_ref()
+                let channel_name = context
+                    .as_ref()
                     .and_then(|c| c.recipient.as_deref())
                     .unwrap_or("none")
                     .to_string();
@@ -324,10 +321,7 @@ impl BridgeClient {
         }
     }
 
-    pub fn set_chunk_observer(
-        &mut self,
-        observer: ChunkObserver,
-    ) {
+    pub fn set_chunk_observer(&mut self, observer: ChunkObserver) {
         self.chunk_observer = observer;
     }
 
@@ -471,8 +465,12 @@ impl BridgeClient {
         channel_context: Option<PttChannelContext>,
         preroll: Vec<u8>,
         ptt_start_ms: u64,
-    ) -> Result<(mpsc::Sender<WriterControl>, WriterControl), String> {
-        let control_tx = self.control_tx.as_ref().ok_or("Not connected")?.clone();
+    ) -> Result<(mpsc::Sender<WriterControl>, WriterControl), BridgeError> {
+        let control_tx = self
+            .control_tx
+            .as_ref()
+            .ok_or(BridgeError::NotConnected)?
+            .clone();
         self.channel_context = channel_context.clone();
         let session_id = self.session_counter;
         let start_command = WriterControl::Start {
@@ -805,8 +803,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_writer_sends_frames_in_order() {
-        let (control_tx, audio_tx, mut capture_rx, writer_handle) =
-            spawn_capture_writer(8, 8, 32);
+        let (control_tx, audio_tx, mut capture_rx, writer_handle) = spawn_capture_writer(8, 8, 32);
 
         control_tx
             .send(WriterControl::Start {
@@ -866,8 +863,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_stale_chunks_discarded_by_session_id() {
-        let (control_tx, audio_tx, mut capture_rx, writer_handle) =
-            spawn_capture_writer(8, 8, 32);
+        let (control_tx, audio_tx, mut capture_rx, writer_handle) = spawn_capture_writer(8, 8, 32);
 
         control_tx
             .send(WriterControl::Start {
@@ -926,8 +922,7 @@ mod tests {
         let audio_capture = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
         let mut client = BridgeClient::new(audio_capture);
 
-        let (control_tx, audio_tx, _capture_rx, writer_handle) =
-            spawn_capture_writer(16, 64, 2048);
+        let (control_tx, audio_tx, _capture_rx, writer_handle) = spawn_capture_writer(16, 64, 2048);
         client.install_writer(control_tx, audio_tx, writer_handle);
 
         timeout(Duration::from_secs(5), async {

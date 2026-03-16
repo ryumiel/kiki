@@ -1,7 +1,7 @@
 //! Null audio mixer — used when the `audio-hardware` feature is disabled.
 //! All write/play methods are no-ops; volume setters are accepted but ignored.
 
-use std::error::Error;
+use crate::RuntimeError;
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
@@ -17,7 +17,7 @@ pub struct NullAudioMixer {
 
 #[allow(dead_code)]
 impl NullAudioMixer {
-    pub fn new(_device_name: Option<&str>) -> Result<Self, Box<dyn Error>> {
+    pub fn new(_device_name: Option<&str>) -> Result<Self, RuntimeError> {
         log::info!("[audio] Audio hardware disabled — using NullAudioMixer");
         Ok(Self {
             device_sample_rate: 48_000,
@@ -30,7 +30,7 @@ impl NullAudioMixer {
         }
     }
 
-    pub fn write_samples(&self, _lane: AudioLane, _pcm16: &[u8]) -> Result<(), Box<dyn Error>> {
+    pub fn write_samples(&self, _lane: AudioLane, _pcm16: &[u8]) -> Result<(), RuntimeError> {
         Ok(())
     }
 

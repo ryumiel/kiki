@@ -1,4 +1,7 @@
-use crate::audio::{codec::decode_ogg_opus_pcm16_mono_48khz, resample_to_device_rate, AudioLane, AudioMixer, SfxBank};
+use crate::audio::{
+    codec::decode_ogg_opus_pcm16_mono_48khz, resample_to_device_rate, AudioLane, AudioMixer,
+    SfxBank,
+};
 use crate::AppState;
 use kiki_runtime::audio::resolve_sfx_dir;
 use std::fs::File;
@@ -56,11 +59,10 @@ fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, String> {
 
 fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, String> {
     let voice_path = resolve_voice_path(voice_id)?;
-    let file = File::open(&voice_path).map_err(|_error| {
-        format!("Failed to open voice sample '{voice_id}'")
-    })?;
+    let file = File::open(&voice_path)
+        .map_err(|_error| format!("Failed to open voice sample '{voice_id}'"))?;
 
-    decode_ogg_opus_pcm16_mono_48khz(file)
+    decode_ogg_opus_pcm16_mono_48khz(file).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -84,7 +86,10 @@ pub fn play_voice_sample(
 }
 
 #[tauri::command]
-pub fn start_audio_capture(state: State<AppState>, device_name: Option<String>) -> Result<(), String> {
+pub fn start_audio_capture(
+    state: State<AppState>,
+    device_name: Option<String>,
+) -> Result<(), String> {
     state
         .audio_capture
         .start(device_name)

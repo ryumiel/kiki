@@ -1,6 +1,8 @@
 use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 
+use crate::RuntimeError;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioDevice {
     pub id: String,
@@ -8,7 +10,7 @@ pub struct AudioDevice {
     pub is_default: bool,
 }
 
-pub fn get_input_devices() -> Result<Vec<AudioDevice>, String> {
+pub fn get_input_devices() -> Result<Vec<AudioDevice>, RuntimeError> {
     let host = cpal::default_host();
     let default_input = host.default_input_device();
     let default_name = default_input
@@ -17,7 +19,9 @@ pub fn get_input_devices() -> Result<Vec<AudioDevice>, String> {
         .map(|d| d.name().to_string());
 
     let mut devices = Vec::new();
-    let input_devices = host.input_devices().map_err(|e| e.to_string())?;
+    let input_devices = host
+        .input_devices()
+        .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
 
     for device in input_devices {
         if let Ok(desc) = device.description() {
@@ -32,7 +36,7 @@ pub fn get_input_devices() -> Result<Vec<AudioDevice>, String> {
     Ok(devices)
 }
 
-pub fn get_output_devices() -> Result<Vec<AudioDevice>, String> {
+pub fn get_output_devices() -> Result<Vec<AudioDevice>, RuntimeError> {
     let host = cpal::default_host();
     let default_output = host.default_output_device();
     let default_name = default_output
@@ -41,7 +45,9 @@ pub fn get_output_devices() -> Result<Vec<AudioDevice>, String> {
         .map(|d| d.name().to_string());
 
     let mut devices = Vec::new();
-    let output_devices = host.output_devices().map_err(|e| e.to_string())?;
+    let output_devices = host
+        .output_devices()
+        .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
 
     for device in output_devices {
         if let Ok(desc) = device.description() {

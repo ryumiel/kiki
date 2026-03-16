@@ -85,7 +85,7 @@ pub fn resample_to_device_rate(_pcm16: &[u8], _source_rate: u32, _target_rate: u
 /// `Arc<dyn AudioSource>` instead of a concrete `Arc<AudioCapture>`,
 /// enabling deterministic integration tests with mock implementations.
 pub trait AudioSource: Send + Sync {
-    fn start(&self, device: Option<String>) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+    fn start(&self, device: Option<String>) -> Result<(), crate::RuntimeError>;
     fn stop(&self);
     fn is_running(&self) -> bool;
     fn is_active(&self) -> bool;

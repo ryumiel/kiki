@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::ptt::{JoystickButton, PttBinding, PttHandler, PttTxSlot};
+use crate::RuntimeError;
 
 const DEFAULT_SPEECH_SESSION_TIMEOUT_SECS: u64 = 20;
 const MIN_SPEECH_SESSION_TIMEOUT_SECS: u64 = 5;
@@ -547,9 +548,7 @@ fn get_legacy_settings_path() -> PathBuf {
             let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
             format!("{}/.config", home)
         });
-        PathBuf::from(config_dir)
-            .join("kiki")
-            .join("settings.json")
+        PathBuf::from(config_dir).join("kiki").join("settings.json")
     }
 }
 
@@ -573,18 +572,22 @@ fn migrate_settings_to_v3(settings: &mut Settings) {
     settings.ptt.bindings = HashMap::new();
 }
 
-pub fn get_settings() -> Result<Settings, String> {
+pub fn get_settings() -> Result<Settings, RuntimeError> {
     let path = get_settings_path();
 
     if !path.exists() {
         let legacy_path = get_legacy_settings_path();
         if legacy_path.exists() && legacy_path != path {
             if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create config directory: {}", e))?;
+                fs::create_dir_all(parent).map_err(|source| RuntimeError::SettingsIo {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
             }
-            fs::copy(&legacy_path, &path)
-                .map_err(|e| format!("Failed to migrate settings from legacy path: {}", e))?;
+            fs::copy(&legacy_path, &path).map_err(|source| RuntimeError::SettingsIo {
+                path: path.clone(),
+                source,
+            })?;
         } else {
             let settings = Settings {
                 version: 3,
@@ -594,11 +597,16 @@ pub fn get_settings() -> Result<Settings, String> {
         }
     }
 
-    let content =
-        fs::read_to_string(&path).map_err(|e| format!("Failed to read settings: {}", e))?;
+    let content = fs::read_to_string(&path).map_err(|source| RuntimeError::SettingsIo {
+        path: path.clone(),
+        source,
+    })?;
 
     let mut json_value: serde_json::Value =
-        serde_json::from_str(&content).map_err(|e| format!("Failed to parse settings: {}", e))?;
+        serde_json::from_str(&content).map_err(|source| RuntimeError::SettingsParse {
+            path: path.clone(),
+            source,
+        })?;
 
     normalize_timeout_field_in_json(&mut json_value);
 
@@ -608,8 +616,13 @@ pub fn get_settings() -> Result<Settings, String> {
         .unwrap_or(1) as u32;
 
     let mut settings = if version == 1 {
-        let mut s: Settings = serde_json::from_value(json_value)
-            .map_err(|e| format!("Failed to deserialize v1 settings: {}", e))?;
+        let mut s: Settings = serde_json::from_value(json_value).map_err(|source| {
+            RuntimeError::SettingsDeserialize {
+                path: path.clone(),
+                version: 1,
+                source,
+            }
+        })?;
         s.version = 1;
         s.ptt = PttSettings {
             enabled: s.ptt.enabled,
@@ -628,11 +641,17 @@ pub fn get_settings() -> Result<Settings, String> {
                 obj.insert("bindings".to_string(), serde_json::json!({}));
             }
         }
-        serde_json::from_value(json_mut)
-            .map_err(|e| format!("Failed to deserialize v2 settings: {}", e))?
+        serde_json::from_value(json_mut).map_err(|source| RuntimeError::SettingsDeserialize {
+            path: path.clone(),
+            version,
+            source,
+        })?
     } else {
-        serde_json::from_value(json_value)
-            .map_err(|e| format!("Failed to deserialize settings: {}", e))?
+        serde_json::from_value(json_value).map_err(|source| RuntimeError::SettingsDeserialize {
+            path: path.clone(),
+            version,
+            source,
+        })?
     };
 
     migrate_settings_to_v2(&mut settings);
@@ -644,22 +663,28 @@ pub fn get_settings() -> Result<Settings, String> {
     Ok(settings)
 }
 
-pub fn save_settings(mut settings: Settings) -> Result<(), String> {
+pub fn save_settings(mut settings: Settings) -> Result<(), RuntimeError> {
     if let Ok(paths) = AppPaths::resolve() {
         paths
             .ensure_dirs()
-            .map_err(|e| format!("Failed to create app directories: {}", e))?;
+            .map_err(|source| RuntimeError::SettingsIo {
+                path: paths.root.clone(),
+                source,
+            })?;
     }
 
     let path = get_settings_path();
 
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create settings directory: {}", e))?;
+        fs::create_dir_all(parent).map_err(|source| RuntimeError::SettingsIo {
+            path: parent.to_path_buf(),
+            source,
+        })?;
     }
 
     settings.version = 3;
-    let normalized_timeout = normalize_speech_session_timeout_secs(settings.speech_session_timeout_secs);
+    let normalized_timeout =
+        normalize_speech_session_timeout_secs(settings.speech_session_timeout_secs);
     if normalized_timeout != settings.speech_session_timeout_secs {
         log::warn!(
             "[settings] speech_session_timeout_secs={} out of range; clamped to {} (bounds {}..={})",
@@ -672,9 +697,9 @@ pub fn save_settings(mut settings: Settings) -> Result<(), String> {
     settings.speech_session_timeout_secs = normalized_timeout;
 
     let content = serde_json::to_string_pretty(&settings)
-        .map_err(|e| format!("Failed to serialize settings: {}", e))?;
+        .map_err(|source| RuntimeError::SettingsSerialize { source })?;
 
-    fs::write(&path, content).map_err(|e| format!("Failed to write settings: {}", e))?;
+    fs::write(&path, content).map_err(|source| RuntimeError::SettingsIo { path, source })?;
 
     Ok(())
 }
@@ -1106,7 +1131,8 @@ mod tests {
 
         normalize_timeout_field_in_json(&mut json);
         assert_eq!(
-            json.get("speech_session_timeout_secs").and_then(|v| v.as_u64()),
+            json.get("speech_session_timeout_secs")
+                .and_then(|v| v.as_u64()),
             Some(20)
         );
     }
@@ -1118,7 +1144,8 @@ mod tests {
         });
         normalize_timeout_field_in_json(&mut json);
         assert_eq!(
-            json.get("speech_session_timeout_secs").and_then(|v| v.as_u64()),
+            json.get("speech_session_timeout_secs")
+                .and_then(|v| v.as_u64()),
             Some(20)
         );
     }
@@ -1130,7 +1157,8 @@ mod tests {
         });
         normalize_timeout_field_in_json(&mut json);
         assert_eq!(
-            json.get("speech_session_timeout_secs").and_then(|v| v.as_u64()),
+            json.get("speech_session_timeout_secs")
+                .and_then(|v| v.as_u64()),
             Some(120)
         );
     }
@@ -1202,7 +1230,9 @@ mod tests {
         assert!(vr.extra.contains_key("accessibility"));
         assert!(vr.extra.contains_key("future_unknown_field"));
         assert_eq!(
-            vr.extra.get("future_unknown_field").and_then(|v| v.as_i64()),
+            vr.extra
+                .get("future_unknown_field")
+                .and_then(|v| v.as_i64()),
             Some(42)
         );
 

@@ -5,6 +5,7 @@ use tokio::sync::Mutex;
 
 use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
 use crate::settings::PttBindingConfig;
+use crate::RuntimeError;
 
 /// Manages per-aircraft PTT binding persistence.
 ///
@@ -27,14 +28,15 @@ impl AircraftPttStore {
 
     /// Returns the path to the per-aircraft PTT bindings file.
     /// Returns `Err` if the aircraft_id contains path traversal characters.
-    fn bindings_path(&self, aircraft_id: &str) -> Result<PathBuf, String> {
+    fn bindings_path(&self, aircraft_id: &str) -> Result<PathBuf, RuntimeError> {
         if aircraft_id.contains("..") || aircraft_id.contains('/') || aircraft_id.contains('\\') {
             log::error!(
                 "[AircraftPttStore] Rejecting aircraft_id with path traversal characters: {aircraft_id}"
             );
-            return Err(format!("Invalid aircraft_id: {aircraft_id}"));
+            return Err(RuntimeError::InvalidAircraftId(aircraft_id.to_string()));
         }
-        Ok(self.root
+        Ok(self
+            .root
             .join("aircraft")
             .join(aircraft_id)
             .join("ptt-bindings.json"))
@@ -86,19 +88,22 @@ impl AircraftPttStore {
         &self,
         aircraft_id: &str,
         bindings: &HashMap<PttTxSlot, PttBindingConfig>,
-    ) -> Result<(), String> {
+    ) -> Result<(), RuntimeError> {
         let _guard = self.io_guard.lock().await;
         let path = self.bindings_path(aircraft_id)?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
-                .map_err(|e| format!("Failed to create aircraft dir for {aircraft_id}: {e}"))?;
+                .map_err(|source| RuntimeError::SettingsIo {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
         }
         let content = serde_json::to_string_pretty(bindings)
-            .map_err(|e| format!("Failed to serialize bindings for {aircraft_id}: {e}"))?;
+            .map_err(|source| RuntimeError::SettingsSerialize { source })?;
         tokio::fs::write(&path, content)
             .await
-            .map_err(|e| format!("Failed to write bindings for {aircraft_id}: {e}"))?;
+            .map_err(|source| RuntimeError::SettingsIo { path, source })?;
         Ok(())
     }
 
@@ -337,7 +342,10 @@ mod tests {
         assert_eq!(configs.len(), 2);
         assert_eq!(configs[&PttTxSlot::TX1].button_code, 5);
         assert_eq!(configs[&PttTxSlot::TX1].device_name, "Warthog");
-        assert_eq!(configs[&PttTxSlot::TX1].device_uuid, Some("uuid-Warthog".to_string()));
+        assert_eq!(
+            configs[&PttTxSlot::TX1].device_uuid,
+            Some("uuid-Warthog".to_string())
+        );
         assert_eq!(configs[&PttTxSlot::TX4].button_code, 2);
     }
 

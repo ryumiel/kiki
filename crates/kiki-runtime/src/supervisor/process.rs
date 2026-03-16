@@ -3,10 +3,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use kiki_core::dotenv;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::sleep;
-use kiki_core::dotenv;
+
+use crate::RuntimeError;
 
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
@@ -72,11 +74,72 @@ unsafe impl Send for ProcessManager {}
 unsafe impl Sync for ProcessManager {}
 
 impl ProcessManager {
-    pub fn new(workspace_path: PathBuf) -> Result<Self, String> {
+    fn recover_cleanup_lock<'a, T>(
+        mutex: &'a Mutex<T>,
+        name: &'static str,
+    ) -> std::sync::MutexGuard<'a, T> {
+        match mutex.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                log::error!(
+                    "[Supervisor] {} mutex poisoned during cleanup; recovering inner state",
+                    name
+                );
+                poisoned.into_inner()
+            }
+        }
+    }
+
+    fn reset_starting_state(&self) {
+        *Self::recover_cleanup_lock(&self.agent_state, "agent state") = ProcessState::Stopped;
+    }
+
+    fn set_cleanup_state(&self, state: ProcessState) {
+        *Self::recover_cleanup_lock(&self.agent_state, "agent state") = state;
+    }
+
+    fn take_managed_process_for_cleanup(&self) -> Option<ManagedProcess> {
+        Self::recover_cleanup_lock(&self.agent_process, "agent process").take()
+    }
+
+    #[cfg(unix)]
+    fn take_process_group(&self) -> Option<i32> {
+        Self::recover_cleanup_lock(&self.process_group, "process group").take()
+    }
+
+    fn cleanup_failed_start(&self, child: &mut Child) {
+        #[cfg(unix)]
+        {
+            if let Some(pgid) = self.take_process_group() {
+                let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        self.reset_starting_state();
+    }
+
+    fn cleanup_failed_managed_start(&self) {
+        if let Some(mut managed) = self.take_managed_process_for_cleanup() {
+            self.cleanup_failed_start(&mut managed.child);
+            return;
+        }
+
+        #[cfg(unix)]
+        {
+            if let Some(pgid) = self.take_process_group() {
+                let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+            }
+        }
+        self.reset_starting_state();
+    }
+
+    pub fn new(workspace_path: PathBuf) -> Result<Self, RuntimeError> {
         #[cfg(windows)]
         let job_handle = unsafe {
-            let job = CreateJobObjectW(None, None)
-                .map_err(|e| format!("Failed to create job object: {}", e))?;
+            let job = CreateJobObjectW(None, None).map_err(|e| {
+                RuntimeError::ProcessJobObject(format!("failed to create job object: {e}"))
+            })?;
 
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -89,7 +152,7 @@ impl ProcessManager {
             )
             .map_err(|e| {
                 let _ = CloseHandle(job);
-                format!("Failed to configure job object: {}", e)
+                RuntimeError::ProcessJobObject(format!("failed to configure job object: {e}"))
             })?;
 
             job
@@ -107,21 +170,23 @@ impl ProcessManager {
     }
 
     #[cfg(windows)]
-    fn assign_to_job(&self, pid: u32) -> Result<(), String> {
+    fn assign_to_job(&self, pid: u32) -> Result<(), RuntimeError> {
         unsafe {
             let process_handle =
                 match OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid) {
                     Ok(handle) => handle,
                     Err(error) => {
                         if error.code() == ERROR_ACCESS_DENIED.to_hresult() {
-                            println!(
-                                "Warning: Access denied assigning process {} to job; continuing",
-                                pid
-                            );
+                            log::warn!(
+                            "[Supervisor] Access denied assigning process {} to job; continuing",
+                            pid
+                        );
                             return Ok(());
                         }
 
-                        return Err(format!("Failed to open process {}: {}", pid, error));
+                        return Err(RuntimeError::ProcessJobObject(format!(
+                            "failed to open process {pid}: {error}"
+                        )));
                     }
                 };
 
@@ -130,14 +195,16 @@ impl ProcessManager {
 
             if let Err(error) = assign_result {
                 if error.code() == ERROR_ACCESS_DENIED.to_hresult() {
-                    println!(
-                        "Warning: Access denied assigning process {} to job; continuing",
+                    log::warn!(
+                        "[Supervisor] Access denied assigning process {} to job; continuing",
                         pid
                     );
                     return Ok(());
                 }
 
-                return Err(format!("Failed to assign process to job: {}", error));
+                return Err(RuntimeError::ProcessJobObject(format!(
+                    "failed to assign process to job: {error}"
+                )));
             }
         }
 
@@ -145,7 +212,7 @@ impl ProcessManager {
     }
 
     #[cfg(unix)]
-    fn assign_to_job(&self, pid: u32) -> Result<(), String> {
+    fn assign_to_job(&self, pid: u32) -> Result<(), RuntimeError> {
         let pid_i32 = pid as i32;
         let nix_pid = Pid::from_raw(pid_i32);
 
@@ -156,20 +223,20 @@ impl ProcessManager {
         let mut pg = self
             .process_group
             .lock()
-            .map_err(|_| "Process group lock poisoned".to_string())?;
+            .map_err(|_| RuntimeError::ProcessLockPoisoned("process group"))?;
         *pg = Some(pid_i32);
 
         Ok(())
     }
 
-    pub fn start_agent(&self) -> Result<(), String> {
+    pub fn start_agent(&self) -> Result<(), RuntimeError> {
         {
             let mut state = self
                 .agent_state
                 .lock()
-                .map_err(|_| "Agent state lock poisoned".to_string())?;
+                .map_err(|_| RuntimeError::ProcessLockPoisoned("agent state"))?;
             if *state == ProcessState::Running {
-                return Err("Agent already running".to_string());
+                return Err(RuntimeError::AgentAlreadyRunning);
             }
 
             *state = ProcessState::Starting;
@@ -182,23 +249,22 @@ impl ProcessManager {
             ("npm", &["run", "dev"])
         };
         let mut cmd = Command::new(program);
-        cmd.args(base_args)
-            .current_dir(&agent_path);
+        cmd.args(base_args).current_dir(&agent_path);
 
         // Determine if running in dev mode
         let is_dev = std::env::var("KIKI_DEV").is_ok();
         if is_dev {
-            cmd.stdout(Stdio::inherit())
-                .stderr(Stdio::inherit());
+            cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
             log::info!("[Supervisor] Agent stdio: inherited (dev mode)");
         } else {
-            cmd.stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
             log::info!("[Supervisor] Agent stdio: piped with forwarding (prod mode)");
         }
 
-        let app_paths =
-            kiki_core::paths::AppPaths::resolve().expect("Failed to resolve app paths");
+        let app_paths = kiki_core::paths::AppPaths::resolve().map_err(|source| {
+            self.reset_starting_state();
+            RuntimeError::AppPaths { source }
+        })?;
         cmd.env("KIKI_DATA_DIR", &app_paths.root);
 
         // Inject xAI API key from the shared app-data .env (core-managed secrets)
@@ -225,40 +291,61 @@ impl ProcessManager {
             });
         }
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start agent: {}", e))?;
+        let mut child = cmd.spawn().map_err(|source| {
+            self.reset_starting_state();
+            RuntimeError::ProcessSpawn { source }
+        })?;
 
         let pid = child.id();
-        self.assign_to_job(pid)?;
+        if let Err(error) = self.assign_to_job(pid) {
+            self.cleanup_failed_start(&mut child);
+            return Err(error);
+        }
 
         // Spawn reader threads for piped output (prod mode only)
         if !is_dev {
             if let Some(stdout) = child.stdout.take() {
-                std::thread::spawn(move || {
-                    use std::io::BufRead;
-                    let reader = std::io::BufReader::new(stdout);
-                    for line in reader.lines().map_while(Result::ok) {
-                        log::info!("[Agent] {}", line);
-                    }
-                });
+                std::thread::Builder::new()
+                    .name("rio-stdout-forwarder".to_string())
+                    .spawn(move || {
+                        use std::io::BufRead;
+                        let reader = std::io::BufReader::new(stdout);
+                        for line in reader.lines().map_while(Result::ok) {
+                            log::info!("[Agent] {}", line);
+                        }
+                    })
+                    .map_err(|source| RuntimeError::ProcessThreadSpawn {
+                        stream: "stdout",
+                        source,
+                    })
+                    .inspect_err(|_| self.cleanup_failed_start(&mut child))?;
             }
             if let Some(stderr) = child.stderr.take() {
-                std::thread::spawn(move || {
-                    use std::io::BufRead;
-                    let reader = std::io::BufReader::new(stderr);
-                    for line in reader.lines().map_while(Result::ok) {
-                        log::warn!("[Agent:err] {}", line);
-                    }
-                });
+                std::thread::Builder::new()
+                    .name("rio-stderr-forwarder".to_string())
+                    .spawn(move || {
+                        use std::io::BufRead;
+                        let reader = std::io::BufReader::new(stderr);
+                        for line in reader.lines().map_while(Result::ok) {
+                            log::warn!("[Agent:err] {}", line);
+                        }
+                    })
+                    .map_err(|source| RuntimeError::ProcessThreadSpawn {
+                        stream: "stderr",
+                        source,
+                    })
+                    .inspect_err(|_| self.cleanup_failed_start(&mut child))?;
             }
         }
 
         {
-            let mut process = self
-                .agent_process
-                .lock()
-                .map_err(|_| "Agent process lock poisoned".to_string())?;
+            let mut process = match self.agent_process.lock() {
+                Ok(process) => process,
+                Err(_) => {
+                    self.cleanup_failed_start(&mut child);
+                    return Err(RuntimeError::ProcessLockPoisoned("agent process"));
+                }
+            };
             *process = Some(ManagedProcess {
                 child,
                 started_at: Instant::now(),
@@ -266,36 +353,27 @@ impl ProcessManager {
         }
 
         {
-            let mut state = self
-                .agent_state
-                .lock()
-                .map_err(|_| "Agent state lock poisoned".to_string())?;
+            let mut state = self.agent_state.lock().map_err(|_| {
+                self.cleanup_failed_managed_start();
+                RuntimeError::ProcessLockPoisoned("agent state")
+            })?;
             *state = ProcessState::Running;
         }
 
-        println!("Started rio with PID {} (assigned to job)", pid);
+        log::info!(
+            "[Supervisor] Started rio with PID {} (assigned to job)",
+            pid
+        );
         Ok(())
     }
 
-    pub fn stop_agent(&self) -> Result<(), String> {
-        let mut process = self
-            .agent_process
-            .lock()
-            .map_err(|_| "Agent process lock poisoned".to_string())?;
-
-        if let Some(mut managed) = process.take() {
-            {
-                let mut state = self
-                    .agent_state
-                    .lock()
-                    .map_err(|_| "Agent state lock poisoned".to_string())?;
-                *state = ProcessState::Stopping;
-            }
+    pub fn stop_agent(&self) -> Result<(), RuntimeError> {
+        if let Some(mut managed) = self.take_managed_process_for_cleanup() {
+            self.set_cleanup_state(ProcessState::Stopping);
 
             #[cfg(unix)]
             {
-                let pg = self.process_group.lock().ok().and_then(|mut pg| pg.take());
-                if let Some(pgid) = pg {
+                if let Some(pgid) = self.take_process_group() {
                     let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
                 }
             }
@@ -303,24 +381,20 @@ impl ProcessManager {
             managed
                 .child
                 .kill()
-                .map_err(|e| format!("Failed to kill agent: {}", e))?;
+                .map_err(|source| RuntimeError::ProcessKill { source })?;
             managed
                 .child
                 .wait()
-                .map_err(|e| format!("Failed to wait for agent: {}", e))?;
+                .map_err(|source| RuntimeError::ProcessWait { source })?;
 
-            let mut state = self
-                .agent_state
-                .lock()
-                .map_err(|_| "Agent state lock poisoned".to_string())?;
-            *state = ProcessState::Stopped;
-            println!("Stopped rio");
+            self.set_cleanup_state(ProcessState::Stopped);
+            log::info!("[Supervisor] Stopped rio");
         }
 
         Ok(())
     }
 
-    pub async fn restart_agent(&self) -> Result<(), String> {
+    pub async fn restart_agent(&self) -> Result<(), RuntimeError> {
         self.stop_agent()?;
         sleep(Duration::from_millis(500)).await;
         self.start_agent()
@@ -362,10 +436,8 @@ impl Drop for ProcessManager {
 
         #[cfg(unix)]
         {
-            if let Ok(mut pg) = self.process_group.lock() {
-                if let Some(pgid) = pg.take() {
-                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
-                }
+            if let Some(pgid) = self.take_process_group() {
+                let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
             }
         }
     }
@@ -374,7 +446,36 @@ impl Drop for ProcessManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::panic::{self, AssertUnwindSafe};
     use std::path::PathBuf;
+
+    #[cfg(windows)]
+    fn spawn_long_running_child() -> Child {
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 300",
+            ])
+            .spawn()
+            .expect("Failed to spawn PowerShell sleep process")
+    }
+
+    #[cfg(unix)]
+    fn spawn_long_running_child() -> Child {
+        unsafe {
+            Command::new("bash")
+                .args(["-c", "sleep 300"])
+                .pre_exec(|| {
+                    setpgid(Pid::from_raw(0), Pid::from_raw(0))
+                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                    Ok(())
+                })
+                .spawn()
+                .expect("Failed to spawn bash sleep process")
+        }
+    }
 
     #[test]
     fn test_process_state_enum() {
@@ -504,5 +605,190 @@ mod tests {
             "Process group leader {} should be dead after Drop",
             pgid
         );
+    }
+
+    #[test]
+    fn test_cleanup_failed_managed_start_recovers_poisoned_locks() {
+        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+
+        #[cfg(unix)]
+        let pid = {
+            let child = spawn_long_running_child();
+            let pid = child.id();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut process = manager.agent_process.lock().unwrap();
+                *process = Some(ManagedProcess {
+                    child,
+                    started_at: Instant::now(),
+                });
+                panic!("poison agent process");
+            }));
+            pid
+        };
+
+        #[cfg(windows)]
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let child = spawn_long_running_child();
+            let mut process = manager.agent_process.lock().unwrap();
+            *process = Some(ManagedProcess {
+                child,
+                started_at: Instant::now(),
+            });
+            panic!("poison agent process");
+        }));
+
+        #[cfg(unix)]
+        manager
+            .assign_to_job(pid)
+            .expect("assign_to_job should succeed");
+
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut state = manager.agent_state.lock().unwrap();
+            *state = ProcessState::Starting;
+            panic!("poison agent state");
+        }));
+
+        manager.cleanup_failed_managed_start();
+
+        let state = manager
+            .agent_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(state, ProcessState::Stopped);
+
+        let leftover_process = {
+            let mut process = manager
+                .agent_process
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match process.take() {
+                Some(mut managed) => {
+                    let _ = managed.child.kill();
+                    let _ = managed.child.wait();
+                    true
+                }
+                None => false,
+            }
+        };
+        assert!(
+            !leftover_process,
+            "cleanup_failed_managed_start should clear managed child even after poison"
+        );
+
+        #[cfg(unix)]
+        {
+            let leftover_process_group = {
+                let mut process_group = manager
+                    .process_group
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let leftover = process_group.is_some();
+                if let Some(pgid) = process_group.take() {
+                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+                }
+                leftover
+            };
+            assert!(
+                !leftover_process_group,
+                "cleanup_failed_managed_start should clear process group even after poison"
+            );
+        }
+    }
+
+    #[test]
+    fn test_start_agent_spawn_failure_resets_state_and_status() {
+        let missing_workspace =
+            std::env::temp_dir().join(format!("kiki-runtime-missing-rio-{}", uuid::Uuid::new_v4()));
+        let manager = ProcessManager::new(missing_workspace).unwrap();
+
+        let error = manager
+            .start_agent()
+            .expect_err("missing rio workspace should fail to spawn");
+        assert!(matches!(error, RuntimeError::ProcessSpawn { .. }));
+
+        let status = manager.get_status();
+        assert_eq!(status[0].state, ProcessState::Stopped);
+        assert!(status[0].pid.is_none());
+    }
+
+    #[test]
+    fn test_stop_agent_recovers_poisoned_cleanup_locks() {
+        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+
+        #[cfg(unix)]
+        let pid = {
+            let child = spawn_long_running_child();
+            let pid = child.id();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut process = manager.agent_process.lock().unwrap();
+                *process = Some(ManagedProcess {
+                    child,
+                    started_at: Instant::now(),
+                });
+                panic!("poison agent process");
+            }));
+            pid
+        };
+
+        #[cfg(windows)]
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let child = spawn_long_running_child();
+            let mut process = manager.agent_process.lock().unwrap();
+            *process = Some(ManagedProcess {
+                child,
+                started_at: Instant::now(),
+            });
+            panic!("poison agent process");
+        }));
+
+        #[cfg(unix)]
+        manager
+            .assign_to_job(pid)
+            .expect("assign_to_job should succeed");
+
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut state = manager.agent_state.lock().unwrap();
+            *state = ProcessState::Running;
+            panic!("poison agent state");
+        }));
+
+        manager
+            .stop_agent()
+            .expect("stop_agent should recover poisoned cleanup locks");
+
+        let state = manager
+            .agent_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(state, ProcessState::Stopped);
+
+        let leftover_process = {
+            let process = manager
+                .agent_process
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            process.is_some()
+        };
+        assert!(
+            !leftover_process,
+            "stop_agent should clear managed child even after poison"
+        );
+
+        #[cfg(unix)]
+        {
+            let leftover_process_group = {
+                let process_group = manager
+                    .process_group
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                process_group.is_some()
+            };
+            assert!(
+                !leftover_process_group,
+                "stop_agent should clear process group even after poison"
+            );
+        }
     }
 }

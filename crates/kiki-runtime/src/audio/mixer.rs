@@ -4,9 +4,10 @@ use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 use std::collections::VecDeque;
-use std::error::Error;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+
+use crate::RuntimeError;
 
 const BUFFER_SAMPLES: usize = 48_000;
 /// Hard ceiling on per-lane buffer length (3 s at 48 kHz).  Prevents
@@ -41,20 +42,26 @@ struct Lane {
 
 #[allow(dead_code)]
 impl AudioMixer {
-    pub fn new(device_name: Option<&str>) -> Result<Self, Box<dyn Error>> {
+    pub fn new(device_name: Option<&str>) -> Result<Self, RuntimeError> {
         let host = cpal::default_host();
         let device = if let Some(name) = device_name {
-            host.output_devices()?
+            host.output_devices()
+                .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?
                 .find(|x| x.description().map(|d| d.name() == name).unwrap_or(false))
-                .ok_or_else(|| format!("Device not found: {name}"))?
+                .ok_or_else(|| RuntimeError::AudioOutputDeviceNotFound(name.to_string()))?
         } else {
             host.default_output_device()
-                .ok_or_else(|| "No default output device found".to_string())?
+                .ok_or(RuntimeError::AudioNoDefaultOutputDevice)?
         };
 
-        let supported_config = device.default_output_config()?;
+        let supported_config = device
+            .default_output_config()
+            .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
         if supported_config.sample_format() != cpal::SampleFormat::F32 {
-            return Err("Default output device does not support f32 samples".into());
+            return Err(RuntimeError::AudioUnsupportedOutputSampleFormat(format!(
+                "{:?}",
+                supported_config.sample_format()
+            )));
         }
 
         let device_sample_rate = supported_config.sample_rate();
@@ -67,30 +74,35 @@ impl AudioMixer {
         let lane_volumes: [Arc<AtomicU32>; 3] =
             std::array::from_fn(|idx| lanes[idx].volume.clone());
 
-        let output_stream = device.build_output_stream(
-            &config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                for frame in data.chunks_mut(channels) {
-                    let mut mixed = 0.0f32;
-                    for lane_idx in 0..3 {
-                        let sample = lane_buffers[lane_idx].lock().pop_front().unwrap_or(0.0);
-                        let volume = f32::from_bits(lane_volumes[lane_idx].load(Ordering::Relaxed));
-                        mixed += sample * volume;
-                    }
+        let output_stream = device
+            .build_output_stream(
+                &config,
+                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    for frame in data.chunks_mut(channels) {
+                        let mut mixed = 0.0f32;
+                        for lane_idx in 0..3 {
+                            let sample = lane_buffers[lane_idx].lock().pop_front().unwrap_or(0.0);
+                            let volume =
+                                f32::from_bits(lane_volumes[lane_idx].load(Ordering::Relaxed));
+                            mixed += sample * volume;
+                        }
 
-                    let mixed = mixed.clamp(-1.0, 1.0);
-                    for ch in frame.iter_mut() {
-                        *ch = mixed;
+                        let mixed = mixed.clamp(-1.0, 1.0);
+                        for ch in frame.iter_mut() {
+                            *ch = mixed;
+                        }
                     }
-                }
-            },
-            move |err| {
-                eprintln!("Audio output stream error: {err}");
-            },
-            None,
-        )?;
+                },
+                move |err| {
+                    log::error!("[audio] output stream error: {err}");
+                },
+                None,
+            )
+            .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
 
-        output_stream.play()?;
+        output_stream
+            .play()
+            .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
 
         Ok(Self {
             lanes,
@@ -108,7 +120,7 @@ impl AudioMixer {
         }
     }
 
-    pub fn write_samples(&self, lane: AudioLane, pcm16: &[u8]) -> Result<(), Box<dyn Error>> {
+    pub fn write_samples(&self, lane: AudioLane, pcm16: &[u8]) -> Result<(), RuntimeError> {
         if pcm16.len() < 2 {
             return Ok(());
         }
@@ -131,7 +143,9 @@ impl AudioMixer {
 
                 while leftover.len() >= chunk_size {
                     let chunk: Vec<f64> = leftover.drain(..chunk_size).collect();
-                    let resampled = resampler.process(&[chunk], None)?;
+                    let resampled = resampler
+                        .process(&[chunk], None)
+                        .map_err(|error| RuntimeError::AudioConfig(error.to_string()))?;
                     if let Some(channel) = resampled.first() {
                         resampled_f32.extend(channel.iter().map(|&s| s as f32));
                     }
@@ -266,7 +280,7 @@ impl AudioMixer {
         }
     }
 
-    fn build_lanes(device_rate: u32) -> Result<[Lane; 3], Box<dyn Error>> {
+    fn build_lanes(device_rate: u32) -> Result<[Lane; 3], RuntimeError> {
         Ok([
             Lane::new_agent(device_rate)?,
             Lane::new_passthrough(),
@@ -276,7 +290,7 @@ impl AudioMixer {
 }
 
 impl Lane {
-    fn new_agent(device_rate: u32) -> Result<Self, Box<dyn Error>> {
+    fn new_agent(device_rate: u32) -> Result<Self, RuntimeError> {
         let params = SincInterpolationParameters {
             sinc_len: 256,
             f_cutoff: 0.95,
@@ -286,13 +300,16 @@ impl Lane {
         };
 
         let resampler = if device_rate != DEFAULT_SOURCE_RATE {
-            Some(SincFixedIn::<f64>::new(
-                device_rate as f64 / DEFAULT_SOURCE_RATE as f64,
-                2.0,
-                params,
-                DEFAULT_PLAYBACK_CHUNK,
-                1,
-            )?)
+            Some(
+                SincFixedIn::<f64>::new(
+                    device_rate as f64 / DEFAULT_SOURCE_RATE as f64,
+                    2.0,
+                    params,
+                    DEFAULT_PLAYBACK_CHUNK,
+                    1,
+                )
+                .map_err(|error| RuntimeError::AudioConfig(error.to_string()))?,
+            )
         } else {
             None
         };
