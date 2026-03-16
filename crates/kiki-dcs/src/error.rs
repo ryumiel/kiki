@@ -20,8 +20,12 @@ pub enum DcsError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("connection failed after {attempts} attempts: {last_error}")]
-    ConnectionFailed { attempts: u8, last_error: String },
+    #[error("connection failed after {attempts} attempts")]
+    ConnectionFailed {
+        attempts: u8,
+        #[source]
+        source: Box<tungstenite::Error>,
+    },
 
     // -- Protocol errors ---------------------------------------------------
 

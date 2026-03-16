@@ -211,9 +211,7 @@ impl AgentClient {
 
         Err(DcsError::ConnectionFailed {
             attempts,
-            last_error: last_error
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "unknown".to_string()),
+            source: Box::new(last_error.expect("at least one attempt must have been made")),
         })
     }
 }

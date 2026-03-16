@@ -67,15 +67,18 @@ impl DcsLuaClient {
             return Err(DcsError::CommandSendFailed);
         }
 
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), response_rx.recv())
-            .await
-            .map_err(|_| DcsError::CommandTimeout)?
-            .ok_or_else(|| DcsError::NoResponse)?;
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), response_rx.recv())
+            .await;
 
+        // Always clean up the pending entry, regardless of success or failure.
         {
             let mut pending = self.pending_commands.write().await;
             pending.remove(&id);
         }
+
+        let response = result
+            .map_err(|_| DcsError::CommandTimeout)?
+            .ok_or(DcsError::NoResponse)?;
 
         Ok(response)
     }
