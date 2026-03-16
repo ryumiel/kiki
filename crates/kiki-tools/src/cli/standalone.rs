@@ -162,10 +162,16 @@ fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>,
         return Ok(None);
     }
 
-    let content = fs::read_to_string(&settings_path)
-        .map_err(|source| CliError::io("failed to read settings.json", &settings_path, source))?;
-    let json: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|source| CliError::json("failed to parse settings.json", &settings_path, source))?;
+    let content = fs::read_to_string(&settings_path).map_err(|source| CliError::SettingsRead {
+        path: settings_path.clone(),
+        source,
+    })?;
+    let json: serde_json::Value = serde_json::from_str(&content).map_err(|source| {
+        CliError::SettingsParse {
+            path: settings_path.clone(),
+            source,
+        }
+    })?;
 
     let (section, field) = dot_key_to_json_path(dot_key)?;
     let value = json.get(section).and_then(|s| s.get(field));
@@ -181,10 +187,14 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
     let settings_path = paths.settings_file();
 
     let mut json: serde_json::Value = if settings_path.exists() {
-        let content = fs::read_to_string(&settings_path)
-            .map_err(|source| CliError::io("failed to read settings.json", &settings_path, source))?;
-        serde_json::from_str(&content)
-            .map_err(|source| CliError::json("failed to parse settings.json", &settings_path, source))?
+        let content = fs::read_to_string(&settings_path).map_err(|source| CliError::SettingsRead {
+            path: settings_path.clone(),
+            source,
+        })?;
+        serde_json::from_str(&content).map_err(|source| CliError::SettingsParse {
+            path: settings_path.clone(),
+            source,
+        })?
     } else {
         serde_json::json!({
             "version": 2,
@@ -236,10 +246,16 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
         }
     }
 
-    let content = serde_json::to_string_pretty(&json)
-        .map_err(|source| CliError::json("failed to serialize settings.json", &settings_path, source))?;
-    fs::write(&settings_path, content)
-        .map_err(|source| CliError::io("failed to write settings.json", &settings_path, source))?;
+    let content = serde_json::to_string_pretty(&json).map_err(|source| {
+        CliError::SettingsSerialize {
+            path: settings_path.clone(),
+            source,
+        }
+    })?;
+    fs::write(&settings_path, content).map_err(|source| CliError::SettingsWrite {
+        path: settings_path,
+        source,
+    })?;
 
     Ok(())
 }
@@ -361,10 +377,16 @@ pub async fn run_trace(
         }
     }
 
-    let json = serde_json::to_string_pretty(&messages)
-        .map_err(|source| CliError::json("failed to serialize trace output", &out, source))?;
-    fs::write(&out, json)
-        .map_err(|source| CliError::io("failed to write trace output", &out, source))?;
+    let json = serde_json::to_string_pretty(&messages).map_err(|source| {
+        CliError::TraceSerialize {
+            path: out.clone(),
+            source,
+        }
+    })?;
+    fs::write(&out, json).map_err(|source| CliError::TraceWrite {
+        path: out.clone(),
+        source,
+    })?;
 
     println!(
         "[Trace] Wrote {} packets to {}",
