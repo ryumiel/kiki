@@ -1,3 +1,4 @@
+use crate::BackupError;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -17,28 +18,30 @@ pub struct BackupMetadata {
 }
 
 /// Saves metadata to {dir}/backup_meta.json
-pub fn save_metadata(dir: &Path, metadata: &BackupMetadata) -> Result<(), String> {
+pub fn save_metadata(dir: &Path, metadata: &BackupMetadata) -> Result<(), BackupError> {
+    let path = dir.join("backup_meta.json");
     let json = serde_json::to_string_pretty(metadata)
-        .map_err(|e| format!("Failed to serialize metadata: {}", e))?;
+        .map_err(|e| BackupError::json("failed to serialize metadata", &path, e))?;
 
     if !dir.exists() {
         fs::create_dir_all(dir)
-            .map_err(|e| format!("Failed to create directory {:?}: {}", dir, e))?;
+            .map_err(|e| BackupError::io("failed to create backup directory", dir, e))?;
     }
 
-    let path = dir.join("backup_meta.json");
-    fs::write(&path, json).map_err(|e| format!("Failed to write metadata to {:?}: {}", path, e))?;
+    fs::write(&path, json)
+        .map_err(|e| BackupError::io("failed to write backup metadata", &path, e))?;
 
     Ok(())
 }
 
 /// Loads metadata from {dir}/backup_meta.json
-pub fn load_metadata(dir: &Path) -> Result<BackupMetadata, String> {
+pub fn load_metadata(dir: &Path) -> Result<BackupMetadata, BackupError> {
     let path = dir.join("backup_meta.json");
     let contents = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read metadata from {:?}: {}", path, e))?;
+        .map_err(|e| BackupError::io("failed to read backup metadata", &path, e))?;
 
-    serde_json::from_str(&contents).map_err(|e| format!("Failed to parse metadata: {}", e))
+    serde_json::from_str(&contents)
+        .map_err(|e| BackupError::json("failed to parse backup metadata", &path, e))
 }
 
 /// Walks through all subdirectories in backup_root and collects successfully loaded metadata.
@@ -154,7 +157,7 @@ mod tests {
     fn test_load_metadata_missing() {
         let tmp = setup_test_dir("missing");
         let result = load_metadata(&tmp);
-        assert!(result.is_err());
+        assert!(matches!(result, Err(BackupError::Io { .. })));
         let _ = fs::remove_dir_all(tmp);
     }
 }

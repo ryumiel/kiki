@@ -1,3 +1,4 @@
+use crate::BackupError;
 use serde::Deserialize;
 use std::fs;
 use std::path::Path;
@@ -17,12 +18,12 @@ struct AutoUpdateCfg {
 }
 
 /// Parses the DCS autoupdate.cfg file to extract version and branch information.
-pub fn parse_autoupdate_cfg(path: &Path) -> Result<DcsVersionInfo, String> {
+pub fn parse_autoupdate_cfg(path: &Path) -> Result<DcsVersionInfo, BackupError> {
     let content = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read autoupdate.cfg at {:?}: {}", path, e))?;
+        .map_err(|e| BackupError::io("failed to read autoupdate.cfg", path, e))?;
 
     let cfg: AutoUpdateCfg = serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse autoupdate.cfg: {}", e))?;
+        .map_err(|e| BackupError::json("failed to parse autoupdate.cfg", path, e))?;
 
     let full_version = format!("{}_{}", cfg.version, cfg.branch);
 
@@ -34,7 +35,7 @@ pub fn parse_autoupdate_cfg(path: &Path) -> Result<DcsVersionInfo, String> {
 }
 
 /// Helper to find and parse autoupdate.cfg starting from the DCS root directory.
-pub fn get_dcs_version(dcs_root: &Path) -> Result<DcsVersionInfo, String> {
+pub fn get_dcs_version(dcs_root: &Path) -> Result<DcsVersionInfo, BackupError> {
     let cfg_path = dcs_root.join("autoupdate.cfg");
     parse_autoupdate_cfg(&cfg_path)
 }
@@ -62,8 +63,7 @@ mod tests {
     fn test_missing_file() {
         let path = Path::new("non_existent_file.cfg");
         let result = parse_autoupdate_cfg(path);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Failed to read"));
+        assert!(matches!(result, Err(BackupError::Io { .. })));
     }
 
     #[test]
@@ -74,8 +74,7 @@ mod tests {
         let result = parse_autoupdate_cfg(path);
         let _ = fs::remove_file(path);
 
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Failed to parse"));
+        assert!(matches!(result, Err(BackupError::Json { .. })));
     }
 
     #[test]
@@ -86,7 +85,6 @@ mod tests {
         let result = parse_autoupdate_cfg(path);
         let _ = fs::remove_file(path);
 
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("missing field `branch`"));
+        assert!(matches!(result, Err(BackupError::Json { .. })));
     }
 }

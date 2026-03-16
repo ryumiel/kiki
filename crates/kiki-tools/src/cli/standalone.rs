@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket as TokioUdpSocket;
 
+use kiki_tools::error::CliError;
 use super::http_client::CoreClient;
 
 #[derive(Subcommand, Debug)]
@@ -50,11 +51,11 @@ pub fn run_doctor() {
     }
 }
 
-pub fn run_config(action: ConfigAction) -> Result<(), String> {
-    let paths = AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+pub fn run_config(action: ConfigAction) -> Result<(), CliError> {
+    let paths = AppPaths::resolve().map_err(|source| CliError::AppPathsResolve { source })?;
     paths
         .ensure_dirs()
-        .map_err(|e| format!("Failed to create app directories: {}", e))?;
+        .map_err(|source| CliError::AppDirsEnsure { source })?;
 
     match action {
         ConfigAction::Get { key } => config_get(&paths, &key),
@@ -63,15 +64,22 @@ pub fn run_config(action: ConfigAction) -> Result<(), String> {
     }
 }
 
-fn config_get(paths: &AppPaths, key: &str) -> Result<(), String> {
-    let config_key = find_key(key).ok_or_else(|| format!("Unknown key: {}", key))?;
+fn config_get(paths: &AppPaths, key: &str) -> Result<(), CliError> {
+    let config_key = find_key(key).ok_or_else(|| CliError::UnknownConfigKey {
+        key: key.to_string(),
+    })?;
 
     let value = match config_key.file {
         ConfigFile::Env => {
-            let env_var = dot_key_to_env_var(key)
-                .ok_or_else(|| format!("No env var mapping for key: {}", key))?;
-            dotenv::get_env_value(&paths.env_file(), env_var)
-                .map_err(|e| format!("Failed to read .env: {}", e))?
+            let env_var = dot_key_to_env_var(key).ok_or_else(|| CliError::MissingEnvMapping {
+                key: key.to_string(),
+            })?;
+            let env_path = paths.env_file();
+            dotenv::get_env_value(&env_path, env_var)
+                .map_err(|source| CliError::EnvRead {
+                    path: env_path,
+                    source,
+                })?
         }
         ConfigFile::Settings => settings_get_value(paths, key)?,
     };
@@ -86,17 +94,23 @@ fn config_get(paths: &AppPaths, key: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn config_set(paths: &AppPaths, key: &str, value: &str) -> Result<(), String> {
-    find_key(key).ok_or_else(|| format!("Unknown key: {}", key))?;
-    validate_value(key, value).map_err(|e| e.to_string())?;
+fn config_set(paths: &AppPaths, key: &str, value: &str) -> Result<(), CliError> {
+    let config_key = find_key(key).ok_or_else(|| CliError::UnknownConfigKey {
+        key: key.to_string(),
+    })?;
+    validate_value(key, value)?;
 
-    let config_key = find_key(key).unwrap();
     match config_key.file {
         ConfigFile::Env => {
-            let env_var = dot_key_to_env_var(key)
-                .ok_or_else(|| format!("No env var mapping for key: {}", key))?;
-            dotenv::set_env_value(&paths.env_file(), env_var, value)
-                .map_err(|e| format!("Failed to write .env: {}", e))?;
+            let env_var = dot_key_to_env_var(key).ok_or_else(|| CliError::MissingEnvMapping {
+                key: key.to_string(),
+            })?;
+            let env_path = paths.env_file();
+            dotenv::set_env_value(&env_path, env_var, value)
+                .map_err(|source| CliError::EnvWrite {
+                    path: env_path,
+                    source,
+                })?;
         }
         ConfigFile::Settings => {
             settings_set_value(paths, key, value)?;
@@ -107,7 +121,7 @@ fn config_set(paths: &AppPaths, key: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn config_list(paths: &AppPaths) -> Result<(), String> {
+fn config_list(paths: &AppPaths) -> Result<(), CliError> {
     println!("{:<30} {:<8} {:<12} Value", "Key", "Type", "File");
     println!("{}", "-".repeat(80));
 
@@ -142,16 +156,16 @@ fn config_list(paths: &AppPaths) -> Result<(), String> {
     Ok(())
 }
 
-fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>, String> {
+fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>, CliError> {
     let settings_path = paths.settings_file();
     if !settings_path.exists() {
         return Ok(None);
     }
 
     let content = fs::read_to_string(&settings_path)
-        .map_err(|e| format!("Failed to read settings.json: {}", e))?;
+        .map_err(|source| CliError::io("failed to read settings.json", &settings_path, source))?;
     let json: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse settings.json: {}", e))?;
+        .map_err(|source| CliError::json("failed to parse settings.json", &settings_path, source))?;
 
     let (section, field) = dot_key_to_json_path(dot_key)?;
     let value = json.get(section).and_then(|s| s.get(field));
@@ -163,14 +177,14 @@ fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>,
     }
 }
 
-fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<(), String> {
+fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<(), CliError> {
     let settings_path = paths.settings_file();
 
     let mut json: serde_json::Value = if settings_path.exists() {
         let content = fs::read_to_string(&settings_path)
-            .map_err(|e| format!("Failed to read settings.json: {}", e))?;
+            .map_err(|source| CliError::io("failed to read settings.json", &settings_path, source))?;
         serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse settings.json: {}", e))?
+            .map_err(|source| CliError::json("failed to parse settings.json", &settings_path, source))?
     } else {
         serde_json::json!({
             "version": 2,
@@ -184,17 +198,23 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
     };
 
     let (section, field) = dot_key_to_json_path(dot_key)?;
-    let config_key = find_key(dot_key).unwrap();
+    let config_key = find_key(dot_key).ok_or_else(|| CliError::UnknownConfigKey {
+        key: dot_key.to_string(),
+    })?;
 
     let json_value = match config_key.value_type {
         kiki_core::config_registry::ConfigType::Float => {
-            serde_json::Value::from(value.parse::<f64>().unwrap())
+            serde_json::Value::from(value.parse::<f64>().map_err(|_| {
+                CliError::invalid_argument(format!("invalid float value '{value}' for {dot_key}"))
+            })?)
         }
         kiki_core::config_registry::ConfigType::Bool => {
             serde_json::Value::Bool(value.to_lowercase() == "true")
         }
         kiki_core::config_registry::ConfigType::Int => {
-            serde_json::Value::from(value.parse::<i64>().unwrap())
+            serde_json::Value::from(value.parse::<i64>().map_err(|_| {
+                CliError::invalid_argument(format!("invalid integer value '{value}' for {dot_key}"))
+            })?)
         }
         kiki_core::config_registry::ConfigType::String => {
             serde_json::Value::String(value.to_string())
@@ -211,14 +231,14 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
     }
 
     let content = serde_json::to_string_pretty(&json)
-        .map_err(|e| format!("Failed to serialize settings.json: {}", e))?;
+        .map_err(|source| CliError::json("failed to serialize settings.json", &settings_path, source))?;
     fs::write(&settings_path, content)
-        .map_err(|e| format!("Failed to write settings.json: {}", e))?;
+        .map_err(|source| CliError::io("failed to write settings.json", &settings_path, source))?;
 
     Ok(())
 }
 
-fn dot_key_to_json_path(dot_key: &str) -> Result<(&str, &str), String> {
+fn dot_key_to_json_path(dot_key: &str) -> Result<(&str, &str), CliError> {
     match dot_key {
         "audio.input-device" => Ok(("audio", "input_device")),
         "audio.output-device" => Ok(("audio", "output_device")),
@@ -234,7 +254,9 @@ fn dot_key_to_json_path(dot_key: &str) -> Result<(&str, &str), String> {
         "services.start-on-boot" => Ok(("services", "start_on_boot")),
         "xai.voice" => Ok(("xai", "voice")),
         "speech.vosk-model-path" => Ok(("speech", "vosk_model_path")),
-        _ => Err(format!("No settings.json mapping for key: {}", dot_key)),
+        _ => Err(CliError::MissingSettingsMapping {
+            key: dot_key.to_string(),
+        }),
     }
 }
 
@@ -242,19 +264,24 @@ pub async fn run_trace(
     out: PathBuf,
     start: bool,
     duration_secs: Option<u64>,
-) -> Result<(), String> {
+) -> Result<(), CliError> {
     if !start {
-        return Err("trace requires --start".to_string());
+        return Err(CliError::TraceRequiresStart);
     }
 
-    let socket = TokioUdpSocket::bind("0.0.0.0:5010")
+    let bind_addr = "0.0.0.0:5010".to_string();
+    let socket = TokioUdpSocket::bind(&bind_addr)
         .await
-        .map_err(|e| format!("bind failed: {}", e))?;
+        .map_err(|source| CliError::io("failed to bind DCS-BIOS trace socket", PathBuf::from(&bind_addr).as_path(), source))?;
 
     let multicast = Ipv4Addr::new(239, 255, 50, 10);
     socket
         .join_multicast_v4(multicast, Ipv4Addr::UNSPECIFIED)
-        .map_err(|e| format!("join multicast failed: {}", e))?;
+        .map_err(|source| CliError::io(
+            "failed to join DCS-BIOS multicast group",
+            PathBuf::from("239.255.50.10:5010").as_path(),
+            source,
+        ))?;
 
     println!("[Trace] Listening on 239.255.50.10:5010");
 
@@ -280,7 +307,11 @@ pub async fn run_trace(
                             packet_count += 1;
                         }
                         Err(e) => {
-                            return Err(format!("receive error: {}", e));
+                            return Err(CliError::io(
+                                "failed to receive DCS-BIOS trace packet",
+                                PathBuf::from(&bind_addr).as_path(),
+                                e,
+                            ));
                         }
                     }
                 }
@@ -308,7 +339,11 @@ pub async fn run_trace(
                             packet_count += 1;
                         }
                         Err(e) => {
-                            return Err(format!("receive error: {}", e));
+                            return Err(CliError::io(
+                                "failed to receive DCS-BIOS trace packet",
+                                PathBuf::from(&bind_addr).as_path(),
+                                e,
+                            ));
                         }
                     }
                 }
@@ -320,8 +355,10 @@ pub async fn run_trace(
         }
     }
 
-    let json = serde_json::to_string_pretty(&messages).map_err(|e| e.to_string())?;
-    fs::write(&out, json).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(&messages)
+        .map_err(|source| CliError::json("failed to serialize trace output", &out, source))?;
+    fs::write(&out, json)
+        .map_err(|source| CliError::io("failed to write trace output", &out, source))?;
 
     println!(
         "[Trace] Wrote {} packets to {}",
@@ -331,12 +368,14 @@ pub async fn run_trace(
     Ok(())
 }
 
-pub fn run_replay(file: PathBuf) -> Result<(), String> {
-    let mut harness = ReplayHarness::from_json_file(&file).map_err(|e| e.to_string())?;
+pub fn run_replay(file: PathBuf) -> Result<(), CliError> {
+    let mut harness = ReplayHarness::from_json_file(&file)?;
     let total = harness.message_count();
     println!("[Replay] Loaded {} messages", total);
 
-    let first = harness.step().ok_or("No messages")?;
+    let first = harness
+        .step()
+        .ok_or_else(|| CliError::invalid_argument("no messages"))?;
     println!("[Replay] First: {}", first.describe());
 
     let remaining = harness.step_all();

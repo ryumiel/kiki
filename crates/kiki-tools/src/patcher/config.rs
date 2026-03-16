@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::error::PatcherError;
+
 #[derive(Debug, Clone)]
 pub struct DcsInstallation {
     pub root: PathBuf,
@@ -53,19 +55,20 @@ impl PatcherConfig {
             .join("Files")
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), PatcherError> {
         if !self.dcs.root.exists() {
-            return Err(format!("DCS root not found: {:?}", self.dcs.root));
+            return Err(PatcherError::MissingDcsRoot {
+                path: self.dcs.root.clone(),
+            });
         }
         if !self.dcs.saved_games.exists() {
-            return Err(format!("Saved Games not found: {:?}", self.dcs.saved_games));
+            return Err(PatcherError::MissingSavedGames {
+                path: self.dcs.saved_games.clone(),
+            });
         }
         let vaicom_files = self.vaicom_files_path();
         if !vaicom_files.exists() {
-            return Err(format!(
-                "VAICOM source files not found: {:?}\nClone VAICOM-Community repo first.",
-                vaicom_files
-            ));
+            return Err(PatcherError::MissingVaicomFiles { path: vaicom_files });
         }
         Ok(())
     }

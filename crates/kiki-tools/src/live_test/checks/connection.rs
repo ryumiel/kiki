@@ -1,6 +1,7 @@
 use crate::live_test::results::CheckResult;
 use crate::vaicom::protocol::{StateChunk, VaicomCommand};
 use crate::vaicom::VAICOM_DEFAULT_PORT;
+use crate::LiveTestError;
 use std::net::UdpSocket;
 use std::time::Duration;
 
@@ -24,21 +25,22 @@ impl Default for ConnectionCheck {
 
 impl ConnectionCheck {
     /// Send a RequestUpdate command to VAICOM to trigger state broadcast
-    fn send_request_update(&self) -> Result<(), String> {
-        let cmd_socket = UdpSocket::bind("0.0.0.0:0")
-            .map_err(|e| format!("Failed to bind command socket: {}", e))?;
+    fn send_request_update(&self) -> Result<(), LiveTestError> {
+        let bind_addr = "0.0.0.0:0";
+        let cmd_socket =
+            UdpSocket::bind(bind_addr).map_err(|e| LiveTestError::udp_bind(bind_addr, e))?;
 
         let cmd = VaicomCommand::RequestUpdate {
             client: "KIKI".to_string(),
             debug: false,
         };
         let json = serde_json::to_vec(&cmd)
-            .map_err(|e| format!("Failed to serialize RequestUpdate: {}", e))?;
+            .map_err(|e| LiveTestError::JsonSerialize { action: "RequestUpdate", source: e })?;
 
         let target = format!("127.0.0.1:{}", self.command_port);
         cmd_socket
             .send_to(&json, &target)
-            .map_err(|e| format!("Failed to send RequestUpdate to {}: {}", target, e))?;
+            .map_err(|e| LiveTestError::udp_send(target, e))?;
 
         Ok(())
     }

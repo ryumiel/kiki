@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+use crate::LiveTestError;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LiveTestExpectations {
     pub metadata: ExpectationsMetadata,
@@ -30,25 +32,26 @@ pub struct ExpectationsLoader;
 
 impl ExpectationsLoader {
     #[cfg(feature = "scenario-yaml")]
-    pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<LiveTestExpectations, String> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("Failed to read expectations file: {}", e))?;
+    pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<LiveTestExpectations, LiveTestError> {
+        let path_ref = path.as_ref();
+        let content = std::fs::read_to_string(path_ref)
+            .map_err(|e| LiveTestError::expectations_read(path_ref, e))?;
         Self::load_from_str(&content)
     }
 
     #[cfg(feature = "scenario-yaml")]
-    pub fn load_from_str(yaml: &str) -> Result<LiveTestExpectations, String> {
-        serde_yaml::from_str(yaml).map_err(|e| format!("Failed to parse expectations YAML: {}", e))
+    pub fn load_from_str(yaml: &str) -> Result<LiveTestExpectations, LiveTestError> {
+        serde_yaml::from_str(yaml).map_err(LiveTestError::ExpectationsParse)
     }
 
     #[cfg(not(feature = "scenario-yaml"))]
-    pub fn load_from_file<P: AsRef<Path>>(_path: P) -> Result<LiveTestExpectations, String> {
-        Err("scenario-yaml feature not enabled".to_string())
+    pub fn load_from_file<P: AsRef<Path>>(_path: P) -> Result<LiveTestExpectations, LiveTestError> {
+        Err(LiveTestError::ScenarioYamlDisabled)
     }
 
     #[cfg(not(feature = "scenario-yaml"))]
-    pub fn load_from_str(_yaml: &str) -> Result<LiveTestExpectations, String> {
-        Err("scenario-yaml feature not enabled".to_string())
+    pub fn load_from_str(_yaml: &str) -> Result<LiveTestExpectations, LiveTestError> {
+        Err(LiveTestError::ScenarioYamlDisabled)
     }
 }
 
@@ -123,9 +126,6 @@ command_tests:
     fn test_load_expectations_disabled() {
         let yaml = "any: yaml";
         let result = ExpectationsLoader::load_from_str(yaml);
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .contains("scenario-yaml feature not enabled"));
+        assert!(matches!(result, Err(LiveTestError::ScenarioYamlDisabled)));
     }
 }

@@ -3,6 +3,8 @@
 use std::io::Read;
 use std::time::Duration;
 
+use kiki_tools::HttpClientError;
+
 /// HTTP client for the Core REST API.
 ///
 /// Wraps [`ureq::Agent`] with convenience methods for JSON GET/POST
@@ -33,18 +35,14 @@ impl CoreClient {
     }
 
     /// GET a JSON response from the given path.
-    pub fn get_json(&self, path: &str) -> Result<serde_json::Value, String> {
-        let url = format!("{}{}", self.base_url(), path);
-        let mut resp = self
+    pub fn get_json(&self, path: &str) -> Result<serde_json::Value, HttpClientError> {
+        let target = format!("{}{}", self.base_url(), path);
+        let resp = self
             .agent
-            .get(&url)
+            .get(&target)
             .call()
-            .map_err(|e| format!("HTTP GET {} failed: {}", path, e))?;
-        let json: serde_json::Value = resp
-            .body_mut()
-            .read_json()
-            .map_err(|e| format!("Failed to parse JSON from {}: {}", path, e))?;
-        Ok(json)
+            .map_err(|e| HttpClientError::request("GET", target.clone(), e))?;
+        read_json_body(resp, target)
     }
 
     /// GET a JSON response with query parameters.
@@ -52,27 +50,23 @@ impl CoreClient {
         &self,
         path: &str,
         params: &[(&str, &str)],
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, HttpClientError> {
         let query: String = params
             .iter()
             .map(|(k, v)| format!("{}={}", k, v))
             .collect::<Vec<_>>()
             .join("&");
-        let url = if query.is_empty() {
+        let target = if query.is_empty() {
             format!("{}{}", self.base_url(), path)
         } else {
             format!("{}{}?{}", self.base_url(), path, query)
         };
-        let mut resp = self
+        let resp = self
             .agent
-            .get(&url)
+            .get(&target)
             .call()
-            .map_err(|e| format!("HTTP GET {}?{} failed: {}", path, query, e))?;
-        let json: serde_json::Value = resp
-            .body_mut()
-            .read_json()
-            .map_err(|e| format!("Failed to parse JSON: {}", e))?;
-        Ok(json)
+            .map_err(|e| HttpClientError::request("GET", target.clone(), e))?;
+        read_json_body(resp, target)
     }
 
     /// POST a JSON body and return the JSON response.
@@ -80,18 +74,14 @@ impl CoreClient {
         &self,
         path: &str,
         body: &serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        let url = format!("{}{}", self.base_url(), path);
-        let mut resp = self
+    ) -> Result<serde_json::Value, HttpClientError> {
+        let target = format!("{}{}", self.base_url(), path);
+        let resp = self
             .agent
-            .post(&url)
+            .post(&target)
             .send_json(body)
-            .map_err(|e| format!("HTTP POST {} failed: {}", path, e))?;
-        let json: serde_json::Value = resp
-            .body_mut()
-            .read_json()
-            .map_err(|e| format!("Failed to parse JSON from {}: {}", path, e))?;
-        Ok(json)
+            .map_err(|e| HttpClientError::request("POST", target.clone(), e))?;
+        read_json_body(resp, target)
     }
 
     /// Check whether the Core server is reachable.
@@ -104,17 +94,29 @@ impl CoreClient {
     /// Returns a boxed reader that yields SSE events. The caller is
     /// responsible for reading and parsing the event stream.
     ///
-    pub fn get_sse(&self, path: &str) -> Result<Box<dyn Read + Send + Sync>, String> {
-        let url = format!("{}{}", self.base_url(), path);
+    pub fn get_sse(&self, path: &str) -> Result<Box<dyn Read + Send + Sync>, HttpClientError> {
+        let target = format!("{}{}", self.base_url(), path);
         let config = ureq::Agent::config_builder().timeout_global(None).build();
         let streaming_agent: ureq::Agent = config.into();
         let resp = streaming_agent
-            .get(&url)
+            .get(&target)
             .header("Accept", "text/event-stream")
             .call()
-            .map_err(|e| format!("SSE connection to {} failed: {}", path, e))?;
+            .map_err(|e| HttpClientError::request("GET", target, e))?;
         Ok(Box::new(resp.into_body().into_reader()))
     }
+}
+
+fn read_json_body(
+    response: ureq::http::Response<ureq::Body>,
+    path: String,
+) -> Result<serde_json::Value, HttpClientError> {
+    let mut reader = response.into_body().into_reader();
+    let mut body = String::new();
+    reader
+        .read_to_string(&mut body)
+        .map_err(|e| HttpClientError::body_read(path.clone(), e))?;
+    serde_json::from_str(&body).map_err(|e| HttpClientError::json(path, e))
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ use crate::vaicom::client::VaicomClient;
 use crate::vaicom::intents::INTENT_TO_VAICOM;
 use crate::vaicom::protocol::RadioEvent;
 use crate::vaicom::VAICOM_EVENTS_PORT;
+use crate::LiveTestError;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -186,18 +187,13 @@ impl CommandCheck {
     }
 
     /// Wait for events on the events port
-    fn wait_for_event(&self, recipient: &Option<String>) -> Result<Vec<RadioEvent>, String> {
+    fn wait_for_event(&self, recipient: &Option<String>) -> Result<Vec<RadioEvent>, LiveTestError> {
         let addr = format!("0.0.0.0:{}", self.config.events_port);
-        let socket = UdpSocket::bind(&addr).map_err(|e| {
-            format!(
-                "Failed to bind to events port {}: {}",
-                self.config.events_port, e
-            )
-        })?;
+        let socket = UdpSocket::bind(&addr).map_err(|e| LiveTestError::udp_bind(addr.clone(), e))?;
 
         socket
             .set_read_timeout(Some(Duration::from_millis(100)))
-            .map_err(|e| format!("Failed to set socket timeout: {}", e))?;
+            .map_err(|e| LiveTestError::udp_config(addr.clone(), e))?;
 
         let mut events = Vec::new();
         let mut buf = [0u8; 65535];
@@ -248,7 +244,7 @@ impl CommandCheck {
                     continue;
                 }
                 Err(e) => {
-                    return Err(format!("Error receiving event: {}", e));
+                    return Err(LiveTestError::udp_receive(addr.clone(), e));
                 }
             }
         }

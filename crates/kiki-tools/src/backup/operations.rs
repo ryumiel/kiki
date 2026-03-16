@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+use crate::BackupError;
 use super::metadata::load_metadata;
 use super::version::get_dcs_version;
 use super::wsl::{is_wsl, windows_to_wsl_path};
@@ -57,7 +58,11 @@ pub fn detect_backup_state(scripts_dir: &Path) -> BackupState {
 /// Copies files from `source` to `target`, skipping .lua.bak and .dcs-backups paths.
 /// If `lua_only` is true, only copies .lua files (for module backups that skip textures/binaries).
 /// Returns (file_count, total_size_bytes).
-fn copy_dir_recursive(source: &Path, target: &Path, lua_only: bool) -> Result<(usize, u64), String> {
+fn copy_dir_recursive(
+    source: &Path,
+    target: &Path,
+    lua_only: bool,
+) -> Result<(usize, u64), BackupError> {
     let mut file_count = 0;
     let mut total_size = 0u64;
 
@@ -68,7 +73,7 @@ fn copy_dir_recursive(source: &Path, target: &Path, lua_only: bool) -> Result<(u
             !e.path().to_string_lossy().contains(".dcs-backups")
         })
     {
-        let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
+        let entry = entry.map_err(|e| BackupError::walk_dir(source, e))?;
         let path = entry.path();
 
         // Skip .lua.bak files
@@ -100,15 +105,16 @@ fn copy_dir_recursive(source: &Path, target: &Path, lua_only: bool) -> Result<(u
 
         let rel_path = path
             .strip_prefix(source)
-            .map_err(|e| format!("Failed to compute relative path: {}", e))?;
+            .map_err(|e| BackupError::strip_prefix(path, source, e))?;
         let target_path = target.join(rel_path);
 
         if let Some(parent) = target_path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create directory {:?}: {}", parent, e))?;
+                .map_err(|e| BackupError::io("failed to create backup directory", parent, e))?;
         }
 
-        fs::copy(path, &target_path).map_err(|e| format!("Failed to copy {:?}: {}", path, e))?;
+        fs::copy(path, &target_path)
+            .map_err(|e| BackupError::io("failed to copy backup file", &target_path, e))?;
 
         file_count += 1;
         if let Ok(metadata) = entry.metadata() {
@@ -129,30 +135,35 @@ fn copy_dir_recursive(source: &Path, target: &Path, lua_only: bool) -> Result<(u
 ///    - .lua.bak files
 ///    - Paths containing .dcs-backups/ (prevents nested backups)
 /// 5. Returns statistics about the backup
-pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
+pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, BackupError> {
     // 1. Check/create lockfile
     let lockfile = config.backup_dir.join(".lock");
     if lockfile.exists() {
-        return Err("Another backup operation is in progress".to_string());
+        return Err(BackupError::ConcurrentOperation);
     }
 
     fs::create_dir_all(&config.backup_dir)
-        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+        .map_err(|e| BackupError::io("failed to create backup directory", &config.backup_dir, e))?;
 
     // Create lockfile (use Drop guard for cleanup)
-    fs::write(&lockfile, "locked").map_err(|e| format!("Failed to create lockfile: {}", e))?;
+    fs::write(&lockfile, "locked")
+        .map_err(|e| BackupError::io("failed to create backup lockfile", &lockfile, e))?;
     let _lock_guard = LockGuard::new(lockfile.clone());
 
     // 2. Get DCS version for directory naming
     let dcs_root = if is_wsl() {
         // Convert Windows path to WSL path if needed
-        windows_to_wsl_path(config.dcs_root.to_str().ok_or("Invalid DCS root path")?)
+        windows_to_wsl_path(
+            config
+                .dcs_root
+                .to_str()
+                .ok_or_else(|| BackupError::invalid_path_encoding(&config.dcs_root))?,
+        )
     } else {
         config.dcs_root.clone()
     };
 
-    let version_info =
-        get_dcs_version(&dcs_root).map_err(|e| format!("Failed to detect DCS version: {}", e))?;
+    let version_info = get_dcs_version(&dcs_root)?;
 
     // Determine state if auto
     let state = match config.state {
@@ -178,7 +189,8 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
             "Skipping: backup already exists at {:?}",
             target_dir
         );
-        let meta = super::metadata::load_metadata(target_dir.parent().unwrap())
+        let backup_path = target_dir_parent(&target_dir)?;
+        let meta = super::metadata::load_metadata(backup_path)
             .unwrap_or_else(|_| super::metadata::BackupMetadata {
                 version: version_info.version,
                 branch: version_info.branch,
@@ -192,12 +204,12 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
         return Ok(BackupResult {
             file_count: meta.file_count,
             total_size_bytes: meta.total_size_bytes,
-            backup_path: target_dir.parent().unwrap().to_path_buf(),
+            backup_path: backup_path.to_path_buf(),
         });
     }
 
     fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+        .map_err(|e| BackupError::io("failed to create backup directory", &target_dir, e))?;
 
     // 4. Copy files recursively
     let source_scripts = dcs_root.join("Scripts");
@@ -214,13 +226,13 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
         source_type: "dcs-scripts".to_string(),
     };
 
-    super::metadata::save_metadata(target_dir.parent().unwrap(), &metadata)
-        .map_err(|e| format!("Failed to save backup metadata: {}", e))?;
+    let backup_path = target_dir_parent(&target_dir)?;
+    super::metadata::save_metadata(backup_path, &metadata)?;
 
     Ok(BackupResult {
         file_count,
         total_size_bytes: total_size,
-        backup_path: target_dir.parent().unwrap().to_path_buf(),
+        backup_path: backup_path.to_path_buf(),
     })
 }
 
@@ -228,33 +240,38 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String> {
 ///
 /// Unlike DCS Scripts, there is no original/patched distinction — these are always
 /// user-space scripts, so we use state "snapshot".
-pub fn backup_saved_games(config: &BackupConfig) -> Result<BackupResult, String> {
+pub fn backup_saved_games(config: &BackupConfig) -> Result<BackupResult, BackupError> {
     let lockfile = config.backup_dir.join(".lock");
     if lockfile.exists() {
-        return Err("Another backup operation is in progress".to_string());
+        return Err(BackupError::ConcurrentOperation);
     }
 
     fs::create_dir_all(&config.backup_dir)
-        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+        .map_err(|e| BackupError::io("failed to create backup directory", &config.backup_dir, e))?;
 
-    fs::write(&lockfile, "locked").map_err(|e| format!("Failed to create lockfile: {}", e))?;
+    fs::write(&lockfile, "locked")
+        .map_err(|e| BackupError::io("failed to create backup lockfile", &lockfile, e))?;
     let _lock_guard = LockGuard::new(lockfile.clone());
 
     let dcs_root = if is_wsl() {
-        windows_to_wsl_path(config.dcs_root.to_str().ok_or("Invalid DCS root path")?)
+        windows_to_wsl_path(
+            config
+                .dcs_root
+                .to_str()
+                .ok_or_else(|| BackupError::invalid_path_encoding(&config.dcs_root))?,
+        )
     } else {
         config.dcs_root.clone()
     };
 
-    let version_info =
-        get_dcs_version(&dcs_root).map_err(|e| format!("Failed to detect DCS version: {}", e))?;
+    let version_info = get_dcs_version(&dcs_root)?;
 
     let source = config.saved_games.join("Scripts");
     if !source.exists() {
-        return Err(format!(
-            "Saved Games Scripts directory not found: {:?}",
-            source
-        ));
+        return Err(BackupError::MissingPath {
+            kind: "Saved Games Scripts directory",
+            path: source,
+        });
     }
 
     let target_dir = config
@@ -268,7 +285,8 @@ pub fn backup_saved_games(config: &BackupConfig) -> Result<BackupResult, String>
             "Skipping: backup already exists at {:?}",
             target_dir
         );
-        let meta = super::metadata::load_metadata(target_dir.parent().unwrap())
+        let backup_path = target_dir_parent(&target_dir)?;
+        let meta = super::metadata::load_metadata(backup_path)
             .unwrap_or_else(|_| super::metadata::BackupMetadata {
                 version: version_info.version.clone(),
                 branch: version_info.branch.clone(),
@@ -282,12 +300,12 @@ pub fn backup_saved_games(config: &BackupConfig) -> Result<BackupResult, String>
         return Ok(BackupResult {
             file_count: meta.file_count,
             total_size_bytes: meta.total_size_bytes,
-            backup_path: target_dir.parent().unwrap().to_path_buf(),
+            backup_path: backup_path.to_path_buf(),
         });
     }
 
     fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+        .map_err(|e| BackupError::io("failed to create backup directory", &target_dir, e))?;
 
     let (file_count, total_size) = copy_dir_recursive(&source, &target_dir, false)?;
 
@@ -302,13 +320,13 @@ pub fn backup_saved_games(config: &BackupConfig) -> Result<BackupResult, String>
         source_type: "saved-games".to_string(),
     };
 
-    super::metadata::save_metadata(target_dir.parent().unwrap(), &metadata)
-        .map_err(|e| format!("Failed to save backup metadata: {}", e))?;
+    let backup_path = target_dir_parent(&target_dir)?;
+    super::metadata::save_metadata(backup_path, &metadata)?;
 
     Ok(BackupResult {
         file_count,
         total_size_bytes: total_size,
-        backup_path: target_dir.parent().unwrap().to_path_buf(),
+        backup_path: backup_path.to_path_buf(),
     })
 }
 
@@ -318,33 +336,38 @@ pub fn backup_saved_games(config: &BackupConfig) -> Result<BackupResult, String>
 /// radio configs, and input mappings. Only `.lua` files are backed up — textures,
 /// models, and DLLs are skipped since we only need the Lua sources for bindings,
 /// mocking, and migration tracking.
-pub fn backup_f14_module(config: &BackupConfig) -> Result<BackupResult, String> {
+pub fn backup_f14_module(config: &BackupConfig) -> Result<BackupResult, BackupError> {
     let lockfile = config.backup_dir.join(".lock");
     if lockfile.exists() {
-        return Err("Another backup operation is in progress".to_string());
+        return Err(BackupError::ConcurrentOperation);
     }
 
     fs::create_dir_all(&config.backup_dir)
-        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+        .map_err(|e| BackupError::io("failed to create backup directory", &config.backup_dir, e))?;
 
-    fs::write(&lockfile, "locked").map_err(|e| format!("Failed to create lockfile: {}", e))?;
+    fs::write(&lockfile, "locked")
+        .map_err(|e| BackupError::io("failed to create backup lockfile", &lockfile, e))?;
     let _lock_guard = LockGuard::new(lockfile.clone());
 
     let dcs_root = if is_wsl() {
-        windows_to_wsl_path(config.dcs_root.to_str().ok_or("Invalid DCS root path")?)
+        windows_to_wsl_path(
+            config
+                .dcs_root
+                .to_str()
+                .ok_or_else(|| BackupError::invalid_path_encoding(&config.dcs_root))?,
+        )
     } else {
         config.dcs_root.clone()
     };
 
-    let version_info =
-        get_dcs_version(&dcs_root).map_err(|e| format!("Failed to detect DCS version: {}", e))?;
+    let version_info = get_dcs_version(&dcs_root)?;
 
     let source = dcs_root.join("Mods").join("aircraft").join("F14");
     if !source.exists() {
-        return Err(format!(
-            "F-14 module directory not found: {:?}",
-            source
-        ));
+        return Err(BackupError::MissingPath {
+            kind: "F-14 module directory",
+            path: source.clone(),
+        });
     }
 
     let target_dir = config
@@ -376,7 +399,7 @@ pub fn backup_f14_module(config: &BackupConfig) -> Result<BackupResult, String> 
     }
 
     fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("Failed to create backup directory: {}", e))?;
+        .map_err(|e| BackupError::io("failed to create backup directory", &target_dir, e))?;
 
     let (file_count, total_size) = copy_dir_recursive(&source, &target_dir, true)?;
 
@@ -391,8 +414,7 @@ pub fn backup_f14_module(config: &BackupConfig) -> Result<BackupResult, String> 
         source_type: "f14-module".to_string(),
     };
 
-    super::metadata::save_metadata(&target_dir, &metadata)
-        .map_err(|e| format!("Failed to save backup metadata: {}", e))?;
+    super::metadata::save_metadata(&target_dir, &metadata)?;
 
     Ok(BackupResult {
         file_count,
@@ -410,29 +432,24 @@ pub struct RestoreResult {
 pub fn restore_scripts(
     backup_path: &Path,
     target_dcs_root: &Path,
-) -> Result<RestoreResult, String> {
+) -> Result<RestoreResult, BackupError> {
     if is_dcs_running() {
-        return Err("DCS is running. Close DCS before restoring scripts.".to_string());
+        return Err(BackupError::DcsRunning);
     }
 
     if !backup_path.exists() {
-        return Err(format!("Backup not found: {:?}", backup_path));
+        return Err(BackupError::backup_not_found(backup_path));
     }
 
-    let metadata_result = load_metadata(backup_path);
-    if metadata_result.is_err() {
-        return Err(format!(
-            "Invalid backup (missing or corrupted metadata): {:?}",
-            backup_path
-        ));
-    }
+    load_metadata(backup_path)
+        .map_err(|_| BackupError::invalid_backup_metadata(backup_path))?;
 
     let scripts_source = backup_path.join("Scripts");
     if !scripts_source.exists() {
-        return Err(format!(
-            "Backup Scripts directory not found: {:?}",
-            scripts_source
-        ));
+        return Err(BackupError::MissingPath {
+            kind: "backup Scripts directory",
+            path: scripts_source.clone(),
+        });
     }
 
     let scripts_target = target_dcs_root.join("Scripts");
@@ -443,7 +460,7 @@ pub fn restore_scripts(
         .join(".dcs-restore-safety");
     if scripts_target.exists() {
         fs::create_dir_all(&safety_backup_dir)
-            .map_err(|e| format!("Failed to create safety backup directory: {}", e))?;
+            .map_err(|e| BackupError::io("failed to create safety backup directory", &safety_backup_dir, e))?;
 
         let safety_backup_path = safety_backup_dir.join(format!(
             "pre-restore-{}",
@@ -459,7 +476,10 @@ pub fn restore_scripts(
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().is_file())
         {
-            let rel_path = entry.path().strip_prefix(&scripts_target).unwrap();
+            let rel_path = match entry.path().strip_prefix(&scripts_target) {
+                Ok(rel_path) => rel_path,
+                Err(_) => continue,
+            };
             let safety_target = safety_backup_path.join(rel_path);
             if let Some(parent) = safety_target.parent() {
                 fs::create_dir_all(parent).ok();
@@ -478,22 +498,16 @@ pub fn restore_scripts(
         let rel_path = entry
             .path()
             .strip_prefix(&scripts_source)
-            .map_err(|e| format!("Failed to compute relative path: {}", e))?;
+            .map_err(|e| BackupError::strip_prefix(entry.path(), &scripts_source, e))?;
         let target_path = scripts_target.join(rel_path);
 
         if let Some(parent) = target_path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create directory {:?}: {}", parent, e))?;
+                .map_err(|e| BackupError::io("failed to create restore directory", parent, e))?;
         }
 
-        fs::copy(entry.path(), &target_path).map_err(|e| {
-            format!(
-                "Failed to restore {:?} to {:?}: {}",
-                entry.path(),
-                target_path,
-                e
-            )
-        })?;
+        fs::copy(entry.path(), &target_path)
+            .map_err(|e| BackupError::io("failed to restore backup file", &target_path, e))?;
 
         file_count += 1;
     }
@@ -519,6 +533,10 @@ impl Drop for LockGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
+}
+
+fn target_dir_parent(path: &Path) -> Result<&Path, BackupError> {
+    path.parent().ok_or_else(|| BackupError::missing_parent(path))
 }
 
 #[cfg(test)]

@@ -7,29 +7,30 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kiki_core::intents::catalog::{IntentCatalog, IntentEntry};
 use serde_json::json;
 
-use crate::http_client::CoreClient;
+use kiki_tools::error::{CliError, HttpClientError};
+use super::http_client::CoreClient;
 
-fn connection_error(client: &CoreClient, inner: &str) -> String {
+fn connection_error(client: &CoreClient, err: HttpClientError) -> CliError {
+    let inner = err.to_string();
     if inner.contains("Connection refused")
         || inner.contains("connect")
         || inner.contains("timed out")
     {
-        format!(
-            "Cannot connect to Core at {} - is it running?",
-            client.base_url()
-        )
+        CliError::CoreUnavailable {
+            base_url: client.base_url(),
+        }
     } else {
-        inner.to_string()
+        err.into()
     }
 }
 
-fn fetch_state(client: &CoreClient) -> Result<serde_json::Value, String> {
+fn fetch_state(client: &CoreClient) -> Result<serde_json::Value, CliError> {
     client
         .get_json("/v1/state")
-        .map_err(|e| connection_error(client, &e))
+        .map_err(|err| connection_error(client, err))
 }
 
-pub fn run_status(client: &CoreClient, raw_json: bool) -> Result<(), String> {
+pub fn run_status(client: &CoreClient, raw_json: bool) -> Result<(), CliError> {
     let json = fetch_state(client)?;
 
     if raw_json {
@@ -287,7 +288,7 @@ pub fn run_recipients(
     client: &CoreClient,
     category: Option<&str>,
     raw_json: bool,
-) -> Result<(), String> {
+) -> Result<(), CliError> {
     let state = fetch_state(client)?;
     let recipients = match state["comms"]["recipients"].as_object() {
         Some(r) => r,
@@ -366,8 +367,8 @@ pub fn run_intents(
     client: &CoreClient,
     recipient: Option<&str>,
     raw_json: bool,
-) -> Result<(), String> {
-    let catalog = IntentCatalog::load_default().map_err(|e| e.to_string())?;
+) -> Result<(), CliError> {
+    let catalog = IntentCatalog::load_default()?;
 
     let filter_category: Option<String> = match recipient {
         Some(name) => {
@@ -465,7 +466,7 @@ fn group_intents_by_category<'a>(
     map
 }
 
-pub fn run_radio(client: &CoreClient, raw_json: bool) -> Result<(), String> {
+pub fn run_radio(client: &CoreClient, raw_json: bool) -> Result<(), CliError> {
     let state = fetch_state(client)?;
 
     let comms_radios = state["comms"]["radios"].as_array();
@@ -536,13 +537,12 @@ pub fn run_send(
     client: &CoreClient,
     intent_id: &str,
     recipient: Option<&str>,
-) -> Result<(), String> {
-    let catalog = IntentCatalog::load_default().map_err(|e| e.to_string())?;
+) -> Result<(), CliError> {
+    let catalog = IntentCatalog::load_default()?;
     if catalog.find_by_id(intent_id).is_none() {
-        return Err(format!(
-            "Unknown intent '{}'. Run 'intents' to see available IDs.",
-            intent_id
-        ));
+        return Err(CliError::UnknownIntent {
+            intent_id: intent_id.to_string(),
+        });
     }
 
     let mut payload = serde_json::Map::new();
@@ -561,7 +561,7 @@ pub fn run_send(
 
     let response = client
         .post_json("/v1/command", &request)
-        .map_err(|e| connection_error(client, &e))?;
+        .map_err(|err| connection_error(client, err))?;
 
     let executed = response["executed"].as_bool().unwrap_or(false);
     let blocked = response["blockedReason"].as_str();
@@ -582,11 +582,11 @@ pub fn run_send(
     Ok(())
 }
 
-pub fn run_transcript(client: &CoreClient, category: &str, raw_json: bool) -> Result<(), String> {
+pub fn run_transcript(client: &CoreClient, category: &str, raw_json: bool) -> Result<(), CliError> {
     let category_param = normalize_transcript_category(category);
     let json = client
         .get_json_with_query("/v1/transcripts", &[("category", category_param)])
-        .map_err(|e| connection_error(client, &e))?;
+        .map_err(|err| connection_error(client, err))?;
 
     if raw_json {
         println!(
@@ -632,10 +632,10 @@ pub fn run_transcript(client: &CoreClient, category: &str, raw_json: bool) -> Re
     Ok(())
 }
 
-pub fn run_briefing(client: &CoreClient, raw_json: bool) -> Result<(), String> {
+pub fn run_briefing(client: &CoreClient, raw_json: bool) -> Result<(), CliError> {
     let json = client
         .get_json("/v1/briefing")
-        .map_err(|e| connection_error(client, &e))?;
+        .map_err(|err| connection_error(client, err))?;
 
     if raw_json {
         println!(
@@ -677,17 +677,17 @@ pub fn run_briefing(client: &CoreClient, raw_json: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run_monitor(client: &CoreClient) -> Result<(), String> {
+pub fn run_monitor(client: &CoreClient) -> Result<(), CliError> {
     let reader = client
         .get_sse("/v1/stream?subscribe=telemetry")
-        .map_err(|e| connection_error(client, &e))?;
+        .map_err(|err| connection_error(client, err))?;
 
     let running = Arc::new(AtomicBool::new(true));
     let r = running.clone();
     ctrlc::set_handler(move || {
         r.store(false, Ordering::SeqCst);
     })
-    .map_err(|e| format!("Failed to set signal handler: {}", e))?;
+    .map_err(CliError::SignalHandler)?;
 
     println!(
         "Streaming telemetry from {} (Ctrl+C to stop)",
