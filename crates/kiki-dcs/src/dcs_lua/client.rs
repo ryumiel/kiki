@@ -7,6 +7,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 
 use super::protocol::{DcsCommand, DcsEvent, DcsResponse, IncomingMessage};
 use super::DCS_LUA_DEFAULT_PORT;
+use crate::error::DcsError;
 
 pub struct DcsLuaClient {
     port: u16,
@@ -34,13 +35,13 @@ impl DcsLuaClient {
         self.active_writer.read().await.is_some()
     }
 
-    pub async fn send_command(&self, command: DcsCommand) -> Result<DcsResponse, String> {
+    pub async fn send_command(&self, command: DcsCommand) -> Result<DcsResponse, DcsError> {
         // Clone sender and drop lock before any .await
         let write_tx = {
             let guard = self.active_writer.read().await;
             match guard.as_ref() {
                 Some(tx) => tx.clone(),
-                None => return Err("Not connected".to_string()),
+                None => return Err(DcsError::NotConnected),
             }
         };
 
@@ -59,22 +60,25 @@ impl DcsLuaClient {
             pending.insert(id.clone(), response_tx);
         }
 
-        let json = serde_json::to_string(&command).map_err(|e| e.to_string())?;
+        let json = serde_json::to_string(&command)?;
         if write_tx.send(json).await.is_err() {
             let mut pending = self.pending_commands.write().await;
             pending.remove(&id);
-            return Err("Failed to send command".to_string());
+            return Err(DcsError::CommandSendFailed);
         }
 
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), response_rx.recv())
-            .await
-            .map_err(|_| "Command timeout".to_string())?
-            .ok_or_else(|| "No response received".to_string())?;
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), response_rx.recv())
+            .await;
 
+        // Always clean up the pending entry, regardless of success or failure.
         {
             let mut pending = self.pending_commands.write().await;
             pending.remove(&id);
         }
+
+        let response = result
+            .map_err(|_| DcsError::CommandTimeout)?
+            .ok_or(DcsError::NoResponse)?;
 
         Ok(response)
     }
@@ -83,7 +87,7 @@ impl DcsLuaClient {
         &mut self,
         mut shutdown: broadcast::Receiver<()>,
         mut command_rx: mpsc::Receiver<DcsCommand>,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<(), DcsError> {
         let addr = format!("127.0.0.1:{}", self.port);
         println!("[DCS-Lua] Client will connect to {}", addr);
 
@@ -244,7 +248,6 @@ mod tests {
             })
             .await;
 
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), "Not connected");
+        assert!(matches!(result.unwrap_err(), DcsError::NotConnected));
     }
 }

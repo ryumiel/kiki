@@ -9,7 +9,7 @@ pub struct StateEmitter {
 }
 
 impl StateEmitter {
-    pub async fn new(target_port: u16) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn new(target_port: u16) -> Result<Self, crate::error::DcsError> {
         let socket = UdpSocket::bind("0.0.0.0:0").await?;
         let target = format!("127.0.0.1:{}", target_port);
         Ok(Self { socket, target })
@@ -18,7 +18,7 @@ impl StateEmitter {
     pub async fn emit_frame(
         &self,
         scenario: &Scenario,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<(), crate::error::DcsError> {
         for cid in 1..=12 {
             let chunk = self.build_chunk(cid, scenario);
             let json = serde_json::to_vec(&chunk)?;

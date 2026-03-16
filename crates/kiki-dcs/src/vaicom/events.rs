@@ -1,3 +1,4 @@
+use crate::error::DcsError;
 use crate::vaicom::protocol::RadioEvent;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::Sender;
@@ -12,7 +13,7 @@ impl VaicomEventListener {
         Self { port, sender }
     }
 
-    pub async fn run(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn run(&self) -> Result<(), DcsError> {
         let addr = format!("0.0.0.0:{}", self.port);
         let socket = UdpSocket::bind(&addr).await?;
 

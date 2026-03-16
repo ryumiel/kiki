@@ -15,14 +15,14 @@ pub struct CommandReceiver {
 
 impl CommandReceiver {
     /// Starts the command receiver on 127.0.0.1:33491.
-    pub async fn start() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn start() -> Result<Self, crate::error::DcsError> {
         Self::start_on_port(VAICOM_DEFAULT_PORT).await
     }
 
     /// Starts the command receiver on a specific port. Use port 0 for ephemeral port.
     pub async fn start_on_port(
         port: u16,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Self, crate::error::DcsError> {
         let commands = Arc::new(Mutex::new(Vec::new()));
         let shutdown_notify = Arc::new(Notify::new());
 

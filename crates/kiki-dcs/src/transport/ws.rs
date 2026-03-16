@@ -13,6 +13,8 @@ use kiki_core::contracts::{
 };
 use kiki_core::intents::CallabilityEntry;
 
+use crate::error::DcsError;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEnvelope {
@@ -95,7 +97,7 @@ impl AgentClient {
         })
     }
 
-    pub fn open_session(&self) -> Result<AgentSession, Box<dyn std::error::Error>> {
+    pub fn open_session(&self) -> Result<AgentSession, DcsError> {
         let socket = self.open_socket()?;
         Ok(AgentSession {
             socket,
@@ -107,11 +109,11 @@ impl AgentClient {
         &self,
         intent: &str,
         context_id: &str,
-    ) -> Result<(ToolResponse, LatencyReport), Box<dyn std::error::Error>> {
+    ) -> Result<(ToolResponse, LatencyReport), DcsError> {
         let mut session = self.open_session()?;
         let request = self.build_tool_request(intent, context_id);
         if let Err(errors) = self.validator.validate_request_struct(&request) {
-            return Err(format!("Tool request schema errors: {}", errors.join(", ")).into());
+            return Err(DcsError::SchemaValidation { errors });
         }
 
         let start = Instant::now();
@@ -121,9 +123,7 @@ impl AgentClient {
         match response {
             AgentEnvelope::ToolResponse { payload } => {
                 if let Err(errors) = session.validator.validate_response_struct(&payload) {
-                    return Err(
-                        format!("Tool response schema errors: {}", errors.join(", ")).into(),
-                    );
+                    return Err(DcsError::SchemaValidation { errors });
                 }
                 let report = LatencyReport {
                     intent: intent.to_string(),
@@ -138,7 +138,9 @@ impl AgentClient {
                 );
                 Ok((payload, report))
             }
-            _ => Err("Unexpected tool response".into()),
+            _ => Err(DcsError::UnexpectedMessage {
+                expected: "tool_response",
+            }),
         }
     }
 
@@ -155,7 +157,7 @@ impl AgentClient {
 
     fn open_socket(
         &self,
-    ) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, Box<dyn std::error::Error>> {
+    ) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, DcsError> {
         let mut socket = self.connect_with_retry(3)?;
         let server_handshake = read_envelope(&mut socket)?;
 
@@ -166,13 +168,17 @@ impl AgentClient {
                 capability_stream_v1: _,
             } => {
                 if version != CONTRACT_VERSION {
-                    return Err("Agent version mismatch".into());
+                    return Err(DcsError::HandshakeVersionMismatch);
                 }
                 if role != "agent" {
-                    return Err("Unexpected agent role".into());
+                    return Err(DcsError::HandshakeRoleMismatch);
                 }
             }
-            _ => return Err("Expected handshake from agent".into()),
+            _ => {
+                return Err(DcsError::UnexpectedMessage {
+                    expected: "handshake",
+                })
+            }
         }
 
         let handshake = AgentEnvelope::Handshake {
@@ -188,7 +194,7 @@ impl AgentClient {
     fn connect_with_retry(
         &self,
         attempts: u8,
-    ) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, Box<dyn std::error::Error>> {
+    ) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, DcsError> {
         let mut last_error = None;
 
         for attempt in 0..attempts {
@@ -203,16 +209,23 @@ impl AgentClient {
             }
         }
 
-        Err(format!(
-            "Failed to connect after {} attempts: {:?}",
-            attempts, last_error
-        )
-        .into())
+        match last_error {
+            Some(err) => Err(DcsError::ConnectionFailed {
+                attempts,
+                source: Box::new(err),
+            }),
+            None => Err(DcsError::ConnectionFailed {
+                attempts: 0,
+                source: Box::new(tungstenite::Error::Io(std::io::Error::other(
+                    "no connection attempts made",
+                ))),
+            }),
+        }
     }
 }
 
 impl AgentSession {
-    pub fn send_transcript(&mut self, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn send_transcript(&mut self, text: &str) -> Result<(), DcsError> {
         let payload = AgentEnvelope::Transcript {
             text: Some(text.to_string()),
             speaker: None,
@@ -221,44 +234,50 @@ impl AgentSession {
         self.send_envelope(payload)
     }
 
-    pub fn receive_tool_request(&mut self) -> Result<ToolRequest, Box<dyn std::error::Error>> {
+    pub fn receive_tool_request(&mut self) -> Result<ToolRequest, DcsError> {
         match self.read_envelope()? {
             AgentEnvelope::ToolRequest { payload } => {
                 if let Err(errors) = self.validator.validate_request_struct(&payload) {
-                    return Err(format!("Tool request schema errors: {}", errors.join(", ")).into());
+                    return Err(DcsError::SchemaValidation { errors });
                 }
                 Ok(payload)
             }
-            _ => Err("Expected tool request".into()),
+            _ => Err(DcsError::UnexpectedMessage {
+                expected: "tool_request",
+            }),
         }
     }
 
     pub fn send_tool_response(
         &mut self,
         response: ToolResponse,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), DcsError> {
         if let Err(errors) = self.validator.validate_response_struct(&response) {
-            return Err(format!("Tool response schema errors: {}", errors.join(", ")).into());
+            return Err(DcsError::SchemaValidation { errors });
         }
         self.send_envelope(AgentEnvelope::ToolResponse { payload: response })
     }
 
-    fn send_envelope(&mut self, envelope: AgentEnvelope) -> Result<(), Box<dyn std::error::Error>> {
+    fn send_envelope(&mut self, envelope: AgentEnvelope) -> Result<(), DcsError> {
         write_envelope(&mut self.socket, &envelope)
     }
 
-    fn read_envelope(&mut self) -> Result<AgentEnvelope, Box<dyn std::error::Error>> {
+    fn read_envelope(&mut self) -> Result<AgentEnvelope, DcsError> {
         read_envelope(&mut self.socket)
     }
 }
 
 fn read_envelope(
     socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
-) -> Result<AgentEnvelope, Box<dyn std::error::Error>> {
+) -> Result<AgentEnvelope, DcsError> {
     let message = socket.read()?;
     let text = match message {
         Message::Text(text) => text,
-        _ => return Err("Unexpected websocket message".into()),
+        _ => {
+            return Err(DcsError::UnexpectedMessage {
+                expected: "text message",
+            })
+        }
     };
 
     Ok(serde_json::from_str(&text)?)
@@ -267,7 +286,7 @@ fn read_envelope(
 fn write_envelope(
     socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
     envelope: &AgentEnvelope,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), DcsError> {
     let payload = serde_json::to_string(envelope)?;
     socket.send(Message::Text(payload))?;
     Ok(())

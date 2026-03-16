@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use crate::error::DcsError;
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::Sender;
@@ -166,7 +167,7 @@ impl VaicomStateListener {
         self
     }
 
-    pub async fn run(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn run(&self) -> Result<(), DcsError> {
         let addr = format!("127.0.0.1:{}", self.port);
         let socket = UdpSocket::bind(&addr).await?;
         let mut buffer = [0u8; 65535];
