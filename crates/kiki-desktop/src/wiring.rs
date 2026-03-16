@@ -225,7 +225,7 @@ mod tests {
         let _ = shutdown_tx.send(());
         let join_result = tokio::time::timeout(Duration::from_millis(250), handle).await;
         assert!(
-            join_result.is_ok(),
+            matches!(join_result, Ok(Ok(()))),
             "Heartbeat task should stop after shutdown signal"
         );
         drop(shutdown_rx_dummy);
