@@ -114,6 +114,9 @@ pub enum RuntimeError {
 
     #[error("agent audio send failed: {0}")]
     AgentAudio(String),
+
+    #[error("agent audio sender requires an active Tokio runtime")]
+    MissingTokioRuntime,
 }
 
 /// Narrow control-flow error for bridge streaming state.

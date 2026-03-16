@@ -11,6 +11,7 @@
 use futures_util::{SinkExt, StreamExt};
 use kiki_dcs::transport::binary_audio::{encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE};
 use kiki_speech::FallbackContext;
+use tokio::runtime::Handle;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -64,7 +65,9 @@ impl AgentAudioSender {
             context
         );
 
-        tokio::spawn(async move {
+        let handle = Handle::try_current().map_err(|_| RuntimeError::MissingTokioRuntime)?;
+
+        handle.spawn(async move {
             if let Err(e) = send_audio_task(&url, audio_24k, &context).await {
                 log::warn!(
                     "[AgentAudio] Failed to send audio to Agent Service: {e} ({})",
@@ -211,6 +214,18 @@ mod tests {
         assert_eq!(parsed["type"], "fallback_audio");
         assert_eq!(parsed["session_id"], "test-session-42");
         assert_eq!(parsed["recipient_class"], "Tanker");
+    }
+
+    #[test]
+    fn test_send_audio_without_runtime_returns_error() {
+        let sender = AgentAudioSender::new("ws://127.0.0.1:1".to_string());
+        let ctx = FallbackContext {
+            session_id: "no-runtime".to_string(),
+            recipient_class: RecipientClass::ATC,
+        };
+
+        let result = sender.send_audio_for_recognition(vec![], ctx);
+        assert!(matches!(result, Err(RuntimeError::MissingTokioRuntime)));
     }
 
     #[tokio::test]
