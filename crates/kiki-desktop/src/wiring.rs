@@ -223,12 +223,10 @@ mod tests {
         assert!(result.is_ok(), "Heartbeat should emit at least once");
 
         let _ = shutdown_tx.send(());
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let join_result = tokio::time::timeout(Duration::from_millis(250), handle).await;
         assert!(
-            handle.is_finished() || {
-                let _ = tokio::time::timeout(Duration::from_millis(200), handle).await;
-                true
-            }
+            join_result.is_ok(),
+            "Heartbeat task should stop after shutdown signal"
         );
         drop(shutdown_rx_dummy);
     }
