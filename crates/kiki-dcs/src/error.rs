@@ -12,7 +12,7 @@ pub enum DcsError {
     // -- Transport errors --------------------------------------------------
 
     #[error("WebSocket error: {0}")]
-    WebSocket(Box<tungstenite::Error>),
+    WebSocket(#[source] Box<tungstenite::Error>),
 
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
@@ -34,7 +34,7 @@ pub enum DcsError {
     #[error("unexpected message: expected {expected}")]
     UnexpectedMessage { expected: &'static str },
 
-    #[error("schema validation failed: {errors:?}")]
+    #[error("schema validation failed: {}", errors.join(", "))]
     SchemaValidation { errors: Vec<String> },
 
     // -- DCS-BIOS replay ---------------------------------------------------
