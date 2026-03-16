@@ -798,7 +798,9 @@ impl RuntimeWiring {
                     }
                 }
                 Err(_) => {
-                    println!("[Bridge] Agent Service not running at ws://localhost:8080 — audio bridge will connect on PTT press");
+                    log::info!(
+                        "[Bridge] Agent Service not running at ws://localhost:8080; audio bridge will connect on PTT press"
+                    );
                 }
             }
         });

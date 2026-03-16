@@ -74,6 +74,45 @@ unsafe impl Send for ProcessManager {}
 unsafe impl Sync for ProcessManager {}
 
 impl ProcessManager {
+    fn reset_starting_state(&self) {
+        if let Ok(mut state) = self.agent_state.lock() {
+            *state = ProcessState::Stopped;
+        }
+    }
+
+    fn cleanup_failed_start(&self, child: &mut Child) {
+        #[cfg(unix)]
+        {
+            if let Ok(mut pg) = self.process_group.lock() {
+                if let Some(pgid) = pg.take() {
+                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+                }
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        self.reset_starting_state();
+    }
+
+    fn cleanup_failed_managed_start(&self) {
+        if let Ok(mut process) = self.agent_process.lock() {
+            if let Some(mut managed) = process.take() {
+                self.cleanup_failed_start(&mut managed.child);
+                return;
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            if let Ok(mut pg) = self.process_group.lock() {
+                if let Some(pgid) = pg.take() {
+                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+                }
+            }
+        }
+        self.reset_starting_state();
+    }
+
     pub fn new(workspace_path: PathBuf) -> Result<Self, RuntimeError> {
         #[cfg(windows)]
         let job_handle = unsafe {
@@ -117,10 +156,10 @@ impl ProcessManager {
                     Ok(handle) => handle,
                     Err(error) => {
                         if error.code() == ERROR_ACCESS_DENIED.to_hresult() {
-                            println!(
-                                "Warning: Access denied assigning process {} to job; continuing",
-                                pid
-                            );
+                            log::warn!(
+                            "[Supervisor] Access denied assigning process {} to job; continuing",
+                            pid
+                        );
                             return Ok(());
                         }
 
@@ -135,8 +174,8 @@ impl ProcessManager {
 
             if let Err(error) = assign_result {
                 if error.code() == ERROR_ACCESS_DENIED.to_hresult() {
-                    println!(
-                        "Warning: Access denied assigning process {} to job; continuing",
+                    log::warn!(
+                        "[Supervisor] Access denied assigning process {} to job; continuing",
                         pid
                     );
                     return Ok(());
@@ -201,8 +240,10 @@ impl ProcessManager {
             log::info!("[Supervisor] Agent stdio: piped with forwarding (prod mode)");
         }
 
-        let app_paths = kiki_core::paths::AppPaths::resolve()
-            .map_err(|source| RuntimeError::AppPaths { source })?;
+        let app_paths = kiki_core::paths::AppPaths::resolve().map_err(|source| {
+            self.reset_starting_state();
+            RuntimeError::AppPaths { source }
+        })?;
         cmd.env("KIKI_DATA_DIR", &app_paths.root);
 
         // Inject xAI API key from the shared app-data .env (core-managed secrets)
@@ -229,40 +270,61 @@ impl ProcessManager {
             });
         }
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|source| RuntimeError::ProcessSpawn { source })?;
+        let mut child = cmd.spawn().map_err(|source| {
+            self.reset_starting_state();
+            RuntimeError::ProcessSpawn { source }
+        })?;
 
         let pid = child.id();
-        self.assign_to_job(pid)?;
+        if let Err(error) = self.assign_to_job(pid) {
+            self.cleanup_failed_start(&mut child);
+            return Err(error);
+        }
 
         // Spawn reader threads for piped output (prod mode only)
         if !is_dev {
             if let Some(stdout) = child.stdout.take() {
-                std::thread::spawn(move || {
-                    use std::io::BufRead;
-                    let reader = std::io::BufReader::new(stdout);
-                    for line in reader.lines().map_while(Result::ok) {
-                        log::info!("[Agent] {}", line);
-                    }
-                });
+                std::thread::Builder::new()
+                    .name("rio-stdout-forwarder".to_string())
+                    .spawn(move || {
+                        use std::io::BufRead;
+                        let reader = std::io::BufReader::new(stdout);
+                        for line in reader.lines().map_while(Result::ok) {
+                            log::info!("[Agent] {}", line);
+                        }
+                    })
+                    .map_err(|source| RuntimeError::ProcessThreadSpawn {
+                        stream: "stdout",
+                        source,
+                    })
+                    .inspect_err(|_| self.cleanup_failed_start(&mut child))?;
             }
             if let Some(stderr) = child.stderr.take() {
-                std::thread::spawn(move || {
-                    use std::io::BufRead;
-                    let reader = std::io::BufReader::new(stderr);
-                    for line in reader.lines().map_while(Result::ok) {
-                        log::warn!("[Agent:err] {}", line);
-                    }
-                });
+                std::thread::Builder::new()
+                    .name("rio-stderr-forwarder".to_string())
+                    .spawn(move || {
+                        use std::io::BufRead;
+                        let reader = std::io::BufReader::new(stderr);
+                        for line in reader.lines().map_while(Result::ok) {
+                            log::warn!("[Agent:err] {}", line);
+                        }
+                    })
+                    .map_err(|source| RuntimeError::ProcessThreadSpawn {
+                        stream: "stderr",
+                        source,
+                    })
+                    .inspect_err(|_| self.cleanup_failed_start(&mut child))?;
             }
         }
 
         {
-            let mut process = self
-                .agent_process
-                .lock()
-                .map_err(|_| RuntimeError::ProcessLockPoisoned("agent process"))?;
+            let mut process = match self.agent_process.lock() {
+                Ok(process) => process,
+                Err(_) => {
+                    self.cleanup_failed_start(&mut child);
+                    return Err(RuntimeError::ProcessLockPoisoned("agent process"));
+                }
+            };
             *process = Some(ManagedProcess {
                 child,
                 started_at: Instant::now(),
@@ -270,14 +332,17 @@ impl ProcessManager {
         }
 
         {
-            let mut state = self
-                .agent_state
-                .lock()
-                .map_err(|_| RuntimeError::ProcessLockPoisoned("agent state"))?;
+            let mut state = self.agent_state.lock().map_err(|_| {
+                self.cleanup_failed_managed_start();
+                RuntimeError::ProcessLockPoisoned("agent state")
+            })?;
             *state = ProcessState::Running;
         }
 
-        println!("Started rio with PID {} (assigned to job)", pid);
+        log::info!(
+            "[Supervisor] Started rio with PID {} (assigned to job)",
+            pid
+        );
         Ok(())
     }
 
@@ -318,7 +383,7 @@ impl ProcessManager {
                 .lock()
                 .map_err(|_| RuntimeError::ProcessLockPoisoned("agent state"))?;
             *state = ProcessState::Stopped;
-            println!("Stopped rio");
+            log::info!("[Supervisor] Stopped rio");
         }
 
         Ok(())

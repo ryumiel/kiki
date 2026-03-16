@@ -40,6 +40,13 @@ pub enum RuntimeError {
         source: std::io::Error,
     },
 
+    #[error("failed to spawn {stream} forwarder thread: {source}")]
+    ProcessThreadSpawn {
+        stream: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("audio input device not found: {0}")]
     AudioInputDeviceNotFound(String),
 
@@ -74,7 +81,7 @@ pub enum RuntimeError {
     #[error("failed to load sound effect {path}: {message}")]
     AudioSfxLoad { path: PathBuf, message: String },
 
-    #[error("failed to read settings at {path}: {source}")]
+    #[error("settings I/O failed at {path}: {source}")]
     SettingsIo {
         path: PathBuf,
         #[source]

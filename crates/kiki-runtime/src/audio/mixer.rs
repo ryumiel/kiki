@@ -94,7 +94,7 @@ impl AudioMixer {
                     }
                 },
                 move |err| {
-                    eprintln!("Audio output stream error: {err}");
+                    log::error!("[audio] output stream error: {err}");
                 },
                 None,
             )

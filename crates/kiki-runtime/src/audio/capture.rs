@@ -671,13 +671,33 @@ impl AudioCapture {
                         }
                     }
                 })
-                .expect("failed to spawn audio drain thread")
+                .map_err(|error| {
+                    RuntimeError::AudioHardware(format!(
+                        "failed to spawn audio drain thread: {error}"
+                    ))
+                })?
         };
 
         // Block until the drain thread publishes its handle (rendezvous channel).
-        let drain_thread_handle = Arc::new(drain_thread_rx.recv().expect("drain thread handle"));
+        let drain_thread_handle = match drain_thread_rx.recv() {
+            Ok(handle) => Arc::new(handle),
+            Err(error) => {
+                self.drain_stop.store(true, Ordering::Release);
+                let _ = drain_handle.join();
+                return Err(RuntimeError::AudioHardware(format!(
+                    "failed to receive audio drain thread handle: {error}"
+                )));
+            }
+        };
 
         *self.drain_thread.lock() = Some(drain_handle);
+
+        let cleanup_drain_thread = || {
+            self.drain_stop.store(true, Ordering::Release);
+            if let Some(handle) = self.drain_thread.lock().take() {
+                let _ = handle.join();
+            }
+        };
 
         let stream = device
             .build_input_stream(
@@ -699,17 +719,21 @@ impl AudioCapture {
                     drain_thread_handle.unpark();
                 },
                 move |err| {
-                    eprintln!("Audio input stream error: {}", err);
+                    log::error!("[audio] input stream error: {}", err);
                     error_flag.store(true, Ordering::Release);
                     *last_error.lock() = Some(err.to_string());
                 },
                 None,
             )
-            .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
+            .map_err(|error| {
+                cleanup_drain_thread();
+                RuntimeError::AudioHardware(error.to_string())
+            })?;
 
-        stream
-            .play()
-            .map_err(|error| RuntimeError::AudioHardware(error.to_string()))?;
+        stream.play().map_err(|error| {
+            cleanup_drain_thread();
+            RuntimeError::AudioHardware(error.to_string())
+        })?;
         *self.stream.lock() = Some(stream);
         *self.current_device.lock() = actual_device_name;
 
