@@ -205,7 +205,10 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
     let json_value = match config_key.value_type {
         kiki_core::config_registry::ConfigType::Float => {
             serde_json::Value::from(value.parse::<f64>().map_err(|_| {
-                CliError::invalid_argument(format!("invalid float value '{value}' for {dot_key}"))
+                CliError::InvalidFloatValue {
+                    key: dot_key.to_string(),
+                    value: value.to_string(),
+                }
             })?)
         }
         kiki_core::config_registry::ConfigType::Bool => {
@@ -213,7 +216,10 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
         }
         kiki_core::config_registry::ConfigType::Int => {
             serde_json::Value::from(value.parse::<i64>().map_err(|_| {
-                CliError::invalid_argument(format!("invalid integer value '{value}' for {dot_key}"))
+                CliError::InvalidIntValue {
+                    key: dot_key.to_string(),
+                    value: value.to_string(),
+                }
             })?)
         }
         kiki_core::config_registry::ConfigType::String => {
@@ -272,16 +278,18 @@ pub async fn run_trace(
     let bind_addr = "0.0.0.0:5010".to_string();
     let socket = TokioUdpSocket::bind(&bind_addr)
         .await
-        .map_err(|source| CliError::io("failed to bind DCS-BIOS trace socket", PathBuf::from(&bind_addr).as_path(), source))?;
+        .map_err(|source| CliError::UdpBind {
+            address: bind_addr.clone(),
+            source,
+        })?;
 
     let multicast = Ipv4Addr::new(239, 255, 50, 10);
     socket
         .join_multicast_v4(multicast, Ipv4Addr::UNSPECIFIED)
-        .map_err(|source| CliError::io(
-            "failed to join DCS-BIOS multicast group",
-            PathBuf::from("239.255.50.10:5010").as_path(),
+        .map_err(|source| CliError::MulticastJoin {
+            address: "239.255.50.10:5010".to_string(),
             source,
-        ))?;
+        })?;
 
     println!("[Trace] Listening on 239.255.50.10:5010");
 
@@ -307,11 +315,10 @@ pub async fn run_trace(
                             packet_count += 1;
                         }
                         Err(e) => {
-                            return Err(CliError::io(
-                                "failed to receive DCS-BIOS trace packet",
-                                PathBuf::from(&bind_addr).as_path(),
-                                e,
-                            ));
+                            return Err(CliError::UdpReceive {
+                                address: bind_addr.clone(),
+                                source: e,
+                            });
                         }
                     }
                 }
@@ -339,11 +346,10 @@ pub async fn run_trace(
                             packet_count += 1;
                         }
                         Err(e) => {
-                            return Err(CliError::io(
-                                "failed to receive DCS-BIOS trace packet",
-                                PathBuf::from(&bind_addr).as_path(),
-                                e,
-                            ));
+                            return Err(CliError::UdpReceive {
+                                address: bind_addr.clone(),
+                                source: e,
+                            });
                         }
                     }
                 }
@@ -375,7 +381,7 @@ pub fn run_replay(file: PathBuf) -> Result<(), CliError> {
 
     let first = harness
         .step()
-        .ok_or_else(|| CliError::invalid_argument("no messages"))?;
+        .ok_or(CliError::NoMessages)?;
     println!("[Replay] First: {}", first.describe());
 
     let remaining = harness.step_all();
