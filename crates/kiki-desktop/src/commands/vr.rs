@@ -1,28 +1,32 @@
+use crate::error::DesktopCommandError;
 use crate::PreviewProcess;
 use tauri::{AppHandle, State};
 
 #[tauri::command]
-pub fn launch_preview(_app: AppHandle, state: State<'_, PreviewProcess>) -> Result<(), String> {
+pub fn launch_preview(
+    _app: AppHandle,
+    state: State<'_, PreviewProcess>,
+) -> Result<(), DesktopCommandError> {
     use std::process::Command;
 
     // Check if already running
     {
         let mut guard = state.0.lock();
         if guard.is_some() {
-             match guard.as_mut().unwrap().try_wait() {
+            match guard.as_mut().unwrap().try_wait() {
                 Ok(Some(_)) => {
-                     // Process finished, so we can restart
-                     *guard = None;
-                },
+                    // Process finished, so we can restart
+                    *guard = None;
+                }
                 Ok(None) => {
-                     // Still running
-                     return Ok(());
+                    // Still running
+                    return Ok(());
                 }
                 Err(_) => {
-                     // Error checking, assume dead
-                     *guard = None;
+                    // Error checking, assume dead
+                    *guard = None;
                 }
-             }
+            }
         }
     }
 
@@ -30,11 +34,16 @@ pub fn launch_preview(_app: AppHandle, state: State<'_, PreviewProcess>) -> Resu
         // In dev, we run via cargo. In prod, we expect 'preview.exe' next to the main binary.
         #[cfg(debug_assertions)]
         {
-             // Preview reads SHM — no args needed.
-             Command::new("cargo")
+            // Preview reads SHM — no args needed.
+            Command::new("cargo")
                 .args(["run", "-p", "kiki-vr-compositor", "--bin", "preview"])
                 .spawn()
-                .map_err(|e| format!("Failed to spawn cargo run preview: {}", e))?
+                .map_err(|e| {
+                    DesktopCommandError::io(
+                        "spawn_preview_dev",
+                        format!("Failed to spawn cargo run preview: {}", e),
+                    )
+                })?
         }
 
         #[cfg(not(debug_assertions))]
@@ -43,17 +52,29 @@ pub fn launch_preview(_app: AppHandle, state: State<'_, PreviewProcess>) -> Resu
                 if let Some(parent) = current_exe.parent() {
                     let preview_exe = parent.join("preview.exe");
                     if preview_exe.exists() {
-                         Command::new(preview_exe)
-                            .spawn()
-                            .map_err(|e| format!("Failed to spawn preview.exe: {}", e))?
+                        Command::new(preview_exe).spawn().map_err(|e| {
+                            DesktopCommandError::io(
+                                "spawn_preview_exe",
+                                format!("Failed to spawn preview.exe: {}", e),
+                            )
+                        })?
                     } else {
-                        return Err("Preview binary not found (preview.exe)".to_string());
+                        return Err(DesktopCommandError::platform(
+                            "preview_binary_not_found",
+                            "Preview binary not found (preview.exe)",
+                        ));
                     }
                 } else {
-                    return Err("Could not resolve parent directory of executable".to_string());
+                    return Err(DesktopCommandError::platform(
+                        "preview_parent_directory_unavailable",
+                        "Could not resolve parent directory of executable",
+                    ));
                 }
             } else {
-                return Err("Could not resolve current executable path".to_string());
+                return Err(DesktopCommandError::platform(
+                    "preview_current_executable_unavailable",
+                    "Could not resolve current executable path",
+                ));
             }
         }
     };
@@ -66,33 +87,42 @@ pub fn launch_preview(_app: AppHandle, state: State<'_, PreviewProcess>) -> Resu
 }
 
 #[tauri::command]
-pub fn stop_preview(state: State<'_, PreviewProcess>) -> Result<(), String> {
+pub fn stop_preview(state: State<'_, PreviewProcess>) -> Result<(), DesktopCommandError> {
     let mut guard = state.0.lock();
     if let Some(mut child) = guard.take() {
-        child.kill().map_err(|e| format!("Failed to kill preview: {}", e))?;
+        child.kill().map_err(|e| {
+            DesktopCommandError::io("kill_preview", format!("Failed to kill preview: {}", e))
+        })?;
         let _ = child.wait(); // reap zombie
     }
     Ok(())
 }
-
 
 #[cfg(windows)]
 #[tauri::command]
 pub fn update_vr_preview(
     state: State<'_, crate::VrHandleState>,
     settings: kiki_vr::VrSettings,
-) -> Result<(), String> {
+) -> Result<(), DesktopCommandError> {
     state
         .0
         .send(kiki_vr::handle::VrCommand::UpdateSettings(settings))
-        .map_err(|e| format!("Failed to send VR settings: {}", e))
+        .map_err(|e| {
+            DesktopCommandError::state(
+                "send_vr_settings",
+                format!("Failed to send VR settings: {}", e),
+            )
+        })
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
-pub fn update_vr_preview(settings: kiki_vr::VrSettings) -> Result<(), String> {
+pub fn update_vr_preview(settings: kiki_vr::VrSettings) -> Result<(), DesktopCommandError> {
     let _ = settings;
-    Err("VR overlay is only supported on Windows".to_string())
+    Err(DesktopCommandError::platform(
+        "vr_overlay_not_supported",
+        "VR overlay is only supported on Windows",
+    ))
 }
 
 // ── Profile commands ────────────────────────────────────────────
@@ -140,5 +170,8 @@ pub fn get_vr_health(state: State<'_, crate::VrHandleState>) -> kiki_vr::VrHealt
 #[cfg(not(windows))]
 #[tauri::command]
 pub fn get_vr_health() -> kiki_vr::VrHealthStatus {
-    kiki_vr::VrHealthStatus { producer_alive: false, consumer_alive: false }
+    kiki_vr::VrHealthStatus {
+        producer_alive: false,
+        consumer_alive: false,
+    }
 }

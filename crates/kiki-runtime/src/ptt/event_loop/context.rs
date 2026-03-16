@@ -98,7 +98,11 @@ pub(crate) async fn resolve_release_radio_context(
                 _ => unreachable!(),
             };
             let model = world_model.read().await;
-            Some(resolve_radio_ctx_for_slot(slot_name, positional_index, &model))
+            Some(resolve_radio_ctx_for_slot(
+                slot_name,
+                positional_index,
+                &model,
+            ))
         }
         PttTxSlot::TX4 => None,
     }
@@ -185,49 +189,62 @@ mod tests {
     #[tokio::test]
     async fn active_tx_for_slot_positional_fallback() {
         let model = tokio::sync::RwLock::new(WorldModel::default());
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX1, &model).await, ActiveTx::Radio(0));
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX2, &model).await, ActiveTx::Radio(1));
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX3, &model).await, ActiveTx::Radio(2));
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX4, &model).await, ActiveTx::None);
+        assert_eq!(
+            active_tx_for_slot(PttTxSlot::TX1, &model).await,
+            ActiveTx::Radio(0)
+        );
+        assert_eq!(
+            active_tx_for_slot(PttTxSlot::TX2, &model).await,
+            ActiveTx::Radio(1)
+        );
+        assert_eq!(
+            active_tx_for_slot(PttTxSlot::TX3, &model).await,
+            ActiveTx::Radio(2)
+        );
+        assert_eq!(
+            active_tx_for_slot(PttTxSlot::TX4, &model).await,
+            ActiveTx::None
+        );
     }
 
     /// Build a WorldModel with F-14 aircraft definition and radios in non-positional order:
     /// index 0 = ICS (device 2), index 1 = UHF (device 3), index 2 = VHF (device 4).
     fn make_f14_world_model() -> WorldModel {
         let mut model = WorldModel::default();
-        let def = AircraftDefinition::load("F-14B")
-            .expect("F-14B should match definition");
+        let def = AircraftDefinition::load("F-14B").expect("F-14B should match definition");
         model.aircraft_definition = Some(def);
-        let mut comms = CommsState::default();
-        comms.radios = vec![
-            CommsRadio {
-                name: "ICS".to_string(),
-                frequency_mhz: 0.0,
-                modulation: None,
-                volume: None,
-                guard: None,
-                intercom: Some(true),
-                device_id: Some(2),
-            },
-            CommsRadio {
-                name: "AN/ARC-159".to_string(),
-                frequency_mhz: 251.0,
-                modulation: Some("AM".to_string()),
-                volume: None,
-                guard: None,
-                intercom: None,
-                device_id: Some(3),
-            },
-            CommsRadio {
-                name: "VHF/UHF ARC-182".to_string(),
-                frequency_mhz: 132.55,
-                modulation: Some("AM".to_string()),
-                volume: None,
-                guard: None,
-                intercom: None,
-                device_id: Some(4),
-            },
-        ];
+        let comms = CommsState {
+            radios: vec![
+                CommsRadio {
+                    name: "ICS".to_string(),
+                    frequency_mhz: 0.0,
+                    modulation: None,
+                    volume: None,
+                    guard: None,
+                    intercom: Some(true),
+                    device_id: Some(2),
+                },
+                CommsRadio {
+                    name: "AN/ARC-159".to_string(),
+                    frequency_mhz: 251.0,
+                    modulation: Some("AM".to_string()),
+                    volume: None,
+                    guard: None,
+                    intercom: None,
+                    device_id: Some(3),
+                },
+                CommsRadio {
+                    name: "VHF/UHF ARC-182".to_string(),
+                    frequency_mhz: 132.55,
+                    modulation: Some("AM".to_string()),
+                    volume: None,
+                    guard: None,
+                    intercom: None,
+                    device_id: Some(4),
+                },
+            ],
+            ..CommsState::default()
+        };
         model.comms = Some(comms);
         model
     }
@@ -236,11 +253,20 @@ mod tests {
     async fn active_tx_for_slot_uses_device_id_for_f14() {
         let model = tokio::sync::RwLock::new(make_f14_world_model());
         // TX1 should resolve to index 1 (UHF, device 3), not index 0 (ICS)
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX1, &model).await, ActiveTx::Radio(1));
+        assert_eq!(
+            active_tx_for_slot(PttTxSlot::TX1, &model).await,
+            ActiveTx::Radio(1)
+        );
         // TX2 should resolve to index 2 (VHF, device 4)
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX2, &model).await, ActiveTx::Radio(2));
+        assert_eq!(
+            active_tx_for_slot(PttTxSlot::TX2, &model).await,
+            ActiveTx::Radio(2)
+        );
         // TX4 always None
-        assert_eq!(active_tx_for_slot(PttTxSlot::TX4, &model).await, ActiveTx::None);
+        assert_eq!(
+            active_tx_for_slot(PttTxSlot::TX4, &model).await,
+            ActiveTx::None
+        );
     }
 
     #[tokio::test]
@@ -249,8 +275,11 @@ mod tests {
         let ctx = resolve_press_context(PttTxSlot::TX1, &model).await;
 
         let rctx = ctx.radio_ctx.expect("should have radio context");
-        assert_eq!(rctx.radio_name.as_deref(), Some("AN/ARC-159"),
-            "TX1 must resolve to UHF radio, not ICS");
+        assert_eq!(
+            rctx.radio_name.as_deref(),
+            Some("AN/ARC-159"),
+            "TX1 must resolve to UHF radio, not ICS"
+        );
         assert!(!rctx.is_intercom, "TX1 must not be intercom");
     }
 

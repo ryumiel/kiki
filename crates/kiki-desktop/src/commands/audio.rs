@@ -2,6 +2,7 @@ use crate::audio::{
     codec::decode_ogg_opus_pcm16_mono_48khz, resample_to_device_rate, AudioLane, AudioMixer,
     SfxBank,
 };
+use crate::error::DesktopCommandError;
 use crate::AppState;
 use kiki_runtime::audio::resolve_sfx_dir;
 use std::fs::File;
@@ -10,7 +11,7 @@ use tauri::State;
 
 const VOICE_SAMPLE_RATE: u32 = 48_000;
 
-fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, String> {
+fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, DesktopCommandError> {
     // Guard against path traversal: reject any component that could escape the
     // voices directory (double-dot, separators, null bytes, Windows drive letters).
     if voice_id.contains("..")
@@ -19,7 +20,10 @@ fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, String> {
         || voice_id.contains('\0')
         || voice_id.get(1..2) == Some(":")
     {
-        return Err(format!("Invalid voice ID: '{voice_id}'"));
+        return Err(DesktopCommandError::validation(
+            "invalid_voice_id",
+            format!("Invalid voice ID: '{voice_id}'"),
+        ));
     }
 
     let file_name = format!("{voice_id}.opus");
@@ -54,15 +58,22 @@ fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, String> {
         return Ok(existing_path.clone());
     }
 
-    Err(format!("Voice sample '{voice_id}' not found"))
+    Err(DesktopCommandError::io(
+        "voice_sample_not_found",
+        format!("Voice sample '{voice_id}' not found"),
+    ))
 }
 
-fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, String> {
+fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, DesktopCommandError> {
     let voice_path = resolve_voice_path(voice_id)?;
-    let file = File::open(&voice_path)
-        .map_err(|_error| format!("Failed to open voice sample '{voice_id}'"))?;
+    let file = File::open(&voice_path).map_err(|_error| {
+        DesktopCommandError::io(
+            "voice_sample_open",
+            format!("Failed to open voice sample '{voice_id}'"),
+        )
+    })?;
 
-    decode_ogg_opus_pcm16_mono_48khz(file).map_err(|error| error.to_string())
+    Ok(decode_ogg_opus_pcm16_mono_48khz(file)?)
 }
 
 #[tauri::command]
@@ -70,10 +81,13 @@ pub fn play_voice_sample(
     state: State<AppState>,
     voice_id: String,
     _device_name: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), DesktopCommandError> {
     let normalized_voice_id = voice_id.trim();
     if normalized_voice_id.is_empty() {
-        return Err("Voice ID cannot be empty".to_string());
+        return Err(DesktopCommandError::validation(
+            "empty_voice_id",
+            "Voice ID cannot be empty",
+        ));
     }
 
     let pcm16 = load_voice_sample_bytes(normalized_voice_id)?;
@@ -89,11 +103,13 @@ pub fn play_voice_sample(
 pub fn start_audio_capture(
     state: State<AppState>,
     device_name: Option<String>,
-) -> Result<(), String> {
-    state
-        .audio_capture
-        .start(device_name)
-        .map_err(|e| format!("Failed to start audio capture: {}", e))
+) -> Result<(), DesktopCommandError> {
+    state.audio_capture.start(device_name).map_err(|e| {
+        DesktopCommandError::runtime(
+            "start_audio_capture",
+            format!("Failed to start audio capture: {}", e),
+        )
+    })
 }
 
 #[tauri::command]
@@ -112,7 +128,10 @@ pub fn get_audio_input_level(state: State<AppState>) -> f32 {
 }
 
 #[tauri::command]
-pub fn set_output_device(state: State<AppState>, device_name: String) -> Result<(), String> {
+pub fn set_output_device(
+    state: State<AppState>,
+    device_name: String,
+) -> Result<(), DesktopCommandError> {
     println!("[Tauri] Set output device: {}", device_name);
     let selected_device = if device_name.trim().is_empty() {
         None
@@ -120,10 +139,19 @@ pub fn set_output_device(state: State<AppState>, device_name: String) -> Result<
         Some(device_name.clone())
     };
 
-    let new_mixer = AudioMixer::new(selected_device.as_deref())
-        .map_err(|e| format!("Failed to set output device: {}", e))?;
-    let new_sfx_bank = SfxBank::load(&resolve_sfx_dir(), new_mixer.device_sample_rate())
-        .map_err(|e| format!("Failed to reload sound effects: {}", e))?;
+    let new_mixer = AudioMixer::new(selected_device.as_deref()).map_err(|e| {
+        DesktopCommandError::runtime(
+            "set_output_device",
+            format!("Failed to set output device: {}", e),
+        )
+    })?;
+    let new_sfx_bank =
+        SfxBank::load(&resolve_sfx_dir(), new_mixer.device_sample_rate()).map_err(|e| {
+            DesktopCommandError::runtime(
+                "reload_sound_effects",
+                format!("Failed to reload sound effects: {}", e),
+            )
+        })?;
 
     {
         let mut mixer = state.audio_mixer.lock();
@@ -138,17 +166,26 @@ pub fn set_output_device(state: State<AppState>, device_name: String) -> Result<
 }
 
 #[tauri::command]
-pub fn set_lane_volume(state: State<AppState>, lane: String, volume: f32) -> Result<(), String> {
+pub fn set_lane_volume(
+    state: State<AppState>,
+    lane: String,
+    volume: f32,
+) -> Result<(), DesktopCommandError> {
     let audio_lane = match lane.as_str() {
         "agent" => AudioLane::Agent,
         "sfx" => AudioLane::Sfx,
         "system" => AudioLane::System,
-        _ => return Err(format!("Invalid lane: {}", lane)),
+        _ => {
+            return Err(DesktopCommandError::validation(
+                "invalid_audio_lane",
+                format!("Invalid lane: {}", lane),
+            ));
+        }
     };
 
     state.audio_mixer.lock().set_volume(audio_lane, volume);
 
-    if let Err(e) = (|| -> Result<(), String> {
+    if let Err(e) = (|| -> Result<(), DesktopCommandError> {
         let mut settings = crate::settings::get_settings()?;
         match audio_lane {
             AudioLane::Agent => settings.audio.agent_volume = volume,
@@ -170,6 +207,7 @@ mod tests {
     #[test]
     fn test_resolve_voice_path_returns_error_for_nonexistent_id() {
         let error = resolve_voice_path("DefinitelyNonExistentVoiceId").unwrap_err();
-        assert!(error.contains("not found"));
+        assert_eq!(error.code, "voice_sample_not_found");
+        assert!(error.message.contains("not found"));
     }
 }

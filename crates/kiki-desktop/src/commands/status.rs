@@ -1,3 +1,4 @@
+use crate::error::DesktopCommandError;
 use crate::AppState;
 use kiki_api::build_unified_state;
 use serde_json::{json, Value};
@@ -25,7 +26,7 @@ pub fn detect_dcs_paths() -> DcsPathsResult {
 }
 
 #[tauri::command]
-pub fn get_core_health(_state: State<'_, AppState>) -> Result<Value, String> {
+pub fn get_core_health(_state: State<'_, AppState>) -> Result<Value, DesktopCommandError> {
     Ok(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION")
@@ -33,11 +34,15 @@ pub fn get_core_health(_state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn get_app_mode() -> Result<String, String> {
+pub async fn get_app_mode() -> Result<String, DesktopCommandError> {
     use kiki_core::paths::{AppMode, AppPaths};
 
-    let app_paths =
-        AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+    let app_paths = AppPaths::resolve().map_err(|e| {
+        DesktopCommandError::io(
+            "resolve_app_paths",
+            format!("Failed to resolve app paths: {}", e),
+        )
+    })?;
 
     let mode_str = match app_paths.mode {
         AppMode::Dev => "dev",
@@ -49,9 +54,13 @@ pub async fn get_app_mode() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn get_core_state(state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn get_core_state(state: State<'_, AppState>) -> Result<Value, DesktopCommandError> {
     let world_model = state.world_model.read().await;
     let agent_connected = state.agent_connected.load(Ordering::SeqCst);
     let audio_snapshot = Some(state.audio_capture.health_snapshot());
-    Ok(build_unified_state(&world_model, agent_connected, audio_snapshot))
+    Ok(build_unified_state(
+        &world_model,
+        agent_connected,
+        audio_snapshot,
+    ))
 }

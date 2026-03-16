@@ -1,8 +1,9 @@
+use crate::error::DesktopCommandError;
 use crate::AppState;
 use crate::SessionOwner;
 use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_core::intents::catalog::IntentEntry;
-use kiki_speech::{RecognitionResult, RecipientClass};
+use kiki_speech::{RecipientClass, RecognitionResult};
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, State};
 
@@ -20,10 +21,7 @@ pub fn list_recipient_classes(state: State<AppState>) -> Vec<RecipientClass> {
 }
 
 #[tauri::command]
-pub fn list_intents_for_class(
-    state: State<AppState>,
-    class: RecipientClass,
-) -> Vec<IntentEntry> {
+pub fn list_intents_for_class(state: State<AppState>, class: RecipientClass) -> Vec<IntentEntry> {
     state.intent_catalog.intents_for_class(class).to_vec()
 }
 
@@ -31,7 +29,7 @@ pub fn list_intents_for_class(
 pub async fn list_capabilities(
     state: State<'_, AppState>,
     class: Option<RecipientClass>,
-) -> Result<Vec<CallabilityEntry>, String> {
+) -> Result<Vec<CallabilityEntry>, DesktopCommandError> {
     let validation_ctx = {
         let world_model = state.world_model.read().await;
         world_model.validation_context()
@@ -46,7 +44,7 @@ pub async fn start_test_recognition(
     state: State<'_, AppState>,
     app: AppHandle,
     class: RecipientClass,
-) -> Result<(), String> {
+) -> Result<(), DesktopCommandError> {
     let stale = {
         let owner = state.session_owner.lock();
         match *owner {
@@ -59,7 +57,10 @@ pub async fn start_test_recognition(
                 true
             }
             ref other => {
-                return Err(format!("Cannot start test: session owned by {:?}", other));
+                return Err(DesktopCommandError::state(
+                    "test_session_owned",
+                    format!("Cannot start test: session owned by {:?}", other),
+                ));
             }
         }
     };
@@ -74,16 +75,21 @@ pub async fn start_test_recognition(
 
     if let Err(error) = state.speech_handle.start_test(class).await {
         *state.session_owner.lock() = SessionOwner::Idle;
-        return Err(format!("Failed to start recognition: {error}"));
+        return Err(DesktopCommandError::runtime(
+            "start_test_recognition",
+            format!("Failed to start recognition: {error}"),
+        ));
     }
 
     // Start audio capture (ensure running, then gate mic input)
     if !state.audio_capture.is_running() {
-        let capture_err: Option<String> = state
-            .audio_capture
-            .start(None)
-            .err()
-            .map(|e| format!("Failed to start audio capture: {e}"));
+        let capture_err: Option<DesktopCommandError> =
+            state.audio_capture.start(None).err().map(|e| {
+                DesktopCommandError::runtime(
+                    "start_audio_capture",
+                    format!("Failed to start audio capture: {e}"),
+                )
+            });
 
         if let Some(error_msg) = capture_err {
             let _ = state.speech_handle.stop_test().await;
@@ -97,42 +103,41 @@ pub async fn start_test_recognition(
     }
 
     // Spawn direct audio-to-speech actor loop.
-    let generation = state
-        .test_session_generation
-        .fetch_add(1, Ordering::SeqCst)
-        + 1;
+    let generation = state.test_session_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let generation_ref = state.test_session_generation.clone();
     let audio_capture_for_test = state.audio_capture.clone();
     let speech_handle_for_audio = state.speech_handle.clone();
     tauri::async_runtime::spawn(async move {
-            log::info!("[TestRecognition:gen={generation}] Audio producer started");
-            let chunk_rx_opt = audio_capture_for_test.take_chunk_receiver();
-            let Some(mut chunk_rx) = chunk_rx_opt else {
-                log::warn!("[TestRecognition:gen={generation}] chunk receiver unavailable \u{2014} skipping audio producer");
-                return;
-            };
-            let mut chunk_count: u64 = 0;
-            loop {
-                if generation_ref.load(Ordering::SeqCst) != generation {
-                    log::info!("[TestRecognition:gen={generation}] Superseded by newer session, exiting after {chunk_count} chunks");
-                    break;
-                }
-                let chunk = chunk_rx.recv().await;
-                let Some(audio_chunk) = chunk else {
-                    log::info!("[TestRecognition:gen={generation}] Channel closed after {chunk_count} chunks");
-                    break;
-                };
-                chunk_count += 1;
-                if chunk_count <= 3 || chunk_count.is_multiple_of(50) {
-                    log::debug!(
-                        "[TestRecognition:gen={generation}] Audio chunk #{chunk_count}: {} samples",
-                        audio_chunk.len()
-                    );
-                }
-                let _ = speech_handle_for_audio.push_audio_chunk_24k(&audio_chunk);
+        log::info!("[TestRecognition:gen={generation}] Audio producer started");
+        let chunk_rx_opt = audio_capture_for_test.take_chunk_receiver();
+        let Some(mut chunk_rx) = chunk_rx_opt else {
+            log::warn!("[TestRecognition:gen={generation}] chunk receiver unavailable \u{2014} skipping audio producer");
+            return;
+        };
+        let mut chunk_count: u64 = 0;
+        loop {
+            if generation_ref.load(Ordering::SeqCst) != generation {
+                log::info!("[TestRecognition:gen={generation}] Superseded by newer session, exiting after {chunk_count} chunks");
+                break;
             }
-            audio_capture_for_test.return_chunk_receiver(chunk_rx);
-            log::info!("[TestRecognition:gen={generation}] Audio producer exited (total chunks: {chunk_count})");
+            let chunk = chunk_rx.recv().await;
+            let Some(audio_chunk) = chunk else {
+                log::info!(
+                    "[TestRecognition:gen={generation}] Channel closed after {chunk_count} chunks"
+                );
+                break;
+            };
+            chunk_count += 1;
+            if chunk_count <= 3 || chunk_count.is_multiple_of(50) {
+                log::debug!(
+                    "[TestRecognition:gen={generation}] Audio chunk #{chunk_count}: {} samples",
+                    audio_chunk.len()
+                );
+            }
+            let _ = speech_handle_for_audio.push_audio_chunk_24k(&audio_chunk);
+        }
+        audio_capture_for_test.return_chunk_receiver(chunk_rx);
+        log::info!("[TestRecognition:gen={generation}] Audio producer exited (total chunks: {chunk_count})");
     });
 
     // Spawn partial update task
@@ -160,7 +165,7 @@ pub async fn start_test_recognition(
 #[tauri::command]
 pub async fn stop_test_recognition(
     state: State<'_, AppState>,
-) -> Result<TestRecognitionResult, String> {
+) -> Result<TestRecognitionResult, DesktopCommandError> {
     let class = {
         let mut owner = state.session_owner.lock();
         match *owner {
@@ -168,7 +173,12 @@ pub async fn stop_test_recognition(
                 *owner = SessionOwner::Idle;
                 class
             }
-            _ => return Err("No active test session".to_string()),
+            _ => {
+                return Err(DesktopCommandError::state(
+                    "no_active_test_session",
+                    "No active test session",
+                ));
+            }
         }
     };
 
@@ -248,7 +258,10 @@ pub(crate) struct WavFixture {
 /// lowercase class prefix (e.g. "atc_" for ATC).
 #[tauri::command]
 pub fn list_wav_fixtures(state: State<AppState>, class: RecipientClass) -> Vec<WavFixture> {
-    let fixtures_dir = state.workspace_path.join("test-data").join("speech-fixtures");
+    let fixtures_dir = state
+        .workspace_path
+        .join("test-data")
+        .join("speech-fixtures");
     if !fixtures_dir.is_dir() {
         return vec![];
     }
@@ -291,9 +304,12 @@ pub async fn test_recognition_with_wav(
     state: State<'_, AppState>,
     class: RecipientClass,
     fixture_name: String,
-) -> Result<TestRecognitionResult, String> {
+) -> Result<TestRecognitionResult, DesktopCommandError> {
     #[cfg(not(feature = "vosk-recognition"))]
-    return Err("Vosk recognition not available. Rebuild with: cargo tauri dev --features vosk-recognition".to_string());
+    return Err(DesktopCommandError::platform(
+        "vosk_recognition_not_available",
+        "Vosk recognition not available. Rebuild with: cargo tauri dev --features vosk-recognition",
+    ));
 
     // 1. Validate fixture name (prevent path traversal)
     if fixture_name.contains("..")
@@ -302,7 +318,10 @@ pub async fn test_recognition_with_wav(
         || fixture_name.contains('\0')
         || fixture_name.contains(':')
     {
-        return Err("Invalid fixture name".to_string());
+        return Err(DesktopCommandError::validation(
+            "invalid_fixture_name",
+            "Invalid fixture name",
+        ));
     }
 
     let wav_path = state
@@ -312,27 +331,39 @@ pub async fn test_recognition_with_wav(
         .join(format!("{fixture_name}.wav"));
 
     if !wav_path.is_file() {
-        return Err(format!("Fixture not found: {fixture_name}"));
+        return Err(DesktopCommandError::io(
+            "fixture_not_found",
+            format!("Fixture not found: {fixture_name}"),
+        ));
     }
 
     // 2. Load WAV samples (24 kHz mono 16-bit PCM, skip 44-byte header)
     const MAX_WAV_BYTES: u64 = 10 * 1024 * 1024; // 10 MB guard against OOM
     let file_size = std::fs::metadata(&wav_path)
-        .map_err(|e| format!("Failed to stat WAV: {e}"))?
+        .map_err(|e| DesktopCommandError::io("stat_wav", format!("Failed to stat WAV: {e}")))?
         .len();
     if file_size > MAX_WAV_BYTES {
-        return Err(format!(
-            "WAV fixture too large ({} bytes > {} byte limit)",
-            file_size, MAX_WAV_BYTES
+        return Err(DesktopCommandError::validation(
+            "wav_fixture_too_large",
+            format!(
+                "WAV fixture too large ({} bytes > {} byte limit)",
+                file_size, MAX_WAV_BYTES
+            ),
         ));
     }
-    let data =
-        std::fs::read(&wav_path).map_err(|e| format!("Failed to read WAV: {e}"))?;
+    let data = std::fs::read(&wav_path)
+        .map_err(|e| DesktopCommandError::io("read_wav", format!("Failed to read WAV: {e}")))?;
     if data.len() <= 44 {
-        return Err("WAV file too small".to_string());
+        return Err(DesktopCommandError::validation(
+            "wav_file_too_small",
+            "WAV file too small",
+        ));
     }
     if &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
-        return Err("Invalid WAV file: missing RIFF/WAVE header".to_string());
+        return Err(DesktopCommandError::validation(
+            "invalid_wav_header",
+            "Invalid WAV file: missing RIFF/WAVE header",
+        ));
     }
     let samples: Vec<i16> = data[44..]
         .chunks_exact(2)
@@ -348,7 +379,10 @@ pub async fn test_recognition_with_wav(
                 log::warn!("[TestRecognition:WAV] Cleaning up stale test session");
             }
             ref other => {
-                return Err(format!("Cannot test: session owned by {:?}", other));
+                return Err(DesktopCommandError::state(
+                    "test_session_owned",
+                    format!("Cannot test: session owned by {:?}", other),
+                ));
             }
         }
         *owner = SessionOwner::Test(class);
@@ -356,7 +390,10 @@ pub async fn test_recognition_with_wav(
 
     if let Err(error) = state.speech_handle.start_test(class).await {
         *state.session_owner.lock() = SessionOwner::Idle;
-        return Err(format!("Failed to start recognition: {error}"));
+        return Err(DesktopCommandError::runtime(
+            "start_test_recognition",
+            format!("Failed to start recognition: {error}"),
+        ));
     }
 
     let chunk_size = 960;
@@ -365,9 +402,7 @@ pub async fn test_recognition_with_wav(
     }
 
     let result = state.speech_handle.stop_test().await;
-    log::info!(
-        "[TestRecognition:WAV] fixture={fixture_name} class={class:?} result={result:?}"
-    );
+    log::info!("[TestRecognition:WAV] fixture={fixture_name} class={class:?} result={result:?}");
 
     *state.session_owner.lock() = SessionOwner::Idle;
 

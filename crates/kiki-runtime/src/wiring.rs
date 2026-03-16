@@ -626,7 +626,7 @@ impl RuntimeWiring {
     /// task and an earcon/overlay-forwarding task.  Returns the handle so the
     /// caller can store it in Tauri managed state.
     #[cfg(windows)]
-    pub fn wire_vr(&self) -> Result<Arc<kiki_vr::VrOverlayHandle>, Box<dyn std::error::Error>> {
+    pub fn wire_vr(&self) -> Arc<kiki_vr::VrOverlayHandle> {
         let vr_settings = crate::settings::get_settings()
             .map(|s| kiki_vr::VrSettings::from(s.vr))
             .unwrap_or_default();
@@ -744,7 +744,7 @@ impl RuntimeWiring {
             }
         });
 
-        Ok(vr_handle)
+        vr_handle
     }
 
     /// Spawn the PTT event loop, joystick listener, background WS connect,
@@ -1121,7 +1121,6 @@ mod tests {
         if mixer.is_err() {
             // No audio output device available (headless CI) — skip gracefully.
             eprintln!("smoke_audio_mixer: skipped — no audio output device");
-            return;
         }
     }
 
