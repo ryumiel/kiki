@@ -209,10 +209,18 @@ impl AgentClient {
             }
         }
 
-        Err(DcsError::ConnectionFailed {
-            attempts,
-            source: Box::new(last_error.expect("at least one attempt must have been made")),
-        })
+        match last_error {
+            Some(err) => Err(DcsError::ConnectionFailed {
+                attempts,
+                source: Box::new(err),
+            }),
+            None => Err(DcsError::ConnectionFailed {
+                attempts: 0,
+                source: Box::new(tungstenite::Error::Io(std::io::Error::other(
+                    "no connection attempts made",
+                ))),
+            }),
+        }
     }
 }
 
