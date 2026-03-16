@@ -95,14 +95,14 @@ pub fn set_env_value(
     key: String,
     value: String,
 ) -> Result<(), DesktopCommandError> {
-    let _config_key = find_key(&key).ok_or_else(|| {
+    let config_key = find_key(&key).ok_or_else(|| {
         DesktopCommandError::validation(
             "unknown_configuration_key",
             format!("Unknown configuration key: {}", key),
         )
     })?;
 
-    if _config_key.file != ConfigFile::Env {
+    if config_key.file != ConfigFile::Env {
         return Err(DesktopCommandError::validation(
             "not_environment_key",
             format!("Key '{}' is not an environment variable", key),

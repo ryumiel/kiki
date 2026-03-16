@@ -21,6 +21,18 @@ describe("normalizeCommandError", () => {
     expect(error.message).toBe("Failed to start audio capture: device missing");
     expect(String(error)).toBe("Failed to start audio capture: device missing");
   });
+
+  it("falls back safely when object serialization throws", () => {
+    const circular: Record<string, unknown> = { kind: "runtime", code: "circular_error" };
+    circular.self = circular;
+
+    const error = normalizeCommandError(circular);
+
+    expect(error).toBeInstanceOf(CommandError);
+    expect(error.kind).toBe("runtime");
+    expect(error.code).toBe("circular_error");
+    expect(error.message).toBe("[object Object]");
+  });
 });
 
 describe("invokeCommand", () => {
