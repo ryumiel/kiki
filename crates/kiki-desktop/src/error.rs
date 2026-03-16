@@ -105,12 +105,17 @@ pub enum DesktopBootstrapError {
 impl From<DesktopBootstrapError> for io::Error {
     fn from(error: DesktopBootstrapError) -> Self {
         match error {
-            DesktopBootstrapError::PortInUse { port } => io::Error::new(
-                io::ErrorKind::AddrInUse,
-                format!("port {port} already in use"),
-            ),
-            DesktopBootstrapError::PortUnavailable { source, .. } => source,
-            DesktopBootstrapError::Wiring(error) => io::Error::other(error.to_string()),
+            error @ DesktopBootstrapError::PortInUse { .. } => {
+                io::Error::new(io::ErrorKind::AddrInUse, error)
+            }
+            DesktopBootstrapError::PortUnavailable { port, source } => {
+                let kind = source.kind();
+                io::Error::new(
+                    kind,
+                    DesktopBootstrapError::PortUnavailable { port, source },
+                )
+            }
+            error @ DesktopBootstrapError::Wiring(_) => io::Error::other(error),
         }
     }
 }
@@ -193,5 +198,21 @@ mod tests {
         assert_eq!(json["kind"], "platform");
         assert_eq!(json["code"], "preview_binary_not_found");
         assert_eq!(json["message"], "Preview binary not found (preview.exe)");
+    }
+
+    #[test]
+    fn bootstrap_error_to_io_error_preserves_kind_and_message() {
+        let addr_in_use = io::Error::from(DesktopBootstrapError::PortInUse { port: 7200 });
+        assert_eq!(addr_in_use.kind(), io::ErrorKind::AddrInUse);
+        assert!(addr_in_use
+            .to_string()
+            .contains("Is another instance running?"));
+
+        let unavailable = io::Error::from(DesktopBootstrapError::PortUnavailable {
+            port: 7201,
+            source: io::Error::new(io::ErrorKind::PermissionDenied, "permission denied"),
+        });
+        assert_eq!(unavailable.kind(), io::ErrorKind::PermissionDenied);
+        assert!(unavailable.to_string().contains("port 7201 unavailable"));
     }
 }
