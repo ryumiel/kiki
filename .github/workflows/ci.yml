@@ -23,28 +23,8 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  hydrate-lfs:
-    name: Hydrate LFS Cache
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Restore LFS cache
-        id: lfs
-        uses: ./.github/actions/restore-lfs-cache
-
-      - name: Save LFS cache
-        if: steps.lfs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: .git/lfs
-          key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
-          enableCrossOsArchive: true
-
   rust:
-    name: Rust (Clippy + Test + Build)
-    needs: [hydrate-lfs]
+    name: Rust (Clippy + Test + Build + IPC Smoke)
     runs-on: windows-latest
     timeout-minutes: 50
     steps:
@@ -79,9 +59,9 @@ jobs:
             ~\.cargo\registry\src
             ~\.cargo\git
             target
-          key: ${{ runner.os }}-rust-target-v5-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
+          key: ${{ runner.os }}-rust-target-v6-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
           restore-keys: |
-            ${{ runner.os }}-rust-target-v5-main-
+            ${{ runner.os }}-rust-target-v6-main-
 
       - name: Cargo clippy
         env:
@@ -90,13 +70,41 @@ jobs:
 
       - name: Cargo test
         env:
-          CARGO_TARGET_DIR: target/test
+          CARGO_TARGET_DIR: target/dev
         run: cargo test --workspace --exclude kiki-elevated-helper --verbose
 
       - name: Build CLI binary
         env:
-          CARGO_TARGET_DIR: target/build
+          CARGO_TARGET_DIR: target/dev
         run: cargo build -p kiki-tools --bin kiki-cli --verbose
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: rio/package-lock.json
+
+      - name: Install agent dependencies
+        run: npm ci
+        working-directory: rio
+
+      - name: Build agent
+        run: npm run build
+        working-directory: rio
+
+      - name: IPC smoke test
+        id: smoke
+        continue-on-error: true
+        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/dev/debug/kiki-cli.exe"
+
+      - name: IPC smoke retry
+        id: smoke-retry
+        if: steps.smoke.outcome == 'failure'
+        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/dev/debug/kiki-cli.exe"
+
+      - name: Fail if both smoke attempts failed
+        if: always() && steps.smoke.outcome == 'failure' && steps.smoke-retry.outcome == 'failure'
+        run: exit 1
 
       - name: Strip debug symbols and downloaded crates before cache save
         if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
@@ -120,13 +128,13 @@ jobs:
             target
           key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
 
-      - name: Upload CLI binary
-        uses: actions/upload-artifact@v7
+      - name: Save LFS cache
+        if: github.ref == 'refs/heads/main' && steps.lfs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
         with:
-          name: cli-binary
-          path: target/build/debug/kiki-cli.exe
-          if-no-files-found: error
-          retention-days: 1
+          path: .git/lfs
+          key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
+          enableCrossOsArchive: true
 
   typescript-tests:
     name: TypeScript Tests
@@ -194,50 +202,3 @@ jobs:
 
       - name: Check desktop IPC boundary
         run: node scripts/check-desktop-ipc-boundary.mjs
-
-  ipc-smoke:
-    name: IPC Smoke Test
-    runs-on: windows-latest
-    timeout-minutes: 15
-    # typescript-tests is a quality gate, not a data dependency
-    needs: [hydrate-lfs, rust, typescript-tests]
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Restore LFS cache
-        id: lfs
-        uses: ./.github/actions/restore-lfs-cache
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 20
-          cache: 'npm'
-          cache-dependency-path: rio/package-lock.json
-
-      - name: Download CLI binary
-        uses: actions/download-artifact@v8
-        with:
-          name: cli-binary
-          path: target/debug/
-
-      - name: Install agent dependencies
-        run: npm ci
-        working-directory: rio
-
-      - name: Build agent
-        run: npm run build
-        working-directory: rio
-
-      - name: IPC smoke test
-        id: smoke
-        continue-on-error: true
-        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/debug/kiki-cli.exe"
-
-      - name: IPC smoke retry
-        id: smoke-retry
-        if: steps.smoke.outcome == 'failure'
-        run: powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1 -BinaryPath "target/debug/kiki-cli.exe"
-
-      - name: Fail if both smoke attempts failed
-        if: always() && steps.smoke.outcome == 'failure' && steps.smoke-retry.outcome == 'failure'
-        run: exit 1

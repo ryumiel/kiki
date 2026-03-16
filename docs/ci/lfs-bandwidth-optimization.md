@@ -3,8 +3,10 @@
 ## Problem
 
 Every CI run that uses `actions/checkout` with `lfs: true` downloads **all** Git LFS
-objects from the LFS server. With 4 Windows jobs each pulling the full LFS set, the
-pipeline consumed approximately **652 MB of LFS bandwidth per CI run**.
+objects from the LFS server. Before consolidating the Windows work, multiple jobs
+could each pull the full LFS set, driving unnecessary bandwidth usage. The current
+pipeline keeps all LFS-dependent work inside a single Windows `rust` job, so the
+remaining goal is to avoid that one job re-downloading LFS objects on every run.
 
 GitHub provides limited monthly LFS bandwidth quotas: **10 GiB for Free and Pro
 accounts**, and **250 GiB for Team and Enterprise Cloud**. At 652 MB per run, even a
@@ -18,19 +20,19 @@ The following files are tracked by Git LFS in this repository (as of 2026-03):
 
 | File | Size | Needed by |
 |------|------|-----------|
-| `third_party/vosk-win64-0.3.45/libstdc++-6.dll` | 27 MB | cli-build, ipc-smoke |
-| `third_party/vosk-win64-0.3.45/libvosk.dll` | 26 MB | cli-build, ipc-smoke |
-| `third_party/vosk-model-small-en-us-0.15/graph/Gr.fst` | 24 MB | ipc-smoke |
-| `third_party/vosk-model-small-en-us-0.15/graph/HCLr.fst` | 22 MB | ipc-smoke |
-| `test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json` | 20 MB | core-tests |
-| `third_party/vosk-win64-0.3.45/libvosk.lib` | 16 MB | clippy, cli-build |
-| `third_party/vosk-model-small-en-us-0.15/am/final.mdl` | 16 MB | ipc-smoke |
-| `third_party/vosk-model-small-en-us-0.15/ivector/final.ie` | 8.3 MB | ipc-smoke |
-| `test-data/dcs-bios/F-14-runtime.json` | 2.7 MB | core-tests |
-| `third_party/vosk-win64-0.3.45/libgcc_s_seh-1.dll` | 606 KB | cli-build, ipc-smoke |
-| `third_party/vosk-win64-0.3.45/libwinpthread-1.dll` | 367 KB | cli-build, ipc-smoke |
-| `third_party/vosk-model-small-en-us-0.15/ivector/final.dubm` | 168 KB | ipc-smoke |
-| `test-data/dcs-bios/dcsbios_data.json` | 79 KB | core-tests |
+| `third_party/vosk-win64-0.3.45/libstdc++-6.dll` | 27 MB | `rust` build + smoke |
+| `third_party/vosk-win64-0.3.45/libvosk.dll` | 26 MB | `rust` build + smoke |
+| `third_party/vosk-model-small-en-us-0.15/graph/Gr.fst` | 24 MB | `rust` smoke |
+| `third_party/vosk-model-small-en-us-0.15/graph/HCLr.fst` | 22 MB | `rust` smoke |
+| `test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json` | 20 MB | `rust` tests |
+| `third_party/vosk-win64-0.3.45/libvosk.lib` | 16 MB | `rust` clippy + build |
+| `third_party/vosk-model-small-en-us-0.15/am/final.mdl` | 16 MB | `rust` smoke |
+| `third_party/vosk-model-small-en-us-0.15/ivector/final.ie` | 8.3 MB | `rust` smoke |
+| `test-data/dcs-bios/F-14-runtime.json` | 2.7 MB | `rust` tests |
+| `third_party/vosk-win64-0.3.45/libgcc_s_seh-1.dll` | 606 KB | `rust` build + smoke |
+| `third_party/vosk-win64-0.3.45/libwinpthread-1.dll` | 367 KB | `rust` build + smoke |
+| `third_party/vosk-model-small-en-us-0.15/ivector/final.dubm` | 168 KB | `rust` smoke |
+| `test-data/dcs-bios/dcsbios_data.json` | 79 KB | `rust` tests |
 | **Total** | **~163 MB** | |
 
 These break into three groups:
@@ -42,31 +44,14 @@ These break into three groups:
 - **DCS-BIOS test data** (`test-data/dcs-bios/`): ~23 MB -- JSON fixtures for
   `kiki-core` and `kiki-dcs` unit tests.
 
-## Solution: Actions-cache-backed LFS with hydration job
+## Solution: Actions-cache-backed LFS in the consolidated Rust job
 
 Instead of downloading LFS objects from the remote LFS server on every run, we cache
-the local `.git/lfs` object store using `actions/cache`. A dedicated **`hydrate-lfs`**
-job runs first to ensure the cache is warm before downstream jobs start. Subsequent
-runs restore from cache and use `git lfs checkout` to populate the working tree --
-**zero LFS network traffic**.
-
-### Why a dedicated hydration job?
-
-GitHub Actions cache is designed for **cross-run** reuse: a new cache entry is
-available to other jobs only after it is saved (via `actions/cache/save`). If four
-parallel jobs all miss cache on the same run, they each independently download the
-full LFS set -- no same-run sharing occurs.
-
-The `hydrate-lfs` job solves this by serializing the cache population:
-
-1. `hydrate-lfs` runs first (on a fast `ubuntu-latest` runner).
-2. It restores from cache or downloads LFS objects on a miss.
-3. On miss, it saves the populated `.git/lfs` to cache.
-4. Downstream Windows jobs (`needs: [hydrate-lfs]`) start and restore from the
-   now-warm cache.
-
-This guarantees that **at most one LFS download** occurs per workflow run, even on a
-cold cache.
+the local `.git/lfs` object store using `actions/cache`. The Windows `rust` job
+restores `.git/lfs` before the build, falls back to `git lfs pull` on a miss, and
+saves the populated cache on `main` after the job completes. Subsequent runs
+restore from cache and use `git lfs checkout` to populate the working tree --
+**zero LFS network traffic on warm cache runs**.
 
 > **Reference**: [Dependency caching -- GitHub Docs](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching)
 
@@ -98,19 +83,14 @@ git lfs checkout    git lfs pull
       working tree ready
 ```
 
-Both the `hydrate-lfs` job and downstream consumer jobs use this same action. The
-difference is that only `hydrate-lfs` performs the cache save.
+The restore-or-pull logic lives in the reusable composite action at
+`.github/actions/restore-lfs-cache/action.yml`. The workflow itself performs the
+cache save on `main` when the restored key was a miss.
 
 ### Workflow topology
 
 ```
-                  hydrate-lfs  (ubuntu, cache save)
-                       |
-                       v
-           rust (clippy+test+build)   typescript-tests  contract-validation  desktop-ipc-boundary
-                       |                     |
-                       v                     v
-                    ipc-smoke (needs rust + typescript-tests)
+           rust (clippy+test+build+ipc-smoke)   typescript-tests  contract-validation  desktop-ipc-boundary
 ```
 
 ### Cache key design
@@ -128,11 +108,11 @@ lfs-v1-<hash of .lfs-assets-id>
 
 ### Cache save policy
 
-The cache is saved in the `hydrate-lfs` job on cache miss:
+The cache is saved in the `rust` job on `main` cache miss:
 
 ```yaml
 - name: Save LFS cache
-  if: steps.lfs.outputs.cache-hit != 'true'
+  if: github.ref == 'refs/heads/main' && steps.lfs.outputs.cache-hit != 'true'
   uses: actions/cache/save@v5
   with:
     path: .git/lfs
@@ -140,12 +120,12 @@ The cache is saved in the `hydrate-lfs` job on cache miss:
     enableCrossOsArchive: true
 ```
 
-- **Save on miss**: ensures the cache is warm for both downstream jobs in the same
-  run and future runs.
+- **Save on miss**: ensures the cache is warm for future runs without rewriting an
+  immutable cache key.
 - **Skip on hit**: avoids redundant writes when cache is already current. GitHub
   caches are immutable; saving with an existing key is a no-op.
-- **Shared key**: all consumer jobs use the same content-addressed cache key, so the
-  single save serves every job.
+- **Shared key**: every run restores the same content-addressed cache key, so one
+  save serves subsequent runs across branches and runners.
 - **Branch scoping**: GitHub cache lookup searches the current branch first, then
   falls back to the default branch (`main`). Caches saved on `main` are available to
   all feature branches. Caches saved on feature branches are scoped to that branch.
@@ -154,35 +134,32 @@ The cache is saved in the `hydrate-lfs` job on cache miss:
 
 | Job | Before | After |
 |-----|--------|-------|
-| *(new)* `hydrate-lfs` | -- | restore + pull + save (ubuntu-latest) |
-| `rust` (clippy+test+build) | 3 jobs × `lfs: true` (~489 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
-| `ipc-smoke` | `lfs: true` (~163 MB) | `needs: hydrate-lfs` + `restore-lfs-cache` (0 MB on hit) |
+| `rust` (clippy+test+build+ipc-smoke) | repeated Windows LFS pulls across build and smoke jobs | `restore-lfs-cache` + save-on-miss |
 
 Jobs that do not use LFS (`typescript-tests`, `contract-validation`,
-`desktop-ipc-boundary`) are unchanged and run in parallel with `hydrate-lfs`.
+`desktop-ipc-boundary`) are unchanged.
 
 ## Bandwidth impact
 
 | Scenario | Before | After |
 |----------|--------|-------|
-| Typical CI run (cache warm) | ~652 MB | **0 MB** |
-| Cold cache (first run or cache evicted) | ~652 MB | **~163 MB** (hydrate-lfs downloads once, rest hit cache) |
-| LFS content changed | ~652 MB | **~163 MB** (hydrate-lfs downloads new set, saves for downstream) |
+| Typical CI run (cache warm) | ~163 MB | **0 MB** |
+| Cold cache (first run or cache evicted) | ~163 MB | **~163 MB** |
+| LFS content changed | ~163 MB | **~163 MB** (new set saved for future runs) |
 
 Since vosk binaries, vosk model, and test-data change very rarely, the cache will be
 warm for nearly every CI run.
 
 ## Latency impact
 
-The `hydrate-lfs` job adds a serial dependency for the `rust` job. Typical
-overhead:
+Typical overhead:
 
-- **Cache hit** (common case): ~15-25 seconds (ubuntu runner startup + checkout +
-  cache restore + lfs checkout).
-- **Cache miss** (rare): ~30-60 seconds (adds ~163 MB download from LFS server).
+- **Cache hit** (common case): a few seconds for cache restore + `git lfs checkout`.
+- **Cache miss** (rare): ~163 MB download from the LFS server, then cache save on
+  `main`.
 
-This is offset by the removal of per-job LFS downloads, which previously added
-~10-30 seconds each to the four Windows jobs.
+This avoids re-downloading the same LFS payload on every run while keeping the
+workflow topology simple.
 
 ## Cache storage impact
 
@@ -217,8 +194,9 @@ error.
 1. **Skip LFS for clippy step**: `cargo clippy` performs type checking and linting
    without linking. The `rustc-link-search` directive emitted by build.rs is ignored
    since no binary is produced. However, since clippy, test, and build now run in a
-   single consolidated `rust` job, selective LFS pull is no longer practical — the
-   job needs all LFS objects for the test and build steps.
+   single consolidated `rust` job that also owns IPC smoke, selective LFS pull is no
+   longer practical — the job needs all LFS objects before it reaches test, build,
+   and smoke.
 
 2. **Selective LFS pull**: No longer applicable since the three Rust steps are
    consolidated into a single `rust` job that needs all LFS objects.
