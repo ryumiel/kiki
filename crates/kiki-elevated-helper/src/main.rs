@@ -1,6 +1,8 @@
 use serde::Serialize;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use thiserror::Error;
 use winreg::enums::*;
 use winreg::RegKey;
 
@@ -10,17 +12,57 @@ struct ElevatedResult {
     message: String,
 }
 
+#[derive(Debug, Error)]
+enum ElevatedError {
+    #[error("failed to get DCS {branch} path from registry")]
+    RegistryPath {
+        branch: &'static str,
+        #[source]
+        source: io::Error,
+    },
+    #[error("DCS installation not found (registry or default paths)")]
+    DcsNotFound,
+    #[error("USERPROFILE environment variable not set")]
+    UserProfileNotSet,
+    #[error("{kind} not found at {path:?}")]
+    MissingPath { kind: &'static str, path: PathBuf },
+    #[error("{action} at {path:?}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl ElevatedError {
+    fn missing_path(kind: &'static str, path: impl Into<PathBuf>) -> Self {
+        Self::MissingPath {
+            kind,
+            path: path.into(),
+        }
+    }
+
+    fn io(action: &'static str, path: &Path, source: io::Error) -> Self {
+        Self::Io {
+            action,
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
     let (success, message) = match args.get(1).map(|s| s.as_str()) {
         Some("--install") => match install_vaicom() {
             Ok(msg) => (true, msg),
-            Err(msg) => (false, msg),
+            Err(err) => (false, err.to_string()),
         },
         Some("--restore") => match restore_scripts() {
             Ok(msg) => (true, msg),
-            Err(msg) => (false, msg),
+            Err(err) => (false, err.to_string()),
         },
         _ => (
             false,
@@ -49,19 +91,25 @@ fn main() {
     std::process::exit(0);
 }
 
-fn get_dcs_paths() -> Result<(PathBuf, PathBuf), String> {
+fn get_dcs_paths() -> Result<(PathBuf, PathBuf), ElevatedError> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
     let (install_path_str, saved_games_name) =
         if let Ok(key) = hkcu.open_subkey(r"Software\Eagle Dynamics\DCS World OpenBeta") {
             let path: String = key
                 .get_value("Path")
-                .map_err(|e| format!("Failed to get DCS OpenBeta path: {}", e))?;
+                .map_err(|source| ElevatedError::RegistryPath {
+                    branch: "OpenBeta",
+                    source,
+                })?;
             (path, "DCS.openbeta")
         } else if let Ok(key) = hkcu.open_subkey(r"Software\Eagle Dynamics\DCS World") {
             let path: String = key
                 .get_value("Path")
-                .map_err(|e| format!("Failed to get DCS Stable path: {}", e))?;
+                .map_err(|source| ElevatedError::RegistryPath {
+                    branch: "Stable",
+                    source,
+                })?;
             (path, "DCS")
         } else {
             let default_ob = r"C:\Program Files\Eagle Dynamics\DCS World OpenBeta";
@@ -72,13 +120,13 @@ fn get_dcs_paths() -> Result<(PathBuf, PathBuf), String> {
             } else if Path::new(default_stable).exists() {
                 (default_stable.to_string(), "DCS")
             } else {
-                return Err("DCS installation not found (registry or default paths)".to_string());
+                return Err(ElevatedError::DcsNotFound);
             }
         };
 
     let install_path = PathBuf::from(install_path_str);
     let user_profile =
-        std::env::var("USERPROFILE").map_err(|_| "USERPROFILE environment variable not set")?;
+        std::env::var("USERPROFILE").map_err(|_| ElevatedError::UserProfileNotSet)?;
     let saved_games_path = PathBuf::from(user_profile)
         .join("Saved Games")
         .join(saved_games_name);
@@ -86,7 +134,7 @@ fn get_dcs_paths() -> Result<(PathBuf, PathBuf), String> {
     Ok((install_path, saved_games_path))
 }
 
-fn install_vaicom() -> Result<String, String> {
+fn install_vaicom() -> Result<String, ElevatedError> {
     let (dcs_install, dcs_saved_games) = get_dcs_paths()?;
 
     let source_file =
@@ -112,28 +160,25 @@ fn install_vaicom() -> Result<String, String> {
     };
 
     if !source_file.exists() {
-        return Err(format!("DCS source file not found at: {:?}", source_file));
+        return Err(ElevatedError::missing_path("DCS source file", source_file));
     }
 
     if !patch_file.exists() {
-        return Err(format!(
-            "VAICOM patch file not found at: {:?}. Ensure submodules are initialized.",
-            patch_file
-        ));
+        return Err(ElevatedError::missing_path("VAICOM patch file", patch_file));
     }
 
     fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("Failed to create directory {:?}: {}", target_dir, e))?;
+        .map_err(|source| ElevatedError::io("failed to create directory", &target_dir, source))?;
 
     if target_file.exists() {
         fs::copy(&target_file, &backup_file)
-            .map_err(|e| format!("Failed to create backup: {}", e))?;
+            .map_err(|source| ElevatedError::io("failed to create backup", &backup_file, source))?;
     }
 
     let source_content = fs::read_to_string(&source_file)
-        .map_err(|e| format!("Failed to read DCS source: {}", e))?;
+        .map_err(|source| ElevatedError::io("failed to read DCS source", &source_file, source))?;
     let patch_content = fs::read_to_string(&patch_file)
-        .map_err(|e| format!("Failed to read VAICOM patch: {}", e))?;
+        .map_err(|source| ElevatedError::io("failed to read VAICOM patch", &patch_file, source))?;
 
     let patched_content = format!(
         "{}\r\n\r\n-- VAICOM PRO Patch --\r\n{}",
@@ -141,12 +186,12 @@ fn install_vaicom() -> Result<String, String> {
     );
 
     fs::write(&target_file, patched_content)
-        .map_err(|e| format!("Failed to write patched file: {}", e))?;
+        .map_err(|source| ElevatedError::io("failed to write patched file", &target_file, source))?;
 
     Ok(format!("Installed VAICOM patch to {:?}", target_file))
 }
 
-fn restore_scripts() -> Result<String, String> {
+fn restore_scripts() -> Result<String, ElevatedError> {
     let (_, dcs_saved_games) = get_dcs_paths()?;
     let target_file =
         dcs_saved_games.join(r"Scripts\UI\RadioCommandDialogPanel\RadioCommandDialogsPanel.lua");
@@ -155,12 +200,12 @@ fn restore_scripts() -> Result<String, String> {
 
     if backup_file.exists() {
         fs::copy(&backup_file, &target_file)
-            .map_err(|e| format!("Failed to restore from backup: {}", e))?;
+            .map_err(|source| ElevatedError::io("failed to restore from backup", &target_file, source))?;
         fs::remove_file(&backup_file).ok();
         Ok("Restored original file from backup".to_string())
     } else if target_file.exists() {
         fs::remove_file(&target_file)
-            .map_err(|e| format!("Failed to remove patched file: {}", e))?;
+            .map_err(|source| ElevatedError::io("failed to remove patched file", &target_file, source))?;
         Ok("Removed patched file (no backup found, defaulting to vanilla)".to_string())
     } else {
         Ok("No changes found to restore".to_string())

@@ -36,13 +36,13 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 
 ### Unstructured Error Types
 
-- **Status:** `Planned`
+- **Status:** `Active follow-through`
 - **Outcome:** Replace stringly-typed error propagation workspace-wide so error paths are
   machine-inspectable, testable, and meaningful to callers without parsing strings.
 - **Roadmap doc:** [unstructured-error-types.md](unstructured-error-types.md)
 - **Scope:** 215 `Result<_, String>` across 55 files, 49 `Box<dyn Error>` across 24 files, zero
-  `thiserror`/`anyhow` in any crate. Migration order: `kiki-core` → `kiki-speech` + `kiki-dcs`
-  → `kiki-api` → `kiki-runtime` → `kiki-desktop`. Estimated ~2–3 weeks.
+  `thiserror`/`anyhow` in any crate. Phases 1-5 are complete on `main`; this branch/PR completes
+  Phase 6, leaving the `kiki-api` cleanup phase before closeout.
 
 ### CI and Contract Confidence
 

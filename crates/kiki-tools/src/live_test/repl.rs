@@ -4,6 +4,7 @@ use crate::vaicom::client::VaicomClient;
 use crate::vaicom::protocol::{RadioEvent, StateChunk};
 use crate::vaicom::state::{StateBuffer, VaicomState};
 use crate::vaicom::{VAICOM_EVENTS_PORT, VAICOM_STATE_PORT};
+use crate::LiveTestError;
 use std::io::{self, Write};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
@@ -15,8 +16,8 @@ pub struct LiveTestRepl {
 }
 
 impl LiveTestRepl {
-    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let runtime = Runtime::new()?;
+    pub fn new() -> Result<Self, LiveTestError> {
+        let runtime = Runtime::new().map_err(LiveTestError::RuntimeInit)?;
         let client = runtime.block_on(VaicomClient::new())?;
         Ok(Self { runtime, client })
     }

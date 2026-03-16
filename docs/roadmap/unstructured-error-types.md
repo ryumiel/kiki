@@ -1,7 +1,7 @@
 # Unstructured Error Types Roadmap
 
-> **Status:** Planned
-> **Affected areas:** `crates/kiki-core/`, `crates/kiki-speech/`, `crates/kiki-dcs/`, `crates/kiki-api/`, `crates/kiki-runtime/`, `desktop/`
+> **Status:** Active follow-through
+> **Affected areas:** `crates/kiki-core/`, `crates/kiki-speech/`, `crates/kiki-dcs/`, `crates/kiki-api/`, `crates/kiki-runtime/`, `desktop/`, `crates/kiki-tools/`, `crates/kiki-elevated-helper/`, `crates/kiki-headless/`
 
 ## Goal
 
@@ -12,7 +12,7 @@ error paths are machine-inspectable, testable, and meaningful to callers without
 
 The workspace currently has 215 `Result<_, String>` return types across 55 files and 49
 `Box<dyn Error>` across 24 files, with zero use of `thiserror` or `anyhow`. This is not a
-single-crate problem — it is workspace-wide and affects every crate in the call stack. Callers
+single-crate problem - it is workspace-wide and affects every crate in the call stack. Callers
 cannot programmatically distinguish error categories, tests cannot assert on error variants, and
 the Agent Service cannot surface structured failure reasons to the operator. Any future work on
 diagnostics, retry logic, or operator-visible error reporting depends on error types being
@@ -20,19 +20,32 @@ structured at the point of origin.
 
 ## Current Status
 
-`kiki-core` has been migrated: `thiserror` added, `CoreError` enum (`#[non_exhaustive]`) with
-6 variants replaces all `Result<_, String>` in `intents/catalog.rs` and `config_registry.rs`.
-Downstream callers use `.map_err(|e| e.to_string())` as a temporary shim until their own
-crates are migrated. Remaining crates still use `String`, `Box<dyn Error>`, or ad-hoc string
-formatting at call sites.
+Phases 1 through 5 are complete on `main`. This Phase 6 branch/PR completes the `kiki-tools`
+and leaf-crate portion of the migration.
+
+- `kiki-core` exposes `CoreError` and no longer uses `Result<_, String>` in its catalog or
+  config validation surfaces.
+- `kiki-speech` and `kiki-dcs` expose typed crate errors and propagate them through recognizer,
+  VAICOM, transport, replay, and grammar flows.
+- `kiki-runtime` uses typed runtime and wiring errors instead of `Box<dyn Error>` at interior
+  bootstrap boundaries.
+- `kiki-desktop` keeps `String` only at the Tauri boundary as a presentation shim over
+  structured upstream errors.
+- In this Phase 6 branch/PR, `kiki-tools` now uses `ToolsError` with focused sub-enums for
+  backup, CLI, live-test, and patcher validation paths; `kiki-elevated-helper` uses a small
+  `ElevatedError`; and `kiki-headless` intentionally keeps `Box<dyn Error>` only on `main()`.
+
+The remaining planned cleanup is Phase 7 in `kiki-api`: convert the hand-rolled
+`SubscriptionError` to `thiserror`.
 
 Migration order (dependency-safe):
 
-1. `kiki-core` — error types used by all downstream crates; must be done first
-2. `kiki-speech` and `kiki-dcs` — consume `kiki-core`; can proceed in parallel after step 1
-3. `kiki-api` — consumes `kiki-core`; can proceed in parallel with step 2
-4. `kiki-runtime` — consumes all of the above; proceeds after steps 2–3
-5. `kiki-desktop` — outer consumer; last in the chain
+1. `kiki-core` - completed
+2. `kiki-speech` and `kiki-dcs` - completed
+3. `kiki-api` - remaining
+4. `kiki-runtime` - completed
+5. `kiki-desktop` - completed
+6. `kiki-tools` + leaf crates - in this Phase 6 branch/PR
 
 ## Pilot-Visible Outcomes
 
@@ -62,8 +75,8 @@ When this roadmap item closes:
 
 ## Dependencies
 
-- [../tech-debt/README.md](../tech-debt/README.md) — originated as tech debt before promotion
-- [../arch/overview.md](../arch/overview.md) — crate dependency graph governs migration order
+- [../tech-debt/README.md](../tech-debt/README.md) - originated as tech debt before promotion
+- [../arch/overview.md](../arch/overview.md) - crate dependency graph governs migration order
 
 ## Exit Criteria
 

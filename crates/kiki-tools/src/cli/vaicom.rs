@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
+use kiki_tools::error::CliError;
 use super::http_client::CoreClient;
 
 #[derive(Subcommand, Debug)]
@@ -81,7 +82,7 @@ pub enum JesterAction {
     },
 }
 
-pub async fn run_vaicom(action: VaicomAction) -> Result<(), String> {
+pub async fn run_vaicom(action: VaicomAction) -> Result<(), CliError> {
     match action {
         VaicomAction::Jester { action } => run_vaicom_jester(action).await,
         VaicomAction::Presets { timeout_ms } => run_vaicom_presets(timeout_ms).await,
@@ -104,27 +105,18 @@ async fn run_vaicom_send_intent(
     intent_id: String,
     recipient: Option<String>,
     unit_id: Option<u64>,
-) -> Result<(), String> {
-    let client = VaicomClient::new()
-        .await
-        .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
-
-    let catalog = IntentCatalog::load_default()
-        .map_err(|e| format!("Failed to load intent catalog: {}", e))?;
+) -> Result<(), CliError> {
+    let client = VaicomClient::new().await?;
+    let catalog = IntentCatalog::load_default()?;
 
     if recipient.is_none() && unit_id.is_none() {
-        send_intent_direct(&client, &catalog, &intent_id)
-            .await
-            .map_err(|e| format!("Failed to send intent {}: {}", intent_id, e))?;
+        send_intent_direct(&client, &catalog, &intent_id).await?;
 
         println!("Sent intent {}", intent_id);
         return Ok(());
     }
 
-    client
-        .send_request_update()
-        .await
-        .map_err(|e| format!("Failed to send VAICOM RequestUpdate: {}", e))?;
+    client.send_request_update().await?;
 
     let state = capture_vaicom_state(Duration::from_millis(5000))?;
     let registry = RecipientRegistry::from_state(&state);
@@ -134,11 +126,7 @@ async fn run_vaicom_send_intent(
             (rec.id, rec.callsign.clone())
         } else {
             let suggestions = registry.suggest_alternatives(name, 3);
-            return Err(format!(
-                "Recipient '{}' not found. Did you mean: {}?",
-                name,
-                suggestions.join(", ")
-            ));
+            return Err(CliError::recipient_not_found(name, &suggestions));
         }
     } else if let Some(id) = unit_id {
         (id, recipient.clone().unwrap_or_default())
@@ -148,12 +136,20 @@ async fn run_vaicom_send_intent(
 
     use kiki_dcs::vaicom::intents::{command_insert_and_parameters, find_vaicom_mapping};
 
-    let entry = catalog.find_by_id(&intent_id)
-        .ok_or_else(|| format!("Unknown intent: {}", intent_id))?;
-    let rc = entry.routing_category
-        .ok_or_else(|| format!("Intent {} has no routing_category", intent_id))?;
+    let entry = catalog
+        .find_by_id(&intent_id)
+        .ok_or_else(|| CliError::UnknownIntent {
+            intent_id: intent_id.clone(),
+        })?;
+    let rc = entry
+        .routing_category
+        .ok_or_else(|| CliError::IntentMissingRoutingCategory {
+            intent_id: intent_id.clone(),
+        })?;
     let (_, dcsid, wmsg_id) = find_vaicom_mapping(&intent_id)
-        .map_err(|e| format!("Failed to find VAICOM mapping for {}: {}", intent_id, e))?;
+        .map_err(|_| CliError::VaicomMappingNotFound {
+            intent_id: intent_id.clone(),
+        })?;
     let reccat = rc.vaicom_reccat();
     let (insert, parameters) = command_insert_and_parameters(&intent_id, rc);
 
@@ -168,20 +164,20 @@ async fn run_vaicom_send_intent(
             parameters,
         )
         .await
-        .map_err(|e| format!("Failed to send aicomms: {}", e))?;
+        ?;
 
     println!("Sent intent {} to {}", intent_id, selectrecipient);
     Ok(())
 }
 
-fn run_vaicom_list_intents() -> Result<(), String> {
+fn run_vaicom_list_intents() -> Result<(), CliError> {
     println!(
         "{:<36} {:<36} {:<8} {:<10} Description",
         "Intent ID", "DCS ID", "WMSG", "Category"
     );
     println!("{}", "-".repeat(120));
 
-    let catalog = IntentCatalog::load_default().map_err(|e| e.to_string())?;
+    let catalog = IntentCatalog::load_default()?;
     for (intent_id, dcsid, wmsg_id) in INTENT_TO_VAICOM {
         if let Some(intent) = catalog.find_by_id(intent_id) {
             println!(
@@ -198,7 +194,7 @@ fn run_vaicom_list_intents() -> Result<(), String> {
     Ok(())
 }
 
-async fn run_vaicom_status(timeout_ms: u64) -> Result<(), String> {
+async fn run_vaicom_status(timeout_ms: u64) -> Result<(), CliError> {
     // Check if Core is running on default port
     let core_client = CoreClient::new("127.0.0.1", 7201);
     if core_client.is_core_running() {
@@ -210,17 +206,11 @@ async fn run_vaicom_status(timeout_ms: u64) -> Result<(), String> {
         eprintln!("  kiki status                         (for unified state)");
         eprintln!();
         eprintln!("Or stop the Core/launcher first to use standalone VAICOM commands.");
-        return Err("Core conflict".into());
+        return Err(CliError::CoreConflict);
     }
 
-    let client = VaicomClient::new()
-        .await
-        .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
-
-    client
-        .send_request_update()
-        .await
-        .map_err(|e| format!("Failed to send VAICOM RequestUpdate: {}", e))?;
+    let client = VaicomClient::new().await?;
+    client.send_request_update().await?;
 
     let state = capture_vaicom_state(Duration::from_millis(timeout_ms))?;
 
@@ -265,7 +255,11 @@ async fn run_vaicom_status(timeout_ms: u64) -> Result<(), String> {
     Ok(())
 }
 
-async fn run_vaicom_recipients(category: Option<String>, raw: bool, timeout_ms: u64) -> Result<(), String> {
+async fn run_vaicom_recipients(
+    category: Option<String>,
+    raw: bool,
+    timeout_ms: u64,
+) -> Result<(), CliError> {
     // Check if Core is running on default port
     let core_client = CoreClient::new("127.0.0.1", 7201);
     if core_client.is_core_running() {
@@ -277,17 +271,11 @@ async fn run_vaicom_recipients(category: Option<String>, raw: bool, timeout_ms: 
         eprintln!("  kiki recipients                     (for recipient list)");
         eprintln!();
         eprintln!("Or stop the Core/launcher first to use standalone VAICOM commands.");
-        return Err("Core conflict".into());
+        return Err(CliError::CoreConflict);
     }
 
-    let client = VaicomClient::new()
-        .await
-        .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
-
-    client
-        .send_request_update()
-        .await
-        .map_err(|e| format!("Failed to send VAICOM RequestUpdate: {}", e))?;
+    let client = VaicomClient::new().await?;
+    client.send_request_update().await?;
 
     let state = capture_vaicom_state(Duration::from_millis(timeout_ms))?;
     let registry = RecipientRegistry::from_state(&state);
@@ -380,21 +368,21 @@ async fn run_vaicom_recipients(category: Option<String>, raw: bool, timeout_ms: 
     Ok(())
 }
 
-async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
+async fn run_vaicom_jester(action: JesterAction) -> Result<(), CliError> {
     use kiki_dcs::vaicom::protocol::{DeviceAction, VaicomCommand};
 
-    let client = VaicomClient::new()
-        .await
-        .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
+    let client = VaicomClient::new().await?;
 
     match action {
         JesterAction::TuneRadio { channel } => {
             if !(1..=30).contains(&channel) {
-                return Err(format!("Channel must be 1-30, got {}", channel));
+                return Err(CliError::invalid_argument(format!(
+                    "channel must be 1-30, got {channel}"
+                )));
             }
             let value = format!("0.{:02}", channel)
                 .parse::<f64>()
-                .map_err(|e| format!("Failed to encode channel value: {}", e))?;
+                .map_err(|e| CliError::invalid_argument(format!("failed to encode channel value: {e}")))?;
 
             let cmd = VaicomCommand::DeviceControl {
                 device: None,
@@ -412,23 +400,27 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
             client
                 .send_command(cmd)
                 .await
-                .map_err(|e| format!("Failed to send tune-radio command: {}", e))?;
+                ?;
 
             println!("Tuned ARC-182 to channel {}", channel);
             Ok(())
         }
         JesterAction::TuneTacan { channel, mode, aa } => {
             if !(1..=126).contains(&channel) {
-                return Err(format!("TACAN channel must be 1-126, got {}", channel));
+                return Err(CliError::invalid_argument(format!(
+                    "TACAN channel must be 1-126, got {channel}"
+                )));
             }
             if mode != "T" && mode != "A" {
-                return Err(format!("TACAN mode must be T or A, got {}", mode));
+                return Err(CliError::invalid_argument(format!(
+                    "TACAN mode must be T or A, got {mode}"
+                )));
             }
 
             let sign = if aa { "a" } else { &mode.to_lowercase() };
             let value = format!("{}0.{:03}0", sign, channel)
                 .parse::<f64>()
-                .map_err(|e| format!("Failed to encode TACAN value: {}", e))?;
+                .map_err(|e| CliError::invalid_argument(format!("failed to encode TACAN value: {e}")))?;
 
             let cmd = VaicomCommand::DeviceControl {
                 device: None,
@@ -446,7 +438,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
             client
                 .send_command(cmd)
                 .await
-                .map_err(|e| format!("Failed to send tune-tacan command: {}", e))?;
+                ?;
 
             let mode_str = if aa { "A/A" } else { &mode };
             println!("Tuned TACAN to channel {} ({})", channel, mode_str);
@@ -455,7 +447,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), String> {
     }
 }
 
-async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), String> {
+async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), CliError> {
     use kiki_dcs::vaicom::presets::load_presets_for_theatre;
 
     // Check if Core is running on default port
@@ -469,29 +461,20 @@ async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), String> {
         eprintln!("  kiki status                         (for unified state)");
         eprintln!();
         eprintln!("Or stop the Core/launcher first to use standalone VAICOM commands.");
-        return Err("Core conflict".into());
+        return Err(CliError::CoreConflict);
     }
 
-    let client = VaicomClient::new()
-        .await
-        .map_err(|e| format!("Failed to connect to VAICOM UDP endpoint: {}", e))?;
-
-    client
-        .send_request_update()
-        .await
-        .map_err(|e| format!("Failed to send VAICOM RequestUpdate: {}", e))?;
+    let client = VaicomClient::new().await?;
+    client.send_request_update().await?;
 
     let state = capture_vaicom_state(Duration::from_millis(timeout_ms))?;
 
-    let theatre = state.theatre().ok_or_else(|| {
-        "No theatre information available in VAICOM state. Is DCS running?".to_string()
-    })?;
+    let theatre = state
+        .theatre()
+        .ok_or(CliError::MissingTheatreInfo)?;
 
-    let presets = load_presets_for_theatre(theatre).ok_or_else(|| {
-        format!(
-            "No terrain presets available for theatre '{}'. Supported: Sinai, Kola",
-            theatre
-        )
+    let presets = load_presets_for_theatre(theatre).ok_or_else(|| CliError::UnsupportedTheatre {
+        theatre: theatre.to_string(),
     })?;
 
     if presets.is_empty() {
@@ -523,13 +506,19 @@ async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn capture_vaicom_state(timeout: Duration) -> Result<VaicomState, String> {
+fn capture_vaicom_state(timeout: Duration) -> Result<VaicomState, CliError> {
     let addr = format!("0.0.0.0:{}", VAICOM_STATE_PORT);
     let socket = UdpSocket::bind(&addr)
-        .map_err(|e| format!("Failed to bind VAICOM state socket on {}: {}", addr, e))?;
+        .map_err(|source| CliError::UdpBind {
+            address: addr.clone(),
+            source,
+        })?;
     socket
         .set_read_timeout(Some(Duration::from_millis(500)))
-        .map_err(|e| format!("Failed to set VAICOM state socket timeout: {}", e))?;
+        .map_err(|source| CliError::UdpConfig {
+            address: addr.clone(),
+            source,
+        })?;
 
     let mut state_buffer = StateBuffer::new();
     let mut buffer = [0u8; 65535];
@@ -552,15 +541,17 @@ fn capture_vaicom_state(timeout: Duration) -> Result<VaicomState, String> {
                 continue;
             }
             Err(err) => {
-                return Err(format!("Failed to capture VAICOM state packets: {}", err));
+                return Err(CliError::UdpReceive {
+                    address: addr.clone(),
+                    source: err,
+                });
             }
         }
     }
 
-    Err(format!(
-        "Timed out after {} ms waiting for complete VAICOM state",
-        timeout.as_millis()
-    ))
+    Err(CliError::VaicomStateTimeout {
+        timeout_ms: timeout.as_millis() as u64,
+    })
 }
 
 fn collect_recipients_by_category(state: &VaicomState) -> BTreeMap<String, Vec<String>> {

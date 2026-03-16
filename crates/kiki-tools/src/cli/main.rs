@@ -122,7 +122,7 @@ async fn main() {
     let args = Args::parse();
     let client = CoreClient::new(&args.host, args.port);
 
-    let result: Result<(), String> = match args.command {
+    let result: Result<(), Box<dyn std::error::Error>> = match args.command {
         Some(Commands::Doctor) => {
             standalone::run_doctor();
             Ok(())
@@ -131,32 +131,32 @@ async fn main() {
             out,
             start,
             duration_secs,
-        }) => standalone::run_trace(out, start, duration_secs).await,
-        Some(Commands::Replay { file }) => standalone::run_replay(file),
-        Some(Commands::Config { action }) => standalone::run_config(action),
-        Some(Commands::Vaicom { action }) => vaicom::run_vaicom(action).await,
+        }) => standalone::run_trace(out, start, duration_secs)
+            .await
+            .map_err(Into::into),
+        Some(Commands::Replay { file }) => standalone::run_replay(file).map_err(Into::into),
+        Some(Commands::Config { action }) => standalone::run_config(action).map_err(Into::into),
+        Some(Commands::Vaicom { action }) => vaicom::run_vaicom(action).await.map_err(Into::into),
 
-        Some(Commands::Status { json }) => core_client::run_status(&client, json),
+        Some(Commands::Status { json }) => core_client::run_status(&client, json).map_err(Into::into),
         Some(Commands::Recipients { category, json }) => {
-            core_client::run_recipients(&client, category.as_deref(), json)
+            core_client::run_recipients(&client, category.as_deref(), json).map_err(Into::into)
         }
         Some(Commands::Intents { recipient, json }) => {
-            core_client::run_intents(&client, recipient.as_deref(), json)
+            core_client::run_intents(&client, recipient.as_deref(), json).map_err(Into::into)
         }
-        Some(Commands::Radio { json }) => core_client::run_radio(&client, json),
+        Some(Commands::Radio { json }) => core_client::run_radio(&client, json).map_err(Into::into),
         Some(Commands::Send {
             intent_id,
             recipient,
-        }) => core_client::run_send(&client, &intent_id, recipient.as_deref()),
+        }) => core_client::run_send(&client, &intent_id, recipient.as_deref()).map_err(Into::into),
         Some(Commands::Transcript { category, json }) => {
-            core_client::run_transcript(&client, &category, json)
+            core_client::run_transcript(&client, &category, json).map_err(Into::into)
         }
-        Some(Commands::Briefing { json }) => core_client::run_briefing(&client, json),
-        Some(Commands::Monitor) => core_client::run_monitor(&client),
+        Some(Commands::Briefing { json }) => core_client::run_briefing(&client, json).map_err(Into::into),
+        Some(Commands::Monitor) => core_client::run_monitor(&client).map_err(Into::into),
 
-        None => kiki_runtime::runtime::run()
-            .await
-            .map_err(|e| format!("{}", e)),
+        None => kiki_runtime::runtime::run().await,
     };
 
     if let Err(e) = result {
@@ -356,4 +356,3 @@ mod tests {
         assert!(result.is_err());
     }
 }
-

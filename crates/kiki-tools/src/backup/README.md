@@ -15,20 +15,20 @@ The `backup` module provides versioned backup and restore functionality for DCS 
 
 ```rust
 // Backup operations
-pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, String>
+pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, BackupError>
 pub fn detect_backup_state(scripts_dir: &Path) -> BackupState
 
 // Restore operations
-pub fn restore_scripts(backup_path: &Path, target_dcs_root: &Path) -> Result<RestoreResult, String>
+pub fn restore_scripts(backup_path: &Path, target_dcs_root: &Path) -> Result<RestoreResult, BackupError>
 
 // Metadata management
-pub fn save_metadata(dir: &Path, metadata: &BackupMetadata) -> Result<(), String>
-pub fn load_metadata(dir: &Path) -> Result<BackupMetadata, String>
+pub fn save_metadata(dir: &Path, metadata: &BackupMetadata) -> Result<(), BackupError>
+pub fn load_metadata(dir: &Path) -> Result<BackupMetadata, BackupError>
 pub fn list_backups(backup_root: &Path) -> Vec<BackupMetadata>
 
 // Version detection
-pub fn get_dcs_version(dcs_root: &Path) -> Result<DcsVersionInfo, String>
-pub fn parse_autoupdate_cfg(path: &Path) -> Result<DcsVersionInfo, String>
+pub fn get_dcs_version(dcs_root: &Path) -> Result<DcsVersionInfo, BackupError>
+pub fn parse_autoupdate_cfg(path: &Path) -> Result<DcsVersionInfo, BackupError>
 
 // WSL path translation
 pub fn is_wsl() -> bool
@@ -91,7 +91,7 @@ let config = BackupConfig {
 // Create backup
 match backup_scripts(&config) {
     Ok(result) => {
-        println!("Backed up {} files to {:?}", 
+        println!("Backed up {} files to {:?}",
                  result.file_count, result.backup_path);
     }
     Err(e) => eprintln!("Backup failed: {}", e),
@@ -117,4 +117,3 @@ Run integration tests:
 ```bash
 cargo test -p kiki-tools --test backup_integration
 ```
-
