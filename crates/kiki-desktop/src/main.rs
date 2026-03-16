@@ -186,12 +186,13 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            ensure_tcp_port_available(7200).map_err(std::io::Error::other)?;
-            ensure_tcp_port_available(7201).map_err(std::io::Error::other)?;
+            ensure_tcp_port_available(7200).map_err(std::io::Error::from)?;
+            ensure_tcp_port_available(7201).map_err(std::io::Error::from)?;
 
             let rt = tokio::runtime::Handle::current();
             let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt)
-                .map_err(DesktopBootstrapError::from)?;
+                .map_err(DesktopBootstrapError::from)
+                .map_err(std::io::Error::from)?;
             wiring::wire_tauri(wiring, app);
 
             // On Linux: handle tray setup with fallback for environments without system tray

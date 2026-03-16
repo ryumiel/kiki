@@ -102,6 +102,19 @@ pub enum DesktopBootstrapError {
     Wiring(#[from] WiringError),
 }
 
+impl From<DesktopBootstrapError> for io::Error {
+    fn from(error: DesktopBootstrapError) -> Self {
+        match error {
+            DesktopBootstrapError::PortInUse { port } => io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("port {port} already in use"),
+            ),
+            DesktopBootstrapError::PortUnavailable { source, .. } => source,
+            DesktopBootstrapError::Wiring(error) => io::Error::other(error.to_string()),
+        }
+    }
+}
+
 pub fn runtime_error_code(error: &RuntimeError) -> &'static str {
     match error {
         RuntimeError::AppPaths { .. } => "app_paths",
