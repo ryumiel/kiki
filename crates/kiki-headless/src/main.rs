@@ -15,9 +15,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(windows)]
     {
-        if let Err(e) = wiring.wire_vr() {
-            log::warn!("VR overlay failed to initialize: {e}");
-        }
+        let _ = wiring.wire_vr();
     }
 
     let event_sink: Arc<dyn UxEventSink> = Arc::new(NullUxEventSink);

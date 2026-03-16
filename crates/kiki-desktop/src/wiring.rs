@@ -63,9 +63,12 @@ impl RuntimeEventBus for TauriEventBus {
                 struct AgentStatusPayload {
                     state: String,
                 }
-                if let Err(e) = self.0.emit("agent-status", AgentStatusPayload {
-                    state: state.to_string(),
-                }) {
+                if let Err(e) = self.0.emit(
+                    "agent-status",
+                    AgentStatusPayload {
+                        state: state.to_string(),
+                    },
+                ) {
                     log::warn!("[TauriEventBus] Failed to emit 'agent-status': {e}");
                 }
             }
@@ -85,25 +88,21 @@ impl RuntimeEventBus for TauriEventBus {
 /// Delegates subsystem init to `kiki_runtime::wiring::RuntimeWiring` and
 /// adds only the Tauri-specific pieces: event bus, captured-binding forwarding,
 /// heartbeat, startup speech error emission, and AppState registration.
-pub(crate) fn wire_tauri(
-    wiring: RuntimeWiring,
-    app: &mut tauri::App,
-) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
     // Restore saved PTT bindings + audio volumes
     wiring.restore_settings();
 
     // Wire VR overlay (Windows only)
     #[cfg(windows)]
     {
-        let vr_handle = wiring.wire_vr()?;
+        let vr_handle = wiring.wire_vr();
         app.manage(crate::VrHandleState(vr_handle));
     }
 
     // Build Tauri-specific trait impls
     let event_sink: Arc<dyn UxEventSink> =
         Arc::new(crate::ux_events::TauriEventSink(app.handle().clone()));
-    let event_bus: Arc<dyn RuntimeEventBus> =
-        Arc::new(TauriEventBus(app.handle().clone()));
+    let event_bus: Arc<dyn RuntimeEventBus> = Arc::new(TauriEventBus(app.handle().clone()));
 
     // Start platform services (PTT loop, joystick, WS connect, event bus consumers)
     wiring.start_services(event_sink, event_bus);
@@ -169,8 +168,6 @@ pub(crate) fn wire_tauri(
         aircraft_ptt_store: wiring.aircraft_ptt_store.clone(),
     });
     app.manage(PreviewProcess(Mutex::new(None)));
-
-    Ok(())
 }
 
 fn emit_startup_speech_error(
@@ -226,11 +223,11 @@ mod tests {
         assert!(result.is_ok(), "Heartbeat should emit at least once");
 
         let _ = shutdown_tx.send(());
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(handle.is_finished() || {
-            let _ = tokio::time::timeout(Duration::from_millis(200), handle).await;
-            true
-        });
+        let join_result = tokio::time::timeout(Duration::from_millis(250), handle).await;
+        assert!(
+            matches!(join_result, Ok(Ok(()))),
+            "Heartbeat task should stop after shutdown signal"
+        );
         drop(shutdown_rx_dummy);
     }
 }

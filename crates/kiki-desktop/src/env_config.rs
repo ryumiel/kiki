@@ -1,3 +1,4 @@
+use crate::error::DesktopCommandError;
 use kiki_core::config_registry::{
     all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile, ConfigType,
 };
@@ -39,26 +40,45 @@ fn config_file_label(cf: ConfigFile) -> &'static str {
 /// Looks up the env var name via config_registry, reads from .env file.
 /// Secret values are returned masked.
 #[tauri::command]
-pub fn get_env_value(key: String) -> Result<Option<String>, String> {
-    let config_key = find_key(&key).ok_or_else(|| format!("Unknown configuration key: {}", key))?;
+pub fn get_env_value(key: String) -> Result<Option<String>, DesktopCommandError> {
+    let config_key = find_key(&key).ok_or_else(|| {
+        DesktopCommandError::validation(
+            "unknown_configuration_key",
+            format!("Unknown configuration key: {}", key),
+        )
+    })?;
 
     if config_key.file != ConfigFile::Env {
-        return Err(format!("Key '{}' is not an environment variable", key));
+        return Err(DesktopCommandError::validation(
+            "not_environment_key",
+            format!("Key '{}' is not an environment variable", key),
+        ));
     }
 
-    let env_var =
-        dot_key_to_env_var(&key).ok_or_else(|| format!("No env var mapping for key: {}", key))?;
+    let env_var = dot_key_to_env_var(&key).ok_or_else(|| {
+        DesktopCommandError::validation(
+            "missing_env_mapping",
+            format!("No env var mapping for key: {}", key),
+        )
+    })?;
 
-    let paths = AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+    let paths = AppPaths::resolve().map_err(|e| {
+        DesktopCommandError::io(
+            "resolve_app_paths",
+            format!("Failed to resolve app paths: {}", e),
+        )
+    })?;
     let env_path = paths.env_file();
 
-    let value = dotenv::get_env_value(&env_path, env_var)
-        .map_err(|e| format!("Failed to read .env file: {}", e))?;
+    let value = dotenv::get_env_value(&env_path, env_var).map_err(|e| {
+        DesktopCommandError::io("read_env_file", format!("Failed to read .env file: {}", e))
+    })?;
 
     match value {
         Some(v) if config_key.secret => {
-            let masked =
-                mask_secret(&key, &v).map_err(|e| format!("Failed to mask secret: {}", e))?;
+            let masked = mask_secret(&key, &v).map_err(|e| {
+                DesktopCommandError::io("mask_secret", format!("Failed to mask secret: {}", e))
+            })?;
             Ok(Some(masked))
         }
         other => Ok(other),
@@ -70,27 +90,55 @@ pub fn get_env_value(key: String) -> Result<Option<String>, String> {
 /// Validates the value type, looks up the env var name, writes to .env file,
 /// and emits an `env-changed` Tauri event.
 #[tauri::command]
-pub fn set_env_value(app: AppHandle, key: String, value: String) -> Result<(), String> {
-    let _config_key =
-        find_key(&key).ok_or_else(|| format!("Unknown configuration key: {}", key))?;
+pub fn set_env_value(
+    app: AppHandle,
+    key: String,
+    value: String,
+) -> Result<(), DesktopCommandError> {
+    let config_key = find_key(&key).ok_or_else(|| {
+        DesktopCommandError::validation(
+            "unknown_configuration_key",
+            format!("Unknown configuration key: {}", key),
+        )
+    })?;
 
-    if _config_key.file != ConfigFile::Env {
-        return Err(format!("Key '{}' is not an environment variable", key));
+    if config_key.file != ConfigFile::Env {
+        return Err(DesktopCommandError::validation(
+            "not_environment_key",
+            format!("Key '{}' is not an environment variable", key),
+        ));
     }
 
-    validate_value(&key, &value).map_err(|e| e.to_string())?;
+    validate_value(&key, &value)
+        .map_err(|e| DesktopCommandError::validation("invalid_env_value", e.to_string()))?;
 
-    let env_var =
-        dot_key_to_env_var(&key).ok_or_else(|| format!("No env var mapping for key: {}", key))?;
+    let env_var = dot_key_to_env_var(&key).ok_or_else(|| {
+        DesktopCommandError::validation(
+            "missing_env_mapping",
+            format!("No env var mapping for key: {}", key),
+        )
+    })?;
 
-    let paths = AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
-    paths
-        .ensure_dirs()
-        .map_err(|e| format!("Failed to create app directories: {}", e))?;
+    let paths = AppPaths::resolve().map_err(|e| {
+        DesktopCommandError::io(
+            "resolve_app_paths",
+            format!("Failed to resolve app paths: {}", e),
+        )
+    })?;
+    paths.ensure_dirs().map_err(|e| {
+        DesktopCommandError::io(
+            "create_app_directories",
+            format!("Failed to create app directories: {}", e),
+        )
+    })?;
     let env_path = paths.env_file();
 
-    dotenv::set_env_value(&env_path, env_var, &value)
-        .map_err(|e| format!("Failed to write .env file: {}", e))?;
+    dotenv::set_env_value(&env_path, env_var, &value).map_err(|e| {
+        DesktopCommandError::io(
+            "write_env_file",
+            format!("Failed to write .env file: {}", e),
+        )
+    })?;
 
     let _ = app.emit("env-changed", serde_json::json!({ "key": key }));
 
@@ -99,8 +147,13 @@ pub fn set_env_value(app: AppHandle, key: String, value: String) -> Result<(), S
 
 /// Get all env key-value pairs with secrets masked.
 #[tauri::command]
-pub fn get_all_env_values() -> Result<Vec<(String, Option<String>)>, String> {
-    let paths = AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+pub fn get_all_env_values() -> Result<Vec<(String, Option<String>)>, DesktopCommandError> {
+    let paths = AppPaths::resolve().map_err(|e| {
+        DesktopCommandError::io(
+            "resolve_app_paths",
+            format!("Failed to resolve app paths: {}", e),
+        )
+    })?;
     let env_path = paths.env_file();
 
     let mut results = Vec::new();
@@ -111,8 +164,9 @@ pub fn get_all_env_values() -> Result<Vec<(String, Option<String>)>, String> {
             None => continue,
         };
 
-        let raw_value = dotenv::get_env_value(&env_path, env_var)
-            .map_err(|e| format!("Failed to read .env: {}", e))?;
+        let raw_value = dotenv::get_env_value(&env_path, env_var).map_err(|e| {
+            DesktopCommandError::io("read_env", format!("Failed to read .env: {}", e))
+        })?;
 
         let display_value = match raw_value {
             Some(v) if config_key.secret => {
@@ -129,8 +183,13 @@ pub fn get_all_env_values() -> Result<Vec<(String, Option<String>)>, String> {
 
 /// Get all configuration keys with metadata for UI rendering.
 #[tauri::command]
-pub fn get_all_config_keys() -> Result<Vec<ConfigKeyInfo>, String> {
-    let paths = AppPaths::resolve().map_err(|e| format!("Failed to resolve app paths: {}", e))?;
+pub fn get_all_config_keys() -> Result<Vec<ConfigKeyInfo>, DesktopCommandError> {
+    let paths = AppPaths::resolve().map_err(|e| {
+        DesktopCommandError::io(
+            "resolve_app_paths",
+            format!("Failed to resolve app paths: {}", e),
+        )
+    })?;
     let env_path = paths.env_file();
 
     let mut results = Vec::new();
@@ -140,8 +199,9 @@ pub fn get_all_config_keys() -> Result<Vec<ConfigKeyInfo>, String> {
             let env_var = dot_key_to_env_var(config_key.key);
             match env_var {
                 Some(var) => {
-                    let raw = dotenv::get_env_value(&env_path, var)
-                        .map_err(|e| format!("Failed to read .env: {}", e))?;
+                    let raw = dotenv::get_env_value(&env_path, var).map_err(|e| {
+                        DesktopCommandError::io("read_env", format!("Failed to read .env: {}", e))
+                    })?;
                     match raw {
                         Some(v) if config_key.secret => Some(
                             mask_secret(config_key.key, &v).unwrap_or_else(|_| "***".to_string()),

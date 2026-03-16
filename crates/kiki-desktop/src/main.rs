@@ -5,6 +5,7 @@ mod audio;
 mod bridge;
 mod commands;
 mod env_config;
+mod error;
 mod overlay_bridge;
 mod platform;
 mod ptt;
@@ -15,6 +16,7 @@ mod wiring;
 
 use audio::{AudioCapture, AudioMixer, SfxBank};
 use bridge::stream::BridgeClient;
+use error::DesktopBootstrapError;
 use kiki_api::world_model::WorldModel;
 use kiki_core::intents::catalog::IntentCatalog;
 use kiki_runtime::ptt::AircraftPttStore;
@@ -143,17 +145,16 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn ensure_tcp_port_available(port: u16) -> Result<(), String> {
+fn ensure_tcp_port_available(port: u16) -> Result<(), DesktopBootstrapError> {
     match TcpListener::bind(("127.0.0.1", port)) {
         Ok(listener) => {
             drop(listener);
             Ok(())
         }
-        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => Err(format!(
-            "Port {} already in use. Is another instance running?",
-            port
-        )),
-        Err(err) => Err(format!("Port {} unavailable: {}", port, err)),
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+            Err(DesktopBootstrapError::PortInUse { port })
+        }
+        Err(source) => Err(DesktopBootstrapError::PortUnavailable { port, source }),
     }
 }
 
@@ -185,15 +186,14 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            ensure_tcp_port_available(7200)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
-            ensure_tcp_port_available(7201)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::AddrInUse, error))?;
+            ensure_tcp_port_available(7200).map_err(std::io::Error::from)?;
+            ensure_tcp_port_available(7201).map_err(std::io::Error::from)?;
 
             let rt = tokio::runtime::Handle::current();
             let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt)
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
-            wiring::wire_tauri(wiring, app).map_err(|e| std::io::Error::other(e.to_string()))?;
+                .map_err(DesktopBootstrapError::from)
+                .map_err(std::io::Error::from)?;
+            wiring::wire_tauri(wiring, app);
 
             // On Linux: handle tray setup with fallback for environments without system tray
             #[cfg(target_os = "linux")]

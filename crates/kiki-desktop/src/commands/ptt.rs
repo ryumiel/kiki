@@ -1,3 +1,4 @@
+use crate::error::DesktopCommandError;
 use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
 use crate::AppState;
 use kiki_core::aircraft::AircraftDefinition;
@@ -47,9 +48,15 @@ pub fn get_available_aircraft() -> Vec<AircraftSummary> {
 }
 
 #[tauri::command]
-pub fn get_aircraft_tx_slots(aircraft_id: String) -> Result<Vec<AircraftTxSlotDef>, String> {
-    let def = AircraftDefinition::load_by_id(&aircraft_id)
-        .ok_or_else(|| format!("Unknown aircraft: {aircraft_id}"))?;
+pub fn get_aircraft_tx_slots(
+    aircraft_id: String,
+) -> Result<Vec<AircraftTxSlotDef>, DesktopCommandError> {
+    let def = AircraftDefinition::load_by_id(&aircraft_id).ok_or_else(|| {
+        DesktopCommandError::validation(
+            "unknown_aircraft",
+            format!("Unknown aircraft: {aircraft_id}"),
+        )
+    })?;
 
     fn key_to_slot(key: &str) -> Option<PttTxSlot> {
         match key {
@@ -97,7 +104,7 @@ pub fn get_aircraft_tx_slots(aircraft_id: String) -> Result<Vec<AircraftTxSlotDe
 pub async fn get_aircraft_ptt_bindings(
     state: State<'_, AppState>,
     aircraft_id: String,
-) -> Result<std::collections::HashMap<PttTxSlot, PttBinding>, String> {
+) -> Result<std::collections::HashMap<PttTxSlot, PttBinding>, DesktopCommandError> {
     let configs = state
         .aircraft_ptt_store
         .load_bindings(&aircraft_id)
@@ -113,7 +120,9 @@ pub fn get_ptt_state(state: State<AppState>) -> PttState {
 }
 
 #[tauri::command]
-pub async fn get_ptt_slot_info(state: State<'_, AppState>) -> Result<Vec<PttSlotInfo>, String> {
+pub async fn get_ptt_slot_info(
+    state: State<'_, AppState>,
+) -> Result<Vec<PttSlotInfo>, DesktopCommandError> {
     let model = state.world_model.read().await;
 
     let radios = model
@@ -195,7 +204,7 @@ pub async fn set_ptt_binding(
     channel: PttTxSlot,
     binding: Option<PttBinding>,
     aircraft_id: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), DesktopCommandError> {
     let binding_for_settings = binding.clone();
     state.ptt_handler.set_binding(channel, binding);
 
@@ -217,19 +226,19 @@ pub async fn set_ptt_binding(
             .await
             .map_err(|e| {
                 eprintln!("[PTT] Failed to persist per-aircraft PTT binding: {e}");
-                e.to_string()
+                DesktopCommandError::from(e)
             })?;
     } else {
         // No aircraft: save to global settings.json (existing behavior)
-        if let Err(error) = (|| -> Result<(), String> {
-            let mut current_settings =
-                settings::get_settings().map_err(|error| error.to_string())?;
+        if let Err(error) = (|| -> Result<(), DesktopCommandError> {
+            let mut current_settings = settings::get_settings()?;
             crate::apply_ptt_binding_to_settings(
                 &mut current_settings,
                 channel,
                 binding_for_settings,
             );
-            settings::save_settings(current_settings).map_err(|error| error.to_string())
+            settings::save_settings(current_settings)?;
+            Ok(())
         })() {
             eprintln!("[PTT] Failed to persist PTT binding: {}", error);
             return Err(error);
@@ -259,12 +268,17 @@ pub fn simulate_ptt(
     state: State<AppState>,
     channel: PttTxSlot,
     pressed: bool,
-) -> Result<(), String> {
+) -> Result<(), DesktopCommandError> {
     if pressed {
         state
             .ptt_handler
             .simulate_press(channel)
-            .map_err(|active| format!("Channel {:?} already active", active))?;
+            .map_err(|active| {
+                DesktopCommandError::state(
+                    "ptt_channel_already_active",
+                    format!("Channel {:?} already active", active),
+                )
+            })?;
     } else {
         state.ptt_handler.simulate_release(channel);
     }
@@ -284,14 +298,19 @@ pub async fn run_ptt_smoke(
     state: State<'_, AppState>,
     channel: PttTxSlot,
     hold_ms: Option<u64>,
-) -> Result<PttSmokeResult, String> {
+) -> Result<PttSmokeResult, DesktopCommandError> {
     let hold_ms = hold_ms.unwrap_or(1200).clamp(100, 10_000);
     let started = Instant::now();
 
     state
         .ptt_handler
         .simulate_press(channel)
-        .map_err(|active| format!("Channel {:?} already active", active))?;
+        .map_err(|active| {
+            DesktopCommandError::state(
+                "ptt_channel_already_active",
+                format!("Channel {:?} already active", active),
+            )
+        })?;
 
     tokio::time::sleep(Duration::from_millis(hold_ms)).await;
     state.ptt_handler.simulate_release(channel);

@@ -1,3 +1,4 @@
+use crate::error::DesktopCommandError;
 use crate::AppState;
 use std::io::{BufRead, BufReader};
 use tauri::State;
@@ -40,7 +41,7 @@ pub fn get_session_events(
     offset: u32,
     limit: u32,
     session_id: Option<String>,
-) -> Result<Vec<SessionEventDto>, String> {
+) -> Result<Vec<SessionEventDto>, DesktopCommandError> {
     let limit = limit.min(500) as usize;
     let offset = offset as usize;
     let search_lower = search.as_deref().map(|s| s.to_lowercase());
@@ -57,7 +58,12 @@ pub fn get_session_events(
 
     // Collect all .jsonl files, sorted newest-first by filename (timestamp prefix)
     let mut jsonl_files: Vec<std::path::PathBuf> = std::fs::read_dir(&session_logs_dir)
-        .map_err(|e| format!("Failed to read session-logs dir: {e}"))?
+        .map_err(|e| {
+            DesktopCommandError::io(
+                "read_session_logs_dir",
+                format!("Failed to read session-logs dir: {e}"),
+            )
+        })?
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let path = entry.path();
@@ -119,10 +125,19 @@ pub fn get_session_events(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
 
-            let intent = val.get("intent").and_then(|v| v.as_str()).map(str::to_string);
+            let intent = val
+                .get("intent")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             let executed = val.get("executed").and_then(|v| v.as_bool());
-            let trace_id = val.get("trace_id").and_then(|v| v.as_str()).map(str::to_string);
-            let message = val.get("message").and_then(|v| v.as_str()).map(str::to_string);
+            let trace_id = val
+                .get("trace_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let message = val
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
 
             // Apply text search
             if let Some(ref needle) = search_lower {
@@ -256,11 +271,23 @@ mod tests {
                         continue;
                     }
                 }
-                let timestamp_ms = val.get("timestamp_ms").and_then(|v| v.as_u64()).unwrap_or(0);
-                let intent = val.get("intent").and_then(|v| v.as_str()).map(str::to_string);
+                let timestamp_ms = val
+                    .get("timestamp_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let intent = val
+                    .get("intent")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
                 let executed = val.get("executed").and_then(|v| v.as_bool());
-                let trace_id = val.get("trace_id").and_then(|v| v.as_str()).map(str::to_string);
-                let message = val.get("message").and_then(|v| v.as_str()).map(str::to_string);
+                let trace_id = val
+                    .get("trace_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let message = val
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
                 if let Some(ref needle) = search_lower {
                     let haystack = format!(
                         "{} {} {}",
@@ -312,7 +339,9 @@ mod tests {
         write_jsonl(
             &logs_dir,
             "1000000-aa.jsonl",
-            &[r#"{"timestamp_ms":1000,"kind":"ToolExecuted","intent":"COMMS.FOO","executed":true,"trace_id":"abc"}"#],
+            &[
+                r#"{"timestamp_ms":1000,"kind":"ToolExecuted","intent":"COMMS.FOO","executed":true,"trace_id":"abc"}"#,
+            ],
         );
         let result = parse_events(&logs_dir, None, None, 0, 50);
         assert_eq!(result.len(), 1);
@@ -475,12 +504,16 @@ mod tests {
         write_jsonl(
             &logs_dir,
             "1709654321000-a1b2.jsonl",
-            &[r#"{"timestamp_ms":100,"kind":"ToolExecuted","intent":"COMMS.SESSION_A","executed":true,"trace_id":null}"#],
+            &[
+                r#"{"timestamp_ms":100,"kind":"ToolExecuted","intent":"COMMS.SESSION_A","executed":true,"trace_id":null}"#,
+            ],
         );
         write_jsonl(
             &logs_dir,
             "1709654322000-c3d4.jsonl",
-            &[r#"{"timestamp_ms":200,"kind":"ToolExecuted","intent":"COMMS.SESSION_B","executed":true,"trace_id":null}"#],
+            &[
+                r#"{"timestamp_ms":200,"kind":"ToolExecuted","intent":"COMMS.SESSION_B","executed":true,"trace_id":null}"#,
+            ],
         );
 
         // Without session_id: both events returned (sorted newest-first)
@@ -488,26 +521,14 @@ mod tests {
         assert_eq!(all.len(), 2);
 
         // With session_id matching first file: only that session's event
-        let scoped = parse_events_with_session(
-            &logs_dir,
-            None,
-            None,
-            0,
-            50,
-            Some("1709654321000-a1b2"),
-        );
+        let scoped =
+            parse_events_with_session(&logs_dir, None, None, 0, 50, Some("1709654321000-a1b2"));
         assert_eq!(scoped.len(), 1);
         assert_eq!(scoped[0].intent.as_deref(), Some("COMMS.SESSION_A"));
 
         // With session_id matching second file
-        let scoped2 = parse_events_with_session(
-            &logs_dir,
-            None,
-            None,
-            0,
-            50,
-            Some("1709654322000-c3d4"),
-        );
+        let scoped2 =
+            parse_events_with_session(&logs_dir, None, None, 0, 50, Some("1709654322000-c3d4"));
         assert_eq!(scoped2.len(), 1);
         assert_eq!(scoped2[0].intent.as_deref(), Some("COMMS.SESSION_B"));
 

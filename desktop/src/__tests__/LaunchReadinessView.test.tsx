@@ -22,6 +22,42 @@ vi.mock("../core/audioApi", () => ({
   stopAudioCapture: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock("../core/settingsApi", () => ({
+  getSettings: vi.fn().mockResolvedValue({
+    audio: {
+      input_device: null,
+      output_device: null,
+      input_volume: 0.7,
+      output_volume: 0.8,
+      agent_volume: 1.0,
+      sfx_volume: 1.0,
+      system_volume: 1.0,
+    },
+  }),
+  saveSettings: vi.fn().mockResolvedValue(undefined),
+  getAllConfigKeys: vi.fn().mockResolvedValue([]),
+  setEnvValue: vi.fn().mockResolvedValue(undefined),
+  detectDcsPaths: vi.fn().mockResolvedValue({
+    install_path: null,
+    saved_games_path: null,
+  }),
+}));
+
+vi.mock("../core/pttApi", () => ({
+  getAvailableAircraft: vi.fn().mockResolvedValue([]),
+  getAircraftTxSlots: vi.fn().mockResolvedValue([]),
+  getAircraftPttBindings: vi.fn().mockResolvedValue({}),
+  setPttBinding: vi.fn().mockResolvedValue(undefined),
+  startPttListening: vi.fn().mockResolvedValue(undefined),
+  stopPttListening: vi.fn().mockResolvedValue(undefined),
+  pollCapturedBinding: vi.fn().mockResolvedValue(null),
+  simulatePtt: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+
 function makeState(overrides: Partial<UnifiedState> = {}): UnifiedState {
   return {
     version: "1.0",
