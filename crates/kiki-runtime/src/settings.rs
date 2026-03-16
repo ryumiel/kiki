@@ -585,7 +585,7 @@ pub fn get_settings() -> Result<Settings, RuntimeError> {
                 })?;
             }
             fs::copy(&legacy_path, &path).map_err(|source| RuntimeError::SettingsIo {
-                path: legacy_path.clone(),
+                path: path.clone(),
                 source,
             })?;
         } else {

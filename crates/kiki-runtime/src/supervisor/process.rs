@@ -74,19 +74,44 @@ unsafe impl Send for ProcessManager {}
 unsafe impl Sync for ProcessManager {}
 
 impl ProcessManager {
-    fn reset_starting_state(&self) {
-        if let Ok(mut state) = self.agent_state.lock() {
-            *state = ProcessState::Stopped;
+    fn recover_cleanup_lock<'a, T>(
+        mutex: &'a Mutex<T>,
+        name: &'static str,
+    ) -> std::sync::MutexGuard<'a, T> {
+        match mutex.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                log::error!(
+                    "[Supervisor] {} mutex poisoned during cleanup; recovering inner state",
+                    name
+                );
+                poisoned.into_inner()
+            }
         }
+    }
+
+    fn reset_starting_state(&self) {
+        *Self::recover_cleanup_lock(&self.agent_state, "agent state") = ProcessState::Stopped;
+    }
+
+    fn set_cleanup_state(&self, state: ProcessState) {
+        *Self::recover_cleanup_lock(&self.agent_state, "agent state") = state;
+    }
+
+    fn take_managed_process_for_cleanup(&self) -> Option<ManagedProcess> {
+        Self::recover_cleanup_lock(&self.agent_process, "agent process").take()
+    }
+
+    #[cfg(unix)]
+    fn take_process_group(&self) -> Option<i32> {
+        Self::recover_cleanup_lock(&self.process_group, "process group").take()
     }
 
     fn cleanup_failed_start(&self, child: &mut Child) {
         #[cfg(unix)]
         {
-            if let Ok(mut pg) = self.process_group.lock() {
-                if let Some(pgid) = pg.take() {
-                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
-                }
+            if let Some(pgid) = self.take_process_group() {
+                let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
             }
         }
         let _ = child.kill();
@@ -95,19 +120,15 @@ impl ProcessManager {
     }
 
     fn cleanup_failed_managed_start(&self) {
-        if let Ok(mut process) = self.agent_process.lock() {
-            if let Some(mut managed) = process.take() {
-                self.cleanup_failed_start(&mut managed.child);
-                return;
-            }
+        if let Some(mut managed) = self.take_managed_process_for_cleanup() {
+            self.cleanup_failed_start(&mut managed.child);
+            return;
         }
 
         #[cfg(unix)]
         {
-            if let Ok(mut pg) = self.process_group.lock() {
-                if let Some(pgid) = pg.take() {
-                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
-                }
+            if let Some(pgid) = self.take_process_group() {
+                let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
             }
         }
         self.reset_starting_state();
@@ -347,24 +368,12 @@ impl ProcessManager {
     }
 
     pub fn stop_agent(&self) -> Result<(), RuntimeError> {
-        let mut process = self
-            .agent_process
-            .lock()
-            .map_err(|_| RuntimeError::ProcessLockPoisoned("agent process"))?;
-
-        if let Some(mut managed) = process.take() {
-            {
-                let mut state = self
-                    .agent_state
-                    .lock()
-                    .map_err(|_| RuntimeError::ProcessLockPoisoned("agent state"))?;
-                *state = ProcessState::Stopping;
-            }
+        if let Some(mut managed) = self.take_managed_process_for_cleanup() {
+            self.set_cleanup_state(ProcessState::Stopping);
 
             #[cfg(unix)]
             {
-                let pg = self.process_group.lock().ok().and_then(|mut pg| pg.take());
-                if let Some(pgid) = pg {
+                if let Some(pgid) = self.take_process_group() {
                     let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
                 }
             }
@@ -378,11 +387,7 @@ impl ProcessManager {
                 .wait()
                 .map_err(|source| RuntimeError::ProcessWait { source })?;
 
-            let mut state = self
-                .agent_state
-                .lock()
-                .map_err(|_| RuntimeError::ProcessLockPoisoned("agent state"))?;
-            *state = ProcessState::Stopped;
+            self.set_cleanup_state(ProcessState::Stopped);
             log::info!("[Supervisor] Stopped rio");
         }
 
@@ -431,10 +436,8 @@ impl Drop for ProcessManager {
 
         #[cfg(unix)]
         {
-            if let Ok(mut pg) = self.process_group.lock() {
-                if let Some(pgid) = pg.take() {
-                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
-                }
+            if let Some(pgid) = self.take_process_group() {
+                let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
             }
         }
     }
@@ -443,7 +446,36 @@ impl Drop for ProcessManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::panic::{self, AssertUnwindSafe};
     use std::path::PathBuf;
+
+    #[cfg(windows)]
+    fn spawn_long_running_child() -> Child {
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 300",
+            ])
+            .spawn()
+            .expect("Failed to spawn PowerShell sleep process")
+    }
+
+    #[cfg(unix)]
+    fn spawn_long_running_child() -> Child {
+        unsafe {
+            Command::new("bash")
+                .args(["-c", "sleep 300"])
+                .pre_exec(|| {
+                    setpgid(Pid::from_raw(0), Pid::from_raw(0))
+                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+                    Ok(())
+                })
+                .spawn()
+                .expect("Failed to spawn bash sleep process")
+        }
+    }
 
     #[test]
     fn test_process_state_enum() {
@@ -573,5 +605,190 @@ mod tests {
             "Process group leader {} should be dead after Drop",
             pgid
         );
+    }
+
+    #[test]
+    fn test_cleanup_failed_managed_start_recovers_poisoned_locks() {
+        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+
+        #[cfg(unix)]
+        let pid = {
+            let child = spawn_long_running_child();
+            let pid = child.id();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut process = manager.agent_process.lock().unwrap();
+                *process = Some(ManagedProcess {
+                    child,
+                    started_at: Instant::now(),
+                });
+                panic!("poison agent process");
+            }));
+            pid
+        };
+
+        #[cfg(windows)]
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let child = spawn_long_running_child();
+            let mut process = manager.agent_process.lock().unwrap();
+            *process = Some(ManagedProcess {
+                child,
+                started_at: Instant::now(),
+            });
+            panic!("poison agent process");
+        }));
+
+        #[cfg(unix)]
+        manager
+            .assign_to_job(pid)
+            .expect("assign_to_job should succeed");
+
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut state = manager.agent_state.lock().unwrap();
+            *state = ProcessState::Starting;
+            panic!("poison agent state");
+        }));
+
+        manager.cleanup_failed_managed_start();
+
+        let state = manager
+            .agent_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(state, ProcessState::Stopped);
+
+        let leftover_process = {
+            let mut process = manager
+                .agent_process
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match process.take() {
+                Some(mut managed) => {
+                    let _ = managed.child.kill();
+                    let _ = managed.child.wait();
+                    true
+                }
+                None => false,
+            }
+        };
+        assert!(
+            !leftover_process,
+            "cleanup_failed_managed_start should clear managed child even after poison"
+        );
+
+        #[cfg(unix)]
+        {
+            let leftover_process_group = {
+                let mut process_group = manager
+                    .process_group
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let leftover = process_group.is_some();
+                if let Some(pgid) = process_group.take() {
+                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+                }
+                leftover
+            };
+            assert!(
+                !leftover_process_group,
+                "cleanup_failed_managed_start should clear process group even after poison"
+            );
+        }
+    }
+
+    #[test]
+    fn test_start_agent_spawn_failure_resets_state_and_status() {
+        let missing_workspace =
+            std::env::temp_dir().join(format!("kiki-runtime-missing-rio-{}", uuid::Uuid::new_v4()));
+        let manager = ProcessManager::new(missing_workspace).unwrap();
+
+        let error = manager
+            .start_agent()
+            .expect_err("missing rio workspace should fail to spawn");
+        assert!(matches!(error, RuntimeError::ProcessSpawn { .. }));
+
+        let status = manager.get_status();
+        assert_eq!(status[0].state, ProcessState::Stopped);
+        assert!(status[0].pid.is_none());
+    }
+
+    #[test]
+    fn test_stop_agent_recovers_poisoned_cleanup_locks() {
+        let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
+
+        #[cfg(unix)]
+        let pid = {
+            let child = spawn_long_running_child();
+            let pid = child.id();
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut process = manager.agent_process.lock().unwrap();
+                *process = Some(ManagedProcess {
+                    child,
+                    started_at: Instant::now(),
+                });
+                panic!("poison agent process");
+            }));
+            pid
+        };
+
+        #[cfg(windows)]
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let child = spawn_long_running_child();
+            let mut process = manager.agent_process.lock().unwrap();
+            *process = Some(ManagedProcess {
+                child,
+                started_at: Instant::now(),
+            });
+            panic!("poison agent process");
+        }));
+
+        #[cfg(unix)]
+        manager
+            .assign_to_job(pid)
+            .expect("assign_to_job should succeed");
+
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut state = manager.agent_state.lock().unwrap();
+            *state = ProcessState::Running;
+            panic!("poison agent state");
+        }));
+
+        manager
+            .stop_agent()
+            .expect("stop_agent should recover poisoned cleanup locks");
+
+        let state = manager
+            .agent_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(state, ProcessState::Stopped);
+
+        let leftover_process = {
+            let process = manager
+                .agent_process
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            process.is_some()
+        };
+        assert!(
+            !leftover_process,
+            "stop_agent should clear managed child even after poison"
+        );
+
+        #[cfg(unix)]
+        {
+            let leftover_process_group = {
+                let process_group = manager
+                    .process_group
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                process_group.is_some()
+            };
+            assert!(
+                !leftover_process_group,
+                "stop_agent should clear process group even after poison"
+            );
+        }
     }
 }

@@ -1100,6 +1100,27 @@ mod tests {
     }
 
     #[test]
+    fn test_stop_joins_existing_drain_thread_and_clears_handle() {
+        let capture = AudioCapture::new();
+        let drain_thread_exited = Arc::new(AtomicBool::new(false));
+        let drain_thread_exited_flag = drain_thread_exited.clone();
+        let drain_stop = capture.drain_stop.clone();
+
+        let handle = std::thread::spawn(move || {
+            while !drain_stop.load(Ordering::Acquire) {
+                std::thread::park_timeout(Duration::from_millis(10));
+            }
+            drain_thread_exited_flag.store(true, Ordering::Release);
+        });
+        *capture.drain_thread.lock() = Some(handle);
+
+        capture.stop();
+
+        assert!(drain_thread_exited.load(Ordering::Acquire));
+        assert!(capture.drain_thread.lock().is_none());
+    }
+
+    #[test]
     fn test_drop_calls_stop() {
         let capture = AudioCapture::new();
         capture.on_ptt_press();
