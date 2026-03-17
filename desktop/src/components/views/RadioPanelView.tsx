@@ -10,13 +10,6 @@ export const RadioPanelView: React.FC = () => {
   const radios = comms?.radios ?? [];
   const recipients = comms?.recipients ?? {};
 
-  const getRadioFrequencyMhz = (
-    radio: (typeof radios)[number],
-  ): number | null => radio.frequencyMhz ?? radio.frequency_mhz ?? null;
-
-  const getRecipientList = (contacts: (typeof recipients)[string]) =>
-    Array.isArray(contacts) ? contacts : Object.values(contacts ?? {});
-
   const missionLabel = comms?.mission?.title ?? comms?.mission?.theatre ?? "—";
   const playerLabel = comms?.player?.callsign ?? comms?.player?.username ?? "—";
 
@@ -73,7 +66,7 @@ export const RadioPanelView: React.FC = () => {
         ) : (
           <div className="radio-panel-grid">
             {radios.map((radio) => {
-              const frequencyMhz = getRadioFrequencyMhz(radio);
+              const frequencyMhz = radio.frequencyMhz ?? null;
               return (
                 <div
                   key={`${radio.name}-${frequencyMhz ?? "unknown"}-${radio.modulation ?? "none"}`}
@@ -113,7 +106,7 @@ export const RadioPanelView: React.FC = () => {
               <div key={category} className="radio-panel-roster-group">
                 <h3 className="radio-panel-roster-category">{category}</h3>
                 <div className="radio-panel-roster-list">
-                  {getRecipientList(contacts).map((info) => (
+                  {contacts.map((info) => (
                     <div
                       key={`${info.id_ ?? info.callsign}-${info.callsign}`}
                       className="radio-panel-roster-item"

@@ -13,8 +13,14 @@ pub struct CommsResponseData {
 
 pub(crate) fn comms_response_data(comms: &CommsState) -> CommsResponseData {
     CommsResponseData {
-        mission: serde_json::to_value(&comms.mission).unwrap_or(json!({})),
-        player: serde_json::to_value(&comms.player).unwrap_or(json!({})),
+        mission: serde_json::to_value(&comms.mission).unwrap_or_else(|e| {
+            log::warn!("Failed to serialize comms mission: {}", e);
+            json!({})
+        }),
+        player: serde_json::to_value(&comms.player).unwrap_or_else(|e| {
+            log::warn!("Failed to serialize comms player: {}", e);
+            json!({})
+        }),
         radios: serialize_radios(comms),
         recipients: serialize_recipients(comms),
     }
@@ -25,7 +31,11 @@ fn serialize_radios(comms: &CommsState) -> Vec<Value> {
         .radios
         .iter()
         .filter(|radio| radio.frequency_mhz.is_finite())
-        .filter_map(|radio| serde_json::to_value(radio).ok())
+        .filter_map(|radio| {
+            serde_json::to_value(radio)
+                .map_err(|e| log::warn!("Failed to serialize radio '{}': {}", radio.name, e))
+                .ok()
+        })
         .collect()
 }
 
@@ -38,7 +48,18 @@ fn serialize_recipients(comms: &CommsState) -> Value {
             ordered.sort_by_key(|(id, _)| *id);
             let values = ordered
                 .into_iter()
-                .filter_map(|(_, recipient)| serde_json::to_value(recipient).ok())
+                .filter_map(|(id, recipient)| {
+                    serde_json::to_value(recipient)
+                        .map_err(|e| {
+                            log::warn!(
+                                "Failed to serialize recipient {} in '{}': {}",
+                                id,
+                                category,
+                                e
+                            );
+                        })
+                        .ok()
+                })
                 .collect::<Vec<_>>();
             (category.clone(), Value::Array(values))
         })

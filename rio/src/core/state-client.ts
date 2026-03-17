@@ -68,7 +68,6 @@ export interface CommsRadio {
 
 export interface Recipient {
   id_?: number;
-  id?: string | number;
   [key: string]: unknown;
 }
 

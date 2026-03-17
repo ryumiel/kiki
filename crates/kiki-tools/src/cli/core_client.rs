@@ -50,19 +50,14 @@ fn has_any_value(obj: &serde_json::Value, keys: &[&str]) -> bool {
 }
 
 fn recipient_values(value: &serde_json::Value) -> Vec<&serde_json::Value> {
-    if let Some(array) = value.as_array() {
-        return array.iter().collect();
-    }
-    if let Some(object) = value.as_object() {
-        return object.values().collect();
-    }
-    Vec::new()
+    value
+        .as_array()
+        .map(|a| a.iter().collect())
+        .unwrap_or_default()
 }
 
 fn radio_frequency_mhz(radio: &serde_json::Value) -> Option<f64> {
-    radio["frequencyMhz"]
-        .as_f64()
-        .or_else(|| radio["frequency_mhz"].as_f64())
+    radio["frequencyMhz"].as_f64()
 }
 
 fn print_engine_side(label: &str, data: &serde_json::Value, ab_key: &str) {

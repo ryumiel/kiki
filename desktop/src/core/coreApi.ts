@@ -45,8 +45,7 @@ export interface RecipientInfo {
 
 export interface CommsRadio {
   name: string;
-  frequency_mhz?: number | null;
-  frequencyMhz?: number | null;
+  frequencyMhz: number;
   modulation?: string | null;
   volume?: number | null;
   guard?: boolean | null;
@@ -56,7 +55,7 @@ export interface CommsState {
   mission: MissionContext;
   player: PlayerInfo;
   radios: CommsRadio[];
-  recipients: Record<string, RecipientInfo[] | Record<string, RecipientInfo>>;
+  recipients: Record<string, RecipientInfo[]>;
   presets?: unknown;
   transcripts?: unknown;
 }

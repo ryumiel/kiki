@@ -377,8 +377,8 @@ impl StreamBroadcaster {
                 match serde_json::to_value(crate::state_contract::comms_response_data(comms)) {
                     Ok(payload) => payload,
                     Err(error) => {
-                        println!("[stream] Failed to serialize comms state: {}", error);
-                        return;
+                        log::warn!("Failed to serialize comms state: {}", error);
+                        Value::Null
                     }
                 };
             let payload = json!({
