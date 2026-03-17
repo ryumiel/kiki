@@ -50,15 +50,20 @@ jobs:
   markdown-lint:
     name: Markdown Lint
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v6
 
-      - name: Markdown lint
-        uses: DavidAnson/markdownlint-cli2-action@v22
+      - uses: actions/setup-node@v6
         with:
-          config: .markdownlint.json
-          globs: '**/*.md'
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Markdown lint
+        run: npm run lint:markdown
 
   validate-docs:
     name: Validate Documentation

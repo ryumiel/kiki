@@ -10,6 +10,7 @@
     "format:web": "biome check --write --linter-enabled=false .",
     "format:web:check": "biome check --linter-enabled=false .",
     "lint:desktop": "biome lint desktop/src desktop/e2e",
+    "lint:markdown": "node scripts/lint-tracked-markdown.mjs",
     "lint:rust": "cargo clippy --workspace --all-targets -- -D warnings",
     "lint:web": "biome lint .",
     "typecheck:desktop": "cd desktop && npx tsc --noEmit",
@@ -19,6 +20,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.4.7",
     "@mermaid-js/mermaid-cli": "^11.12.0",
+    "markdownlint-cli2": "^0.21.0",
     "ws": "^8.17.0"
   }
 }
