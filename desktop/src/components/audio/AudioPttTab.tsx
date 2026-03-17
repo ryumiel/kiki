@@ -241,7 +241,7 @@ export function AudioPttTab() {
         }
       })
       .catch((e) => console.error("Failed to load aircraft list:", e));
-  }, []);
+  }, [selectedAircraft]);
 
   // Load TX slots and bindings when aircraft changes
   const loadAircraftData = useCallback((aircraftId: string) => {
@@ -302,10 +302,14 @@ export function AudioPttTab() {
       <div className="panel">
         <h2>Audio Devices</h2>
         <div className="form-group" style={{ marginBottom: "15px" }}>
-          <label style={{ display: "block", marginBottom: "5px" }}>
+          <label
+            htmlFor="audio-input-device"
+            style={{ display: "block", marginBottom: "5px" }}
+          >
             Input Device
           </label>
           <select
+            id="audio-input-device"
             value={selectedDevice || ""}
             onChange={(e) => setSelectedDevice(e.target.value || null)}
             style={{
@@ -317,8 +321,8 @@ export function AudioPttTab() {
               color: "#fff",
             }}
           >
-            {inputDevices.map((device, index) => (
-              <option key={`${device.id}-${index}`} value={device.id}>
+            {inputDevices.map((device) => (
+              <option key={device.id} value={device.id}>
                 {device.name} {device.is_default ? "(Default)" : ""}
               </option>
             ))}
@@ -326,11 +330,15 @@ export function AudioPttTab() {
         </div>
 
         <div className="form-group" style={{ marginBottom: "15px" }}>
-          <label style={{ display: "block", marginBottom: "5px" }}>
+          <label
+            htmlFor="audio-input-volume"
+            style={{ display: "block", marginBottom: "5px" }}
+          >
             Input Volume
           </label>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <input
+              id="audio-input-volume"
               type="range"
               min="0"
               max="100"
@@ -366,10 +374,14 @@ export function AudioPttTab() {
         </div>
 
         <div className="form-group" style={{ marginBottom: "15px" }}>
-          <label style={{ display: "block", marginBottom: "5px" }}>
+          <label
+            htmlFor="audio-output-device"
+            style={{ display: "block", marginBottom: "5px" }}
+          >
             Output Device
           </label>
           <select
+            id="audio-output-device"
             value={selectedOutputDevice || ""}
             onChange={(e) => handleOutputDeviceChange(e.target.value)}
             style={{
@@ -381,8 +393,8 @@ export function AudioPttTab() {
               color: "#fff",
             }}
           >
-            {outputDevices.map((device, index) => (
-              <option key={`${device.id}-${index}`} value={device.id}>
+            {outputDevices.map((device) => (
+              <option key={device.id} value={device.id}>
                 {device.name} {device.is_default ? "(Default)" : ""}
               </option>
             ))}
@@ -390,11 +402,15 @@ export function AudioPttTab() {
         </div>
 
         <div className="form-group" style={{ marginBottom: "15px" }}>
-          <label style={{ display: "block", marginBottom: "5px" }}>
+          <label
+            htmlFor="audio-output-volume"
+            style={{ display: "block", marginBottom: "5px" }}
+          >
             Output Volume
           </label>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <input
+              id="audio-output-volume"
               type="range"
               min="0"
               max="100"
@@ -407,6 +423,7 @@ export function AudioPttTab() {
             </span>
           </div>
           <button
+            type="button"
             className="control-btn"
             onClick={handlePlaySample}
             disabled={!selectedOutputDevice}
@@ -440,11 +457,15 @@ export function AudioPttTab() {
           <h3 style={{ marginTop: 0, marginBottom: "15px" }}>Volume</h3>
 
           <div style={{ marginBottom: "15px" }}>
-            <label style={{ display: "block", marginBottom: "5px" }}>
+            <label
+              htmlFor="audio-agent-volume"
+              style={{ display: "block", marginBottom: "5px" }}
+            >
               Agent Voice
             </label>
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <input
+                id="audio-agent-volume"
                 type="range"
                 min="0"
                 max="100"
@@ -461,9 +482,15 @@ export function AudioPttTab() {
           </div>
 
           <div style={{ marginBottom: "15px" }}>
-            <label style={{ display: "block", marginBottom: "5px" }}>SFX</label>
+            <label
+              htmlFor="audio-sfx-volume"
+              style={{ display: "block", marginBottom: "5px" }}
+            >
+              SFX
+            </label>
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <input
+                id="audio-sfx-volume"
                 type="range"
                 min="0"
                 max="100"
@@ -480,11 +507,15 @@ export function AudioPttTab() {
           </div>
 
           <div style={{ marginBottom: "15px" }}>
-            <label style={{ display: "block", marginBottom: "5px" }}>
+            <label
+              htmlFor="audio-system-volume"
+              style={{ display: "block", marginBottom: "5px" }}
+            >
               System
             </label>
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <input
+                id="audio-system-volume"
                 type="range"
                 min="0"
                 max="100"
@@ -530,6 +561,7 @@ export function AudioPttTab() {
 
         <div className="button-group" style={{ display: "flex", gap: "10px" }}>
           <button
+            type="button"
             className="control-btn start"
             onClick={handleStartCapture}
             disabled={audioCaptureStatus?.is_running}
@@ -538,6 +570,7 @@ export function AudioPttTab() {
             Start Capture
           </button>
           <button
+            type="button"
             className="control-btn stop"
             onClick={handleStopCapture}
             disabled={!audioCaptureStatus?.is_running}
@@ -552,10 +585,14 @@ export function AudioPttTab() {
         <h2>Push-To-Talk Bindings</h2>
 
         <div className="form-group" style={{ marginBottom: "15px" }}>
-          <label style={{ display: "block", marginBottom: "5px" }}>
+          <label
+            htmlFor="audio-selected-aircraft"
+            style={{ display: "block", marginBottom: "5px" }}
+          >
             Aircraft
           </label>
           <select
+            id="audio-selected-aircraft"
             value={selectedAircraft || ""}
             onChange={(e) => setSelectedAircraft(e.target.value || null)}
             style={{
@@ -666,6 +703,7 @@ export function AudioPttTab() {
                 >
                   {!binding ? (
                     <button
+                      type="button"
                       className="control-btn small"
                       onClick={() => handleStartListening(slot)}
                       disabled={pttState?.is_listening}
@@ -675,6 +713,7 @@ export function AudioPttTab() {
                     </button>
                   ) : (
                     <button
+                      type="button"
                       className="control-btn small stop"
                       onClick={() => handleClearBinding(slot)}
                       style={{ padding: "2px 8px", fontSize: "12px" }}

@@ -32,14 +32,21 @@ vi.mock("../core/testRecognitionApi", async () => {
 
 import { listen } from "@tauri-apps/api/event";
 import * as testRecognitionApi from "../core/testRecognitionApi";
+import type { RecipientClass } from "../core/testRecognitionApi";
 
 const mockedApi = vi.mocked(testRecognitionApi);
 const mockedListen = vi.mocked(listen);
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
-function mockClasses(classes: string[] = ["ATC", "AWACS", "Carrier"]) {
-  mockedApi.listRecipientClasses.mockResolvedValue(classes as any);
+function recipientClasses(...classes: RecipientClass[]): RecipientClass[] {
+  return classes;
+}
+
+function mockClasses(
+  classes: RecipientClass[] = recipientClasses("ATC", "AWACS", "Carrier"),
+) {
+  mockedApi.listRecipientClasses.mockResolvedValue(classes);
   mockedApi.listIntentsForClass.mockResolvedValue([]);
   mockedApi.listWavFixtures.mockResolvedValue([]);
   // Ensure cleanup effect doesn't crash (stopTestRecognition is called on unmount)
@@ -88,7 +95,9 @@ describe("IntentTestingTab", () => {
       },
     ];
 
-    mockedApi.listRecipientClasses.mockResolvedValue(["ATC", "AWACS"] as any);
+    mockedApi.listRecipientClasses.mockResolvedValue(
+      recipientClasses("ATC", "AWACS"),
+    );
     mockedApi.listIntentsForClass.mockResolvedValue(testIntents);
     mockedApi.listWavFixtures.mockResolvedValue([
       { name: "atc_request_takeoff_24k" },
@@ -136,7 +145,7 @@ describe("IntentTestingTab", () => {
       },
     ];
 
-    mockedApi.listRecipientClasses.mockResolvedValue(["ATC"] as any);
+    mockedApi.listRecipientClasses.mockResolvedValue(recipientClasses("ATC"));
     mockedApi.listIntentsForClass.mockResolvedValue(testIntents);
     mockedApi.listWavFixtures.mockResolvedValue([]);
 
@@ -165,7 +174,7 @@ describe("IntentTestingTab", () => {
   });
 
   it("toggle button starts and stops test", async () => {
-    mockedApi.listRecipientClasses.mockResolvedValue(["ATC"] as any);
+    mockedApi.listRecipientClasses.mockResolvedValue(recipientClasses("ATC"));
     mockedApi.listIntentsForClass.mockResolvedValue([]);
     mockedApi.listWavFixtures.mockResolvedValue([]);
     mockedApi.startTestRecognition.mockResolvedValue(undefined);
@@ -211,7 +220,7 @@ describe("IntentTestingTab", () => {
   });
 
   it("renders WAV fixture buttons and invokes test_recognition_with_wav", async () => {
-    mockedApi.listRecipientClasses.mockResolvedValue(["ATC"] as any);
+    mockedApi.listRecipientClasses.mockResolvedValue(recipientClasses("ATC"));
     mockedApi.listIntentsForClass.mockResolvedValue([]);
     mockedApi.listWavFixtures.mockResolvedValue([
       { name: "atc_request_takeoff_24k" },
@@ -257,7 +266,7 @@ describe("IntentTestingTab", () => {
   });
 
   it("shows empty state when no WAV fixtures exist", async () => {
-    mockedApi.listRecipientClasses.mockResolvedValue(["JTAC"] as any);
+    mockedApi.listRecipientClasses.mockResolvedValue(recipientClasses("JTAC"));
     mockedApi.listIntentsForClass.mockResolvedValue([]);
     mockedApi.listWavFixtures.mockResolvedValue([]);
 

@@ -70,8 +70,8 @@ function EntryRow({ entry }: { entry: CallabilityEntry }) {
       {entry.blocked_reason && (
         <div className="callability-blocked-reason">{entry.blocked_reason}</div>
       )}
-      {hasCooldown && (
-        <CooldownTimer initialMs={entry.cooldown_remaining_ms!} />
+      {hasCooldown && entry.cooldown_remaining_ms !== undefined && (
+        <CooldownTimer initialMs={entry.cooldown_remaining_ms} />
       )}
     </div>
   );

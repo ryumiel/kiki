@@ -1,7 +1,31 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "../components/layout/Sidebar";
+import type { UnifiedState } from "../core/coreApi";
 import { useWorldStore } from "../stores/worldStore";
+
+function makeCoreState(version: string): UnifiedState {
+  return {
+    version,
+    revision: 1,
+    status: {
+      dcsBios: { connected: false, stale: false, epoch: 0 },
+      vaicomState: { connected: false, stale: false, epoch: 0 },
+      vaicomEvents: { connected: false, stale: false, epoch: 0 },
+      dcsLua: { connected: false, stale: false, epoch: 0 },
+      agent: { connected: false, stale: false, epoch: 0 },
+    },
+    snapshot: { kinematics: {}, phase: "startup", phase_confidence: 0 },
+    engine: {},
+    fuel: {},
+    controls: {},
+    systems: {},
+    warnings: {},
+    armament: {},
+    identity: {},
+    power_state: {},
+  };
+}
 
 beforeEach(() => {
   cleanup();
@@ -98,7 +122,7 @@ describe("Sidebar — MONITOR section collapse/expand", () => {
     // Initially expanded
     expect(screen.getByText("Action Feed")).toBeDefined();
     // Simulate health data arriving
-    useWorldStore.setState({ coreState: { version: "1.0" } as any });
+    useWorldStore.setState({ coreState: makeCoreState("1.0") });
     // After state update, MONITOR should collapse
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByText("Action Feed")).toBeNull();
@@ -107,14 +131,14 @@ describe("Sidebar — MONITOR section collapse/expand", () => {
   it("does NOT auto-collapse again after manual re-expand", async () => {
     render(<Sidebar activeTab="dashboard" setActiveTab={() => {}} />);
     // Trigger auto-collapse
-    useWorldStore.setState({ coreState: { version: "1.0" } as any });
+    useWorldStore.setState({ coreState: makeCoreState("1.0") });
     await new Promise((r) => setTimeout(r, 50));
     // Manually expand
     const header = screen.getByText(/Monitor/);
     fireEvent.click(header);
     expect(screen.getByText("Action Feed")).toBeDefined();
     // Additional coreState updates should NOT collapse it again
-    useWorldStore.setState({ coreState: { version: "1.1" } as any });
+    useWorldStore.setState({ coreState: makeCoreState("1.1") });
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getByText("Action Feed")).toBeDefined();
   });

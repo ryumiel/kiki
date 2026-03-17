@@ -55,7 +55,7 @@ test.describe("Kiki Launcher - Audio & PTT", () => {
 
     // Level meter is conditionally rendered when audio capture is running
     // Check that the structure exists (may be hidden)
-    const levelMeter = inputVolumeSection
+    const _levelMeter = inputVolumeSection
       .locator('div[style*="backgroundColor"]')
       .filter({ hasText: "" });
     // Just verify the section is there; meter visibility depends on capture state
@@ -70,7 +70,7 @@ test.describe("Kiki Launcher - Audio & PTT", () => {
 
     await expect(deviceSelector).toBeVisible();
 
-    const options = deviceSelector.locator("option");
+    const _options = deviceSelector.locator("option");
     await expect(deviceSelector).toBeVisible();
   });
 
@@ -133,7 +133,7 @@ test.describe("Kiki Launcher - Audio & PTT", () => {
 
   test("should display PTT control buttons", async ({ tauriPage }) => {
     // Check for "Bind" buttons in the grid
-    const bindButtons = tauriPage.locator(".control-btn.small", {
+    const _bindButtons = tauriPage.locator(".control-btn.small", {
       hasText: "Bind",
     });
     // Should have at least one bind button if bindings are empty, or clear button if not

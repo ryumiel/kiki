@@ -72,9 +72,11 @@ function App() {
 
     return () => {
       cancelled = true;
-      unlisteners.forEach((u) => u());
+      unlisteners.forEach((u) => {
+        u();
+      });
     };
-  }, []);
+  }, [initSession, initUi, initWorld]);
 
   const openStateViewer = () => {
     setStateViewerData(coreState as Record<string, unknown> | null);

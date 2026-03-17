@@ -9,6 +9,7 @@
     "format:check": "cargo fmt --all --check && npm run format:web:check",
     "format:web": "biome check --write --linter-enabled=false .",
     "format:web:check": "biome check --linter-enabled=false .",
+    "lint:desktop": "biome lint desktop/src desktop/e2e",
     "lint:rust": "cargo clippy --workspace --all-targets -- -D warnings",
     "lint:web": "biome lint .",
     "typecheck:desktop": "cd desktop && npx tsc --noEmit",

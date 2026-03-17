@@ -13,7 +13,7 @@ test.describe("Kiki Launcher - Settings Config Panel", () => {
     const settingsHeader = tauriPage.locator("h2", { hasText: "Settings" });
     await expect(settingsHeader).toBeVisible();
 
-    const keyRows = tauriPage.locator(
+    const _keyRows = tauriPage.locator(
       '.settings-tab > .panel > div > div > div:has-text("xai.")',
     );
     const rowCount = await tauriPage
@@ -161,7 +161,7 @@ test.describe("Kiki Launcher - Settings Config Panel", () => {
     const fullKeyPattern = /sk-[a-zA-Z0-9]{10,}/;
     expect(pageText).not.toMatch(fullKeyPattern);
 
-    const xaiApiKeyRow = tauriPage.locator(
+    const _xaiApiKeyRow = tauriPage.locator(
       '[data-testid="config-row-xai.api-key"]',
     );
     const valueDisplay = tauriPage.locator(
@@ -225,7 +225,7 @@ test.describe("Kiki Launcher - Settings Config Panel", () => {
     await settingsButton.click();
 
     // Check agent.ws-port shows default value
-    const wsPortRow = tauriPage.locator(
+    const _wsPortRow = tauriPage.locator(
       '[data-testid="config-row-agent.ws-port"]',
     );
     const wsPortValue = tauriPage.locator(
@@ -236,7 +236,7 @@ test.describe("Kiki Launcher - Settings Config Panel", () => {
     expect(wsPortText).toContain("(default)");
 
     // Check agent.audio-port shows default value
-    const audioPortRow = tauriPage.locator(
+    const _audioPortRow = tauriPage.locator(
       '[data-testid="config-row-agent.audio-port"]',
     );
     const audioPortValue = tauriPage.locator(
@@ -247,7 +247,7 @@ test.describe("Kiki Launcher - Settings Config Panel", () => {
     expect(audioPortText).toContain("(default)");
 
     // Check core.ws-url shows default value
-    const wsUrlRow = tauriPage.locator(
+    const _wsUrlRow = tauriPage.locator(
       '[data-testid="config-row-core.ws-url"]',
     );
     const wsUrlValue = tauriPage.locator(
@@ -268,7 +268,7 @@ test.describe("Kiki Launcher - Settings Config Panel", () => {
     await settingsButton.click();
 
     // Check xai.model shows "not set" (no default)
-    const xaiModelRow = tauriPage.locator(
+    const _xaiModelRow = tauriPage.locator(
       '[data-testid="config-row-xai.model"]',
     );
     const xaiModelValue = tauriPage.locator(

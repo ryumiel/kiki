@@ -60,10 +60,18 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({
         <h2>Raw State Data</h2>
         {coreConnected && coreState ? (
           <div className="core-state-actions">
-            <button className="control-btn" onClick={openStateViewer}>
+            <button
+              type="button"
+              className="control-btn"
+              onClick={openStateViewer}
+            >
               View State
             </button>
-            <button className="control-btn" onClick={copyStateToClipboard}>
+            <button
+              type="button"
+              className="control-btn"
+              onClick={copyStateToClipboard}
+            >
               {copyFeedback}
             </button>
           </div>

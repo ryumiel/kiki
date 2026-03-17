@@ -59,8 +59,14 @@ function seedStores(opts: {
   });
 }
 
-function getPillEl(label: string): Element {
-  return screen.getByText(new RegExp(`${label}:`)).closest(".status-pill")!;
+function getPillEl(label: string): HTMLElement {
+  const pill = screen
+    .getByText(new RegExp(`${label}:`))
+    .closest(".status-pill");
+  if (!(pill instanceof HTMLElement)) {
+    throw new Error(`Missing status pill for ${label}`);
+  }
+  return pill;
 }
 
 describe("GlobalHeader status pills", () => {
@@ -196,6 +202,6 @@ describe("GlobalHeader reconnection banner", () => {
     const header = container.querySelector("header");
     const banner = screen.getByRole("alert");
     expect(header).toBeTruthy();
-    expect(header!.contains(banner)).toBe(false);
+    expect(header?.contains(banner)).toBe(false);
   });
 });

@@ -45,6 +45,7 @@ export const TranscriptView: React.FC = () => {
         }}
       >
         <button
+          type="button"
           onClick={() => setShowDevControls(!showDevControls)}
           style={{
             background: "transparent",
@@ -82,6 +83,7 @@ export const TranscriptView: React.FC = () => {
                 info?.recipients.map((r) => r.callsign).join(", ") || "";
               return (
                 <button
+                  type="button"
                   key={channel}
                   className={`control-btn ${devPttOverrides[channel] ? "start" : ""}`}
                   onClick={() => toggleDevPtt(channel)}
@@ -158,9 +160,9 @@ export const TranscriptView: React.FC = () => {
           {messages.length === 0 ? (
             <div className="empty-log">No messages yet...</div>
           ) : (
-            messages.map((msg, i) => (
+            messages.map((msg) => (
               <div
-                key={msg.id + i}
+                key={`${msg.id}-${msg.timestamp}`}
                 className={`log-entry ${msg.speaker.toLowerCase()} ${msg.isStatus ? "status-entry" : ""}`}
               >
                 <span className="timestamp">

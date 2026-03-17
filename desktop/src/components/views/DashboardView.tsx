@@ -101,7 +101,7 @@ export const DashboardView: React.FC = () => {
   };
 
   const controls = asRecord(coreState?.controls);
-  const weightOnWheels = controls?.["weight_on_wheels"];
+  const weightOnWheels = controls?.weight_on_wheels;
 
   return (
     <div className="tab-content status-tab">
@@ -137,20 +137,20 @@ export const DashboardView: React.FC = () => {
             </div>
           )}
           {coreState?.snapshot?.kinematics &&
-            coreState.snapshot.kinematics["ias_kts"] != null && (
+            coreState.snapshot.kinematics.ias_kts != null && (
               <div className="status-item">
                 <span className="label">Airspeed</span>
                 <span className="value">
-                  {coreState.snapshot.kinematics["ias_kts"]!.toFixed(1)} kts
+                  {coreState.snapshot.kinematics.ias_kts?.toFixed(1)} kts
                 </span>
               </div>
             )}
           {coreState?.snapshot?.kinematics &&
-            coreState.snapshot.kinematics["altitude_ft"] != null && (
+            coreState.snapshot.kinematics.altitude_ft != null && (
               <div className="status-item">
                 <span className="label">Altitude</span>
                 <span className="value">
-                  {coreState.snapshot.kinematics["altitude_ft"]!.toFixed(0)} ft
+                  {coreState.snapshot.kinematics.altitude_ft?.toFixed(0)} ft
                 </span>
               </div>
             )}
@@ -186,6 +186,7 @@ export const DashboardView: React.FC = () => {
             </div>
             <div className="process-controls">
               <button
+                type="button"
                 className="control-btn start"
                 onClick={async () => {
                   try {
@@ -205,6 +206,7 @@ export const DashboardView: React.FC = () => {
                 Start
               </button>
               <button
+                type="button"
                 className="control-btn stop"
                 onClick={async () => {
                   try {

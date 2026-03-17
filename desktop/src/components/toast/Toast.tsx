@@ -38,6 +38,7 @@ export function Toast({ toast }: ToastProps) {
       </span>
       <span className="toast-message">{toast.message}</span>
       <button
+        type="button"
         className="toast-close"
         onClick={() => removeToast(toast.id)}
         aria-label="Dismiss notification"

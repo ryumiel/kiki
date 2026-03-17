@@ -187,11 +187,8 @@ export const SystemHealthView: React.FC = () => {
           <p className="system-health-loading">Waiting for push data...</p>
         ) : (
           <div className="system-health-checklist">
-            {checks.map((check, i) => (
-              <div
-                key={`${check.label}-${i}`}
-                className="system-health-check-item"
-              >
+            {checks.map((check) => (
+              <div key={check.label} className="system-health-check-item">
                 <span
                   className={`system-health-indicator ${check.ok ? "ok" : "error"}`}
                 >

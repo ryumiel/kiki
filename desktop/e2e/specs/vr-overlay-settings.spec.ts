@@ -27,7 +27,7 @@ test.describe("Kiki Launcher - VR Overlay Settings", () => {
         .first();
       await expect(widgetHeader).toBeVisible();
 
-      const enabledCheckbox = tauriPage
+      const _enabledCheckbox = tauriPage
         .getByLabel("Enabled")
         .filter({
           has: tauriPage.locator(

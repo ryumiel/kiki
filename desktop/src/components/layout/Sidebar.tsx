@@ -129,6 +129,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const renderButton = (btn: SidebarButton) => (
     <button
+      type="button"
       key={btn.tab}
       className={activeTab === btn.tab ? "active" : ""}
       onClick={() => setActiveTab(btn.tab)}
@@ -148,12 +149,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="sidebar-section-header">In-Flight</div>
       {IN_FLIGHT.map(renderButton)}
 
-      <div
+      <button
+        type="button"
         className={`sidebar-section-header sidebar-section-collapsible${monitorCollapsed ? " collapsed" : ""}`}
         onClick={() => setMonitorCollapsed((v) => !v)}
-        role="button"
         aria-expanded={!monitorCollapsed}
-        tabIndex={0}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
@@ -165,7 +165,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <span className="sidebar-chevron" aria-hidden="true">
           &#9660;
         </span>
-      </div>
+      </button>
       {!monitorCollapsed && MONITOR_DEBUG.map(renderButton)}
     </nav>
   );

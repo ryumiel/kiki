@@ -11,7 +11,7 @@ let context: BrowserContext;
 let page: Page;
 
 export const test = base.extend<{ tauriPage: Page }>({
-  tauriPage: async ({}, use) => {
+  tauriPage: async (_, use) => {
     if (!browser) {
       const cdpUrl = process.env.CDP_ENDPOINT_URL || "http://127.0.0.1:9222";
       browser = await chromium.connectOverCDP(cdpUrl);

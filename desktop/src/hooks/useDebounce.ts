@@ -39,7 +39,7 @@ export function useDebounce<T>(value: T, delayMs: number): T {
  * );
  * // Call debouncedSave multiple times; only the last call executes after 500ms
  */
-export function useDebouncedCallback<T extends (...args: any[]) => void>(
+export function useDebouncedCallback<T extends (...args: unknown[]) => void>(
   callback: T,
   delayMs: number,
 ): (...args: Parameters<T>) => void {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as settingsApi from "../../core/settingsApi";
 import type {
   ProfileId,
@@ -13,7 +13,7 @@ import { showToast } from "../../stores/toastStore";
 
 interface FullSettings {
   vr?: VrSettings;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 const ZONES = [
@@ -57,10 +57,6 @@ export function VrOverlaySettings() {
   const savedSettingsRef = useRef<VrSettings | null>(null);
   const isLivePreviewRef = useRef(false);
 
-  useEffect(() => {
-    loadSettings();
-  }, []);
-
   // Keep isLivePreviewRef in sync with state
   useEffect(() => {
     isLivePreviewRef.current = isLivePreview;
@@ -79,7 +75,7 @@ export function VrOverlaySettings() {
     };
   }, []);
 
-  const loadSettings = async () => {
+  const loadSettings = useCallback(async () => {
     try {
       const [s, profileList] = await Promise.all([
         settingsApi.getSettings<FullSettings>(),
@@ -151,7 +147,11 @@ export function VrOverlaySettings() {
       showToast("error", "Failed to load VR overlay settings");
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
 
   const handleApplyProfile = async (profileId: ProfileId) => {
     if (!settings) return;
@@ -221,8 +221,8 @@ export function VrOverlaySettings() {
   };
 
   const debouncedPreviewUpdate = useDebouncedCallback(
-    (currentSettings: VrSettings) => {
-      vrApi.updateVrPreview(currentSettings).catch((e) => {
+    (currentSettings: unknown) => {
+      vrApi.updateVrPreview(currentSettings as VrSettings).catch((e) => {
         console.error("[LivePreview] update_vr_preview failed:", e);
         showToast("error", "Failed to update live preview");
       });
@@ -234,7 +234,7 @@ export function VrOverlaySettings() {
     if (isLivePreview && settings) {
       debouncedPreviewUpdate(settings);
     }
-  }, [settings, isLivePreview]);
+  }, [settings, isLivePreview, debouncedPreviewUpdate]);
 
   const updateWidget = (
     widget: "subtitle" | "comms_card" | "checklist",
@@ -410,11 +410,13 @@ export function VrOverlaySettings() {
                       : "rgba(255,255,255,0.08)";
 
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={zoneId}
                     onClick={() => handleZoneClick(zoneId)}
                     title={zoneId}
                     style={{
+                      appearance: "none",
                       position: "absolute",
                       left: `${(colX / VW) * 100}%`,
                       top: `${(y / VH) * 100}%`,
@@ -451,7 +453,7 @@ export function VrOverlaySettings() {
                         Blocked
                       </div>
                     )}
-                  </div>
+                  </button>
                 );
               }),
             )}
@@ -707,11 +709,13 @@ export function VrOverlaySettings() {
               style={{ display: "flex", flexDirection: "column", gap: "4px" }}
             >
               <label
+                htmlFor={`${widgetKey}-anchor`}
                 style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}
               >
                 Zone
               </label>
               <select
+                id={`${widgetKey}-anchor`}
                 value={config.anchor}
                 onChange={(e) =>
                   updateWidget(widgetKey, { anchor: e.target.value })
@@ -736,18 +740,20 @@ export function VrOverlaySettings() {
               style={{ display: "flex", flexDirection: "column", gap: "4px" }}
             >
               <label
+                htmlFor={`${widgetKey}-max-stack`}
                 style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}
               >
                 Max Stack (1-8)
               </label>
               <input
+                id={`${widgetKey}-max-stack`}
                 type="number"
                 min="1"
                 max="8"
                 value={config.max_stack}
                 onChange={(e) =>
                   updateWidget(widgetKey, {
-                    max_stack: parseInt(e.target.value) || 1,
+                    max_stack: parseInt(e.target.value, 10) || 1,
                   })
                 }
                 style={{
@@ -764,18 +770,20 @@ export function VrOverlaySettings() {
               style={{ display: "flex", flexDirection: "column", gap: "4px" }}
             >
               <label
+                htmlFor={`${widgetKey}-dismiss-ms`}
                 style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}
               >
                 Dismiss (ms, 0=sticky)
               </label>
               <input
+                id={`${widgetKey}-dismiss-ms`}
                 type="number"
                 min="0"
                 step="500"
                 value={config.dismiss_ms}
                 onChange={(e) =>
                   updateWidget(widgetKey, {
-                    dismiss_ms: parseInt(e.target.value) || 0,
+                    dismiss_ms: parseInt(e.target.value, 10) || 0,
                   })
                 }
                 style={{
@@ -791,11 +799,11 @@ export function VrOverlaySettings() {
             <div
               style={{ display: "flex", flexDirection: "column", gap: "4px" }}
             >
-              <label
+              <div
                 style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}
               >
                 Size (Width / Depth)
-              </label>
+              </div>
               <div style={{ display: "flex", gap: "8px" }}>
                 <div style={{ flex: 1 }}>
                   <input
@@ -850,6 +858,7 @@ export function VrOverlaySettings() {
         <h2 style={{ margin: 0 }}>VR Overlay Config</h2>
         <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
           <button
+            type="button"
             onClick={handleToggleLivePreview}
             style={{
               backgroundColor: isLivePreview ? "#22c55e" : "#6b7280",
@@ -864,6 +873,7 @@ export function VrOverlaySettings() {
             Live Preview: {isLivePreview ? "ON" : "OFF"}
           </button>
           <button
+            type="button"
             onClick={launchPreview}
             style={{
               padding: "8px 16px",
@@ -948,6 +958,7 @@ export function VrOverlaySettings() {
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                 {profiles.map((p) => (
                   <button
+                    type="button"
                     key={p.id}
                     onClick={() => handleApplyProfile(p.id)}
                     style={{
@@ -1016,6 +1027,7 @@ export function VrOverlaySettings() {
 
             <div style={{ marginBottom: "12px" }}>
               <label
+                htmlFor="vr-theme-preset"
                 style={{
                   display: "block",
                   fontSize: "0.75rem",
@@ -1026,6 +1038,7 @@ export function VrOverlaySettings() {
                 Theme Preset
               </label>
               <select
+                id="vr-theme-preset"
                 value={settings.theme_preset}
                 onChange={(e) => updateGlobal({ theme_preset: e.target.value })}
                 style={{
@@ -1046,7 +1059,7 @@ export function VrOverlaySettings() {
             </div>
 
             <div style={{ marginBottom: "12px" }}>
-              <label
+              <div
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
@@ -1057,8 +1070,9 @@ export function VrOverlaySettings() {
               >
                 <span>Safe Zone</span>
                 <span>{settings.safe_zone_deg.toFixed(1)}°</span>
-              </label>
+              </div>
               <input
+                aria-label="Safe Zone"
                 type="range"
                 min="0"
                 max="20"
@@ -1072,7 +1086,7 @@ export function VrOverlaySettings() {
             </div>
 
             <div style={{ marginBottom: "12px" }}>
-              <label
+              <div
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
@@ -1083,8 +1097,9 @@ export function VrOverlaySettings() {
               >
                 <span>Cylinder Radius</span>
                 <span>{settings.cylinder_radius_m.toFixed(1)}m</span>
-              </label>
+              </div>
               <input
+                aria-label="Cylinder Radius"
                 type="range"
                 min="0.5"
                 max="3.5"
@@ -1100,7 +1115,7 @@ export function VrOverlaySettings() {
             </div>
 
             <div style={{ marginBottom: "12px" }}>
-              <label
+              <div
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
@@ -1111,8 +1126,9 @@ export function VrOverlaySettings() {
               >
                 <span>Vertical Offset</span>
                 <span>{settings.cylinder_vertical_offset_m.toFixed(2)}m</span>
-              </label>
+              </div>
               <input
+                aria-label="Vertical Offset"
                 type="range"
                 min="-1.2"
                 max="1.2"
@@ -1228,6 +1244,7 @@ export function VrOverlaySettings() {
                 style={{ display: "flex", flexDirection: "column", gap: "4px" }}
               >
                 <label
+                  htmlFor="vr-subtitle-font-size"
                   style={{
                     fontSize: "0.75rem",
                     color: "var(--text-secondary)",
@@ -1236,6 +1253,7 @@ export function VrOverlaySettings() {
                   Subtitle Font Size (px)
                 </label>
                 <input
+                  id="vr-subtitle-font-size"
                   type="number"
                   min="10"
                   max="72"
@@ -1265,6 +1283,7 @@ export function VrOverlaySettings() {
                 style={{ display: "flex", flexDirection: "column", gap: "4px" }}
               >
                 <label
+                  htmlFor="vr-comms-font-size"
                   style={{
                     fontSize: "0.75rem",
                     color: "var(--text-secondary)",
@@ -1273,6 +1292,7 @@ export function VrOverlaySettings() {
                   Comms Font Size (px)
                 </label>
                 <input
+                  id="vr-comms-font-size"
                   type="number"
                   min="10"
                   max="72"
@@ -1302,6 +1322,7 @@ export function VrOverlaySettings() {
                 style={{ display: "flex", flexDirection: "column", gap: "4px" }}
               >
                 <label
+                  htmlFor="vr-checklist-font-size"
                   style={{
                     fontSize: "0.75rem",
                     color: "var(--text-secondary)",
@@ -1310,6 +1331,7 @@ export function VrOverlaySettings() {
                   Checklist Font Size (px)
                 </label>
                 <input
+                  id="vr-checklist-font-size"
                   type="number"
                   min="10"
                   max="72"
@@ -1339,6 +1361,7 @@ export function VrOverlaySettings() {
                 style={{ display: "flex", flexDirection: "column", gap: "4px" }}
               >
                 <label
+                  htmlFor="vr-padding-px"
                   style={{
                     fontSize: "0.75rem",
                     color: "var(--text-secondary)",
@@ -1347,6 +1370,7 @@ export function VrOverlaySettings() {
                   Padding (px)
                 </label>
                 <input
+                  id="vr-padding-px"
                   type="number"
                   min="0"
                   max="60"
@@ -1375,18 +1399,19 @@ export function VrOverlaySettings() {
               <div
                 style={{ display: "flex", flexDirection: "column", gap: "4px" }}
               >
-                <label
+                <div
                   style={{
                     fontSize: "0.75rem",
                     color: "var(--text-secondary)",
                   }}
                 >
                   Background Color (#RRGGBB or #RRGGBBAA)
-                </label>
+                </div>
                 <div
                   style={{ display: "flex", gap: "6px", alignItems: "center" }}
                 >
                   <input
+                    aria-label="Background Color"
                     type="color"
                     value={
                       settings.style_overrides.bg_color?.slice(0, 7) ??
@@ -1409,6 +1434,7 @@ export function VrOverlaySettings() {
                     }}
                   />
                   <input
+                    aria-label="Background Color Value"
                     type="text"
                     value={settings.style_overrides.bg_color ?? ""}
                     placeholder="default"
@@ -1435,18 +1461,19 @@ export function VrOverlaySettings() {
               <div
                 style={{ display: "flex", flexDirection: "column", gap: "4px" }}
               >
-                <label
+                <div
                   style={{
                     fontSize: "0.75rem",
                     color: "var(--text-secondary)",
                   }}
                 >
                   Text Color (#RRGGBB)
-                </label>
+                </div>
                 <div
                   style={{ display: "flex", gap: "6px", alignItems: "center" }}
                 >
                   <input
+                    aria-label="Text Color"
                     type="color"
                     value={settings.style_overrides.text_color ?? "#ffffff"}
                     onChange={(e) =>
@@ -1466,6 +1493,7 @@ export function VrOverlaySettings() {
                     }}
                   />
                   <input
+                    aria-label="Text Color Value"
                     type="text"
                     value={settings.style_overrides.text_color ?? ""}
                     placeholder="default"
@@ -1497,7 +1525,7 @@ export function VrOverlaySettings() {
                   gridColumn: "1 / -1",
                 }}
               >
-                <label
+                <div
                   style={{
                     display: "flex",
                     justifyContent: "space-between",
@@ -1511,8 +1539,9 @@ export function VrOverlaySettings() {
                       ? (settings.style_overrides.opacity ?? 1).toFixed(2)
                       : "default"}
                   </span>
-                </label>
+                </div>
                 <input
+                  aria-label="Opacity"
                   type="range"
                   min="0"
                   max="1"
@@ -1529,6 +1558,7 @@ export function VrOverlaySettings() {
                   style={{ width: "100%" }}
                 />
                 <button
+                  type="button"
                   onClick={() =>
                     updateGlobal({
                       style_overrides: {
@@ -1609,7 +1639,7 @@ export function VrOverlaySettings() {
               <div
                 style={{ display: "flex", flexDirection: "column", gap: "4px" }}
               >
-                <label
+                <div
                   style={{
                     display: "flex",
                     justifyContent: "space-between",
@@ -1623,8 +1653,9 @@ export function VrOverlaySettings() {
                       (settings.earcons ?? { volume: 1.0 }).volume ?? 1.0
                     ).toFixed(2)}
                   </span>
-                </label>
+                </div>
                 <input
+                  aria-label="Earcon Volume"
                   type="range"
                   min="0"
                   max="1"
@@ -1699,6 +1730,7 @@ export function VrOverlaySettings() {
                 style={{ display: "flex", flexDirection: "column", gap: "4px" }}
               >
                 <label
+                  htmlFor="vr-accessibility-font-size-preset"
                   style={{
                     fontSize: "0.75rem",
                     color: "var(--text-secondary)",
@@ -1707,6 +1739,7 @@ export function VrOverlaySettings() {
                   Font Size Preset
                 </label>
                 <select
+                  id="vr-accessibility-font-size-preset"
                   value={
                     (settings.accessibility ?? { font_size_preset: "readable" })
                       .font_size_preset

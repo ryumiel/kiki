@@ -245,6 +245,7 @@ const DevPttControls: React.FC = () => {
         const active = devPttOverrides[channel];
         return (
           <button
+            type="button"
             key={channel}
             className={`timeline-dev-ptt-btn${active ? " timeline-dev-ptt-btn--active" : ""}`}
             onClick={() => toggleDevPtt(channel)}
@@ -340,7 +341,7 @@ export const SessionTimelineView: React.FC = () => {
     setHistoricalEvents([]);
     setHasMore(true);
     loadHistorical(0, true);
-  }, [debouncedSearch, loadHistorical]);
+  }, [loadHistorical]);
 
   // Convert live ux events to timeline entries
   const liveUxEntries = useMemo<TimelineEntry[]>(() => {
@@ -394,7 +395,7 @@ export const SessionTimelineView: React.FC = () => {
     if (autoScroll && bottomRef.current) {
       bottomRef.current.scrollIntoView({ behavior: "smooth" });
     }
-  }, [filteredEntries.length, autoScroll]);
+  }, [autoScroll]);
 
   // Export via browser download
   const handleExport = () => {
@@ -446,6 +447,7 @@ export const SessionTimelineView: React.FC = () => {
             className="timeline-search-input"
           />
           <button
+            type="button"
             onClick={handleExport}
             disabled={exporting}
             className="timeline-toolbar-btn"
@@ -453,6 +455,7 @@ export const SessionTimelineView: React.FC = () => {
             {exporting ? "Exporting..." : "Export JSON"}
           </button>
           <button
+            type="button"
             onClick={() => setShowDevPtt((v) => !v)}
             className="timeline-toolbar-btn"
           >
@@ -465,6 +468,7 @@ export const SessionTimelineView: React.FC = () => {
           {(["voice", "comms", "actions", "system"] as EventCategory[]).map(
             (cat) => (
               <button
+                type="button"
                 key={cat}
                 onClick={() => toggleFilter(cat)}
                 className={`timeline-filter-chip${filters[cat] ? " active" : ""}`}
@@ -563,6 +567,7 @@ export const SessionTimelineView: React.FC = () => {
         {hasMore && !loadingHistorical && historicalEvents.length > 0 && (
           <div className="timeline-load-more-wrap">
             <button
+              type="button"
               onClick={() => loadHistorical(historicalOffset, false)}
               className="timeline-load-more-btn"
             >
@@ -580,7 +585,8 @@ export const SessionTimelineView: React.FC = () => {
 
       {/* Auto-scroll indicator */}
       {!autoScroll && (
-        <div
+        <button
+          type="button"
           className="timeline-jump-latest"
           onClick={() => {
             setAutoScroll(true);
@@ -588,7 +594,7 @@ export const SessionTimelineView: React.FC = () => {
           }}
         >
           Jump to latest
-        </div>
+        </button>
       )}
     </div>
   );

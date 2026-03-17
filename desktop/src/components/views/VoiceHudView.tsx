@@ -22,7 +22,8 @@ export const VoiceHudView: React.FC = () => {
   const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!ptt.active || ptt.startMs == null) {
+    const startMs = ptt.startMs;
+    if (!ptt.active || startMs == null) {
       setElapsed(0);
       if (rafRef.current != null) {
         cancelAnimationFrame(rafRef.current);
@@ -32,7 +33,7 @@ export const VoiceHudView: React.FC = () => {
     }
 
     const tick = () => {
-      setElapsed(Date.now() - ptt.startMs!);
+      setElapsed(Date.now() - startMs);
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
@@ -197,9 +198,9 @@ export const VoiceHudView: React.FC = () => {
             {[...recognitionFinals]
               .reverse()
               .slice(0, 20)
-              .map((evt, i) => (
+              .map((evt) => (
                 <div
-                  key={`${evt.sessionId}-${i}`}
+                  key={`${evt.sessionId}-${evt.observedAt}`}
                   className="voice-hud-history-item"
                 >
                   <span className="voice-hud-history-text">

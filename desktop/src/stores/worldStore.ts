@@ -264,7 +264,9 @@ export const useWorldStore = create<WorldState>((set, get) => ({
         clearTimeout(heartbeatTimer);
       }
       get().retryController?.abort();
-      unlisteners.forEach((u) => u());
+      unlisteners.forEach((u) => {
+        u();
+      });
     };
   },
 }));

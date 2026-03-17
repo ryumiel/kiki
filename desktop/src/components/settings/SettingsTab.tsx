@@ -30,7 +30,7 @@ interface Settings {
     voice?: string | null;
     model?: string | null;
   };
-  ptt: any;
+  ptt: unknown;
 }
 
 import type { ConfigKeyInfo } from "../../core/settingsApi";
@@ -77,7 +77,6 @@ function DcsPathEditor({
         type="text"
         value={editValue}
         onChange={(e) => setEditValue(e.target.value)}
-        autoFocus
         style={{
           padding: "6px 8px",
           borderRadius: "4px",
@@ -93,6 +92,7 @@ function DcsPathEditor({
         </div>
       )}
       <button
+        type="button"
         onClick={detectPaths}
         style={{
           padding: "4px 8px",
@@ -316,7 +316,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
   };
 
   const handleKeyDown = (
-    e: React.KeyboardEvent<HTMLInputElement>,
+    e: React.KeyboardEvent<HTMLInputElement | HTMLSelectElement>,
     key: ConfigKeyInfo,
   ) => {
     if (e.key === "Enter") handleSave(key);
@@ -372,7 +372,6 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
         <select
           value={editValue}
           onChange={(e) => setEditValue(e.target.value)}
-          autoFocus
           style={{
             flex: 1,
             padding: "6px 8px",
@@ -407,8 +406,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
         <select
           value={editValue}
           onChange={(e) => setEditValue(e.target.value)}
-          onKeyDown={(e) => handleKeyDown(e as any, key)}
-          autoFocus
+          onKeyDown={(e) => handleKeyDown(e, key)}
           style={{
             flex: 1,
             padding: "6px 8px",
@@ -431,7 +429,6 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
         value={editValue}
         onChange={(e) => setEditValue(e.target.value)}
         onKeyDown={(e) => handleKeyDown(e, key)}
-        autoFocus
         placeholder={key.secret ? "Enter new value..." : key.description}
         style={{
           flex: 1,
@@ -457,6 +454,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
         }}
       >
         <button
+          type="button"
           onClick={() => setActiveSubTab("general")}
           style={{
             padding: "10px 20px",
@@ -478,6 +476,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
           General
         </button>
         <button
+          type="button"
           onClick={() => setActiveSubTab("vr")}
           style={{
             padding: "10px 20px",
@@ -609,6 +608,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
                               <>
                                 {renderEditor(key)}
                                 <button
+                                  type="button"
                                   onClick={() => handleSave(key)}
                                   style={{
                                     padding: "4px 12px",
@@ -623,6 +623,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
                                   Save
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     cancelEditing();
@@ -641,10 +642,12 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
                                 </button>
                               </>
                             ) : (
-                              <div
+                              <button
+                                type="button"
                                 onClick={() => startEditing(key)}
                                 data-testid={`config-value-${key.key}`}
                                 style={{
+                                  appearance: "none",
                                   cursor: "pointer",
                                   padding: "4px 8px",
                                   borderRadius: "4px",
@@ -659,6 +662,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
                                   overflow: "hidden",
                                   textOverflow: "ellipsis",
                                   whiteSpace: "nowrap",
+                                  textAlign: "left",
                                 }}
                                 onMouseEnter={(e) => {
                                   e.currentTarget.style.borderColor =
@@ -675,7 +679,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
                                 title="Click to edit"
                               >
                                 {renderValue(key)}
-                              </div>
+                              </button>
                             )}
                           </div>
 

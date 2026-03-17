@@ -256,6 +256,7 @@ export function IntentTestingTab() {
           <div className="class-button-group">
             {classes.map((cls) => (
               <button
+                type="button"
                 key={cls}
                 className={`class-btn${selectedClass === cls ? " active" : ""}`}
                 disabled={isListening}
@@ -308,10 +309,9 @@ export function IntentTestingTab() {
                       key={intent.id}
                       className={`intent-item${isExpanded ? " expanded" : ""}`}
                     >
-                      <div
+                      <button
+                        type="button"
                         className="intent-item-header"
-                        role="button"
-                        tabIndex={0}
                         onClick={() =>
                           setExpandedId(isExpanded ? null : intent.id)
                         }
@@ -331,11 +331,11 @@ export function IntentTestingTab() {
                           {intent.phrases.length !== 1 ? "s" : ""}
                         </span>
                         <span className="intent-expand-arrow">&#9660;</span>
-                      </div>
+                      </button>
                       {isExpanded && (
                         <div className="intent-phrases-list">
-                          {intent.phrases.map((phrase, idx) => (
-                            <span key={idx} className="intent-phrase">
+                          {intent.phrases.map((phrase) => (
+                            <span key={phrase} className="intent-phrase">
                               {phrase}
                             </span>
                           ))}
@@ -357,6 +357,7 @@ export function IntentTestingTab() {
         <div className="test-controls-row">
           {!isListening ? (
             <button
+              type="button"
               className="test-toggle-btn start-test"
               disabled={selectedClass === null}
               onClick={handleStartTest}
@@ -365,6 +366,7 @@ export function IntentTestingTab() {
             </button>
           ) : (
             <button
+              type="button"
               className="test-toggle-btn stop-test"
               onClick={handleStopTest}
             >
@@ -403,6 +405,7 @@ export function IntentTestingTab() {
             <div className="wav-fixture-list">
               {wavFixtures.map((fixture) => (
                 <button
+                  type="button"
                   key={fixture.name}
                   className={`wav-fixture-btn${wavTestingFixture === fixture.name ? " testing" : ""}`}
                   disabled={isListening || wavTestingFixture !== null}

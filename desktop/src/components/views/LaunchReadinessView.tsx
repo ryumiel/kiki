@@ -1,5 +1,5 @@
 import type React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as audioApi from "../../core/audioApi";
 import { getVrHealth, type VrHealthStatus } from "../../core/vrApi";
 import { useUiStore } from "../../stores/uiStore";
@@ -24,6 +24,7 @@ function AudioLevelBar({ rms }: { rms: number }) {
     <span
       className="launch-readiness-rms-bar-wrap"
       title={`RMS: ${pct}%`}
+      role="img"
       aria-label={`Audio level ${pct}%`}
     >
       <span
@@ -74,10 +75,13 @@ export const LaunchReadinessView: React.FC = () => {
     };
   }, []);
 
-  const navigateToSettings = (section: string) => {
-    setSettingsScrollTarget(section);
-    setActiveTab("settings");
-  };
+  const navigateToSettings = useCallback(
+    (section: string) => {
+      setSettingsScrollTarget(section);
+      setActiveTab("settings");
+    },
+    [setActiveTab, setSettingsScrollTarget],
+  );
 
   const handleMicTest = async () => {
     if (micTesting) return;
@@ -229,6 +233,8 @@ export const LaunchReadinessView: React.FC = () => {
     pttState,
     audioHealth,
     vrHealth,
+    navigateToSettings,
+    setActiveTab,
   ]);
 
   const loading = coreState === null && !coreConnected && audioHealth === null;
@@ -251,6 +257,7 @@ export const LaunchReadinessView: React.FC = () => {
 
         {allOk && (
           <button
+            type="button"
             className="launch-readiness-go-fly-btn"
             onClick={async () => {
               try {
@@ -279,6 +286,7 @@ export const LaunchReadinessView: React.FC = () => {
       {/* Mic test */}
       <div className="launch-readiness-mic-test">
         <button
+          type="button"
           className={`control-btn${micTesting ? " stop" : " start"}`}
           onClick={handleMicTest}
           disabled={micTesting}
@@ -297,41 +305,40 @@ export const LaunchReadinessView: React.FC = () => {
         {loading ? (
           <p className="system-health-loading">Waiting for push data...</p>
         ) : (
-          checks.map((check, i) => (
-            <div
-              key={`${check.label}-${i}`}
-              className={`launch-readiness-check-item${check.onClick ? " clickable" : ""}`}
-              onClick={check.onClick}
-              role={check.onClick ? "button" : undefined}
-              tabIndex={check.onClick ? 0 : undefined}
-              onKeyDown={
-                check.onClick
-                  ? (e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        check.onClick!();
-                      }
-                    }
-                  : undefined
-              }
-              title={
-                check.onClick ? "Click to navigate to settings" : undefined
-              }
-            >
-              <span
-                className={`launch-readiness-indicator ${check.ok ? "ok" : "error"}`}
+          checks.map((check) => {
+            const content = (
+              <>
+                <span
+                  className={`launch-readiness-indicator ${check.ok ? "ok" : "error"}`}
+                >
+                  {check.ok ? "\u2714" : "\u2716"}
+                </span>
+                <span className="launch-readiness-label">{check.label}</span>
+                <span
+                  className={`launch-readiness-detail ${check.ok ? "" : "error"}`}
+                >
+                  {check.detail}
+                </span>
+                {check.extra}
+              </>
+            );
+
+            return check.onClick ? (
+              <button
+                type="button"
+                key={check.label}
+                className="launch-readiness-check-item clickable"
+                onClick={check.onClick}
+                title="Click to navigate to settings"
               >
-                {check.ok ? "\u2714" : "\u2716"}
-              </span>
-              <span className="launch-readiness-label">{check.label}</span>
-              <span
-                className={`launch-readiness-detail ${check.ok ? "" : "error"}`}
-              >
-                {check.detail}
-              </span>
-              {check.extra}
-            </div>
-          ))
+                {content}
+              </button>
+            ) : (
+              <div key={check.label} className="launch-readiness-check-item">
+                {content}
+              </div>
+            );
+          })
         )}
       </div>
     </div>

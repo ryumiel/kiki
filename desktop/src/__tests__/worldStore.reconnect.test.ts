@@ -41,7 +41,9 @@ const mockedGetState = vi.mocked(coreApi.getState);
 const mockedShowToast = vi.mocked(showToast);
 
 function emitEvent(eventName: string, payload: unknown) {
-  (eventHandlers[eventName] ?? []).forEach((h) => h({ payload }));
+  (eventHandlers[eventName] ?? []).forEach((h) => {
+    h({ payload });
+  });
 }
 
 function clearHandlers() {

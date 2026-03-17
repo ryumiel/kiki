@@ -188,7 +188,9 @@ export const useSessionStore = create<SessionState>((set) => ({
     unlisteners.push(unlistenPartial);
 
     return () => {
-      unlisteners.forEach((u) => u());
+      unlisteners.forEach((u) => {
+        u();
+      });
     };
   },
 }));
