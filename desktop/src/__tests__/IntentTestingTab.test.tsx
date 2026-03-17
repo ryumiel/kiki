@@ -31,8 +31,8 @@ vi.mock("../core/testRecognitionApi", async () => {
 });
 
 import { listen } from "@tauri-apps/api/event";
-import * as testRecognitionApi from "../core/testRecognitionApi";
 import type { RecipientClass } from "../core/testRecognitionApi";
+import * as testRecognitionApi from "../core/testRecognitionApi";
 
 const mockedApi = vi.mocked(testRecognitionApi);
 const mockedListen = vi.mocked(listen);

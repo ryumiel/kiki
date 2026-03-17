@@ -320,9 +320,7 @@ describe("SettingsView — scroll-to behavior", () => {
     // Mock getElementById
     const mockEl = document.createElement("div");
     mockEl.scrollIntoView = vi.fn();
-    const getSpy = vi
-      .spyOn(document, "getElementById")
-      .mockReturnValue(mockEl);
+    const getSpy = vi.spyOn(document, "getElementById").mockReturnValue(mockEl);
 
     const { SettingsView } = await import("../components/views/SettingsView");
     useUiStore.setState({ settingsScrollTarget: "audio" });
