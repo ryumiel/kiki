@@ -600,8 +600,7 @@ export class CoreStateClient {
           mission: (comms.mission as Record<string, unknown>) ?? {},
           player: (comms.player as Record<string, unknown>) ?? {},
           radios: (comms.radios as CommsRadio[]) ?? [],
-          recipients:
-            (comms.recipients as Record<string, Recipient[]>) ?? {},
+          recipients: (comms.recipients as Record<string, Recipient[]>) ?? {},
         }
       : null;
 
