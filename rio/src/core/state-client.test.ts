@@ -172,7 +172,7 @@ describe("CoreStateClient", () => {
             mission: { theatre: "Caucasus" },
             player: { callsign: "Sniper 1-1" },
             radios: [{ frequencyMhz: 127.5 }],
-            recipients: { ATC: [{ id: "batumi_tower" }] },
+            recipients: { ATC: [{ id_: 1001, callsign: "Batumi Tower" }] },
           },
         },
       };
@@ -485,7 +485,7 @@ describe("buildStateContextPrompt", () => {
       mission: {},
       player: { callsign: "Sniper 1-1" },
       radios: [{ frequencyMhz: 127.5 }],
-      recipients: { ATC: [{ id: "tower" }] },
+      recipients: { ATC: [{ id_: 1001, callsign: "Batumi Tower" }] },
     };
 
     const prompt = buildStateContextPrompt(state);
