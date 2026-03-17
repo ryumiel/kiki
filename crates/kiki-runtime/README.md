@@ -33,6 +33,12 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 - Windows-only VR integration depends on `kiki-vr`; non-Windows builds keep the same runtime surface without that dependency.
 - `kiki-core` never depends on `kiki-runtime`; the dependency direction is one-way from launcher/headless into runtime into core.
 
+## Error Boundaries
+
+- Interior runtime and wiring paths use typed errors; `RuntimeWiring` and related setup surfaces do not use `Result<_, String>`.
+- `runtime::run()` intentionally erases to `Box<dyn std::error::Error>` only at the process entrypoint because the binary just reports startup or shutdown failure and exits.
+- `AudioPlaybackSink::write_samples()` intentionally keeps `Box<dyn std::error::Error>` at the trait-object seam so heterogeneous playback sinks can share one callback signature without pushing sink-specific error enums through the runtime surface.
+
 ## Verification
 
 ```powershell

@@ -36,13 +36,18 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 
 ### Unstructured Error Types
 
-- **Status:** `Active follow-through`
+- **Status:** `Complete`
 - **Outcome:** Replace stringly-typed error propagation workspace-wide so error paths are
   machine-inspectable, testable, and meaningful to callers without parsing strings.
-- **Roadmap doc:** [unstructured-error-types.md](unstructured-error-types.md)
-- **Scope:** 215 `Result<_, String>` across 55 files, 49 `Box<dyn Error>` across 24 files, zero
-  `thiserror`/`anyhow` in any crate. Phases 1-5 are complete on `main`; this branch/PR completes
-  Phase 6, leaving the `kiki-api` cleanup phase before closeout.
+- **Owning docs:** [../guidelines/review-rust.md](../guidelines/review-rust.md),
+  [../../crates/kiki-api/README.md](../../crates/kiki-api/README.md),
+  [../../crates/kiki-runtime/README.md](../../crates/kiki-runtime/README.md),
+  [../../crates/kiki-tools/README.md](../../crates/kiki-tools/README.md),
+  [../../crates/kiki-headless/README.md](../../crates/kiki-headless/README.md), and
+  [../../crates/kiki-speech/README.md](../../crates/kiki-speech/README.md).
+- **Closeout note:** Library-facing stringly error boundaries were replaced with typed errors
+  across the migrated crates. The remaining `Box<dyn Error>` seams are documented as intentional
+  process-entry or trait-object erasure in the owning module docs above.
 
 ### CI and Contract Confidence
 

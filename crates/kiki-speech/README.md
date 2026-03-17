@@ -13,7 +13,7 @@ Local speech recognition engine for DCS communication intent detection. This mod
 - 24 kHz audio arm (`audio_rx`) — Stores in fallback ring buffer via `on_audio_chunk_24k_only`
 - 16 kHz audio arm (`audio_rx_16k`) — VAD + Vosk recognition via `on_audio_chunk_16k_async`
 - `is_session_active()` → `bool` — Check if a recognition session is running
-- `health_check()` → `Result<BackendHealthStatus, String>` — Probe backend readiness (Err = actor offline)
+- `health_check()` → `Result<BackendHealthStatus, SpeechError>` — Probe backend readiness (`Err(SpeechError::ActorOffline)` = actor offline)
 
 **`PttDispatcher`** (`ptt_dispatcher.rs`) — High-level dispatch orchestrator:
 - `new(core_runtime, validation_source, context_id)` — Create dispatcher with executor, validation source, and caller context
@@ -32,6 +32,7 @@ Local speech recognition engine for DCS communication intent detection. This mod
 
 **`RecognizerBackend` trait** — Interface for pluggable recognition engines:
 - `VoskInProcess` — Primary implementation using in-process Vosk library
+- control-plane methods return typed `SpeechError` failures rather than stringly-typed errors
 - `health_check()` → `BackendHealthStatus` — Default returns `Healthy`; `VoskInProcess` probes the worker thread
 
 **`validate_vosk_prerequisites()`** (`vosk_preflight.rs`) — Pre-flight filesystem validation:

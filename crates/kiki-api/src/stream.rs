@@ -10,6 +10,7 @@ use futures_util::stream::{self, BoxStream};
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
+use thiserror::Error;
 use tokio::sync::{broadcast, mpsc};
 
 use kiki_core::context::FlightPhase;
@@ -117,22 +118,13 @@ struct StreamClientRegistration {
     delta_rx: mpsc::UnboundedReceiver<DcsBiosDeltaPayload>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Error)]
 pub enum StreamRegistrationError {
+    #[error("maximum SSE clients reached")]
     MaxClientsReached,
-    RegistrationFailed(String),
+    #[error(transparent)]
+    RegistrationFailed(#[from] SubscriptionError),
 }
-
-impl std::fmt::Display for StreamRegistrationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MaxClientsReached => write!(f, "maximum SSE clients reached"),
-            Self::RegistrationFailed(message) => write!(f, "{}", message),
-        }
-    }
-}
-
-impl std::error::Error for StreamRegistrationError {}
 
 pub struct StreamBroadcaster {
     tx: broadcast::Sender<StreamFrame>,
@@ -258,9 +250,7 @@ impl StreamBroadcaster {
 
                     if let Err(error) = register_result {
                         self.active_clients.fetch_sub(1, Ordering::SeqCst);
-                        return Err(StreamRegistrationError::RegistrationFailed(
-                            error.to_string(),
-                        ));
+                        return Err(StreamRegistrationError::RegistrationFailed(error));
                     }
 
                     return Ok(StreamClientRegistration {
@@ -958,6 +948,24 @@ mod tests {
             "payload.eventType must be preserved for backward compat"
         );
         assert_eq!(frame.lane_type, "event");
+    }
+
+    #[tokio::test]
+    async fn duplicate_requested_client_id_returns_typed_registration_error() {
+        let broadcaster = StreamBroadcaster::new();
+
+        let _first = broadcaster
+            .try_register_client(Some("client-1".to_string()), Vec::new())
+            .expect("first registration should succeed");
+
+        let result = broadcaster.try_register_client(Some("client-1".to_string()), Vec::new());
+
+        assert!(matches!(
+            result,
+            Err(StreamRegistrationError::RegistrationFailed(
+                SubscriptionError::DuplicateClient(ref client_id)
+            )) if client_id == "client-1"
+        ));
     }
 
     #[test]

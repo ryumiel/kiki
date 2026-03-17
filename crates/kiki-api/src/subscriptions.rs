@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
+use thiserror::Error;
 use tokio::sync::mpsc;
 
 use kiki_dcs::dcs_bios::DcsBiosParser;
@@ -13,28 +14,17 @@ pub const DELTA_COALESCE_MS: u64 = 100;
 const DELTA_SCHEMA_VERSION: &str = "1.0.0";
 const F14_CATALOG_JSON: &str = include_str!("../../../contracts/aircraft/f-14/dcs-bios-catalog.json");
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum SubscriptionError {
-    CatalogLoad(String),
+    #[error("catalog load failed: {0}")]
+    CatalogLoad(#[source] serde_json::Error),
+    #[error("client already registered: {0}")]
     DuplicateClient(String),
+    #[error("unknown client: {0}")]
     UnknownClient(String),
+    #[error("internal subscription error: {0}")]
     Internal(String),
 }
-
-impl std::fmt::Display for SubscriptionError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::CatalogLoad(message) => write!(f, "catalog load failed: {}", message),
-            Self::DuplicateClient(client_id) => {
-                write!(f, "client already registered: {}", client_id)
-            }
-            Self::UnknownClient(client_id) => write!(f, "unknown client: {}", client_id),
-            Self::Internal(message) => write!(f, "internal subscription error: {}", message),
-        }
-    }
-}
-
-impl std::error::Error for SubscriptionError {}
 
 #[derive(Debug, Clone, Default)]
 pub struct SubscriptionSet {
@@ -138,8 +128,8 @@ impl SubscriptionManager {
     }
 
     pub fn from_catalog_json(catalog_json: &str) -> Result<Self, SubscriptionError> {
-        let parsed: CatalogFile = serde_json::from_str(catalog_json)
-            .map_err(|error| SubscriptionError::CatalogLoad(error.to_string()))?;
+        let parsed: CatalogFile =
+            serde_json::from_str(catalog_json).map_err(SubscriptionError::CatalogLoad)?;
 
         let mut catalog = HashMap::new();
         for control in parsed.controls {
@@ -796,5 +786,35 @@ mod tests {
         assert!(size_after <= MAX_DELTA_BYTES);
         assert!(payload.ops.len() < original_ops.len());
         assert!(!payload.ops.is_empty());
+    }
+
+    #[test]
+    fn invalid_catalog_json_returns_catalog_load_variant() {
+        let error = match SubscriptionManager::from_catalog_json("{not-json") {
+            Ok(_) => panic!("catalog should fail"),
+            Err(error) => error,
+        };
+
+        assert!(matches!(error, SubscriptionError::CatalogLoad(_)));
+    }
+
+    #[test]
+    fn duplicate_client_registration_returns_typed_error() {
+        let mut manager = manager_with_controls(vec![bool_control("KNOWN", 0x1200, 0x0001, 0)]);
+        let (tx_a, _rx_a) = mpsc::unbounded_channel();
+        let (tx_b, _rx_b) = mpsc::unbounded_channel();
+
+        manager
+            .register_client("client-1".to_string(), tx_a, &[])
+            .expect("first registration should succeed");
+
+        let error = manager
+            .register_client("client-1".to_string(), tx_b, &[])
+            .expect_err("duplicate registration should fail");
+
+        assert!(matches!(
+            error,
+            SubscriptionError::DuplicateClient(ref client_id) if client_id == "client-1"
+        ));
     }
 }
