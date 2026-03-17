@@ -27,7 +27,7 @@ export interface StateFrame extends BaseFrame {
 export interface EventFrame extends BaseFrame {
   type: "event";
   payload: {
-    eventType: string;
+    kind: string;
     observedAt: string;
     [key: string]: unknown;
   };

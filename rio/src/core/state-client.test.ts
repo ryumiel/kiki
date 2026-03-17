@@ -202,7 +202,7 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
         payload: {
-          eventType: "radio_message",
+          kind: "radio_message",
           observedAt: "2025-01-01T00:00:00Z",
           text: "Sniper 1-1, roger",
         },
@@ -211,7 +211,7 @@ describe("CoreStateClient", () => {
       asTestClient().handleFrame(frame);
 
       expect(client.getRecentEvents()).toHaveLength(1);
-      expect(client.getRecentEvents()[0].frame.payload.eventType).toBe(
+      expect(client.getRecentEvents()[0].frame.payload.kind).toBe(
         "radio_message",
       );
       expect(eventCallback).toHaveBeenCalledWith(frame);
@@ -227,7 +227,7 @@ describe("CoreStateClient", () => {
           observedAt: null,
           sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
           payload: {
-            eventType: "radio_message",
+            kind: "radio_message",
             observedAt: "2025-01-01T00:00:00Z",
           },
         } as EventFrame);
@@ -250,7 +250,7 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
         payload: {
-          eventType: "radio_message",
+          kind: "radio_message",
           observedAt: "2025-01-01T00:00:00Z",
         },
       } as EventFrame);
@@ -263,14 +263,14 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
         payload: {
-          eventType: "mission_start",
+          kind: "mission_start",
           observedAt: "2025-01-01T00:00:01Z",
         },
       } as EventFrame);
 
       vi.spyOn(Date, "now").mockReturnValue(now);
       expect(client.getRecentEvents(5000)).toHaveLength(1);
-      expect(client.getRecentEvents(5000)[0].frame.payload.eventType).toBe(
+      expect(client.getRecentEvents(5000)[0].frame.payload.kind).toBe(
         "mission_start",
       );
 

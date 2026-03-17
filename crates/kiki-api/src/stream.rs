@@ -400,8 +400,6 @@ impl StreamBroadcaster {
     pub fn emit_event(&self, kind: &str, event_data: Value, world_model: &WorldModel) {
         let mut payload = event_data;
         payload["kind"] = Value::String(kind.to_string());
-        // Backward compatibility: keep eventType alongside kind
-        payload["eventType"] = Value::String(kind.to_string());
         if payload.get("observedAt").is_none() {
             payload["observedAt"] = Value::String(utc_now_iso8601());
         }
@@ -960,10 +958,9 @@ mod tests {
             serde_json::Value::String("test_kind".to_string()),
             "payload.kind must match the passed kind"
         );
-        assert_eq!(
-            frame.payload["eventType"],
-            serde_json::Value::String("test_kind".to_string()),
-            "payload.eventType must be preserved for backward compat"
+        assert!(
+            frame.payload.get("eventType").is_none(),
+            "legacy eventType must not be emitted"
         );
         assert_eq!(frame.lane_type, "event");
     }
