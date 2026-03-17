@@ -1,23 +1,16 @@
 import type { Intent } from "../contracts/index";
 import type { AgentCoordinator } from "./coordinator";
 import type { JesterIntentsData } from "./jester";
-import * as jester from "./jester";
-import { JesterHandler } from "./jester-handler";
-
-vi.mock("./jester", async () => {
-  const actual = await vi.importActual<typeof import("./jester")>("./jester");
-  return {
-    ...actual,
-    loadJesterIntents: vi.fn(),
-  };
-});
+import type { JesterHandler as JesterHandlerClass } from "./jester-handler";
 
 const mockCoordinator = {
   sendToolRequest: vi.fn(),
 } as unknown as AgentCoordinator;
 
 describe("JesterHandler", () => {
-  let handler: JesterHandler;
+  let JesterHandler: typeof import("./jester-handler").JesterHandler;
+  let handler: JesterHandlerClass;
+  let loadJesterIntentsMock: ReturnType<typeof vi.fn>;
 
   const mockIntents: JesterIntentsData = {
     version: "1.0.0",
@@ -35,10 +28,20 @@ describe("JesterHandler", () => {
     ],
   };
 
-  beforeEach(() => {
-    vi.mocked(jester.loadJesterIntents).mockReturnValue(mockIntents);
-    handler = new JesterHandler(mockCoordinator);
+  beforeEach(async () => {
+    vi.resetModules();
     vi.clearAllMocks();
+    loadJesterIntentsMock = vi.fn().mockReturnValue(mockIntents);
+    vi.doMock("./jester", async () => {
+      const actual =
+        await vi.importActual<typeof import("./jester")>("./jester");
+      return {
+        ...actual,
+        loadJesterIntents: loadJesterIntentsMock,
+      };
+    });
+    ({ JesterHandler } = await import("./jester-handler"));
+    handler = new JesterHandler(mockCoordinator);
   });
 
   it("executes valid intent and returns voice feedback", async () => {
@@ -94,7 +97,7 @@ describe("JesterHandler", () => {
 
   it("loads all intents from schema", () => {
     const newHandler = new JesterHandler(mockCoordinator);
-    expect(jester.loadJesterIntents).toHaveBeenCalled();
+    expect(loadJesterIntentsMock).toHaveBeenCalled();
     expect(newHandler).toBeDefined();
   });
 });
