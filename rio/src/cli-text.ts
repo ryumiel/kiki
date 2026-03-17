@@ -12,7 +12,7 @@ const appPaths = resolveAppPaths();
 ensureDirs(appPaths);
 loadApiKeyFromEnvFile(appPaths);
 
-import * as readline from "readline";
+import * as readline from "node:readline";
 import { AgentCoordinator } from "./agent/coordinator";
 import type { Intent } from "./contracts/index";
 import { loadXaiConfig } from "./livekit/config";

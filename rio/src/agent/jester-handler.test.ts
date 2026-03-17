@@ -1,6 +1,7 @@
 import type { Intent } from "../contracts/index";
 import type { AgentCoordinator } from "./coordinator";
 import * as jester from "./jester";
+import type { JesterIntentsData } from "./jester";
 import { JesterHandler } from "./jester-handler";
 
 vi.mock("./jester", async () => {
@@ -18,7 +19,7 @@ const mockCoordinator = {
 describe("JesterHandler", () => {
   let handler: JesterHandler;
 
-  const mockIntents = {
+  const mockIntents: JesterIntentsData = {
     version: "1.0.0",
     commands: [
       {
@@ -35,15 +36,17 @@ describe("JesterHandler", () => {
   };
 
   beforeEach(() => {
-    vi.mocked(jester.loadJesterIntents).mockReturnValue(mockIntents as any);
+    vi.mocked(jester.loadJesterIntents).mockReturnValue(mockIntents);
     handler = new JesterHandler(mockCoordinator);
     vi.clearAllMocks();
   });
 
   it("executes valid intent and returns voice feedback", async () => {
-    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue({
+    const response: Awaited<ReturnType<AgentCoordinator["sendToolRequest"]>> = {
+      version: "1.0.0",
       executed: true,
-    } as any);
+    };
+    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue(response);
 
     const result = await handler.execute("JESTER.TEST_INTENT");
 
@@ -61,10 +64,12 @@ describe("JesterHandler", () => {
   });
 
   it("handles blocked response from coordinator", async () => {
-    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue({
+    const response: Awaited<ReturnType<AgentCoordinator["sendToolRequest"]>> = {
+      version: "1.0.0",
       executed: false,
       blockedReason: "CORE_UNAVAILABLE",
-    } as any);
+    };
+    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue(response);
 
     const result = await handler.execute("JESTER.TEST_INTENT");
 
@@ -73,9 +78,11 @@ describe("JesterHandler", () => {
   });
 
   it("sends correct intent to coordinator", async () => {
-    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue({
+    const response: Awaited<ReturnType<AgentCoordinator["sendToolRequest"]>> = {
+      version: "1.0.0",
       executed: true,
-    } as any);
+    };
+    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue(response);
 
     await handler.execute("JESTER.TEST_INTENT");
 

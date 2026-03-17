@@ -1,11 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { XaiRealtimeClient } from "./xai-realtime";
 
 vi.mock("ws", () => {
-  const MockWebSocket: any = vi.fn();
-  MockWebSocket.OPEN = 1;
-  MockWebSocket.CLOSED = 3;
+  const MockWebSocket = vi.fn();
+  Object.defineProperties(MockWebSocket, {
+    OPEN: { value: 1 },
+    CLOSED: { value: 3 },
+  });
   MockWebSocket.prototype.readyState = 1;
   MockWebSocket.prototype.send = vi.fn();
   MockWebSocket.prototype.close = vi.fn();
@@ -13,10 +15,25 @@ vi.mock("ws", () => {
   return { default: MockWebSocket };
 });
 
+type MockSocket = WebSocket & {
+  readyState: number;
+  send: ReturnType<typeof vi.fn>;
+};
+type XaiRealtimeInternals = {
+  ws: MockSocket | null;
+  state: "connected";
+  sendSessionConfig(): void;
+  handleMessage(data: string): void;
+};
+
+function asInternals(client: XaiRealtimeClient): XaiRealtimeInternals {
+  return client as unknown as XaiRealtimeInternals;
+}
+
 function createConnectedClient(): {
   client: XaiRealtimeClient;
   mockSend: ReturnType<typeof vi.fn>;
-  mockWs: WebSocket;
+  mockWs: MockSocket;
 } {
   const client = new XaiRealtimeClient({
     apiKey: "test-key",
@@ -24,13 +41,14 @@ function createConnectedClient(): {
     voice: "Sal",
   });
 
-  const mockWs = new WebSocket("wss://fake");
-  (mockWs as any).readyState = WebSocket.OPEN;
+  const mockWs = new WebSocket("wss://fake") as MockSocket;
+  mockWs.readyState = WebSocket.OPEN;
   const mockSend = vi.fn();
   mockWs.send = mockSend;
 
-  (client as any).ws = mockWs;
-  (client as any).state = "connected";
+  const internals = asInternals(client);
+  internals.ws = mockWs;
+  internals.state = "connected";
 
   return { client, mockSend, mockWs };
 }
@@ -40,7 +58,7 @@ describe("XaiRealtimeClient", () => {
     it("sends xAI-native session.update with audio format", () => {
       const { client, mockSend } = createConnectedClient();
 
-      (client as any).sendSessionConfig();
+      asInternals(client).sendSessionConfig();
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
@@ -70,7 +88,7 @@ describe("XaiRealtimeClient", () => {
     it("does NOT send OpenAI-specific fields (modalities, input_audio_format, output_audio_format)", () => {
       const { client, mockSend } = createConnectedClient();
 
-      (client as any).sendSessionConfig();
+      asInternals(client).sendSessionConfig();
 
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
 
@@ -86,15 +104,16 @@ describe("XaiRealtimeClient", () => {
         voice: "Ara",
       });
 
-      const mockWs = new WebSocket("wss://fake");
-      (mockWs as any).readyState = WebSocket.OPEN;
+      const mockWs = new WebSocket("wss://fake") as MockSocket;
+      mockWs.readyState = WebSocket.OPEN;
       const mockSend = vi.fn();
       mockWs.send = mockSend;
 
-      (client as any).ws = mockWs;
-      (client as any).state = "connected";
+      const internals = asInternals(client);
+      internals.ws = mockWs;
+      internals.state = "connected";
 
-      (client as any).sendSessionConfig();
+      internals.sendSessionConfig();
 
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
       expect(sent.type).toBe("session.update");
@@ -109,7 +128,7 @@ describe("XaiRealtimeClient", () => {
       const audioCallback = vi.fn();
       client.onAudio(audioCallback);
 
-      (client as any).handleMessage(
+      asInternals(client).handleMessage(
         JSON.stringify({
           type: "response.output_audio.delta",
           delta: "SGVsbG8=",
@@ -124,7 +143,7 @@ describe("XaiRealtimeClient", () => {
       const audioDoneCallback = vi.fn();
       client.onAudioDone(audioDoneCallback);
 
-      (client as any).handleMessage(
+      asInternals(client).handleMessage(
         JSON.stringify({
           type: "response.output_audio.done",
         }),
@@ -138,7 +157,7 @@ describe("XaiRealtimeClient", () => {
       const responseTextCallback = vi.fn();
       client.onResponseText(responseTextCallback);
 
-      (client as any).handleMessage(
+      asInternals(client).handleMessage(
         JSON.stringify({
           type: "response.output_audio_transcript.delta",
           delta: "Hello",
@@ -153,7 +172,7 @@ describe("XaiRealtimeClient", () => {
       const responseTextCallback = vi.fn();
       client.onResponseText(responseTextCallback);
 
-      (client as any).handleMessage(
+      asInternals(client).handleMessage(
         JSON.stringify({
           type: "response.output_audio_transcript.done",
           text: "Hello world",
@@ -168,7 +187,7 @@ describe("XaiRealtimeClient", () => {
       const responseTextCallback = vi.fn();
       client.onResponseText(responseTextCallback);
 
-      (client as any).handleMessage(
+      asInternals(client).handleMessage(
         JSON.stringify({
           type: "response.output_audio_transcript.done",
         }),
@@ -182,7 +201,7 @@ describe("XaiRealtimeClient", () => {
       const transcriptCallback = vi.fn();
       client.onTranscript(transcriptCallback);
 
-      (client as any).handleMessage(
+      asInternals(client).handleMessage(
         JSON.stringify({
           type: "conversation.item.input_audio_transcription.completed",
         }),
@@ -196,7 +215,7 @@ describe("XaiRealtimeClient", () => {
       const transcriptCallback = vi.fn();
       client.onTranscript(transcriptCallback);
 
-      (client as any).handleMessage(
+      asInternals(client).handleMessage(
         JSON.stringify({
           type: "conversation.item.input_audio_transcription.completed",
           transcript: "Tanker request refuel",
@@ -313,7 +332,7 @@ describe("XaiRealtimeClient", () => {
         .mockResolvedValue("Function executed successfully");
       client.onFunctionCall(functionCallCallback);
 
-      (client as any).handleMessage(
+      asInternals(client).handleMessage(
         JSON.stringify({
           type: "response.function_call_arguments.done",
           name: "execute_comm",

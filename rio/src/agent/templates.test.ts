@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Intent } from "../contracts/index";
 import type { IntentDefinition } from "../data/intent-definitions";
 import { renderGoldLine } from "./templates";
 
@@ -8,7 +9,7 @@ const makeDefinition = (
   recommended: string[] = [],
   optional: string[] = [],
 ): IntentDefinition => ({
-  id: "COMMS.TEST" as any,
+  id: "COMMS.GROUND_POWER_ON" as Intent,
   category: "comms",
   triggers: [],
   goldLines,

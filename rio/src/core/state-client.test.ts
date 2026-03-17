@@ -11,6 +11,14 @@ import {
   type UnifiedState,
 } from "./state-client";
 
+type TestableCoreStateClient = {
+  drainBuffer: (buffer: string) => string;
+  handleFrame: (frame: StreamFrame) => void;
+  processRawEvent: (eventText: string) => void;
+  setConnected: (connected: boolean) => void;
+  shouldReconnect: boolean;
+};
+
 describe("parseSseEvent", () => {
   it("parses id, event, and data fields", () => {
     const result = parseSseEvent(
@@ -45,6 +53,9 @@ describe("parseSseEvent", () => {
 
 describe("CoreStateClient", () => {
   let client: CoreStateClient;
+
+  const asTestClient = (): TestableCoreStateClient =>
+    client as unknown as TestableCoreStateClient;
 
   beforeEach(() => {
     client = new CoreStateClient("http://localhost:7201");
@@ -107,7 +118,7 @@ describe("CoreStateClient", () => {
         },
       };
 
-      (client as any).handleFrame(frame);
+      asTestClient().handleFrame(frame);
 
       const state = client.getState();
       expect(state.snapshot.kinematics).toEqual({
@@ -121,7 +132,7 @@ describe("CoreStateClient", () => {
     });
 
     it("preserves existing fields when payload is partial", () => {
-      (client as any).handleFrame({
+      asTestClient().handleFrame({
         type: "telemetry",
         schemaVersion: "1.0.0",
         seq: 1,
@@ -131,7 +142,7 @@ describe("CoreStateClient", () => {
         payload: { phase: "taxi", kinematics: { altitude: 0 } },
       } as TelemetryFrame);
 
-      (client as any).handleFrame({
+      asTestClient().handleFrame({
         type: "telemetry",
         schemaVersion: "1.0.0",
         seq: 2,
@@ -163,14 +174,14 @@ describe("CoreStateClient", () => {
         },
       };
 
-      (client as any).handleFrame(frame);
+      asTestClient().handleFrame(frame);
 
       const state = client.getState();
       expect(state.comms).not.toBeNull();
-      expect(state.comms!.mission).toEqual({ theatre: "Caucasus" });
-      expect(state.comms!.player).toEqual({ callsign: "Sniper 1-1" });
-      expect(state.comms!.radios).toHaveLength(1);
-      expect(state.comms!.recipients.ATC).toHaveLength(1);
+      expect(state.comms?.mission).toEqual({ theatre: "Caucasus" });
+      expect(state.comms?.player).toEqual({ callsign: "Sniper 1-1" });
+      expect(state.comms?.radios).toHaveLength(1);
+      expect(state.comms?.recipients.ATC).toHaveLength(1);
       expect(state.revision).toBe(1);
     });
   });
@@ -194,7 +205,7 @@ describe("CoreStateClient", () => {
         },
       };
 
-      (client as any).handleFrame(frame);
+      asTestClient().handleFrame(frame);
 
       expect(client.getRecentEvents()).toHaveLength(1);
       expect(client.getRecentEvents()[0].frame.payload.eventType).toBe(
@@ -205,7 +216,7 @@ describe("CoreStateClient", () => {
 
     it("evicts oldest events when buffer exceeds 50", () => {
       for (let i = 0; i < 55; i++) {
-        (client as any).handleFrame({
+        asTestClient().handleFrame({
           type: "event",
           schemaVersion: "1.0.0",
           seq: i,
@@ -228,7 +239,7 @@ describe("CoreStateClient", () => {
         .mockReturnValueOnce(now - 10_000)
         .mockReturnValueOnce(now);
 
-      (client as any).handleFrame({
+      asTestClient().handleFrame({
         type: "event",
         schemaVersion: "1.0.0",
         seq: 1,
@@ -241,7 +252,7 @@ describe("CoreStateClient", () => {
         },
       } as EventFrame);
 
-      (client as any).handleFrame({
+      asTestClient().handleFrame({
         type: "event",
         schemaVersion: "1.0.0",
         seq: 2,
@@ -280,7 +291,7 @@ describe("CoreStateClient", () => {
         payload: { kind: "source_connected", source: "dcsBios" },
       };
 
-      (client as any).handleFrame(frame);
+      asTestClient().handleFrame(frame);
 
       expect(debugSpy).toHaveBeenCalledWith(
         expect.stringContaining("source_connected"),
@@ -301,7 +312,7 @@ describe("CoreStateClient", () => {
         payload: { phase: "cruise" },
       };
 
-      (client as any).processRawEvent(
+      asTestClient().processRawEvent(
         `id: 42\nevent: telemetry\ndata: ${JSON.stringify(frame)}`,
       );
 
@@ -313,7 +324,7 @@ describe("CoreStateClient", () => {
         .spyOn(console, "error")
         .mockImplementation(() => undefined);
 
-      (client as any).processRawEvent("id: 1\ndata: {invalid json}");
+      asTestClient().processRawEvent("id: 1\ndata: {invalid json}");
 
       expect(consoleSpy).toHaveBeenCalled();
       consoleSpy.mockRestore();
@@ -333,7 +344,7 @@ describe("CoreStateClient", () => {
         payload: { phase: "taxi" },
       };
 
-      (client as any).processRawEvent(
+      asTestClient().processRawEvent(
         `id: 1\nevent: telemetry\ndata: ${JSON.stringify(frame)}`,
       );
 
@@ -368,7 +379,7 @@ describe("CoreStateClient", () => {
         `id: 1\nevent: telemetry\ndata: ${JSON.stringify(frame1)}\n\n` +
         `id: 2\nevent: telemetry\ndata: ${JSON.stringify(frame2)}\n\n`;
 
-      (client as any).drainBuffer(raw);
+      asTestClient().drainBuffer(raw);
 
       expect(frames).toHaveLength(2);
       expect(client.getState().snapshot.phase).toBe("takeoff");
@@ -376,7 +387,7 @@ describe("CoreStateClient", () => {
     });
 
     it("returns incomplete event text as remaining buffer", () => {
-      const remaining = (client as any).drainBuffer("id: 1\ndata: partial");
+      const remaining = asTestClient().drainBuffer("id: 1\ndata: partial");
       expect(remaining).toBe("id: 1\ndata: partial");
     });
   });
@@ -386,9 +397,9 @@ describe("CoreStateClient", () => {
       const connectionChanges: boolean[] = [];
       client.onConnectionChanged((c) => connectionChanges.push(c));
 
-      (client as any).setConnected(true);
-      (client as any).setConnected(true);
-      (client as any).setConnected(false);
+      asTestClient().setConnected(true);
+      asTestClient().setConnected(true);
+      asTestClient().setConnected(false);
 
       expect(connectionChanges).toEqual([true, false]);
     });
@@ -398,7 +409,7 @@ describe("CoreStateClient", () => {
     it("sets shouldReconnect to false and reports disconnected", () => {
       client.disconnect();
       expect(client.isConnected()).toBe(false);
-      expect((client as any).shouldReconnect).toBe(false);
+      expect(asTestClient().shouldReconnect).toBe(false);
     });
   });
 });

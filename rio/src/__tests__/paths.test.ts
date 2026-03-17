@@ -1,6 +1,6 @@
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
   type AppPaths,
   ensureDirs,
@@ -99,7 +99,7 @@ describe("AppPaths resolution", () => {
   });
 
   it("ensureDirs creates all subdirectories", () => {
-    const testRoot = path.join(os.tmpdir(), "kiki-ensure-test-" + Date.now());
+    const testRoot = path.join(os.tmpdir(), `kiki-ensure-test-${Date.now()}`);
     const paths: AppPaths = {
       root: testRoot,
       config: path.join(testRoot, "config"),
@@ -122,7 +122,7 @@ describe("AppPaths resolution", () => {
   });
 
   it("loadApiKeyFromEnvFile loads only XAI_API_KEY from config/.env", () => {
-    const testRoot = path.join(os.tmpdir(), "kiki-env-test-" + Date.now());
+    const testRoot = path.join(os.tmpdir(), `kiki-env-test-${Date.now()}`);
     const configDir = path.join(testRoot, "config");
     fs.mkdirSync(configDir, { recursive: true });
 

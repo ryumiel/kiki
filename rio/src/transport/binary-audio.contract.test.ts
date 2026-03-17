@@ -1,6 +1,6 @@
 import Ajv2020 from "ajv/dist/2020";
-import { readFileSync } from "fs";
-import { join } from "path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FallbackAudioMessage } from "./audio-ws";
 import {
@@ -8,6 +8,14 @@ import {
   encodeBinaryAudioFrame,
   MSG_TYPE_AUDIO_CAPTURE,
 } from "./binary-audio";
+
+function expectFrame<T>(frame: T | null): T {
+  expect(frame).not.toBeNull();
+  if (frame === null) {
+    throw new Error("Expected frame to be decoded");
+  }
+  return frame;
+}
 
 // Fixtures live at contracts/fixtures/ relative to workspace root.
 // __dirname = agent-service/src/transport/ → go up 3 levels to reach workspace root,
@@ -57,19 +65,16 @@ describe("Binary Audio Wire Contract Tests", () => {
     for (const fixture of manifest.fixtures) {
       it(`decodes ${fixture.file}: ${fixture.description}`, () => {
         const bytes = readFileSync(join(fixturesDir, fixture.file));
-        const frame = decodeBinaryAudioFrame(bytes);
+        const frame = expectFrame(decodeBinaryAudioFrame(bytes));
 
-        expect(frame).not.toBeNull();
-        expect(frame!.msgType).toBe(fixture.expected.msgType);
-        expect(frame!.sampleRate).toBe(fixture.expected.sampleRate);
-        expect(frame!.isFinal).toBe(fixture.expected.isFinal);
-        expect(frame!.payload.length).toBe(fixture.expected.payloadLength);
+        expect(frame.msgType).toBe(fixture.expected.msgType);
+        expect(frame.sampleRate).toBe(fixture.expected.sampleRate);
+        expect(frame.isFinal).toBe(fixture.expected.isFinal);
+        expect(frame.payload.length).toBe(fixture.expected.payloadLength);
 
         // Verify sample values
         for (let i = 0; i < fixture.expected.samples.length; i++) {
-          expect(frame!.payload.readInt16LE(i * 2)).toBe(
-            fixture.expected.samples[i],
-          );
+          expect(frame.payload.readInt16LE(i * 2)).toBe(fixture.expected.samples[i]);
         }
       });
     }
@@ -80,14 +85,13 @@ describe("Binary Audio Wire Contract Tests", () => {
     for (const fixture of manifest.fixtures) {
       it(`re-encodes ${fixture.file} to identical bytes`, () => {
         const committed = readFileSync(join(fixturesDir, fixture.file));
-        const frame = decodeBinaryAudioFrame(committed);
-        expect(frame).not.toBeNull();
+        const frame = expectFrame(decodeBinaryAudioFrame(committed));
 
         const reEncoded = encodeBinaryAudioFrame(
-          frame!.msgType,
-          frame!.sampleRate,
-          frame!.isFinal,
-          frame!.payload,
+          frame.msgType,
+          frame.sampleRate,
+          frame.isFinal,
+          frame.payload,
         );
 
         expect(Buffer.compare(reEncoded, committed)).toBe(0);
@@ -98,54 +102,50 @@ describe("Binary Audio Wire Contract Tests", () => {
   // --- focused per-fixture tests ---
   it("data-frame-4samples decodes to expected samples [i16::MIN, 0, i16::MAX, 42]", () => {
     const bytes = readFileSync(join(fixturesDir, "data-frame-4samples.bin"));
-    const frame = decodeBinaryAudioFrame(bytes);
+    const frame = expectFrame(decodeBinaryAudioFrame(bytes));
 
-    expect(frame).not.toBeNull();
-    expect(frame!.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
-    expect(frame!.sampleRate).toBe(24000);
-    expect(frame!.isFinal).toBe(false);
-    expect(frame!.payload.length).toBe(8); // 4 samples × 2 bytes
+    expect(frame.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
+    expect(frame.sampleRate).toBe(24000);
+    expect(frame.isFinal).toBe(false);
+    expect(frame.payload.length).toBe(8); // 4 samples × 2 bytes
 
-    expect(frame!.payload.readInt16LE(0)).toBe(-32768); // i16::MIN
-    expect(frame!.payload.readInt16LE(2)).toBe(0);
-    expect(frame!.payload.readInt16LE(4)).toBe(32767); // i16::MAX
-    expect(frame!.payload.readInt16LE(6)).toBe(42);
+    expect(frame.payload.readInt16LE(0)).toBe(-32768); // i16::MIN
+    expect(frame.payload.readInt16LE(2)).toBe(0);
+    expect(frame.payload.readInt16LE(4)).toBe(32767); // i16::MAX
+    expect(frame.payload.readInt16LE(6)).toBe(42);
   });
 
   it("sentinel frame decodes with isFinal=true and empty payload", () => {
     const bytes = readFileSync(join(fixturesDir, "sentinel-frame.bin"));
-    const frame = decodeBinaryAudioFrame(bytes);
+    const frame = expectFrame(decodeBinaryAudioFrame(bytes));
 
-    expect(frame).not.toBeNull();
-    expect(frame!.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
-    expect(frame!.sampleRate).toBe(24000);
-    expect(frame!.isFinal).toBe(true);
-    expect(frame!.payload.length).toBe(0);
+    expect(frame.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
+    expect(frame.sampleRate).toBe(24000);
+    expect(frame.isFinal).toBe(true);
+    expect(frame.payload.length).toBe(0);
   });
 
   it("empty payload frame decodes correctly", () => {
     const bytes = readFileSync(join(fixturesDir, "data-frame-empty.bin"));
-    const frame = decodeBinaryAudioFrame(bytes);
+    const frame = expectFrame(decodeBinaryAudioFrame(bytes));
 
-    expect(frame).not.toBeNull();
-    expect(frame!.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
-    expect(frame!.sampleRate).toBe(24000);
-    expect(frame!.isFinal).toBe(false);
-    expect(frame!.payload.length).toBe(0);
+    expect(frame.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
+    expect(frame.sampleRate).toBe(24000);
+    expect(frame.isFinal).toBe(false);
+    expect(frame.payload.length).toBe(0);
   });
 
   it("single sample frame decodes correctly", () => {
     const bytes = readFileSync(
       join(fixturesDir, "data-frame-single-sample.bin"),
     );
-    const frame = decodeBinaryAudioFrame(bytes);
+    const frame = expectFrame(decodeBinaryAudioFrame(bytes));
 
-    expect(frame).not.toBeNull();
-    expect(frame!.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
-    expect(frame!.sampleRate).toBe(24000);
-    expect(frame!.isFinal).toBe(false);
-    expect(frame!.payload.length).toBe(2); // 1 sample × 2 bytes
-    expect(frame!.payload.readInt16LE(0)).toBe(12345);
+    expect(frame.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
+    expect(frame.sampleRate).toBe(24000);
+    expect(frame.isFinal).toBe(false);
+    expect(frame.payload.length).toBe(2); // 1 sample × 2 bytes
+    expect(frame.payload.readInt16LE(0)).toBe(12345);
   });
 
   // --- metadata JSON ---

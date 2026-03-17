@@ -54,6 +54,11 @@ export type FunctionCallCallback = (
 export type AudioCallback = (audioBase64: string) => void;
 export type AudioDoneCallback = () => void;
 export type ResponseTextCallback = (text: string, isFinal: boolean) => void;
+type ResponseDoneEvent = {
+  response?: {
+    status?: string;
+  };
+};
 
 const DEFAULT_SESSION_CONFIG: Omit<XaiSessionConfig, "tools"> = {
   model: "grok-2-realtime",
@@ -352,10 +357,11 @@ export class XaiRealtimeClient {
           console.debug("[xAI Realtime] Conversation item added:", event.item);
           break;
 
-        case "response.done":
+        case "response.done": {
           this.clearResponseTimer();
+          const responseDone = event as ResponseDoneEvent;
           console.log(
-            `[xAI] response.done: status=${(event as any).response?.status ?? "unknown"}`,
+            `[xAI] response.done: status=${responseDone.response?.status ?? "unknown"}`,
           );
           this.isResponding = false;
           if (this.responseDoneCallback) {
@@ -366,6 +372,7 @@ export class XaiRealtimeClient {
             this.commitAndRespond();
           }
           break;
+        }
 
         case "error":
           console.error("[xAI Realtime] Error event:", event.error);

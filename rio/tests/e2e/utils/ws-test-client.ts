@@ -114,13 +114,13 @@ export class WsTestClient {
 
       this.pendingRequests.set(traceId, { resolve, reject, timeout: timer });
 
-      this.ws!.send(JSON.stringify({ type: "tool_request", payload: request }));
+      this.ws?.send(JSON.stringify({ type: "tool_request", payload: request }));
     });
   }
 
   private handleMessage(
     data: string,
-    onHandshake?: (value: void) => void,
+    onHandshake?: (value: undefined) => void,
   ): void {
     let msg: {
       type: string;
@@ -137,7 +137,7 @@ export class WsTestClient {
     switch (msg.type) {
       case "handshake":
         if (!this.handshakeDone) {
-          this.ws!.send(
+          this.ws?.send(
             JSON.stringify({
               type: "handshake",
               version: CONTRACT_VERSION,
@@ -150,7 +150,7 @@ export class WsTestClient {
         break;
 
       case "health":
-        this.ws!.send(
+        this.ws?.send(
           JSON.stringify({ type: "health_ack", timestamp: msg.timestamp }),
         );
         break;
@@ -174,7 +174,10 @@ export class WsTestClient {
 
     const traceId = payload.traceId;
     if (traceId && this.pendingRequests.has(traceId)) {
-      const pending = this.pendingRequests.get(traceId)!;
+      const pending = this.pendingRequests.get(traceId);
+      if (!pending) {
+        return;
+      }
       clearTimeout(pending.timeout);
       this.pendingRequests.delete(traceId);
       pending.resolve(payload);

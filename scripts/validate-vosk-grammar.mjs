@@ -10,8 +10,8 @@
  * Usage:
  *   node scripts/validate-vosk-grammar.mjs [--verbose]
  */
-import fs from "fs";
-import path from "path";
+import fs from "node:fs";
+import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const verbose = process.argv.includes("--verbose");

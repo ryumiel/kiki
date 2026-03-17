@@ -1,4 +1,4 @@
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 
 import { recognizeIntent } from "../agent/intent";

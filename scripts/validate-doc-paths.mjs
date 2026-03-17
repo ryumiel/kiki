@@ -11,8 +11,8 @@
  * Usage:
  *   node scripts/validate-doc-paths.mjs [--verbose]
  */
-import fs from "fs";
-import path from "path";
+import fs from "node:fs";
+import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const verbose = process.argv.includes("--verbose");
@@ -148,12 +148,14 @@ function extractPathRefs(filePath) {
     // Markdown links: [text](path)
     const linkRe = /\[(?:[^\]]*)\]\(([^)]+)\)/g;
     let m;
-    while ((m = linkRe.exec(line)) !== null) {
+    m = linkRe.exec(line);
+    while (m !== null) {
       const rawRef = m[1].trim();
       const ref = rawRef.split("#")[0];
       if (ref && !shouldSkip(rawRef)) {
         refs.push({ ref, rawRef, line: i + 1, type: "link" });
       }
+      m = linkRe.exec(line);
     }
 
     // NOTE: Inline code (`backtick`) path references are intentionally NOT

@@ -4,9 +4,9 @@ const PORT = 44100;
 const HOST = "127.0.0.1";
 
 // Store telemetry intervals per socket
-const telemetryIntervals = new Map<any, NodeJS.Timeout>();
+const telemetryIntervals = new Map<object, NodeJS.Timeout>();
 // Track model time per socket
-const modelTimePerSocket = new Map<any, number>();
+const modelTimePerSocket = new Map<object, number>();
 
 console.log(`[MockDCS] Starting server on ${HOST}:${PORT}...`);
 
@@ -23,7 +23,7 @@ const server = listen({
         version: "1.2.0",
         source: "dcs",
       };
-      socket.write(JSON.stringify(handshake) + "\n");
+      socket.write(`${JSON.stringify(handshake)}\n`);
       console.log(`[MockDCS] Sent handshake: ${JSON.stringify(handshake)}`);
 
       // Initialize model time for this socket
@@ -41,7 +41,7 @@ const server = listen({
             model_time_s: modelTime,
           },
         };
-        socket.write(JSON.stringify(telemetry) + "\n");
+        socket.write(`${JSON.stringify(telemetry)}\n`);
         // Increment model time by 0.1 for next send
         modelTimePerSocket.set(socket, modelTime + 0.1);
       }, 100);
@@ -75,7 +75,7 @@ const server = listen({
                 id: id,
                 success: true,
               };
-              const responseStr = JSON.stringify(response) + "\n";
+              const responseStr = `${JSON.stringify(response)}\n`;
               socket.write(responseStr);
               console.log(
                 `[MockDCS] Sent response: ${JSON.stringify(response)}`,
@@ -106,7 +106,7 @@ const server = listen({
       modelTimePerSocket.delete(socket);
     },
 
-    error(socket, error) {
+    error(_socket, error) {
       console.error("[MockDCS] Socket error:", error);
     },
   },

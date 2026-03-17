@@ -1,11 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { AgentCoordinator } from "../agent/coordinator";
 
 vi.mock("ws", () => {
-  const MockWebSocket: any = vi.fn();
-  MockWebSocket.OPEN = 1;
-  MockWebSocket.CLOSED = 3;
+  const MockWebSocket = vi.fn();
+  Object.defineProperties(MockWebSocket, {
+    OPEN: { value: 1 },
+    CLOSED: { value: 3 },
+  });
   MockWebSocket.prototype.readyState = 1;
   MockWebSocket.prototype.send = vi.fn();
   MockWebSocket.prototype.close = vi.fn();
@@ -14,14 +16,22 @@ vi.mock("ws", () => {
 });
 
 type AgentState = "idle" | "listening" | "processing" | "responding";
+type MockSocket = WebSocket & {
+  readyState: number;
+  send: ReturnType<typeof vi.fn>;
+};
+type CoordinatorInternals = {
+  coreSocket: MockSocket | null;
+};
 
 function createStateTracker() {
   const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
-  const mockWs = new WebSocket("ws://fake");
-  (mockWs as any).readyState = WebSocket.OPEN;
+  const mockWs = new WebSocket("ws://fake") as unknown as MockSocket;
+  mockWs.readyState = WebSocket.OPEN;
   const mockSend = vi.fn();
   mockWs.send = mockSend;
-  (coordinator as any).coreSocket = mockWs;
+  const internals = coordinator as unknown as CoordinatorInternals;
+  internals.coreSocket = mockWs;
 
   let agentState: AgentState = "idle";
   const transitions: AgentState[] = [];
@@ -113,9 +123,9 @@ describe("Agent state transitions", () => {
 
     expect(mockSend).toHaveBeenCalledTimes(4);
 
-    const states = mockSend.mock.calls.map(
-      (call: any[]) => JSON.parse(call[0]).state,
-    );
+    const states = mockSend.mock.calls.map((call) => {
+      return JSON.parse(call[0] as string).state;
+    });
     expect(states).toEqual(["listening", "processing", "responding", "idle"]);
   });
 

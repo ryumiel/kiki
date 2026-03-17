@@ -201,7 +201,7 @@ export class XaiTestClient {
 
   private handleMessage(
     data: string,
-    onSessionReady?: (value: void) => void,
+    onSessionReady?: (value: undefined) => void,
   ): void {
     let event: Record<string, unknown>;
     try {

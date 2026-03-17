@@ -1,5 +1,5 @@
-const fs = require("fs");
-const path = require("path");
+const fs = require("node:fs");
+const path = require("node:path");
 const Ajv2020 = require("ajv/dist/2020");
 
 const rootDir = path.resolve(__dirname, "../..");

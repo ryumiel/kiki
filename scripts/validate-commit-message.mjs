@@ -15,7 +15,7 @@
  * Usage:
  *   node scripts/validate-commit-message.mjs <commit-message-file>
  */
-import fs from "fs";
+import fs from "node:fs";
 
 const ALLOWED_TYPES = new Set([
   "feat",

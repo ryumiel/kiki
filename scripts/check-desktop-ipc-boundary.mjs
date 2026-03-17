@@ -8,8 +8,8 @@
  * Usage:
  *   node scripts/check-desktop-ipc-boundary.mjs [--verbose]
  */
-import fs from "fs";
-import path from "path";
+import fs from "node:fs";
+import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const LAUNCHER_SRC = path.join(ROOT, "desktop", "src");

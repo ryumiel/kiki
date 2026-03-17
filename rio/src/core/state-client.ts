@@ -1,4 +1,4 @@
-import http from "http";
+import http from "node:http";
 
 export interface SourceEpoch {
   dcsBios: number;
@@ -496,13 +496,14 @@ export class CoreStateClient {
   }
 
   private drainBuffer(buffer: string): string {
-    let idx: number;
-    while ((idx = buffer.indexOf("\n\n")) !== -1) {
+    let idx = buffer.indexOf("\n\n");
+    while (idx !== -1) {
       const eventText = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 2);
       if (eventText.trim()) {
         this.processRawEvent(eventText);
       }
+      idx = buffer.indexOf("\n\n");
     }
     return buffer;
   }
@@ -513,7 +514,7 @@ export class CoreStateClient {
 
     if (parsed.id !== undefined) {
       const seq = parseInt(parsed.id, 10);
-      if (!isNaN(seq)) {
+      if (!Number.isNaN(seq)) {
         this.lastSeq = seq;
       }
     }

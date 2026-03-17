@@ -2,15 +2,36 @@ import WebSocket from "ws";
 import { XaiRealtimeClient } from "../livekit/xai-realtime";
 
 vi.mock("ws", () => {
-  const MockWebSocket: any = vi.fn();
-  MockWebSocket.OPEN = 1;
-  MockWebSocket.CLOSED = 3;
+  const MockWebSocket = vi.fn();
+  Object.defineProperties(MockWebSocket, {
+    OPEN: { value: 1 },
+    CLOSED: { value: 3 },
+  });
   MockWebSocket.prototype.readyState = 1;
   MockWebSocket.prototype.send = vi.fn();
   MockWebSocket.prototype.close = vi.fn();
   MockWebSocket.prototype.on = vi.fn();
   return { default: MockWebSocket };
 });
+
+type MockSocket = WebSocket & {
+  readyState: number;
+  send: ReturnType<typeof vi.fn>;
+  close: ReturnType<typeof vi.fn>;
+  on: ReturnType<typeof vi.fn>;
+};
+type RealtimeClientInternals = {
+  ws: WebSocket | null;
+  state: "connected";
+  isResponding: boolean;
+  pendingCommit: boolean;
+  handleMessage(data: string): void;
+  forceResetResponseState(): void;
+};
+
+function asInternals(client: XaiRealtimeClient): RealtimeClientInternals {
+  return client as unknown as RealtimeClientInternals;
+}
 
 function createConnectedClient(): {
   client: XaiRealtimeClient;
@@ -22,13 +43,14 @@ function createConnectedClient(): {
     voice: "Sal",
   });
 
-  const mockWs = new WebSocket("wss://fake");
-  (mockWs as any).readyState = WebSocket.OPEN;
+  const mockWs = new WebSocket("wss://fake") as unknown as MockSocket;
+  mockWs.readyState = WebSocket.OPEN;
   const mockSend = vi.fn();
   mockWs.send = mockSend;
 
-  (client as any).ws = mockWs;
-  (client as any).state = "connected";
+  const internals = asInternals(client);
+  internals.ws = mockWs;
+  internals.state = "connected";
 
   return { client, mockSend };
 }
@@ -37,7 +59,7 @@ function simulateServerEvent(
   client: XaiRealtimeClient,
   event: Record<string, unknown>,
 ): void {
-  (client as any).handleMessage(JSON.stringify(event));
+  asInternals(client).handleMessage(JSON.stringify(event));
 }
 
 describe("XaiRealtimeClient response lifecycle", () => {
@@ -60,7 +82,7 @@ describe("XaiRealtimeClient response lifecycle", () => {
     client.commitAndRespond();
     expect(client.getIsResponding()).toBe(true);
 
-    (client as any).handleMessage(
+    asInternals(client).handleMessage(
       JSON.stringify({
         type: "response.done",
       }),
@@ -72,26 +94,28 @@ describe("XaiRealtimeClient response lifecycle", () => {
   it("queues commit while responding", () => {
     const { client, mockSend } = createConnectedClient();
 
-    (client as any).isResponding = true;
+    const internals = asInternals(client);
+    internals.isResponding = true;
     client.commitAndRespond();
 
-    expect((client as any).pendingCommit).toBe(true);
+    expect(internals.pendingCommit).toBe(true);
     expect(mockSend).not.toHaveBeenCalled();
   });
 
   it("flushes pending commit on response.done", () => {
     const { client, mockSend } = createConnectedClient();
 
-    (client as any).isResponding = true;
-    (client as any).pendingCommit = true;
+    const internals = asInternals(client);
+    internals.isResponding = true;
+    internals.pendingCommit = true;
 
-    (client as any).handleMessage(
+    internals.handleMessage(
       JSON.stringify({
         type: "response.done",
       }),
     );
 
-    expect((client as any).pendingCommit).toBe(false);
+    expect(internals.pendingCommit).toBe(false);
     expect(client.getIsResponding()).toBe(true);
     expect(mockSend).toHaveBeenCalledTimes(2);
 
@@ -105,7 +129,7 @@ describe("XaiRealtimeClient response lifecycle", () => {
   it("sends response.cancel on 30s timeout then force resets after 2s grace", () => {
     vi.useFakeTimers();
     const { client, mockSend } = createConnectedClient();
-    const forceResetSpy = vi.spyOn(client as any, "forceResetResponseState");
+    const forceResetSpy = vi.spyOn(asInternals(client), "forceResetResponseState");
 
     client.commitAndRespond();
     expect(client.getIsResponding()).toBe(true);
@@ -123,15 +147,16 @@ describe("XaiRealtimeClient response lifecycle", () => {
 
     expect(forceResetSpy).toHaveBeenCalledTimes(1);
     expect(client.getIsResponding()).toBe(false);
-    expect((client as any).pendingCommit).toBe(false);
+    expect(asInternals(client).pendingCommit).toBe(false);
     vi.useRealTimers();
   });
 
   it("error reset: resets response state on error event", () => {
     const { client } = createConnectedClient();
 
-    (client as any).isResponding = true;
-    (client as any).pendingCommit = true;
+    const internals = asInternals(client);
+    internals.isResponding = true;
+    internals.pendingCommit = true;
 
     simulateServerEvent(client, {
       type: "error",
@@ -139,16 +164,22 @@ describe("XaiRealtimeClient response lifecycle", () => {
     });
 
     expect(client.getIsResponding()).toBe(false);
-    expect((client as any).pendingCommit).toBe(false);
+    expect(internals.pendingCommit).toBe(false);
   });
 
   it("close reset: resets response state on websocket close", async () => {
     const eventHandlers: Record<string, (...args: unknown[]) => void> = {};
-    (WebSocket as any).mockImplementationOnce(function (this: any) {
-      this.readyState = WebSocket.OPEN;
-      this.send = vi.fn();
-      this.close = vi.fn();
-      this.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+    vi.mocked(WebSocket).mockImplementationOnce(function (this: WebSocket) {
+      const socket = this as unknown as {
+        readyState: number;
+        send: unknown;
+        close: unknown;
+        on: unknown;
+      };
+      socket.readyState = WebSocket.OPEN;
+      socket.send = vi.fn();
+      socket.close = vi.fn();
+      socket.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
         eventHandlers[event] = cb;
       });
     });
@@ -164,13 +195,14 @@ describe("XaiRealtimeClient response lifecycle", () => {
     eventHandlers.open();
     await connectPromise;
 
-    (client as any).isResponding = true;
-    (client as any).pendingCommit = true;
+    const internals = asInternals(client);
+    internals.isResponding = true;
+    internals.pendingCommit = true;
 
     eventHandlers.close(1006, Buffer.from("closed"));
 
     expect(client.getIsResponding()).toBe(false);
-    expect((client as any).pendingCommit).toBe(false);
+    expect(internals.pendingCommit).toBe(false);
   });
 
   it("clears timeout on normal completion without sending cancel", () => {
@@ -200,7 +232,7 @@ describe("XaiRealtimeClient response lifecycle", () => {
     client.commitAndRespond();
     client.commitAndRespond();
 
-    expect((client as any).pendingCommit).toBe(true);
+    expect(asInternals(client).pendingCommit).toBe(true);
 
     vi.advanceTimersByTime(30000);
     vi.advanceTimersByTime(2000);
@@ -212,7 +244,7 @@ describe("XaiRealtimeClient response lifecycle", () => {
 
     expect(timeoutCancel).toBeTruthy();
     expect(client.getIsResponding()).toBe(false);
-    expect((client as any).pendingCommit).toBe(false);
+    expect(asInternals(client).pendingCommit).toBe(false);
     vi.useRealTimers();
   });
 });

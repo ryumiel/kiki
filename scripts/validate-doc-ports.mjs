@@ -7,8 +7,8 @@
  * Usage:
  *   node scripts/validate-doc-ports.mjs [--verbose] [extra-md-files...]
  */
-import fs from "fs";
-import path from "path";
+import fs from "node:fs";
+import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const verbose = process.argv.includes("--verbose");
@@ -148,13 +148,15 @@ function findPortReferences(filePath) {
     for (const pattern of portPatterns) {
       pattern.lastIndex = 0;
       let match;
-      while ((match = pattern.exec(line)) !== null) {
+      match = pattern.exec(line);
+      while (match !== null) {
         const port = Number(match[1]);
         // Only consider 4-5 digit numbers in plausible port range
         if (port >= 1024 && port <= 65535 && !seen.has(port)) {
           seen.add(port);
           refs.push({ port, line: i + 1, context: line.trim() });
         }
+        match = pattern.exec(line);
       }
     }
   }

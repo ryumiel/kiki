@@ -18,7 +18,14 @@ const mockState: {
 };
 
 vi.mock("ws", () => {
-  function MockWebSocketServer(this: any, options: { port: number }) {
+  type MockWebSocketServerInstance = {
+    on: (event: string, handler: ConnectionHandler) => void;
+  };
+
+  function MockWebSocketServer(
+    this: MockWebSocketServerInstance,
+    options: { port: number },
+  ) {
     mockState.serverOptions = options;
     this.on = (event: string, handler: ConnectionHandler): void => {
       if (event === "connection") {
@@ -569,9 +576,9 @@ describe("audio-ws", () => {
     const decoded = decodeBinaryAudioFrame(sentinel);
 
     expect(decoded).not.toBeNull();
-    expect(decoded!.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
-    expect(decoded!.sampleRate).toBe(24000);
-    expect(decoded!.isFinal).toBe(true);
-    expect(decoded!.payload.length).toBe(0);
+    expect(decoded?.msgType).toBe(MSG_TYPE_AUDIO_CAPTURE);
+    expect(decoded?.sampleRate).toBe(24000);
+    expect(decoded?.isFinal).toBe(true);
+    expect(decoded?.payload.length).toBe(0);
   });
 });

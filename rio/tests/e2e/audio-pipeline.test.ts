@@ -7,9 +7,9 @@
  * - Verifies: session.update called once (not per chunk)
  */
 
-import { readFileSync } from "fs";
-import { join } from "path";
-import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, vi } from "vitest";
 import WebSocket from "ws";
 import type { PttChannelContext } from "../../src/transport/audio-ws";
 import { skipIfAudioPipelineUnavailable } from "./utils/preflight";

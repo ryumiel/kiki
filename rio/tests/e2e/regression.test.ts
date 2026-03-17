@@ -124,7 +124,7 @@ describe("Mode 3: Regression Harness", () => {
         const payload = tc.ipc_payload ?? {};
 
         const start = performance.now();
-        const response: ToolResponse = await wsClient!.sendToolRequest(
+        const response: ToolResponse = await wsClient?.sendToolRequest(
           intent,
           payload,
         );
@@ -176,7 +176,7 @@ describe("Mode 3: Regression Harness", () => {
 
           const start = Date.now();
           const result: FunctionCallResult =
-            await xaiClient!.sendTextAndWaitForFunctionCall(tc.input_text);
+            await xaiClient?.sendTextAndWaitForFunctionCall(tc.input_text);
           const latencyMs = Date.now() - start;
 
           expect(result.name).toBe(tc.expected_function);

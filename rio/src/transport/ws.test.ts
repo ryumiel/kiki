@@ -1,10 +1,9 @@
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BLOCKED_REASONS,
   COMMS_INTENTS,
   CONTRACT_VERSION,
-  Intent,
   type ToolRequest,
   type ToolResponse,
 } from "../contracts/index";
@@ -381,7 +380,11 @@ const mockServerState: {
 } = { connectionHandler: null };
 
 vi.mock("ws", () => {
-  function MockWebSocketServer(this: any) {
+  type MockWebSocketServerInstance = {
+    on: (event: string, handler: ConnectionHandler) => void;
+  };
+
+  function MockWebSocketServer(this: MockWebSocketServerInstance) {
     this.on = (event: string, handler: ConnectionHandler): void => {
       if (event === "connection") {
         mockServerState.connectionHandler = handler;

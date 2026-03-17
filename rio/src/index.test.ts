@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 describe("Audio PTT Deduplication", () => {
   it("calls updateChannelContext exactly once per PTT press (multiple chunks)", () => {

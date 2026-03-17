@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { CONTRACT_VERSION } from "../contracts/index";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
-import { AgentCoordinator } from "./coordinator";
+import { AgentCoordinator, type CallabilityEntry } from "./coordinator";
 
 vi.mock("ws", () => {
-  const MockWebSocket: any = vi.fn();
-  MockWebSocket.OPEN = 1;
-  MockWebSocket.CLOSED = 3;
+  const MockWebSocket = vi.fn();
+  Object.defineProperties(MockWebSocket, {
+    OPEN: { value: 1 },
+    CLOSED: { value: 3 },
+  });
   MockWebSocket.prototype.readyState = 1;
   MockWebSocket.prototype.send = vi.fn();
   MockWebSocket.prototype.close = vi.fn();
@@ -15,18 +16,37 @@ vi.mock("ws", () => {
   return { default: MockWebSocket };
 });
 
+type MockSocket = WebSocket & {
+  readyState: number;
+  send: ReturnType<typeof vi.fn>;
+};
+type CoordinatorInternals = {
+  coreSocket: MockSocket | null;
+  capabilityMirror: Map<string, CallabilityEntry>;
+  shouldReconnect: boolean;
+  reconnectDelay: number;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  scheduleReconnect(): void;
+  resolveInputSource(intentId: string): string;
+  sendToolRequest(intent: string, args: Record<string, unknown>): void;
+};
+
+function asInternals(coordinator: AgentCoordinator): CoordinatorInternals {
+  return coordinator as unknown as CoordinatorInternals;
+}
+
 function createConnectedCoordinator(): {
   coordinator: AgentCoordinator;
   mockSend: ReturnType<typeof vi.fn>;
 } {
   const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
 
-  const mockWs = new WebSocket("ws://fake");
-  (mockWs as any).readyState = WebSocket.OPEN;
+  const mockWs = new WebSocket("ws://fake") as MockSocket;
+  mockWs.readyState = WebSocket.OPEN;
   const mockSend = vi.fn();
   mockWs.send = mockSend;
 
-  (coordinator as any).coreSocket = mockWs;
+  asInternals(coordinator).coreSocket = mockWs;
 
   return { coordinator, mockSend };
 }
@@ -86,7 +106,11 @@ describe("AgentCoordinator", () => {
 
     it("does nothing when Core WS is not OPEN", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
-      (coordinator as any).coreSocket.readyState = WebSocket.CLOSED;
+      const coreSocket = asInternals(coordinator).coreSocket;
+      if (!coreSocket) {
+        throw new Error("Expected a connected Core socket");
+      }
+      coreSocket.readyState = WebSocket.CLOSED;
 
       coordinator.sendAudioResponse("data", 24000, false);
 
@@ -129,7 +153,11 @@ describe("AgentCoordinator", () => {
 
     it("does nothing when Core WS is not OPEN", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
-      (coordinator as any).coreSocket.readyState = WebSocket.CLOSED;
+      const coreSocket = asInternals(coordinator).coreSocket;
+      if (!coreSocket) {
+        throw new Error("Expected a connected Core socket");
+      }
+      coreSocket.readyState = WebSocket.CLOSED;
 
       coordinator.sendTranscript("test", "pilot", true);
 
@@ -170,7 +198,11 @@ describe("AgentCoordinator", () => {
 
     it("does nothing when Core WS is not OPEN", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
-      (coordinator as any).coreSocket.readyState = WebSocket.CLOSED;
+      const coreSocket = asInternals(coordinator).coreSocket;
+      if (!coreSocket) {
+        throw new Error("Expected a connected Core socket");
+      }
+      coreSocket.readyState = WebSocket.CLOSED;
 
       coordinator.sendAgentStatus("idle");
 
@@ -182,7 +214,7 @@ describe("AgentCoordinator", () => {
     it("JSON tool_request unaffected by binary audio changes", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
-      (coordinator as any).sendToolRequest = function (
+      asInternals(coordinator).sendToolRequest = function (
         intent: string,
         args: Record<string, unknown>,
       ) {
@@ -199,7 +231,7 @@ describe("AgentCoordinator", () => {
         }
       };
 
-      (coordinator as any).sendToolRequest("COMMS.TANKER_REQUEST_REFUEL", {});
+      asInternals(coordinator).sendToolRequest("COMMS.TANKER_REQUEST_REFUEL", {});
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sentData = mockSend.mock.calls[0][0];
@@ -225,14 +257,14 @@ describe("AgentCoordinator", () => {
 
     it("includes input='ics' when capability recipient class is Jester", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
-      (coordinator as any).capabilityMirror.set("JESTER.RADAR_TWS", {
+      asInternals(coordinator).capabilityMirror.set("JESTER.RADAR_TWS", {
         id: "JESTER.RADAR_TWS",
         kind: "jester",
         recipient_class: "Jester",
         callable: true,
       });
 
-      const promise = coordinator.sendToolRequest("JESTER.RADAR_TWS", {});
+      const _promise = coordinator.sendToolRequest("JESTER.RADAR_TWS", {});
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sentData = mockSend.mock.calls[0][0];
@@ -245,14 +277,14 @@ describe("AgentCoordinator", () => {
 
     it("includes input='ics' when capability routing category is ground", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
-      (coordinator as any).capabilityMirror.set("COMMS.GROUND_POWER_ON", {
+      asInternals(coordinator).capabilityMirror.set("COMMS.GROUND_POWER_ON", {
         id: "COMMS.GROUND_POWER_ON",
         kind: "comms",
         routing_category: "ground",
         callable: true,
       });
 
-      const promise = coordinator.sendToolRequest("COMMS.GROUND_POWER_ON", {
+      const _promise = coordinator.sendToolRequest("COMMS.GROUND_POWER_ON", {
         recipient: "Ground Crew",
       });
 
@@ -269,7 +301,7 @@ describe("AgentCoordinator", () => {
     it("includes input='radio' when no capability entry exists", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
-      const promise = coordinator.sendToolRequest(
+      const _promise = coordinator.sendToolRequest(
         "COMMS.TANKER_REQUEST_REFUEL",
         { recipient: "Texaco" },
       );
@@ -287,7 +319,7 @@ describe("AgentCoordinator", () => {
     it("preserves existing payload fields when adding input", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
-      const promise = coordinator.sendToolRequest("COMMS.ATC_INBOUND", {
+      const _promise = coordinator.sendToolRequest("COMMS.ATC_INBOUND", {
         recipient: "Batumi Tower",
         callsign: "Enfield 1-1",
         position: "10 miles south",
@@ -306,12 +338,9 @@ describe("AgentCoordinator", () => {
     it("warns once when input falls back to radio without capability metadata", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
 
-      const first = (coordinator as any).resolveInputSource(
-        "COMMS.TANKER_REQUEST_REFUEL",
-      );
-      const second = (coordinator as any).resolveInputSource(
-        "COMMS.TANKER_REQUEST_REFUEL",
-      );
+      const internals = asInternals(coordinator);
+      const first = internals.resolveInputSource("COMMS.TANKER_REQUEST_REFUEL");
+      const second = internals.resolveInputSource("COMMS.TANKER_REQUEST_REFUEL");
 
       expect(first).toBe("radio");
       expect(second).toBe("radio");
@@ -334,31 +363,32 @@ describe("AgentCoordinator", () => {
     it("schedules reconnect with exponential backoff capped at 30s", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
       const setTimeoutSpy = vi.spyOn(global, "setTimeout");
+      const internals = asInternals(coordinator);
 
       // Enable reconnect (normally set by connectToCore)
-      (coordinator as any).shouldReconnect = true;
+      internals.shouldReconnect = true;
 
       // First call: delay should be 3000ms (base)
-      (coordinator as any).scheduleReconnect();
+      internals.scheduleReconnect();
       expect(setTimeoutSpy).toHaveBeenLastCalledWith(
         expect.any(Function),
         3000,
       );
 
       // Clear the timer so we can call again
-      (coordinator as any).reconnectTimer = null;
+      internals.reconnectTimer = null;
 
       // Second call: delay should be 4500ms (3000 * 1.5)
-      (coordinator as any).scheduleReconnect();
+      internals.scheduleReconnect();
       expect(setTimeoutSpy).toHaveBeenLastCalledWith(
         expect.any(Function),
         4500,
       );
 
-      (coordinator as any).reconnectTimer = null;
+      internals.reconnectTimer = null;
 
       // Third call: delay should be 6750ms (4500 * 1.5)
-      (coordinator as any).scheduleReconnect();
+      internals.scheduleReconnect();
       expect(setTimeoutSpy).toHaveBeenLastCalledWith(
         expect.any(Function),
         6750,
@@ -366,8 +396,8 @@ describe("AgentCoordinator", () => {
 
       // Verify delay is capped at 30s after many calls
       for (let i = 0; i < 20; i++) {
-        (coordinator as any).reconnectTimer = null;
-        (coordinator as any).scheduleReconnect();
+        internals.reconnectTimer = null;
+        internals.scheduleReconnect();
       }
       expect(setTimeoutSpy).toHaveBeenLastCalledWith(
         expect.any(Function),
@@ -380,55 +410,59 @@ describe("AgentCoordinator", () => {
 
     it("resets backoff delay on disconnect", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
 
-      (coordinator as any).shouldReconnect = true;
-      (coordinator as any).scheduleReconnect();
-      expect((coordinator as any).reconnectDelay).toBeGreaterThan(3000);
+      internals.shouldReconnect = true;
+      internals.scheduleReconnect();
+      expect(internals.reconnectDelay).toBeGreaterThan(3000);
 
       coordinator.disconnect();
 
-      expect((coordinator as any).reconnectDelay).toBe(3000);
-      expect((coordinator as any).reconnectTimer).toBeNull();
+      expect(internals.reconnectDelay).toBe(3000);
+      expect(internals.reconnectTimer).toBeNull();
     });
 
     it("clears pending reconnect timer on disconnect", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
 
       // Start a reconnect timer
-      (coordinator as any).shouldReconnect = true;
-      (coordinator as any).scheduleReconnect();
-      expect((coordinator as any).reconnectTimer).not.toBeNull();
+      internals.shouldReconnect = true;
+      internals.scheduleReconnect();
+      expect(internals.reconnectTimer).not.toBeNull();
 
       coordinator.disconnect();
 
-      expect((coordinator as any).reconnectTimer).toBeNull();
+      expect(internals.reconnectTimer).toBeNull();
     });
 
     it("disconnect suppresses reconnect from close event", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
       const setTimeoutSpy = vi.spyOn(global, "setTimeout");
       const callsBefore = setTimeoutSpy.mock.calls.length;
+      const internals = asInternals(coordinator);
 
       coordinator.disconnect();
-      (coordinator as any).scheduleReconnect();
+      internals.scheduleReconnect();
 
       expect(setTimeoutSpy.mock.calls.length).toBe(callsBefore);
-      expect((coordinator as any).reconnectTimer).toBeNull();
+      expect(internals.reconnectTimer).toBeNull();
 
       setTimeoutSpy.mockRestore();
     });
 
     it("connectToCore after disconnect re-enables reconnect", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const internals = asInternals(coordinator);
 
       coordinator.disconnect();
-      expect((coordinator as any).shouldReconnect).toBe(false);
+      expect(internals.shouldReconnect).toBe(false);
 
       // Simulate connectToCore setting the flag (without actual WebSocket)
-      (coordinator as any).shouldReconnect = true;
-      (coordinator as any).scheduleReconnect();
+      internals.shouldReconnect = true;
+      internals.scheduleReconnect();
 
-      expect((coordinator as any).reconnectTimer).not.toBeNull();
+      expect(internals.reconnectTimer).not.toBeNull();
 
       coordinator.disconnect();
     });

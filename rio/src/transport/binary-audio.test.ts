@@ -6,6 +6,14 @@ import {
   MSG_TYPE_AUDIO_DATA,
 } from "./binary-audio";
 
+function expectFrame<T>(frame: T | null): T {
+  expect(frame).not.toBeNull();
+  if (frame === null) {
+    throw new Error("Expected frame to be decoded");
+  }
+  return frame;
+}
+
 describe("Binary Audio Frame Protocol", () => {
   it("encodes audio_data frame correctly", () => {
     // PCM16 LE: i16 min (-32768) = [0x00, 0x80], i16 max (32767) = [0xFF, 0x7F]
@@ -39,14 +47,13 @@ describe("Binary Audio Frame Protocol", () => {
       0x7f, // payload
     ]);
 
-    const frame = decodeBinaryAudioFrame(buffer);
+    const frame = expectFrame(decodeBinaryAudioFrame(buffer));
 
-    expect(frame).not.toBeNull();
-    expect(frame!.msgType).toBe(MSG_TYPE_AUDIO_DATA);
-    expect(frame!.sampleRate).toBe(24000);
-    expect(frame!.isFinal).toBe(false);
+    expect(frame.msgType).toBe(MSG_TYPE_AUDIO_DATA);
+    expect(frame.sampleRate).toBe(24000);
+    expect(frame.isFinal).toBe(false);
     expect(
-      Buffer.compare(frame!.payload, Buffer.from([0x00, 0x80, 0xff, 0x7f])),
+      Buffer.compare(frame.payload, Buffer.from([0x00, 0x80, 0xff, 0x7f])),
     ).toBe(0);
   });
 
@@ -61,11 +68,10 @@ describe("Binary Audio Frame Protocol", () => {
       // no payload
     ]);
 
-    const frame = decodeBinaryAudioFrame(buffer);
+    const frame = expectFrame(decodeBinaryAudioFrame(buffer));
 
-    expect(frame).not.toBeNull();
-    expect(frame!.isFinal).toBe(true);
-    expect(frame!.payload.length).toBe(0);
+    expect(frame.isFinal).toBe(true);
+    expect(frame.payload.length).toBe(0);
   });
 
   it("rejects too-short buffer", () => {
@@ -102,11 +108,10 @@ describe("Binary Audio Frame Protocol", () => {
       false,
       pcm16,
     );
-    const decoded = decodeBinaryAudioFrame(encoded);
+    const decoded = expectFrame(decodeBinaryAudioFrame(encoded));
 
-    expect(decoded).not.toBeNull();
-    expect(decoded!.payload.readInt16LE(0)).toBe(-32768);
-    expect(decoded!.payload.readInt16LE(2)).toBe(32767);
+    expect(decoded.payload.readInt16LE(0)).toBe(-32768);
+    expect(decoded.payload.readInt16LE(2)).toBe(32767);
   });
 
   it("binary audio round-trip preserves exact PCM16 data", () => {
@@ -118,12 +123,11 @@ describe("Binary Audio Frame Protocol", () => {
       false,
       pcm16,
     );
-    const decoded = decodeBinaryAudioFrame(encoded);
+    const decoded = expectFrame(decodeBinaryAudioFrame(encoded));
 
-    expect(decoded).not.toBeNull();
-    expect(decoded!.payload.equals(pcm16)).toBe(true);
-    expect(decoded!.msgType).toBe(MSG_TYPE_AUDIO_DATA);
-    expect(decoded!.sampleRate).toBe(24000);
-    expect(decoded!.isFinal).toBe(false);
+    expect(decoded.payload.equals(pcm16)).toBe(true);
+    expect(decoded.msgType).toBe(MSG_TYPE_AUDIO_DATA);
+    expect(decoded.sampleRate).toBe(24000);
+    expect(decoded.isFinal).toBe(false);
   });
 });

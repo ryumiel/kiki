@@ -47,7 +47,7 @@ describe("Slot Resolver", () => {
   it("finds recipient by callsign", () => {
     const texaco = findRecipient(sampleContext, "Texaco");
     expect(texaco).toBeDefined();
-    expect(texaco!.frequency_hz).toBe(265_000_000);
+    expect(texaco?.frequency_hz).toBe(265_000_000);
   });
 
   it("finds recipient case-insensitive", () => {

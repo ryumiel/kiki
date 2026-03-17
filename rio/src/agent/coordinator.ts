@@ -1,4 +1,4 @@
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 
 import {
@@ -52,7 +52,6 @@ export class AgentCoordinator {
   private shouldReconnect = false;
   private capabilityMirror: Map<string, CallabilityEntry> = new Map();
   private capabilitySeq = 0;
-  private capabilityDigest: string | null = null;
   private capabilityStale = true;
   private capabilityStreamEnabled: boolean;
   private unknownInputFallbackWarned: Set<string> = new Set();
@@ -145,7 +144,10 @@ export class AgentCoordinator {
       if (message.type === "tool_response" && message.payload) {
         const traceId = message.payload.traceId;
         if (traceId && this.pendingRequests.has(traceId)) {
-          const pending = this.pendingRequests.get(traceId)!;
+          const pending = this.pendingRequests.get(traceId);
+          if (!pending) {
+            return;
+          }
           clearTimeout(pending.timeout);
           this.pendingRequests.delete(traceId);
           pending.resolve(message.payload);
@@ -193,7 +195,7 @@ export class AgentCoordinator {
 
   private applyCapabilitySnapshot(
     seq: number,
-    digest: string,
+    _digest: string,
     entries: CallabilityEntry[],
   ): void {
     if (seq <= 0) {
@@ -208,13 +210,12 @@ export class AgentCoordinator {
     }
 
     this.capabilitySeq = seq;
-    this.capabilityDigest = digest;
     this.capabilityStale = false;
   }
 
   private applyCapabilityDelta(
     seq: number,
-    digest: string,
+    _digest: string,
     changed: CallabilityEntry[],
   ): void {
     if (this.capabilitySeq > 0 && seq !== this.capabilitySeq + 1) {
@@ -234,7 +235,6 @@ export class AgentCoordinator {
     }
 
     this.capabilitySeq = seq;
-    this.capabilityDigest = digest;
     this.capabilityStale = false;
   }
 
@@ -329,7 +329,7 @@ export class AgentCoordinator {
 
       this.pendingRequests.set(traceId, { resolve, reject, timeout });
 
-      this.coreSocket!.send(
+      this.coreSocket?.send(
         JSON.stringify({
           type: "tool_request",
           payload: request,
@@ -401,7 +401,6 @@ export class AgentCoordinator {
     this.pendingRequests.clear();
     this.capabilityMirror.clear();
     this.capabilitySeq = 0;
-    this.capabilityDigest = null;
     this.capabilityStale = true;
     this.reconnectDelay = 3000;
     this.unknownInputFallbackWarned.clear();
