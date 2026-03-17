@@ -167,10 +167,12 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
         payload: {
-          mission: { theatre: "Caucasus" },
-          player: { callsign: "Sniper 1-1" },
-          radios: [{ frequencyMhz: 127.5 }],
-          recipients: { ATC: [{ id: "batumi_tower" }] },
+          comms: {
+            mission: { theatre: "Caucasus" },
+            player: { callsign: "Sniper 1-1" },
+            radios: [{ frequencyMhz: 127.5 }],
+            recipients: { ATC: [{ id: "batumi_tower" }] },
+          },
         },
       };
 

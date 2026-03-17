@@ -64,7 +64,8 @@
             "tit_indicated": { "type": ["number", "null"] },
             "nozzle_pos": { "type": ["number", "null"] },
             "afterburner_zone": { "type": ["integer", "null"] },
-            "afterburner_l": { "type": ["boolean", "null"] }
+            "afterburner_l": { "type": ["boolean", "null"] },
+            "afterburner_r": { "type": ["boolean", "null"] }
           }
         },
         "right": {
@@ -78,6 +79,7 @@
             "tit_indicated": { "type": ["number", "null"] },
             "nozzle_pos": { "type": ["number", "null"] },
             "afterburner_zone": { "type": ["integer", "null"] },
+            "afterburner_l": { "type": ["boolean", "null"] },
             "afterburner_r": { "type": ["boolean", "null"] }
           }
         }
