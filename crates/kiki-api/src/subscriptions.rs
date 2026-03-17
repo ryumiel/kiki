@@ -15,6 +15,7 @@ const DELTA_SCHEMA_VERSION: &str = "1.0.0";
 const F14_CATALOG_JSON: &str = include_str!("../../../contracts/aircraft/f-14/dcs-bios-catalog.json");
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum SubscriptionError {
     #[error("catalog load failed: {0}")]
     CatalogLoad(#[source] serde_json::Error),
