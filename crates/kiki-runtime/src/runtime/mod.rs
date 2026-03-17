@@ -7,29 +7,26 @@ mod ws_connection;
 mod ws_inbound;
 mod ws_task;
 
-use std::sync::{
-    atomic::AtomicBool,
-    Arc,
-};
+use std::sync::{atomic::AtomicBool, Arc};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio::task::JoinHandle;
 
+use crate::tool_bridge::ToolBridge;
+use kiki_api::world_model::{ToolValidationContext, WorldModel};
 use kiki_api::{run_http_server, ApiRuntime, StreamBroadcaster};
 use kiki_core::checklists::runner::ChecklistEngine;
 use kiki_core::context_v2::{update_phase_v2, ContextSnapshotV2};
-use kiki_core::intents::catalog::IntentCatalog;
-use kiki_core::intents::capabilities::CallabilityEntry;
-use kiki_core::routing::RecipientClass;
 use kiki_core::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse};
-use kiki_api::world_model::{ToolValidationContext, WorldModel};
-use kiki_dcs::dcs_lua::{DcsCommand, TelemetryPayload};
-use kiki_dcs::ingest::IngestCoordinator;
+use kiki_core::intents::capabilities::CallabilityEntry;
+use kiki_core::intents::catalog::IntentCatalog;
 use kiki_core::logging::EventLogger;
 use kiki_core::overlay::{Overlay, OverlayCard};
+use kiki_core::routing::RecipientClass;
 use kiki_core::rules::RuleEngine;
-use crate::tool_bridge::ToolBridge;
+use kiki_dcs::dcs_lua::{DcsCommand, TelemetryPayload};
+use kiki_dcs::ingest::IngestCoordinator;
 use kiki_dcs::vaicom::{
     MissionLifecycleEvent, VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener,
 };
@@ -125,9 +122,8 @@ impl CoreRuntime {
         let catalog = match IntentCatalog::load_default() {
             Ok(catalog) => Arc::new(catalog),
             Err(load_error) => {
-                let message = format!(
-                    "Failed to load intent catalog from default locations: {load_error}"
-                );
+                let message =
+                    format!("Failed to load intent catalog from default locations: {load_error}");
 
                 #[cfg(debug_assertions)]
                 panic!("{message}");
@@ -219,8 +215,9 @@ impl CoreRuntime {
         let mut response = self.tool_bridge.execute(validation_ctx, request);
 
         if response.executed {
-            self.overlay
-                .render_card(OverlayCard::executed("Agent", &intent).with_trace_id(trace_id.as_deref()));
+            self.overlay.render_card(
+                OverlayCard::executed("Agent", &intent).with_trace_id(trace_id.as_deref()),
+            );
 
             if intent.starts_with("COMMS.") {
                 let cmd =
@@ -258,7 +255,9 @@ impl CoreRuntime {
                 }
 
                 let resolved_sequence = sequence_override.or_else(|| {
-                    self.tool_bridge.catalog().find_by_id(&intent)
+                    self.tool_bridge
+                        .catalog()
+                        .find_by_id(&intent)
                         .and_then(|entry| entry.sequence.clone())
                 });
 
@@ -283,8 +282,9 @@ impl CoreRuntime {
                 }
             }
         } else if let Some(reason) = response.blocked_reason.as_deref() {
-            self.overlay
-                .render_card(OverlayCard::blocked("Agent", &intent, reason).with_trace_id(trace_id.as_deref()));
+            self.overlay.render_card(
+                OverlayCard::blocked("Agent", &intent, reason).with_trace_id(trace_id.as_deref()),
+            );
         }
 
         self.logger.record_tool(kiki_core::logging::ToolLog {
@@ -522,14 +522,23 @@ impl CoreRuntime {
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> Vec<JoinHandle<()>> {
-        Self::start_with_runtime(config, shutdown_rx).await.task_handles
+        Self::start_with_runtime(config, shutdown_rx)
+            .await
+            .task_handles
     }
 }
 
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("[Core] Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
-    let handles = CoreRuntime::start(CoreRuntimeConfig { vaicom_mode: true, session_dir: None }, shutdown_rx).await;
+    let handles = CoreRuntime::start(
+        CoreRuntimeConfig {
+            vaicom_mode: true,
+            session_dir: None,
+        },
+        shutdown_rx,
+    )
+    .await;
 
     println!("[Core] Ready. Press Ctrl+C to stop.");
 
@@ -628,22 +637,22 @@ mod tests {
 
     #[test]
     fn process_tool_request_writes_jsonl_to_session_dir() {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        use kiki_core::contracts::ToolRequest;
         use kiki_api::world_model::WorldModel;
+        use kiki_core::contracts::ToolRequest;
+        use std::time::{SystemTime, UNIX_EPOCH};
 
         // Create a temp dir for the session log
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let session_dir = std::env::temp_dir()
-            .join(format!("kiki-runtime-jsonl-test-{nanos}"));
+        let session_dir = std::env::temp_dir().join(format!("kiki-runtime-jsonl-test-{nanos}"));
         std::fs::create_dir_all(&session_dir).unwrap();
 
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel(1);
-        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, Some(session_dir.clone()));
+        let mut runtime =
+            CoreRuntime::new(command_tx, false, overlay_tx, Some(session_dir.clone()));
 
         // Build a minimal ToolValidationContext from a default WorldModel
         let world_model = WorldModel::default();

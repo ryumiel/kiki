@@ -110,9 +110,7 @@ impl JesterCommand {
                         value: entry.value.unwrap_or(0.0),
                     }
                 }
-                "menu" => CommandType::MenuSequence(
-                    entry.sequence.clone().unwrap_or_default(),
-                ),
+                "menu" => CommandType::MenuSequence(entry.sequence.clone().unwrap_or_default()),
                 "set" => {
                     let Some(command) = entry.command_id else {
                         log::warn!(
@@ -319,7 +317,8 @@ mod tests {
             assert_eq!(
                 JesterCommand::from_intent_id(id),
                 Some(expected),
-                "from_intent_id({}) failed", id
+                "from_intent_id({}) failed",
+                id
             );
         }
     }
@@ -375,23 +374,43 @@ mod tests {
         // Direct commands
         assert_eq!(
             JesterCommand::RadarTws.command_type(),
-            CommandType::Direct { device: 62, command: 3589, value: 1.0 }
+            CommandType::Direct {
+                device: 62,
+                command: 3589,
+                value: 1.0
+            }
         );
         assert_eq!(
             JesterCommand::RadarRws.command_type(),
-            CommandType::Direct { device: 62, command: 3590, value: 1.0 }
+            CommandType::Direct {
+                device: 62,
+                command: 3590,
+                value: 1.0
+            }
         );
         assert_eq!(
             JesterCommand::RadarBreakLock.command_type(),
-            CommandType::Direct { device: 62, command: 3577, value: 1.0 }
+            CommandType::Direct {
+                device: 62,
+                command: 3577,
+                value: 1.0
+            }
         );
         assert_eq!(
             JesterCommand::Silence.command_type(),
-            CommandType::Direct { device: 62, command: 3564, value: -1.0 }
+            CommandType::Direct {
+                device: 62,
+                command: 3564,
+                value: -1.0
+            }
         );
         assert_eq!(
             JesterCommand::Unsilence.command_type(),
-            CommandType::Direct { device: 62, command: 3564, value: 0.0 }
+            CommandType::Direct {
+                device: 62,
+                command: 3564,
+                value: 0.0
+            }
         );
 
         // Menu sequences

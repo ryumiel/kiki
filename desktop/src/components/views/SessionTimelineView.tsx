@@ -1,21 +1,22 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSessionStore } from "../../stores/sessionStore";
-import { getSessionEvents } from "../../core/coreApi";
+import type React from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionEventRecord } from "../../core/coreApi";
+import { getSessionEvents } from "../../core/coreApi";
+import type { PttSlotInfo, PttTxSlot } from "../../core/pttApi";
+import * as pttApi from "../../core/pttApi";
+import type { LogMessage } from "../../lib/transcript-dedup";
+import { useSessionStore } from "../../stores/sessionStore";
+import { useUiStore } from "../../stores/uiStore";
 import type {
-  UxEvent,
-  RecognitionFinalEvent,
-  FallbackEngagedEvent,
-  ToolDispatchedEvent,
-  ToolCompletedEvent,
-  ToolBlockedEvent,
   AmbiguousRecipientEvent,
   AudioBackpressureEvent,
+  FallbackEngagedEvent,
+  RecognitionFinalEvent,
+  ToolBlockedEvent,
+  ToolCompletedEvent,
+  ToolDispatchedEvent,
+  UxEvent,
 } from "../../types/ux-events";
-import type { LogMessage } from "../../lib/transcript-dedup";
-import * as pttApi from "../../core/pttApi";
-import type { PttTxSlot, PttSlotInfo } from "../../core/pttApi";
-import { useUiStore } from "../../stores/uiStore";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -50,7 +51,6 @@ function formatTime(ts: number): string {
     second: "2-digit",
   });
 }
-
 
 // ── Converters: live events → TimelineEntry ───────────────────────────────
 
@@ -162,7 +162,10 @@ function messageToEntry(msg: LogMessage): TimelineEntry {
   };
 }
 
-function historicalToEntry(rec: SessionEventRecord, idx: number): TimelineEntry {
+function historicalToEntry(
+  rec: SessionEventRecord,
+  idx: number,
+): TimelineEntry {
   const summary =
     rec.kind === "ToolExecuted"
       ? `[Historical] ${rec.executed ? "Executed" : "Blocked"}: ${rec.intent ?? "?"}`
@@ -183,23 +186,32 @@ function historicalToEntry(rec: SessionEventRecord, idx: number): TimelineEntry 
 
 function categoryIcon(category: EventCategory): string {
   switch (category) {
-    case "voice": return "MIC";
-    case "comms": return "MSG";
-    case "actions": return "ACT";
-    case "system": return "SYS";
+    case "voice":
+      return "MIC";
+    case "comms":
+      return "MSG";
+    case "actions":
+      return "ACT";
+    case "system":
+      return "SYS";
   }
 }
 
 function kindClass(entry: TimelineEntry): string {
   switch (entry.kind) {
     case "tool_completed":
-    case "recognition_final": return "ok";
+    case "recognition_final":
+      return "ok";
     case "tool_blocked":
     case "fallback_engaged":
-    case "audio_backpressure": return "warning";
-    case "tool_dispatched": return "info";
-    case "Error": return "error";
-    default: return "";
+    case "audio_backpressure":
+      return "warning";
+    case "tool_dispatched":
+      return "info";
+    case "Error":
+      return "error";
+    default:
+      return "";
   }
 }
 
@@ -214,10 +226,15 @@ const DevPttControls: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    pttApi.getPttSlotInfo()
-      .then((infos) => { if (!cancelled) setSlotInfos(infos); })
+    pttApi
+      .getPttSlotInfo()
+      .then((infos) => {
+        if (!cancelled) setSlotInfos(infos);
+      })
       .catch((e) => console.error("get_ptt_slot_info failed:", e));
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return (
@@ -250,7 +267,9 @@ export const SessionTimelineView: React.FC = () => {
   const partialText = useSessionStore((s) => s.partialText);
 
   // Historical
-  const [historicalEvents, setHistoricalEvents] = useState<SessionEventRecord[]>([]);
+  const [historicalEvents, setHistoricalEvents] = useState<
+    SessionEventRecord[]
+  >([]);
   const [historicalOffset, setHistoricalOffset] = useState(0);
   const [hasMore, setHasMore] = useState(true);
   const [loadingHistorical, setLoadingHistorical] = useState(false);
@@ -258,7 +277,12 @@ export const SessionTimelineView: React.FC = () => {
   const PAGE_SIZE = 50;
 
   // Filter / search
-  const [filters, setFilters] = useState<FilterState>({ voice: true, comms: true, actions: true, system: true });
+  const [filters, setFilters] = useState<FilterState>({
+    voice: true,
+    comms: true,
+    actions: true,
+    system: true,
+  });
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -285,25 +309,30 @@ export const SessionTimelineView: React.FC = () => {
   }, [searchQuery]);
 
   // Load historical events (initial + paginated)
-  const loadHistorical = useCallback(async (offset: number, reset: boolean) => {
-    setLoadingHistorical(true);
-    setHistoricalError(null);
-    try {
-      const results = await getSessionEvents(
-        undefined,
-        debouncedSearch || undefined,
-        offset,
-        PAGE_SIZE,
-      );
-      setHistoricalEvents((prev) => reset ? results : [...prev, ...results]);
-      setHasMore(results.length === PAGE_SIZE);
-      setHistoricalOffset(offset + results.length);
-    } catch (e) {
-      setHistoricalError(String(e));
-    } finally {
-      setLoadingHistorical(false);
-    }
-  }, [debouncedSearch]);
+  const loadHistorical = useCallback(
+    async (offset: number, reset: boolean) => {
+      setLoadingHistorical(true);
+      setHistoricalError(null);
+      try {
+        const results = await getSessionEvents(
+          undefined,
+          debouncedSearch || undefined,
+          offset,
+          PAGE_SIZE,
+        );
+        setHistoricalEvents((prev) =>
+          reset ? results : [...prev, ...results],
+        );
+        setHasMore(results.length === PAGE_SIZE);
+        setHistoricalOffset(offset + results.length);
+      } catch (e) {
+        setHistoricalError(String(e));
+      } finally {
+        setLoadingHistorical(false);
+      }
+    },
+    [debouncedSearch],
+  );
 
   // Reload historical on search change
   useEffect(() => {
@@ -322,9 +351,7 @@ export const SessionTimelineView: React.FC = () => {
 
   // Convert messages to timeline entries
   const messageEntries = useMemo<TimelineEntry[]>(() => {
-    return messages
-      .filter((m) => m.isFinal && !m.isStatus)
-      .map(messageToEntry);
+    return messages.filter((m) => m.isFinal && !m.isStatus).map(messageToEntry);
   }, [messages]);
 
   // Convert historical to entries
@@ -397,12 +424,13 @@ export const SessionTimelineView: React.FC = () => {
 
   return (
     <div className="tab-content session-timeline-tab">
-
       {/* PTT Status Banner (sticky) */}
       {pttSession.active && (
         <div className="panel timeline-ptt-banner">
           TRANSMITTING — channel {pttSession.channel ?? "?"}
-          {partialText && <span className="timeline-ptt-partial">"{partialText}"</span>}
+          {partialText && (
+            <span className="timeline-ptt-partial">"{partialText}"</span>
+          )}
         </div>
       )}
 
@@ -434,17 +462,20 @@ export const SessionTimelineView: React.FC = () => {
 
         {/* Filter chips */}
         <div className="timeline-filter-row">
-          {(["voice", "comms", "actions", "system"] as EventCategory[]).map((cat) => (
-            <button
-              key={cat}
-              onClick={() => toggleFilter(cat)}
-              className={`timeline-filter-chip${filters[cat] ? " active" : ""}`}
-            >
-              {cat}
-            </button>
-          ))}
+          {(["voice", "comms", "actions", "system"] as EventCategory[]).map(
+            (cat) => (
+              <button
+                key={cat}
+                onClick={() => toggleFilter(cat)}
+                className={`timeline-filter-chip${filters[cat] ? " active" : ""}`}
+              >
+                {cat}
+              </button>
+            ),
+          )}
           <span className="timeline-filter-count">
-            {filteredEntries.length} event{filteredEntries.length !== 1 ? "s" : ""}
+            {filteredEntries.length} event
+            {filteredEntries.length !== 1 ? "s" : ""}
           </span>
         </div>
 
@@ -460,7 +491,9 @@ export const SessionTimelineView: React.FC = () => {
       {/* Historical data notice */}
       {historicalEntries.length > 0 && (
         <div className="timeline-historical-notice">
-          Showing {historicalEntries.length} historical event{historicalEntries.length !== 1 ? "s" : ""} (ToolExecuted + Error only — voice/PTT data is live-session only)
+          Showing {historicalEntries.length} historical event
+          {historicalEntries.length !== 1 ? "s" : ""} (ToolExecuted + Error only
+          — voice/PTT data is live-session only)
         </div>
       )}
 
@@ -469,7 +502,8 @@ export const SessionTimelineView: React.FC = () => {
         className="timeline-list"
         onScroll={(e) => {
           const el = e.currentTarget;
-          const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+          const atBottom =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 60;
           setAutoScroll(atBottom);
         }}
       >
@@ -481,31 +515,31 @@ export const SessionTimelineView: React.FC = () => {
 
         {filteredEntries.length === 0 && !loadingHistorical && (
           <div className="timeline-empty">
-            {debouncedSearch ? "No events match your search." : "No session events yet."}
+            {debouncedSearch
+              ? "No events match your search."
+              : "No session events yet."}
           </div>
         )}
 
         {filteredEntries.map((entry) => {
-          const isInTrace = entry.traceId && (traceGroups.get(entry.traceId)?.length ?? 0) > 1;
+          const isInTrace =
+            entry.traceId && (traceGroups.get(entry.traceId)?.length ?? 0) > 1;
           const entryClass = [
             "timeline-entry",
             isInTrace ? "timeline-trace-member timeline-entry--trace" : "",
             entry.isHistorical ? "timeline-entry--historical" : "",
-          ].filter(Boolean).join(" ");
+          ]
+            .filter(Boolean)
+            .join(" ");
           return (
-            <div
-              key={entry.id}
-              className={entryClass}
-            >
+            <div key={entry.id} className={entryClass}>
               {/* Category badge */}
               <span className="timeline-badge">
                 {categoryIcon(entry.category)}
               </span>
 
               {/* Timestamp */}
-              <span className="timeline-ts">
-                {formatTime(entry.timestamp)}
-              </span>
+              <span className="timeline-ts">{formatTime(entry.timestamp)}</span>
 
               {/* Summary */}
               <span className={`timeline-summary ${kindClass(entry)}`}>
@@ -514,7 +548,10 @@ export const SessionTimelineView: React.FC = () => {
 
               {/* Trace badge */}
               {entry.traceId && (
-                <span className="timeline-trace-badge" title={`trace: ${entry.traceId}`}>
+                <span
+                  className="timeline-trace-badge"
+                  title={`trace: ${entry.traceId}`}
+                >
                   #{entry.traceId.slice(-6)}
                 </span>
               )}
@@ -535,9 +572,7 @@ export const SessionTimelineView: React.FC = () => {
         )}
 
         {loadingHistorical && (
-          <div className="timeline-loading">
-            Loading historical events...
-          </div>
+          <div className="timeline-loading">Loading historical events...</div>
         )}
 
         <div ref={bottomRef} />

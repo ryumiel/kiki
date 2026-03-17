@@ -1,13 +1,24 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import * as audioApi from "../../core/audioApi";
+import type {
+  AircraftSummary,
+  AircraftTxSlotDef,
+  CapturedBinding,
+  PttTxSlot,
+} from "../../core/pttApi";
 import * as pttApi from "../../core/pttApi";
 import * as settingsApi from "../../core/settingsApi";
-import type { PttTxSlot, AircraftSummary, AircraftTxSlotDef, CapturedBinding } from "../../core/pttApi";
-import { useWorldStore } from "../../stores/worldStore";
-import { useUiStore } from "../../stores/uiStore";
 import { useAutoSave } from "../../hooks/useAutoSave";
 import { showToast } from "../../stores/toastStore";
+import { useUiStore } from "../../stores/uiStore";
+import { useWorldStore } from "../../stores/worldStore";
 
 interface Settings {
   audio: {
@@ -37,7 +48,11 @@ export function AudioPttTab() {
 
   // Derive AudioCaptureStatus from audioHealth push events
   const audioCaptureStatus = audioHealth
-    ? { is_running: audioHealth.is_running, is_ptt_active: audioHealth.is_ptt_active, device_name: audioHealth.device_name }
+    ? {
+        is_running: audioHealth.is_running,
+        is_ptt_active: audioHealth.is_ptt_active,
+        device_name: audioHealth.device_name,
+      }
     : null;
 
   const [inputVolume, setInputVolume] = useState(70);
@@ -50,40 +65,63 @@ export function AudioPttTab() {
   const [fullSettings, setFullSettings] = useState<Settings | null>(null);
 
   useEffect(() => {
-    settingsApi.getSettings<Settings>().then(settings => {
-      if (settings.audio) {
-        // Migration guard: if value > 1.0, it was saved from buggy UI in 0-100 scale
-        const rawIn = settings.audio.input_volume ?? 0.7;
-        const rawOut = settings.audio.output_volume ?? 0.8;
-        setInputVolume(rawIn > 1.0 ? Math.round(rawIn) : Math.round(rawIn * 100));
-        setOutputVolume(rawOut > 1.0 ? Math.round(rawOut) : Math.round(rawOut * 100));
+    settingsApi
+      .getSettings<Settings>()
+      .then((settings) => {
+        if (settings.audio) {
+          // Migration guard: if value > 1.0, it was saved from buggy UI in 0-100 scale
+          const rawIn = settings.audio.input_volume ?? 0.7;
+          const rawOut = settings.audio.output_volume ?? 0.8;
+          setInputVolume(
+            rawIn > 1.0 ? Math.round(rawIn) : Math.round(rawIn * 100),
+          );
+          setOutputVolume(
+            rawOut > 1.0 ? Math.round(rawOut) : Math.round(rawOut * 100),
+          );
 
-        setAgentVolume(Math.round((settings.audio.agent_volume ?? 1.0) * 100));
-        setSfxVolume(Math.round((settings.audio.sfx_volume ?? 1.0) * 100));
-        setSystemVolume(Math.round((settings.audio.system_volume ?? 1.0) * 100));
-      }
-      setFullSettings(settings);
-      setIsLoaded(true);
-    }).catch(e => {
-      console.error("Failed to load settings:", e);
-      showToast("error", "Failed to load audio settings");
-    });
+          setAgentVolume(
+            Math.round((settings.audio.agent_volume ?? 1.0) * 100),
+          );
+          setSfxVolume(Math.round((settings.audio.sfx_volume ?? 1.0) * 100));
+          setSystemVolume(
+            Math.round((settings.audio.system_volume ?? 1.0) * 100),
+          );
+        }
+        setFullSettings(settings);
+        setIsLoaded(true);
+      })
+      .catch((e) => {
+        console.error("Failed to load settings:", e);
+        showToast("error", "Failed to load audio settings");
+      });
   }, []);
 
   // Build auto-save data object from current state
-  const autoSaveData = useMemo(() => ({
-    inputVolume,
-    outputVolume,
-    agentVolume,
-    sfxVolume,
-    systemVolume,
-    selectedDevice,
-    selectedOutputDevice,
-  }), [inputVolume, outputVolume, agentVolume, sfxVolume, systemVolume, selectedDevice, selectedOutputDevice]);
+  const autoSaveData = useMemo(
+    () => ({
+      inputVolume,
+      outputVolume,
+      agentVolume,
+      sfxVolume,
+      systemVolume,
+      selectedDevice,
+      selectedOutputDevice,
+    }),
+    [
+      inputVolume,
+      outputVolume,
+      agentVolume,
+      sfxVolume,
+      systemVolume,
+      selectedDevice,
+      selectedOutputDevice,
+    ],
+  );
 
   useAutoSave(
     async (_data) => {
-      const settings = fullSettings ?? await settingsApi.getSettings<Settings>();
+      const settings =
+        fullSettings ?? (await settingsApi.getSettings<Settings>());
       const updated: Settings = {
         ...settings,
         audio: {
@@ -100,7 +138,7 @@ export function AudioPttTab() {
       setFullSettings(updated);
     },
     autoSaveData,
-    { enabled: isLoaded, debounceMs: 1000 }
+    { enabled: isLoaded, debounceMs: 1000 },
   );
 
   // Audio level is pushed via audio-health event (10Hz when active) — no polling needed
@@ -166,7 +204,10 @@ export function AudioPttTab() {
     }
   };
 
-  const handleLaneVolumeChange = async (lane: "agent" | "sfx" | "system", value: number) => {
+  const handleLaneVolumeChange = async (
+    lane: "agent" | "sfx" | "system",
+    value: number,
+  ) => {
     if (lane === "agent") setAgentVolume(value);
     if (lane === "sfx") setSfxVolume(value);
     if (lane === "system") setSystemVolume(value);
@@ -180,27 +221,36 @@ export function AudioPttTab() {
   };
 
   // Aircraft & dynamic TX slot state
-  const [availableAircraft, setAvailableAircraft] = useState<AircraftSummary[]>([]);
+  const [availableAircraft, setAvailableAircraft] = useState<AircraftSummary[]>(
+    [],
+  );
   const [selectedAircraft, setSelectedAircraft] = useState<string | null>(null);
   const [txSlots, setTxSlots] = useState<AircraftTxSlotDef[]>([]);
-  const [aircraftBindings, setAircraftBindings] = useState<Record<string, pttApi.PttBinding>>({});
+  const [aircraftBindings, setAircraftBindings] = useState<
+    Record<string, pttApi.PttBinding>
+  >({});
 
   // Load available aircraft on mount
   useEffect(() => {
-    pttApi.getAvailableAircraft().then((aircraft) => {
-      setAvailableAircraft(aircraft);
-      if (aircraft.length > 0 && !selectedAircraft) {
-        setSelectedAircraft(aircraft[0].id);
-      }
-    }).catch((e) => console.error("Failed to load aircraft list:", e));
+    pttApi
+      .getAvailableAircraft()
+      .then((aircraft) => {
+        setAvailableAircraft(aircraft);
+        if (aircraft.length > 0 && !selectedAircraft) {
+          setSelectedAircraft(aircraft[0].id);
+        }
+      })
+      .catch((e) => console.error("Failed to load aircraft list:", e));
   }, []);
 
   // Load TX slots and bindings when aircraft changes
   const loadAircraftData = useCallback((aircraftId: string) => {
-    pttApi.getAircraftTxSlots(aircraftId)
+    pttApi
+      .getAircraftTxSlots(aircraftId)
       .then(setTxSlots)
       .catch((e) => console.error("Failed to load TX slots:", e));
-    pttApi.getAircraftPttBindings(aircraftId)
+    pttApi
+      .getAircraftPttBindings(aircraftId)
       .then(setAircraftBindings)
       .catch((e) => console.error("Failed to load aircraft bindings:", e));
   }, []);
@@ -220,19 +270,25 @@ export function AudioPttTab() {
   // This ensures per-aircraft persistence even when DCS is not running.
   useEffect(() => {
     let cancelled = false;
-    const setup = listen<CapturedBinding>("ptt-binding-captured", async (event) => {
-      if (cancelled) return;
-      const { channel, binding } = event.payload;
-      const aircraft = selectedAircraftRef.current;
-      if (aircraft) {
-        try {
-          await pttApi.setPttBinding(channel, binding, aircraft);
-          loadAircraftData(aircraft);
-        } catch (e) {
-          console.error("Failed to persist captured binding for aircraft:", e);
+    const setup = listen<CapturedBinding>(
+      "ptt-binding-captured",
+      async (event) => {
+        if (cancelled) return;
+        const { channel, binding } = event.payload;
+        const aircraft = selectedAircraftRef.current;
+        if (aircraft) {
+          try {
+            await pttApi.setPttBinding(channel, binding, aircraft);
+            loadAircraftData(aircraft);
+          } catch (e) {
+            console.error(
+              "Failed to persist captured binding for aircraft:",
+              e,
+            );
+          }
         }
-      }
-    });
+      },
+    );
     return () => {
       cancelled = true;
       setup.then((unlisten) => unlisten());
@@ -245,31 +301,35 @@ export function AudioPttTab() {
     <div className="tab-content audio-tab">
       <div className="panel">
         <h2>Audio Devices</h2>
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'block', marginBottom: '5px' }}>Input Device</label>
+        <div className="form-group" style={{ marginBottom: "15px" }}>
+          <label style={{ display: "block", marginBottom: "5px" }}>
+            Input Device
+          </label>
           <select
-            value={selectedDevice || ''}
+            value={selectedDevice || ""}
             onChange={(e) => setSelectedDevice(e.target.value || null)}
             style={{
-              width: '100%',
-              padding: '8px',
-              borderRadius: '4px',
-              border: '1px solid #555',
-              backgroundColor: '#2a2a2a',
-              color: '#fff',
+              width: "100%",
+              padding: "8px",
+              borderRadius: "4px",
+              border: "1px solid #555",
+              backgroundColor: "#2a2a2a",
+              color: "#fff",
             }}
           >
             {inputDevices.map((device, index) => (
               <option key={`${device.id}-${index}`} value={device.id}>
-                {device.name} {device.is_default ? '(Default)' : ''}
+                {device.name} {device.is_default ? "(Default)" : ""}
               </option>
             ))}
           </select>
         </div>
 
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'block', marginBottom: '5px' }}>Input Volume</label>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div className="form-group" style={{ marginBottom: "15px" }}>
+          <label style={{ display: "block", marginBottom: "5px" }}>
+            Input Volume
+          </label>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <input
               type="range"
               min="0"
@@ -278,46 +338,62 @@ export function AudioPttTab() {
               onChange={(e) => setInputVolume(Number(e.target.value))}
               style={{ flex: 1 }}
             />
-            <span style={{ minWidth: '40px', textAlign: 'right' }}>{inputVolume}%</span>
+            <span style={{ minWidth: "40px", textAlign: "right" }}>
+              {inputVolume}%
+            </span>
           </div>
           {audioCaptureStatus?.is_running && (
-            <div style={{ width: "100%", height: "8px", backgroundColor: "#333", borderRadius: "4px", marginTop: "8px" }}>
-              <div style={{
-                width: `${Math.min(audioLevel * 100, 100)}%`,
-                height: "100%",
-                backgroundColor: "var(--success, #4caf50)",
-                transition: "width 0.1s",
-                borderRadius: "4px"
-              }} />
+            <div
+              style={{
+                width: "100%",
+                height: "8px",
+                backgroundColor: "#333",
+                borderRadius: "4px",
+                marginTop: "8px",
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.min(audioLevel * 100, 100)}%`,
+                  height: "100%",
+                  backgroundColor: "var(--success, #4caf50)",
+                  transition: "width 0.1s",
+                  borderRadius: "4px",
+                }}
+              />
             </div>
           )}
         </div>
 
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'block', marginBottom: '5px' }}>Output Device</label>
+        <div className="form-group" style={{ marginBottom: "15px" }}>
+          <label style={{ display: "block", marginBottom: "5px" }}>
+            Output Device
+          </label>
           <select
-            value={selectedOutputDevice || ''}
+            value={selectedOutputDevice || ""}
             onChange={(e) => handleOutputDeviceChange(e.target.value)}
             style={{
-              width: '100%',
-              padding: '8px',
-              borderRadius: '4px',
-              border: '1px solid #555',
-              backgroundColor: '#2a2a2a',
-              color: '#fff',
+              width: "100%",
+              padding: "8px",
+              borderRadius: "4px",
+              border: "1px solid #555",
+              backgroundColor: "#2a2a2a",
+              color: "#fff",
             }}
           >
             {outputDevices.map((device, index) => (
               <option key={`${device.id}-${index}`} value={device.id}>
-                {device.name} {device.is_default ? '(Default)' : ''}
+                {device.name} {device.is_default ? "(Default)" : ""}
               </option>
             ))}
           </select>
         </div>
 
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'block', marginBottom: '5px' }}>Output Volume</label>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div className="form-group" style={{ marginBottom: "15px" }}>
+          <label style={{ display: "block", marginBottom: "5px" }}>
+            Output Volume
+          </label>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <input
               type="range"
               min="0"
@@ -326,94 +402,133 @@ export function AudioPttTab() {
               onChange={(e) => setOutputVolume(Number(e.target.value))}
               style={{ flex: 1 }}
             />
-            <span style={{ minWidth: '40px', textAlign: 'right' }}>{outputVolume}%</span>
+            <span style={{ minWidth: "40px", textAlign: "right" }}>
+              {outputVolume}%
+            </span>
           </div>
           <button
             className="control-btn"
             onClick={handlePlaySample}
             disabled={!selectedOutputDevice}
-            style={{ marginTop: '8px', width: '100%', padding: '6px', cursor: 'pointer' }}
+            style={{
+              marginTop: "8px",
+              width: "100%",
+              padding: "6px",
+              cursor: "pointer",
+            }}
           >
             Play Sample
           </button>
           {sampleError && (
-            <div style={{ color: '#f44336', fontSize: '12px', marginTop: '4px' }}>
+            <div
+              style={{ color: "#f44336", fontSize: "12px", marginTop: "4px" }}
+            >
               {sampleError}
             </div>
           )}
         </div>
 
-        <div style={{ marginTop: "20px", marginBottom: "20px", padding: "15px", backgroundColor: "#252525", borderRadius: "8px" }}>
+        <div
+          style={{
+            marginTop: "20px",
+            marginBottom: "20px",
+            padding: "15px",
+            backgroundColor: "#252525",
+            borderRadius: "8px",
+          }}
+        >
           <h3 style={{ marginTop: 0, marginBottom: "15px" }}>Volume</h3>
 
           <div style={{ marginBottom: "15px" }}>
-            <label style={{ display: 'block', marginBottom: '5px' }}>Agent Voice</label>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <label style={{ display: "block", marginBottom: "5px" }}>
+              Agent Voice
+            </label>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <input
                 type="range"
                 min="0"
                 max="100"
                 value={agentVolume}
-                onChange={(e) => handleLaneVolumeChange("agent", Number(e.target.value))}
+                onChange={(e) =>
+                  handleLaneVolumeChange("agent", Number(e.target.value))
+                }
                 style={{ flex: 1 }}
               />
-              <span style={{ minWidth: '40px', textAlign: 'right' }}>{agentVolume}%</span>
+              <span style={{ minWidth: "40px", textAlign: "right" }}>
+                {agentVolume}%
+              </span>
             </div>
           </div>
 
           <div style={{ marginBottom: "15px" }}>
-            <label style={{ display: 'block', marginBottom: '5px' }}>SFX</label>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <label style={{ display: "block", marginBottom: "5px" }}>SFX</label>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <input
                 type="range"
                 min="0"
                 max="100"
                 value={sfxVolume}
-                onChange={(e) => handleLaneVolumeChange("sfx", Number(e.target.value))}
+                onChange={(e) =>
+                  handleLaneVolumeChange("sfx", Number(e.target.value))
+                }
                 style={{ flex: 1 }}
               />
-              <span style={{ minWidth: '40px', textAlign: 'right' }}>{sfxVolume}%</span>
+              <span style={{ minWidth: "40px", textAlign: "right" }}>
+                {sfxVolume}%
+              </span>
             </div>
           </div>
 
           <div style={{ marginBottom: "15px" }}>
-            <label style={{ display: 'block', marginBottom: '5px' }}>System</label>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <label style={{ display: "block", marginBottom: "5px" }}>
+              System
+            </label>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <input
                 type="range"
                 min="0"
                 max="100"
                 value={systemVolume}
-                onChange={(e) => handleLaneVolumeChange("system", Number(e.target.value))}
+                onChange={(e) =>
+                  handleLaneVolumeChange("system", Number(e.target.value))
+                }
                 style={{ flex: 1 }}
               />
-              <span style={{ minWidth: '40px', textAlign: 'right' }}>{systemVolume}%</span>
+              <span style={{ minWidth: "40px", textAlign: "right" }}>
+                {systemVolume}%
+              </span>
             </div>
           </div>
         </div>
 
-        <div className="status-grid" style={{ marginBottom: '15px' }}>
+        <div className="status-grid" style={{ marginBottom: "15px" }}>
           <div className="status-item">
             <span className="label">Capture Status</span>
-            <span className={`value ${audioCaptureStatus?.is_running ? 'ok' : 'stopped'}`}>
-              {audioCaptureStatus?.is_running ? 'Running' : 'Stopped'}
+            <span
+              className={`value ${audioCaptureStatus?.is_running ? "ok" : "stopped"}`}
+            >
+              {audioCaptureStatus?.is_running ? "Running" : "Stopped"}
             </span>
           </div>
           {audioCaptureStatus?.is_running && (
             <div className="status-item">
               <span className="label">Active Device</span>
-              <span className="value">{audioCaptureStatus.device_name || 'Unknown'}</span>
+              <span className="value">
+                {audioCaptureStatus.device_name || "Unknown"}
+              </span>
             </div>
           )}
           <div className="status-item">
             <span className="label">PTT Active</span>
-            <span className={`value ${audioCaptureStatus?.is_ptt_active ? 'ok' : 'stopped'}`}>
-              {audioCaptureStatus?.is_ptt_active ? 'Yes' : 'No'}
+            <span
+              className={`value ${audioCaptureStatus?.is_ptt_active ? "ok" : "stopped"}`}
+            >
+              {audioCaptureStatus?.is_ptt_active ? "Yes" : "No"}
             </span>
           </div>
         </div>
 
-        <div className="button-group" style={{ display: 'flex', gap: '10px' }}>
+        <div className="button-group" style={{ display: "flex", gap: "10px" }}>
           <button
             className="control-btn start"
             onClick={handleStartCapture}
@@ -433,74 +548,128 @@ export function AudioPttTab() {
         </div>
       </div>
 
-      <div className="panel" style={{ marginTop: '20px' }}>
+      <div className="panel" style={{ marginTop: "20px" }}>
         <h2>Push-To-Talk Bindings</h2>
 
-        <div className="form-group" style={{ marginBottom: '15px' }}>
-          <label style={{ display: 'block', marginBottom: '5px' }}>Aircraft</label>
+        <div className="form-group" style={{ marginBottom: "15px" }}>
+          <label style={{ display: "block", marginBottom: "5px" }}>
+            Aircraft
+          </label>
           <select
-            value={selectedAircraft || ''}
+            value={selectedAircraft || ""}
             onChange={(e) => setSelectedAircraft(e.target.value || null)}
             style={{
-              width: '100%',
-              padding: '8px',
-              borderRadius: '4px',
-              border: '1px solid #555',
-              backgroundColor: '#2a2a2a',
-              color: '#fff',
+              width: "100%",
+              padding: "8px",
+              borderRadius: "4px",
+              border: "1px solid #555",
+              backgroundColor: "#2a2a2a",
+              color: "#fff",
             }}
           >
             {availableAircraft.map((a) => (
-              <option key={a.id} value={a.id}>{a.display_name}</option>
+              <option key={a.id} value={a.id}>
+                {a.display_name}
+              </option>
             ))}
           </select>
         </div>
 
         {pttState?.is_listening && (
-          <div style={{
-            padding: '15px',
-            backgroundColor: 'rgba(255, 193, 7, 0.2)',
-            border: '1px solid #ffc107',
-            borderRadius: '4px',
-            marginBottom: '15px',
-            textAlign: 'center',
-          }}>
+          <div
+            style={{
+              padding: "15px",
+              backgroundColor: "rgba(255, 193, 7, 0.2)",
+              border: "1px solid #ffc107",
+              borderRadius: "4px",
+              marginBottom: "15px",
+              textAlign: "center",
+            }}
+          >
             Listening for input... Press any joystick button.
           </div>
         )}
 
-        <div className="ptt-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 2fr 100px', gap: '10px', alignItems: 'center' }}>
-          <div className="grid-header" style={{ fontWeight: 'bold', borderBottom: '1px solid #444', paddingBottom: '5px' }}>TX Slot</div>
-          <div className="grid-header" style={{ fontWeight: 'bold', borderBottom: '1px solid #444', paddingBottom: '5px' }}>Binding</div>
-          <div className="grid-header" style={{ fontWeight: 'bold', borderBottom: '1px solid #444', paddingBottom: '5px' }}>Actions</div>
+        <div
+          className="ptt-grid"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 2fr 100px",
+            gap: "10px",
+            alignItems: "center",
+          }}
+        >
+          <div
+            className="grid-header"
+            style={{
+              fontWeight: "bold",
+              borderBottom: "1px solid #444",
+              paddingBottom: "5px",
+            }}
+          >
+            TX Slot
+          </div>
+          <div
+            className="grid-header"
+            style={{
+              fontWeight: "bold",
+              borderBottom: "1px solid #444",
+              paddingBottom: "5px",
+            }}
+          >
+            Binding
+          </div>
+          <div
+            className="grid-header"
+            style={{
+              fontWeight: "bold",
+              borderBottom: "1px solid #444",
+              paddingBottom: "5px",
+            }}
+          >
+            Actions
+          </div>
 
           {txSlots.map(({ slot, label }) => {
-            const binding = aircraftBindings[slot] ?? pttState?.bindings?.[slot];
+            const binding =
+              aircraftBindings[slot] ?? pttState?.bindings?.[slot];
             const isListening = pttState?.listening_channel === slot;
-            const isActive = pttState?.active_channel === slot || devPttOverrides[slot];
+            const isActive =
+              pttState?.active_channel === slot || devPttOverrides[slot];
 
             return (
               <React.Fragment key={slot}>
-                <div className={`channel-label ${isActive ? 'active-channel' : ''}`} style={{
-                  color: isActive ? '#4caf50' : '#ccc',
-                  fontWeight: isActive ? 'bold' : 'normal'
-                }}>
-                  {slot} ({label}) {isActive && '(TX)'}
+                <div
+                  className={`channel-label ${isActive ? "active-channel" : ""}`}
+                  style={{
+                    color: isActive ? "#4caf50" : "#ccc",
+                    fontWeight: isActive ? "bold" : "normal",
+                  }}
+                >
+                  {slot} ({label}) {isActive && "(TX)"}
                 </div>
-                <div className="channel-binding" style={{
-                  fontFamily: 'monospace',
-                  color: binding ? '#fff' : '#666',
-                  fontStyle: binding ? 'normal' : 'italic'
-                }}>
-                  {isListening ? 'Listening...' : (binding?.display_name || 'No binding')}
+                <div
+                  className="channel-binding"
+                  style={{
+                    fontFamily: "monospace",
+                    color: binding ? "#fff" : "#666",
+                    fontStyle: binding ? "normal" : "italic",
+                  }}
+                >
+                  {isListening
+                    ? "Listening..."
+                    : binding?.display_name || "No binding"}
                 </div>
-                <div className="channel-actions" style={{ display: 'flex', gap: '5px' }}>
+                <div
+                  className="channel-actions"
+                  style={{ display: "flex", gap: "5px" }}
+                >
                   {!binding ? (
                     <button
                       className="control-btn small"
                       onClick={() => handleStartListening(slot)}
                       disabled={pttState?.is_listening}
-                      style={{ padding: '2px 8px', fontSize: '12px' }}
+                      style={{ padding: "2px 8px", fontSize: "12px" }}
                     >
                       Bind
                     </button>
@@ -508,7 +677,7 @@ export function AudioPttTab() {
                     <button
                       className="control-btn small stop"
                       onClick={() => handleClearBinding(slot)}
-                      style={{ padding: '2px 8px', fontSize: '12px' }}
+                      style={{ padding: "2px 8px", fontSize: "12px" }}
                     >
                       Clear
                     </button>

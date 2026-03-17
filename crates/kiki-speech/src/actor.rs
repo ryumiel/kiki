@@ -10,15 +10,17 @@ use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::sleep_until;
 
-
 use crate::grammar::GrammarManager;
 use crate::orchestrator::{RecognitionOrchestrator, SessionMode};
+use crate::radio_session::{
+    build_legacy_radio_session_start_config, build_radio_session_start_config,
+    RadioSessionStartConfig,
+};
 use crate::BackendHealthStatus;
-use crate::RecognitionResult;
 use crate::PttPressOutcome;
-use crate::SpeechError;
-use crate::radio_session::{build_legacy_radio_session_start_config, build_radio_session_start_config, RadioSessionStartConfig};
 use crate::RecipientClass;
+use crate::RecognitionResult;
+use crate::SpeechError;
 use kiki_core::world_model_types::RadioContext;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,9 +199,7 @@ impl SpeechHandle {
             .await
             .map_err(|_| SpeechError::ActorOffline)?;
 
-        reply_rx
-            .await
-            .map_err(|_| SpeechError::ActorOffline)?
+        reply_rx.await.map_err(|_| SpeechError::ActorOffline)?
     }
 
     pub async fn stop_test(&self) -> RecognitionResult {
@@ -222,7 +222,9 @@ impl SpeechHandle {
         self.partial_rx.clone()
     }
 
-    pub fn subscribe_session_terminal_events(&self) -> watch::Receiver<Option<SessionTerminalEvent>> {
+    pub fn subscribe_session_terminal_events(
+        &self,
+    ) -> watch::Receiver<Option<SessionTerminalEvent>> {
         self.terminal_rx.clone()
     }
 
@@ -241,9 +243,7 @@ impl SpeechHandle {
             .await
             .map_err(|_| SpeechError::ActorOffline)?;
 
-        reply_rx
-            .await
-            .map_err(|_| SpeechError::ActorOffline)
+        reply_rx.await.map_err(|_| SpeechError::ActorOffline)
     }
 
     pub async fn shutdown(&self) {
@@ -297,7 +297,10 @@ async fn start_structured_session(
         Ok(session_id) => {
             session_active.store(true, Ordering::SeqCst);
             let _ = partial_tx.send(None);
-            PttPressOutcome::SessionStarted { recipient_class, session_id }
+            PttPressOutcome::SessionStarted {
+                recipient_class,
+                session_id,
+            }
         }
         Err(error) => {
             session_active.store(false, Ordering::SeqCst);
@@ -529,14 +532,14 @@ mod tests {
     use std::time::Duration;
 
     use super::{Dropped, SessionTerminalCause};
-    use crate::PttPressOutcome;
-    use crate::{RecognitionOutcome, RecognizerBackend, RecipientClass, SessionConfig};
-    use crate::RecognitionResult;
     use crate::test_helpers::{
-        CapturingBackend, ConfigurableBackend, FailingHealthBackend,
         make_speech_handle, make_speech_handle_with_backend,
-        make_speech_handle_with_backend_and_timeout,
+        make_speech_handle_with_backend_and_timeout, CapturingBackend, ConfigurableBackend,
+        FailingHealthBackend,
     };
+    use crate::PttPressOutcome;
+    use crate::RecognitionResult;
+    use crate::{RecipientClass, RecognitionOutcome, RecognizerBackend, SessionConfig};
     use kiki_core::world_model_types::RadioContext;
 
     #[tokio::test(flavor = "current_thread")]
@@ -595,8 +598,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn press_radio_context_loads_dynamic_structured_grammar() {
         let sessions = Arc::new(Mutex::new(Vec::<SessionConfig>::new()));
-        let backend: Box<dyn RecognizerBackend> =
-            Box::new(CapturingBackend::new(sessions.clone()));
+        let backend: Box<dyn RecognizerBackend> = Box::new(CapturingBackend::new(sessions.clone()));
         let speech = make_speech_handle_with_backend(backend);
 
         let context = RadioContext {
@@ -612,7 +614,13 @@ mod tests {
 
         let outcome = speech.press(context).await;
         assert!(
-            matches!(outcome, PttPressOutcome::SessionStarted { recipient_class: RecipientClass::Tanker, .. }),
+            matches!(
+                outcome,
+                PttPressOutcome::SessionStarted {
+                    recipient_class: RecipientClass::Tanker,
+                    ..
+                }
+            ),
             "expected tanker session to start, got: {outcome:?}"
         );
 
@@ -625,7 +633,9 @@ mod tests {
                 .expect("captured grammar_json should be valid JSON array");
 
             assert!(
-                grammar.iter().any(|entry| entry == "approaching for refuel"),
+                grammar
+                    .iter()
+                    .any(|entry| entry == "approaching for refuel"),
                 "dynamic grammar should include base tanker phrase"
             );
             assert!(
@@ -757,11 +767,10 @@ mod tests {
     /// (not an error) and is_session_active() returns false afterwards.
     #[tokio::test(flavor = "current_thread")]
     async fn release_after_press_returns_recognition_result_and_clears_active() {
-        let backend: Box<dyn RecognizerBackend> = Box::new(ConfigurableBackend::new(
-            RecognitionOutcome::Unknown {
+        let backend: Box<dyn RecognizerBackend> =
+            Box::new(ConfigurableBackend::new(RecognitionOutcome::Unknown {
                 raw_text: String::new(),
-            },
-        ));
+            }));
         let speech = make_speech_handle_with_backend(backend);
 
         let context = RadioContext {
@@ -780,14 +789,20 @@ mod tests {
             matches!(press_outcome, PttPressOutcome::SessionStarted { .. }),
             "expected SessionStarted before release, got: {press_outcome:?}"
         );
-        assert!(speech.is_session_active(), "session should be active after press");
+        assert!(
+            speech.is_session_active(),
+            "session should be active after press"
+        );
 
         let result = speech.release().await;
         assert!(
             !matches!(result, RecognitionResult::Error(_)),
             "expected non-error result after release, got: {result:?}"
         );
-        assert!(!speech.is_session_active(), "session should be inactive after release");
+        assert!(
+            !speech.is_session_active(),
+            "session should be inactive after release"
+        );
         speech.shutdown().await;
     }
 
@@ -832,10 +847,8 @@ mod tests {
             Box::new(ConfigurableBackend::new(RecognitionOutcome::Unknown {
                 raw_text: String::new(),
             }));
-        let speech = make_speech_handle_with_backend_and_timeout(
-            backend,
-            Duration::from_millis(50),
-        );
+        let speech =
+            make_speech_handle_with_backend_and_timeout(backend, Duration::from_millis(50));
 
         speech
             .start_test(RecipientClass::ATC)
@@ -863,10 +876,8 @@ mod tests {
             Box::new(ConfigurableBackend::new(RecognitionOutcome::Unknown {
                 raw_text: String::new(),
             }));
-        let speech = make_speech_handle_with_backend_and_timeout(
-            backend,
-            Duration::from_millis(50),
-        );
+        let speech =
+            make_speech_handle_with_backend_and_timeout(backend, Duration::from_millis(50));
 
         // First session — times out.
         speech
@@ -896,12 +907,9 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn timeout_marks_session_inactive_and_stores_result() {
         let sessions = Arc::new(Mutex::new(Vec::<SessionConfig>::new()));
-        let backend: Box<dyn RecognizerBackend> =
-            Box::new(CapturingBackend::new(sessions.clone()));
-        let speech = make_speech_handle_with_backend_and_timeout(
-            backend,
-            Duration::from_millis(50),
-        );
+        let backend: Box<dyn RecognizerBackend> = Box::new(CapturingBackend::new(sessions.clone()));
+        let speech =
+            make_speech_handle_with_backend_and_timeout(backend, Duration::from_millis(50));
 
         speech
             .start_test(RecipientClass::ATC)
@@ -939,10 +947,8 @@ mod tests {
     async fn timeout_emits_terminal_event_with_session_id() {
         let backend: Box<dyn RecognizerBackend> =
             Box::new(ConfigurableBackend::new(RecognitionOutcome::Timeout));
-        let speech = make_speech_handle_with_backend_and_timeout(
-            backend,
-            Duration::from_millis(120),
-        );
+        let speech =
+            make_speech_handle_with_backend_and_timeout(backend, Duration::from_millis(120));
 
         let press_outcome = speech
             .press(RadioContext {

@@ -9,7 +9,6 @@ use std::path::PathBuf;
 #[non_exhaustive]
 pub enum CoreError {
     // ── Catalog errors ───────────────────────────────────────────────
-
     #[error("failed to read {path}: {source}")]
     CatalogIo {
         path: PathBuf,
@@ -31,7 +30,6 @@ pub enum CoreError {
     UnknownRecipientClass(String),
 
     // ── Config registry errors ───────────────────────────────────────
-
     #[error("unknown configuration key: {0}")]
     ConfigUnknownKey(String),
 

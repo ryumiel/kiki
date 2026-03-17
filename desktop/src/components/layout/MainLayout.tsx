@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from "react";
 
 interface MainLayoutProps {
   header: React.ReactNode;
@@ -7,15 +7,18 @@ interface MainLayoutProps {
   children: React.ReactNode;
 }
 
-export const MainLayout: React.FC<MainLayoutProps> = ({ header, sidebar, footer, children }) => {
+export const MainLayout: React.FC<MainLayoutProps> = ({
+  header,
+  sidebar,
+  footer,
+  children,
+}) => {
   return (
     <div className="app-layout">
       {header}
       <div className="app-body">
         {sidebar}
-        <main className="app-content">
-          {children}
-        </main>
+        <main className="app-content">{children}</main>
       </div>
       {footer}
     </div>

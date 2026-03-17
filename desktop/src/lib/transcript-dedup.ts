@@ -64,8 +64,8 @@ export function updateTranscriptMessages(
 
   if (pendingIdx !== -1) {
     const resolvedText = isFinal
-      ? (text || updated[pendingIdx].text)
-      : (updated[pendingIdx].text + text);
+      ? text || updated[pendingIdx].text
+      : updated[pendingIdx].text + text;
     updated[pendingIdx] = {
       ...updated[pendingIdx],
       text: resolvedText,

@@ -1,10 +1,12 @@
-import { recognizeIntent } from "../../src/agent/intent";
 import { gradeIntent } from "../../src/agent/grading";
+import { recognizeIntent } from "../../src/agent/intent";
 import { renderGoldLine } from "../../src/agent/templates";
 import { loadIntentDefinitions } from "../../src/data/intent-definitions";
 
 const { intents } = loadIntentDefinitions();
-const intentIndex = new Map(intents.map((definition) => [definition.id, definition]));
+const intentIndex = new Map(
+  intents.map((definition) => [definition.id, definition]),
+);
 
 const transcripts = [
   "Texaco, Sniper 3, request refuel",
@@ -38,5 +40,7 @@ for (const transcript of transcripts) {
   const goldLine = renderGoldLine(definition, slots);
   const grade = gradeIntent(definition, slots);
 
-  console.log(`[${match.intent}] ${goldLine} score=${grade.score}/${grade.maxScore}`);
+  console.log(
+    `[${match.intent}] ${goldLine} score=${grade.score}/${grade.maxScore}`,
+  );
 }

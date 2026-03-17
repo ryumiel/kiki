@@ -1,10 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LaunchReadinessView } from "../components/views/LaunchReadinessView";
-import { useWorldStore } from "../stores/worldStore";
-import { useUiStore } from "../stores/uiStore";
 import type { UnifiedState } from "../core/coreApi";
 import type { AudioHealthPayload } from "../stores/types";
+import { useUiStore } from "../stores/uiStore";
+import { useWorldStore } from "../stores/worldStore";
 
 // Mock Tauri window API
 vi.mock("@tauri-apps/api/window", () => ({
@@ -83,7 +83,9 @@ function makeState(overrides: Partial<UnifiedState> = {}): UnifiedState {
   };
 }
 
-function makeAudioHealth(overrides: Partial<AudioHealthPayload> = {}): AudioHealthPayload {
+function makeAudioHealth(
+  overrides: Partial<AudioHealthPayload> = {},
+): AudioHealthPayload {
   return {
     is_running: false,
     is_ptt_active: false,
@@ -98,7 +100,10 @@ function makeAudioHealth(overrides: Partial<AudioHealthPayload> = {}): AudioHeal
   };
 }
 
-function setup(coreState: UnifiedState | null = null, audioHealth: AudioHealthPayload | null = null) {
+function setup(
+  coreState: UnifiedState | null = null,
+  audioHealth: AudioHealthPayload | null = null,
+) {
   useWorldStore.setState({
     coreState,
     coreConnected: coreState !== null,
@@ -143,10 +148,16 @@ describe("LaunchReadinessView — rendering", () => {
           agent: { connected: true, stale: false, epoch: 0 },
         },
       }),
-      makeAudioHealth({ is_running: true, capture_active: true, rms_level: 0.5 })
+      makeAudioHealth({
+        is_running: true,
+        capture_active: true,
+        rms_level: 0.5,
+      }),
     );
     useWorldStore.setState({
-      pttState: { bindings: { TX1: "Space", TX2: null, TX3: null, TX4: null } } as any,
+      pttState: {
+        bindings: { TX1: "Space", TX2: null, TX3: null, TX4: null },
+      } as any,
     });
     render(<LaunchReadinessView />);
     expect(screen.getByText("All Systems Go")).toBeDefined();
@@ -178,10 +189,16 @@ describe("LaunchReadinessView — Go Fly button", () => {
           agent: { connected: true, stale: false, epoch: 0 },
         },
       }),
-      makeAudioHealth({ is_running: true, capture_active: true, rms_level: 0.5 })
+      makeAudioHealth({
+        is_running: true,
+        capture_active: true,
+        rms_level: 0.5,
+      }),
     );
     useWorldStore.setState({
-      pttState: { bindings: { TX1: "Space", TX2: null, TX3: null, TX4: null } } as any,
+      pttState: {
+        bindings: { TX1: "Space", TX2: null, TX3: null, TX4: null },
+      } as any,
     });
     render(<LaunchReadinessView />);
     expect(screen.getByText(/Go Fly/)).toBeDefined();
@@ -195,7 +212,9 @@ describe("LaunchReadinessView — click handlers (deep-link)", () => {
     useUiStore.setState({ setActiveTab, setSettingsScrollTarget });
     setup(makeState(), makeAudioHealth());
     render(<LaunchReadinessView />);
-    const audioCapture = screen.getByText("Audio Capture").closest(".launch-readiness-check-item");
+    const audioCapture = screen
+      .getByText("Audio Capture")
+      .closest(".launch-readiness-check-item");
     expect(audioCapture).toBeDefined();
     fireEvent.click(audioCapture!);
     expect(setSettingsScrollTarget).toHaveBeenCalledWith("audio");
@@ -208,7 +227,9 @@ describe("LaunchReadinessView — click handlers (deep-link)", () => {
     useUiStore.setState({ setActiveTab, setSettingsScrollTarget });
     setup(makeState(), makeAudioHealth());
     render(<LaunchReadinessView />);
-    const pttItem = screen.getByText("PTT Bindings").closest(".launch-readiness-check-item");
+    const pttItem = screen
+      .getByText("PTT Bindings")
+      .closest(".launch-readiness-check-item");
     expect(pttItem).toBeDefined();
     fireEvent.click(pttItem!);
     expect(setSettingsScrollTarget).toHaveBeenCalledWith("ptt");
@@ -220,7 +241,9 @@ describe("LaunchReadinessView — click handlers (deep-link)", () => {
     useUiStore.setState({ setActiveTab });
     setup(makeState(), makeAudioHealth());
     render(<LaunchReadinessView />);
-    const dcsItem = screen.getByText("DCS-BIOS").closest(".launch-readiness-check-item");
+    const dcsItem = screen
+      .getByText("DCS-BIOS")
+      .closest(".launch-readiness-check-item");
     fireEvent.click(dcsItem!);
     expect(setActiveTab).toHaveBeenCalledWith("telemetry");
   });
@@ -246,7 +269,9 @@ describe("SettingsView — scroll-to behavior", () => {
   it("scrolls to settings section when settingsScrollTarget is set", async () => {
     // Mock getElementById
     const mockEl = { scrollIntoView: vi.fn() };
-    const getSpy = vi.spyOn(document, "getElementById").mockReturnValue(mockEl as any);
+    const getSpy = vi
+      .spyOn(document, "getElementById")
+      .mockReturnValue(mockEl as any);
 
     const { SettingsView } = await import("../components/views/SettingsView");
     useUiStore.setState({ settingsScrollTarget: "audio" });

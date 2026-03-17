@@ -52,7 +52,11 @@ impl SessionLog {
 /// Open a file with `create_new`, falling back to a counter suffix on collision.
 fn open_unique(dir: &Path, base_name: &str) -> io::Result<File> {
     let primary = dir.join(format!("{base_name}.jsonl"));
-    match OpenOptions::new().write(true).create_new(true).open(&primary) {
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&primary)
+    {
         Ok(f) => return Ok(f),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),

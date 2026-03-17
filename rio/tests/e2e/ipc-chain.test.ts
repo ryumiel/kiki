@@ -7,15 +7,15 @@
  * Tests protocol correctness, NOT DCS execution success.
  * Both executed: true AND executed: false (with valid blockedReason) pass.
  */
-import { expect, beforeAll, afterAll, test } from "vitest";
-import { skipIfCoreUnavailable } from "./utils/preflight";
-import { WsTestClient } from "./utils/ws-test-client";
+import { afterAll, beforeAll, expect, test } from "vitest";
 import {
-  CONTRACT_VERSION,
   BLOCKED_REASONS,
+  CONTRACT_VERSION,
   type Intent,
   type ToolResponse,
 } from "../../src/contracts/index";
+import { skipIfCoreUnavailable } from "./utils/preflight";
+import { WsTestClient } from "./utils/ws-test-client";
 
 interface IntentTestCase {
   intent: Intent;
@@ -43,40 +43,36 @@ skipIfCoreUnavailable()("Mode 1: IPC Chain Verification", () => {
     client.disconnect();
   });
 
-  test.each(INTENT_TEST_CASES)(
-    "IPC chain: $intent",
-    async ({ intent, payload }) => {
-      const start = performance.now();
-      const response: ToolResponse = await client.sendToolRequest(
-        intent,
-        payload,
-      );
-      const latencyMs = (performance.now() - start).toFixed(1);
+  test.each(INTENT_TEST_CASES)("IPC chain: $intent", async ({
+    intent,
+    payload,
+  }) => {
+    const start = performance.now();
+    const response: ToolResponse = await client.sendToolRequest(
+      intent,
+      payload,
+    );
+    const latencyMs = (performance.now() - start).toFixed(1);
 
-      const logParts = [
-        `[ipc-chain] ${intent}`,
-        `executed=${response.executed}`,
-      ];
-      if (!response.executed && response.blockedReason) {
-        logParts.push(`blockedReason=${response.blockedReason}`);
-      }
-      logParts.push(`latency=${latencyMs}ms`);
-      console.log(logParts.join(" | "));
+    const logParts = [`[ipc-chain] ${intent}`, `executed=${response.executed}`];
+    if (!response.executed && response.blockedReason) {
+      logParts.push(`blockedReason=${response.blockedReason}`);
+    }
+    logParts.push(`latency=${latencyMs}ms`);
+    console.log(logParts.join(" | "));
 
-      expect(response.traceId).toBeDefined();
-      expect(typeof response.traceId).toBe("string");
+    expect(response.traceId).toBeDefined();
+    expect(typeof response.traceId).toBe("string");
 
-      expect(response.version).toBe(CONTRACT_VERSION);
+    expect(response.version).toBe(CONTRACT_VERSION);
 
-      expect(typeof response.executed).toBe("boolean");
+    expect(typeof response.executed).toBe("boolean");
 
-      if (response.executed === false) {
-        expect(response.blockedReason).toBeDefined();
-        expect(BLOCKED_REASONS).toContain(response.blockedReason);
-      }
+    if (response.executed === false) {
+      expect(response.blockedReason).toBeDefined();
+      expect(BLOCKED_REASONS).toContain(response.blockedReason);
+    }
 
-      // Schema validation performed automatically by WsTestClient.handleToolResponse()
-    },
-    15_000,
-  );
+    // Schema validation performed automatically by WsTestClient.handleToolResponse()
+  }, 15_000);
 });

@@ -16,12 +16,22 @@ const collectIntentFiles = (dir) => {
   const files = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
-      for (const sub of fs.readdirSync(path.join(dir, entry.name), { withFileTypes: true })) {
-        if (sub.isFile() && sub.name.endsWith(".json") && !sub.name.startsWith("_")) {
+      for (const sub of fs.readdirSync(path.join(dir, entry.name), {
+        withFileTypes: true,
+      })) {
+        if (
+          sub.isFile() &&
+          sub.name.endsWith(".json") &&
+          !sub.name.startsWith("_")
+        ) {
           files.push(path.join(dir, entry.name, sub.name));
         }
       }
-    } else if (entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("_")) {
+    } else if (
+      entry.isFile() &&
+      entry.name.endsWith(".json") &&
+      !entry.name.startsWith("_")
+    ) {
       files.push(path.join(dir, entry.name));
     }
   }
@@ -81,7 +91,9 @@ const collectExportMetadataIntents = () => {
 
   return {
     system: new Set(metadata.system ?? []),
-    checklists: new Set((checklists.checklists ?? []).map((item) => item.id).filter(Boolean)),
+    checklists: new Set(
+      (checklists.checklists ?? []).map((item) => item.id).filter(Boolean),
+    ),
   };
 };
 
@@ -124,8 +136,13 @@ const collectCrossIntentTriggerViolations = (uxDocIds, catalogIds) => {
       if (maybeIntentRef === intentId) {
         continue;
       }
-      if ((uxDocIds.has(maybeIntentRef) || catalogIds.has(maybeIntentRef)) && maybeIntentRef.includes(".")) {
-        violations.push(`${intentId}: trigger references intent id ${maybeIntentRef}`);
+      if (
+        (uxDocIds.has(maybeIntentRef) || catalogIds.has(maybeIntentRef)) &&
+        maybeIntentRef.includes(".")
+      ) {
+        violations.push(
+          `${intentId}: trigger references intent id ${maybeIntentRef}`,
+        );
       }
     }
   }
@@ -149,14 +166,18 @@ const collectLexicalMismatches = (catalogPhrasesById) => {
     }
 
     const triggers = Array.isArray(intent.triggers)
-      ? intent.triggers.filter((value) => typeof value === "string").map((value) => value.trim().toLowerCase())
+      ? intent.triggers
+          .filter((value) => typeof value === "string")
+          .map((value) => value.trim().toLowerCase())
       : [];
 
     if (triggers.length === 0) {
       continue;
     }
 
-    const phrases = (catalogPhrasesById.get(intentId) ?? []).map((value) => value.trim().toLowerCase());
+    const phrases = (catalogPhrasesById.get(intentId) ?? []).map((value) =>
+      value.trim().toLowerCase(),
+    );
     if (phrases.length === 0) {
       continue;
     }
@@ -180,7 +201,9 @@ const collectJesterCommandsJsonIds = () => {
 };
 
 const validateJesterCommandsCoverage = (catalogIds, commandsJsonIds) => {
-  const jesterCatalogIds = [...catalogIds].filter((id) => id.startsWith("JESTER."));
+  const jesterCatalogIds = [...catalogIds].filter((id) =>
+    id.startsWith("JESTER."),
+  );
   const missing = jesterCatalogIds.filter((id) => !commandsJsonIds.has(id));
   if (missing.length > 0) {
     return `JESTER intents in contracts/intents/f-14/jester.json missing from contracts/aircraft/f-14/commands.json (${missing.length}):\n  ${missing.join("\n  ")}`;
@@ -190,13 +213,20 @@ const validateJesterCommandsCoverage = (catalogIds, commandsJsonIds) => {
 
 const run = () => {
   const errors = [];
-  const { ids: catalogIds, phrasesById: catalogPhrasesById } = collectCatalogIntents();
+  const { ids: catalogIds, phrasesById: catalogPhrasesById } =
+    collectCatalogIntents();
   const exportMetadata = collectExportMetadataIntents();
-  const exportedIds = new Set([...exportMetadata.system, ...exportMetadata.checklists]);
+  const exportedIds = new Set([
+    ...exportMetadata.system,
+    ...exportMetadata.checklists,
+  ]);
   const uxIds = collectUxIntentIds();
   const commandsJsonIds = collectJesterCommandsJsonIds();
 
-  const jesterCoverageError = validateJesterCommandsCoverage(catalogIds, commandsJsonIds);
+  const jesterCoverageError = validateJesterCommandsCoverage(
+    catalogIds,
+    commandsJsonIds,
+  );
   if (jesterCoverageError) {
     errors.push(jesterCoverageError);
   }
@@ -204,28 +234,33 @@ const run = () => {
   const uxSubsetError = findSubsetViolations(
     uxIds,
     catalogIds,
-    "contracts/intent-ux.json"
+    "contracts/intent-ux.json",
   );
   if (uxSubsetError) {
     errors.push(uxSubsetError);
   }
 
-  const checklistNamespaceError = validateChecklistNamespace(new Set([...exportedIds, ...uxIds]));
+  const checklistNamespaceError = validateChecklistNamespace(
+    new Set([...exportedIds, ...uxIds]),
+  );
   if (checklistNamespaceError) {
     errors.push(checklistNamespaceError);
   }
 
-  const crossIntentViolations = collectCrossIntentTriggerViolations(uxIds, catalogIds);
+  const crossIntentViolations = collectCrossIntentTriggerViolations(
+    uxIds,
+    catalogIds,
+  );
   if (crossIntentViolations.length > 0) {
     errors.push(
-      `Cross-intent trigger reference violations (${crossIntentViolations.length}):\n  ${crossIntentViolations.join("\n  ")}`
+      `Cross-intent trigger reference violations (${crossIntentViolations.length}):\n  ${crossIntentViolations.join("\n  ")}`,
     );
   }
 
   const lexicalMismatches = collectLexicalMismatches(catalogPhrasesById);
   if (lexicalMismatches.length > 0) {
     console.warn(
-      `[intent-contracts] Lexical trigger/phrase mismatch audit (${lexicalMismatches.length}):\n  ${lexicalMismatches.join("\n  ")}`
+      `[intent-contracts] Lexical trigger/phrase mismatch audit (${lexicalMismatches.length}):\n  ${lexicalMismatches.join("\n  ")}`,
     );
   }
 

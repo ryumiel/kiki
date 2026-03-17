@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "vitest";
 import { SystemHealthView } from "../components/views/SystemHealthView";
-import { useWorldStore } from "../stores/worldStore";
-import type { UnifiedState, AudioHealthSnapshot } from "../core/coreApi";
+import type { AudioHealthSnapshot, UnifiedState } from "../core/coreApi";
 import type { AudioHealthPayload } from "../stores/types";
+import { useWorldStore } from "../stores/worldStore";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -31,7 +31,9 @@ function makeUnifiedState(audio?: AudioHealthSnapshot): UnifiedState {
   };
 }
 
-function defaultAudio(overrides: Partial<AudioHealthSnapshot> = {}): AudioHealthSnapshot {
+function defaultAudio(
+  overrides: Partial<AudioHealthSnapshot> = {},
+): AudioHealthSnapshot {
   return {
     capture_active: false,
     device_name: null,
@@ -76,32 +78,56 @@ function setupDefaults(coreState: UnifiedState | null = null) {
 describe("SystemHealthView — Audio Level check", () => {
   beforeEach(() => {
     cleanup();
-    useWorldStore.setState({ coreState: null, coreConnected: false, processStatus: [], pttState: null, audioHealth: null });
+    useWorldStore.setState({
+      coreState: null,
+      coreConnected: false,
+      processStatus: [],
+      pttState: null,
+      audioHealth: null,
+    });
   });
 
   it("shows Audio Level ok when capture inactive", () => {
-    setupDefaults(makeUnifiedState(defaultAudio({ capture_active: false, rms_level: 0 })));
+    setupDefaults(
+      makeUnifiedState(defaultAudio({ capture_active: false, rms_level: 0 })),
+    );
     render(<SystemHealthView />);
     expect(screen.getByText("Audio Level")).toBeDefined();
-    const row = screen.getByText("Audio Level").closest(".system-health-check-item");
-    expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✔");
+    const row = screen
+      .getByText("Audio Level")
+      .closest(".system-health-check-item");
+    expect(
+      row?.querySelector(".system-health-indicator")?.textContent,
+    ).toContain("✔");
   });
 
   it("shows Audio Level ok when capture active and rms > 0", () => {
-    setupDefaults(makeUnifiedState(defaultAudio({ capture_active: true, rms_level: 0.42 })));
+    setupDefaults(
+      makeUnifiedState(defaultAudio({ capture_active: true, rms_level: 0.42 })),
+    );
     render(<SystemHealthView />);
     expect(screen.getByText("Audio Level")).toBeDefined();
-    const row = screen.getByText("Audio Level").closest(".system-health-check-item");
-    expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✔");
+    const row = screen
+      .getByText("Audio Level")
+      .closest(".system-health-check-item");
+    expect(
+      row?.querySelector(".system-health-indicator")?.textContent,
+    ).toContain("✔");
     expect(row?.textContent).toContain("42.0%");
   });
 
   it("shows Audio Level error when capture active but rms is 0", () => {
-    setupDefaults(makeUnifiedState(defaultAudio({ capture_active: true, rms_level: 0 })));
+    setupDefaults(
+      makeUnifiedState(defaultAudio({ capture_active: true, rms_level: 0 })),
+    );
     render(<SystemHealthView />);
     expect(screen.getByText("Audio Level")).toBeDefined();
-    const row = screen.getByText("Audio Level").closest(".system-health-check-item");
-    expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✖");
+    const row = screen
+      .getByText("Audio Level")
+      .closest(".system-health-check-item");
+    expect(
+      row?.querySelector(".system-health-indicator")?.textContent,
+    ).toContain("✖");
     expect(row?.textContent).toContain("No signal detected");
   });
 
@@ -109,23 +135,37 @@ describe("SystemHealthView — Audio Level check", () => {
     setupDefaults(makeUnifiedState(undefined));
     render(<SystemHealthView />);
     expect(screen.getByText("Audio Level")).toBeDefined();
-    const row = screen.getByText("Audio Level").closest(".system-health-check-item");
-    expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✔");
+    const row = screen
+      .getByText("Audio Level")
+      .closest(".system-health-check-item");
+    expect(
+      row?.querySelector(".system-health-indicator")?.textContent,
+    ).toContain("✔");
   });
 });
 
 describe("SystemHealthView — Audio Drops check", () => {
   beforeEach(() => {
     cleanup();
-    useWorldStore.setState({ coreState: null, coreConnected: false, processStatus: [], pttState: null, audioHealth: null });
+    useWorldStore.setState({
+      coreState: null,
+      coreConnected: false,
+      processStatus: [],
+      pttState: null,
+      audioHealth: null,
+    });
   });
 
   it("shows Audio Drops ok when dropped_drain_chunks is 0", () => {
     setupDefaults(makeUnifiedState(defaultAudio({ dropped_drain_chunks: 0 })));
     render(<SystemHealthView />);
     expect(screen.getByText("Audio Drops")).toBeDefined();
-    const row = screen.getByText("Audio Drops").closest(".system-health-check-item");
-    expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✔");
+    const row = screen
+      .getByText("Audio Drops")
+      .closest(".system-health-check-item");
+    expect(
+      row?.querySelector(".system-health-indicator")?.textContent,
+    ).toContain("✔");
     expect(row?.textContent).toContain("No drops");
   });
 
@@ -133,8 +173,12 @@ describe("SystemHealthView — Audio Drops check", () => {
     setupDefaults(makeUnifiedState(defaultAudio({ dropped_drain_chunks: 7 })));
     render(<SystemHealthView />);
     expect(screen.getByText("Audio Drops")).toBeDefined();
-    const row = screen.getByText("Audio Drops").closest(".system-health-check-item");
-    expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✖");
+    const row = screen
+      .getByText("Audio Drops")
+      .closest(".system-health-check-item");
+    expect(
+      row?.querySelector(".system-health-indicator")?.textContent,
+    ).toContain("✖");
     expect(row?.textContent).toContain("7 chunk(s) dropped");
   });
 
@@ -142,7 +186,11 @@ describe("SystemHealthView — Audio Drops check", () => {
     setupDefaults(makeUnifiedState(undefined));
     render(<SystemHealthView />);
     expect(screen.getByText("Audio Drops")).toBeDefined();
-    const row = screen.getByText("Audio Drops").closest(".system-health-check-item");
-    expect(row?.querySelector(".system-health-indicator")?.textContent).toContain("✔");
+    const row = screen
+      .getByText("Audio Drops")
+      .closest(".system-health-check-item");
+    expect(
+      row?.querySelector(".system-health-indicator")?.textContent,
+    ).toContain("✔");
   });
 });

@@ -12,7 +12,10 @@
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string" },
-          "kind": { "type": "string", "enum": ["comms", "jester", "checklist", "system"] },
+          "kind": {
+            "type": "string",
+            "enum": ["comms", "jester", "checklist", "system"]
+          },
           "recipient_class": { "type": "string" },
           "routing_category": { "type": "string" },
           "callable": { "type": "boolean" },

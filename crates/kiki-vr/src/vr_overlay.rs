@@ -154,7 +154,10 @@ impl VrOverlay {
     pub fn health_status(&mut self) -> VrHealthStatus {
         match &mut self.bridge {
             Some(bridge) => bridge.health_status(),
-            None => VrHealthStatus { producer_alive: false, consumer_alive: false },
+            None => VrHealthStatus {
+                producer_alive: false,
+                consumer_alive: false,
+            },
         }
     }
 
@@ -231,7 +234,10 @@ mod dnd_tests {
 
     /// Build a VrOverlay with bridge disabled but DND configured.
     fn make_overlay_with_dnd(dnd_phases: Vec<String>) -> VrOverlay {
-        let settings = VrSettings { dnd_phases, ..VrSettings::default() };
+        let settings = VrSettings {
+            dnd_phases,
+            ..VrSettings::default()
+        };
         VrOverlay {
             bridge: None,
             settings,
@@ -301,7 +307,8 @@ mod dnd_tests {
 
     #[test]
     fn entering_dnd_clears_stale_queue() {
-        let mut overlay = make_overlay_with_dnd(vec!["Approach".to_string(), "Landing".to_string()]);
+        let mut overlay =
+            make_overlay_with_dnd(vec!["Approach".to_string(), "Landing".to_string()]);
         // Manually put something stale in queue (simulating leftover)
         overlay.dnd_queue.push_back(make_info_payload("stale"));
 

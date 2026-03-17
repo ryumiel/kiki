@@ -10,10 +10,11 @@
  *   node scripts/validate-mermaid.mjs docs/arch/overview.md README.md
  *   node scripts/validate-mermaid.mjs --verbose
  */
+
+import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { spawnSync } from "child_process";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const verbose = process.argv.includes("--verbose");
@@ -120,7 +121,12 @@ function findNpxBinary() {
   return process.platform === "win32" ? "npx.cmd" : "npx";
 }
 
-function buildMmdcInvocation(npxPath, puppeteerConfigPath, inputPath, outputPath) {
+function buildMmdcInvocation(
+  npxPath,
+  puppeteerConfigPath,
+  inputPath,
+  outputPath,
+) {
   const cliArgs = [
     "--no-install",
     "mmdc",
@@ -155,15 +161,27 @@ function compactOutput(output) {
     .join("\n");
 }
 
-function validateBlock(npxPath, puppeteerConfigPath, filePath, relPath, block, blockIndex, tempDir) {
+function validateBlock(
+  npxPath,
+  puppeteerConfigPath,
+  filePath,
+  relPath,
+  block,
+  blockIndex,
+  tempDir,
+) {
   if (block.unclosed) {
-    console.log(`❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} is not closed`);
+    console.log(
+      `❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} is not closed`,
+    );
     return false;
   }
 
   const diagramText = block.text.trim();
   if (!diagramText) {
-    console.log(`❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} is empty`);
+    console.log(
+      `❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} is empty`,
+    );
     return false;
   }
 
@@ -172,43 +190,53 @@ function validateBlock(npxPath, puppeteerConfigPath, filePath, relPath, block, b
   const outputPath = path.join(tempDir, `${stem}-${blockIndex}.svg`);
   fs.writeFileSync(inputPath, `${diagramText}\n`, "utf8");
 
-  const invocation = buildMmdcInvocation(npxPath, puppeteerConfigPath, inputPath, outputPath);
-
-  const result = spawnSync(
-    invocation.command,
-    invocation.args,
-    {
-      cwd: ROOT,
-      encoding: "utf8",
-      windowsHide: true,
-    }
+  const invocation = buildMmdcInvocation(
+    npxPath,
+    puppeteerConfigPath,
+    inputPath,
+    outputPath,
   );
 
+  const result = spawnSync(invocation.command, invocation.args, {
+    cwd: ROOT,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+
   if (result.error) {
-    console.log(`❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} failed`);
+    console.log(
+      `❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} failed`,
+    );
     console.log(`   ${result.error.message}`);
     return false;
   }
 
   if (result.status !== 0) {
-    const details = compactOutput(`${result.stdout || ""}\n${result.stderr || ""}`) || "Unknown Mermaid CLI failure";
-    console.log(`❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} failed`);
+    const details =
+      compactOutput(`${result.stdout || ""}\n${result.stderr || ""}`) ||
+      "Unknown Mermaid CLI failure";
+    console.log(
+      `❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} failed`,
+    );
     console.log(`   ${details.replace(/\n/g, "\n   ")}`);
     return false;
   }
 
   if (verbose) {
     const firstLine = diagramText.split(/\r?\n/, 1)[0];
-    console.log(`✅ ${relPath}:${block.openingLine} Mermaid block ${blockIndex}: ${firstLine}`);
+    console.log(
+      `✅ ${relPath}:${block.openingLine} Mermaid block ${blockIndex}: ${firstLine}`,
+    );
   }
 
   return true;
 }
 
 function main() {
-  const files = requestedPaths.length > 0
-    ? resolveRequestedFiles(requestedPaths)
-    : collectMarkdownFiles(ROOT);
+  const files =
+    requestedPaths.length > 0
+      ? resolveRequestedFiles(requestedPaths)
+      : collectMarkdownFiles(ROOT);
 
   const npxPath = findNpxBinary();
 
@@ -216,8 +244,12 @@ function main() {
   const puppeteerConfigPath = path.join(tempDir, "puppeteer-config.json");
   fs.writeFileSync(
     puppeteerConfigPath,
-    JSON.stringify({ args: ["--no-sandbox", "--disable-setuid-sandbox"] }, null, 2),
-    "utf8"
+    JSON.stringify(
+      { args: ["--no-sandbox", "--disable-setuid-sandbox"] },
+      null,
+      2,
+    ),
+    "utf8",
   );
 
   let filesWithBlocks = 0;
@@ -233,7 +265,15 @@ function main() {
       filesWithBlocks++;
       for (let i = 0; i < blocks.length; i++) {
         blockCount++;
-        const ok = validateBlock(npxPath, puppeteerConfigPath, file, relPath, blocks[i], i + 1, tempDir);
+        const ok = validateBlock(
+          npxPath,
+          puppeteerConfigPath,
+          file,
+          relPath,
+          blocks[i],
+          i + 1,
+          tempDir,
+        );
         if (!ok) failures++;
       }
     }
@@ -242,16 +282,22 @@ function main() {
   }
 
   if (failures > 0) {
-    console.error(`\n❌ Mermaid validation failed for ${failures} block(s) across ${filesWithBlocks} file(s).`);
+    console.error(
+      `\n❌ Mermaid validation failed for ${failures} block(s) across ${filesWithBlocks} file(s).`,
+    );
     process.exit(1);
   }
 
   if (blockCount === 0) {
-    console.log(`✅ No Mermaid blocks found in ${files.length} Markdown file(s).`);
+    console.log(
+      `✅ No Mermaid blocks found in ${files.length} Markdown file(s).`,
+    );
     return;
   }
 
-  console.log(`✅ All ${blockCount} Mermaid block(s) across ${filesWithBlocks} file(s) rendered successfully.`);
+  console.log(
+    `✅ All ${blockCount} Mermaid block(s) across ${filesWithBlocks} file(s) rendered successfully.`,
+  );
 }
 
 main();

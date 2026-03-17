@@ -1,14 +1,13 @@
 use std::collections::HashMap;
+use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::fs;
 
 use serde::Deserialize;
 
-use kiki_core::intents::catalog::IntentCatalog;
 use crate::addressing_policy::UtteranceTemplate;
 use crate::RecipientClass;
-
+use kiki_core::intents::catalog::IntentCatalog;
 
 /// Grammar token lists loaded from `_grammar_tokens.json`.
 ///
@@ -29,8 +28,10 @@ impl GrammarTokens {
     /// Load grammar tokens from `_grammar_tokens.json` in the given directory.
     pub fn load(dir: &Path) -> Result<Self, crate::SpeechError> {
         let path = dir.join("_grammar_tokens.json");
-        let content = fs::read_to_string(&path)
-            .map_err(|e| crate::SpeechError::GrammarIo { path: path.clone(), source: e })?;
+        let content = fs::read_to_string(&path).map_err(|e| crate::SpeechError::GrammarIo {
+            path: path.clone(),
+            source: e,
+        })?;
         serde_json::from_str(&content)
             .map_err(|e| crate::SpeechError::GrammarParse { path, source: e })
     }
@@ -102,8 +103,12 @@ pub fn build_radio_session_grammar_json(
     sender_tokens: &[String],
     allowed_templates: &[UtteranceTemplate],
 ) -> String {
-    let mut phrases =
-        build_radio_session_grammar_phrases(message_phrases, recipient_tokens, sender_tokens, allowed_templates);
+    let mut phrases = build_radio_session_grammar_phrases(
+        message_phrases,
+        recipient_tokens,
+        sender_tokens,
+        allowed_templates,
+    );
     let normalized_unk = "[unk]".to_string();
     if !phrases.contains(&normalized_unk) {
         phrases.push(normalized_unk);
@@ -299,9 +304,7 @@ impl GrammarManager {
     /// is matched (stage 1), this grammar is swapped in to capture the parameter value
     /// (stage 2, e.g. a fuel type or heading).
     pub fn get_parameter_grammar_json(&self, intent_id: &str) -> Option<&str> {
-        self.parameter_grammars
-            .get(intent_id)
-            .map(String::as_str)
+        self.parameter_grammars.get(intent_id).map(String::as_str)
     }
 
     /// Returns the universal grammar JSON, rebuilding lazily if the cache is invalid.
@@ -497,7 +500,9 @@ mod tests {
     #[test]
     fn parameter_grammar_returns_none_for_unknown_intent() {
         let manager = create_manager();
-        assert!(manager.get_parameter_grammar_json("COMMS.DOES_NOT_EXIST").is_none());
+        assert!(manager
+            .get_parameter_grammar_json("COMMS.DOES_NOT_EXIST")
+            .is_none());
     }
 
     #[test]
@@ -672,9 +677,8 @@ mod tests {
     #[test]
     fn universal_grammar_is_superset_of_all_per_class_grammars() {
         let manager = create_manager();
-        let universal: std::collections::HashSet<String> = parse_universal(&manager)
-            .into_iter()
-            .collect();
+        let universal: std::collections::HashSet<String> =
+            parse_universal(&manager).into_iter().collect();
 
         for class in RecipientClass::all_classes() {
             let class_phrases = parse_grammar(&manager, class);
@@ -710,8 +714,14 @@ mod tests {
     fn get_universal_grammar_json_returns_str() {
         let manager = create_manager();
         let json = manager.get_universal_grammar_json();
-        assert!(json.starts_with('['), "universal grammar JSON should start with '['");
-        assert!(json.ends_with(']'), "universal grammar JSON should end with ']'");
+        assert!(
+            json.starts_with('['),
+            "universal grammar JSON should start with '['"
+        );
+        assert!(
+            json.ends_with(']'),
+            "universal grammar JSON should end with ']'"
+        );
     }
 
     #[test]
@@ -735,7 +745,10 @@ mod tests {
         let manager = create_manager();
         let first = manager.get_universal_grammar_json().to_owned();
         let second = manager.get_universal_grammar_json().to_owned();
-        assert_eq!(first, second, "cached universal grammar must be identical across calls");
+        assert_eq!(
+            first, second,
+            "cached universal grammar must be identical across calls"
+        );
     }
 
     #[test]
@@ -819,7 +832,8 @@ mod tests {
             UtteranceTemplate::RecipientSenderMessage,
         ];
 
-        let json = build_radio_session_grammar_json(&messages, &recipients, &senders, &all_templates);
+        let json =
+            build_radio_session_grammar_json(&messages, &recipients, &senders, &all_templates);
         let parsed: Vec<String> = serde_json::from_str(&json).expect("valid json");
 
         assert!(parsed.iter().any(|p| p == "request rejoin"));
@@ -840,9 +854,15 @@ mod tests {
         let json = build_radio_session_grammar_json(&messages, &recipients, &senders, &templates);
         let parsed: Vec<String> = serde_json::from_str(&json).expect("valid json");
 
-        assert!(!parsed.iter().any(|p| p == "request rejoin"), "bare message should be excluded");
+        assert!(
+            !parsed.iter().any(|p| p == "request rejoin"),
+            "bare message should be excluded"
+        );
         assert!(parsed.iter().any(|p| p == "chief request rejoin"));
-        assert!(!parsed.iter().any(|p| p == "chief colt request rejoin"), "sender pattern should be excluded");
+        assert!(
+            !parsed.iter().any(|p| p == "chief colt request rejoin"),
+            "sender pattern should be excluded"
+        );
     }
 
     #[test]
@@ -857,8 +877,14 @@ mod tests {
         let json = build_radio_session_grammar_json(&messages, &recipients, &senders, &templates);
         let parsed: Vec<String> = serde_json::from_str(&json).expect("valid json");
 
-        assert!(!parsed.iter().any(|p| p == "request taxi"), "bare message should be excluded");
-        assert!(!parsed.iter().any(|p| p == "tower request taxi"), "recipient-only should be excluded");
+        assert!(
+            !parsed.iter().any(|p| p == "request taxi"),
+            "bare message should be excluded"
+        );
+        assert!(
+            !parsed.iter().any(|p| p == "tower request taxi"),
+            "recipient-only should be excluded"
+        );
         assert!(parsed.iter().any(|p| p == "tower colt request taxi"));
     }
 }

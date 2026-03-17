@@ -7,8 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kiki_core::intents::catalog::{IntentCatalog, IntentEntry};
 use serde_json::json;
 
-use kiki_tools::error::{CliError, HttpClientError};
 use super::http_client::CoreClient;
+use kiki_tools::error::{CliError, HttpClientError};
 
 fn connection_error(client: &CoreClient, err: HttpClientError) -> CliError {
     let inner = err.to_string();
@@ -379,7 +379,8 @@ pub fn run_intents(
     };
 
     let intents: Vec<&IntentEntry> = match &filter_category {
-        Some(cat) => cat.parse::<kiki_core::intents::catalog::RoutingCategory>()
+        Some(cat) => cat
+            .parse::<kiki_core::intents::catalog::RoutingCategory>()
             .ok()
             .map(|rc| catalog.get_by_category(rc))
             .unwrap_or_default(),
@@ -459,7 +460,12 @@ fn group_intents_by_category<'a>(
     let mut map: BTreeMap<String, Vec<&IntentEntry>> = BTreeMap::new();
 
     for intent in intents {
-        let label = category_display_label(&intent.routing_category.map(|c| c.to_string()).unwrap_or_else(|| "other".to_string()));
+        let label = category_display_label(
+            &intent
+                .routing_category
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "other".to_string()),
+        );
         map.entry(label).or_default().push(intent);
     }
 

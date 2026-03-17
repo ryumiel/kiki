@@ -23,7 +23,13 @@
         "recipientClass": { "type": "string" },
         "intentId": { "type": ["string", "null"] }
       },
-      "required": ["kind", "observedAt", "sessionId", "rawTranscript", "recipientClass"]
+      "required": [
+        "kind",
+        "observedAt",
+        "sessionId",
+        "rawTranscript",
+        "recipientClass"
+      ]
     },
     "fallbackEngaged": {
       "type": "object",
@@ -35,7 +41,13 @@
         "recipientClass": { "type": "string" },
         "reason": { "type": "string" }
       },
-      "required": ["kind", "observedAt", "sessionId", "recipientClass", "reason"]
+      "required": [
+        "kind",
+        "observedAt",
+        "sessionId",
+        "recipientClass",
+        "reason"
+      ]
     },
     "ambiguousRecipient": {
       "type": "object",
@@ -52,7 +64,13 @@
           "description": "Callsigns on frequency that match the spoken recipient stem."
         }
       },
-      "required": ["kind", "observedAt", "sessionId", "recipientClass", "candidates"]
+      "required": [
+        "kind",
+        "observedAt",
+        "sessionId",
+        "recipientClass",
+        "candidates"
+      ]
     },
     "toolDispatched": {
       "type": "object",
@@ -96,30 +114,40 @@
         "observedAt": { "type": "string", "format": "date-time" },
         "sessionId": { "type": "string" },
         "deltaDroppedChunks": {
-          "type": "integer", "minimum": 0,
+          "type": "integer",
+          "minimum": 0,
           "description": "24 kHz chunks dropped in the polling interval that triggered this alert."
         },
         "deltaDropped16kChunks": {
-          "type": "integer", "minimum": 0,
+          "type": "integer",
+          "minimum": 0,
           "description": "16 kHz (Vosk) chunks dropped in the polling interval that triggered this alert."
         },
         "deltaDroppedMs": {
-          "type": "integer", "minimum": 0,
+          "type": "integer",
+          "minimum": 0,
           "description": "Recognition-relevant audio loss in ms (deltaDropped16kChunks × 20)."
         },
         "cumulativeDroppedChunks": {
-          "type": "integer", "minimum": 0,
+          "type": "integer",
+          "minimum": 0,
           "description": "Total 24 kHz chunks dropped since session start."
         },
         "cumulativeDropped16kChunks": {
-          "type": "integer", "minimum": 0,
+          "type": "integer",
+          "minimum": 0,
           "description": "Total 16 kHz chunks dropped since session start."
         }
       },
       "required": [
-        "kind", "observedAt", "sessionId",
-        "deltaDroppedChunks", "deltaDropped16kChunks", "deltaDroppedMs",
-        "cumulativeDroppedChunks", "cumulativeDropped16kChunks"
+        "kind",
+        "observedAt",
+        "sessionId",
+        "deltaDroppedChunks",
+        "deltaDropped16kChunks",
+        "deltaDroppedMs",
+        "cumulativeDroppedChunks",
+        "cumulativeDropped16kChunks"
       ]
     }
   }

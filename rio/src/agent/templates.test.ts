@@ -1,12 +1,12 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
+import type { IntentDefinition } from "../data/intent-definitions";
 import { renderGoldLine } from "./templates";
-import { IntentDefinition } from "../data/intent-definitions";
 
 const makeDefinition = (
   goldLines: Record<string, string>,
   required: string[] = [],
   recommended: string[] = [],
-  optional: string[] = []
+  optional: string[] = [],
 ): IntentDefinition => ({
   id: "COMMS.TEST" as any,
   category: "comms",
@@ -24,7 +24,9 @@ describe("renderGoldLine", () => {
     });
 
     it("substitutes multiple placeholders", () => {
-      const def = makeDefinition({ dcs: "{TANKER}, {CALLSIGN}, request refuel." });
+      const def = makeDefinition({
+        dcs: "{TANKER}, {CALLSIGN}, request refuel.",
+      });
       const result = renderGoldLine(def, {
         tanker: "Texaco",
         callsign: "Viper 1",
@@ -95,7 +97,7 @@ describe("renderGoldLine", () => {
       const def = makeDefinition(
         { dcs: "{TANKER}, {CALLSIGN}, request refuel." },
         ["tanker_callsign"],
-        ["own_callsign"]
+        ["own_callsign"],
       );
       const result = renderGoldLine(def, {
         tanker: "Texaco",
@@ -108,7 +110,7 @@ describe("renderGoldLine", () => {
       const def = makeDefinition(
         { dcs: "{CARRIER}, {CALLSIGN}, ball, {FUEL_STATE}." },
         ["carrier_name", "own_callsign"],
-        ["fuel_state"]
+        ["fuel_state"],
       );
       const result = renderGoldLine(def, {
         carrier: "Carrier",
@@ -122,7 +124,7 @@ describe("renderGoldLine", () => {
       const def = makeDefinition(
         { dcs: "{CARRIER}, {CALLSIGN}, marshal, {ALTITUDE}." },
         ["carrier_name", "own_callsign"],
-        ["altitude"]
+        ["altitude"],
       );
       const result = renderGoldLine(def, {
         carrier: "Marshal",
@@ -133,10 +135,9 @@ describe("renderGoldLine", () => {
     });
 
     it("renders wingman command", () => {
-      const def = makeDefinition(
-        { dcs: "{RECIPIENT}, rejoin." },
-        ["recipient"]
-      );
+      const def = makeDefinition({ dcs: "{RECIPIENT}, rejoin." }, [
+        "recipient",
+      ]);
       const result = renderGoldLine(def, { recipient: "Flight" });
       expect(result).toBe("Flight, rejoin.");
     });
@@ -145,7 +146,7 @@ describe("renderGoldLine", () => {
       const def = makeDefinition(
         { dcs: "{AWACS}, {CALLSIGN}, request picture." },
         ["awacs_callsign"],
-        ["own_callsign"]
+        ["own_callsign"],
       );
       const result = renderGoldLine(def, {
         awacs: "Overlord",

@@ -5,11 +5,7 @@
     {
       "id": "COMMS.GROUND_AIR_CONNECT",
       "description": "Request ground crew connect air supply",
-      "phrases": [
-        "ground air on",
-        "connect air supply",
-        "connect ground air"
-      ],
+      "phrases": ["ground air on", "connect air supply", "connect ground air"],
       "vaicom_slug": "wMsgLeaderGroundToggleAir",
       "vaicom_message_key": "wMsgLeaderGroundToggleAir",
       "vaicom_message_id": 4178
@@ -29,11 +25,7 @@
     {
       "id": "COMMS.GROUND_APPLY_AIR",
       "description": "Apply Air",
-      "phrases": [
-        "apply air",
-        "external air on",
-        "start valve open"
-      ],
+      "phrases": ["apply air", "external air on", "start valve open"],
       "vaicom_slug": "wMsgLeaderGroundApplyAir",
       "vaicom_message_key": "wMsgLeaderGroundApplyAir",
       "vaicom_message_id": 4179
@@ -41,11 +33,7 @@
     {
       "id": "COMMS.GROUND_CANOPY_CLOSE",
       "description": "Request ground crew close canopy",
-      "phrases": [
-        "close canopy",
-        "canopy close",
-        "close the canopy"
-      ],
+      "phrases": ["close canopy", "canopy close", "close the canopy"],
       "vaicom_slug": "wMsgLeaderGroundToggleCanopy",
       "vaicom_message_key": "wMsgLeaderGroundToggleCanopy",
       "vaicom_message_id": 4177
@@ -53,11 +41,7 @@
     {
       "id": "COMMS.GROUND_CANOPY_OPEN",
       "description": "Request ground crew open canopy",
-      "phrases": [
-        "open canopy",
-        "canopy open",
-        "open the canopy"
-      ],
+      "phrases": ["open canopy", "canopy open", "open the canopy"],
       "vaicom_slug": "wMsgLeaderGroundToggleCanopy",
       "vaicom_message_key": "wMsgLeaderGroundToggleCanopy",
       "vaicom_message_id": 4177
@@ -65,9 +49,7 @@
     {
       "id": "COMMS.GROUND_CANNON_RELOAD",
       "description": "Request Cannon Reload",
-      "phrases": [
-        "load cannon"
-      ],
+      "phrases": ["load cannon"],
       "vaicom_slug": "wMsgLeaderRequestCannonReloading",
       "vaicom_message_key": "wMsgLeaderRequestCannonReloading",
       "vaicom_message_id": 4172
@@ -75,10 +57,7 @@
     {
       "id": "COMMS.GROUND_CAT_LAUNCH",
       "description": "Request catapult launch",
-      "phrases": [
-        "request launch",
-        "cat launch"
-      ],
+      "phrases": ["request launch", "cat launch"],
       "vaicom_slug": "wMsgLeaderGroundRequestLaunch",
       "vaicom_message_key": "wMsgLeaderGroundRequestLaunch",
       "vaicom_message_id": 4182
@@ -139,10 +118,7 @@
     {
       "id": "COMMS.GROUND_REARM",
       "description": "Request ground crew rearm aircraft",
-      "phrases": [
-        "request rearming",
-        "reload weapons"
-      ],
+      "phrases": ["request rearming", "reload weapons"],
       "vaicom_slug": "wMsgLeaderRequestRearming",
       "vaicom_message_key": "wMsgLeaderRequestRearming",
       "vaicom_message_id": 4173
@@ -150,10 +126,7 @@
     {
       "id": "COMMS.GROUND_REFUEL",
       "description": "Request Refueling",
-      "phrases": [
-        "request refueling",
-        "refuel"
-      ],
+      "phrases": ["request refueling", "refuel"],
       "vaicom_slug": "wMsgLeaderRequestRefueling",
       "parameter_grammar": [
         "jet fuel",
@@ -168,10 +141,7 @@
     {
       "id": "COMMS.GROUND_REPAIR",
       "description": "Request ground crew repair aircraft",
-      "phrases": [
-        "request repair",
-        "repair aircraft"
-      ],
+      "phrases": ["request repair", "repair aircraft"],
       "vaicom_slug": "wMsgLeaderGroundRepair",
       "vaicom_message_key": "wMsgLeaderGroundRepair",
       "vaicom_message_id": 4180
@@ -179,10 +149,7 @@
     {
       "id": "COMMS.GROUND_SALUTE",
       "description": "Request ground crew salute",
-      "phrases": [
-        "salute",
-        "ground salute"
-      ],
+      "phrases": ["salute", "ground salute"],
       "vaicom_slug": "wMsgLeaderGroundGestureSalut",
       "vaicom_message_key": "wMsgLeaderGroundGestureSalut",
       "vaicom_message_id": 4181

@@ -11,7 +11,10 @@ export class CommandError extends Error {
   code?: string;
   raw: unknown;
 
-  constructor(message: string, options?: { kind?: string; code?: string; raw?: unknown }) {
+  constructor(
+    message: string,
+    options?: { kind?: string; code?: string; raw?: unknown },
+  ) {
     super(message);
     this.name = "CommandError";
     this.kind = options?.kind;

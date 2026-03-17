@@ -765,10 +765,7 @@ mod tests {
         let _ = handler.simulate_press(PttTxSlot::TX4);
 
         let event = rx.lock().await.recv().await;
-        assert!(matches!(
-            event,
-            Some(PttEvent::Pressed(PttTxSlot::TX4))
-        ));
+        assert!(matches!(event, Some(PttEvent::Pressed(PttTxSlot::TX4))));
     }
 
     #[tokio::test]
@@ -788,10 +785,7 @@ mod tests {
         handler.simulate_release(PttTxSlot::TX1);
 
         let event = rx.lock().await.recv().await;
-        assert!(matches!(
-            event,
-            Some(PttEvent::Released(PttTxSlot::TX1))
-        ));
+        assert!(matches!(event, Some(PttEvent::Released(PttTxSlot::TX1))));
     }
 
     #[tokio::test]
@@ -838,7 +832,10 @@ mod tests {
         handler.set_binding(PttTxSlot::TX1, Some(make_binding("Warthog", 0)));
 
         let result = rx.try_recv();
-        assert!(result.is_ok(), "Should receive state notification on binding change");
+        assert!(
+            result.is_ok(),
+            "Should receive state notification on binding change"
+        );
         let state = result.unwrap();
         assert_eq!(state.bindings.len(), 1);
     }
@@ -882,7 +879,10 @@ mod tests {
         let _ = handler.on_joystick_button_down(&button);
 
         let captured = rx.try_recv();
-        assert!(captured.is_ok(), "Should receive captured binding notification");
+        assert!(
+            captured.is_ok(),
+            "Should receive captured binding notification"
+        );
         let captured = captured.unwrap();
         assert_eq!(captured.channel, PttTxSlot::TX3);
         assert_eq!(captured.binding.button.button_code, 7);

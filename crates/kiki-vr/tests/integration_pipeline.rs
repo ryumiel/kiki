@@ -15,9 +15,9 @@ use kiki_core::contracts::{
     ChecklistStatus, OverlayPayload, OverlaySeverity, OverlayStatus, CONTRACT_VERSION,
 };
 use kiki_vr_compositor::atlas::{Atlas, HeadlessAtlasRenderer};
+use kiki_vr_compositor::protocol::AtlasHeader;
 use kiki_vr_compositor::protocol::LayoutDescriptor;
 use kiki_vr_compositor::publisher::OverlayPublisher;
-use kiki_vr_compositor::protocol::AtlasHeader;
 
 use kiki_vr::vr_bridge::VrBridge;
 use kiki_vr::vr_settings::VrSettings;
@@ -207,7 +207,11 @@ fn test_auto_dismiss_removes_expired_widgets() {
 
     // tick() with no time passage — widget should still be alive (may return true for anim)
     bridge.tick();
-    assert_eq!(bridge.total_widgets(), 1, "widget should not be removed before TTL elapses");
+    assert_eq!(
+        bridge.total_widgets(),
+        1,
+        "widget should not be removed before TTL elapses"
+    );
 
     // Simulate waiting > 100ms by checking that a fresh bridge with no payload
     // and a tick that isn't called within 100ms would expire.
@@ -296,8 +300,7 @@ fn test_subtitle_widget_kind_in_layout() {
     let layout = get_layout(&captured);
     assert_eq!(layout.widget_count, 1);
     assert_eq!(
-        layout.widgets[0].widget_kind,
-        WIDGET_KIND_SUBTITLE,
+        layout.widgets[0].widget_kind, WIDGET_KIND_SUBTITLE,
         "first widget should have subtitle kind"
     );
     assert!(
@@ -319,8 +322,7 @@ fn test_comms_card_widget_kind_in_layout() {
     let layout = get_layout(&captured);
     assert_eq!(layout.widget_count, 1);
     assert_eq!(
-        layout.widgets[0].widget_kind,
-        WIDGET_KIND_COMMS_CARD,
+        layout.widgets[0].widget_kind, WIDGET_KIND_COMMS_CARD,
         "first widget should have comms card kind"
     );
 }
@@ -337,8 +339,7 @@ fn test_checklist_widget_kind_in_layout() {
     let layout = get_layout(&captured);
     assert_eq!(layout.widget_count, 1);
     assert_eq!(
-        layout.widgets[0].widget_kind,
-        WIDGET_KIND_CHECKLIST,
+        layout.widgets[0].widget_kind, WIDGET_KIND_CHECKLIST,
         "first widget should have checklist kind"
     );
 }

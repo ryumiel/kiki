@@ -3,12 +3,14 @@ use crate::bridge::stream::BridgeClient;
 use crate::ux_events::{AudioCaptureFailedPayload, PttSessionBeginPayload, PttSessionState};
 use crate::SessionOwner;
 
-use kiki_speech::PttPressOutcome;
 use kiki_api::world_model::ActiveTx;
+use kiki_speech::PttPressOutcome;
 
 use super::context::{active_tx_for_slot, resolve_press_context};
 use super::feedback::emit_press_error_feedback_with_cooldown;
-use super::session::{abort_all_session_tasks, PttMutableState, PttSession, PttSessionTerminalState};
+use super::session::{
+    abort_all_session_tasks, PttMutableState, PttSession, PttSessionTerminalState,
+};
 use super::tasks::{spawn_backpressure_task, spawn_partials_task, spawn_timeout_feedback_task};
 use super::{utc_timestamp_epoch_ms, utc_timestamp_ms, PttEventLoopContext, PttTxSlot};
 
@@ -61,7 +63,8 @@ pub(crate) async fn handle_pressed(
                 );
                 ctx.event_sink.emit_ux_event(
                     "ux-event",
-                    serde_json::to_value(AudioCaptureFailedPayload::new(error.to_string())).unwrap(),
+                    serde_json::to_value(AudioCaptureFailedPayload::new(error.to_string()))
+                        .unwrap(),
                 );
                 return;
             }
@@ -80,7 +83,10 @@ pub(crate) async fn handle_pressed(
 
     let preroll_samples = ctx.audio_capture.on_ptt_press();
     let ptt_start_ms = utc_timestamp_epoch_ms();
-    let preroll: Vec<u8> = preroll_samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let preroll: Vec<u8> = preroll_samples
+        .iter()
+        .flat_map(|s| s.to_le_bytes())
+        .collect();
 
     if let Some(ptt_sfx) = ctx.sfx_bank.lock().get(SfxId::PttPushed) {
         ctx.audio_mixer.lock().play_oneshot(AudioLane::Sfx, ptt_sfx);
@@ -168,7 +174,8 @@ pub(crate) async fn handle_pressed(
                 );
 
                 let session_state = PttSessionState::new(session_id.clone(), channel_name);
-                let terminal_state = std::sync::Arc::new(parking_lot::Mutex::new(PttSessionTerminalState::Active));
+                let terminal_state =
+                    std::sync::Arc::new(parking_lot::Mutex::new(PttSessionTerminalState::Active));
 
                 let partials_task = spawn_partials_task(
                     ctx.speech_handle.clone(),
@@ -267,7 +274,8 @@ pub(crate) async fn handle_pressed(
     {
         let mut client = ctx.bridge_client.lock().await;
         if client.is_connected_and_alive() {
-            match client.prepare_start_audio_streaming(Some(bridge_context), preroll, ptt_start_ms) {
+            match client.prepare_start_audio_streaming(Some(bridge_context), preroll, ptt_start_ms)
+            {
                 Ok((control_tx, command)) => {
                     if let Err(error) = control_tx.try_send(command) {
                         client.mark_disconnected();
@@ -294,17 +302,17 @@ pub(crate) async fn handle_pressed(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::session::{PttMutableState, PttSession, PttSessionTerminalState};
     use super::super::test_support::{
         make_test_context, make_test_context_with_config, setup_comms_for_jester,
         FailableStubBackend, TestContextConfig,
     };
+    use super::*;
     use crate::ux_events::PttSessionState;
     use crate::SessionOwner;
     use parking_lot::Mutex as ParkingMutex;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
 
     struct DropSignal {
@@ -415,7 +423,10 @@ mod tests {
 
         let mut state = PttMutableState {
             active_session: Some(PttSession {
-                session_state: PttSessionState::new("stale-session".to_string(), "stale-channel".to_string()),
+                session_state: PttSessionState::new(
+                    "stale-session".to_string(),
+                    "stale-channel".to_string(),
+                ),
                 channel: PttTxSlot::TX1,
                 ptt_start_ms: 0,
                 partials_task: stale_partials,

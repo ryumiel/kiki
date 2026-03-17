@@ -2,17 +2,17 @@ use clap::Subcommand;
 use kiki_core::config_registry::{
     all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile,
 };
-use kiki_dcs::dcs_bios::replay::{CapturedMessage, ReplayHarness};
 use kiki_core::dotenv;
 use kiki_core::paths::AppPaths;
+use kiki_dcs::dcs_bios::replay::{CapturedMessage, ReplayHarness};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket as TokioUdpSocket;
 
-use kiki_tools::error::CliError;
 use super::http_client::CoreClient;
+use kiki_tools::error::CliError;
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigAction {
@@ -75,11 +75,10 @@ fn config_get(paths: &AppPaths, key: &str) -> Result<(), CliError> {
                 key: key.to_string(),
             })?;
             let env_path = paths.env_file();
-            dotenv::get_env_value(&env_path, env_var)
-                .map_err(|source| CliError::EnvRead {
-                    path: env_path,
-                    source,
-                })?
+            dotenv::get_env_value(&env_path, env_var).map_err(|source| CliError::EnvRead {
+                path: env_path,
+                source,
+            })?
         }
         ConfigFile::Settings => settings_get_value(paths, key)?,
     };
@@ -106,11 +105,12 @@ fn config_set(paths: &AppPaths, key: &str, value: &str) -> Result<(), CliError> 
                 key: key.to_string(),
             })?;
             let env_path = paths.env_file();
-            dotenv::set_env_value(&env_path, env_var, value)
-                .map_err(|source| CliError::EnvWrite {
+            dotenv::set_env_value(&env_path, env_var, value).map_err(|source| {
+                CliError::EnvWrite {
                     path: env_path,
                     source,
-                })?;
+                }
+            })?;
         }
         ConfigFile::Settings => {
             settings_set_value(paths, key, value)?;
@@ -166,12 +166,11 @@ fn settings_get_value(paths: &AppPaths, dot_key: &str) -> Result<Option<String>,
         path: settings_path.clone(),
         source,
     })?;
-    let json: serde_json::Value = serde_json::from_str(&content).map_err(|source| {
-        CliError::SettingsParse {
+    let json: serde_json::Value =
+        serde_json::from_str(&content).map_err(|source| CliError::SettingsParse {
             path: settings_path.clone(),
             source,
-        }
-    })?;
+        })?;
 
     let (section, field) = dot_key_to_json_path(dot_key)?;
     let value = json.get(section).and_then(|s| s.get(field));
@@ -187,10 +186,11 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
     let settings_path = paths.settings_file();
 
     let mut json: serde_json::Value = if settings_path.exists() {
-        let content = fs::read_to_string(&settings_path).map_err(|source| CliError::SettingsRead {
-            path: settings_path.clone(),
-            source,
-        })?;
+        let content =
+            fs::read_to_string(&settings_path).map_err(|source| CliError::SettingsRead {
+                path: settings_path.clone(),
+                source,
+            })?;
         serde_json::from_str(&content).map_err(|source| CliError::SettingsParse {
             path: settings_path.clone(),
             source,
@@ -246,12 +246,11 @@ fn settings_set_value(paths: &AppPaths, dot_key: &str, value: &str) -> Result<()
         }
     }
 
-    let content = serde_json::to_string_pretty(&json).map_err(|source| {
-        CliError::SettingsSerialize {
+    let content =
+        serde_json::to_string_pretty(&json).map_err(|source| CliError::SettingsSerialize {
             path: settings_path.clone(),
             source,
-        }
-    })?;
+        })?;
     fs::write(&settings_path, content).map_err(|source| CliError::SettingsWrite {
         path: settings_path,
         source,
@@ -377,12 +376,11 @@ pub async fn run_trace(
         }
     }
 
-    let json = serde_json::to_string_pretty(&messages).map_err(|source| {
-        CliError::TraceSerialize {
+    let json =
+        serde_json::to_string_pretty(&messages).map_err(|source| CliError::TraceSerialize {
             path: out.clone(),
             source,
-        }
-    })?;
+        })?;
     fs::write(&out, json).map_err(|source| CliError::TraceWrite {
         path: out.clone(),
         source,
@@ -401,9 +399,7 @@ pub fn run_replay(file: PathBuf) -> Result<(), CliError> {
     let total = harness.message_count();
     println!("[Replay] Loaded {} messages", total);
 
-    let first = harness
-        .step()
-        .ok_or(CliError::NoMessages)?;
+    let first = harness.step().ok_or(CliError::NoMessages)?;
     println!("[Replay] First: {}", first.describe());
 
     let remaining = harness.step_all();

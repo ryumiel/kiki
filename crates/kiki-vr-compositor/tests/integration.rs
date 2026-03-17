@@ -82,7 +82,10 @@ mod producer_consumer_roundtrip {
         let atlas_w = ATLAS_WIDTH as f32;
         let atlas_h = ATLAS_HEIGHT as f32;
 
-        let mut layout = LayoutDescriptor { widget_count: 3, ..Default::default() };
+        let mut layout = LayoutDescriptor {
+            widget_count: 3,
+            ..Default::default()
+        };
         layout.widgets[0] = WidgetEntry {
             source: 0,
             uv_rect: [
@@ -305,7 +308,10 @@ mod producer_consumer_roundtrip {
         let consumer = ShmConsumer::open(&shm_name).expect("consumer open");
 
         for count in 1..=3u32 {
-            let mut layout = LayoutDescriptor { widget_count: count, ..Default::default() };
+            let mut layout = LayoutDescriptor {
+                widget_count: count,
+                ..Default::default()
+            };
             for i in 0..count {
                 layout.widgets[i as usize].source = i * 10;
                 layout.widgets[i as usize].widget_kind = WIDGET_KIND_SUBTITLE;
@@ -365,7 +371,10 @@ mod producer_consumer_roundtrip {
         );
     }
 
-    fn assert_no_overlap(a: &kiki_vr_compositor::atlas::AtlasRect, b: &kiki_vr_compositor::atlas::AtlasRect) {
+    fn assert_no_overlap(
+        a: &kiki_vr_compositor::atlas::AtlasRect,
+        b: &kiki_vr_compositor::atlas::AtlasRect,
+    ) {
         let a_right = a.x + a.width;
         let a_bottom = a.y + a.height;
         let b_right = b.x + b.width;
@@ -547,7 +556,10 @@ mod vr_widget_flow {
         );
         assert_eq!(placements.len(), 3);
 
-        let mut layout = LayoutDescriptor { widget_count: 3, ..Default::default() };
+        let mut layout = LayoutDescriptor {
+            widget_count: 3,
+            ..Default::default()
+        };
         layout.widgets[0] = make_widget_entry(
             &subtitle_rect,
             placements[0].yaw_rad,

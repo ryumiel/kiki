@@ -5,12 +5,12 @@
 
 use std::time::Instant;
 
-use kiki_core::intents::catalog::IntentCatalog;
 use crate::audio_buffer::AgentAudioBuffer;
 use crate::command_parser::CommandParserConfig;
-use crate::SpeechError;
 use crate::vad::{VadConfig, VadState};
+use crate::SpeechError;
 use crate::{AudioChunk, FallbackContext, RecipientClass, SessionHandle};
+use kiki_core::intents::catalog::IntentCatalog;
 
 /// How many 16 kHz audio chunks to accumulate before polling for a partial result.
 pub(super) const PARTIAL_POLL_INTERVAL_CHUNKS: u32 = 4;
@@ -261,9 +261,7 @@ impl ActiveSession {
     pub(super) fn apply_swap_result(&mut self, intent_id: String, result: Result<(), SpeechError>) {
         match result {
             Ok(()) => {
-                self.stage = RecognitionStage::Parameter {
-                    intent_id,
-                };
+                self.stage = RecognitionStage::Parameter { intent_id };
             }
             Err(_) => {
                 self.stage = RecognitionStage::Command;
@@ -287,8 +285,8 @@ pub(super) enum StageAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiki_core::intents::catalog::IntentCatalog;
     use crate::SessionHandle;
+    use kiki_core::intents::catalog::IntentCatalog;
     use std::sync::Arc;
 
     fn dummy_handle() -> SessionHandle {
@@ -309,10 +307,8 @@ mod tests {
 
     /// Build a catalog with one plain intent and one parameterized intent for ATC.
     fn load_test_catalog_with_parameter() -> Arc<IntentCatalog> {
-        let dir = std::env::temp_dir().join(format!(
-            "kiki-session-state-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("kiki-session-state-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("create temp intent dir");
         std::fs::write(
             dir.join("atc.json"),
@@ -371,7 +367,10 @@ mod tests {
             intent_id: "COMMS.ATC_INBOUND".to_string(),
             detected_at_ms: 1000,
         };
-        assert!(matches!(session.stage(), RecognitionStage::AwaitingSwap { .. }));
+        assert!(matches!(
+            session.stage(),
+            RecognitionStage::AwaitingSwap { .. }
+        ));
     }
 
     // ---- evaluate_partial tests ----
@@ -393,7 +392,10 @@ mod tests {
             StageAction::EnterAwaitingSwap { intent_id } => {
                 assert_eq!(intent_id, "COMMS.ATC_TUNE_RADIO");
             }
-            other => panic!("expected EnterAwaitingSwap, got {:?}", std::mem::discriminant(&other)),
+            other => panic!(
+                "expected EnterAwaitingSwap, got {:?}",
+                std::mem::discriminant(&other)
+            ),
         }
     }
 
@@ -424,7 +426,10 @@ mod tests {
             StageAction::SwapGrammar { intent_id } => {
                 assert_eq!(intent_id, "COMMS.ATC_TUNE_RADIO");
             }
-            other => panic!("expected SwapGrammar, got {:?}", std::mem::discriminant(&other)),
+            other => panic!(
+                "expected SwapGrammar, got {:?}",
+                std::mem::discriminant(&other)
+            ),
         }
     }
 
@@ -443,7 +448,10 @@ mod tests {
             StageAction::EnterAwaitingSwap { intent_id } => {
                 assert_eq!(intent_id, "COMMS.ATC_TUNE_RADIO");
             }
-            other => panic!("expected EnterAwaitingSwap, got {:?}", std::mem::discriminant(&other)),
+            other => panic!(
+                "expected EnterAwaitingSwap, got {:?}",
+                std::mem::discriminant(&other)
+            ),
         }
     }
 
@@ -517,7 +525,10 @@ mod tests {
             session.consecutive_silent_chunks += 1;
             session.total_silent_chunks += 1;
         }
-        assert_eq!(session.consecutive_silent_chunks, 2, "consecutive resets after voice");
+        assert_eq!(
+            session.consecutive_silent_chunks, 2,
+            "consecutive resets after voice"
+        );
         assert_eq!(session.total_silent_chunks, 5, "total never resets");
         assert_eq!(session.total_chunks, 6);
     }

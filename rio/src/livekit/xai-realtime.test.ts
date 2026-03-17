@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { XaiRealtimeClient } from "./xai-realtime";
 
@@ -113,7 +113,7 @@ describe("XaiRealtimeClient", () => {
         JSON.stringify({
           type: "response.output_audio.delta",
           delta: "SGVsbG8=",
-        })
+        }),
       );
 
       expect(audioCallback).toHaveBeenCalledWith("SGVsbG8=");
@@ -127,7 +127,7 @@ describe("XaiRealtimeClient", () => {
       (client as any).handleMessage(
         JSON.stringify({
           type: "response.output_audio.done",
-        })
+        }),
       );
 
       expect(audioDoneCallback).toHaveBeenCalled();
@@ -142,7 +142,7 @@ describe("XaiRealtimeClient", () => {
         JSON.stringify({
           type: "response.output_audio_transcript.delta",
           delta: "Hello",
-        })
+        }),
       );
 
       expect(responseTextCallback).toHaveBeenCalledWith("Hello", false);
@@ -157,7 +157,7 @@ describe("XaiRealtimeClient", () => {
         JSON.stringify({
           type: "response.output_audio_transcript.done",
           text: "Hello world",
-        })
+        }),
       );
 
       expect(responseTextCallback).toHaveBeenCalledWith("Hello world", true);
@@ -171,7 +171,7 @@ describe("XaiRealtimeClient", () => {
       (client as any).handleMessage(
         JSON.stringify({
           type: "response.output_audio_transcript.done",
-        })
+        }),
       );
 
       expect(responseTextCallback).toHaveBeenCalledWith("", true);
@@ -185,7 +185,7 @@ describe("XaiRealtimeClient", () => {
       (client as any).handleMessage(
         JSON.stringify({
           type: "conversation.item.input_audio_transcription.completed",
-        })
+        }),
       );
 
       expect(transcriptCallback).toHaveBeenCalledWith("", true);
@@ -200,12 +200,12 @@ describe("XaiRealtimeClient", () => {
         JSON.stringify({
           type: "conversation.item.input_audio_transcription.completed",
           transcript: "Tanker request refuel",
-        })
+        }),
       );
 
       expect(transcriptCallback).toHaveBeenCalledWith(
         "Tanker request refuel",
-        true
+        true,
       );
     });
   });
@@ -214,14 +214,14 @@ describe("XaiRealtimeClient", () => {
     it("sends only instructions in session.update (shallow merge safe)", () => {
       const { client, mockSend } = createConnectedClient();
 
-       client.updateChannelContext({
-         channel: "TX1",
-         radio_name: "UHF1",
-         frequency_mhz: 251.0,
-         recipient: "Tower",
-         recipient_type: "Radio",
-         recipient_category: null,
-       });
+      client.updateChannelContext({
+        channel: "TX1",
+        radio_name: "UHF1",
+        frequency_mhz: 251.0,
+        recipient: "Tower",
+        recipient_type: "Radio",
+        recipient_category: null,
+      });
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
@@ -239,14 +239,14 @@ describe("XaiRealtimeClient", () => {
     it("includes channel context in instructions", () => {
       const { client, mockSend } = createConnectedClient();
 
-       client.updateChannelContext({
-         channel: "TX2",
-         radio_name: "UHF2",
-         frequency_mhz: 251.0,
-         recipient: "AWACS",
-         recipient_type: "Radio",
-         recipient_category: null,
-       });
+      client.updateChannelContext({
+        channel: "TX2",
+        radio_name: "UHF2",
+        frequency_mhz: 251.0,
+        recipient: "AWACS",
+        recipient_type: "Radio",
+        recipient_category: null,
+      });
 
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
       expect(sent.session.instructions).toContain("AWACS");
@@ -260,7 +260,7 @@ describe("XaiRealtimeClient", () => {
 
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
       expect(sent.session.instructions).toContain(
-        "naval aviation voice assistant"
+        "naval aviation voice assistant",
       );
       expect(sent.session.instructions).not.toContain("AWACS");
     });
@@ -279,31 +279,31 @@ describe("XaiRealtimeClient", () => {
       expect(sent.audio).toBe("SGVsbG8gd29ybGQ=");
     });
 
-     it("sends input_audio_buffer.commit", () => {
-       const { client, mockSend } = createConnectedClient();
+    it("sends input_audio_buffer.commit", () => {
+      const { client, mockSend } = createConnectedClient();
 
-       client.commitAudio();
+      client.commitAudio();
 
-       expect(mockSend).toHaveBeenCalledTimes(1);
-       const sent = JSON.parse(mockSend.mock.calls[0][0]);
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sent = JSON.parse(mockSend.mock.calls[0][0]);
 
-       expect(sent.type).toBe("input_audio_buffer.commit");
-     });
+      expect(sent.type).toBe("input_audio_buffer.commit");
+    });
 
-     it("commitAndRespond sends input_audio_buffer.commit then response.create in order", () => {
-       const { client, mockSend } = createConnectedClient();
+    it("commitAndRespond sends input_audio_buffer.commit then response.create in order", () => {
+      const { client, mockSend } = createConnectedClient();
 
-       client.commitAndRespond();
+      client.commitAndRespond();
 
-       expect(mockSend).toHaveBeenCalledTimes(2);
-       
-       const commit = JSON.parse(mockSend.mock.calls[0][0]);
-       expect(commit.type).toBe("input_audio_buffer.commit");
+      expect(mockSend).toHaveBeenCalledTimes(2);
 
-       const responseCreate = JSON.parse(mockSend.mock.calls[1][0]);
-       expect(responseCreate.type).toBe("response.create");
-     });
-   });
+      const commit = JSON.parse(mockSend.mock.calls[0][0]);
+      expect(commit.type).toBe("input_audio_buffer.commit");
+
+      const responseCreate = JSON.parse(mockSend.mock.calls[1][0]);
+      expect(responseCreate.type).toBe("response.create");
+    });
+  });
 
   describe("function calls", () => {
     it("handles response.function_call_arguments.done and sends result", async () => {
@@ -319,7 +319,7 @@ describe("XaiRealtimeClient", () => {
           name: "execute_comm",
           call_id: "call_123",
           arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
-        })
+        }),
       );
 
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -327,7 +327,7 @@ describe("XaiRealtimeClient", () => {
       expect(functionCallCallback).toHaveBeenCalledWith(
         "execute_comm",
         { intent: "COMMS.TANKER_REQUEST_REFUEL" },
-        "call_123"
+        "call_123",
       );
 
       expect(mockSend).toHaveBeenCalledTimes(2);

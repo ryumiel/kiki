@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc, RwLock};
 
-use kiki_api::StreamBroadcaster;
 use kiki_api::world_model::WorldModel;
+use kiki_api::StreamBroadcaster;
 use kiki_dcs::dcs_lua::TelemetryPayload;
 
 pub async fn run_lua_telemetry_consumer(

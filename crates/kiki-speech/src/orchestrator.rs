@@ -5,12 +5,12 @@ use log::{error, warn};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use kiki_core::intents::catalog::IntentCatalog;
 use crate::command_parser::CommandParserConfig;
 use crate::grammar::GrammarManager;
 use crate::recipient_resolver::RecipientResolver;
 use crate::universal_resolver::UniversalResolver;
 use crate::{RecipientClass, RecognizerBackend, SessionConfig, SpeechError};
+use kiki_core::intents::catalog::IntentCatalog;
 
 /// Selects which recognition strategy to use when starting a PTT session.
 #[derive(Debug, Clone)]
@@ -23,9 +23,7 @@ pub enum SessionMode {
     },
     /// Universal grammar: use the universal grammar and resolve the recipient
     /// class from the transcript via [`RecipientResolver`].
-    Universal {
-        fallback_class: RecipientClass,
-    },
+    Universal { fallback_class: RecipientClass },
     /// Structured (dynamic) grammar: caller supplies grammar JSON and a
     /// [`CommandParserConfig`] for recipient/sender prefix resolution.
     Structured {
@@ -37,7 +35,6 @@ pub enum SessionMode {
 }
 
 pub use super::{FallbackRequest, RecognitionResult};
-
 
 use super::agent_audio_router::AgentAudioRouter;
 use super::finalizer::SessionFinalizer;
@@ -68,7 +65,13 @@ impl RecognitionOrchestrator {
         grammar_manager: Arc<GrammarManager>,
     ) -> Self {
         let recipient_resolver = RecipientResolver::new();
-        Self::with_resolver(catalog, backend, fallback_tx, grammar_manager, recipient_resolver)
+        Self::with_resolver(
+            catalog,
+            backend,
+            fallback_tx,
+            grammar_manager,
+            recipient_resolver,
+        )
     }
 
     /// Create an orchestrator with an explicitly-constructed
@@ -138,7 +141,10 @@ impl RecognitionOrchestrator {
                     .await
             }
             SessionMode::Universal { fallback_class } => {
-                let grammar_json = self.grammar_manager.get_universal_grammar_json().to_string();
+                let grammar_json = self
+                    .grammar_manager
+                    .get_universal_grammar_json()
+                    .to_string();
                 self.start_session_internal(fallback_class, grammar_json, true, None, false)
                     .await
             }
@@ -178,11 +184,14 @@ impl RecognitionOrchestrator {
         self.drop_active_session().await;
 
         let session_id = Uuid::new_v4().to_string();
-        let handle = self.backend.start_session(SessionConfig {
-            grammar_id: recipient_class,
-            session_id: session_id.clone(),
-            grammar_json,
-        }).await?;
+        let handle = self
+            .backend
+            .start_session(SessionConfig {
+                grammar_id: recipient_class,
+                session_id: session_id.clone(),
+                grammar_json,
+            })
+            .await?;
 
         self.active_session = Some(ActiveSession::new(
             handle,
@@ -225,10 +234,10 @@ impl RecognitionOrchestrator {
 
         // Forward voiced chunks to the recognizer backend.
         for chunk in &ingest.chunks_to_push {
-            if let Err(err) = self.backend.push_audio(
-                &self.active_session.as_ref().unwrap().handle,
-                chunk,
-            ) {
+            if let Err(err) = self
+                .backend
+                .push_audio(&self.active_session.as_ref().unwrap().handle, chunk)
+            {
                 error!("[speech::orchestrator] push_audio failed: {err}");
                 self.active_session.as_mut().unwrap().dropped_chunks += 1;
             }
@@ -301,7 +310,13 @@ impl RecognitionOrchestrator {
             }
             RecognitionStage::Parameter { intent_id } => {
                 finalizer
-                    .finalize_parameter_session(handle, context, &mut audio_buffer, intent_id, session_id)
+                    .finalize_parameter_session(
+                        handle,
+                        context,
+                        &mut audio_buffer,
+                        intent_id,
+                        session_id,
+                    )
                     .await
             }
         };
@@ -310,7 +325,9 @@ impl RecognitionOrchestrator {
 
         let outcome = match &result {
             RecognitionResult::Dispatched { .. } => SessionOutcome::Dispatched,
-            RecognitionResult::DispatchedWithParameter { .. } => SessionOutcome::DispatchedWithParameter,
+            RecognitionResult::DispatchedWithParameter { .. } => {
+                SessionOutcome::DispatchedWithParameter
+            }
             RecognitionResult::DispatchedStructured { .. } => SessionOutcome::DispatchedStructured,
             RecognitionResult::Fallback => SessionOutcome::Fallback,
             RecognitionResult::Error(_) => SessionOutcome::Error,

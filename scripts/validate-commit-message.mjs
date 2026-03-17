@@ -32,7 +32,8 @@ const ALLOWED_TYPES = new Set([
 
 const MAX_HEADER_LENGTH = 80;
 const MAX_BODY_LINE_LENGTH = 80;
-const HEADER_RE = /^(?<type>[a-z]+)(\((?<scope>[^()\s:][^()]*)\))?: (?<subject>\S.*)$/;
+const HEADER_RE =
+  /^(?<type>[a-z]+)(\((?<scope>[^()\s:][^()]*)\))?: (?<subject>\S.*)$/;
 const FOOTER_TOKEN_RE = /^(BREAKING CHANGE|[A-Za-z-]+(?: [A-Za-z-]+)*):\s+\S/;
 const FOOTER_REFERENCE_RE = /^[A-Za-z-]+(?: [A-Za-z-]+)*\s+#\S+/;
 const SCISSOR_LINE = "# ------------------------ >8 ------------------------";
@@ -136,14 +137,17 @@ function validate(messageLines) {
   }
 
   if (messageLines.length > 1 && messageLines[1] !== "") {
-    errors.push("Leave one blank line between the subject and the body or footer.");
+    errors.push(
+      "Leave one blank line between the subject and the body or footer.",
+    );
   }
 
   const remainder = messageLines.slice(2);
   const footerStart = findFooterStart(remainder);
-  const bodyLines = footerStart === remainder.length
-    ? remainder
-    : remainder.slice(0, footerStart);
+  const bodyLines =
+    footerStart === remainder.length
+      ? remainder
+      : remainder.slice(0, footerStart);
 
   for (let index = 0; index < bodyLines.length; index += 1) {
     const line = bodyLines[index];
@@ -159,7 +163,9 @@ function validate(messageLines) {
 
 const messagePath = process.argv[2];
 if (!messagePath) {
-  console.error("Usage: node scripts/validate-commit-message.mjs <commit-message-file>");
+  console.error(
+    "Usage: node scripts/validate-commit-message.mjs <commit-message-file>",
+  );
   process.exit(2);
 }
 

@@ -1,20 +1,35 @@
 import {
   createEmptyContext,
   findRecipient,
-  isRecipientAvailable,
-  resolveSlots,
   formatFrequencyMhz,
-  MissionContext,
+  isRecipientAvailable,
+  type MissionContext,
+  resolveSlots,
 } from "./slot-resolver";
 
 describe("Slot Resolver", () => {
   const sampleContext: MissionContext = {
     tankers: [
-      { callsign: "Texaco", frequency_hz: 265_000_000, modulation: "AM", unit_id: 1 },
-      { callsign: "Shell", frequency_hz: 270_000_000, modulation: "AM", unit_id: 2 },
+      {
+        callsign: "Texaco",
+        frequency_hz: 265_000_000,
+        modulation: "AM",
+        unit_id: 1,
+      },
+      {
+        callsign: "Shell",
+        frequency_hz: 270_000_000,
+        modulation: "AM",
+        unit_id: 2,
+      },
     ],
     awacs: [
-      { callsign: "Darkstar", frequency_hz: 251_000_000, modulation: "AM", unit_id: 3 },
+      {
+        callsign: "Darkstar",
+        frequency_hz: 251_000_000,
+        modulation: "AM",
+        unit_id: 3,
+      },
     ],
     atc: [],
     fac: [],
@@ -46,7 +61,11 @@ describe("Slot Resolver", () => {
   });
 
   it("resolves slots from transcript with explicit recipient", () => {
-    const slots = resolveSlots(sampleContext, "tanker", "Texaco, Sniper 3, request refuel");
+    const slots = resolveSlots(
+      sampleContext,
+      "tanker",
+      "Texaco, Sniper 3, request refuel",
+    );
     expect(slots.recipient).toBe("Texaco");
     expect(slots.frequency).toBe(265_000_000);
     expect(slots.inferred).toBeFalsy();
@@ -55,7 +74,14 @@ describe("Slot Resolver", () => {
   it("infers tanker when only one available", () => {
     const singleTankerContext: MissionContext = {
       ...createEmptyContext(),
-      tankers: [{ callsign: "Texaco", frequency_hz: 265_000_000, modulation: "AM", unit_id: 1 }],
+      tankers: [
+        {
+          callsign: "Texaco",
+          frequency_hz: 265_000_000,
+          modulation: "AM",
+          unit_id: 1,
+        },
+      ],
     };
     const slots = resolveSlots(singleTankerContext, "tanker", "request refuel");
     expect(slots.recipient).toBe("Texaco");

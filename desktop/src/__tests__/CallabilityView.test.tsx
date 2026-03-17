@@ -1,8 +1,14 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, fireEvent, act } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CallabilityView } from "../components/views/CallabilityView";
-import * as testRecognitionApi from "../core/testRecognitionApi";
 import type { CallabilityEntry } from "../core/testRecognitionApi";
+import * as testRecognitionApi from "../core/testRecognitionApi";
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
@@ -12,9 +18,13 @@ vi.mock("../core/testRecognitionApi", () => ({
 }));
 
 const mockListCapabilities = vi.mocked(testRecognitionApi.listCapabilities);
-const mockListRecipientClasses = vi.mocked(testRecognitionApi.listRecipientClasses);
+const mockListRecipientClasses = vi.mocked(
+  testRecognitionApi.listRecipientClasses,
+);
 
-function makeEntry(overrides: Partial<CallabilityEntry> = {}): CallabilityEntry {
+function makeEntry(
+  overrides: Partial<CallabilityEntry> = {},
+): CallabilityEntry {
   return {
     id: "TEST.COMMAND",
     kind: "comms",
@@ -93,7 +103,11 @@ describe("CallabilityView", () => {
   it("search filter narrows results by id", async () => {
     mockListCapabilities.mockResolvedValue([
       makeEntry({ id: "ATC.REQUEST_TAKEOFF", callable: true }),
-      makeEntry({ id: "AWACS.BOGEY_DOPE", callable: true, recipient_class: "AWACS" }),
+      makeEntry({
+        id: "AWACS.BOGEY_DOPE",
+        callable: true,
+        recipient_class: "AWACS",
+      }),
     ]);
     await act(async () => {
       render(<CallabilityView />);
@@ -108,8 +122,16 @@ describe("CallabilityView", () => {
 
   it("search filter narrows results by blocked_reason", async () => {
     mockListCapabilities.mockResolvedValue([
-      makeEntry({ id: "ATC.CMD1", callable: false, blocked_reason: "Not airborne" }),
-      makeEntry({ id: "ATC.CMD2", callable: false, blocked_reason: "DCS not connected" }),
+      makeEntry({
+        id: "ATC.CMD1",
+        callable: false,
+        blocked_reason: "Not airborne",
+      }),
+      makeEntry({
+        id: "ATC.CMD2",
+        callable: false,
+        blocked_reason: "DCS not connected",
+      }),
     ]);
     await act(async () => {
       render(<CallabilityView />);
@@ -157,7 +179,9 @@ describe("CallabilityView", () => {
       vi.advanceTimersByTime(1000);
     });
     const cooldownEl = screen.getByText(/cooldown/i);
-    const secs = parseFloat(cooldownEl.textContent?.replace(/[^0-9.]/g, "") ?? "5");
+    const secs = parseFloat(
+      cooldownEl.textContent?.replace(/[^0-9.]/g, "") ?? "5",
+    );
     expect(secs).toBeLessThan(5.0);
   });
 

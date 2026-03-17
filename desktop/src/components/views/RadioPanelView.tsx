@@ -1,4 +1,4 @@
-import React from "react";
+import type React from "react";
 import { useWorldStore } from "../../stores/worldStore";
 
 /**
@@ -10,10 +10,8 @@ export const RadioPanelView: React.FC = () => {
   const radios = comms?.radios ?? [];
   const recipients = comms?.recipients ?? {};
 
-  const missionLabel =
-    comms?.mission?.title ?? comms?.mission?.theatre ?? "—";
-  const playerLabel =
-    comms?.player?.callsign ?? comms?.player?.username ?? "—";
+  const missionLabel = comms?.mission?.title ?? comms?.mission?.theatre ?? "—";
+  const playerLabel = comms?.player?.callsign ?? comms?.player?.username ?? "—";
 
   return (
     <div className="tab-content radio-panel-tab">
@@ -38,7 +36,9 @@ export const RadioPanelView: React.FC = () => {
           {comms?.mission?.multiplayer != null && (
             <div className="status-item">
               <span className="label">Multiplayer</span>
-              <span className="value">{comms.mission.multiplayer ? "Yes" : "No"}</span>
+              <span className="value">
+                {comms.mission.multiplayer ? "Yes" : "No"}
+              </span>
             </div>
           )}
           {comms?.player?.coalition != null && (
@@ -50,7 +50,9 @@ export const RadioPanelView: React.FC = () => {
           {comms?.player?.airborne != null && (
             <div className="status-item">
               <span className="label">Airborne</span>
-              <span className="value">{comms.player.airborne ? "Yes" : "No"}</span>
+              <span className="value">
+                {comms.player.airborne ? "Yes" : "No"}
+              </span>
             </div>
           )}
         </div>
@@ -67,7 +69,9 @@ export const RadioPanelView: React.FC = () => {
               <div key={`radio-${i}`} className="radio-panel-card">
                 <div className="radio-panel-card-header">
                   <span className="radio-panel-card-name">{radio.name}</span>
-                  {radio.guard && <span className="radio-panel-guard-badge">GRD</span>}
+                  {radio.guard && (
+                    <span className="radio-panel-guard-badge">GRD</span>
+                  )}
                 </div>
                 <div className="radio-panel-card-freq">
                   {radio.frequency_mhz.toFixed(3)} MHz
@@ -94,8 +98,14 @@ export const RadioPanelView: React.FC = () => {
                 <div className="radio-panel-roster-list">
                   {Object.entries(contacts).map(([id, info]) => (
                     <div key={id} className="radio-panel-roster-item">
-                      <span className="radio-panel-roster-callsign">{info.callsign}</span>
-                      {info.type && <span className="radio-panel-roster-cat">{info.type}</span>}
+                      <span className="radio-panel-roster-callsign">
+                        {info.callsign}
+                      </span>
+                      {info.type && (
+                        <span className="radio-panel-roster-cat">
+                          {info.type}
+                        </span>
+                      )}
                       {info.freq != null && (
                         <span className="radio-panel-roster-freq">
                           {info.freq.toFixed(3)} MHz

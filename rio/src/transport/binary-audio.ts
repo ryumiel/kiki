@@ -14,7 +14,7 @@ export function encodeBinaryAudioFrame(
   msgType: number,
   sampleRate: number,
   isFinal: boolean,
-  pcm16Buffer: Buffer
+  pcm16Buffer: Buffer,
 ): Buffer {
   const buf = Buffer.allocUnsafe(HEADER_SIZE + pcm16Buffer.length);
   buf[0] = msgType;
@@ -25,7 +25,7 @@ export function encodeBinaryAudioFrame(
 }
 
 export function decodeBinaryAudioFrame(
-  buffer: Buffer
+  buffer: Buffer,
 ): BinaryAudioFrame | null {
   if (buffer.length < HEADER_SIZE) {
     return null;

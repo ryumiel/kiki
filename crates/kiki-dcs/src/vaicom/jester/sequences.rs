@@ -1,6 +1,6 @@
-use kiki_core::aircraft::AircraftCommands;
 use crate::vaicom::jester::commands::{CommandType, JesterCommand};
 use crate::vaicom::protocol::DeviceAction;
+use kiki_core::aircraft::AircraftCommands;
 
 pub fn build_direct_action(device: u32, command: u32, value: f64) -> DeviceAction {
     DeviceAction {
@@ -22,7 +22,11 @@ pub fn build_menu_sequence(sequence: &[u8]) -> Vec<DeviceAction> {
 
     for &option in sequence {
         let idx = (option as usize).saturating_sub(1);
-        let command = mc.menu_options.get(idx).copied().unwrap_or(mc.menu_options[0]);
+        let command = mc
+            .menu_options
+            .get(idx)
+            .copied()
+            .unwrap_or(mc.menu_options[0]);
         actions.push(DeviceAction {
             device: 62,
             command,

@@ -4,9 +4,12 @@
  * Requires XAI_API_KEY — suite skips gracefully when unavailable.
  * Tests run SEQUENTIALLY (one sendText at a time) to avoid xAI race conditions.
  */
-import { it, expect, beforeAll, afterAll } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { skipIfXaiUnavailable } from "./utils/preflight.js";
-import { XaiTestClient, type FunctionCallResult } from "./utils/xai-test-client.js";
+import {
+  type FunctionCallResult,
+  XaiTestClient,
+} from "./utils/xai-test-client.js";
 
 type IntentTestCase = {
   label: string;
@@ -78,7 +81,7 @@ function logResult(
   actualFn: string,
   actualIntent: string,
   match: boolean,
-  latencyMs: number
+  latencyMs: number,
 ): void {
   const status = match ? "PASS" : "FAIL";
   console.log(
@@ -86,7 +89,7 @@ function logResult(
       `input="${input}" | ` +
       `expected=${expectedFn}/${expectedIntent} | ` +
       `actual=${actualFn}/${actualIntent} | ` +
-      `latency=${latencyMs}ms`
+      `latency=${latencyMs}ms`,
   );
 }
 
@@ -103,37 +106,33 @@ skipIfXaiUnavailable()("Mode 2: xAI Intent Recognition Accuracy", () => {
   });
 
   for (const tc of ACTIVE_CASES) {
-    it(
-      `recognizes "${tc.label}" from voice input`,
-      async () => {
-        const start = Date.now();
-        const result: FunctionCallResult =
-          await client.sendTextAndWaitForFunctionCall(tc.input);
-        const latencyMs = Date.now() - start;
+    it(`recognizes "${tc.label}" from voice input`, async () => {
+      const start = Date.now();
+      const result: FunctionCallResult =
+        await client.sendTextAndWaitForFunctionCall(tc.input);
+      const latencyMs = Date.now() - start;
 
-        const actualIntentValue = result.args[tc.intentKey] as string;
-        const fnMatch = result.name === tc.expectedFunction;
-        const intentMatch = actualIntentValue === tc.expectedIntentValue;
+      const actualIntentValue = result.args[tc.intentKey] as string;
+      const fnMatch = result.name === tc.expectedFunction;
+      const intentMatch = actualIntentValue === tc.expectedIntentValue;
 
-        logResult(
-          tc.input,
-          tc.expectedFunction,
-          tc.expectedIntentValue,
-          result.name,
-          actualIntentValue ?? "(undefined)",
-          fnMatch && intentMatch,
-          latencyMs
-        );
+      logResult(
+        tc.input,
+        tc.expectedFunction,
+        tc.expectedIntentValue,
+        result.name,
+        actualIntentValue ?? "(undefined)",
+        fnMatch && intentMatch,
+        latencyMs,
+      );
 
-        expect(result.name).toBe(tc.expectedFunction);
-        expect(actualIntentValue).toBe(tc.expectedIntentValue);
+      expect(result.name).toBe(tc.expectedFunction);
+      expect(actualIntentValue).toBe(tc.expectedIntentValue);
 
-        for (const [key, value] of Object.entries(tc.expectedArgs)) {
-          expect(result.args[key]).toBe(value);
-        }
-      },
-      30_000
-    );
+      for (const [key, value] of Object.entries(tc.expectedArgs)) {
+        expect(result.args[key]).toBe(value);
+      }
+    }, 30_000);
   }
 
   for (const tc of SKIPPED_JESTER_CASES) {
@@ -142,35 +141,30 @@ skipIfXaiUnavailable()("Mode 2: xAI Intent Recognition Accuracy", () => {
     });
   }
 
-  it(
-    "does NOT produce a function call for ambiguous non-aviation text",
-    async () => {
-      const ambiguousText =
-        "What's the weather like in San Francisco today?";
-      const start = Date.now();
+  it("does NOT produce a function call for ambiguous non-aviation text", async () => {
+    const ambiguousText = "What's the weather like in San Francisco today?";
+    const start = Date.now();
 
-      let receivedFunctionCall = false;
-      let errorMessage = "";
+    let receivedFunctionCall = false;
+    let errorMessage = "";
 
-      try {
-        await client.sendTextAndWaitForFunctionCall(ambiguousText, 10_000);
-        receivedFunctionCall = true;
-      } catch (err) {
-        errorMessage = (err as Error).message;
-      }
+    try {
+      await client.sendTextAndWaitForFunctionCall(ambiguousText, 10_000);
+      receivedFunctionCall = true;
+    } catch (err) {
+      errorMessage = (err as Error).message;
+    }
 
-      const latencyMs = Date.now() - start;
+    const latencyMs = Date.now() - start;
 
-      console.log(
-        `[xai-intent] NEGATIVE | ` +
-          `input="${ambiguousText}" | ` +
-          `got_function_call=${receivedFunctionCall} | ` +
-          `error="${errorMessage}" | ` +
-          `latency=${latencyMs}ms`
-      );
+    console.log(
+      `[xai-intent] NEGATIVE | ` +
+        `input="${ambiguousText}" | ` +
+        `got_function_call=${receivedFunctionCall} | ` +
+        `error="${errorMessage}" | ` +
+        `latency=${latencyMs}ms`,
+    );
 
-      expect(receivedFunctionCall).toBe(false);
-    },
-    15_000
-  );
+    expect(receivedFunctionCall).toBe(false);
+  }, 15_000);
 });

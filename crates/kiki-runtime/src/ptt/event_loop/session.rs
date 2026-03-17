@@ -60,8 +60,9 @@ pub(super) fn try_mark_timeout(
             *state = PttSessionTerminalState::TimedOut;
             TimeoutTransitionOutcome::MarkedTimedOut
         }
-        PttSessionTerminalState::TimedOut
-        | PttSessionTerminalState::Released { .. } => TimeoutTransitionOutcome::AlreadyTerminal,
+        PttSessionTerminalState::TimedOut | PttSessionTerminalState::Released { .. } => {
+            TimeoutTransitionOutcome::AlreadyTerminal
+        }
     }
 }
 
@@ -195,7 +196,10 @@ mod tests {
         ));
 
         let late_timeout = try_mark_timeout(&terminal_state);
-        assert!(matches!(late_timeout, TimeoutTransitionOutcome::AlreadyTerminal));
+        assert!(matches!(
+            late_timeout,
+            TimeoutTransitionOutcome::AlreadyTerminal
+        ));
 
         assert!(matches!(
             *terminal_state.lock(),

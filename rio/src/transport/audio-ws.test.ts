@@ -1,7 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { encodeBinaryAudioFrame, decodeBinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE } from "./binary-audio";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  decodeBinaryAudioFrame,
+  encodeBinaryAudioFrame,
+  MSG_TYPE_AUDIO_CAPTURE,
+} from "./binary-audio";
 
-type ConnectionHandler = (socket: { on: (event: string, handler: (data: Buffer | string) => void) => void }) => void;
+type ConnectionHandler = (socket: {
+  on: (event: string, handler: (data: Buffer | string) => void) => void;
+}) => void;
 
 const mockState: {
   connectionHandler: ConnectionHandler | null;
@@ -43,7 +49,9 @@ describe("audio-ws", () => {
   // --- Legacy JSON tests (backward compat) ---
 
   it("logs receipt for audio chunks (legacy JSON)", async () => {
-    const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    const debugSpy = vi
+      .spyOn(console, "debug")
+      .mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080 });
@@ -200,7 +208,12 @@ describe("audio-ws", () => {
 
     // Then send binary audio frame
     const pcm16Payload = Buffer.from([0x00, 0x80, 0xff, 0x7f]); // i16 min, i16 max
-    const binaryFrame = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_CAPTURE, 24000, false, pcm16Payload);
+    const binaryFrame = encodeBinaryAudioFrame(
+      MSG_TYPE_AUDIO_CAPTURE,
+      24000,
+      false,
+      pcm16Payload,
+    );
     messageHandlers.message?.(binaryFrame);
 
     expect(onAudioMock).toHaveBeenCalledTimes(1);
@@ -242,20 +255,27 @@ describe("audio-ws", () => {
     mockState.connectionHandler?.(socket);
 
     // Send ptt_start
-    messageHandlers.message?.(JSON.stringify({
-      type: "ptt_start",
-      ptt_channel: {
-        channel: "TX4",
-        radio_name: null,
-        frequency_mhz: null,
-        recipient: null,
-        recipient_type: "SystemAgent",
-        recipient_category: null,
-      },
-    }));
+    messageHandlers.message?.(
+      JSON.stringify({
+        type: "ptt_start",
+        ptt_channel: {
+          channel: "TX4",
+          radio_name: null,
+          frequency_mhz: null,
+          recipient: null,
+          recipient_type: "SystemAgent",
+          recipient_category: null,
+        },
+      }),
+    );
 
     // Send final binary frame (with is_final=true, empty payload)
-    const finalFrame = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_CAPTURE, 24000, true, Buffer.alloc(0));
+    const finalFrame = encodeBinaryAudioFrame(
+      MSG_TYPE_AUDIO_CAPTURE,
+      24000,
+      true,
+      Buffer.alloc(0),
+    );
     messageHandlers.message?.(finalFrame);
 
     expect(onAudioMock).toHaveBeenCalledTimes(1);
@@ -287,7 +307,12 @@ describe("audio-ws", () => {
 
     // Send binary frame WITHOUT prior ptt_start
     const pcm16 = Buffer.from([0x10, 0x20]);
-    const binaryFrame = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_CAPTURE, 24000, false, pcm16);
+    const binaryFrame = encodeBinaryAudioFrame(
+      MSG_TYPE_AUDIO_CAPTURE,
+      24000,
+      false,
+      pcm16,
+    );
     messageHandlers.message?.(binaryFrame);
 
     expect(onAudioMock).toHaveBeenCalledTimes(1);
@@ -300,7 +325,9 @@ describe("audio-ws", () => {
   it("rejects binary frame with invalid header (too short)", async () => {
     const onAudioMock = vi.fn();
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warnSpy = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080, onAudio: onAudioMock });
@@ -377,15 +404,22 @@ describe("audio-ws", () => {
     mockState.connectionHandler?.(socket);
 
     // Send fallback_audio metadata
-    messageHandlers.message?.(JSON.stringify({
-      type: "fallback_audio",
-      session_id: "fb-session-1",
-      recipient_class: "Carrier",
-    }));
+    messageHandlers.message?.(
+      JSON.stringify({
+        type: "fallback_audio",
+        session_id: "fb-session-1",
+        recipient_class: "Carrier",
+      }),
+    );
 
     // Send binary audio frame
     const pcm16Payload = Buffer.from([0x00, 0x80, 0xff, 0x7f]);
-    const binaryFrame = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_CAPTURE, 24000, false, pcm16Payload);
+    const binaryFrame = encodeBinaryAudioFrame(
+      MSG_TYPE_AUDIO_CAPTURE,
+      24000,
+      false,
+      pcm16Payload,
+    );
     messageHandlers.message?.(binaryFrame);
 
     expect(onAudioMock).toHaveBeenCalledTimes(1);
@@ -421,9 +455,11 @@ describe("audio-ws", () => {
     mockState.connectionHandler?.(socket);
 
     // Send minimal fallback_audio (fields may be undefined/missing)
-    messageHandlers.message?.(JSON.stringify({
-      type: "fallback_audio",
-    }));
+    messageHandlers.message?.(
+      JSON.stringify({
+        type: "fallback_audio",
+      }),
+    );
 
     // Should not crash, onAudio should not be called
     expect(onAudioMock).not.toHaveBeenCalled();
@@ -505,11 +541,13 @@ describe("audio-ws", () => {
 
     const beforeMs = Date.now();
 
-    messageHandlers.message?.(JSON.stringify({
-      type: "fallback_audio",
-      session_id: "fb-ctx-test",
-      recipient_class: "Carrier",
-    }));
+    messageHandlers.message?.(
+      JSON.stringify({
+        type: "fallback_audio",
+        session_id: "fb-ctx-test",
+        recipient_class: "Carrier",
+      }),
+    );
 
     const afterMs = Date.now();
     const ctx = getSessionContext();
@@ -522,7 +560,12 @@ describe("audio-ws", () => {
 
   it("empty sentinel binary frame decodes correctly", () => {
     // 6-byte header-only input (empty payload)
-    const sentinel = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_CAPTURE, 24000, true, Buffer.alloc(0));
+    const sentinel = encodeBinaryAudioFrame(
+      MSG_TYPE_AUDIO_CAPTURE,
+      24000,
+      true,
+      Buffer.alloc(0),
+    );
     const decoded = decodeBinaryAudioFrame(sentinel);
 
     expect(decoded).not.toBeNull();

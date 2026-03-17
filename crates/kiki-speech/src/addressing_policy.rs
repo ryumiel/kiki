@@ -161,7 +161,10 @@ mod tests {
     #[test]
     fn ground_crew_requires_recipient_no_sender() {
         let p = AddressingPolicy::default_for(RecipientClass::GroundCrew);
-        assert_eq!(p.allowed_templates, vec![UtteranceTemplate::RecipientMessage]);
+        assert_eq!(
+            p.allowed_templates,
+            vec![UtteranceTemplate::RecipientMessage]
+        );
         assert_eq!(p.recipient_prefix, PrefixRequirement::Required);
         assert_eq!(p.sender_prefix, SenderPrefixRule::Forbidden);
         assert!(p.allowed_recipient_roles.is_none());
@@ -172,9 +175,15 @@ mod tests {
         let p = AddressingPolicy::default_for(RecipientClass::Jester);
         assert_eq!(
             p.allowed_templates,
-            vec![UtteranceTemplate::RecipientMessage, UtteranceTemplate::Message]
+            vec![
+                UtteranceTemplate::RecipientMessage,
+                UtteranceTemplate::Message
+            ]
         );
-        assert_eq!(p.recipient_prefix, PrefixRequirement::OptionalWhenUnambiguous);
+        assert_eq!(
+            p.recipient_prefix,
+            PrefixRequirement::OptionalWhenUnambiguous
+        );
         assert_eq!(p.sender_prefix, SenderPrefixRule::Forbidden);
     }
 
@@ -194,9 +203,16 @@ mod tests {
         let p = AddressingPolicy::default_for(RecipientClass::Flight);
         assert_eq!(p.allowed_templates.len(), 3);
         assert!(p.allowed_templates.contains(&UtteranceTemplate::Message));
-        assert!(p.allowed_templates.contains(&UtteranceTemplate::RecipientMessage));
-        assert!(p.allowed_templates.contains(&UtteranceTemplate::RecipientSenderMessage));
-        assert_eq!(p.recipient_prefix, PrefixRequirement::OptionalWhenUnambiguous);
+        assert!(p
+            .allowed_templates
+            .contains(&UtteranceTemplate::RecipientMessage));
+        assert!(p
+            .allowed_templates
+            .contains(&UtteranceTemplate::RecipientSenderMessage));
+        assert_eq!(
+            p.recipient_prefix,
+            PrefixRequirement::OptionalWhenUnambiguous
+        );
         assert_eq!(p.sender_prefix, SenderPrefixRule::Allowed);
     }
 
@@ -218,14 +234,20 @@ mod tests {
     fn carrier_stub_permissive() {
         let p = AddressingPolicy::default_for(RecipientClass::Carrier);
         assert_eq!(p.allowed_templates.len(), 3);
-        assert_eq!(p.recipient_prefix, PrefixRequirement::OptionalWhenUnambiguous);
+        assert_eq!(
+            p.recipient_prefix,
+            PrefixRequirement::OptionalWhenUnambiguous
+        );
     }
 
     #[test]
     fn jtac_stub_permissive() {
         let p = AddressingPolicy::default_for(RecipientClass::JTAC);
         assert_eq!(p.allowed_templates.len(), 3);
-        assert_eq!(p.recipient_prefix, PrefixRequirement::OptionalWhenUnambiguous);
+        assert_eq!(
+            p.recipient_prefix,
+            PrefixRequirement::OptionalWhenUnambiguous
+        );
     }
 
     #[test]

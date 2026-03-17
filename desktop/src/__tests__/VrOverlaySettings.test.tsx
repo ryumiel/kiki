@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, cleanup } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VrOverlaySettings } from "../components/settings/VrOverlaySettings";
 
 // ── Mocks ─────────────────────────────────────────────────────────────────
@@ -46,9 +46,33 @@ const defaultVrSettings = {
     border_color: null,
     opacity: null,
   },
-  subtitle: { enabled: true, anchor: "bottom-center", max_stack: 1, dismiss_ms: 5000, width_m: 1.05, depth_m: 0.20, slice_count: 8 },
-  comms_card: { enabled: true, anchor: "bottom-left", max_stack: 2, dismiss_ms: 8000, width_m: 0.95, depth_m: 0.34, slice_count: 8 },
-  checklist: { enabled: true, anchor: "middle-right", max_stack: 1, dismiss_ms: 0, width_m: 0.95, depth_m: 0.36, slice_count: 8 },
+  subtitle: {
+    enabled: true,
+    anchor: "bottom-center",
+    max_stack: 1,
+    dismiss_ms: 5000,
+    width_m: 1.05,
+    depth_m: 0.2,
+    slice_count: 8,
+  },
+  comms_card: {
+    enabled: true,
+    anchor: "bottom-left",
+    max_stack: 2,
+    dismiss_ms: 8000,
+    width_m: 0.95,
+    depth_m: 0.34,
+    slice_count: 8,
+  },
+  checklist: {
+    enabled: true,
+    anchor: "middle-right",
+    max_stack: 1,
+    dismiss_ms: 0,
+    width_m: 0.95,
+    depth_m: 0.36,
+    slice_count: 8,
+  },
   dnd_phases: ["Approach", "Landing"],
 };
 

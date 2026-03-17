@@ -1,7 +1,7 @@
+import * as dotenv from "dotenv";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import * as dotenv from "dotenv";
 
 export interface AppPaths {
   root: string;
@@ -65,12 +65,15 @@ export function loadApiKeyFromEnvFile(paths: AppPaths): void {
     }
   } catch (err) {
     console.warn(
-      `[paths] Failed to parse .env for XAI_API_KEY; ignoring. ${(err as Error).message}`
+      `[paths] Failed to parse .env for XAI_API_KEY; ignoring. ${(err as Error).message}`,
     );
   }
 }
 
-function fromRoot(root: string, mode: "dev" | "installed" | "custom"): AppPaths {
+function fromRoot(
+  root: string,
+  mode: "dev" | "installed" | "custom",
+): AppPaths {
   return {
     root,
     config: path.join(root, "config"),

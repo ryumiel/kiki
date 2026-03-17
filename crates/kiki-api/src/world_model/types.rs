@@ -57,7 +57,9 @@ impl WorldModel {
         };
 
         let active_radio_is_intercom = match active_tx {
-            ActiveTx::Radio(idx) => self.comms.as_ref()
+            ActiveTx::Radio(idx) => self
+                .comms
+                .as_ref()
                 .and_then(|c| c.radios.get(idx))
                 .and_then(|r| r.intercom)
                 .unwrap_or(false),
@@ -328,8 +330,7 @@ mod tests {
             .recipients_on_active_freq
             .contains(&("Batumi Tower".to_string(), "ATC".to_string())));
         assert_ne!(
-            context.active_tx,
-            model.active_tx,
+            context.active_tx, model.active_tx,
             "validation context must read ActiveTx from watch receiver"
         );
     }
@@ -363,7 +364,10 @@ mod tests {
     fn test_validation_context_uses_v2() {
         let mut model = WorldModel::default();
 
-        let telemetry = F14Telemetry { weight_on_wheels: Some(true), ..Default::default() };
+        let telemetry = F14Telemetry {
+            weight_on_wheels: Some(true),
+            ..Default::default()
+        };
 
         model.update_from_telemetry(&telemetry);
 
@@ -374,7 +378,10 @@ mod tests {
             "validation_context should read weight_on_wheels from v2 snapshot"
         );
 
-        let telemetry_gear_up = F14Telemetry { weight_on_wheels: Some(false), ..Default::default() };
+        let telemetry_gear_up = F14Telemetry {
+            weight_on_wheels: Some(false),
+            ..Default::default()
+        };
 
         model.update_from_telemetry(&telemetry_gear_up);
 

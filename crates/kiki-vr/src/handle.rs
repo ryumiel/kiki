@@ -11,8 +11,8 @@ use std::time::Duration;
 use crate::vr_bridge::VrHealthStatus;
 use crate::vr_overlay::VrOverlay;
 use crate::vr_settings::VrSettings;
-use kiki_core::contracts::OverlayPayload;
 use kiki_core::context::FlightPhase;
+use kiki_core::contracts::OverlayPayload;
 
 #[derive(Debug)]
 pub enum VrCommand {
@@ -96,7 +96,10 @@ mod send_full_tests {
         let handle = VrOverlayHandle {
             tx,
             thread: None,
-            health: Arc::new(Mutex::new(VrHealthStatus { producer_alive: false, consumer_alive: false })),
+            health: Arc::new(Mutex::new(VrHealthStatus {
+                producer_alive: false,
+                consumer_alive: false,
+            })),
         };
 
         // Fill the channel
@@ -155,7 +158,10 @@ impl VrOverlayHandle {
     ///    - Calls vr_overlay.update(payload) for each received payload
     ///    - Calls vr_overlay.tick() every 250ms
     ///    - Exits gracefully when channel disconnects
-    pub fn new(settings: &VrSettings, phase_rx: Option<tokio::sync::watch::Receiver<FlightPhase>>) -> Self {
+    pub fn new(
+        settings: &VrSettings,
+        phase_rx: Option<tokio::sync::watch::Receiver<FlightPhase>>,
+    ) -> Self {
         let settings = settings.clone();
 
         // Bounded channel: 64 matches broadcast channel capacity;
@@ -232,7 +238,10 @@ impl VrOverlayHandle {
         self.health
             .lock()
             .map(|g| g.clone())
-            .unwrap_or(VrHealthStatus { producer_alive: false, consumer_alive: false })
+            .unwrap_or(VrHealthStatus {
+                producer_alive: false,
+                consumer_alive: false,
+            })
     }
 
     /// Send a VR command to the VrOverlay thread.
@@ -251,9 +260,7 @@ impl VrOverlayHandle {
                     );
                 }
                 mpsc::TrySendError::Disconnected(_) => {
-                    log::warn!(
-                        "[VrOverlay] Channel disconnected. VR overlay thread has exited."
-                    );
+                    log::warn!("[VrOverlay] Channel disconnected. VR overlay thread has exited.");
                 }
             }
         }

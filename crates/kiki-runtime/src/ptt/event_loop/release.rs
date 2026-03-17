@@ -3,10 +3,10 @@ use crate::ux_events::emit_recognition_ux_events;
 
 use super::super::feedback_event::{DispatchOutcomeKind, PttFeedbackEvent};
 
-use kiki_core::contracts::{CONTRACT_VERSION, OverlayPayload};
+use kiki_api::world_model::ActiveTx;
+use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
 use kiki_speech::ptt_dispatcher::PttDispatcher;
 use kiki_speech::RecognitionResult;
-use kiki_api::world_model::ActiveTx;
 
 use std::time::Instant;
 
@@ -104,7 +104,11 @@ pub(crate) async fn handle_released(
 
         let outcome = dispatcher.dispatch(&result, &radio_ctx).await;
         let t2 = release_start.elapsed();
-        log::info!("[{}] PTT dispatch outcome: {:?}", utc_timestamp_ms(), outcome);
+        log::info!(
+            "[{}] PTT dispatch outcome: {:?}",
+            utc_timestamp_ms(),
+            outcome
+        );
 
         emit_recognition_ux_events(ctx.event_sink.as_ref(), &result, &outcome, &radio_ctx);
 
@@ -171,11 +175,10 @@ pub(crate) async fn handle_released(
     }
 
     if let Some(session) = state.active_session.take() {
-        let payload = derive_end_event_payload(&session, ptt_end_ms, &ctx.audio_capture, total_release_ms);
-        ctx.event_sink.emit_ux_event(
-            "ptt-session",
-            serde_json::to_value(payload).unwrap(),
-        );
+        let payload =
+            derive_end_event_payload(&session, ptt_end_ms, &ctx.audio_capture, total_release_ms);
+        ctx.event_sink
+            .emit_ux_event("ptt-session", serde_json::to_value(payload).unwrap());
     }
 
     let previous_active_tx = *ctx.active_tx_tx.borrow();
@@ -204,9 +207,9 @@ pub(crate) async fn handle_released(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::press::handle_pressed;
     use super::super::test_support::{make_dispatcher, make_test_context, setup_comms_for_jester};
+    use super::*;
 
     #[tokio::test(flavor = "current_thread")]
     async fn release_without_prior_press_is_noop() {

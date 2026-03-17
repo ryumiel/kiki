@@ -250,17 +250,10 @@ pub const COMMS_INTENTS: [&str; 225] = [
     "COMMS.TANKER_STOP_REFUELING",
 ];
 
-pub const CHECKLIST_INTENTS: [&str; 4] = [
-    "CHK.STARTUP",
-    "CHK.TAKEOFF",
-    "CHK.LANDING",
-    "CHK.REFUEL",
-];
+pub const CHECKLIST_INTENTS: [&str; 4] =
+    ["CHK.STARTUP", "CHK.TAKEOFF", "CHK.LANDING", "CHK.REFUEL"];
 
-pub const SYSTEM_INTENTS: [&str; 2] = [
-    "SYS.RESET_SEAT_POSITION",
-    "SYS.TOGGLE_PERF_OVERLAY",
-];
+pub const SYSTEM_INTENTS: [&str; 2] = ["SYS.RESET_SEAT_POSITION", "SYS.TOGGLE_PERF_OVERLAY"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

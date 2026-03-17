@@ -18,7 +18,10 @@ const verbose = process.argv.includes("--verbose");
 const EXTERNAL_PORTS = new Map([
   [7778, "DCS-BIOS TCP server port (BIOSConfig.lua default)"],
   [9222, "Chrome DevTools Protocol (CDP) — used by Playwright E2E tests"],
-  [33334, "VAICOM internal DCS-side port (RadioCommandDialogsPanel forwarding)"],
+  [
+    33334,
+    "VAICOM internal DCS-side port (RadioCommandDialogsPanel forwarding)",
+  ],
 ]);
 
 // ── Port extraction from source ──────────────────────────────────────────────
@@ -44,19 +47,40 @@ function extractPorts() {
 
   // Rust sources
   extract("crates/kiki-api/src/server.rs", [
-    { re: /const\s+HTTP_SERVER_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "HTTP_SERVER_PORT" },
+    {
+      re: /const\s+HTTP_SERVER_PORT\s*:\s*u16\s*=\s*(\d+)/,
+      name: "HTTP_SERVER_PORT",
+    },
   ]);
   extract("crates/kiki-runtime/src/runtime/mod.rs", [
-    { re: /const\s+WS_SERVER_PORT(?:_DEFAULT)?\s*:\s*u16\s*=\s*(\d+)/, name: "WS_SERVER_PORT" },
-    { re: /const\s+DCS_BIOS_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "DCS_BIOS_PORT" },
+    {
+      re: /const\s+WS_SERVER_PORT(?:_DEFAULT)?\s*:\s*u16\s*=\s*(\d+)/,
+      name: "WS_SERVER_PORT",
+    },
+    {
+      re: /const\s+DCS_BIOS_PORT\s*:\s*u16\s*=\s*(\d+)/,
+      name: "DCS_BIOS_PORT",
+    },
   ]);
   extract("crates/kiki-dcs/src/dcs_lua/mod.rs", [
-    { re: /const\s+DCS_LUA_DEFAULT_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "DCS_LUA_DEFAULT_PORT" },
+    {
+      re: /const\s+DCS_LUA_DEFAULT_PORT\s*:\s*u16\s*=\s*(\d+)/,
+      name: "DCS_LUA_DEFAULT_PORT",
+    },
   ]);
   extract("crates/kiki-dcs/src/vaicom/mod.rs", [
-    { re: /const\s+VAICOM_DEFAULT_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "VAICOM_DEFAULT_PORT" },
-    { re: /const\s+VAICOM_STATE_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "VAICOM_STATE_PORT" },
-    { re: /const\s+VAICOM_EVENTS_PORT\s*:\s*u16\s*=\s*(\d+)/, name: "VAICOM_EVENTS_PORT" },
+    {
+      re: /const\s+VAICOM_DEFAULT_PORT\s*:\s*u16\s*=\s*(\d+)/,
+      name: "VAICOM_DEFAULT_PORT",
+    },
+    {
+      re: /const\s+VAICOM_STATE_PORT\s*:\s*u16\s*=\s*(\d+)/,
+      name: "VAICOM_STATE_PORT",
+    },
+    {
+      re: /const\s+VAICOM_EVENTS_PORT\s*:\s*u16\s*=\s*(\d+)/,
+      name: "VAICOM_EVENTS_PORT",
+    },
   ]);
 
   // TypeScript source
@@ -191,7 +215,9 @@ function main() {
   // Extra files passed as CLI args (for testing)
   const extraArgs = process.argv.slice(2).filter((a) => !a.startsWith("--"));
   for (const extra of extraArgs) {
-    const abs = path.isAbsolute(extra) ? extra : path.join(process.cwd(), extra);
+    const abs = path.isAbsolute(extra)
+      ? extra
+      : path.join(process.cwd(), extra);
     if (fs.existsSync(abs) && abs.endsWith(".md")) {
       mdFiles.push(abs);
     } else if (fs.existsSync(abs)) {
@@ -220,7 +246,9 @@ function main() {
         }
       } else if (verbose) {
         const def = portDefs.find((d) => d.port === ref.port);
-        const label = def ? def.name : EXTERNAL_PORTS.get(ref.port) || "allowlisted";
+        const label = def
+          ? def.name
+          : EXTERNAL_PORTS.get(ref.port) || "allowlisted";
         console.log(`  ✅ ${rel}:${ref.line} — port ${ref.port} (${label})`);
       }
     }
@@ -228,14 +256,18 @@ function main() {
 
   console.log();
   if (errors > 0) {
-    console.log(`❌ ${errors} unknown port reference(s) found in documentation.`);
+    console.log(
+      `❌ ${errors} unknown port reference(s) found in documentation.`,
+    );
     process.exit(1);
   } else {
     console.log(
-      `✅ All ${totalRefs} port references across ${uniqueFiles.length} files match known source constants.`
+      `✅ All ${totalRefs} port references across ${uniqueFiles.length} files match known source constants.`,
     );
     if (verbose) {
-      console.log(`   Known ports: ${[...knownPorts].sort((a, b) => a - b).join(", ")}`);
+      console.log(
+        `   Known ports: ${[...knownPorts].sort((a, b) => a - b).join(", ")}`,
+      );
     }
     process.exit(0);
   }

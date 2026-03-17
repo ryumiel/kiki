@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { useWorldStore } from '../../stores/worldStore';
+import type React from "react";
+import { useEffect, useRef, useState } from "react";
+import { useWorldStore } from "../../stores/worldStore";
 
 export type ViewTab =
   | "dashboard"
@@ -27,7 +28,11 @@ interface SidebarButton {
 }
 
 const PRE_FLIGHT: SidebarButton[] = [
-  { tab: "launch-readiness", label: "Launch Readiness", shortcutLabel: "Ctrl+H" },
+  {
+    tab: "launch-readiness",
+    label: "Launch Readiness",
+    shortcutLabel: "Ctrl+H",
+  },
   { tab: "system-health", label: "System Health" },
   { tab: "settings", label: "Settings" },
 ];
@@ -37,7 +42,11 @@ const IN_FLIGHT: SidebarButton[] = [
   { tab: "voice-hud", label: "Voice HUD" },
   { tab: "radio-panel", label: "Radio Panel" },
   { tab: "callability", label: "What Can I Say?", shortcutLabel: "Ctrl+K" },
-  { tab: "session-timeline", label: "Session Timeline", shortcutLabel: "Ctrl+T" },
+  {
+    tab: "session-timeline",
+    label: "Session Timeline",
+    shortcutLabel: "Ctrl+T",
+  },
 ];
 
 const MONITOR_DEBUG: SidebarButton[] = [
@@ -60,7 +69,10 @@ const ALL_TABS_ORDERED: ViewTab[] = [
   "action-feedback",
 ];
 
-export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => {
+export const Sidebar: React.FC<SidebarProps> = ({
+  activeTab,
+  setActiveTab,
+}) => {
   const [monitorCollapsed, setMonitorCollapsed] = useState(false);
   const hasAutoCollapsed = useRef(false);
   const coreState = useWorldStore((s) => s.coreState);
@@ -85,19 +97,34 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
       if (!e.ctrlKey) return;
 
       // Semantic shortcuts
-      if (e.key === 'h' || e.key === 'H') { e.preventDefault(); setActiveTab("launch-readiness"); return; }
-      if (e.key === 't' || e.key === 'T') { e.preventDefault(); setActiveTab("session-timeline"); return; }
-      if (e.key === 'k' || e.key === 'K') { e.preventDefault(); setActiveTab("callability"); return; }
+      if (e.key === "h" || e.key === "H") {
+        e.preventDefault();
+        setActiveTab("launch-readiness");
+        return;
+      }
+      if (e.key === "t" || e.key === "T") {
+        e.preventDefault();
+        setActiveTab("session-timeline");
+        return;
+      }
+      if (e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        setActiveTab("callability");
+        return;
+      }
 
       // Positional shortcuts Ctrl+1-9
       const num = parseInt(e.key, 10);
       if (num >= 1 && num <= 9) {
         const tab = ALL_TABS_ORDERED[num - 1];
-        if (tab) { e.preventDefault(); setActiveTab(tab); }
+        if (tab) {
+          e.preventDefault();
+          setActiveTab(tab);
+        }
       }
     };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
   }, [setActiveTab]);
 
   const renderButton = (btn: SidebarButton) => (
@@ -105,7 +132,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
       key={btn.tab}
       className={activeTab === btn.tab ? "active" : ""}
       onClick={() => setActiveTab(btn.tab)}
-      title={btn.shortcutLabel ? `${btn.label} (${btn.shortcutLabel})` : btn.label}
+      title={
+        btn.shortcutLabel ? `${btn.label} (${btn.shortcutLabel})` : btn.label
+      }
     >
       {btn.label}
     </button>
@@ -125,10 +154,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
         role="button"
         aria-expanded={!monitorCollapsed}
         tabIndex={0}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setMonitorCollapsed((v) => !v); } }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setMonitorCollapsed((v) => !v);
+          }
+        }}
       >
         Monitor &amp; Debug
-        <span className="sidebar-chevron" aria-hidden="true">&#9660;</span>
+        <span className="sidebar-chevron" aria-hidden="true">
+          &#9660;
+        </span>
       </div>
       {!monitorCollapsed && MONITOR_DEBUG.map(renderButton)}
     </nav>

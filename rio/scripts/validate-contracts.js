@@ -6,7 +6,8 @@ const rootDir = path.resolve(__dirname, "../..");
 const contractsDir = path.join(rootDir, "contracts");
 const fixturesDir = path.join(contractsDir, "fixtures");
 
-const loadJson = (file) => JSON.parse(fs.readFileSync(path.join(contractsDir, file), "utf8"));
+const loadJson = (file) =>
+  JSON.parse(fs.readFileSync(path.join(contractsDir, file), "utf8"));
 
 const ajv = new Ajv2020({ allErrors: true });
 
@@ -16,7 +17,9 @@ const validateFile = (schemaFile, dataFile) => {
   const validate = ajv.compile(schema);
 
   if (!validate(data)) {
-    const errors = validate.errors?.map((error) => `${error.instancePath} ${error.message}`).join("\n");
+    const errors = validate.errors
+      ?.map((error) => `${error.instancePath} ${error.message}`)
+      .join("\n");
     throw new Error(`Validation failed for ${dataFile}:\n${errors}`);
   }
 };
@@ -36,7 +39,9 @@ const decodeBinaryHeader = (buf) => {
 };
 
 const validateBinaryFixtures = () => {
-  const manifest = JSON.parse(fs.readFileSync(path.join(fixturesDir, "manifest.json"), "utf8"));
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(fixturesDir, "manifest.json"), "utf8"),
+  );
   let count = 0;
 
   for (const fixture of manifest.fixtures) {
@@ -47,22 +52,22 @@ const validateBinaryFixtures = () => {
 
     if (decoded.msgType !== exp.msgType) {
       throw new Error(
-        `${fixture.file}: msgType mismatch — expected ${exp.msgType}, got ${decoded.msgType}`
+        `${fixture.file}: msgType mismatch — expected ${exp.msgType}, got ${decoded.msgType}`,
       );
     }
     if (decoded.sampleRate !== exp.sampleRate) {
       throw new Error(
-        `${fixture.file}: sampleRate mismatch — expected ${exp.sampleRate}, got ${decoded.sampleRate}`
+        `${fixture.file}: sampleRate mismatch — expected ${exp.sampleRate}, got ${decoded.sampleRate}`,
       );
     }
     if (decoded.isFinal !== exp.isFinal) {
       throw new Error(
-        `${fixture.file}: isFinal mismatch — expected ${exp.isFinal}, got ${decoded.isFinal}`
+        `${fixture.file}: isFinal mismatch — expected ${exp.isFinal}, got ${decoded.isFinal}`,
       );
     }
     if (decoded.payloadLength !== exp.payloadLength) {
       throw new Error(
-        `${fixture.file}: payloadLength mismatch — expected ${exp.payloadLength}, got ${decoded.payloadLength}`
+        `${fixture.file}: payloadLength mismatch — expected ${exp.payloadLength}, got ${decoded.payloadLength}`,
       );
     }
 

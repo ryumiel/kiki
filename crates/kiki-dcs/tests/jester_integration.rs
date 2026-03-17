@@ -1,8 +1,6 @@
 //! Integration tests for Jester command execution.
 
-use kiki_dcs::vaicom::jester::{
-    build_command_actions, CommandType, IntentMatcher, JesterCommand,
-};
+use kiki_dcs::vaicom::jester::{build_command_actions, CommandType, IntentMatcher, JesterCommand};
 
 #[test]
 fn test_all_commands_are_verified() {
@@ -81,9 +79,11 @@ fn test_menu_sequences_have_correct_structure() {
         match cmd.command_type() {
             CommandType::MenuSequence(ref seq) => {
                 assert_eq!(
-                    seq.as_slice(), expected_seq,
+                    seq.as_slice(),
+                    expected_seq,
                     "Command {:?} should have sequence {:?}",
-                    cmd, expected_seq
+                    cmd,
+                    expected_seq
                 );
             }
             _ => panic!("Command {:?} should be MenuSequence", cmd),

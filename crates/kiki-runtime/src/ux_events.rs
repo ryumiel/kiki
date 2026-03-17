@@ -117,11 +117,17 @@ pub struct PttSessionEndPayload {
     pub dropped_16k_chunks: Option<u32>,
     /// Monotonic milliseconds from PTT release to dispatch+UX completion.
     /// Measures pilot-perceived delay (excludes speaking time while PTT held).
-    #[serde(rename = "releaseToCompletionMs", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "releaseToCompletionMs",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub release_to_completion_ms: Option<u64>,
     /// True when `release_to_completion_ms` exceeds the latency budget
     /// (`LATENCY_BUDGET_MS` = 200 ms).
-    #[serde(rename = "latencyBudgetExceeded", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "latencyBudgetExceeded",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub latency_budget_exceeded: Option<bool>,
 }
 
@@ -476,7 +482,8 @@ pub fn emit_recognition_ux_events(
                     &raw_transcript,
                     &recipient_class,
                     Some(intent_id.clone()),
-                )).unwrap(),
+                ))
+                .unwrap(),
             );
             sink.emit_ux_event(
                 "ux-event",
@@ -487,7 +494,10 @@ pub fn emit_recognition_ux_events(
                 serde_json::to_value(ToolCompletedPayload::new(&trace_id, intent_id)).unwrap(),
             );
         }
-        DispatchOutcome::Blocked { intent_id, blocked_reason } => {
+        DispatchOutcome::Blocked {
+            intent_id,
+            blocked_reason,
+        } => {
             let trace_id = session_id.clone();
             sink.emit_ux_event(
                 "ux-event",
@@ -496,7 +506,8 @@ pub fn emit_recognition_ux_events(
                     &raw_transcript,
                     &recipient_class,
                     Some(intent_id.clone()),
-                )).unwrap(),
+                ))
+                .unwrap(),
             );
             sink.emit_ux_event(
                 "ux-event",
@@ -504,13 +515,23 @@ pub fn emit_recognition_ux_events(
             );
             sink.emit_ux_event(
                 "ux-event",
-                serde_json::to_value(ToolBlockedPayload::new(&trace_id, intent_id, blocked_reason)).unwrap(),
+                serde_json::to_value(ToolBlockedPayload::new(
+                    &trace_id,
+                    intent_id,
+                    blocked_reason,
+                ))
+                .unwrap(),
             );
         }
         DispatchOutcome::NoMatch => {
             sink.emit_ux_event(
                 "ux-event",
-                serde_json::to_value(FallbackEngagedPayload::new(&session_id, &recipient_class, "no_match")).unwrap(),
+                serde_json::to_value(FallbackEngagedPayload::new(
+                    &session_id,
+                    &recipient_class,
+                    "no_match",
+                ))
+                .unwrap(),
             );
         }
         DispatchOutcome::AmbiguousRecipient { candidates } => {
@@ -520,13 +541,19 @@ pub fn emit_recognition_ux_events(
                     &session_id,
                     &recipient_class,
                     candidates.clone(),
-                )).unwrap(),
+                ))
+                .unwrap(),
             );
         }
         DispatchOutcome::Error(msg) => {
             sink.emit_ux_event(
                 "ux-event",
-                serde_json::to_value(FallbackEngagedPayload::new(&session_id, &recipient_class, msg.as_str())).unwrap(),
+                serde_json::to_value(FallbackEngagedPayload::new(
+                    &session_id,
+                    &recipient_class,
+                    msg.as_str(),
+                ))
+                .unwrap(),
             );
         }
     }
@@ -634,8 +661,7 @@ mod tests {
     #[test]
     fn audio_backpressure_payload_schema_fields() {
         let p = AudioBackpressurePayload::new("sess-1", 10, 8, 50, 40);
-        let json = serde_json::to_value(&p)
-            .expect("AudioBackpressurePayload must serialize");
+        let json = serde_json::to_value(&p).expect("AudioBackpressurePayload must serialize");
         assert_eq!(json["kind"], "audio_backpressure");
         assert!(json["observedAt"].is_string());
         assert_eq!(json["sessionId"], "sess-1");
@@ -666,8 +692,8 @@ mod tests {
 
     #[test]
     fn ptt_session_end_serialization_with_latency() {
-        let p = PttSessionEndPayload::new("sess-7", "TX1", 9999, false, None, None)
-            .with_latency(150);
+        let p =
+            PttSessionEndPayload::new("sess-7", "TX1", 9999, false, None, None).with_latency(150);
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["releaseToCompletionMs"], 150);
         assert_eq!(v["latencyBudgetExceeded"], false); // 150 < 200
@@ -675,8 +701,8 @@ mod tests {
 
     #[test]
     fn ptt_session_end_budget_exceeded() {
-        let p = PttSessionEndPayload::new("sess-8", "TX1", 9999, false, None, None)
-            .with_latency(350);
+        let p =
+            PttSessionEndPayload::new("sess-8", "TX1", 9999, false, None, None).with_latency(350);
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["releaseToCompletionMs"], 350);
         assert_eq!(v["latencyBudgetExceeded"], true); // 350 > 200
@@ -692,9 +718,9 @@ mod tests {
 
     #[test]
     fn emit_ambiguous_recipient_emits_correct_event() {
+        use kiki_api::world_model::RadioContext;
         use kiki_speech::ptt_dispatcher::DispatchOutcome;
         use kiki_speech::RecognitionResult;
-        use kiki_api::world_model::RadioContext;
 
         let sink = CollectingEventSink::new();
         let result = RecognitionResult::Fallback;
@@ -751,7 +777,9 @@ mod tests {
         assert!(json["observedAt"].is_string());
         assert_eq!(json["sessionId"], "sess-10");
         assert_eq!(json["recipientClass"], "Tanker");
-        let candidates = json["candidates"].as_array().expect("candidates must be array");
+        let candidates = json["candidates"]
+            .as_array()
+            .expect("candidates must be array");
         assert_eq!(candidates.len(), 2);
         assert_eq!(candidates[0], "Arco 1-1");
         assert_eq!(candidates[1], "Arco 1-2");

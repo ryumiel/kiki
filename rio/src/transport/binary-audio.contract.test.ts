@@ -1,13 +1,13 @@
-import { describe, it, expect } from "vitest";
+import Ajv2020 from "ajv/dist/2020";
 import { readFileSync } from "fs";
 import { join } from "path";
-import Ajv2020 from "ajv/dist/2020";
+import { describe, expect, it } from "vitest";
+import type { FallbackAudioMessage } from "./audio-ws";
 import {
-  encodeBinaryAudioFrame,
   decodeBinaryAudioFrame,
+  encodeBinaryAudioFrame,
   MSG_TYPE_AUDIO_CAPTURE,
 } from "./binary-audio";
-import type { FallbackAudioMessage } from "./audio-ws";
 
 // Fixtures live at contracts/fixtures/ relative to workspace root.
 // __dirname = agent-service/src/transport/ → go up 3 levels to reach workspace root,
@@ -35,7 +35,7 @@ interface Manifest {
 }
 
 const manifest: Manifest = JSON.parse(
-  readFileSync(join(fixturesDir, "manifest.json"), "utf8")
+  readFileSync(join(fixturesDir, "manifest.json"), "utf8"),
 );
 
 describe("Binary Audio Wire Contract Tests", () => {
@@ -67,7 +67,9 @@ describe("Binary Audio Wire Contract Tests", () => {
 
         // Verify sample values
         for (let i = 0; i < fixture.expected.samples.length; i++) {
-          expect(frame!.payload.readInt16LE(i * 2)).toBe(fixture.expected.samples[i]);
+          expect(frame!.payload.readInt16LE(i * 2)).toBe(
+            fixture.expected.samples[i],
+          );
         }
       });
     }
@@ -85,7 +87,7 @@ describe("Binary Audio Wire Contract Tests", () => {
           frame!.msgType,
           frame!.sampleRate,
           frame!.isFinal,
-          frame!.payload
+          frame!.payload,
         );
 
         expect(Buffer.compare(reEncoded, committed)).toBe(0);
@@ -106,7 +108,7 @@ describe("Binary Audio Wire Contract Tests", () => {
 
     expect(frame!.payload.readInt16LE(0)).toBe(-32768); // i16::MIN
     expect(frame!.payload.readInt16LE(2)).toBe(0);
-    expect(frame!.payload.readInt16LE(4)).toBe(32767);  // i16::MAX
+    expect(frame!.payload.readInt16LE(4)).toBe(32767); // i16::MAX
     expect(frame!.payload.readInt16LE(6)).toBe(42);
   });
 
@@ -133,7 +135,9 @@ describe("Binary Audio Wire Contract Tests", () => {
   });
 
   it("single sample frame decodes correctly", () => {
-    const bytes = readFileSync(join(fixturesDir, "data-frame-single-sample.bin"));
+    const bytes = readFileSync(
+      join(fixturesDir, "data-frame-single-sample.bin"),
+    );
     const frame = decodeBinaryAudioFrame(bytes);
 
     expect(frame).not.toBeNull();
@@ -149,7 +153,9 @@ describe("Binary Audio Wire Contract Tests", () => {
     const metadataPath = join(fixturesDir, "fallback-metadata.json");
     const schemaPath = join(contractsDir, "fallback-audio.schema.json");
 
-    const metadata: FallbackAudioMessage = JSON.parse(readFileSync(metadataPath, "utf8"));
+    const metadata: FallbackAudioMessage = JSON.parse(
+      readFileSync(metadataPath, "utf8"),
+    );
     const schema = JSON.parse(readFileSync(schemaPath, "utf8"));
 
     const ajv = new Ajv2020({ allErrors: true });
@@ -160,7 +166,9 @@ describe("Binary Audio Wire Contract Tests", () => {
       const errors = validate.errors
         ?.map((e) => `${e.instancePath} ${e.message}`)
         .join("\n");
-      throw new Error(`fallback-metadata.json failed schema validation:\n${errors}`);
+      throw new Error(
+        `fallback-metadata.json failed schema validation:\n${errors}`,
+      );
     }
 
     expect(metadata.type).toBe("fallback_audio");

@@ -6,9 +6,9 @@ use std::collections::HashMap;
 
 use strsim::normalized_levenshtein;
 
-use kiki_core::frequency::normalize_freq_to_mhz;
 use crate::vaicom::chunks::Recipient;
 use crate::vaicom::state::VaicomState;
+use kiki_core::frequency::normalize_freq_to_mhz;
 
 /// Registry for looking up recipients by callsign with exact and fuzzy matching.
 #[derive(Debug, Clone, Default)]

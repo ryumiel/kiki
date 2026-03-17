@@ -5,10 +5,7 @@
     {
       "id": "COMMS.FLIGHT_30LEFTGO",
       "description": "30leftgo",
-      "phrases": [
-        "check left",
-        "thirty left go"
-      ],
+      "phrases": ["check left", "thirty left go"],
       "vaicom_slug": "wMsgLeaderTacTurnLeft30",
       "vaicom_message_key": "wMsgLeaderTacTurnLeft30",
       "vaicom_message_id": 4073
@@ -16,10 +13,7 @@
     {
       "id": "COMMS.FLIGHT_30RIGHTGO",
       "description": "30rightgo",
-      "phrases": [
-        "check right",
-        "thirty right go"
-      ],
+      "phrases": ["check right", "thirty right go"],
       "vaicom_slug": "wMsgLeaderTacTurnRight30",
       "vaicom_message_key": "wMsgLeaderTacTurnRight30",
       "vaicom_message_id": 4074
@@ -27,9 +21,7 @@
     {
       "id": "COMMS.FLIGHT_45LEFTGO",
       "description": "45leftgo",
-      "phrases": [
-        "forty fife left go"
-      ],
+      "phrases": ["forty fife left go"],
       "vaicom_slug": "wMsgLeaderTacTurnLeft45",
       "vaicom_message_key": "wMsgLeaderTacTurnLeft45",
       "vaicom_message_id": 4075
@@ -37,9 +29,7 @@
     {
       "id": "COMMS.FLIGHT_45RIGHTGO",
       "description": "45rightgo",
-      "phrases": [
-        "forty fife right go"
-      ],
+      "phrases": ["forty fife right go"],
       "vaicom_slug": "wMsgLeaderTacTurnRight45",
       "vaicom_message_key": "wMsgLeaderTacTurnRight45",
       "vaicom_message_id": 4076
@@ -47,9 +37,7 @@
     {
       "id": "COMMS.FLIGHT_60LEFTGO",
       "description": "60leftgo",
-      "phrases": [
-        "sixty left go"
-      ],
+      "phrases": ["sixty left go"],
       "vaicom_slug": "wMsgLeaderTacTurnLeft60",
       "vaicom_message_key": "wMsgLeaderTacTurnLeft60",
       "vaicom_message_id": 4077
@@ -57,9 +45,7 @@
     {
       "id": "COMMS.FLIGHT_60RIGHTGO",
       "description": "60rightgo",
-      "phrases": [
-        "sixty right go"
-      ],
+      "phrases": ["sixty right go"],
       "vaicom_slug": "wMsgLeaderTacTurnRight60",
       "vaicom_message_key": "wMsgLeaderTacTurnRight60",
       "vaicom_message_id": 4078
@@ -67,10 +53,7 @@
     {
       "id": "COMMS.FLIGHT_90LEFTGO",
       "description": "90leftgo",
-      "phrases": [
-        "ninety left go",
-        "tac left"
-      ],
+      "phrases": ["ninety left go", "tac left"],
       "vaicom_slug": "wMsgLeaderTacTurnLeft90",
       "vaicom_message_key": "wMsgLeaderTacTurnLeft90",
       "vaicom_message_id": 4079
@@ -78,10 +61,7 @@
     {
       "id": "COMMS.FLIGHT_90RIGHTGO",
       "description": "90rightgo",
-      "phrases": [
-        "ninety right go",
-        "tac right"
-      ],
+      "phrases": ["ninety right go", "tac right"],
       "vaicom_slug": "wMsgLeaderTacTurnRight90",
       "vaicom_message_key": "wMsgLeaderTacTurnRight90",
       "vaicom_message_id": 4080
@@ -89,9 +69,7 @@
     {
       "id": "COMMS.FLIGHT_ANCHOR_AT_POINT",
       "description": "Anchor at Point",
-      "phrases": [
-        "reference point"
-      ],
+      "phrases": ["reference point"],
       "vaicom_slug": "wMsgLeaderFlyAndOrbitAtPoint",
       "vaicom_message_key": "wMsgLeaderFlyAndOrbitAtPoint",
       "vaicom_message_id": 4036
@@ -99,9 +77,7 @@
     {
       "id": "COMMS.FLIGHT_ANCHOR_AT_SPI",
       "description": "Anchor at SPI",
-      "phrases": [
-        "reference my spree"
-      ],
+      "phrases": ["reference my spree"],
       "vaicom_slug": "wMsgLeaderFlyAndOrbitAtSPI",
       "vaicom_message_key": "wMsgLeaderFlyAndOrbitAtSPI",
       "vaicom_message_id": 4035
@@ -109,9 +85,7 @@
     {
       "id": "COMMS.FLIGHT_ANCHOR_AT_STEERPOINT",
       "description": "Anchor at Steerpoint",
-      "phrases": [
-        "reference my steer point"
-      ],
+      "phrases": ["reference my steer point"],
       "vaicom_slug": "wMsgLeaderFlyAndOrbitAtSteerPoint",
       "vaicom_message_key": "wMsgLeaderFlyAndOrbitAtSteerPoint",
       "vaicom_message_id": 4034
@@ -119,10 +93,7 @@
     {
       "id": "COMMS.FLIGHT_ANCHOR_HERE",
       "description": "Anchor Here",
-      "phrases": [
-        "anchor here",
-        "hold position"
-      ],
+      "phrases": ["anchor here", "hold position"],
       "vaicom_slug": "wMsgLeaderAnchorHere",
       "vaicom_message_key": "wMsgLeaderAnchorHere",
       "vaicom_message_id": 4033
@@ -130,9 +101,7 @@
     {
       "id": "COMMS.FLIGHT_BREAK_HIGH",
       "description": "Break High",
-      "phrases": [
-        "break high"
-      ],
+      "phrases": ["break high"],
       "vaicom_slug": "wMsgLeaderBreakHigh",
       "vaicom_message_key": "wMsgLeaderBreakHigh",
       "vaicom_message_id": 4028
@@ -140,9 +109,7 @@
     {
       "id": "COMMS.FLIGHT_BREAK_LEFT",
       "description": "Break Left",
-      "phrases": [
-        "break left"
-      ],
+      "phrases": ["break left"],
       "vaicom_slug": "wMsgLeaderBreakLeft",
       "vaicom_message_key": "wMsgLeaderBreakLeft",
       "vaicom_message_id": 4027
@@ -150,9 +117,7 @@
     {
       "id": "COMMS.FLIGHT_BREAK_LOW",
       "description": "Break Low",
-      "phrases": [
-        "break low"
-      ],
+      "phrases": ["break low"],
       "vaicom_slug": "wMsgLeaderBreakLow",
       "vaicom_message_key": "wMsgLeaderBreakLow",
       "vaicom_message_id": 4029
@@ -160,9 +125,7 @@
     {
       "id": "COMMS.FLIGHT_BREAK_RIGHT",
       "description": "Break Right",
-      "phrases": [
-        "break right"
-      ],
+      "phrases": ["break right"],
       "vaicom_slug": "wMsgLeaderBreakRight",
       "vaicom_message_key": "wMsgLeaderBreakRight",
       "vaicom_message_id": 4026
@@ -170,10 +133,7 @@
     {
       "id": "COMMS.FLIGHT_CLEAR_LEFT",
       "description": "Clear Left",
-      "phrases": [
-        "clear left",
-        "clear port"
-      ],
+      "phrases": ["clear left", "clear port"],
       "vaicom_slug": "wMsgLeaderClearLeft",
       "vaicom_message_key": "wMsgLeaderClearLeft",
       "vaicom_message_id": 4031
@@ -181,10 +141,7 @@
     {
       "id": "COMMS.FLIGHT_CLEAR_RIGHT",
       "description": "Clear Right",
-      "phrases": [
-        "clear right",
-        "clear starboard"
-      ],
+      "phrases": ["clear right", "clear starboard"],
       "vaicom_slug": "wMsgLeaderClearRight",
       "vaicom_message_key": "wMsgLeaderClearRight",
       "vaicom_message_id": 4030
@@ -192,9 +149,7 @@
     {
       "id": "COMMS.FLIGHT_CLOSEUP",
       "description": "CloseUp",
-      "phrases": [
-        "close up go"
-      ],
+      "phrases": ["close up go"],
       "vaicom_slug": "wMsgLeaderCloseUp",
       "vaicom_message_key": "wMsgLeaderCloseUp",
       "vaicom_message_id": 4094
@@ -215,9 +170,7 @@
     {
       "id": "COMMS.FLIGHT_CLOSE_GROUP_FORMATION",
       "description": "Close Group Formation",
-      "phrases": [
-        "close group"
-      ],
+      "phrases": ["close group"],
       "vaicom_slug": "wMsgLeaderCloseGroupFormation",
       "vaicom_message_key": "wMsgLeaderCloseGroupFormation",
       "vaicom_message_id": 4062
@@ -225,9 +178,7 @@
     {
       "id": "COMMS.FLIGHT_COMPLETE_AND_REJOIN",
       "description": "Complete and Rejoin",
-      "phrases": [
-        "complete and rejoin"
-      ],
+      "phrases": ["complete and rejoin"],
       "vaicom_slug": "wMsgLeaderFulfilTheTaskAndJoinUp",
       "vaicom_message_key": "wMsgLeaderFulfilTheTaskAndJoinUp",
       "vaicom_message_id": 4016
@@ -235,9 +186,7 @@
     {
       "id": "COMMS.FLIGHT_COMPLETE_AND_RTB",
       "description": "Complete and RTB",
-      "phrases": [
-        "complete and r t b"
-      ],
+      "phrases": ["complete and r t b"],
       "vaicom_slug": "wMsgLeaderFulfilTheTaskAndReturnToBase",
       "vaicom_message_key": "wMsgLeaderFulfilTheTaskAndReturnToBase",
       "vaicom_message_id": 4017
@@ -245,9 +194,7 @@
     {
       "id": "COMMS.FLIGHT_COVER_ME",
       "description": "Cover Me",
-      "phrases": [
-        "cover me"
-      ],
+      "phrases": ["cover me"],
       "vaicom_slug": "wMsgLeaderCoverMe",
       "vaicom_message_key": "wMsgLeaderCoverMe",
       "vaicom_message_id": 4020
@@ -255,9 +202,7 @@
     {
       "id": "COMMS.FLIGHT_DATALINK_TARGETS_BY_TYPE",
       "description": "Datalink Targets by Type",
-      "phrases": [
-        "data link targets by type"
-      ],
+      "phrases": ["data link targets by type"],
       "vaicom_slug": "wMsgLeaderEngageDlinkTargetsByType",
       "vaicom_message_key": "wMsgLeaderEngageDlinkTargetsByType",
       "vaicom_message_id": 4015
@@ -265,9 +210,7 @@
     {
       "id": "COMMS.FLIGHT_DATALINK_TARGET_BY_TYPE",
       "description": "Datalink Target by Type",
-      "phrases": [
-        "data link target by type"
-      ],
+      "phrases": ["data link target by type"],
       "vaicom_slug": "wMsgLeaderEngageDlinkTargetByType",
       "vaicom_message_key": "wMsgLeaderEngageDlinkTargetByType",
       "vaicom_message_id": 4014
@@ -275,10 +218,7 @@
     {
       "id": "COMMS.FLIGHT_ECM_OFF",
       "description": "ECM Off",
-      "phrases": [
-        "ecm off",
-        "music off"
-      ],
+      "phrases": ["ecm off", "music off"],
       "vaicom_slug": "wMsgLeaderDisturberOff",
       "vaicom_message_key": "wMsgLeaderDisturberOff",
       "vaicom_message_id": 4046
@@ -286,10 +226,7 @@
     {
       "id": "COMMS.FLIGHT_ECM_ON",
       "description": "ECM On",
-      "phrases": [
-        "ecm on",
-        "music on"
-      ],
+      "phrases": ["ecm on", "music on"],
       "vaicom_slug": "wMsgLeaderDisturberOn",
       "vaicom_message_key": "wMsgLeaderDisturberOn",
       "vaicom_message_id": 4045
@@ -297,13 +234,7 @@
     {
       "id": "COMMS.FLIGHT_ENGAGE_AIR_DEFENSES",
       "description": "Engage Air Defenses",
-      "phrases": [
-        "aaa",
-        "air defense",
-        "air defenses",
-        "sam",
-        "sams"
-      ],
+      "phrases": ["aaa", "air defense", "air defenses", "sam", "sams"],
       "vaicom_slug": "wMsgLeaderEngageAirDefenses",
       "vaicom_message_key": "wMsgLeaderEngageAirDefenses",
       "vaicom_message_id": 4008
@@ -311,13 +242,7 @@
     {
       "id": "COMMS.FLIGHT_ENGAGE_ARMOR",
       "description": "Engage Armor",
-      "phrases": [
-        "armor",
-        "column",
-        "movers",
-        "tanks",
-        "engage armor"
-      ],
+      "phrases": ["armor", "column", "movers", "tanks", "engage armor"],
       "vaicom_slug": "wMsgLeaderEngageArmor",
       "vaicom_message_key": "wMsgLeaderEngageArmor",
       "vaicom_message_id": 4006
@@ -325,10 +250,7 @@
     {
       "id": "COMMS.FLIGHT_ENGAGE_ARTILLERY",
       "description": "Engage Artillery",
-      "phrases": [
-        "artillery",
-        "engage artillery"
-      ],
+      "phrases": ["artillery", "engage artillery"],
       "vaicom_slug": "wMsgLeaderEngageArtillery",
       "vaicom_message_key": "wMsgLeaderEngageArtillery",
       "vaicom_message_id": 4007
@@ -354,9 +276,7 @@
     {
       "id": "COMMS.FLIGHT_ENGAGE_DATALINK_TARGET",
       "description": "Engage Datalink Target",
-      "phrases": [
-        "data link target"
-      ],
+      "phrases": ["data link target"],
       "vaicom_slug": "wMsgLeaderEngageDlinkTarget",
       "vaicom_message_key": "wMsgLeaderEngageDlinkTarget",
       "vaicom_message_id": 4012
@@ -364,9 +284,7 @@
     {
       "id": "COMMS.FLIGHT_ENGAGE_DATALINK_TARGETS",
       "description": "Engage Datalink Targets",
-      "phrases": [
-        "data link targets"
-      ],
+      "phrases": ["data link targets"],
       "vaicom_slug": "wMsgLeaderEngageDlinkTargets",
       "vaicom_message_key": "wMsgLeaderEngageDlinkTargets",
       "vaicom_message_id": 4013
@@ -374,11 +292,7 @@
     {
       "id": "COMMS.FLIGHT_ENGAGE_GROUND_TARGETS",
       "description": "Engage Ground Targets",
-      "phrases": [
-        "ground target",
-        "ground targets",
-        "group"
-      ],
+      "phrases": ["ground target", "ground targets", "group"],
       "vaicom_slug": "wMsgLeaderEngageGroundTargets",
       "vaicom_message_key": "wMsgLeaderEngageGroundTargets",
       "vaicom_message_id": 4005
@@ -386,12 +300,7 @@
     {
       "id": "COMMS.FLIGHT_ENGAGE_INFANTRY",
       "description": "Engage Infantry",
-      "phrases": [
-        "infantry",
-        "soldiers",
-        "troops",
-        "engage infantry"
-      ],
+      "phrases": ["infantry", "soldiers", "troops", "engage infantry"],
       "vaicom_slug": "wMsgLeaderEngageInfantry",
       "vaicom_message_key": "wMsgLeaderEngageInfantry",
       "vaicom_message_id": 4010
@@ -399,10 +308,7 @@
     {
       "id": "COMMS.FLIGHT_ENGAGE_MY_ENEMY",
       "description": "Engage My Enemy",
-      "phrases": [
-        "clear my six",
-        "my enemy"
-      ],
+      "phrases": ["clear my six", "my enemy"],
       "vaicom_slug": "wMsgLeaderMyEnemyAttack",
       "vaicom_message_key": "wMsgLeaderMyEnemyAttack",
       "vaicom_message_id": 4019
@@ -410,10 +316,7 @@
     {
       "id": "COMMS.FLIGHT_ENGAGE_MY_TARGET",
       "description": "Engage My Target",
-      "phrases": [
-        "my contact",
-        "my target"
-      ],
+      "phrases": ["my contact", "my target"],
       "vaicom_slug": "wMsgLeaderEngageMyTarget",
       "vaicom_message_key": "wMsgLeaderEngageMyTarget",
       "vaicom_message_id": 4003
@@ -451,9 +354,7 @@
     {
       "id": "COMMS.FLIGHT_FENCE_IN",
       "description": "Fence In",
-      "phrases": [
-        "fence in"
-      ],
+      "phrases": ["fence in"],
       "vaicom_slug": "wMsgLeaderFenceIn",
       "vaicom_message_key": "wMsgLeaderFenceIn",
       "vaicom_message_id": 4050
@@ -461,9 +362,7 @@
     {
       "id": "COMMS.FLIGHT_FENCE_OUT",
       "description": "Fence Out",
-      "phrases": [
-        "fence out"
-      ],
+      "phrases": ["fence out"],
       "vaicom_slug": "wMsgLeaderFenceOut",
       "vaicom_message_key": "wMsgLeaderFenceOut",
       "vaicom_message_id": 4051
@@ -471,10 +370,7 @@
     {
       "id": "COMMS.FLIGHT_FLY_ROUTE",
       "description": "Fly Route",
-      "phrases": [
-        "continue",
-        "fly route"
-      ],
+      "phrases": ["continue", "fly route"],
       "vaicom_slug": "wMsgLeaderFlyRoute",
       "vaicom_message_key": "wMsgLeaderFlyRoute",
       "vaicom_message_id": 4040
@@ -482,10 +378,7 @@
     {
       "id": "COMMS.FLIGHT_FLY_TO_TANKER",
       "description": "Fly to Tanker",
-      "phrases": [
-        "go to tanker",
-        "head to the tanker"
-      ],
+      "phrases": ["go to tanker", "head to the tanker"],
       "vaicom_slug": "wMsgLeaderGoRefueling",
       "vaicom_message_key": "wMsgLeaderGoRefueling",
       "vaicom_message_id": 4038
@@ -493,10 +386,7 @@
     {
       "id": "COMMS.FLIGHT_GO_ECHELON_LEFT",
       "description": "Go Echelon Left",
-      "phrases": [
-        "go echelon left",
-        "go port"
-      ],
+      "phrases": ["go echelon left", "go port"],
       "vaicom_slug": "wMsgLeaderEchelonLeft",
       "vaicom_message_key": "wMsgLeaderEchelonLeft",
       "vaicom_message_id": 4057
@@ -504,10 +394,7 @@
     {
       "id": "COMMS.FLIGHT_GO_ECHELON_RIGHT",
       "description": "Go Echelon Right",
-      "phrases": [
-        "go echelon right",
-        "go starboard"
-      ],
+      "phrases": ["go echelon right", "go starboard"],
       "vaicom_slug": "wMsgLeaderEchelonRight",
       "vaicom_message_key": "wMsgLeaderEchelonRight",
       "vaicom_message_id": 4056
@@ -515,9 +402,7 @@
     {
       "id": "COMMS.FLIGHT_GO_FINGER_FOUR",
       "description": "Go Finger Four",
-      "phrases": [
-        "go finger fore"
-      ],
+      "phrases": ["go finger fore"],
       "vaicom_slug": "wMsgLeaderFingerFour",
       "vaicom_message_key": "wMsgLeaderFingerFour",
       "vaicom_message_id": 4058
@@ -525,9 +410,7 @@
     {
       "id": "COMMS.FLIGHT_GO_LINE_ABREAST",
       "description": "Go Line Abreast",
-      "phrases": [
-        "go line abreast"
-      ],
+      "phrases": ["go line abreast"],
       "vaicom_slug": "wMsgLeaderLineAbreast",
       "vaicom_message_key": "wMsgLeaderLineAbreast",
       "vaicom_message_id": 4053
@@ -535,9 +418,7 @@
     {
       "id": "COMMS.FLIGHT_GO_SPREAD_FOUR",
       "description": "Go Spread Four",
-      "phrases": [
-        "go spread fore"
-      ],
+      "phrases": ["go spread fore"],
       "vaicom_slug": "wMsgLeaderSpreadFour",
       "vaicom_message_key": "wMsgLeaderSpreadFour",
       "vaicom_message_id": 4059
@@ -545,9 +426,7 @@
     {
       "id": "COMMS.FLIGHT_GO_TRAIL",
       "description": "Go Trail",
-      "phrases": [
-        "go trail"
-      ],
+      "phrases": ["go trail"],
       "vaicom_slug": "wMsgLeaderGoTrail",
       "vaicom_message_key": "wMsgLeaderGoTrail",
       "vaicom_message_id": 4054
@@ -555,9 +434,7 @@
     {
       "id": "COMMS.FLIGHT_GO_WEDGE",
       "description": "Go Wedge",
-      "phrases": [
-        "go wedge"
-      ],
+      "phrases": ["go wedge"],
       "vaicom_slug": "wMsgLeaderWedge",
       "vaicom_message_key": "wMsgLeaderWedge",
       "vaicom_message_id": 4055
@@ -565,10 +442,7 @@
     {
       "id": "COMMS.FLIGHT_HEADINGE",
       "description": "HeadingE",
-      "phrases": [
-        "flow east",
-        "heading east go"
-      ],
+      "phrases": ["flow east", "heading east go"],
       "vaicom_slug": "wMsgLeaderHeading090",
       "vaicom_message_key": "wMsgLeaderHeading090",
       "vaicom_message_id": 4087
@@ -576,10 +450,7 @@
     {
       "id": "COMMS.FLIGHT_HEADINGN",
       "description": "HeadingN",
-      "phrases": [
-        "flow north",
-        "heading north go"
-      ],
+      "phrases": ["flow north", "heading north go"],
       "vaicom_slug": "wMsgLeaderHeading000",
       "vaicom_message_key": "wMsgLeaderHeading000",
       "vaicom_message_id": 4085
@@ -587,10 +458,7 @@
     {
       "id": "COMMS.FLIGHT_HEADINGNE",
       "description": "HeadingNE",
-      "phrases": [
-        "flow north east",
-        "heading north east go"
-      ],
+      "phrases": ["flow north east", "heading north east go"],
       "vaicom_slug": "wMsgLeaderHeading045",
       "vaicom_message_key": "wMsgLeaderHeading045",
       "vaicom_message_id": 4086
@@ -598,10 +466,7 @@
     {
       "id": "COMMS.FLIGHT_HEADINGNW",
       "description": "HeadingNW",
-      "phrases": [
-        "flow north west",
-        "heading north west go"
-      ],
+      "phrases": ["flow north west", "heading north west go"],
       "vaicom_slug": "wMsgLeaderHeading315",
       "vaicom_message_key": "wMsgLeaderHeading315",
       "vaicom_message_id": 4092
@@ -609,10 +474,7 @@
     {
       "id": "COMMS.FLIGHT_HEADINGS",
       "description": "HeadingS",
-      "phrases": [
-        "flow south",
-        "heading south go"
-      ],
+      "phrases": ["flow south", "heading south go"],
       "vaicom_slug": "wMsgLeaderHeading180",
       "vaicom_message_key": "wMsgLeaderHeading180",
       "vaicom_message_id": 4089
@@ -620,10 +482,7 @@
     {
       "id": "COMMS.FLIGHT_HEADINGSE",
       "description": "HeadingSE",
-      "phrases": [
-        "flow south east",
-        "heading south east go"
-      ],
+      "phrases": ["flow south east", "heading south east go"],
       "vaicom_slug": "wMsgLeaderHeading135",
       "vaicom_message_key": "wMsgLeaderHeading135",
       "vaicom_message_id": 4088
@@ -631,10 +490,7 @@
     {
       "id": "COMMS.FLIGHT_HEADINGSW",
       "description": "HeadingSW",
-      "phrases": [
-        "flow south west",
-        "heading south west go"
-      ],
+      "phrases": ["flow south west", "heading south west go"],
       "vaicom_slug": "wMsgLeaderHeading225",
       "vaicom_message_key": "wMsgLeaderHeading225",
       "vaicom_message_id": 4090
@@ -642,10 +498,7 @@
     {
       "id": "COMMS.FLIGHT_HEADINGW",
       "description": "HeadingW",
-      "phrases": [
-        "flow west go",
-        "heading west go"
-      ],
+      "phrases": ["flow west go", "heading west go"],
       "vaicom_slug": "wMsgLeaderHeading270",
       "vaicom_message_key": "wMsgLeaderHeading270",
       "vaicom_message_id": 4091
@@ -653,9 +506,7 @@
     {
       "id": "COMMS.FLIGHT_HELO_GO_COMBAT",
       "description": "Helo Go Combat",
-      "phrases": [
-        "go combat"
-      ],
+      "phrases": ["go combat"],
       "vaicom_slug": "wMsgLeaderHelGoCombat",
       "vaicom_message_key": "wMsgLeaderHelGoCombat",
       "vaicom_message_id": 4072
@@ -663,9 +514,7 @@
     {
       "id": "COMMS.FLIGHT_HELO_GO_CRUISE",
       "description": "Helo Go Cruise",
-      "phrases": [
-        "go cruise"
-      ],
+      "phrases": ["go cruise"],
       "vaicom_slug": "wMsgLeaderHelGoCruise",
       "vaicom_message_key": "wMsgLeaderHelGoCruise",
       "vaicom_message_id": 4071
@@ -673,9 +522,7 @@
     {
       "id": "COMMS.FLIGHT_HELO_GO_ECHELON",
       "description": "Helo Go Echelon",
-      "phrases": [
-        "hilo go echelon"
-      ],
+      "phrases": ["hilo go echelon"],
       "vaicom_slug": "wMsgLeaderHelGoEchelon",
       "vaicom_message_key": "wMsgLeaderHelGoEchelon",
       "vaicom_message_id": 4064
@@ -683,9 +530,7 @@
     {
       "id": "COMMS.FLIGHT_HELO_GO_HEAVY",
       "description": "Helo Go Heavy",
-      "phrases": [
-        "go heavy"
-      ],
+      "phrases": ["go heavy"],
       "vaicom_slug": "wMsgLeaderHelGoHeavy",
       "vaicom_message_key": "wMsgLeaderHelGoHeavy",
       "vaicom_message_id": 4063
@@ -693,9 +538,7 @@
     {
       "id": "COMMS.FLIGHT_HELO_GO_LEFT",
       "description": "Helo Go Left",
-      "phrases": [
-        "go hilo left"
-      ],
+      "phrases": ["go hilo left"],
       "vaicom_slug": "wMsgLeaderHelGoLeft",
       "vaicom_message_key": "wMsgLeaderHelGoLeft",
       "vaicom_message_id": 4068
@@ -703,9 +546,7 @@
     {
       "id": "COMMS.FLIGHT_HELO_GO_OVERWATCH",
       "description": "Helo Go Overwatch",
-      "phrases": [
-        "go overwatch"
-      ],
+      "phrases": ["go overwatch"],
       "vaicom_slug": "wMsgLeaderHelGoOverwatch",
       "vaicom_message_key": "wMsgLeaderHelGoOverwatch",
       "vaicom_message_id": 4067
@@ -713,9 +554,7 @@
     {
       "id": "COMMS.FLIGHT_HELO_GO_RIGHT",
       "description": "Helo Go Right",
-      "phrases": [
-        "go hilo right"
-      ],
+      "phrases": ["go hilo right"],
       "vaicom_slug": "wMsgLeaderHelGoRight",
       "vaicom_message_key": "wMsgLeaderHelGoRight",
       "vaicom_message_id": 4069
@@ -723,9 +562,7 @@
     {
       "id": "COMMS.FLIGHT_HELO_GO_SPREAD",
       "description": "Helo Go Spread",
-      "phrases": [
-        "hilo go spread"
-      ],
+      "phrases": ["hilo go spread"],
       "vaicom_slug": "wMsgLeaderHelGoSpread",
       "vaicom_message_key": "wMsgLeaderHelGoSpread",
       "vaicom_message_id": 4065
@@ -733,9 +570,7 @@
     {
       "id": "COMMS.FLIGHT_HELO_GO_TIGHT",
       "description": "Helo Go Tight",
-      "phrases": [
-        "go hilo tight"
-      ],
+      "phrases": ["go hilo tight"],
       "vaicom_slug": "wMsgLeaderHelGoTight",
       "vaicom_message_key": "wMsgLeaderHelGoTight",
       "vaicom_message_id": 4070
@@ -743,9 +578,7 @@
     {
       "id": "COMMS.FLIGHT_HELO_GO_TRAIL",
       "description": "Helo Go Trail",
-      "phrases": [
-        "hilo go trail"
-      ],
+      "phrases": ["hilo go trail"],
       "vaicom_slug": "wMsgLeaderHelGoTrail",
       "vaicom_message_key": "wMsgLeaderHelGoTrail",
       "vaicom_message_id": 4066
@@ -753,9 +586,7 @@
     {
       "id": "COMMS.FLIGHT_JETTISON_WEAPONS",
       "description": "Jettison Weapons",
-      "phrases": [
-        "jettison stores"
-      ],
+      "phrases": ["jettison stores"],
       "vaicom_slug": "wMsgLeaderJettisonWeapons",
       "vaicom_message_key": "wMsgLeaderJettisonWeapons",
       "vaicom_message_id": 4049
@@ -763,11 +594,7 @@
     {
       "id": "COMMS.FLIGHT_JOIN_UP",
       "description": "Join Up",
-      "phrases": [
-        "join on me",
-        "join up",
-        "rejoin"
-      ],
+      "phrases": ["join on me", "join up", "rejoin"],
       "vaicom_slug": "wMsgLeaderJoinUp",
       "vaicom_message_key": "wMsgLeaderJoinUp",
       "vaicom_message_id": 4039
@@ -775,10 +602,7 @@
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_10_MILES",
       "description": "Make Recon 10 Miles",
-      "phrases": [
-        "kick out to one zero miles",
-        "recon one zero miles"
-      ],
+      "phrases": ["kick out to one zero miles", "recon one zero miles"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
       "vaicom_message_id": 4041
@@ -786,10 +610,7 @@
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_1_MILE",
       "description": "Make Recon 1 Mile",
-      "phrases": [
-        "kick out to one mile",
-        "recon one mile"
-      ],
+      "phrases": ["kick out to one mile", "recon one mile"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
       "vaicom_message_id": 4041
@@ -797,10 +618,7 @@
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_2_MILES",
       "description": "Make Recon 2 Miles",
-      "phrases": [
-        "kick out to two miles",
-        "recon two miles"
-      ],
+      "phrases": ["kick out to two miles", "recon two miles"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
       "vaicom_message_id": 4041
@@ -808,10 +626,7 @@
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_3_MILES",
       "description": "Make Recon 3 Miles",
-      "phrases": [
-        "kick out to tree miles",
-        "recon tree miles"
-      ],
+      "phrases": ["kick out to tree miles", "recon tree miles"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
       "vaicom_message_id": 4041
@@ -819,10 +634,7 @@
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_5_MILES",
       "description": "Make Recon 5 Miles",
-      "phrases": [
-        "kick out to fife miles",
-        "recon fife miles"
-      ],
+      "phrases": ["kick out to fife miles", "recon fife miles"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
       "vaicom_message_id": 4041
@@ -830,10 +642,7 @@
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_8_MILES",
       "description": "Make Recon 8 Miles",
-      "phrases": [
-        "kick out to eight miles",
-        "recon eight miles"
-      ],
+      "phrases": ["kick out to eight miles", "recon eight miles"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
       "vaicom_message_id": 4041
@@ -841,9 +650,7 @@
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_AT_POINT",
       "description": "Make Recon at Point",
-      "phrases": [
-        "check my spree"
-      ],
+      "phrases": ["check my spree"],
       "vaicom_slug": "wMsgLeaderMakeReconAtPoint",
       "vaicom_message_key": "wMsgLeaderMakeReconAtPoint",
       "vaicom_message_id": 4042
@@ -851,12 +658,7 @@
     {
       "id": "COMMS.FLIGHT_OPEN_FORMATION",
       "description": "Open Formation",
-      "phrases": [
-        "go wide",
-        "open formation",
-        "open up",
-        "spread out"
-      ],
+      "phrases": ["go wide", "open formation", "open up", "spread out"],
       "vaicom_slug": "wMsgLeaderOpenFormation",
       "vaicom_message_key": "wMsgLeaderOpenFormation",
       "vaicom_message_id": 4061
@@ -864,10 +666,7 @@
     {
       "id": "COMMS.FLIGHT_OUT",
       "description": "Out",
-      "phrases": [
-        "off cold",
-        "out cold"
-      ],
+      "phrases": ["off cold", "out cold"],
       "vaicom_slug": "wMsgLeaderOut",
       "vaicom_message_key": "wMsgLeaderOut",
       "vaicom_message_id": 4052
@@ -875,9 +674,7 @@
     {
       "id": "COMMS.FLIGHT_PINCER_HIGH",
       "description": "Pincer High",
-      "phrases": [
-        "pincer high"
-      ],
+      "phrases": ["pincer high"],
       "vaicom_slug": "wMsgLeaderPincerHigh",
       "vaicom_message_key": "wMsgLeaderPincerHigh",
       "vaicom_message_id": 4024
@@ -885,9 +682,7 @@
     {
       "id": "COMMS.FLIGHT_PINCER_LEFT",
       "description": "Pincer Left",
-      "phrases": [
-        "pincer left"
-      ],
+      "phrases": ["pincer left"],
       "vaicom_slug": "wMsgLeaderPincerLeft",
       "vaicom_message_key": "wMsgLeaderPincerLeft",
       "vaicom_message_id": 4023
@@ -895,9 +690,7 @@
     {
       "id": "COMMS.FLIGHT_PINCER_LOW",
       "description": "Pincer Low",
-      "phrases": [
-        "pincer low"
-      ],
+      "phrases": ["pincer low"],
       "vaicom_slug": "wMsgLeaderPincerLow",
       "vaicom_message_key": "wMsgLeaderPincerLow",
       "vaicom_message_id": 4025
@@ -905,9 +698,7 @@
     {
       "id": "COMMS.FLIGHT_PINCER_RIGHT",
       "description": "Pincer Right",
-      "phrases": [
-        "pincer right"
-      ],
+      "phrases": ["pincer right"],
       "vaicom_slug": "wMsgLeaderPincerRight",
       "vaicom_message_key": "wMsgLeaderPincerRight",
       "vaicom_message_id": 4022
@@ -915,10 +706,7 @@
     {
       "id": "COMMS.FLIGHT_PUMP",
       "description": "Pump",
-      "phrases": [
-        "pump",
-        "go pump"
-      ],
+      "phrases": ["pump", "go pump"],
       "vaicom_slug": "wMsgLeaderPump",
       "vaicom_message_key": "wMsgLeaderPump",
       "vaicom_message_id": 4032
@@ -926,9 +714,7 @@
     {
       "id": "COMMS.FLIGHT_RADAR_OFF",
       "description": "Radar Off",
-      "phrases": [
-        "radar off"
-      ],
+      "phrases": ["radar off"],
       "vaicom_slug": "wMsgLeaderRadarOff",
       "vaicom_message_key": "wMsgLeaderRadarOff",
       "vaicom_message_id": 4044
@@ -936,9 +722,7 @@
     {
       "id": "COMMS.FLIGHT_RADAR_ON",
       "description": "Radar On",
-      "phrases": [
-        "radar on"
-      ],
+      "phrases": ["radar on"],
       "vaicom_slug": "wMsgLeaderRadarOn",
       "vaicom_message_key": "wMsgLeaderRadarOn",
       "vaicom_message_id": 4043
@@ -946,10 +730,7 @@
     {
       "id": "COMMS.FLIGHT_RADIO_CHECK",
       "description": "Radio Check",
-      "phrases": [
-        "heads up",
-        "radio check"
-      ],
+      "phrases": ["heads up", "radio check"],
       "vaicom_slug": "wMsgLeaderFlightCheckIn",
       "vaicom_message_key": "wMsgLeaderFlightCheckIn",
       "vaicom_message_id": 4021
@@ -957,9 +738,7 @@
     {
       "id": "COMMS.FLIGHT_RAY_TARGET",
       "description": "Ray Target",
-      "phrases": [
-        "ray target"
-      ],
+      "phrases": ["ray target"],
       "vaicom_slug": "wMsgLeaderRayTarget",
       "vaicom_message_key": "wMsgLeaderRayTarget",
       "vaicom_message_id": 4018
@@ -967,11 +746,7 @@
     {
       "id": "COMMS.FLIGHT_RETURN_TO_BASE",
       "description": "Return To Base",
-      "phrases": [
-        "go home",
-        "return to base",
-        "r t b"
-      ],
+      "phrases": ["go home", "return to base", "r t b"],
       "vaicom_slug": "wMsgLeaderReturnToBase",
       "vaicom_message_key": "wMsgLeaderReturnToBase",
       "vaicom_message_id": 4037
@@ -979,10 +754,7 @@
     {
       "id": "COMMS.FLIGHT_ROTATEGO",
       "description": "rotatego",
-      "phrases": [
-        "cross turn",
-        "rotate go"
-      ],
+      "phrases": ["cross turn", "rotate go"],
       "vaicom_slug": "wMsgLeaderTacTurnRotate180",
       "vaicom_message_key": "wMsgLeaderTacTurnRotate180",
       "vaicom_message_id": 4083
@@ -990,9 +762,7 @@
     {
       "id": "COMMS.FLIGHT_SHACKLEGO",
       "description": "shacklego",
-      "phrases": [
-        "shackle go"
-      ],
+      "phrases": ["shackle go"],
       "vaicom_slug": "wMsgLeaderTacTurnShackle",
       "vaicom_message_key": "wMsgLeaderTacTurnShackle",
       "vaicom_message_id": 4084
@@ -1000,9 +770,7 @@
     {
       "id": "COMMS.FLIGHT_SMOKE_OFF",
       "description": "Smoke Off",
-      "phrases": [
-        "smoke off"
-      ],
+      "phrases": ["smoke off"],
       "vaicom_slug": "wMsgLeaderSmokeOff",
       "vaicom_message_key": "wMsgLeaderSmokeOff",
       "vaicom_message_id": 4048
@@ -1010,9 +778,7 @@
     {
       "id": "COMMS.FLIGHT_SMOKE_ON",
       "description": "Smoke On",
-      "phrases": [
-        "smoke on"
-      ],
+      "phrases": ["smoke on"],
       "vaicom_slug": "wMsgLeaderSmokeOn",
       "vaicom_message_key": "wMsgLeaderSmokeOn",
       "vaicom_message_id": 4047
@@ -1020,11 +786,7 @@
     {
       "id": "COMMS.FLIGHT_TURNABOUTLEFTGO",
       "description": "turnaboutleftgo",
-      "phrases": [
-        "hook left",
-        "in place left",
-        "turnabout left go"
-      ],
+      "phrases": ["hook left", "in place left", "turnabout left go"],
       "vaicom_slug": "wMsgLeaderTacTurnLeft180",
       "vaicom_message_key": "wMsgLeaderTacTurnLeft180",
       "vaicom_message_id": 4081
@@ -1032,11 +794,7 @@
     {
       "id": "COMMS.FLIGHT_TURNABOUTRIGHTGO",
       "description": "turnaboutrightgo",
-      "phrases": [
-        "hook right",
-        "in place right",
-        "turnabout right go"
-      ],
+      "phrases": ["hook right", "in place right", "turnabout right go"],
       "vaicom_slug": "wMsgLeaderTacTurnRight180",
       "vaicom_message_key": "wMsgLeaderTacTurnRight180",
       "vaicom_message_id": 4082
@@ -1044,11 +802,7 @@
     {
       "id": "COMMS.FLIGHT_WIDEN",
       "description": "Widen",
-      "phrases": [
-        "float",
-        "kick out",
-        "widen out go"
-      ],
+      "phrases": ["float", "kick out", "widen out go"],
       "vaicom_slug": "wMsgLeaderWiden",
       "vaicom_message_key": "wMsgLeaderWiden",
       "vaicom_message_id": 4093
@@ -1056,51 +810,33 @@
     {
       "id": "COMMS.WINGMAN_ATTACK",
       "description": "Wingman attack my target",
-      "phrases": [
-        "wingman attack",
-        "engage my target"
-      ],
+      "phrases": ["wingman attack", "engage my target"],
       "vaicom_slug": "wMsgLeaderEngageMyTarget",
       "vaicom_message_key": "wMsgLeaderEngageMyTarget",
       "vaicom_message_id": 4003,
-      "key_sequence": [
-        1,
-        1
-      ],
+      "key_sequence": [1, 1],
       "cooldown_seconds": 5,
       "recipient_type": "wingman"
     },
     {
       "id": "COMMS.WINGMAN_COVER",
       "description": "Wingman cover me",
-      "phrases": [
-        "wingman cover",
-        "got my back"
-      ],
+      "phrases": ["wingman cover", "got my back"],
       "vaicom_slug": "wMsgLeaderCoverMe",
       "vaicom_message_key": "wMsgLeaderCoverMe",
       "vaicom_message_id": 4020,
-      "key_sequence": [
-        1,
-        2
-      ],
+      "key_sequence": [1, 2],
       "cooldown_seconds": 5,
       "recipient_type": "wingman"
     },
     {
       "id": "COMMS.WINGMAN_REJOIN",
       "description": "Wingman rejoin formation",
-      "phrases": [
-        "wingman rejoin",
-        "form up"
-      ],
+      "phrases": ["wingman rejoin", "form up"],
       "vaicom_slug": "wMsgLeaderRejoin",
       "vaicom_message_key": "wMsgLeaderRejoin",
       "vaicom_message_id": 4039,
-      "key_sequence": [
-        1,
-        3
-      ],
+      "key_sequence": [1, 3],
       "cooldown_seconds": 5,
       "recipient_type": "wingman"
     }

@@ -179,14 +179,14 @@ impl RoutingCategory {
     /// under the ATC reccat on the wire (verified in ServerStateUpdate.cs:193-202).
     pub fn vaicom_reccat(&self) -> &'static str {
         match self {
-            RoutingCategory::Tanker  => "Tanker",
-            RoutingCategory::Awacs   => "AWACS",
-            RoutingCategory::Atc     => "ATC",
+            RoutingCategory::Tanker => "Tanker",
+            RoutingCategory::Awacs => "AWACS",
+            RoutingCategory::Atc => "ATC",
             RoutingCategory::Carrier => "ATC",
             RoutingCategory::Wingman => "Flight",
-            RoutingCategory::Ground  => "Crew",
-            RoutingCategory::Jester  => "Crew",
-            RoutingCategory::Jtac    => "JTAC",
+            RoutingCategory::Ground => "Crew",
+            RoutingCategory::Jester => "Crew",
+            RoutingCategory::Jtac => "JTAC",
         }
     }
 
@@ -204,14 +204,14 @@ impl RoutingCategory {
 impl fmt::Display for RoutingCategory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RoutingCategory::Tanker  => write!(f, "tanker"),
-            RoutingCategory::Awacs   => write!(f, "awacs"),
-            RoutingCategory::Atc     => write!(f, "atc"),
+            RoutingCategory::Tanker => write!(f, "tanker"),
+            RoutingCategory::Awacs => write!(f, "awacs"),
+            RoutingCategory::Atc => write!(f, "atc"),
             RoutingCategory::Carrier => write!(f, "carrier"),
             RoutingCategory::Wingman => write!(f, "wingman"),
-            RoutingCategory::Ground  => write!(f, "ground"),
-            RoutingCategory::Jester  => write!(f, "jester"),
-            RoutingCategory::Jtac    => write!(f, "jtac"),
+            RoutingCategory::Ground => write!(f, "ground"),
+            RoutingCategory::Jester => write!(f, "jester"),
+            RoutingCategory::Jtac => write!(f, "jtac"),
         }
     }
 }
@@ -220,15 +220,15 @@ impl FromStr for RoutingCategory {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
-            "tanker"  => Ok(RoutingCategory::Tanker),
-            "awacs"   => Ok(RoutingCategory::Awacs),
-            "atc"     => Ok(RoutingCategory::Atc),
+            "tanker" => Ok(RoutingCategory::Tanker),
+            "awacs" => Ok(RoutingCategory::Awacs),
+            "atc" => Ok(RoutingCategory::Atc),
             "carrier" => Ok(RoutingCategory::Carrier),
             "wingman" => Ok(RoutingCategory::Wingman),
-            "ground"  => Ok(RoutingCategory::Ground),
-            "jester"  => Ok(RoutingCategory::Jester),
-            "jtac"    => Ok(RoutingCategory::Jtac),
-            _         => Err(format!("Unknown routing category: {}", s)),
+            "ground" => Ok(RoutingCategory::Ground),
+            "jester" => Ok(RoutingCategory::Jester),
+            "jtac" => Ok(RoutingCategory::Jtac),
+            _ => Err(format!("Unknown routing category: {}", s)),
         }
     }
 }
@@ -236,14 +236,14 @@ impl FromStr for RoutingCategory {
 impl From<RoutingCategory> for RecipientClass {
     fn from(rc: RoutingCategory) -> Self {
         match rc {
-            RoutingCategory::Tanker  => RecipientClass::Tanker,
-            RoutingCategory::Awacs   => RecipientClass::AWACS,
-            RoutingCategory::Atc     => RecipientClass::ATC,
+            RoutingCategory::Tanker => RecipientClass::Tanker,
+            RoutingCategory::Awacs => RecipientClass::AWACS,
+            RoutingCategory::Atc => RecipientClass::ATC,
             RoutingCategory::Carrier => RecipientClass::Carrier,
             RoutingCategory::Wingman => RecipientClass::Flight,
-            RoutingCategory::Ground  => RecipientClass::GroundCrew,
-            RoutingCategory::Jester  => RecipientClass::Jester,
-            RoutingCategory::Jtac    => RecipientClass::JTAC,
+            RoutingCategory::Ground => RecipientClass::GroundCrew,
+            RoutingCategory::Jester => RecipientClass::Jester,
+            RoutingCategory::Jtac => RecipientClass::JTAC,
         }
     }
 }

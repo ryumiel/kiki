@@ -2,11 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use crate::BackupError;
 use super::metadata::load_metadata;
 use super::version::get_dcs_version;
 use super::wsl::{is_wsl, windows_to_wsl_path};
 use crate::patcher::is_dcs_running;
+use crate::BackupError;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BackupState {
@@ -69,9 +69,7 @@ fn copy_dir_recursive(
     for entry in WalkDir::new(source)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| {
-            !e.path().to_string_lossy().contains(".dcs-backups")
-        })
+        .filter_entry(|e| !e.path().to_string_lossy().contains(".dcs-backups"))
     {
         let entry = entry.map_err(|e| BackupError::walk_dir(source, e))?;
         let path = entry.path();
@@ -185,13 +183,10 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, BackupError
         .join("Scripts");
 
     if target_dir.exists() {
-        eprintln!(
-            "Skipping: backup already exists at {:?}",
-            target_dir
-        );
+        eprintln!("Skipping: backup already exists at {:?}", target_dir);
         let backup_path = target_dir_parent(&target_dir)?;
-        let meta = super::metadata::load_metadata(backup_path)
-            .unwrap_or_else(|_| super::metadata::BackupMetadata {
+        let meta = super::metadata::load_metadata(backup_path).unwrap_or_else(|_| {
+            super::metadata::BackupMetadata {
                 version: version_info.version,
                 branch: version_info.branch,
                 state: state_str.to_string(),
@@ -200,7 +195,8 @@ pub fn backup_scripts(config: &BackupConfig) -> Result<BackupResult, BackupError
                 total_size_bytes: 0,
                 source_path: config.dcs_root.to_string_lossy().to_string(),
                 source_type: "dcs-scripts".to_string(),
-            });
+            }
+        });
         return Ok(BackupResult {
             file_count: meta.file_count,
             total_size_bytes: meta.total_size_bytes,
@@ -281,13 +277,10 @@ pub fn backup_saved_games(config: &BackupConfig) -> Result<BackupResult, BackupE
         .join("Scripts");
 
     if target_dir.exists() {
-        eprintln!(
-            "Skipping: backup already exists at {:?}",
-            target_dir
-        );
+        eprintln!("Skipping: backup already exists at {:?}", target_dir);
         let backup_path = target_dir_parent(&target_dir)?;
-        let meta = super::metadata::load_metadata(backup_path)
-            .unwrap_or_else(|_| super::metadata::BackupMetadata {
+        let meta = super::metadata::load_metadata(backup_path).unwrap_or_else(|_| {
+            super::metadata::BackupMetadata {
                 version: version_info.version.clone(),
                 branch: version_info.branch.clone(),
                 state: "snapshot".to_string(),
@@ -296,7 +289,8 @@ pub fn backup_saved_games(config: &BackupConfig) -> Result<BackupResult, BackupE
                 total_size_bytes: 0,
                 source_path: config.saved_games.to_string_lossy().to_string(),
                 source_type: "saved-games".to_string(),
-            });
+            }
+        });
         return Ok(BackupResult {
             file_count: meta.file_count,
             total_size_bytes: meta.total_size_bytes,
@@ -376,12 +370,9 @@ pub fn backup_f14_module(config: &BackupConfig) -> Result<BackupResult, BackupEr
         .join("f14-module");
 
     if target_dir.exists() {
-        eprintln!(
-            "Skipping: backup already exists at {:?}",
-            target_dir
-        );
-        let meta = super::metadata::load_metadata(&target_dir)
-            .unwrap_or_else(|_| super::metadata::BackupMetadata {
+        eprintln!("Skipping: backup already exists at {:?}", target_dir);
+        let meta = super::metadata::load_metadata(&target_dir).unwrap_or_else(|_| {
+            super::metadata::BackupMetadata {
                 version: version_info.version.clone(),
                 branch: version_info.branch.clone(),
                 state: "snapshot".to_string(),
@@ -390,7 +381,8 @@ pub fn backup_f14_module(config: &BackupConfig) -> Result<BackupResult, BackupEr
                 total_size_bytes: 0,
                 source_path: source.to_string_lossy().to_string(),
                 source_type: "f14-module".to_string(),
-            });
+            }
+        });
         return Ok(BackupResult {
             file_count: meta.file_count,
             total_size_bytes: meta.total_size_bytes,
@@ -441,8 +433,7 @@ pub fn restore_scripts(
         return Err(BackupError::backup_not_found(backup_path));
     }
 
-    load_metadata(backup_path)
-        .map_err(|_| BackupError::invalid_backup_metadata(backup_path))?;
+    load_metadata(backup_path).map_err(|_| BackupError::invalid_backup_metadata(backup_path))?;
 
     let scripts_source = backup_path.join("Scripts");
     if !scripts_source.exists() {
@@ -459,8 +450,13 @@ pub fn restore_scripts(
         .unwrap_or(target_dcs_root)
         .join(".dcs-restore-safety");
     if scripts_target.exists() {
-        fs::create_dir_all(&safety_backup_dir)
-            .map_err(|e| BackupError::io("failed to create safety backup directory", &safety_backup_dir, e))?;
+        fs::create_dir_all(&safety_backup_dir).map_err(|e| {
+            BackupError::io(
+                "failed to create safety backup directory",
+                &safety_backup_dir,
+                e,
+            )
+        })?;
 
         let safety_backup_path = safety_backup_dir.join(format!(
             "pre-restore-{}",
@@ -536,7 +532,8 @@ impl Drop for LockGuard {
 }
 
 fn target_dir_parent(path: &Path) -> Result<&Path, BackupError> {
-    path.parent().ok_or_else(|| BackupError::missing_parent(path))
+    path.parent()
+        .ok_or_else(|| BackupError::missing_parent(path))
 }
 
 #[cfg(test)]
@@ -646,7 +643,12 @@ mod tests {
 
         assert_eq!(count, 2);
         assert!(target.path().join("entry.lua").exists());
-        assert!(target.path().join("Cockpit").join("Scripts").join("devices.lua").exists());
+        assert!(target
+            .path()
+            .join("Cockpit")
+            .join("Scripts")
+            .join("devices.lua")
+            .exists());
     }
 
     #[test]

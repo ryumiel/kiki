@@ -34,7 +34,7 @@ export function createEmptyContext(): MissionContext {
 
 export function findRecipient(
   context: MissionContext,
-  callsign: string
+  callsign: string,
 ): ServiceProvider | undefined {
   const normalized = callsign.toLowerCase();
   const allProviders = [
@@ -44,31 +44,31 @@ export function findRecipient(
     ...context.fac,
   ];
   return allProviders.find((p) =>
-    p.callsign.toLowerCase().includes(normalized)
+    p.callsign.toLowerCase().includes(normalized),
   );
 }
 
 export function isRecipientAvailable(
   context: MissionContext,
-  callsign: string
+  callsign: string,
 ): boolean {
   return findRecipient(context, callsign) !== undefined;
 }
 
 export function getRecipientFrequency(
   context: MissionContext,
-  callsign: string
+  callsign: string,
 ): number | undefined {
   return findRecipient(context, callsign)?.frequency_hz;
 }
 
 export function findCarrier(
   context: MissionContext,
-  callsign: string
+  callsign: string,
 ): CarrierInfo | undefined {
   const normalized = callsign.toLowerCase();
   return context.carriers.find((c) =>
-    c.callsign.toLowerCase().includes(normalized)
+    c.callsign.toLowerCase().includes(normalized),
   );
 }
 
@@ -81,7 +81,7 @@ export interface ResolvedSlots {
 export function resolveSlots(
   context: MissionContext,
   category: "tanker" | "awacs" | "atc" | "carrier" | "wingman",
-  transcript: string
+  transcript: string,
 ): ResolvedSlots {
   const slots: ResolvedSlots = {};
 
@@ -112,10 +112,10 @@ export function resolveSlots(
 
 function extractRecipientFromTranscript(
   transcript: string,
-  context: MissionContext
+  context: MissionContext,
 ): ServiceProvider | undefined {
   const normalized = transcript.toLowerCase();
-  
+
   const allProviders = [
     ...context.tankers,
     ...context.awacs,

@@ -20,9 +20,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use kiki_core::contracts::{
-    ChecklistStatus, OverlayPayload, OverlaySeverity, OverlayStatus,
-};
+use kiki_core::contracts::{ChecklistStatus, OverlayPayload, OverlaySeverity, OverlayStatus};
 use kiki_vr_compositor::{
     angular_sizing::FontSizePreset,
     atlas::{Atlas, AtlasError, AtlasRect},
@@ -190,8 +188,7 @@ impl ZoneState {
         }
 
         let before = self.widgets.len();
-        self.widgets
-            .retain(|slot| !slot.is_dismiss_complete(now));
+        self.widgets.retain(|slot| !slot.is_dismiss_complete(now));
         let removed = before - self.widgets.len();
 
         (started_dismiss, removed)
@@ -296,9 +293,8 @@ impl VrBridge {
     /// Initialize with explicit [`VrSettings`].
     #[cfg(windows)]
     pub fn with_settings(settings: &VrSettings) -> Result<Self, VrBridgeError> {
-        let publisher = Box::new(
-            ShmProducer::new(DEFAULT_SHM_NAME).map_err(VrBridgeError::SharedMemory)?,
-        );
+        let publisher =
+            Box::new(ShmProducer::new(DEFAULT_SHM_NAME).map_err(VrBridgeError::SharedMemory)?);
         let atlas = Atlas::new().map_err(VrBridgeError::Atlas)?;
         Self::with_components(publisher, atlas, settings)
     }
@@ -688,7 +684,6 @@ impl VrBridge {
     }
 }
 
-
 /// Error type for VR bridge operations.
 #[derive(Debug)]
 pub enum VrBridgeError {
@@ -813,7 +808,6 @@ fn severity_to_opacity(severity: Severity) -> f32 {
     }
 }
 
-
 // ── Tests ───────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -860,7 +854,10 @@ mod tests {
 
         let widget = payload_to_widget(payload);
         assert_eq!(widget.kind(), "comms_card");
-        assert_eq!(widget.kind_id(), kiki_vr_compositor::widgets::WIDGET_KIND_COMMS_CARD);
+        assert_eq!(
+            widget.kind_id(),
+            kiki_vr_compositor::widgets::WIDGET_KIND_COMMS_CARD
+        );
 
         let concrete = widget
             .as_any()
@@ -889,7 +886,10 @@ mod tests {
 
         let widget = payload_to_widget(payload);
         assert_eq!(widget.kind(), "checklist");
-        assert_eq!(widget.kind_id(), kiki_vr_compositor::widgets::WIDGET_KIND_CHECKLIST);
+        assert_eq!(
+            widget.kind_id(),
+            kiki_vr_compositor::widgets::WIDGET_KIND_CHECKLIST
+        );
 
         let concrete = widget
             .as_any()
@@ -898,10 +898,7 @@ mod tests {
         assert_eq!(concrete.title, "Startup");
         assert_eq!(concrete.status, VrChecklistStatus::Active);
         assert_eq!(concrete.current_step, "Battery switch ON");
-        assert_eq!(
-            concrete.next_step.as_deref(),
-            Some("Generator switches ON")
-        );
+        assert_eq!(concrete.next_step.as_deref(), Some("Generator switches ON"));
     }
 
     #[test]
@@ -952,12 +949,18 @@ mod tests {
 
     #[test]
     fn comms_blocked_maps_to_warning_severity() {
-        assert_eq!(comms_status_to_severity(&OverlayStatus::Blocked), Severity::Warning);
+        assert_eq!(
+            comms_status_to_severity(&OverlayStatus::Blocked),
+            Severity::Warning
+        );
     }
 
     #[test]
     fn comms_executed_maps_to_info_severity() {
-        assert_eq!(comms_status_to_severity(&OverlayStatus::Executed), Severity::Info);
+        assert_eq!(
+            comms_status_to_severity(&OverlayStatus::Executed),
+            Severity::Info
+        );
     }
 
     #[test]
@@ -1003,7 +1006,10 @@ mod tests {
 
         let vis = bridge.last_layout.widgets[0].visibility;
         // 255 * 0.5 = 127.5 -> rounds to 128
-        assert_eq!(vis, 128, "Info widget at full anim opacity should have visibility=128, got {vis}");
+        assert_eq!(
+            vis, 128,
+            "Info widget at full anim opacity should have visibility=128, got {vis}"
+        );
     }
 
     #[test]
@@ -1027,7 +1033,10 @@ mod tests {
         bridge.full_render();
 
         let vis = bridge.last_layout.widgets[0].visibility;
-        assert_eq!(vis, 255, "Warning widget at full anim opacity should have visibility=255, got {vis}");
+        assert_eq!(
+            vis, 255,
+            "Warning widget at full anim opacity should have visibility=255, got {vis}"
+        );
     }
 
     #[test]
@@ -1052,7 +1061,10 @@ mod tests {
         bridge.update_layout_only(now);
 
         let vis = bridge.last_layout.widgets[0].visibility;
-        assert_eq!(vis, 128, "update_layout_only Info widget visibility should be 128, got {vis}");
+        assert_eq!(
+            vis, 128,
+            "update_layout_only Info widget visibility should be 128, got {vis}"
+        );
     }
 
     // ── ZoneState unit tests ────────────────────────────────────────
@@ -1117,11 +1129,23 @@ mod tests {
         assert_eq!(zone.len(), 2);
 
         // Verify FIFO order: "b" is front, "c" is back
-        let front = zone.widgets.front().unwrap().widget.as_any()
-            .downcast_ref::<SubtitleWidget>().expect("expected subtitle");
+        let front = zone
+            .widgets
+            .front()
+            .unwrap()
+            .widget
+            .as_any()
+            .downcast_ref::<SubtitleWidget>()
+            .expect("expected subtitle");
         assert_eq!(front.text, "b");
-        let back = zone.widgets.back().unwrap().widget.as_any()
-            .downcast_ref::<SubtitleWidget>().expect("expected subtitle");
+        let back = zone
+            .widgets
+            .back()
+            .unwrap()
+            .widget
+            .as_any()
+            .downcast_ref::<SubtitleWidget>()
+            .expect("expected subtitle");
         assert_eq!(back.text, "c");
     }
 
@@ -1156,8 +1180,14 @@ mod tests {
         assert_eq!(removed2, 1);
         assert_eq!(zone.len(), 1);
 
-        let front = zone.widgets.front().unwrap().widget.as_any()
-            .downcast_ref::<SubtitleWidget>().expect("expected subtitle");
+        let front = zone
+            .widgets
+            .front()
+            .unwrap()
+            .widget
+            .as_any()
+            .downcast_ref::<SubtitleWidget>()
+            .expect("expected subtitle");
         assert_eq!(front.text, "new");
     }
 
@@ -1268,7 +1298,8 @@ mod tests {
             .widgets
             .iter()
             .map(|slot| {
-                slot.widget.as_any()
+                slot.widget
+                    .as_any()
                     .downcast_ref::<CommsCardWidget>()
                     .map(|w| w.recipient.as_str())
                     .unwrap_or("")
@@ -1323,8 +1354,14 @@ mod tests {
         assert_eq!(removed2, 2);
         assert_eq!(zone.len(), 1);
 
-        let front = zone.widgets.front().unwrap().widget.as_any()
-            .downcast_ref::<SubtitleWidget>().expect("expected subtitle");
+        let front = zone
+            .widgets
+            .front()
+            .unwrap()
+            .widget
+            .as_any()
+            .downcast_ref::<SubtitleWidget>()
+            .expect("expected subtitle");
         assert_eq!(front.text, "c");
     }
 
@@ -1487,8 +1524,15 @@ mod tests {
         assert_eq!(bridge.subtitle_zone.len(), 1);
         assert_eq!(bridge.comms_zone.len(), 0);
 
-        let w = bridge.subtitle_zone.widgets.front().unwrap().widget.as_any()
-            .downcast_ref::<SubtitleWidget>().expect("expected SubtitleWidget");
+        let w = bridge
+            .subtitle_zone
+            .widgets
+            .front()
+            .unwrap()
+            .widget
+            .as_any()
+            .downcast_ref::<SubtitleWidget>()
+            .expect("expected SubtitleWidget");
         assert_eq!(w.text, "[Recognizing] request refuel");
         assert_eq!(w.sev, Severity::Info);
     }
@@ -1508,8 +1552,15 @@ mod tests {
         bridge.update(payload);
 
         assert_eq!(bridge.subtitle_zone.len(), 1);
-        let w = bridge.subtitle_zone.widgets.front().unwrap().widget.as_any()
-            .downcast_ref::<SubtitleWidget>().expect("expected SubtitleWidget");
+        let w = bridge
+            .subtitle_zone
+            .widgets
+            .front()
+            .unwrap()
+            .widget
+            .as_any()
+            .downcast_ref::<SubtitleWidget>()
+            .expect("expected SubtitleWidget");
         assert_eq!(w.text, "[No Match]");
         assert_eq!(w.sev, Severity::Warning);
     }
@@ -1529,8 +1580,15 @@ mod tests {
         bridge.update(payload);
 
         assert_eq!(bridge.subtitle_zone.len(), 1);
-        let w = bridge.subtitle_zone.widgets.front().unwrap().widget.as_any()
-            .downcast_ref::<SubtitleWidget>().expect("expected SubtitleWidget");
+        let w = bridge
+            .subtitle_zone
+            .widgets
+            .front()
+            .unwrap()
+            .widget
+            .as_any()
+            .downcast_ref::<SubtitleWidget>()
+            .expect("expected SubtitleWidget");
         assert_eq!(w.text, "[Error] mic failure");
         assert_eq!(w.sev, Severity::Error);
     }
@@ -1635,7 +1693,10 @@ mod tests {
 
         // last_layout is populated by full_render() inside update()
         let vis = bridge.last_layout.widgets[0].visibility;
-        assert!(vis >= 1, "WidgetEntry.visibility must be >= 1 at t=0 (got {vis})");
+        assert!(
+            vis >= 1,
+            "WidgetEntry.visibility must be >= 1 at t=0 (got {vis})"
+        );
     }
 
     /// update_layout_only() must write the layout without calling write_atlas.
@@ -1659,8 +1720,7 @@ mod tests {
 
         let atlas_calls = Arc::new(Mutex::new(0usize));
         let layout_calls = Arc::new(Mutex::new(0usize));
-        let atlas = Atlas::with_renderer(Box::new(HeadlessAtlasRenderer))
-            .expect("headless atlas");
+        let atlas = Atlas::with_renderer(Box::new(HeadlessAtlasRenderer)).expect("headless atlas");
         let pub_ = Box::new(RecordingPublisher {
             atlas_calls: atlas_calls.clone(),
             layout_calls: layout_calls.clone(),
@@ -1704,7 +1764,11 @@ mod tests {
         );
 
         let at_end = t0 + Duration::from_millis(DISMISS_MS);
-        assert_eq!(slot.opacity_u8(at_end), 0, "at DISMISS_MS opacity should be 0");
+        assert_eq!(
+            slot.opacity_u8(at_end),
+            0,
+            "at DISMISS_MS opacity should be 0"
+        );
     }
 
     /// tick() transitions TTL-expired Visible widgets to Dismissing (not immediately removed).

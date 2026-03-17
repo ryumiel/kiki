@@ -1,6 +1,6 @@
 use crate::ux_events::UxEventSink;
 
-use kiki_core::contracts::{CONTRACT_VERSION, OverlayPayload, OverlaySeverity};
+use kiki_core::contracts::{OverlayPayload, OverlaySeverity, CONTRACT_VERSION};
 use kiki_speech::ptt_dispatcher::DispatchOutcome;
 
 use super::super::feedback_event::PttFeedbackEvent;
@@ -22,7 +22,9 @@ pub(crate) fn emit_timeout_feedback(
         trace_id: trace_id.clone(),
     });
     event_sink.emit_overlay(msg, Some(3_000));
-    let _ = feedback_tx.send(PttFeedbackEvent::Timeout { session_id: trace_id });
+    let _ = feedback_tx.send(PttFeedbackEvent::Timeout {
+        session_id: trace_id,
+    });
 }
 
 pub(crate) fn overlay_for_outcome(outcome: &DispatchOutcome) -> (String, OverlaySeverity) {
@@ -33,9 +35,7 @@ pub(crate) fn overlay_for_outcome(outcome: &DispatchOutcome) -> (String, Overlay
         DispatchOutcome::Blocked { intent_id, .. } => {
             (format!("[Matched] {}", intent_id), OverlaySeverity::Info)
         }
-        DispatchOutcome::NoMatch => {
-            ("[No Match]".to_string(), OverlaySeverity::Warning)
-        }
+        DispatchOutcome::NoMatch => ("[No Match]".to_string(), OverlaySeverity::Warning),
         DispatchOutcome::AmbiguousRecipient { candidates } => {
             let names = candidates.join(", ");
             (
@@ -43,9 +43,7 @@ pub(crate) fn overlay_for_outcome(outcome: &DispatchOutcome) -> (String, Overlay
                 OverlaySeverity::Warning,
             )
         }
-        DispatchOutcome::Error(msg) => {
-            (format!("[Error] {}", msg), OverlaySeverity::Error)
-        }
+        DispatchOutcome::Error(msg) => (format!("[Error] {}", msg), OverlaySeverity::Error),
     }
 }
 
@@ -57,8 +55,8 @@ pub(crate) fn emit_press_error_feedback_with_cooldown(
     error: &str,
 ) {
     let now = Instant::now();
-    let should_feedback = last_error_feedback_at
-        .is_none_or(|t| now.duration_since(t) > Duration::from_secs(30));
+    let should_feedback =
+        last_error_feedback_at.is_none_or(|t| now.duration_since(t) > Duration::from_secs(30));
 
     if !should_feedback {
         return;
@@ -76,7 +74,9 @@ pub(crate) fn emit_press_error_feedback_with_cooldown(
 
     event_sink.emit_overlay(&msg, Some(5_000));
 
-    let _ = feedback_tx.send(PttFeedbackEvent::PressError { message: error.to_string() });
+    let _ = feedback_tx.send(PttFeedbackEvent::PressError {
+        message: error.to_string(),
+    });
 }
 
 #[cfg(test)]
@@ -126,7 +126,8 @@ mod tests {
 
     #[test]
     fn maps_error_to_error_overlay() {
-        let (text, severity) = overlay_for_outcome(&DispatchOutcome::Error("mic failure".to_string()));
+        let (text, severity) =
+            overlay_for_outcome(&DispatchOutcome::Error("mic failure".to_string()));
         assert_eq!(text, "[Error] mic failure");
         assert!(matches!(severity, OverlaySeverity::Error));
     }

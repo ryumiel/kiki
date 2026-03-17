@@ -10,7 +10,6 @@ use std::path::PathBuf;
 #[non_exhaustive]
 pub enum DcsError {
     // -- Transport errors --------------------------------------------------
-
     #[error("WebSocket error: {0}")]
     WebSocket(#[source] Box<tungstenite::Error>),
 
@@ -28,7 +27,6 @@ pub enum DcsError {
     },
 
     // -- Protocol errors ---------------------------------------------------
-
     #[error("handshake version mismatch")]
     HandshakeVersionMismatch,
 
@@ -42,7 +40,6 @@ pub enum DcsError {
     SchemaValidation { errors: Vec<String> },
 
     // -- DCS-BIOS replay ---------------------------------------------------
-
     #[error("failed to parse replay file {path}: {source}")]
     ReplayParse {
         path: PathBuf,
@@ -62,7 +59,6 @@ pub enum DcsError {
     },
 
     // -- DCS Lua client ----------------------------------------------------
-
     #[error("not connected to DCS Lua server")]
     NotConnected,
 
@@ -76,7 +72,6 @@ pub enum DcsError {
     NoResponse,
 
     // -- DCS-BIOS replay (runtime) -----------------------------------------
-
     #[error("replay contains no messages")]
     ReplayEmpty,
 }

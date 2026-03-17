@@ -25,11 +25,11 @@
       "description": "Aircraft-specific behavioural properties.",
       "additionalProperties": false,
       "properties": {
-        "theme":                   { "type": "string" },
-        "single_hotkey":           { "type": "boolean" },
-        "radio_delay_ms":          { "type": "integer" },
-        "has_copilot":             { "type": "boolean" },
-        "copilot_name":            { "type": "string" },
+        "theme": { "type": "string" },
+        "single_hotkey": { "type": "boolean" },
+        "radio_delay_ms": { "type": "integer" },
+        "has_copilot": { "type": "boolean" },
+        "copilot_name": { "type": "string" },
         "copilot_recipient_class": { "type": "string" }
       }
     },
@@ -40,11 +40,11 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "id":   { "type": "integer" },
+          "id": { "type": "integer" },
           "name": { "type": "string" },
           "role": { "type": "string" },
-          "am":   { "type": "boolean" },
-          "fm":   { "type": "boolean" }
+          "am": { "type": "boolean" },
+          "fm": { "type": "boolean" }
         },
         "required": ["id", "name"]
       }
@@ -57,7 +57,7 @@
         "additionalProperties": false,
         "properties": {
           "device_id": { "type": "integer" },
-          "label":     { "type": "string" }
+          "label": { "type": "string" }
         },
         "required": ["device_id", "label"]
       }
@@ -67,8 +67,8 @@
       "description": "Intercom device and recipient list.",
       "additionalProperties": false,
       "properties": {
-        "device_id":  { "type": "integer" },
-        "label":      { "type": "string" },
+        "device_id": { "type": "integer" },
+        "label": { "type": "string" },
         "recipients": { "type": "array", "items": { "type": "string" } }
       },
       "required": ["device_id", "label", "recipients"]

@@ -138,7 +138,9 @@ async fn main() {
         Some(Commands::Config { action }) => standalone::run_config(action).map_err(Into::into),
         Some(Commands::Vaicom { action }) => vaicom::run_vaicom(action).await.map_err(Into::into),
 
-        Some(Commands::Status { json }) => core_client::run_status(&client, json).map_err(Into::into),
+        Some(Commands::Status { json }) => {
+            core_client::run_status(&client, json).map_err(Into::into)
+        }
         Some(Commands::Recipients { category, json }) => {
             core_client::run_recipients(&client, category.as_deref(), json).map_err(Into::into)
         }
@@ -153,7 +155,9 @@ async fn main() {
         Some(Commands::Transcript { category, json }) => {
             core_client::run_transcript(&client, &category, json).map_err(Into::into)
         }
-        Some(Commands::Briefing { json }) => core_client::run_briefing(&client, json).map_err(Into::into),
+        Some(Commands::Briefing { json }) => {
+            core_client::run_briefing(&client, json).map_err(Into::into)
+        }
         Some(Commands::Monitor) => core_client::run_monitor(&client).map_err(Into::into),
 
         None => kiki_runtime::runtime::run().await,
@@ -180,9 +184,8 @@ mod tests {
 
     #[test]
     fn parse_global_host_port() {
-        let args =
-            Args::try_parse_from(["app", "--host", "10.0.0.1", "--port", "9999", "status"])
-                .unwrap();
+        let args = Args::try_parse_from(["app", "--host", "10.0.0.1", "--port", "9999", "status"])
+            .unwrap();
         assert_eq!(args.host, "10.0.0.1");
         assert_eq!(args.port, 9999);
     }
@@ -233,7 +236,10 @@ mod tests {
     #[test]
     fn parse_radio() {
         let args = Args::try_parse_from(["app", "radio"]).unwrap();
-        assert!(matches!(args.command, Some(Commands::Radio { json: false })));
+        assert!(matches!(
+            args.command,
+            Some(Commands::Radio { json: false })
+        ));
     }
 
     #[test]
@@ -287,8 +293,7 @@ mod tests {
 
     #[test]
     fn parse_transcript_ingame_category() {
-        let args =
-            Args::try_parse_from(["app", "transcript", "--category", "ingame"]).unwrap();
+        let args = Args::try_parse_from(["app", "transcript", "--category", "ingame"]).unwrap();
         match args.command {
             Some(Commands::Transcript { category, .. }) => {
                 assert_eq!(category, "ingame");
@@ -300,7 +305,10 @@ mod tests {
     #[test]
     fn parse_briefing() {
         let args = Args::try_parse_from(["app", "briefing"]).unwrap();
-        assert!(matches!(args.command, Some(Commands::Briefing { json: false })));
+        assert!(matches!(
+            args.command,
+            Some(Commands::Briefing { json: false })
+        ));
     }
 
     #[test]
@@ -317,8 +325,7 @@ mod tests {
 
     #[test]
     fn parse_trace() {
-        let args =
-            Args::try_parse_from(["app", "trace", "--out", "dump.json", "--start"]).unwrap();
+        let args = Args::try_parse_from(["app", "trace", "--out", "dump.json", "--start"]).unwrap();
         match args.command {
             Some(Commands::Trace {
                 out,

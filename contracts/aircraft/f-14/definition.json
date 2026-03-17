@@ -12,10 +12,22 @@
     "copilot_recipient_class": "Jester"
   },
   "devices": {
-    "proxy":   { "id": 1,  "name": "PROXY" },
-    "ics":     { "id": 2,  "name": "ICS" },
-    "uhf":     { "id": 3,  "name": "AN/ARC-159",       "role": "radio", "am": true,  "fm": false },
-    "vhf_uhf": { "id": 4,  "name": "VHF/UHF ARC-182",  "role": "radio", "am": true,  "fm": true },
+    "proxy": { "id": 1, "name": "PROXY" },
+    "ics": { "id": 2, "name": "ICS" },
+    "uhf": {
+      "id": 3,
+      "name": "AN/ARC-159",
+      "role": "radio",
+      "am": true,
+      "fm": false
+    },
+    "vhf_uhf": {
+      "id": 4,
+      "name": "VHF/UHF ARC-182",
+      "role": "radio",
+      "am": true,
+      "fm": true
+    },
     "copilot": { "id": 62, "name": "JESTERAI" }
   },
   "tx_assignment": {

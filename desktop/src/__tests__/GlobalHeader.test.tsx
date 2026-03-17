@@ -1,17 +1,23 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GlobalHeader } from "../components/layout/GlobalHeader";
-import { useWorldStore } from "../stores/worldStore";
-import { useUiStore } from "../stores/uiStore";
 import type { UnifiedState } from "../core/coreApi";
+import { useUiStore } from "../stores/uiStore";
+import { useWorldStore } from "../stores/worldStore";
 
-function makeState(overrides: {
-  coreConnected?: boolean;
-  dcsConnected?: boolean;
-  vaicomConnected?: boolean;
-  agentConnected?: boolean;
-} = {}): { coreConnected: boolean; coreState: UnifiedState } {
-  const { dcsConnected = false, vaicomConnected = false, agentConnected = false } = overrides;
+function makeState(
+  overrides: {
+    coreConnected?: boolean;
+    dcsConnected?: boolean;
+    vaicomConnected?: boolean;
+    agentConnected?: boolean;
+  } = {},
+): { coreConnected: boolean; coreState: UnifiedState } {
+  const {
+    dcsConnected = false,
+    vaicomConnected = false,
+    agentConnected = false,
+  } = overrides;
   return {
     coreConnected: overrides.coreConnected ?? false,
     coreState: {
@@ -47,7 +53,10 @@ function seedStores(opts: {
 }) {
   const { coreConnected, coreState } = makeState(opts);
   useWorldStore.setState({ coreConnected, coreState });
-  useUiStore.setState({ appVersion: opts.appVersion ?? "1.0", appMode: opts.appMode ?? "prod" });
+  useUiStore.setState({
+    appVersion: opts.appVersion ?? "1.0",
+    appMode: opts.appMode ?? "prod",
+  });
 }
 
 function getPillEl(label: string): Element {
@@ -89,7 +98,10 @@ describe("GlobalHeader status pills", () => {
     seedStores({ coreConnected: true });
     const { rerender } = render(<GlobalHeader />);
     // Now disconnect core
-    useWorldStore.setState({ coreConnected: false, coreState: makeState().coreState });
+    useWorldStore.setState({
+      coreConnected: false,
+      coreState: makeState().coreState,
+    });
     rerender(<GlobalHeader />);
     expect(getPillEl("Core").classList.contains("error")).toBe(true);
     expect(getPillEl("DCS").classList.contains("waiting")).toBe(true);
@@ -101,7 +113,10 @@ describe("GlobalHeader status pills", () => {
     seedStores({ vaicomConnected: true });
     const { rerender } = render(<GlobalHeader />);
     // Now disconnect VAICOM
-    useWorldStore.setState({ coreConnected: false, coreState: makeState().coreState });
+    useWorldStore.setState({
+      coreConnected: false,
+      coreState: makeState().coreState,
+    });
     rerender(<GlobalHeader />);
     const pill = getPillEl("VAICOM");
     expect(pill.classList.contains("warning")).toBe(true);
@@ -153,7 +168,12 @@ describe("GlobalHeader reconnection banner", () => {
 
   it("Retry Now button calls retryNow action", async () => {
     const retryNow = vi.fn();
-    useWorldStore.setState((s) => ({ ...s, reconnecting: true, reconnectAttempt: 1, retryNow }));
+    useWorldStore.setState((s) => ({
+      ...s,
+      reconnecting: true,
+      reconnectAttempt: 1,
+      retryNow,
+    }));
     render(<GlobalHeader />);
     const btn = screen.getByRole("button", { name: /retry now/i });
     btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));

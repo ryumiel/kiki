@@ -1,5 +1,5 @@
-import React from 'react';
-import { useWorldStore } from '../../stores/worldStore';
+import type React from "react";
+import { useWorldStore } from "../../stores/worldStore";
 
 interface TelemetryViewProps {
   openStateViewer: () => void;
@@ -10,7 +10,7 @@ interface TelemetryViewProps {
 export const TelemetryView: React.FC<TelemetryViewProps> = ({
   openStateViewer,
   copyStateToClipboard,
-  copyFeedback
+  copyFeedback,
 }) => {
   const coreState = useWorldStore((s) => s.coreState);
   const coreConnected = useWorldStore((s) => s.coreConnected);
@@ -22,20 +22,32 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({
           <div className="core-state-grid">
             <div className="state-row">
               <span className="key">DCS:</span>
-              <span className={`val ${coreState.status?.dcsBios?.connected ? 'ok' : 'error'}`}>
-                {coreState.status?.dcsBios?.connected ? 'Connected' : 'Disconnected'}
+              <span
+                className={`val ${coreState.status?.dcsBios?.connected ? "ok" : "error"}`}
+              >
+                {coreState.status?.dcsBios?.connected
+                  ? "Connected"
+                  : "Disconnected"}
               </span>
             </div>
             <div className="state-row">
               <span className="key">VAICOM:</span>
-              <span className={`val ${coreState.status?.vaicomState?.connected ? 'ok' : 'warning'}`}>
-                {coreState.status?.vaicomState?.connected ? 'Connected' : 'Disconnected'}
+              <span
+                className={`val ${coreState.status?.vaicomState?.connected ? "ok" : "warning"}`}
+              >
+                {coreState.status?.vaicomState?.connected
+                  ? "Connected"
+                  : "Disconnected"}
               </span>
             </div>
             <div className="state-row">
               <span className="key">Agent:</span>
-              <span className={`val ${coreState.status?.agent?.connected ? 'ok' : 'error'}`}>
-                {coreState.status?.agent?.connected ? 'Connected' : 'Disconnected'}
+              <span
+                className={`val ${coreState.status?.agent?.connected ? "ok" : "error"}`}
+              >
+                {coreState.status?.agent?.connected
+                  ? "Connected"
+                  : "Disconnected"}
               </span>
             </div>
           </div>

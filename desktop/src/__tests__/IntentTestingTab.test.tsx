@@ -1,5 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IntentTestingTab } from "../components/intents/IntentTestingTab";
 
 // ── Mocks ─────────────────────────────────────────────────────────────────
@@ -24,8 +30,8 @@ vi.mock("../core/testRecognitionApi", async () => {
   };
 });
 
-import * as testRecognitionApi from "../core/testRecognitionApi";
 import { listen } from "@tauri-apps/api/event";
+import * as testRecognitionApi from "../core/testRecognitionApi";
 
 const mockedApi = vi.mocked(testRecognitionApi);
 const mockedListen = vi.mocked(listen);
@@ -84,7 +90,9 @@ describe("IntentTestingTab", () => {
 
     mockedApi.listRecipientClasses.mockResolvedValue(["ATC", "AWACS"] as any);
     mockedApi.listIntentsForClass.mockResolvedValue(testIntents);
-    mockedApi.listWavFixtures.mockResolvedValue([{ name: "atc_request_takeoff_24k" }]);
+    mockedApi.listWavFixtures.mockResolvedValue([
+      { name: "atc_request_takeoff_24k" },
+    ]);
 
     render(<IntentTestingTab />);
 
@@ -262,9 +270,7 @@ describe("IntentTestingTab", () => {
     fireEvent.click(screen.getByText("JTAC"));
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/No WAV fixtures found for JTAC/),
-      ).toBeDefined();
+      expect(screen.getByText(/No WAV fixtures found for JTAC/)).toBeDefined();
     });
   });
 });

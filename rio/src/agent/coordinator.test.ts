@@ -1,8 +1,8 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { AgentCoordinator } from "./coordinator";
 import { CONTRACT_VERSION } from "../contracts/index";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
+import { AgentCoordinator } from "./coordinator";
 
 vi.mock("ws", () => {
   const MockWebSocket: any = vi.fn();
@@ -36,7 +36,9 @@ describe("AgentCoordinator", () => {
     it("sends binary frame instead of JSON", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
       // i16::MIN (0x0080 LE) + i16::MAX (0xFF7F LE)
-      const base64Audio = Buffer.from([0x00, 0x80, 0xFF, 0x7F]).toString("base64");
+      const base64Audio = Buffer.from([0x00, 0x80, 0xff, 0x7f]).toString(
+        "base64",
+      );
 
       coordinator.sendAudioResponse(base64Audio, 24000, false);
 
@@ -49,8 +51,8 @@ describe("AgentCoordinator", () => {
       expect(sentData.length).toBe(6 + 4);
       expect(sentData[6]).toBe(0x00);
       expect(sentData[7]).toBe(0x80);
-      expect(sentData[8]).toBe(0xFF);
-      expect(sentData[9]).toBe(0x7F);
+      expect(sentData[8]).toBe(0xff);
+      expect(sentData[9]).toBe(0x7f);
     });
 
     it("sends is_final flag in binary frame", () => {
@@ -77,7 +79,9 @@ describe("AgentCoordinator", () => {
 
     it("does nothing when Core WS is not connected", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
-      expect(() => coordinator.sendAudioResponse("data", 24000, false)).not.toThrow();
+      expect(() =>
+        coordinator.sendAudioResponse("data", 24000, false),
+      ).not.toThrow();
     });
 
     it("does nothing when Core WS is not OPEN", () => {
@@ -118,7 +122,9 @@ describe("AgentCoordinator", () => {
 
     it("does nothing when Core WS is not connected", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
-      expect(() => coordinator.sendTranscript("test", "pilot", true)).not.toThrow();
+      expect(() =>
+        coordinator.sendTranscript("test", "pilot", true),
+      ).not.toThrow();
     });
 
     it("does nothing when Core WS is not OPEN", () => {
@@ -144,12 +150,8 @@ describe("AgentCoordinator", () => {
     });
 
     it("sends all valid states", () => {
-      const states: Array<"idle" | "listening" | "processing" | "responding"> = [
-        "idle",
-        "listening",
-        "processing",
-        "responding",
-      ];
+      const states: Array<"idle" | "listening" | "processing" | "responding"> =
+        ["idle", "listening", "processing", "responding"];
 
       for (const state of states) {
         const { coordinator, mockSend } = createConnectedCoordinator();
@@ -180,7 +182,10 @@ describe("AgentCoordinator", () => {
     it("JSON tool_request unaffected by binary audio changes", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
-      (coordinator as any).sendToolRequest = function (intent: string, args: Record<string, unknown>) {
+      (coordinator as any).sendToolRequest = function (
+        intent: string,
+        args: Record<string, unknown>,
+      ) {
         const payload = {
           type: "tool_request",
           payload: {
@@ -232,7 +237,7 @@ describe("AgentCoordinator", () => {
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sentData = mockSend.mock.calls[0][0];
       const parsed = JSON.parse(sentData);
-      
+
       expect(parsed.type).toBe("tool_request");
       expect(parsed.payload.intent).toBe("JESTER.RADAR_TWS");
       expect(parsed.payload.payload.input).toBe("ics");
@@ -247,12 +252,14 @@ describe("AgentCoordinator", () => {
         callable: true,
       });
 
-      const promise = coordinator.sendToolRequest("COMMS.GROUND_POWER_ON", { recipient: "Ground Crew" });
+      const promise = coordinator.sendToolRequest("COMMS.GROUND_POWER_ON", {
+        recipient: "Ground Crew",
+      });
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sentData = mockSend.mock.calls[0][0];
       const parsed = JSON.parse(sentData);
-      
+
       expect(parsed.type).toBe("tool_request");
       expect(parsed.payload.intent).toBe("COMMS.GROUND_POWER_ON");
       expect(parsed.payload.payload.input).toBe("ics");
@@ -262,12 +269,15 @@ describe("AgentCoordinator", () => {
     it("includes input='radio' when no capability entry exists", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
-      const promise = coordinator.sendToolRequest("COMMS.TANKER_REQUEST_REFUEL", { recipient: "Texaco" });
+      const promise = coordinator.sendToolRequest(
+        "COMMS.TANKER_REQUEST_REFUEL",
+        { recipient: "Texaco" },
+      );
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sentData = mockSend.mock.calls[0][0];
       const parsed = JSON.parse(sentData);
-      
+
       expect(parsed.type).toBe("tool_request");
       expect(parsed.payload.intent).toBe("COMMS.TANKER_REQUEST_REFUEL");
       expect(parsed.payload.payload.input).toBe("radio");
@@ -286,7 +296,7 @@ describe("AgentCoordinator", () => {
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sentData = mockSend.mock.calls[0][0];
       const parsed = JSON.parse(sentData);
-      
+
       expect(parsed.payload.payload.input).toBe("radio");
       expect(parsed.payload.payload.recipient).toBe("Batumi Tower");
       expect(parsed.payload.payload.callsign).toBe("Enfield 1-1");
@@ -296,13 +306,19 @@ describe("AgentCoordinator", () => {
     it("warns once when input falls back to radio without capability metadata", () => {
       const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
 
-      const first = (coordinator as any).resolveInputSource("COMMS.TANKER_REQUEST_REFUEL");
-      const second = (coordinator as any).resolveInputSource("COMMS.TANKER_REQUEST_REFUEL");
+      const first = (coordinator as any).resolveInputSource(
+        "COMMS.TANKER_REQUEST_REFUEL",
+      );
+      const second = (coordinator as any).resolveInputSource(
+        "COMMS.TANKER_REQUEST_REFUEL",
+      );
 
       expect(first).toBe("radio");
       expect(second).toBe("radio");
       expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0][0])).toContain("No capability metadata for intent");
+      expect(String(warnSpy.mock.calls[0][0])).toContain(
+        "No capability metadata for intent",
+      );
     });
   });
 
@@ -324,27 +340,39 @@ describe("AgentCoordinator", () => {
 
       // First call: delay should be 3000ms (base)
       (coordinator as any).scheduleReconnect();
-      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 3000);
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(
+        expect.any(Function),
+        3000,
+      );
 
       // Clear the timer so we can call again
       (coordinator as any).reconnectTimer = null;
 
       // Second call: delay should be 4500ms (3000 * 1.5)
       (coordinator as any).scheduleReconnect();
-      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 4500);
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(
+        expect.any(Function),
+        4500,
+      );
 
       (coordinator as any).reconnectTimer = null;
 
       // Third call: delay should be 6750ms (4500 * 1.5)
       (coordinator as any).scheduleReconnect();
-      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 6750);
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(
+        expect.any(Function),
+        6750,
+      );
 
       // Verify delay is capped at 30s after many calls
       for (let i = 0; i < 20; i++) {
         (coordinator as any).reconnectTimer = null;
         (coordinator as any).scheduleReconnect();
       }
-      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 30000);
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(
+        expect.any(Function),
+        30000,
+      );
 
       setTimeoutSpy.mockRestore();
       coordinator.disconnect();

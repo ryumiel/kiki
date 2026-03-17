@@ -13,7 +13,12 @@ type ChecklistDefinitionFile = {
 };
 
 const repoRoot = path.resolve(__dirname, "../../..");
-const checklistsPath = path.join(repoRoot, "shared", "contracts", "checklists.json");
+const checklistsPath = path.join(
+  repoRoot,
+  "shared",
+  "contracts",
+  "checklists.json",
+);
 
 export const loadChecklists = (): ChecklistDefinitionFile => {
   const raw = readFileSync(checklistsPath, "utf8");

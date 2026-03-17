@@ -8,10 +8,10 @@
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use kiki_core::world_model_types::RadioContext;
 use super::dispatch::{dispatch_tool_request, IntentExecutor};
-use super::RecognitionResult;
 use super::structured_payload::build_dispatch_payload;
+use super::RecognitionResult;
+use kiki_core::world_model_types::RadioContext;
 
 pub use kiki_core::world_model_types::ValidationContextProvider;
 
@@ -63,17 +63,27 @@ impl PttDispatcher {
         radio_context: &RadioContext,
     ) -> DispatchOutcome {
         match result {
-            RecognitionResult::Dispatched { intent_id, session_id, .. }
-            | RecognitionResult::DispatchedWithParameter { intent_id, session_id, .. }
-            | RecognitionResult::DispatchedStructured { intent_id, session_id, .. } => {
+            RecognitionResult::Dispatched {
+                intent_id,
+                session_id,
+                ..
+            }
+            | RecognitionResult::DispatchedWithParameter {
+                intent_id,
+                session_id,
+                ..
+            }
+            | RecognitionResult::DispatchedStructured {
+                intent_id,
+                session_id,
+                ..
+            } => {
                 let trace_id = session_id.clone();
                 let dispatch_payload_result = build_dispatch_payload(result, radio_context)
                     .expect("dispatch variant must produce a payload result");
 
                 if dispatch_payload_result.skip_dispatch {
-                    log::info!(
-                        "PttDispatcher: dispatch skipped due to ambiguous recipient"
-                    );
+                    log::info!("PttDispatcher: dispatch skipped due to ambiguous recipient");
                     return DispatchOutcome::AmbiguousRecipient {
                         candidates: dispatch_payload_result
                             .ambiguous_candidates
@@ -84,7 +94,11 @@ impl PttDispatcher {
                 let dispatch_payload = dispatch_payload_result.payload;
 
                 // LOCK ORDERING: never hold both validation_source and core_runtime locks simultaneously
-                let validation_ctx = self.validation_source.read().await.provide_validation_context();
+                let validation_ctx = self
+                    .validation_source
+                    .read()
+                    .await
+                    .provide_validation_context();
 
                 let mut runtime = self.core_runtime.write().await;
                 let outcome = dispatch_tool_request(
@@ -106,11 +120,7 @@ impl PttDispatcher {
                     let blocked_reason = outcome
                         .blocked_reason
                         .unwrap_or_else(|| "unknown".to_string());
-                    log::warn!(
-                        "PttDispatcher: blocked {} ({})",
-                        intent_id,
-                        blocked_reason
-                    );
+                    log::warn!("PttDispatcher: blocked {} ({})", intent_id, blocked_reason);
                     DispatchOutcome::Blocked {
                         intent_id: intent_id.clone(),
                         blocked_reason,
@@ -137,7 +147,10 @@ pub enum DispatchOutcome {
     Dispatched { intent_id: String },
     /// Recognition matched an intent but execution was blocked (e.g. validation
     /// rejected the request). Carries the intent and the blocking reason.
-    Blocked { intent_id: String, blocked_reason: String },
+    Blocked {
+        intent_id: String,
+        blocked_reason: String,
+    },
     /// Recognition matched an intent but multiple recipients are on the
     /// frequency, making routing ambiguous.
     AmbiguousRecipient { candidates: Vec<String> },
@@ -149,14 +162,14 @@ pub enum DispatchOutcome {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::command_parser::StructuredCommand;
+    use super::*;
     use crate::RecipientClass;
-    use std::sync::Arc;
-    use tokio::sync::RwLock;
-    use std::sync::Mutex;
     use kiki_core::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
     use kiki_core::world_model_types::{ActiveTx, ToolValidationContext};
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use tokio::sync::RwLock;
 
     struct MockValidationSource;
 
@@ -200,7 +213,9 @@ mod tests {
 
     impl CapturingExecutor {
         fn new(store: Arc<Mutex<Option<ToolRequest>>>) -> Self {
-            Self { last_request: store }
+            Self {
+                last_request: store,
+            }
         }
     }
 
@@ -251,10 +266,7 @@ mod tests {
                     &empty_radio_context(),
                 )
                 .await;
-            assert_eq!(
-                outcome,
-                DispatchOutcome::Error("mic failure".to_string())
-            );
+            assert_eq!(outcome, DispatchOutcome::Error("mic failure".to_string()));
         });
     }
 
@@ -328,10 +340,7 @@ mod tests {
                     assert!(candidates.contains(&"Arco 1-1".to_string()));
                     assert!(candidates.contains(&"Arco 1-2".to_string()));
                 }
-                other => panic!(
-                    "expected AmbiguousRecipient, got: {:?}",
-                    other
-                ),
+                other => panic!("expected AmbiguousRecipient, got: {:?}", other),
             }
         });
     }
@@ -369,12 +378,18 @@ mod tests {
                 }
             );
 
-            let captured = store.lock().unwrap().take().expect("executor must be called");
+            let captured = store
+                .lock()
+                .unwrap()
+                .take()
+                .expect("executor must be called");
             assert_eq!(captured.version, CONTRACT_VERSION);
             assert_eq!(captured.intent, "COMMS.TANKER_REQUEST_REFUEL");
             assert_eq!(captured.context_id, "e2e-test");
             assert_eq!(captured.trace_id.as_deref(), Some("test-session-id"));
-            let payload = captured.payload.expect("recipient present => payload must exist");
+            let payload = captured
+                .payload
+                .expect("recipient present => payload must exist");
             assert_eq!(
                 payload.get("recipient").and_then(|v| v.as_str()),
                 Some("Arco 1-1")
@@ -405,8 +420,14 @@ mod tests {
                 }
             );
 
-            let captured = store.lock().unwrap().take().expect("executor must be called");
-            let payload = captured.payload.expect("parameter present => payload must exist");
+            let captured = store
+                .lock()
+                .unwrap()
+                .take()
+                .expect("executor must be called");
+            let payload = captured
+                .payload
+                .expect("parameter present => payload must exist");
             assert_eq!(
                 payload.get("parameter").and_then(|v| v.as_str()),
                 Some("251.0")
@@ -459,8 +480,14 @@ mod tests {
                 }
             );
 
-            let captured = store.lock().unwrap().take().expect("executor must be called");
-            let payload = captured.payload.expect("structured dispatch must have payload");
+            let captured = store
+                .lock()
+                .unwrap()
+                .take()
+                .expect("executor must be called");
+            let payload = captured
+                .payload
+                .expect("structured dispatch must have payload");
             assert_eq!(
                 payload.get("recipient_class").and_then(|v| v.as_str()),
                 Some("Tanker")
@@ -481,7 +508,10 @@ mod tests {
                 payload.get("recipient_suffix").and_then(|v| v.as_str()),
                 Some("11")
             );
-            assert!(payload.get("raw_text").is_some(), "raw_text must be present");
+            assert!(
+                payload.get("raw_text").is_some(),
+                "raw_text must be present"
+            );
         });
     }
 

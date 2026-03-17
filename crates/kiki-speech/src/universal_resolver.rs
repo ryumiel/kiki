@@ -9,11 +9,11 @@
 
 use std::sync::Arc;
 
-use kiki_core::intents::catalog::IntentCatalog;
 use crate::command_parser::{parse_command, CommandParserConfig, StructuredCommand};
 use crate::grammar::GrammarManager;
 use crate::recipient_resolver::RecipientResolver;
 use crate::RecipientClass;
+use kiki_core::intents::catalog::IntentCatalog;
 
 /// The outcome of a [`UniversalResolver::resolve`] call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,14 +145,14 @@ mod tests {
     use std::collections::HashMap;
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
 
     use super::*;
-    use kiki_core::intents::catalog::IntentCatalog;
     use crate::grammar::{GrammarManager, GrammarTokens};
     use crate::recipient_resolver::RecipientResolver;
     use crate::RecipientClass;
+    use kiki_core::intents::catalog::IntentCatalog;
 
     static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -191,12 +191,7 @@ mod tests {
         role_tokens.insert("tower".to_string(), RecipientClass::ATC);
         let mut class_keywords = HashMap::new();
         class_keywords.insert("atc".to_string(), RecipientClass::ATC);
-        RecipientResolver::from_maps(
-            HashMap::new(),
-            role_tokens,
-            HashMap::new(),
-            class_keywords,
-        )
+        RecipientResolver::from_maps(HashMap::new(), role_tokens, HashMap::new(), class_keywords)
     }
 
     fn make_minimal_grammar_manager(catalog: &Arc<IntentCatalog>) -> GrammarManager {
@@ -221,9 +216,19 @@ mod tests {
         let gm = make_minimal_grammar_manager(&catalog);
         let ur = UniversalResolver::new(resolver, catalog);
 
-        let result = ur.resolve("tower request takeoff", RecipientClass::ATC, None, &gm, false);
+        let result = ur.resolve(
+            "tower request takeoff",
+            RecipientClass::ATC,
+            None,
+            &gm,
+            false,
+        );
         match result {
-            UniversalResolveResult::Resolved { intent_id, resolved_class, .. } => {
+            UniversalResolveResult::Resolved {
+                intent_id,
+                resolved_class,
+                ..
+            } => {
                 assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
                 assert_eq!(resolved_class, RecipientClass::ATC);
             }
@@ -240,7 +245,11 @@ mod tests {
 
         let result = ur.resolve("request takeoff", RecipientClass::ATC, None, &gm, false);
         match result {
-            UniversalResolveResult::Resolved { intent_id, resolved_class, .. } => {
+            UniversalResolveResult::Resolved {
+                intent_id,
+                resolved_class,
+                ..
+            } => {
                 assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
                 assert_eq!(resolved_class, RecipientClass::ATC);
             }
@@ -266,7 +275,13 @@ mod tests {
         let gm = make_minimal_grammar_manager(&catalog);
         let ur = UniversalResolver::new(resolver, catalog);
 
-        let result = ur.resolve("tower xyzzy frobnicate", RecipientClass::ATC, None, &gm, false);
+        let result = ur.resolve(
+            "tower xyzzy frobnicate",
+            RecipientClass::ATC,
+            None,
+            &gm,
+            false,
+        );
         assert_eq!(result, UniversalResolveResult::NoMatch);
     }
 
@@ -301,7 +316,10 @@ mod tests {
 
         // Single-word phrase that has no catalog entry — should return None without panic.
         let result = ur.greedy_stem_match(RecipientClass::ATC, "takeoff");
-        assert!(result.is_none(), "single word with no exact match should return None");
+        assert!(
+            result.is_none(),
+            "single word with no exact match should return None"
+        );
     }
 
     #[test]
@@ -346,11 +364,20 @@ mod tests {
         let ur = UniversalResolver::new(resolver, catalog);
 
         // Use a role token ("tower") that resolves to ATC even when fallback is Tanker.
-        let result = ur.resolve("tower request takeoff", RecipientClass::Tanker, None, &gm, false);
+        let result = ur.resolve(
+            "tower request takeoff",
+            RecipientClass::Tanker,
+            None,
+            &gm,
+            false,
+        );
         match result {
             UniversalResolveResult::Resolved { resolved_class, .. } => {
-                assert_eq!(resolved_class, RecipientClass::ATC,
-                    "role token 'tower' should override Tanker fallback class");
+                assert_eq!(
+                    resolved_class,
+                    RecipientClass::ATC,
+                    "role token 'tower' should override Tanker fallback class"
+                );
             }
             other => panic!("Expected Resolved, got {:?}", other),
         }
@@ -368,7 +395,13 @@ mod tests {
         // "engage" is a cue word — the command phrase "request takeoff" should
         // still be found. Even if cue consumption removes it, the raw_text
         // fallback path in resolve() should still find the intent.
-        let result = ur.resolve("tower request takeoff", RecipientClass::ATC, None, &gm, false);
+        let result = ur.resolve(
+            "tower request takeoff",
+            RecipientClass::ATC,
+            None,
+            &gm,
+            false,
+        );
         // Should resolve successfully regardless of cue word presence.
         assert!(
             matches!(result, UniversalResolveResult::Resolved { .. }),

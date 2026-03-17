@@ -1,13 +1,13 @@
-import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
-import * as coreApi from "../core/coreApi";
-import * as pttApi from "../core/pttApi";
+import { create } from "zustand";
 import type { UnifiedState } from "../core/coreApi";
+import * as coreApi from "../core/coreApi";
 import type { ProcessStatus } from "../core/processApi";
-import type { PttState, CapturedBinding } from "../core/pttApi";
-import type { AudioHealthPayload } from "./types";
+import type { CapturedBinding, PttState } from "../core/pttApi";
+import * as pttApi from "../core/pttApi";
 import { withRetry } from "../lib/retry";
 import { showToast } from "./toastStore";
+import type { AudioHealthPayload } from "./types";
 
 /** Milliseconds without a heartbeat before treating core as disconnected. */
 const HEARTBEAT_TIMEOUT_MS = 30_000;
@@ -69,7 +69,11 @@ export const useWorldStore = create<WorldState>((set, get) => ({
         const state = get();
         // Only trigger disconnect if we were previously connected
         if (state.coreConnected) {
-          set({ coreConnected: false, reconnecting: true, reconnectAttempt: 0 });
+          set({
+            coreConnected: false,
+            reconnecting: true,
+            reconnectAttempt: 0,
+          });
           startReconnectionLoop();
         }
       }, HEARTBEAT_TIMEOUT_MS);
@@ -136,7 +140,7 @@ export const useWorldStore = create<WorldState>((set, get) => ({
           // Wait with exponential backoff before next attempt
           const baseDelay = 1000;
           const maxDelay = 30_000;
-          const exponential = baseDelay * Math.pow(2, attempt - 1);
+          const exponential = baseDelay * 2 ** (attempt - 1);
           let delay = Math.min(exponential, maxDelay);
           delay = delay + Math.random() * delay * 0.5;
 
@@ -146,7 +150,9 @@ export const useWorldStore = create<WorldState>((set, get) => ({
               clearTimeout(timer);
               resolve(); // resolve so loop continues and checks abort flag
             };
-            controller.signal.addEventListener("abort", onAbort, { once: true });
+            controller.signal.addEventListener("abort", onAbort, {
+              once: true,
+            });
           });
         }
       }
@@ -164,32 +170,38 @@ export const useWorldStore = create<WorldState>((set, get) => ({
     unlisteners.push(unlistenHeartbeat);
 
     // Subscribe to world-model-changed push events
-    const unlistenWorld = await listen<UnifiedState>("world-model-changed", (event) => {
-      const incoming = event.payload;
-      const current = get()._worldRevision;
+    const unlistenWorld = await listen<UnifiedState>(
+      "world-model-changed",
+      (event) => {
+        const incoming = event.payload;
+        const current = get()._worldRevision;
 
-      // Flicker prevention: while reconnecting, ignore world-model-changed events
-      // that would set coreConnected: true. The reconnection state machine owns
-      // the transition back to connected.
-      if (get().reconnecting) {
-        return;
-      }
+        // Flicker prevention: while reconnecting, ignore world-model-changed events
+        // that would set coreConnected: true. The reconnection state machine owns
+        // the transition back to connected.
+        if (get().reconnecting) {
+          return;
+        }
 
-      // Revision-gated merge: only apply if newer or same (server is authoritative)
-      if (incoming.revision >= current) {
-        set({
-          coreState: incoming,
-          coreConnected: true,
-          _worldRevision: incoming.revision,
-        });
-      }
-    });
+        // Revision-gated merge: only apply if newer or same (server is authoritative)
+        if (incoming.revision >= current) {
+          set({
+            coreState: incoming,
+            coreConnected: true,
+            _worldRevision: incoming.revision,
+          });
+        }
+      },
+    );
     unlisteners.push(unlistenWorld);
 
     // Subscribe to process-status-changed push events
-    const unlistenProcess = await listen<ProcessStatus[]>("process-status-changed", (event) => {
-      set({ processStatus: event.payload });
-    });
+    const unlistenProcess = await listen<ProcessStatus[]>(
+      "process-status-changed",
+      (event) => {
+        set({ processStatus: event.payload });
+      },
+    );
     unlisteners.push(unlistenProcess);
 
     // Subscribe to ptt-state-changed push events
@@ -199,9 +211,12 @@ export const useWorldStore = create<WorldState>((set, get) => ({
     unlisteners.push(unlistenPtt);
 
     // Subscribe to audio-health push events
-    const unlistenAudio = await listen<AudioHealthPayload>("audio-health", (event) => {
-      set({ audioHealth: event.payload });
-    });
+    const unlistenAudio = await listen<AudioHealthPayload>(
+      "audio-health",
+      (event) => {
+        set({ audioHealth: event.payload });
+      },
+    );
     unlisteners.push(unlistenAudio);
 
     // Subscribe to ptt-binding-captured push events
@@ -219,7 +234,7 @@ export const useWorldStore = create<WorldState>((set, get) => ({
           console.error("Failed to persist captured PTT binding:", e);
           showToast("error", "Failed to persist captured PTT binding");
         }
-      }
+      },
     );
     unlisteners.push(unlistenCaptured);
 

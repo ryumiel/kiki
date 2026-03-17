@@ -8,9 +8,9 @@ use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio_tungstenite::tungstenite::Message;
 
-use kiki_dcs::transport::binary_audio::{decode, MSG_TYPE_AUDIO_DATA};
-use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
 use kiki_api::world_model::WorldModel;
+use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
+use kiki_dcs::transport::binary_audio::{decode, MSG_TYPE_AUDIO_DATA};
 use kiki_dcs::transport::AgentEnvelope;
 
 use super::ws_capability_stream::{capability_stream_enabled, spawn_capability_stream_task};
@@ -86,7 +86,10 @@ async fn handle_inbound_binary(runtime: &Arc<RwLock<CoreRuntime>>, data: &[u8]) 
             }
         }
         Ok(frame) => {
-            eprintln!("[Runtime] Unknown binary audio msg_type: 0x{:02X}", frame.msg_type);
+            eprintln!(
+                "[Runtime] Unknown binary audio msg_type: 0x{:02X}",
+                frame.msg_type
+            );
         }
         Err(error) => {
             eprintln!("[Runtime] Failed to parse binary audio frame: {}", error);
@@ -257,9 +260,9 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiki_core::contracts::{OverlayPayload, ToolRequest};
-    use kiki_api::world_model::CommsState;
     use futures_util::{SinkExt, StreamExt};
+    use kiki_api::world_model::CommsState;
+    use kiki_core::contracts::{OverlayPayload, ToolRequest};
     use tokio::net::TcpListener;
     use tokio::time::{timeout, Duration};
     use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -267,7 +270,9 @@ mod tests {
     fn test_runtime_and_world_model() -> (Arc<RwLock<CoreRuntime>>, Arc<RwLock<WorldModel>>) {
         let (command_tx, _command_rx) = mpsc::channel(8);
         let (overlay_tx, _overlay_rx) = broadcast::channel(256);
-        let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, false, overlay_tx, None)));
+        let runtime = Arc::new(RwLock::new(CoreRuntime::new(
+            command_tx, false, overlay_tx, None,
+        )));
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         (runtime, world_model)
     }
@@ -309,7 +314,9 @@ mod tests {
     }
 
     async fn complete_agent_handshake(
-        client: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+        client: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<TcpStream>,
+        >,
     ) {
         let _core_handshake = timeout(Duration::from_secs(2), client.next())
             .await
@@ -421,7 +428,9 @@ mod tests {
             reason: "session_start".to_string(),
         };
         client
-            .send(Message::Text(serde_json::to_string(&capability_request).unwrap()))
+            .send(Message::Text(
+                serde_json::to_string(&capability_request).unwrap(),
+            ))
             .await
             .expect("failed to send capability_request");
 
@@ -553,7 +562,10 @@ mod tests {
             }
         }
 
-        assert!(saw_tool_response, "expected a tool_response after mixed traffic");
+        assert!(
+            saw_tool_response,
+            "expected a tool_response after mixed traffic"
+        );
 
         let transcript_event = timeout(Duration::from_secs(1), transcript_rx.recv())
             .await

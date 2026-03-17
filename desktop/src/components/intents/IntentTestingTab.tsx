@@ -1,12 +1,12 @@
-import { useState, useEffect, useCallback, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
-import * as testRecognitionApi from "../../core/testRecognitionApi";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
-  RecipientClass,
   IntentEntry,
+  RecipientClass,
   TestRecognitionResult,
   WavFixture,
 } from "../../core/testRecognitionApi";
+import * as testRecognitionApi from "../../core/testRecognitionApi";
 import "./IntentTestingTab.css";
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -24,7 +24,9 @@ export function IntentTestingTab() {
   // Panel A state
   const [classes, setClasses] = useState<RecipientClass[]>([]);
   const [classesLoading, setClassesLoading] = useState(true);
-  const [selectedClass, setSelectedClass] = useState<RecipientClass | null>(null);
+  const [selectedClass, setSelectedClass] = useState<RecipientClass | null>(
+    null,
+  );
 
   // Panel B state
   const [intents, setIntents] = useState<IntentEntry[]>([]);
@@ -41,7 +43,9 @@ export function IntentTestingTab() {
   // Panel D state (WAV fixtures)
   const [wavFixtures, setWavFixtures] = useState<WavFixture[]>([]);
   const [wavFixturesLoading, setWavFixturesLoading] = useState(false);
-  const [wavTestingFixture, setWavTestingFixture] = useState<string | null>(null);
+  const [wavTestingFixture, setWavTestingFixture] = useState<string | null>(
+    null,
+  );
 
   // Unlisten ref to clean up event subscription
   const unlistenRef = useRef<(() => void) | null>(null);
@@ -50,7 +54,8 @@ export function IntentTestingTab() {
 
   useEffect(() => {
     let cancelled = false;
-    testRecognitionApi.listRecipientClasses()
+    testRecognitionApi
+      .listRecipientClasses()
       .then((data) => {
         if (!cancelled) {
           setClasses(data);
@@ -113,9 +118,12 @@ export function IntentTestingTab() {
 
       // Subscribe to partial transcript events
       try {
-        const unlisten = await listen<string>("test-recognition-partial", (event) => {
-          setPartialTranscript(event.payload);
-        });
+        const unlisten = await listen<string>(
+          "test-recognition-partial",
+          (event) => {
+            setPartialTranscript(event.payload);
+          },
+        );
         unlistenRef.current = unlisten;
       } catch (listenErr) {
         // listen() failed after backend session started — clean up the orphaned session
@@ -138,7 +146,11 @@ export function IntentTestingTab() {
     try {
       const result = await testRecognitionApi.stopTestRecognition();
       setResultHistory((prev) => {
-        const entry: HistoryEntry = { ...result, timestamp: Date.now(), source: "mic" };
+        const entry: HistoryEntry = {
+          ...result,
+          timestamp: Date.now(),
+          source: "mic",
+        };
         const updated = [entry, ...prev];
         return updated.slice(0, MAX_HISTORY);
       });
@@ -163,7 +175,11 @@ export function IntentTestingTab() {
           fixtureName,
         );
         setResultHistory((prev) => {
-          const entry: HistoryEntry = { ...result, timestamp: Date.now(), source: "wav" };
+          const entry: HistoryEntry = {
+            ...result,
+            timestamp: Date.now(),
+            source: "wav",
+          };
           const updated = [entry, ...prev];
           return updated.slice(0, MAX_HISTORY);
         });
@@ -196,14 +212,21 @@ export function IntentTestingTab() {
         (intent) =>
           intent.id.toLowerCase().includes(filterText.toLowerCase()) ||
           intent.description.toLowerCase().includes(filterText.toLowerCase()) ||
-          intent.phrases.some((p) => p.toLowerCase().includes(filterText.toLowerCase())),
+          intent.phrases.some((p) =>
+            p.toLowerCase().includes(filterText.toLowerCase()),
+          ),
       )
     : intents;
 
   // ── Helpers ────────────────────────────────────────────────────────────
 
   const formatTime = (ts: number) =>
-    new Date(ts).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    new Date(ts).toLocaleTimeString([], {
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
 
   const intentCountForClass = (cls: RecipientClass) =>
     selectedClass === cls ? intents.length : null;
@@ -213,7 +236,10 @@ export function IntentTestingTab() {
     // Strip class prefix (e.g. "atc_") and "_24k" suffix
     const withoutSuffix = name.replace(/_24k$/, "");
     const underscoreIdx = withoutSuffix.indexOf("_");
-    const body = underscoreIdx >= 0 ? withoutSuffix.slice(underscoreIdx + 1) : withoutSuffix;
+    const body =
+      underscoreIdx >= 0
+        ? withoutSuffix.slice(underscoreIdx + 1)
+        : withoutSuffix;
     return body.replace(/_/g, " ");
   };
 
@@ -221,7 +247,6 @@ export function IntentTestingTab() {
 
   return (
     <div className="tab-content intent-testing-tab">
-
       {/* Panel A: Recipient Class Selector */}
       <div className="panel recipient-class-panel">
         <h2>Recipient Class</h2>
@@ -253,7 +278,9 @@ export function IntentTestingTab() {
       <div className="panel intent-browser-panel">
         <h2>Intent Browser</h2>
         {selectedClass === null ? (
-          <p className="placeholder-text">Select a recipient class above to browse intents.</p>
+          <p className="placeholder-text">
+            Select a recipient class above to browse intents.
+          </p>
         ) : intentsLoading ? (
           <p className="placeholder-text">Loading intents...</p>
         ) : (
@@ -285,13 +312,23 @@ export function IntentTestingTab() {
                         className="intent-item-header"
                         role="button"
                         tabIndex={0}
-                        onClick={() => setExpandedId(isExpanded ? null : intent.id)}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setExpandedId(isExpanded ? null : intent.id); } }}
+                        onClick={() =>
+                          setExpandedId(isExpanded ? null : intent.id)
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setExpandedId(isExpanded ? null : intent.id);
+                          }
+                        }}
                       >
                         <span className="intent-id">{intent.id}</span>
-                        <span className="intent-description">{intent.description}</span>
+                        <span className="intent-description">
+                          {intent.description}
+                        </span>
                         <span className="intent-phrase-count">
-                          {intent.phrases.length} phrase{intent.phrases.length !== 1 ? "s" : ""}
+                          {intent.phrases.length} phrase
+                          {intent.phrases.length !== 1 ? "s" : ""}
                         </span>
                         <span className="intent-expand-arrow">&#9660;</span>
                       </div>
@@ -337,14 +374,14 @@ export function IntentTestingTab() {
           {isListening && (
             <div className="test-status-indicator">
               <span className="test-dot" />
-              <span className="test-listening-text">Listening for speech...</span>
+              <span className="test-listening-text">
+                Listening for speech...
+              </span>
             </div>
           )}
         </div>
 
-        {testError && (
-          <div className="test-error-box">Error: {testError}</div>
-        )}
+        {testError && <div className="test-error-box">Error: {testError}</div>}
 
         <div className="partial-transcript-box">
           <div className="partial-transcript-label">Partial Transcript</div>
@@ -371,7 +408,9 @@ export function IntentTestingTab() {
                   disabled={isListening || wavTestingFixture !== null}
                   onClick={() => handleWavTest(fixture.name)}
                 >
-                  <span className="wav-fixture-phrase">{formatFixtureName(fixture.name)}</span>
+                  <span className="wav-fixture-phrase">
+                    {formatFixtureName(fixture.name)}
+                  </span>
                   {wavTestingFixture === fixture.name && (
                     <span className="wav-fixture-spinner" />
                   )}
@@ -380,16 +419,21 @@ export function IntentTestingTab() {
             </div>
           </div>
         )}
-        {selectedClass !== null && !wavFixturesLoading && wavFixtures.length === 0 && (
-          <div className="wav-fixture-section">
-            <div className="wav-fixture-label">WAV Fixtures</div>
-            <p className="placeholder-text wav-fixture-empty">
-              No WAV fixtures found for {selectedClass}. Run generate_phrases.ps1 to create them.
-            </p>
-          </div>
-        )}
+        {selectedClass !== null &&
+          !wavFixturesLoading &&
+          wavFixtures.length === 0 && (
+            <div className="wav-fixture-section">
+              <div className="wav-fixture-label">WAV Fixtures</div>
+              <p className="placeholder-text wav-fixture-empty">
+                No WAV fixtures found for {selectedClass}. Run
+                generate_phrases.ps1 to create them.
+              </p>
+            </div>
+          )}
 
-        <div className="result-history-label">Result History (last {MAX_HISTORY})</div>
+        <div className="result-history-label">
+          Result History (last {MAX_HISTORY})
+        </div>
         <div className="result-history-list">
           {resultHistory.length === 0 ? (
             <div className="result-history-empty">No test results yet.</div>
@@ -407,13 +451,17 @@ export function IntentTestingTab() {
                     <span className="result-intent-id">{entry.intent_id}</span>
                   )}
                   {entry.raw_transcript && (
-                    <span className="result-transcript">&ldquo;{entry.raw_transcript}&rdquo;</span>
+                    <span className="result-transcript">
+                      &ldquo;{entry.raw_transcript}&rdquo;
+                    </span>
                   )}
                   {!entry.intent_id && !entry.raw_transcript && (
                     <span className="result-transcript">(no data)</span>
                   )}
                 </div>
-                <span className="result-timestamp">{formatTime(entry.timestamp)}</span>
+                <span className="result-timestamp">
+                  {formatTime(entry.timestamp)}
+                </span>
               </div>
             ))
           )}

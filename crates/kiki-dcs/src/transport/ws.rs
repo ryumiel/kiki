@@ -155,9 +155,7 @@ impl AgentClient {
         }
     }
 
-    fn open_socket(
-        &self,
-    ) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, DcsError> {
+    fn open_socket(&self) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, DcsError> {
         let mut socket = self.connect_with_retry(3)?;
         let server_handshake = read_envelope(&mut socket)?;
 
@@ -248,10 +246,7 @@ impl AgentSession {
         }
     }
 
-    pub fn send_tool_response(
-        &mut self,
-        response: ToolResponse,
-    ) -> Result<(), DcsError> {
+    pub fn send_tool_response(&mut self, response: ToolResponse) -> Result<(), DcsError> {
         if let Err(errors) = self.validator.validate_response_struct(&response) {
             return Err(DcsError::SchemaValidation { errors });
         }
@@ -302,9 +297,7 @@ fn now_timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::binary_audio::{
-        decode, encode, BinaryAudioFrame, MSG_TYPE_AUDIO_DATA,
-    };
+    use crate::transport::binary_audio::{decode, encode, BinaryAudioFrame, MSG_TYPE_AUDIO_DATA};
 
     #[test]
     fn test_transcript_with_speaker_and_is_final() {

@@ -108,7 +108,10 @@ mod tests {
         let fine = angular_to_px(PRESET_FINE_ARCMIN, 1.5, 96.0);
         let readable = angular_to_px(PRESET_READABLE_ARCMIN, 1.5, 96.0);
         let glance = angular_to_px(PRESET_GLANCE_ARCMIN, 1.5, 96.0);
-        assert!(fine < readable, "fine ({fine:.2}) should be smaller than readable ({readable:.2})");
+        assert!(
+            fine < readable,
+            "fine ({fine:.2}) should be smaller than readable ({readable:.2})"
+        );
         assert!(
             readable < glance,
             "readable ({readable:.2}) should be smaller than glance ({glance:.2})"
@@ -120,7 +123,10 @@ mod tests {
     fn greater_distance_produces_larger_px() {
         let near = angular_to_px(PRESET_READABLE_ARCMIN, 1.0, 96.0);
         let far = angular_to_px(PRESET_READABLE_ARCMIN, 2.5, 96.0);
-        assert!(far > near, "far ({far:.2}) should be larger than near ({near:.2})");
+        assert!(
+            far > near,
+            "far ({far:.2}) should be larger than near ({near:.2})"
+        );
     }
 
     /// Higher PPI should produce larger pixel size.
@@ -128,16 +134,34 @@ mod tests {
     fn higher_ppi_produces_larger_px() {
         let low = angular_to_px(PRESET_READABLE_ARCMIN, 1.5, 72.0);
         let high = angular_to_px(PRESET_READABLE_ARCMIN, 1.5, 144.0);
-        assert!(high > low, "high PPI ({high:.2}) should be larger than low PPI ({low:.2})");
+        assert!(
+            high > low,
+            "high PPI ({high:.2}) should be larger than low PPI ({low:.2})"
+        );
     }
 
     #[test]
     fn font_size_preset_from_str_round_trips() {
-        assert_eq!(FontSizePreset::from_settings_str("glance"), FontSizePreset::Glance);
-        assert_eq!(FontSizePreset::from_settings_str("readable"), FontSizePreset::Readable);
-        assert_eq!(FontSizePreset::from_settings_str("fine"), FontSizePreset::Fine);
-        assert_eq!(FontSizePreset::from_settings_str("custom"), FontSizePreset::Custom);
-        assert_eq!(FontSizePreset::from_settings_str("unknown"), FontSizePreset::Readable);
+        assert_eq!(
+            FontSizePreset::from_settings_str("glance"),
+            FontSizePreset::Glance
+        );
+        assert_eq!(
+            FontSizePreset::from_settings_str("readable"),
+            FontSizePreset::Readable
+        );
+        assert_eq!(
+            FontSizePreset::from_settings_str("fine"),
+            FontSizePreset::Fine
+        );
+        assert_eq!(
+            FontSizePreset::from_settings_str("custom"),
+            FontSizePreset::Custom
+        );
+        assert_eq!(
+            FontSizePreset::from_settings_str("unknown"),
+            FontSizePreset::Readable
+        );
     }
 
     #[test]
@@ -148,7 +172,11 @@ mod tests {
 
     #[test]
     fn presets_return_some_px() {
-        for preset in [FontSizePreset::Glance, FontSizePreset::Readable, FontSizePreset::Fine] {
+        for preset in [
+            FontSizePreset::Glance,
+            FontSizePreset::Readable,
+            FontSizePreset::Fine,
+        ] {
             let px = preset.to_px(1.5, 96.0);
             assert!(px.is_some(), "{preset:?} should return Some(px)");
             assert!(px.unwrap() > 0.0, "{preset:?} px should be positive");

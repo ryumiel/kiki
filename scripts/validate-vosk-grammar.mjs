@@ -21,7 +21,7 @@ const VOCAB_PATH = path.join(
   "third_party",
   "vosk-model-small-en-us-0.15",
   "vocab",
-  "vosk-model-small-en-us-0.15.txt"
+  "vosk-model-small-en-us-0.15.txt",
 );
 
 const INTENT_DIR = path.join(ROOT, "contracts", "intents");
@@ -87,13 +87,29 @@ function main() {
   const intentFiles = [];
   for (const entry of fs.readdirSync(INTENT_DIR, { withFileTypes: true })) {
     if (entry.isDirectory()) {
-      for (const sub of fs.readdirSync(path.join(INTENT_DIR, entry.name), { withFileTypes: true })) {
-        if (sub.isFile() && sub.name.endsWith(".json") && !sub.name.startsWith("_")) {
-          intentFiles.push({ name: sub.name, path: path.join(INTENT_DIR, entry.name, sub.name) });
+      for (const sub of fs.readdirSync(path.join(INTENT_DIR, entry.name), {
+        withFileTypes: true,
+      })) {
+        if (
+          sub.isFile() &&
+          sub.name.endsWith(".json") &&
+          !sub.name.startsWith("_")
+        ) {
+          intentFiles.push({
+            name: sub.name,
+            path: path.join(INTENT_DIR, entry.name, sub.name),
+          });
         }
       }
-    } else if (entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("_")) {
-      intentFiles.push({ name: entry.name, path: path.join(INTENT_DIR, entry.name) });
+    } else if (
+      entry.isFile() &&
+      entry.name.endsWith(".json") &&
+      !entry.name.startsWith("_")
+    ) {
+      intentFiles.push({
+        name: entry.name,
+        path: path.join(INTENT_DIR, entry.name),
+      });
     }
   }
 
@@ -112,9 +128,7 @@ function main() {
   }
 
   if (verbose) {
-    console.log(
-      `Checked ${intentFiles.length} intent definition files`
-    );
+    console.log(`Checked ${intentFiles.length} intent definition files`);
   }
 
   // 2. Grammar tokens (_grammar_tokens.json)
@@ -164,7 +178,7 @@ function main() {
     }
 
     console.log(
-      `\u274C ${byWord.size} word(s) missing from Vosk vocabulary (${missing.length} total occurrences):\n`
+      `\u274C ${byWord.size} word(s) missing from Vosk vocabulary (${missing.length} total occurrences):\n`,
     );
 
     for (const [word, entries] of [...byWord.entries()].sort()) {
@@ -178,11 +192,11 @@ function main() {
     process.exit(1);
   } else {
     console.log(
-      `\u2705 All ${totalWords} grammar words are present in the Vosk vocabulary (${vocab.size} words).`
+      `\u2705 All ${totalWords} grammar words are present in the Vosk vocabulary (${vocab.size} words).`,
     );
     if (verbose) {
       console.log(
-        `   Sources: ${intentFiles.length} intent files + _grammar_tokens.json + _recipient_map.json`
+        `   Sources: ${intentFiles.length} intent files + _grammar_tokens.json + _recipient_map.json`,
       );
     }
     process.exit(0);

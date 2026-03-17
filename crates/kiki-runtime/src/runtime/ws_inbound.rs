@@ -6,8 +6,8 @@ use std::sync::{
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, RwLock};
 
-use kiki_core::contracts::CONTRACT_VERSION;
 use kiki_api::world_model::WorldModel;
+use kiki_core::contracts::CONTRACT_VERSION;
 use kiki_dcs::transport::AgentEnvelope;
 
 use super::{CoreRuntime, TranscriptEvent};
@@ -301,13 +301,15 @@ pub(super) async fn handle_inbound_envelope(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiki_core::contracts::{OverlayPayload, ToolRequest, ToolResponse};
     use kiki_api::world_model::CommsState;
+    use kiki_core::contracts::{OverlayPayload, ToolRequest, ToolResponse};
 
     fn test_runtime_and_world_model() -> (Arc<RwLock<CoreRuntime>>, Arc<RwLock<WorldModel>>) {
         let (command_tx, _command_rx) = mpsc::channel(8);
         let (overlay_tx, _overlay_rx) = broadcast::channel(8);
-        let runtime = Arc::new(RwLock::new(CoreRuntime::new(command_tx, false, overlay_tx, None)));
+        let runtime = Arc::new(RwLock::new(CoreRuntime::new(
+            command_tx, false, overlay_tx, None,
+        )));
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         (runtime, world_model)
     }

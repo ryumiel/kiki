@@ -17,10 +17,7 @@ impl EventEmitter {
         Self { port }
     }
 
-    pub async fn inject_event(
-        &self,
-        event: &RadioEvent,
-    ) -> Result<(), crate::error::DcsError> {
+    pub async fn inject_event(&self, event: &RadioEvent) -> Result<(), crate::error::DcsError> {
         let socket = UdpSocket::bind("0.0.0.0:0").await?;
         let target = format!("127.0.0.1:{}", self.port);
         let json = serde_json::to_vec(event)?;
@@ -49,7 +46,9 @@ pub fn inject_radio_message(
         receiver: MsgEntity { id: receiver_id },
         eventkey: Some("wMsgLeaderCheckIn".to_string()),
         parameters: Some(serde_json::json!([true, 251.0])),
-        speech: Some(serde_json::json!({"duration": 2.5, "files": ["msg_checkin.ogg"], "subtitle": "Check in"})),
+        speech: Some(
+            serde_json::json!({"duration": 2.5, "files": ["msg_checkin.ogg"], "subtitle": "Check in"}),
+        ),
         fsm: Some("playing".to_string()),
     }
 }

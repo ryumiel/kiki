@@ -21,7 +21,6 @@
 
 use crate::callsign::consume_spoken_suffix;
 
-
 // ---------------------------------------------------------------------------
 // Data model
 // ---------------------------------------------------------------------------
@@ -154,8 +153,7 @@ pub fn parse_command(text: &str, config: &CommandParserConfig) -> StructuredComm
     let mut recipient_suffix = None;
     if let Some(ref tok) = recipient_token {
         remaining = remaining[tok.len()..].trim_start();
-        let (suffix, remainder) =
-            consume_spoken_suffix(remaining, &config.callsign_number_words);
+        let (suffix, remainder) = consume_spoken_suffix(remaining, &config.callsign_number_words);
         recipient_suffix = suffix;
         remaining = remainder;
     }
@@ -314,8 +312,7 @@ mod tests {
             known_recipients: recipients.iter().map(|s| s.to_string()).collect(),
             known_senders: Vec::new(),
             callsign_number_words: vec![
-                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
-                "niner",
+                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight", "niner",
             ]
             .into_iter()
             .map(|s| s.to_string())
@@ -330,8 +327,7 @@ mod tests {
             known_recipients: recipients.iter().map(|s| s.to_string()).collect(),
             known_senders: senders.iter().map(|s| s.to_string()).collect(),
             callsign_number_words: vec![
-                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
-                "niner",
+                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight", "niner",
             ]
             .into_iter()
             .map(|s| s.to_string())
@@ -460,8 +456,12 @@ mod tests {
         assert_eq!(cmd.recipient_token, Some("flight".to_string()));
         assert_eq!(cmd.recipient_suffix, Some("12".to_string()));
         // "one" and "two" stripped, "attack" is a cue word
-        assert!(cmd.cue.is_some() || cmd.command_phrase.is_empty()
-            || cmd.command_phrase.contains("attack") || cmd.recipient_token.is_some());
+        assert!(
+            cmd.cue.is_some()
+                || cmd.command_phrase.is_empty()
+                || cmd.command_phrase.contains("attack")
+                || cmd.recipient_token.is_some()
+        );
     }
 
     #[test]
@@ -552,8 +552,7 @@ mod tests {
             known_recipients: vec!["tower".to_string()],
             known_senders: vec!["springfield".to_string()],
             callsign_number_words: vec![
-                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
-                "niner",
+                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight", "niner",
             ]
             .into_iter()
             .map(|s| s.to_string())
@@ -596,7 +595,10 @@ mod tests {
 
     #[test]
     fn single_appendix_from_the_north() {
-        let apps = parse_appendices("engage air defenses from the north", &default_slot_introducers());
+        let apps = parse_appendices(
+            "engage air defenses from the north",
+            &default_slot_introducers(),
+        );
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].introducer, "from");
         assert_eq!(apps[0].value, "the north");
@@ -674,7 +676,10 @@ mod tests {
     #[test]
     fn full_jtac_engage_with_appendices() {
         let cfg = config_with_recipients(&["jtac"]);
-        let cmd = parse_command("jtac engage air defenses from the north with mavericks", &cfg);
+        let cmd = parse_command(
+            "jtac engage air defenses from the north with mavericks",
+            &cfg,
+        );
         assert_eq!(cmd.recipient_token, Some("jtac".to_string()));
         assert_eq!(cmd.cue, Some("engage".to_string()));
         // appendices come from command_phrase

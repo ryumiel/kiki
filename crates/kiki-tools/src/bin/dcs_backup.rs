@@ -1,10 +1,10 @@
 use clap::{Parser, Subcommand};
+use kiki_core::paths::AppPaths;
 use kiki_tools::backup::{
     backup_f14_module, backup_saved_games, backup_scripts, detect_backup_state, list_backups,
     restore_scripts, BackupConfig, BackupState,
 };
 use kiki_tools::patcher::{detect_dcs_installation, DcsInstallation};
-use kiki_core::paths::AppPaths;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -294,10 +294,18 @@ fn handle_backup_saved_games(
     }
 }
 
-fn handle_backup_f14(dcs: &DcsInstallation, backup_dir: &Path, dry_run: bool, verbose: bool) -> ExitCode {
+fn handle_backup_f14(
+    dcs: &DcsInstallation,
+    backup_dir: &Path,
+    dry_run: bool,
+    verbose: bool,
+) -> ExitCode {
     if dry_run {
         println!("DRY RUN: Would back up F-14 module (Lua files only)");
-        println!("  Source: {:?}", dcs.root.join("Mods").join("aircraft").join("F14"));
+        println!(
+            "  Source: {:?}",
+            dcs.root.join("Mods").join("aircraft").join("F14")
+        );
         println!("  Target: {:?}", backup_dir);
         return ExitCode::SUCCESS;
     }

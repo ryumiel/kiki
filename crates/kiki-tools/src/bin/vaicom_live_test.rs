@@ -154,8 +154,8 @@ fn run_send_intent(args: Args) -> ExitCode {
     };
 
     let result = rt.block_on(async {
-        let catalog = kiki_core::intents::IntentCatalog::load_default()
-            .map_err(|e| e.to_string())?;
+        let catalog =
+            kiki_core::intents::IntentCatalog::load_default().map_err(|e| e.to_string())?;
         let client = kiki_dcs::vaicom::VaicomClient::new()
             .await
             .map_err(|e| e.to_string())?;

@@ -12,10 +12,17 @@
         "properties": {
           "text": { "type": "string" },
           "speaker": { "type": ["string", "null"] },
-          "category": { "type": "string", "enum": ["in_game", "agent", "local_recognition"] },
+          "category": {
+            "type": "string",
+            "enum": ["in_game", "agent", "local_recognition"]
+          },
           "timestamp": { "type": "integer", "minimum": 0 },
           "is_final": { "type": ["boolean", "null"] },
-          "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+          "confidence": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 1
+          },
           "recipient_class": { "type": ["string", "null"] },
           "session_id": { "type": ["string", "null"] },
           "intent_id": { "type": ["string", "null"] }

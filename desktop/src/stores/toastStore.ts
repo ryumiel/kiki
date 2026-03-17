@@ -73,7 +73,7 @@ export const useToastStore = create<ToastState>((set) => ({
 export function showToast(
   severity: ToastSeverity,
   message: string,
-  opts?: Partial<Omit<Toast, "id" | "severity" | "message">>
+  opts?: Partial<Omit<Toast, "id" | "severity" | "message">>,
 ): void {
   useToastStore.getState().addToast({ severity, message, ...opts });
 }

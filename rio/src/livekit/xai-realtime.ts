@@ -49,7 +49,7 @@ export type TranscriptCallback = (text: string, isFinal: boolean) => void;
 export type FunctionCallCallback = (
   name: string,
   args: Record<string, unknown>,
-  callId: string
+  callId: string,
 ) => Promise<string>;
 export type AudioCallback = (audioBase64: string) => void;
 export type AudioDoneCallback = () => void;
@@ -242,9 +242,7 @@ export class XaiRealtimeClient {
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
         }
-        console.log(
-          `[xAI Realtime] Closed: ${code} ${reason.toString()}`
-        );
+        console.log(`[xAI Realtime] Closed: ${code} ${reason.toString()}`);
       });
 
       this.ws.on("message", (data) => {
@@ -289,7 +287,9 @@ export class XaiRealtimeClient {
       this.ws.send(JSON.stringify(event));
     } else {
       const eventType = (event as Record<string, unknown>)?.type ?? "unknown";
-      console.log(`[xAI] Send dropped: type=${eventType} ws=${this.ws ? `readyState=${this.ws.readyState}` : "null"}`);
+      console.log(
+        `[xAI] Send dropped: type=${eventType} ws=${this.ws ? `readyState=${this.ws.readyState}` : "null"}`,
+      );
     }
   }
 
@@ -354,7 +354,9 @@ export class XaiRealtimeClient {
 
         case "response.done":
           this.clearResponseTimer();
-          console.log(`[xAI] response.done: status=${(event as any).response?.status ?? "unknown"}`);
+          console.log(
+            `[xAI] response.done: status=${(event as any).response?.status ?? "unknown"}`,
+          );
           this.isResponding = false;
           if (this.responseDoneCallback) {
             this.responseDoneCallback();
@@ -383,7 +385,9 @@ export class XaiRealtimeClient {
     }
   }
 
-  private async handleFunctionCall(event: Record<string, unknown>): Promise<void> {
+  private async handleFunctionCall(
+    event: Record<string, unknown>,
+  ): Promise<void> {
     if (!this.functionCallCallback) return;
 
     const name = event.name as string;
@@ -437,7 +441,9 @@ export class XaiRealtimeClient {
       this.cancelSent = true;
 
       this.responseTimer = setTimeout(() => {
-        console.warn("[xAI] Grace period expired - force resetting response state");
+        console.warn(
+          "[xAI] Grace period expired - force resetting response state",
+        );
         this.forceResetResponseState();
       }, 2000);
     }, 30000);
@@ -461,11 +467,13 @@ export class XaiRealtimeClient {
   }
 
   commitAndRespond(): void {
-    console.log(`[xAI] commitAndRespond: isResponding=${this.isResponding} pendingCommit=${this.pendingCommit}`);
+    console.log(
+      `[xAI] commitAndRespond: isResponding=${this.isResponding} pendingCommit=${this.pendingCommit}`,
+    );
     if (this.isResponding) {
       this.pendingCommit = true;
       console.log(
-        "[xAI] Queuing commit — waiting for current response to complete"
+        "[xAI] Queuing commit — waiting for current response to complete",
       );
       return;
     }
@@ -476,7 +484,10 @@ export class XaiRealtimeClient {
     this.send({ type: "response.create" });
   }
 
-  updateChannelContext(channelContext: PttChannelContext | null, dcsContext?: string): void {
+  updateChannelContext(
+    channelContext: PttChannelContext | null,
+    dcsContext?: string,
+  ): void {
     const channelPrompt = channelContext
       ? buildChannelSystemPrompt(channelContext)
       : "";

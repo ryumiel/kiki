@@ -4,13 +4,14 @@
 //! It provides a trait-based interface that allows pluggable recognition backends,
 //! along with all necessary types for audio input, session management, and recognition outcomes.
 
-pub mod addressing_policy;
-pub mod dispatch;
-pub mod audio_buffer;
 pub mod actor;
-pub mod callsign;
-pub mod command_parser;
+pub mod addressing_policy;
 pub mod agent_audio_router;
+pub mod audio_buffer;
+pub mod callsign;
+mod circuit_breaker;
+pub mod command_parser;
+pub mod dispatch;
 pub mod error;
 pub mod finalizer;
 pub mod grammar;
@@ -22,25 +23,24 @@ pub mod radio_session;
 pub mod recipient_resolver;
 pub mod resampler;
 pub mod session_state;
-pub mod vad;
-pub mod vosk_preflight;
 pub mod structured_payload;
 pub mod universal_resolver;
+pub mod vad;
+pub mod vosk_preflight;
 pub mod worker;
-mod circuit_breaker;
 
 #[cfg(test)]
 pub(crate) mod test_helpers;
 
-use std::fmt;
 use async_trait::async_trait;
+use std::fmt;
 use uuid::Uuid;
 
+use crate::command_parser::StructuredCommand;
 pub use error::SpeechError;
 pub use kiki_core::routing::RecipientClass;
 pub use metrics::AudioHealthSnapshot;
 pub use orchestrator::SessionMode;
-use crate::command_parser::StructuredCommand;
 
 /// Health status reported by a recognition backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +90,10 @@ pub struct FallbackRequest {
 #[derive(Debug)]
 pub enum PttPressOutcome {
     /// Vosk session started for this recipient class.
-    SessionStarted { recipient_class: RecipientClass, session_id: String },
+    SessionStarted {
+        recipient_class: RecipientClass,
+        session_id: String,
+    },
     /// Category couldn't be mapped to a RecipientClass.
     UnmappedCategory { category: Option<String> },
     /// Session start failed.
@@ -247,8 +250,11 @@ pub trait RecognizerBackend: Send + Sync + 'static {
     fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), SpeechError>;
 
     /// Swap the active grammar mid-session for two-stage parameterized recognition.
-    async fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str)
-        -> Result<(), SpeechError>;
+    async fn swap_grammar(
+        &self,
+        session: &SessionHandle,
+        grammar_json: &str,
+    ) -> Result<(), SpeechError>;
 
     /// Get the current partial (in-progress) recognition result for a session.
     async fn partial_result(&self, session: &SessionHandle) -> Result<String, SpeechError>;
@@ -273,8 +279,7 @@ pub trait RecognizerBackend: Send + Sync + 'static {
 /// joined with `workspace_path`.
 pub fn resolve_model_path(workspace_path: &std::path::Path) -> String {
     let model_rel = kiki_core::config_registry::resolve_vosk_model_path();
-    if std::path::Path::new(&model_rel).is_absolute() || std::path::Path::new(&model_rel).exists()
-    {
+    if std::path::Path::new(&model_rel).is_absolute() || std::path::Path::new(&model_rel).exists() {
         model_rel
     } else {
         workspace_path
@@ -452,22 +457,58 @@ mod tests {
 
     #[test]
     fn test_from_category_canonical() {
-        assert_eq!(RecipientClass::from_category("ATC"), Some(RecipientClass::ATC));
-        assert_eq!(RecipientClass::from_category("Carrier"), Some(RecipientClass::Carrier));
-        assert_eq!(RecipientClass::from_category("AWACS"), Some(RecipientClass::AWACS));
-        assert_eq!(RecipientClass::from_category("Tanker"), Some(RecipientClass::Tanker));
-        assert_eq!(RecipientClass::from_category("Flight"), Some(RecipientClass::Flight));
-        assert_eq!(RecipientClass::from_category("GroundCrew"), Some(RecipientClass::GroundCrew));
-        assert_eq!(RecipientClass::from_category("Jester"), Some(RecipientClass::Jester));
-        assert_eq!(RecipientClass::from_category("JTAC"), Some(RecipientClass::JTAC));
+        assert_eq!(
+            RecipientClass::from_category("ATC"),
+            Some(RecipientClass::ATC)
+        );
+        assert_eq!(
+            RecipientClass::from_category("Carrier"),
+            Some(RecipientClass::Carrier)
+        );
+        assert_eq!(
+            RecipientClass::from_category("AWACS"),
+            Some(RecipientClass::AWACS)
+        );
+        assert_eq!(
+            RecipientClass::from_category("Tanker"),
+            Some(RecipientClass::Tanker)
+        );
+        assert_eq!(
+            RecipientClass::from_category("Flight"),
+            Some(RecipientClass::Flight)
+        );
+        assert_eq!(
+            RecipientClass::from_category("GroundCrew"),
+            Some(RecipientClass::GroundCrew)
+        );
+        assert_eq!(
+            RecipientClass::from_category("Jester"),
+            Some(RecipientClass::Jester)
+        );
+        assert_eq!(
+            RecipientClass::from_category("JTAC"),
+            Some(RecipientClass::JTAC)
+        );
     }
 
     #[test]
     fn test_from_category_aliases() {
-        assert_eq!(RecipientClass::from_category("Wingman"), Some(RecipientClass::Flight));
-        assert_eq!(RecipientClass::from_category("Ground"), Some(RecipientClass::GroundCrew));
-        assert_eq!(RecipientClass::from_category("Crew"), Some(RecipientClass::GroundCrew));
-        assert_eq!(RecipientClass::from_category("Jtac"), Some(RecipientClass::JTAC));
+        assert_eq!(
+            RecipientClass::from_category("Wingman"),
+            Some(RecipientClass::Flight)
+        );
+        assert_eq!(
+            RecipientClass::from_category("Ground"),
+            Some(RecipientClass::GroundCrew)
+        );
+        assert_eq!(
+            RecipientClass::from_category("Crew"),
+            Some(RecipientClass::GroundCrew)
+        );
+        assert_eq!(
+            RecipientClass::from_category("Jtac"),
+            Some(RecipientClass::JTAC)
+        );
     }
 
     #[test]
@@ -478,14 +519,38 @@ mod tests {
 
     #[test]
     fn test_from_category_case_insensitive() {
-        assert_eq!(RecipientClass::from_category("atc"), Some(RecipientClass::ATC));
-        assert_eq!(RecipientClass::from_category("ATC"), Some(RecipientClass::ATC));
-        assert_eq!(RecipientClass::from_category("Atc"), Some(RecipientClass::ATC));
-        assert_eq!(RecipientClass::from_category("FLIGHT"), Some(RecipientClass::Flight));
-        assert_eq!(RecipientClass::from_category("flight"), Some(RecipientClass::Flight));
-        assert_eq!(RecipientClass::from_category("jtac"), Some(RecipientClass::JTAC));
-        assert_eq!(RecipientClass::from_category("Jtac"), Some(RecipientClass::JTAC));
-        assert_eq!(RecipientClass::from_category("JTAC"), Some(RecipientClass::JTAC));
+        assert_eq!(
+            RecipientClass::from_category("atc"),
+            Some(RecipientClass::ATC)
+        );
+        assert_eq!(
+            RecipientClass::from_category("ATC"),
+            Some(RecipientClass::ATC)
+        );
+        assert_eq!(
+            RecipientClass::from_category("Atc"),
+            Some(RecipientClass::ATC)
+        );
+        assert_eq!(
+            RecipientClass::from_category("FLIGHT"),
+            Some(RecipientClass::Flight)
+        );
+        assert_eq!(
+            RecipientClass::from_category("flight"),
+            Some(RecipientClass::Flight)
+        );
+        assert_eq!(
+            RecipientClass::from_category("jtac"),
+            Some(RecipientClass::JTAC)
+        );
+        assert_eq!(
+            RecipientClass::from_category("Jtac"),
+            Some(RecipientClass::JTAC)
+        );
+        assert_eq!(
+            RecipientClass::from_category("JTAC"),
+            Some(RecipientClass::JTAC)
+        );
     }
 
     #[test]
@@ -535,16 +600,14 @@ mod tests {
     #[ignore = "Requires vosk-model-small-en-us-0.15 downloaded to VOSK_MODEL_PATH env var"]
     #[cfg(feature = "vosk-recognition")]
     fn vosk_smoke() {
-        use std::env;
         use log::info;
+        use std::env;
         use vosk::{Model, Recognizer};
 
         let model_path = match env::var("VOSK_MODEL_PATH") {
             Ok(path) => path,
             Err(_) => {
-                info!(
-                    "Skipping vosk_smoke: set VOSK_MODEL_PATH to vosk-model-small-en-us-0.15"
-                );
+                info!("Skipping vosk_smoke: set VOSK_MODEL_PATH to vosk-model-small-en-us-0.15");
                 return;
             }
         };

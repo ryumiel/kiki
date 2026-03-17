@@ -198,15 +198,9 @@ impl StyleOverridesConfig {
     /// `opacity` modulates the alpha channel of `background_panel` and
     /// `background_panel_alt` independently of any explicit `bg_color`.
     pub fn to_style_overrides(&self) -> kiki_vr_compositor::theme::StyleOverrides {
-        let bg = self
-            .bg_color
-            .as_deref()
-            .and_then(hex_to_rgba);
+        let bg = self.bg_color.as_deref().and_then(hex_to_rgba);
 
-        let text = self
-            .text_color
-            .as_deref()
-            .and_then(hex_to_rgba);
+        let text = self.text_color.as_deref().and_then(hex_to_rgba);
 
         // Apply opacity override to background colours when present.
         let apply_opacity = |rgba: Option<[f32; 4]>| -> Option<[f32; 4]> {
@@ -589,7 +583,10 @@ mod tests {
 
     #[test]
     fn dnd_phases_empty_means_no_dnd() {
-        let vr = VrSettings { dnd_phases: vec![], ..VrSettings::default() };
+        let vr = VrSettings {
+            dnd_phases: vec![],
+            ..VrSettings::default()
+        };
         assert!(!vr.is_dnd_phase("Approach"));
         assert!(!vr.is_dnd_phase("Landing"));
     }
@@ -621,7 +618,10 @@ mod tests {
 
     #[test]
     fn earcon_config_roundtrip_serialization() {
-        let cfg = EarconConfig { enabled: false, volume: 0.5 };
+        let cfg = EarconConfig {
+            enabled: false,
+            volume: 0.5,
+        };
         let json = serde_json::to_string(&cfg).unwrap();
         let restored: EarconConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(cfg.enabled, restored.enabled);

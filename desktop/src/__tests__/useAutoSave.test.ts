@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoSave } from "../hooks/useAutoSave";
 import { useToastStore } from "../stores/toastStore";
 
@@ -29,7 +29,7 @@ describe("useAutoSave", () => {
     const { rerender } = renderHook(
       ({ enabled, data }: { enabled: boolean; data: { value: number } }) =>
         useAutoSave(saveFn, data, { enabled }),
-      { initialProps: { enabled: false, data: { value: 1 } } }
+      { initialProps: { enabled: false, data: { value: 1 } } },
     );
 
     // Enable without changing data
@@ -47,7 +47,7 @@ describe("useAutoSave", () => {
     const { rerender } = renderHook(
       ({ enabled, data }: { enabled: boolean; data: { value: number } }) =>
         useAutoSave(saveFn, data, { enabled, debounceMs: 500 }),
-      { initialProps: { enabled: false, data: { value: 1 } } }
+      { initialProps: { enabled: false, data: { value: 1 } } },
     );
 
     // Enable (sets baseline, does not save)
@@ -68,7 +68,7 @@ describe("useAutoSave", () => {
     const { rerender } = renderHook(
       ({ enabled, data }: { enabled: boolean; data: { value: number } }) =>
         useAutoSave(saveFn, data, { enabled, debounceMs: 500 }),
-      { initialProps: { enabled: false, data: { value: 1 } } }
+      { initialProps: { enabled: false, data: { value: 1 } } },
     );
 
     rerender({ enabled: true, data: { value: 1 } });
@@ -94,7 +94,7 @@ describe("useAutoSave", () => {
     const { rerender } = renderHook(
       ({ enabled, data }: { enabled: boolean; data: { value: number } }) =>
         useAutoSave(saveFn, data, { enabled, debounceMs: 1000 }),
-      { initialProps: { enabled: false, data: { value: 1 } } }
+      { initialProps: { enabled: false, data: { value: 1 } } },
     );
 
     rerender({ enabled: true, data: { value: 1 } });
@@ -118,7 +118,7 @@ describe("useAutoSave", () => {
     const { rerender } = renderHook(
       ({ enabled, data }: { enabled: boolean; data: { value: number } }) =>
         useAutoSave(saveFn, data, { enabled, debounceMs: 100 }),
-      { initialProps: { enabled: false, data: { value: 1 } } }
+      { initialProps: { enabled: false, data: { value: 1 } } },
     );
 
     rerender({ enabled: true, data: { value: 1 } });
@@ -129,7 +129,11 @@ describe("useAutoSave", () => {
     });
 
     const toasts = useToastStore.getState().toasts;
-    expect(toasts.some((t) => t.severity === "success" && t.message === "Settings saved")).toBe(true);
+    expect(
+      toasts.some(
+        (t) => t.severity === "success" && t.message === "Settings saved",
+      ),
+    ).toBe(true);
   });
 
   it("calls showToast error on failed save", async () => {
@@ -137,7 +141,7 @@ describe("useAutoSave", () => {
     const { rerender } = renderHook(
       ({ enabled, data }: { enabled: boolean; data: { value: number } }) =>
         useAutoSave(saveFn, data, { enabled, debounceMs: 100 }),
-      { initialProps: { enabled: false, data: { value: 1 } } }
+      { initialProps: { enabled: false, data: { value: 1 } } },
     );
 
     rerender({ enabled: true, data: { value: 1 } });
@@ -148,19 +152,26 @@ describe("useAutoSave", () => {
     });
 
     const toasts = useToastStore.getState().toasts;
-    expect(toasts.some((t) => t.severity === "error" && t.message.includes("disk full"))).toBe(true);
+    expect(
+      toasts.some(
+        (t) => t.severity === "error" && t.message.includes("disk full"),
+      ),
+    ).toBe(true);
   });
 
   it("returns saving: true during save, false after", async () => {
     let resolveSave!: () => void;
     const saveFn = vi.fn().mockImplementation(
-      () => new Promise<void>((resolve) => { resolveSave = resolve; })
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSave = resolve;
+        }),
     );
 
     const { rerender, result } = renderHook(
       ({ enabled, data }: { enabled: boolean; data: { value: number } }) =>
         useAutoSave(saveFn, data, { enabled, debounceMs: 100 }),
-      { initialProps: { enabled: false, data: { value: 1 } } }
+      { initialProps: { enabled: false, data: { value: 1 } } },
     );
 
     rerender({ enabled: true, data: { value: 1 } });

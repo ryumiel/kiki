@@ -1,6 +1,6 @@
-import React from 'react';
-import { useWorldStore } from '../../stores/worldStore';
-import { useSessionStore } from '../../stores/sessionStore';
+import type React from "react";
+import { useSessionStore } from "../../stores/sessionStore";
+import { useWorldStore } from "../../stores/worldStore";
 
 export const GlobalStatusBar: React.FC = () => {
   const pttState = useWorldStore((s) => s.pttState);

@@ -1,4 +1,8 @@
-import { recognizeJesterIntent, buildJesterToolRequest, JesterMatch } from "./jester";
+import {
+  buildJesterToolRequest,
+  JesterMatch,
+  recognizeJesterIntent,
+} from "./jester";
 
 describe("Jester Intent Recognition", () => {
   it("recognizes TWS intent", () => {
@@ -29,7 +33,7 @@ describe("Jester Intent Recognition", () => {
   it("builds tool request correctly", () => {
     const match = recognizeJesterIntent("Jester, datalink on")!;
     const request = buildJesterToolRequest(match);
-    
+
     expect(request.tool_id).toBe("jester.execute");
     expect(request.args.intent_id).toBe("JESTER.DATALINK_ON");
     expect(request.args.sequence).toEqual([4, 1]);

@@ -37,8 +37,16 @@
           "additionalProperties": false,
           "properties": {
             "address": { "type": "integer", "minimum": 0, "maximum": 65535 },
-            "mask": { "type": ["integer", "null"], "minimum": 0, "maximum": 65535 },
-            "shift": { "type": ["integer", "null"], "minimum": 0, "maximum": 15 },
+            "mask": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "shift": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "maximum": 15
+            },
             "maxValue": { "type": ["integer", "null"], "minimum": 0 },
             "length": { "type": ["integer", "null"], "minimum": 0 }
           },

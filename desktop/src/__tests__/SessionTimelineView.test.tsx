@@ -1,10 +1,16 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionTimelineView } from "../components/views/SessionTimelineView";
+import type { LogMessage } from "../lib/transcript-dedup";
 import { useSessionStore } from "../stores/sessionStore";
 import { useUiStore } from "../stores/uiStore";
 import type { UxEvent } from "../types/ux-events";
-import type { LogMessage } from "../lib/transcript-dedup";
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
 
@@ -44,7 +50,10 @@ vi.mock("../core/audioApi", () => ({
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-function makeUxEvent(kind: string, overrides: Record<string, unknown> = {}): UxEvent {
+function makeUxEvent(
+  kind: string,
+  overrides: Record<string, unknown> = {},
+): UxEvent {
   return {
     kind,
     observedAt: new Date(1000).toISOString(),
@@ -52,7 +61,11 @@ function makeUxEvent(kind: string, overrides: Record<string, unknown> = {}): UxE
   } as unknown as UxEvent;
 }
 
-function makeMessage(id: number, text: string, speaker: "Pilot" | "Kiki" | "System" = "Pilot"): LogMessage {
+function makeMessage(
+  id: number,
+  text: string,
+  speaker: "Pilot" | "Kiki" | "System" = "Pilot",
+): LogMessage {
   return {
     id,
     timestamp: Date.now(),
@@ -70,7 +83,12 @@ beforeEach(() => {
   useSessionStore.setState({
     messages: [],
     uxEvents: [],
-    pttSession: { active: false, sessionId: null, channel: null, startMs: null },
+    pttSession: {
+      active: false,
+      sessionId: null,
+      channel: null,
+      startMs: null,
+    },
     partialText: "",
     agentStatus: "idle",
   });
@@ -174,7 +192,9 @@ describe("SessionTimelineView — live events", () => {
       useSessionStore.setState({ uxEvents: [evt] });
     });
     render(<SessionTimelineView />);
-    expect(screen.getByText(/Fallback \(ATC\): No intent matched/)).toBeDefined();
+    expect(
+      screen.getByText(/Fallback \(ATC\): No intent matched/),
+    ).toBeDefined();
   });
 
   it("renders transcript messages from store", async () => {
@@ -189,7 +209,12 @@ describe("SessionTimelineView — live events", () => {
   it("shows PTT banner when PTT is active", async () => {
     await act(async () => {
       useSessionStore.setState({
-        pttSession: { active: true, sessionId: "s1", channel: "TX1", startMs: Date.now() },
+        pttSession: {
+          active: true,
+          sessionId: "s1",
+          channel: "TX1",
+          startMs: Date.now(),
+        },
       });
     });
     render(<SessionTimelineView />);
@@ -287,12 +312,17 @@ describe("SessionTimelineView — search", () => {
 
     // Both events should initially be visible; after debounce (or direct state update),
     // only COMMS should show. We test that the search input updates correctly.
-    const input = screen.getByPlaceholderText("Search timeline...") as HTMLInputElement;
+    const input = screen.getByPlaceholderText(
+      "Search timeline...",
+    ) as HTMLInputElement;
     expect(input.value).toBe("COMMS");
   });
 
   it("shows no-results message when search matches nothing", async () => {
-    const evt = makeUxEvent("tool_dispatched", { traceId: "t99", intentId: "COMMS.FOO" });
+    const evt = makeUxEvent("tool_dispatched", {
+      traceId: "t99",
+      intentId: "COMMS.FOO",
+    });
     await act(async () => {
       useSessionStore.setState({ uxEvents: [evt] });
     });
@@ -301,7 +331,9 @@ describe("SessionTimelineView — search", () => {
       target: { value: "xyzzy-no-match-12345" },
     });
     // After debounce, debouncedSearch updates — for test we just check input updates
-    const input = screen.getByPlaceholderText("Search timeline...") as HTMLInputElement;
+    const input = screen.getByPlaceholderText(
+      "Search timeline...",
+    ) as HTMLInputElement;
     expect(input.value).toBe("xyzzy-no-match-12345");
   });
 });
@@ -327,7 +359,9 @@ describe("SessionTimelineView — historical events", () => {
     ]);
     render(<SessionTimelineView />);
     await act(async () => {});
-    expect(screen.getByText(/\[Historical\] Executed: COMMS.REQUEST_LANDING/)).toBeDefined();
+    expect(
+      screen.getByText(/\[Historical\] Executed: COMMS.REQUEST_LANDING/),
+    ).toBeDefined();
   });
 
   it("renders historical Error events", async () => {
@@ -341,13 +375,21 @@ describe("SessionTimelineView — historical events", () => {
     ]);
     render(<SessionTimelineView />);
     await act(async () => {});
-    expect(screen.getByText(/\[Historical\] Error: Something went wrong/)).toBeDefined();
+    expect(
+      screen.getByText(/\[Historical\] Error: Something went wrong/),
+    ).toBeDefined();
   });
 
   it("shows historical event count notice", async () => {
     const { getSessionEvents } = await import("../core/coreApi");
     vi.mocked(getSessionEvents).mockResolvedValueOnce([
-      { timestamp_ms: 1000, kind: "ToolExecuted", intent: "X", executed: true, trace_id: null },
+      {
+        timestamp_ms: 1000,
+        kind: "ToolExecuted",
+        intent: "X",
+        executed: true,
+        trace_id: null,
+      },
     ]);
     render(<SessionTimelineView />);
     await act(async () => {});

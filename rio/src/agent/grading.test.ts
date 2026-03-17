@@ -1,11 +1,11 @@
-import { describe, it, expect } from "vitest";
-import { gradeIntent, GradeResult } from "./grading";
-import { IntentDefinition } from "../data/intent-definitions";
+import { describe, expect, it } from "vitest";
+import type { IntentDefinition } from "../data/intent-definitions";
+import { GradeResult, gradeIntent } from "./grading";
 
 const makeDefinition = (
   required: string[] = [],
   recommended: string[] = [],
-  optional: string[] = []
+  optional: string[] = [],
 ): IntentDefinition => ({
   id: "COMMS.TEST" as any,
   category: "comms",
@@ -40,7 +40,7 @@ describe("gradeIntent", () => {
       const def = makeDefinition(
         ["req1", "req2"],
         ["rec1"],
-        ["opt1", "opt2", "opt3"]
+        ["opt1", "opt2", "opt3"],
       );
       const result = gradeIntent(def, {});
       expect(result.maxScore).toBe(11);
@@ -81,7 +81,7 @@ describe("gradeIntent", () => {
       const def = makeDefinition(
         ["required1"],
         ["recommended1", "recommended2"],
-        ["optional1"]
+        ["optional1"],
       );
       const result = gradeIntent(def, {
         required1: "val",
@@ -93,11 +93,7 @@ describe("gradeIntent", () => {
     });
 
     it("calculates perfect score", () => {
-      const def = makeDefinition(
-        ["req1"],
-        ["rec1"],
-        ["opt1"]
-      );
+      const def = makeDefinition(["req1"], ["rec1"], ["opt1"]);
       const result = gradeIntent(def, {
         req1: "val",
         rec1: "val",
@@ -124,9 +120,9 @@ describe("gradeIntent", () => {
   describe("extra slots", () => {
     it("ignores slots not in definition", () => {
       const def = makeDefinition(["slot1"], [], []);
-      const result = gradeIntent(def, { 
+      const result = gradeIntent(def, {
         slot1: "value",
-        extra_slot: "should be ignored"
+        extra_slot: "should be ignored",
       });
       expect(result.score).toBe(3);
       expect(result.maxScore).toBe(3);
@@ -138,7 +134,7 @@ describe("gradeIntent", () => {
       const def = makeDefinition(
         ["tanker_callsign"],
         ["own_callsign"],
-        ["fuel_state"]
+        ["fuel_state"],
       );
       const result = gradeIntent(def, {
         tanker_callsign: "Texaco",
@@ -153,7 +149,7 @@ describe("gradeIntent", () => {
       const def = makeDefinition(
         ["carrier_name", "own_callsign"],
         ["fuel_state"],
-        []
+        [],
       );
       const result = gradeIntent(def, {
         carrier_name: "Carrier",
@@ -164,11 +160,7 @@ describe("gradeIntent", () => {
     });
 
     it("grades minimal valid intent", () => {
-      const def = makeDefinition(
-        ["recipient"],
-        ["side"],
-        ["position"]
-      );
+      const def = makeDefinition(["recipient"], ["side"], ["position"]);
       const result = gradeIntent(def, {
         recipient: "Flight",
       });

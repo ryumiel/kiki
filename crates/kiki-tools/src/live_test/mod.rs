@@ -23,8 +23,10 @@ fn send_request_update() -> Result<(), LiveTestError> {
         client: "KIKI".to_string(),
         debug: false,
     };
-    let json = serde_json::to_vec(&cmd)
-        .map_err(|e| LiveTestError::JsonSerialize { action: "RequestUpdate", source: e })?;
+    let json = serde_json::to_vec(&cmd).map_err(|e| LiveTestError::JsonSerialize {
+        action: "RequestUpdate",
+        source: e,
+    })?;
 
     let target = format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT);
     socket

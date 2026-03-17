@@ -5,7 +5,11 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
-import { CommandError, invokeCommand, normalizeCommandError } from "../core/invoke";
+import {
+  CommandError,
+  invokeCommand,
+  normalizeCommandError,
+} from "../core/invoke";
 
 describe("normalizeCommandError", () => {
   it("preserves structured tauri payloads", () => {
@@ -23,7 +27,10 @@ describe("normalizeCommandError", () => {
   });
 
   it("falls back safely when object serialization throws", () => {
-    const circular: Record<string, unknown> = { kind: "runtime", code: "circular_error" };
+    const circular: Record<string, unknown> = {
+      kind: "runtime",
+      code: "circular_error",
+    };
     circular.self = circular;
 
     const error = normalizeCommandError(circular);
@@ -43,7 +50,9 @@ describe("invokeCommand", () => {
       message: "Invalid voice ID: 'bad'",
     });
 
-    await expect(invokeCommand("play_voice_sample", { voiceId: "bad" })).rejects.toMatchObject({
+    await expect(
+      invokeCommand("play_voice_sample", { voiceId: "bad" }),
+    ).rejects.toMatchObject({
       name: "CommandError",
       kind: "validation",
       code: "invalid_voice_id",

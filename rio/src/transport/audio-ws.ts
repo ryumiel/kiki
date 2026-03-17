@@ -3,15 +3,15 @@ import { decodeBinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE } from "./binary-audio";
 
 type AudioServerOptions = {
   port: number;
-  onAudio?: (audioBuffer: Buffer, channel: PttChannelContext | null, isLast: boolean) => void;
+  onAudio?: (
+    audioBuffer: Buffer,
+    channel: PttChannelContext | null,
+    isLast: boolean,
+  ) => void;
 };
 
 /** Mirrors Rust PttTxSlot enum variants. */
-export type PttChannel =
-  | "TX1"
-  | "TX2"
-  | "TX3"
-  | "TX4";
+export type PttChannel = "TX1" | "TX2" | "TX3" | "TX4";
 
 /** Mirrors Rust RecipientType enum variants. */
 export type RecipientType = "Radio" | "Ics" | "SystemAgent";
@@ -23,8 +23,8 @@ export interface PttChannelContext {
   frequency_mhz: number | null;
   recipient: string | null;
   recipient_type: RecipientType;
-  recipient_category: string | null;   // Required — matches Rust struct + ptt-start.schema.json
-  is_fallback?: boolean;               // TS-only; true = Vosk failed, recovering via cloud STT
+  recipient_category: string | null; // Required — matches Rust struct + ptt-start.schema.json
+  is_fallback?: boolean; // TS-only; true = Vosk failed, recovering via cloud STT
 }
 
 /** Mirrors Rust FallbackContext — sent when Vosk recognition fails. */
@@ -47,14 +47,16 @@ const isAudioMessage = (payload: unknown): payload is AudioMessage => {
   const message = payload as AudioMessage;
   if (!Array.isArray(message.audio_chunk)) return false;
   if (typeof message.timestamp_ms !== "number") return false;
-  if (!(message.context === null || typeof message.context === "object")) return false;
+  if (!(message.context === null || typeof message.context === "object"))
+    return false;
   if (
     message.ptt_channel !== null &&
     message.ptt_channel !== undefined &&
     typeof message.ptt_channel !== "object"
   )
     return false;
-  if (message.is_last !== undefined && typeof message.is_last !== "boolean") return false;
+  if (message.is_last !== undefined && typeof message.is_last !== "boolean")
+    return false;
   return true;
 };
 
@@ -70,7 +72,8 @@ export const formatChannelLog = (ctx: PttChannelContext): string => {
     return "[Audio] Receiving on ICS — Intercom";
   }
   const radio = ctx.radio_name ?? "Unknown";
-  const freq = ctx.frequency_mhz != null ? `${ctx.frequency_mhz} MHz` : "unknown freq";
+  const freq =
+    ctx.frequency_mhz != null ? `${ctx.frequency_mhz} MHz` : "unknown freq";
   const rcpt = ctx.recipient ? `${ctx.recipient}` : "no recipient";
   return `[Audio] Receiving on ${ctx.channel} — ${radio} ${freq} — ${rcpt}`;
 };
@@ -78,9 +81,11 @@ export const formatChannelLog = (ctx: PttChannelContext): string => {
 export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
   if (ctx.is_fallback) {
     const rcptLabel = ctx.recipient ?? "an unknown station";
-    return `Vosk local speech recognition could not parse the pilot's communication to ${rcptLabel}. `
-      + `Transcribe the audio and identify the intended command or communication. `
-      + `The pilot was addressing ${rcptLabel}.`;
+    return (
+      `Vosk local speech recognition could not parse the pilot's communication to ${rcptLabel}. ` +
+      `Transcribe the audio and identify the intended command or communication. ` +
+      `The pilot was addressing ${rcptLabel}.`
+    );
   }
   if (ctx.recipient_type === "SystemAgent") {
     return "Pilot is speaking directly to you (Kiki). This is a casual interaction, not a radio call.";
@@ -89,7 +94,10 @@ export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
     return "Pilot is on the intercom (ICS). This is internal crew communication, not an external radio call.";
   }
   const radio = ctx.radio_name ?? "unknown radio";
-  const freq = ctx.frequency_mhz != null ? `${ctx.frequency_mhz} MHz` : "unknown frequency";
+  const freq =
+    ctx.frequency_mhz != null
+      ? `${ctx.frequency_mhz} MHz`
+      : "unknown frequency";
   const rcptLabel = ctx.recipient ?? "an unknown station";
   return `Pilot is transmitting on ${ctx.channel} (${radio} ${freq}) to ${rcptLabel}. Respond as if you are handling this radio communication.`;
 };
@@ -106,14 +114,20 @@ export const startAudioServer = (options: AudioServerOptions): void => {
 
     socket.on("message", (data) => {
       if (typeof data === "string") {
-        handleTextMessage(data, options, (ch) => { currentChannel = ch; });
+        handleTextMessage(data, options, (ch) => {
+          currentChannel = ch;
+        });
         return;
       }
 
-      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      const buf = Buffer.isBuffer(data)
+        ? data
+        : Buffer.from(data as ArrayBuffer);
 
       if (isJsonBuffer(buf)) {
-        handleTextMessage(buf.toString(), options, (ch) => { currentChannel = ch; });
+        handleTextMessage(buf.toString(), options, (ch) => {
+          currentChannel = ch;
+        });
         return;
       }
 
@@ -122,7 +136,9 @@ export const startAudioServer = (options: AudioServerOptions): void => {
         return;
       }
 
-      console.debug(`[Audio] Received ${decoded.payload.length / 2} samples (binary)`);
+      console.debug(
+        `[Audio] Received ${decoded.payload.length / 2} samples (binary)`,
+      );
 
       if (options.onAudio) {
         options.onAudio(decoded.payload, currentChannel, decoded.isFinal);
@@ -151,7 +167,11 @@ function handleTextMessage(
     return;
   }
 
-  if (payload && typeof payload === "object" && (payload as { type?: string }).type === "ptt_start") {
+  if (
+    payload &&
+    typeof payload === "object" &&
+    (payload as { type?: string }).type === "ptt_start"
+  ) {
     const pttMsg = payload as {
       ptt_channel?: PttChannelContext;
       session_id?: number;
@@ -171,7 +191,11 @@ function handleTextMessage(
     return;
   }
 
-  if (payload && typeof payload === "object" && (payload as { type?: string }).type === "fallback_audio") {
+  if (
+    payload &&
+    typeof payload === "object" &&
+    (payload as { type?: string }).type === "fallback_audio"
+  ) {
     const fallbackMsg = payload as FallbackAudioMessage;
     const synthesizedChannel: PttChannelContext = {
       channel: "TX1",
@@ -206,11 +230,17 @@ function handleTextMessage(
   }
 }
 
-export function getSessionContext(): { sessionId: number | string | null; pttStartMs: number | null } {
+export function getSessionContext(): {
+  sessionId: number | string | null;
+  pttStartMs: number | null;
+} {
   return { sessionId: currentSessionId, pttStartMs: currentPttStartMs };
 }
 
-export const setSessionContext = (sessionId: string | number, pttStartMs: number): void => {
+export const setSessionContext = (
+  sessionId: string | number,
+  pttStartMs: number,
+): void => {
   currentSessionId = sessionId;
   currentPttStartMs = pttStartMs;
 };

@@ -119,7 +119,11 @@ function shouldSkip(ref) {
   if (/^\d+\.\d+\.\d+/.test(ref)) return true;
 
   // Must contain a slash or file extension to be a path
-  if (!pathPart.includes("/") && !pathPart.includes("\\") && !/\.\w+$/.test(pathPart)) {
+  if (
+    !pathPart.includes("/") &&
+    !pathPart.includes("\\") &&
+    !/\.\w+$/.test(pathPart)
+  ) {
     return true;
   }
 
@@ -250,14 +254,19 @@ function main() {
         }
       } else if (KNOWN_BROKEN.has(knownKey)) {
         if (verbose) {
-          console.log(`  ⚠️  ${rel}:${line} [${type}] ${rawRef} → known issue: ${KNOWN_BROKEN.get(knownKey)}`);
+          console.log(
+            `  ⚠️  ${rel}:${line} [${type}] ${rawRef} → known issue: ${KNOWN_BROKEN.get(knownKey)}`,
+          );
         }
       } else {
         errors++;
         console.log(`❌ ${rel}:${line} [${type}] ${rawRef} → not found`);
         if (verbose) {
           const tried = path.relative(ROOT, tentative).replace(/\\/g, "/");
-          console.log(`   tried: ${tried}` + (type === "code" ? `, ${ref} (from root)` : ""));
+          console.log(
+            `   tried: ${tried}` +
+              (type === "code" ? `, ${ref} (from root)` : ""),
+          );
         }
       }
     }
@@ -271,7 +280,7 @@ function main() {
     console.log(
       `✅ All ${checked} path references verified across ${mdFiles.length} files.${
         skipped ? ` (${skipped} external paths skipped)` : ""
-      }`
+      }`,
     );
     process.exit(0);
   }

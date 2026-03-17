@@ -12,7 +12,8 @@ pub const MAX_DELTA_BYTES: usize = 16_384;
 pub const DELTA_COALESCE_MS: u64 = 100;
 
 const DELTA_SCHEMA_VERSION: &str = "1.0.0";
-const F14_CATALOG_JSON: &str = include_str!("../../../contracts/aircraft/f-14/dcs-bios-catalog.json");
+const F14_CATALOG_JSON: &str =
+    include_str!("../../../contracts/aircraft/f-14/dcs-bios-catalog.json");
 
 #[derive(Debug, Error)]
 #[non_exhaustive]

@@ -267,7 +267,11 @@ mod tests {
 
     #[test]
     fn widget_entry_to_placement_conversion_uses_cylinder_radius() {
-        let mut layout = crate::protocol::LayoutDescriptor { widget_count: 2, cylinder_radius_m: 2.5, ..Default::default() };
+        let mut layout = crate::protocol::LayoutDescriptor {
+            widget_count: 2,
+            cylinder_radius_m: 2.5,
+            ..Default::default()
+        };
         layout.widgets[0] = WidgetEntry {
             source: 1,
             uv_rect: [0.0, 0.0, 0.5, 1.0],
@@ -318,7 +322,11 @@ mod tests {
 
     #[test]
     fn widget_entry_to_placement_uses_fallback_radius_when_zero() {
-        let mut layout = crate::protocol::LayoutDescriptor { widget_count: 1, cylinder_radius_m: 0.0, ..Default::default() };
+        let mut layout = crate::protocol::LayoutDescriptor {
+            widget_count: 1,
+            cylinder_radius_m: 0.0,
+            ..Default::default()
+        };
         layout.widgets[0] = WidgetEntry {
             source: 1,
             uv_rect: [0.0, 0.0, 1.0, 1.0],

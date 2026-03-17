@@ -1,4 +1,4 @@
-import { resolveAppPaths, ensureDirs, loadApiKeyFromEnvFile } from "./paths";
+import { ensureDirs, loadApiKeyFromEnvFile, resolveAppPaths } from "./paths";
 import { loadXaiSettingsFromSettingsJson } from "./settings";
 
 const appPaths = resolveAppPaths();
@@ -11,13 +11,13 @@ if (!process.env.KIKI_DEBUG) {
 
 import { AgentCoordinator } from "./agent/coordinator";
 import { JesterHandler } from "./agent/jester-handler";
-import { Intent, BlockedReason } from "./contracts/index";
-import { CoreStateClient, buildStateContextPrompt } from "./core/state-client";
+import type { BlockedReason, Intent } from "./contracts/index";
+import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 import { LiveKitClient } from "./livekit/client";
 import { loadLiveKitConfig, loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
+import { getSessionContext, startAudioServer } from "./transport/audio-ws";
 import { startAgentServer } from "./transport/ws";
-import { startAudioServer, getSessionContext } from "./transport/audio-ws";
 
 /**
  * Maps blocked reasons to specific TTS messages for voice feedback.
@@ -32,7 +32,7 @@ function getBlockedReasonMessage(
     | "RADIO_NOT_SELECTED"
     | "FREQ_MISMATCH"
     | null
-    | undefined
+    | undefined,
 ): string {
   if (!reason) {
     return "Command blocked for unknown reason.";
@@ -94,7 +94,9 @@ const jesterHandler = new JesterHandler(coordinator);
 
 const stateClient = new CoreStateClient(coreHttpUrl);
 stateClient.onConnectionChanged((connected) => {
-  console.log(`[CoreStateClient] SSE ${connected ? "connected" : "disconnected"}`);
+  console.log(
+    `[CoreStateClient] SSE ${connected ? "connected" : "disconnected"}`,
+  );
 });
 stateClient.onEventReceived((event) => {
   console.log(`[CoreStateClient] Event: ${event.payload.eventType}`);
@@ -112,7 +114,9 @@ if (xaiConfig) {
     if (isFinal) {
       const session = getSessionContext();
       const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
-      console.log(`[Transcript FINAL] ${text}${delta !== null ? ` (Δ=${delta}ms)` : ""}`);
+      console.log(
+        `[Transcript FINAL] ${text}${delta !== null ? ` (Δ=${delta}ms)` : ""}`,
+      );
     }
     coordinator.sendTranscript(text, "pilot", isFinal);
   });
@@ -134,7 +138,9 @@ if (xaiConfig) {
   client.onResponseDone(() => {
     const session = getSessionContext();
     const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
-    console.log(`[Agent] Response complete${delta !== null ? ` (Δ=${delta}ms)` : ""}`);
+    console.log(
+      `[Agent] Response complete${delta !== null ? ` (Δ=${delta}ms)` : ""}`,
+    );
     setAgentState("idle");
   });
 
@@ -277,7 +283,7 @@ startAgentServer({ port });
 
 let pttActive = false;
 let audioSentSinceCommit = false;
-let fallbackInProgress = false;  // true when a fallback session owns pttActive
+let fallbackInProgress = false; // true when a fallback session owns pttActive
 let agentState: "idle" | "listening" | "processing" | "responding" = "idle";
 let audioChunkCount = 0;
 let audioTotalBytes = 0;
@@ -295,12 +301,19 @@ startAudioServer({
     const session = getSessionContext();
     const sid = session.sessionId ?? "?";
     const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
-    console.debug(`[Audio:sid=${sid}] onAudio: buf=${audioBuffer.length}B isLast=${isLast} pttActive=${pttActive} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`);
+    console.debug(
+      `[Audio:sid=${sid}] onAudio: buf=${audioBuffer.length}B isLast=${isLast} pttActive=${pttActive} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`,
+    );
 
     // Accept: is_fallback (Vosk recovery) or SystemAgent (always cloud)
     // Reject: Radio, ICS (Vosk-first — only reach cloud via fallback)
-    if (!xaiClient || (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")) {
-      console.log(`[Audio:sid=${sid}] Rejected: client=${!!xaiClient} type=${channel?.recipient_type} fallback=${channel?.is_fallback}`);
+    if (
+      !xaiClient ||
+      (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
+    ) {
+      console.log(
+        `[Audio:sid=${sid}] Rejected: client=${!!xaiClient} type=${channel?.recipient_type} fallback=${channel?.is_fallback}`,
+      );
       return;
     }
 
@@ -311,7 +324,11 @@ startAudioServer({
     }
 
     // Guard: reject fallback start if xAI is mid-response (prevents pendingCommit corruption)
-    if (channel?.is_fallback === true && !pttActive && xaiClient.getIsResponding()) {
+    if (
+      channel?.is_fallback === true &&
+      !pttActive &&
+      xaiClient.getIsResponding()
+    ) {
       console.warn(`[Audio:sid=${sid}] Fallback rejected: xAI mid-response`);
       return;
     }
@@ -323,18 +340,23 @@ startAudioServer({
         audioSentSinceCommit = false;
         setAgentState("idle");
       }
-      console.warn(`[Audio:sid=${sid}] xAI not connected, dropping audio (state=${xaiClient.getStatus().state})`);
+      console.warn(
+        `[Audio:sid=${sid}] xAI not connected, dropping audio (state=${xaiClient.getStatus().state})`,
+      );
       return;
     }
 
     if (channel?.is_fallback === true) {
-      console.log(`[Audio:sid=${sid}] Fallback audio from Vosk miss (recipient=${channel.recipient})`);
+      console.log(
+        `[Audio:sid=${sid}] Fallback audio from Vosk miss (recipient=${channel.recipient})`,
+      );
     }
 
     const base64Audio = audioBuffer.toString("base64");
 
     if (!pttActive && !isLast) {
-      const dcsContext = buildStateContextPrompt(stateClient.getState()) || undefined;
+      const dcsContext =
+        buildStateContextPrompt(stateClient.getState()) || undefined;
       xaiClient.updateChannelContext(channel, dcsContext);
       console.log("[xAI] Channel context updated:", channel?.recipient_type);
       // NOTE: Do NOT call input_audio_buffer.clear here.
@@ -347,11 +369,13 @@ startAudioServer({
       pttActive = true;
       if (channel?.is_fallback === true) fallbackInProgress = true;
       // NEW: milestone log
-      const firstDelta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
+      const firstDelta = session.pttStartMs
+        ? Date.now() - session.pttStartMs
+        : null;
       console.log(`[Audio:sid=${sid}] First audio Δ=${firstDelta}ms`);
       setAgentState("listening");
     }
-    
+
     if (base64Audio) {
       xaiClient.sendAudio(base64Audio);
       audioSentSinceCommit = true;
@@ -360,7 +384,9 @@ startAudioServer({
     }
 
     if (isLast) {
-      console.log(`[Audio:sid=${sid}] PTT end: chunks=${audioChunkCount} totalBytes=${audioTotalBytes} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`);
+      console.log(
+        `[Audio:sid=${sid}] PTT end: chunks=${audioChunkCount} totalBytes=${audioTotalBytes} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`,
+      );
       pttActive = false;
       fallbackInProgress = false;
       if (!audioSentSinceCommit) {

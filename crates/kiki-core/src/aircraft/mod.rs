@@ -2,7 +2,9 @@ pub mod commands;
 pub mod definition;
 
 pub use commands::{AircraftCommands, CommandEntry, MenuConstants};
-pub use definition::{AircraftDefinition, AircraftProperties, DeviceEntry, IntercomConfig, TxSlotEntry};
+pub use definition::{
+    AircraftDefinition, AircraftProperties, DeviceEntry, IntercomConfig, TxSlotEntry,
+};
 
 #[cfg(test)]
 mod tests {

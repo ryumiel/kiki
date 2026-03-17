@@ -1,6 +1,6 @@
-import { Intent } from "../contracts/index";
+import type { Intent } from "../contracts/index";
 import { loadIntentDefinitions } from "../data/intent-definitions";
-import { extractSlots, SlotValues } from "./slots";
+import { extractSlots, type SlotValues } from "./slots";
 import { renderGoldLine } from "./templates";
 
 type IntentMatch = {
@@ -17,7 +17,9 @@ export const recognizeIntent = (transcript: string): IntentMatch | null => {
   const normalized = transcript.toLowerCase();
 
   const match = intentDefinitions.find((definition) =>
-    definition.triggers.some((trigger) => normalized.includes(trigger.toLowerCase()))
+    definition.triggers.some((trigger) =>
+      normalized.includes(trigger.toLowerCase()),
+    ),
   );
 
   if (!match) {

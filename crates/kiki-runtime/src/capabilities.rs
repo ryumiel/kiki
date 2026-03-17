@@ -1,9 +1,9 @@
 pub use kiki_core::intents::capabilities::CallabilityEntry;
 
-use kiki_core::contracts;
-use kiki_core::intents::catalog::{IntentCatalog, RecipientClass};
 use crate::tool_bridge::ToolBridge;
 use kiki_api::world_model::ToolValidationContext;
+use kiki_core::contracts;
+use kiki_core::intents::catalog::{IntentCatalog, RecipientClass};
 
 pub fn resolve_capabilities(
     catalog: &IntentCatalog,

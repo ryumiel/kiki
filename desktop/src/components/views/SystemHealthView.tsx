@@ -1,6 +1,7 @@
-import React, { useMemo, useEffect, useState } from "react";
-import { useWorldStore } from "../../stores/worldStore";
+import type React from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getVrHealth, type VrHealthStatus } from "../../core/vrApi";
+import { useWorldStore } from "../../stores/worldStore";
 
 interface CheckItem {
   label: string;
@@ -112,7 +113,9 @@ export const SystemHealthView: React.FC = () => {
     items.push({
       label: "PTT Bindings",
       ok: hasAnyBinding,
-      detail: hasAnyBinding ? "At least one slot bound" : "No PTT bindings configured",
+      detail: hasAnyBinding
+        ? "At least one slot bound"
+        : "No PTT bindings configured",
     });
 
     // Process health — check each registered process
@@ -150,7 +153,14 @@ export const SystemHealthView: React.FC = () => {
     }
 
     return items;
-  }, [coreState, coreConnected, processStatus, pttState, audioHealth, vrHealth]);
+  }, [
+    coreState,
+    coreConnected,
+    processStatus,
+    pttState,
+    audioHealth,
+    vrHealth,
+  ]);
 
   const loading = coreState === null && !coreConnected && audioHealth === null;
   const allOk = checks.length > 0 && checks.every((c) => c.ok);
@@ -178,12 +188,19 @@ export const SystemHealthView: React.FC = () => {
         ) : (
           <div className="system-health-checklist">
             {checks.map((check, i) => (
-              <div key={`${check.label}-${i}`} className="system-health-check-item">
-                <span className={`system-health-indicator ${check.ok ? "ok" : "error"}`}>
+              <div
+                key={`${check.label}-${i}`}
+                className="system-health-check-item"
+              >
+                <span
+                  className={`system-health-indicator ${check.ok ? "ok" : "error"}`}
+                >
                   {check.ok ? "\u2714" : "\u2716"}
                 </span>
                 <span className="system-health-check-label">{check.label}</span>
-                <span className={`system-health-check-detail ${check.ok ? "" : "error"}`}>
+                <span
+                  className={`system-health-check-detail ${check.ok ? "" : "error"}`}
+                >
                   {check.detail}
                 </span>
               </div>

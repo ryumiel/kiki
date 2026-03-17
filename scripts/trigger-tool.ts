@@ -3,9 +3,9 @@ const CONTRACT_VERSION = "0.1.0";
 
 async function run() {
   console.log(`[Trigger] Connecting to Core at ${WS_URL}...`);
-  
+
   const ws = new WebSocket(WS_URL);
-  
+
   let responseReceived = false;
   let handshakeDone = false;
 
@@ -28,33 +28,44 @@ async function run() {
 
       if (msg.type === "handshake") {
         if (!handshakeDone) {
-          console.log(`[Trigger] Server handshake received (role: ${msg.role}). Sending agent handshake...`);
-          
-          ws.send(JSON.stringify({
-            type: "handshake",
-            version: CONTRACT_VERSION,
-            role: "agent"
-          }));
-          
+          console.log(
+            `[Trigger] Server handshake received (role: ${msg.role}). Sending agent handshake...`,
+          );
+
+          ws.send(
+            JSON.stringify({
+              type: "handshake",
+              version: CONTRACT_VERSION,
+              role: "agent",
+            }),
+          );
+
           handshakeDone = true;
 
           setTimeout(() => {
-            console.log("[Trigger] Sending tool_request: COMMS.GROUND_POWER_ON");
-            ws.send(JSON.stringify({
-              type: "tool_request",
-              payload: {
-                version: CONTRACT_VERSION,
-                intent: "COMMS.GROUND_POWER_ON",
-                contextId: "trigger-tool-script",
-                payload: {},
-                traceId: "trigger-123",
-                timestamp: new Date().toISOString()
-              }
-            }));
+            console.log(
+              "[Trigger] Sending tool_request: COMMS.GROUND_POWER_ON",
+            );
+            ws.send(
+              JSON.stringify({
+                type: "tool_request",
+                payload: {
+                  version: CONTRACT_VERSION,
+                  intent: "COMMS.GROUND_POWER_ON",
+                  contextId: "trigger-tool-script",
+                  payload: {},
+                  traceId: "trigger-123",
+                  timestamp: new Date().toISOString(),
+                },
+              }),
+            );
           }, 500);
         }
       } else if (msg.type === "tool_response") {
-        console.log("[Trigger] Tool response received:", JSON.stringify(msg.payload, null, 2));
+        console.log(
+          "[Trigger] Tool response received:",
+          JSON.stringify(msg.payload, null, 2),
+        );
         responseReceived = true;
         clearTimeout(timeout);
 
@@ -63,15 +74,19 @@ async function run() {
           ws.close();
           setTimeout(() => process.exit(0), 100);
         } else {
-          console.error(`[Trigger] FAILURE: Tool blocked. Reason: ${msg.payload.blockedReason || "Unknown"}`);
+          console.error(
+            `[Trigger] FAILURE: Tool blocked. Reason: ${msg.payload.blockedReason || "Unknown"}`,
+          );
           ws.close();
           setTimeout(() => process.exit(1), 100);
         }
       } else if (msg.type === "health") {
-        ws.send(JSON.stringify({
-          type: "health_ack",
-          timestamp: msg.timestamp
-        }));
+        ws.send(
+          JSON.stringify({
+            type: "health_ack",
+            timestamp: msg.timestamp,
+          }),
+        );
       }
     } catch (e) {
       console.error("[Trigger] Failed to parse message:", e);

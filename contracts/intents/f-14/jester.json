@@ -6,16 +6,21 @@
       "id": "JESTER.RADAR_TWS",
       "description": "Set radar to TWS (auto)",
       "command_type": "direct",
-      "direct_command": {"device": 62, "command": 3589, "value": 1.0},
+      "direct_command": { "device": 62, "command": 3589, "value": 1.0 },
       "voice_feedback": "Jester: Switching to TWS",
-      "phrases": ["t w s", "track while scan", "track while scanning", "set track while scanning"],
+      "phrases": [
+        "t w s",
+        "track while scan",
+        "track while scanning",
+        "set track while scanning"
+      ],
       "keywords": ["t w s", "track", "scan", "while"]
     },
     {
       "id": "JESTER.RADAR_RWS",
       "description": "Set radar to RWS",
       "command_type": "direct",
-      "direct_command": {"device": 62, "command": 3590, "value": 1.0},
+      "direct_command": { "device": 62, "command": 3590, "value": 1.0 },
       "voice_feedback": "Jester: RWS selected",
       "phrases": ["r w s", "range while search", "range while scan"],
       "keywords": ["r w s", "range", "search"]
@@ -60,7 +65,7 @@
       "id": "JESTER.RADAR_BREAK_LOCK",
       "description": "Break radar lock",
       "command_type": "direct",
-      "direct_command": {"device": 62, "command": 3577, "value": 1.0},
+      "direct_command": { "device": 62, "command": 3577, "value": 1.0 },
       "voice_feedback": "Jester: Breaking lock",
       "phrases": ["break lock", "unlock"],
       "keywords": ["break", "lock", "unlock"]
@@ -71,7 +76,11 @@
       "command_type": "menu",
       "sequence": [2, 1],
       "voice_feedback": "Jester: Phoenix selected",
-      "phrases": ["select phoenix", "a i m fife fore", "select phoenix missile"],
+      "phrases": [
+        "select phoenix",
+        "a i m fife fore",
+        "select phoenix missile"
+      ],
       "keywords": ["phoenix", "a", "i", "m", "fife", "fore"]
     },
     {
@@ -125,7 +134,12 @@
       "command_type": "menu",
       "sequence": [3, 2, 2],
       "voice_feedback": "Jester: Previous waypoint",
-      "phrases": ["previous way point", "way point previous", "last way point", "select previous way point"],
+      "phrases": [
+        "previous way point",
+        "way point previous",
+        "last way point",
+        "select previous way point"
+      ],
       "keywords": ["previous", "last", "way", "point"]
     },
     {
@@ -177,7 +191,7 @@
       "id": "JESTER.SILENCE",
       "description": "Silence Jester",
       "command_type": "direct",
-      "direct_command": {"device": 62, "command": 3564, "value": -1.0},
+      "direct_command": { "device": 62, "command": 3564, "value": -1.0 },
       "voice_feedback": "Jester: I'll shut up",
       "phrases": ["be quiet", "shut up", "stay quiet"],
       "keywords": ["quiet", "shut", "silence"]
@@ -186,7 +200,7 @@
       "id": "JESTER.UNSILENCE",
       "description": "Unsilence Jester",
       "command_type": "direct",
-      "direct_command": {"device": 62, "command": 3564, "value": 0.0},
+      "direct_command": { "device": 62, "command": 3564, "value": 0.0 },
       "voice_feedback": "Jester: I'm back",
       "phrases": ["talk to me", "you can speak", "resume talking"],
       "keywords": ["talk", "speak", "resume"]

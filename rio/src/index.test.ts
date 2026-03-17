@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 describe("Audio PTT Deduplication", () => {
   it("calls updateChannelContext exactly once per PTT press (multiple chunks)", () => {
@@ -15,7 +15,11 @@ describe("Audio PTT Deduplication", () => {
     const channel = { recipient_type: "SystemAgent" };
     let pttActive = false;
 
-    const onAudio = (audioBuffer: Buffer, ch: typeof channel, isLast: boolean) => {
+    const onAudio = (
+      audioBuffer: Buffer,
+      ch: typeof channel,
+      isLast: boolean,
+    ) => {
       if (!xaiClient || ch?.recipient_type !== "SystemAgent") return;
 
       const base64Audio = audioBuffer.toString("base64");
@@ -60,7 +64,11 @@ describe("Audio PTT Deduplication", () => {
     const channel = { recipient_type: "SystemAgent" };
     let pttActive = false;
 
-    const onAudio = (audioBuffer: Buffer, ch: typeof channel, isLast: boolean) => {
+    const onAudio = (
+      audioBuffer: Buffer,
+      ch: typeof channel,
+      isLast: boolean,
+    ) => {
       if (!xaiClient || ch?.recipient_type !== "SystemAgent") return;
 
       const base64Audio = audioBuffer.toString("base64");
@@ -107,7 +115,11 @@ describe("Audio PTT Deduplication", () => {
     const channel = { recipient_type: "SystemAgent" };
     let pttActive = false;
 
-    const onAudio = (audioBuffer: Buffer, ch: typeof channel, isLast: boolean) => {
+    const onAudio = (
+      audioBuffer: Buffer,
+      ch: typeof channel,
+      isLast: boolean,
+    ) => {
       if (!xaiClient || ch?.recipient_type !== "SystemAgent") return;
 
       const base64Audio = audioBuffer.toString("base64");
@@ -130,7 +142,10 @@ describe("Audio PTT Deduplication", () => {
 
     onAudio(Buffer.from([1, 2, 3]), channel, false);
 
-    expect(logSpy).toHaveBeenCalledWith("[xAI] Channel context updated:", "SystemAgent");
+    expect(logSpy).toHaveBeenCalledWith(
+      "[xAI] Channel context updated:",
+      "SystemAgent",
+    );
     logSpy.mockRestore();
   });
 });
@@ -163,9 +178,16 @@ describe("Audio Fallback Path", () => {
 
     type Channel = { recipient_type: string; is_fallback?: boolean } | null;
 
-    const onAudio = (audioBuffer: Buffer, channel: Channel, isLast: boolean) => {
+    const onAudio = (
+      audioBuffer: Buffer,
+      channel: Channel,
+      isLast: boolean,
+    ) => {
       // Accept: is_fallback (Vosk recovery) or SystemAgent (always cloud)
-      if (!xaiClient || (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")) {
+      if (
+        !xaiClient ||
+        (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
+      ) {
         return;
       }
 
@@ -175,7 +197,11 @@ describe("Audio Fallback Path", () => {
       }
 
       // Guard: reject fallback start if xAI is mid-response
-      if (channel?.is_fallback === true && !pttActive && xaiClient.getIsResponding()) {
+      if (
+        channel?.is_fallback === true &&
+        !pttActive &&
+        xaiClient.getIsResponding()
+      ) {
         return;
       }
 

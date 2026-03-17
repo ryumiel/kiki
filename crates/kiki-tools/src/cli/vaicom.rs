@@ -1,9 +1,9 @@
 use clap::Subcommand;
-use kiki_core::intents::catalog::IntentCatalog;
 use kiki_core::frequency::normalize_freq_to_mhz;
+use kiki_core::intents::catalog::IntentCatalog;
+use kiki_dcs::vaicom::chunks::Recipient;
 use kiki_dcs::vaicom::intents::INTENT_TO_VAICOM;
 use kiki_dcs::vaicom::protocol::StateChunk;
-use kiki_dcs::vaicom::chunks::Recipient;
 use kiki_dcs::vaicom::recipients::RecipientRegistry;
 use kiki_dcs::vaicom::state::{StateBuffer, VaicomState};
 use kiki_dcs::vaicom::{send_intent_direct, VaicomClient, VAICOM_STATE_PORT};
@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
-use kiki_tools::error::CliError;
 use super::http_client::CoreClient;
+use kiki_tools::error::CliError;
 
 #[derive(Subcommand, Debug)]
 pub enum VaicomAction {
@@ -146,8 +146,8 @@ async fn run_vaicom_send_intent(
         .ok_or_else(|| CliError::IntentMissingRoutingCategory {
             intent_id: intent_id.clone(),
         })?;
-    let (_, dcsid, wmsg_id) = find_vaicom_mapping(&intent_id)
-        .map_err(|_| CliError::VaicomMappingNotFound {
+    let (_, dcsid, wmsg_id) =
+        find_vaicom_mapping(&intent_id).map_err(|_| CliError::VaicomMappingNotFound {
             intent_id: intent_id.clone(),
         })?;
     let reccat = rc.vaicom_reccat();
@@ -163,8 +163,7 @@ async fn run_vaicom_send_intent(
             insert,
             parameters,
         )
-        .await
-        ?;
+        .await?;
 
     println!("Sent intent {} to {}", intent_id, selectrecipient);
     Ok(())
@@ -185,7 +184,10 @@ fn run_vaicom_list_intents() -> Result<(), CliError> {
                 intent_id,
                 dcsid,
                 wmsg_id,
-                intent.routing_category.map(|c| c.to_string()).unwrap_or_default(),
+                intent
+                    .routing_category
+                    .map(|c| c.to_string())
+                    .unwrap_or_default(),
                 intent.description
             );
         }
@@ -200,7 +202,9 @@ async fn run_vaicom_status(timeout_ms: u64) -> Result<(), CliError> {
     if core_client.is_core_running() {
         eprintln!("⚠ Core is running on 127.0.0.1:7201");
         eprintln!();
-        eprintln!("The standalone `vaicom status` command cannot bind port 33492 while Core is running.");
+        eprintln!(
+            "The standalone `vaicom status` command cannot bind port 33492 while Core is running."
+        );
         eprintln!();
         eprintln!("Use the Core-client command instead:");
         eprintln!("  kiki status                         (for unified state)");
@@ -282,7 +286,8 @@ async fn run_vaicom_recipients(
 
     let recipients: Vec<(&str, &Recipient)> = if let Some(cat) = &category {
         let cat_lower = cat.to_lowercase();
-        registry.iter_by_category()
+        registry
+            .iter_by_category()
             .filter(|(c, _)| c.to_lowercase() == cat_lower)
             .collect()
     } else {
@@ -301,18 +306,20 @@ async fn run_vaicom_recipients(
         let fullname = recipient.fullname.as_deref().unwrap_or("");
         let coalition = recipient.coalition.as_deref().unwrap_or("");
         let modulation = recipient.modulation.as_deref().unwrap_or("");
-        let ishuman_str = if recipient.ishuman.unwrap_or(false) { "  [human]" } else { "" };
-        let playerid_str = recipient.playerid.as_ref().map(|p| format!("  player:{}", p)).unwrap_or_default();
+        let ishuman_str = if recipient.ishuman.unwrap_or(false) {
+            "  [human]"
+        } else {
+            ""
+        };
+        let playerid_str = recipient
+            .playerid
+            .as_ref()
+            .map(|p| format!("  player:{}", p))
+            .unwrap_or_default();
 
         println!(
             "{} ({})  {}  {}  {}{}{}",
-            recipient.callsign,
-            fullname,
-            cat,
-            coalition,
-            modulation,
-            ishuman_str,
-            playerid_str
+            recipient.callsign, fullname, cat, coalition, modulation, ishuman_str, playerid_str
         );
 
         if let Some(f) = recipient.freq {
@@ -343,11 +350,41 @@ async fn run_vaicom_recipients(
         println!("--- Raw recipient payloads (pre-normalization) ---");
         type RecipientMap = Option<std::collections::HashMap<String, Vec<Recipient>>>;
         let chunk_sources: &[(&str, &RecipientMap)] = &[
-            ("chunk4", &state.chunk4.as_ref().and_then(|c| c.availablerecipients.clone())),
-            ("chunk5", &state.chunk5.as_ref().and_then(|c| c.availablerecipients.clone())),
-            ("chunk6", &state.chunk6.as_ref().and_then(|c| c.availablerecipients.clone())),
-            ("chunk7", &state.chunk7.as_ref().and_then(|c| c.availablerecipients.clone())),
-            ("chunk8", &state.chunk8.as_ref().and_then(|c| c.availablerecipients.clone())),
+            (
+                "chunk4",
+                &state
+                    .chunk4
+                    .as_ref()
+                    .and_then(|c| c.availablerecipients.clone()),
+            ),
+            (
+                "chunk5",
+                &state
+                    .chunk5
+                    .as_ref()
+                    .and_then(|c| c.availablerecipients.clone()),
+            ),
+            (
+                "chunk6",
+                &state
+                    .chunk6
+                    .as_ref()
+                    .and_then(|c| c.availablerecipients.clone()),
+            ),
+            (
+                "chunk7",
+                &state
+                    .chunk7
+                    .as_ref()
+                    .and_then(|c| c.availablerecipients.clone()),
+            ),
+            (
+                "chunk8",
+                &state
+                    .chunk8
+                    .as_ref()
+                    .and_then(|c| c.availablerecipients.clone()),
+            ),
         ];
         for (label, data) in chunk_sources {
             if let Some(by_cat) = data {
@@ -380,16 +417,16 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), CliError> {
                     "channel must be 1-30, got {channel}"
                 )));
             }
-            let value = format!("0.{:02}", channel)
-                .parse::<f64>()
-                .map_err(|e| CliError::invalid_argument(format!("failed to encode channel value: {e}")))?;
+            let value = format!("0.{:02}", channel).parse::<f64>().map_err(|e| {
+                CliError::invalid_argument(format!("failed to encode channel value: {e}"))
+            })?;
 
             let cmd = VaicomCommand::DeviceControl {
                 device: None,
                 command: None,
                 value: None,
                 extsequence: vec![DeviceAction {
-                    device: 1, // PROXY device
+                    device: 1,      // PROXY device
                     command: 10015, // CMD_SET_TUNE_ARC182
                     value,
                 }],
@@ -397,10 +434,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), CliError> {
                 client: "KIKI".to_string(),
             };
 
-            client
-                .send_command(cmd)
-                .await
-                ?;
+            client.send_command(cmd).await?;
 
             println!("Tuned ARC-182 to channel {}", channel);
             Ok(())
@@ -420,14 +454,16 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), CliError> {
             let sign = if aa { "a" } else { &mode.to_lowercase() };
             let value = format!("{}0.{:03}0", sign, channel)
                 .parse::<f64>()
-                .map_err(|e| CliError::invalid_argument(format!("failed to encode TACAN value: {e}")))?;
+                .map_err(|e| {
+                    CliError::invalid_argument(format!("failed to encode TACAN value: {e}"))
+                })?;
 
             let cmd = VaicomCommand::DeviceControl {
                 device: None,
                 command: None,
                 value: None,
                 extsequence: vec![DeviceAction {
-                    device: 1, // PROXY device
+                    device: 1,      // PROXY device
                     command: 10016, // CMD_SET_TUNE_TACAN
                     value,
                 }],
@@ -435,10 +471,7 @@ async fn run_vaicom_jester(action: JesterAction) -> Result<(), CliError> {
                 client: "KIKI".to_string(),
             };
 
-            client
-                .send_command(cmd)
-                .await
-                ?;
+            client.send_command(cmd).await?;
 
             let mode_str = if aa { "A/A" } else { &mode };
             println!("Tuned TACAN to channel {} ({})", channel, mode_str);
@@ -455,7 +488,9 @@ async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), CliError> {
     if core_client.is_core_running() {
         eprintln!("⚠ Core is running on 127.0.0.1:7201");
         eprintln!();
-        eprintln!("The standalone `vaicom presets` command cannot bind port 33492 while Core is running.");
+        eprintln!(
+            "The standalone `vaicom presets` command cannot bind port 33492 while Core is running."
+        );
         eprintln!();
         eprintln!("Use the Core-client command instead:");
         eprintln!("  kiki status                         (for unified state)");
@@ -469,13 +504,12 @@ async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), CliError> {
 
     let state = capture_vaicom_state(Duration::from_millis(timeout_ms))?;
 
-    let theatre = state
-        .theatre()
-        .ok_or(CliError::MissingTheatreInfo)?;
+    let theatre = state.theatre().ok_or(CliError::MissingTheatreInfo)?;
 
-    let presets = load_presets_for_theatre(theatre).ok_or_else(|| CliError::UnsupportedTheatre {
-        theatre: theatre.to_string(),
-    })?;
+    let presets =
+        load_presets_for_theatre(theatre).ok_or_else(|| CliError::UnsupportedTheatre {
+            theatre: theatre.to_string(),
+        })?;
 
     if presets.is_empty() {
         println!("No presets found for theatre '{}'", theatre);
@@ -508,11 +542,10 @@ async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), CliError> {
 
 fn capture_vaicom_state(timeout: Duration) -> Result<VaicomState, CliError> {
     let addr = format!("0.0.0.0:{}", VAICOM_STATE_PORT);
-    let socket = UdpSocket::bind(&addr)
-        .map_err(|source| CliError::UdpBind {
-            address: addr.clone(),
-            source,
-        })?;
+    let socket = UdpSocket::bind(&addr).map_err(|source| CliError::UdpBind {
+        address: addr.clone(),
+        source,
+    })?;
     socket
         .set_read_timeout(Some(Duration::from_millis(500)))
         .map_err(|source| CliError::UdpConfig {
@@ -607,17 +640,13 @@ where
 trait ChunkRecipients {
     fn available_recipients(
         &self,
-    ) -> Option<
-        &std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>,
-    >;
+    ) -> Option<&std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>>;
 }
 
 impl ChunkRecipients for kiki_dcs::vaicom::chunks::Chunk4Payload {
     fn available_recipients(
         &self,
-    ) -> Option<
-        &std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>,
-    > {
+    ) -> Option<&std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>> {
         self.availablerecipients.as_ref()
     }
 }
@@ -625,9 +654,7 @@ impl ChunkRecipients for kiki_dcs::vaicom::chunks::Chunk4Payload {
 impl ChunkRecipients for kiki_dcs::vaicom::chunks::Chunk5Payload {
     fn available_recipients(
         &self,
-    ) -> Option<
-        &std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>,
-    > {
+    ) -> Option<&std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>> {
         self.availablerecipients.as_ref()
     }
 }
@@ -635,9 +662,7 @@ impl ChunkRecipients for kiki_dcs::vaicom::chunks::Chunk5Payload {
 impl ChunkRecipients for kiki_dcs::vaicom::chunks::Chunk6Payload {
     fn available_recipients(
         &self,
-    ) -> Option<
-        &std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>,
-    > {
+    ) -> Option<&std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>> {
         self.availablerecipients.as_ref()
     }
 }
@@ -645,9 +670,7 @@ impl ChunkRecipients for kiki_dcs::vaicom::chunks::Chunk6Payload {
 impl ChunkRecipients for kiki_dcs::vaicom::chunks::Chunk7Payload {
     fn available_recipients(
         &self,
-    ) -> Option<
-        &std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>,
-    > {
+    ) -> Option<&std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>> {
         self.availablerecipients.as_ref()
     }
 }
@@ -655,9 +678,7 @@ impl ChunkRecipients for kiki_dcs::vaicom::chunks::Chunk7Payload {
 impl ChunkRecipients for kiki_dcs::vaicom::chunks::Chunk8Payload {
     fn available_recipients(
         &self,
-    ) -> Option<
-        &std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>,
-    > {
+    ) -> Option<&std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>> {
         self.availablerecipients.as_ref()
     }
 }

@@ -261,7 +261,10 @@ impl WorldModel {
     }
 }
 
-pub(super) fn determine_power_state(gun_rate_high: Option<bool>, gun_rate_low: Option<bool>) -> PowerState {
+pub(super) fn determine_power_state(
+    gun_rate_high: Option<bool>,
+    gun_rate_low: Option<bool>,
+) -> PowerState {
     match (gun_rate_high, gun_rate_low) {
         (None, None) => PowerState::Unknown,
         (Some(high), Some(low)) => {
@@ -287,8 +290,8 @@ mod tests {
     use kiki_core::context::FlightPhase;
     use kiki_core::context_v2::PowerState;
     use kiki_dcs::dcs_bios::F14Telemetry;
-    use kiki_dcs::dcs_lua::TelemetryPayload;
     use kiki_dcs::dcs_lua::protocol::WeaponStationPayload;
+    use kiki_dcs::dcs_lua::TelemetryPayload;
 
     fn bios_telemetry_for_snapshot() -> F14Telemetry {
         F14Telemetry {
@@ -352,7 +355,10 @@ mod tests {
         model.update_from_lua_telemetry(&payload);
         model.update_from_telemetry(&F14Telemetry::default());
 
-        assert_eq!(model.get_snapshot_v2().kinematics.mach_number, Some(0.85f32));
+        assert_eq!(
+            model.get_snapshot_v2().kinematics.mach_number,
+            Some(0.85f32)
+        );
     }
 
     #[test]
@@ -513,7 +519,10 @@ mod tests {
 
         model.update_from_telemetry(&F14Telemetry::default());
 
-        assert_eq!(model.get_snapshot_v2().kinematics.mach_number, Some(0.85f32));
+        assert_eq!(
+            model.get_snapshot_v2().kinematics.mach_number,
+            Some(0.85f32)
+        );
     }
 
     #[test]
@@ -727,9 +736,18 @@ mod tests {
 
         let warnings = &model.snapshot_v2.warnings.warnings;
 
-        assert!(warnings.get("bingo").is_none(), "bare bingo key should not exist");
-        assert!(warnings.get("lgen").is_none(), "bare lgen key should not exist");
-        assert!(warnings.get("rgen").is_none(), "bare rgen key should not exist");
+        assert!(
+            warnings.get("bingo").is_none(),
+            "bare bingo key should not exist"
+        );
+        assert!(
+            warnings.get("lgen").is_none(),
+            "bare lgen key should not exist"
+        );
+        assert!(
+            warnings.get("rgen").is_none(),
+            "bare rgen key should not exist"
+        );
         assert!(
             warnings.get("fuel_low_l").is_none(),
             "bare fuel_low_l key should not exist"
@@ -807,13 +825,11 @@ mod tests {
     fn test_lua_armament_populates_v2() {
         let mut model = WorldModel::default();
         let payload = TelemetryPayload {
-            weapon_stations: Some(vec![
-                WeaponStationPayload {
-                    index: 1,
-                    count: 2,
-                    name: Some("AIM-54C".to_string()),
-                },
-            ]),
+            weapon_stations: Some(vec![WeaponStationPayload {
+                index: 1,
+                count: 2,
+                name: Some("AIM-54C".to_string()),
+            }]),
             ..Default::default()
         };
 

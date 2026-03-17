@@ -1,10 +1,11 @@
-import React, { useReducer, useEffect, useRef } from "react";
-import type {
-  ToolDispatchedEvent,
-  ToolCompletedEvent,
-  ToolBlockedEvent,
-} from "../../types/ux-events";
+import type React from "react";
+import { useEffect, useReducer, useRef } from "react";
 import { useSessionStore } from "../../stores/sessionStore";
+import type {
+  ToolBlockedEvent,
+  ToolCompletedEvent,
+  ToolDispatchedEvent,
+} from "../../types/ux-events";
 
 const MAX_ENTRIES = 50;
 
@@ -43,7 +44,7 @@ function actionReducer(state: ActionState, action: ActionAction): ActionState {
       return state.map((e) =>
         e.traceId === action.event.traceId
           ? { ...e, status: "completed" as const, completedAt: action.now }
-          : e
+          : e,
       );
     }
     case "blocked": {
@@ -55,7 +56,7 @@ function actionReducer(state: ActionState, action: ActionAction): ActionState {
               completedAt: action.now,
               blockedReason: action.event.blockedReason,
             }
-          : e
+          : e,
       );
     }
   }
@@ -72,7 +73,7 @@ export const ActionFeedbackView: React.FC = () => {
 
   useEffect(() => {
     const newEvents = uxEvents.filter(
-      (e) => e.observedAt > lastObservedAt.current
+      (e) => e.observedAt > lastObservedAt.current,
     );
     if (newEvents.length > 0) {
       lastObservedAt.current = newEvents[newEvents.length - 1].observedAt;
@@ -82,10 +83,18 @@ export const ActionFeedbackView: React.FC = () => {
       const now = Date.now();
       switch (evt.kind) {
         case "tool_dispatched":
-          dispatch({ type: "dispatched", event: evt as ToolDispatchedEvent, now });
+          dispatch({
+            type: "dispatched",
+            event: evt as ToolDispatchedEvent,
+            now,
+          });
           break;
         case "tool_completed":
-          dispatch({ type: "completed", event: evt as ToolCompletedEvent, now });
+          dispatch({
+            type: "completed",
+            event: evt as ToolCompletedEvent,
+            now,
+          });
           break;
         case "tool_blocked":
           dispatch({ type: "blocked", event: evt as ToolBlockedEvent, now });
@@ -134,14 +143,22 @@ export const ActionFeedbackView: React.FC = () => {
             {[...actions].reverse().map((entry) => (
               <div key={entry.traceId} className="action-feedback-item">
                 <div className="action-feedback-header">
-                  <span className={`action-feedback-status ${statusClass(entry.status)}`}>
+                  <span
+                    className={`action-feedback-status ${statusClass(entry.status)}`}
+                  >
                     {statusLabel(entry.status)}
                   </span>
-                  <span className="action-feedback-intent">{entry.intentId}</span>
-                  <span className="action-feedback-timing">{formatDuration(entry)}</span>
+                  <span className="action-feedback-intent">
+                    {entry.intentId}
+                  </span>
+                  <span className="action-feedback-timing">
+                    {formatDuration(entry)}
+                  </span>
                 </div>
                 <div className="action-feedback-detail">
-                  <span className="action-feedback-trace">trace: {entry.traceId}</span>
+                  <span className="action-feedback-trace">
+                    trace: {entry.traceId}
+                  </span>
                   {entry.blockedReason && (
                     <span className="action-feedback-blocked-reason">
                       Reason: {entry.blockedReason}

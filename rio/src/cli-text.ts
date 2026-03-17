@@ -5,7 +5,7 @@
  *   echo "Hello Kiki" | npm run text-test
  *   npm run text-test            # interactive stdin
  */
-import { resolveAppPaths, ensureDirs, loadApiKeyFromEnvFile } from "./paths";
+import { ensureDirs, loadApiKeyFromEnvFile, resolveAppPaths } from "./paths";
 import { loadXaiSettingsFromSettingsJson } from "./settings";
 
 const appPaths = resolveAppPaths();
@@ -14,7 +14,7 @@ loadApiKeyFromEnvFile(appPaths);
 
 import * as readline from "readline";
 import { AgentCoordinator } from "./agent/coordinator";
-import { Intent } from "./contracts/index";
+import type { Intent } from "./contracts/index";
 import { loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
 
@@ -22,7 +22,7 @@ const xaiOverrides = loadXaiSettingsFromSettingsJson(appPaths);
 const xaiConfig = loadXaiConfig(xaiOverrides);
 if (!xaiConfig) {
   console.error(
-    "ERROR: XAI_API_KEY is not set. Set it via core config (writes <app-data>/config/.env) or as an environment variable (launcher injects it when starting the Agent Service)."
+    "ERROR: XAI_API_KEY is not set. Set it via core config (writes <app-data>/config/.env) or as an environment variable (launcher injects it when starting the Agent Service).",
   );
   process.exit(1);
 }
@@ -40,7 +40,9 @@ coordinator
     console.error("[cli-text] Connected to Core at", coreUrl);
   })
   .catch(() => {
-    console.error("[cli-text] Core not available — function calls will return errors");
+    console.error(
+      "[cli-text] Core not available — function calls will return errors",
+    );
   });
 
 client.onTranscript((text, isFinal) => {
@@ -68,7 +70,7 @@ client.onFunctionCall(async (name, args, _callId) => {
   try {
     const response = await coordinator.sendToolRequest(
       args.intent as Intent,
-      args as Record<string, unknown>
+      args as Record<string, unknown>,
     );
     return JSON.stringify({
       success: response.executed,
@@ -91,7 +93,9 @@ client.onAudioDone(() => {});
 async function main(): Promise<void> {
   console.error("[cli-text] Connecting to xAI Realtime...");
   await client.connect();
-  console.error("[cli-text] Connected. Type or pipe text (one line = one message).");
+  console.error(
+    "[cli-text] Connected. Type or pipe text (one line = one message).",
+  );
 
   const rl = readline.createInterface({
     input: process.stdin,

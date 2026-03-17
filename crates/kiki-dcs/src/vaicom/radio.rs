@@ -2,9 +2,9 @@
 //!
 //! Provides a convenient interface to query player radio frequencies.
 
-use kiki_core::frequency::normalize_freq_to_mhz;
 use crate::vaicom::chunks::{Chunk2Payload, RadioInfo};
 use crate::vaicom::state::VaicomState;
+use kiki_core::frequency::normalize_freq_to_mhz;
 
 /// Radio state extracted from VAICOM chunk 2.
 #[derive(Debug, Clone, Default)]

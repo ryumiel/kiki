@@ -14,7 +14,7 @@ interface UseAutoSaveResult {
 export function useAutoSave<T>(
   saveFn: (data: T) => Promise<void>,
   data: T,
-  opts?: UseAutoSaveOptions
+  opts?: UseAutoSaveOptions,
 ): UseAutoSaveResult {
   const debounceMs = opts?.debounceMs ?? 500;
   const enabled = opts?.enabled ?? false;

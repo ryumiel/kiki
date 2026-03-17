@@ -174,7 +174,7 @@
 
 .intent-id {
   color: var(--accent);
-  font-family: 'Fira Code', monospace;
+  font-family: "Fira Code", monospace;
   font-size: 0.8rem;
   min-width: 140px;
   overflow: hidden;
@@ -217,7 +217,7 @@
 
 .intent-phrase {
   color: var(--text-secondary);
-  font-family: 'Fira Code', monospace;
+  font-family: "Fira Code", monospace;
   font-size: 0.8rem;
   padding: 2px 0;
 }
@@ -309,8 +309,13 @@
 }
 
 @keyframes pulse-green {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
 }
 
 .test-listening-text {
@@ -349,7 +354,7 @@
 
 .partial-transcript-text {
   color: var(--warning);
-  font-family: 'Fira Code', monospace;
+  font-family: "Fira Code", monospace;
   font-size: 0.9rem;
   font-style: italic;
   min-height: 1.2em;
@@ -412,7 +417,7 @@
 }
 
 .wav-fixture-phrase {
-  font-family: 'Fira Code', monospace;
+  font-family: "Fira Code", monospace;
 }
 
 .wav-fixture-spinner {
@@ -426,7 +431,9 @@
 }
 
 @keyframes spin {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .wav-fixture-empty {
@@ -540,7 +547,7 @@
 
 .result-intent-id {
   color: var(--accent);
-  font-family: 'Fira Code', monospace;
+  font-family: "Fira Code", monospace;
   font-size: 0.8rem;
   overflow: hidden;
   text-overflow: ellipsis;

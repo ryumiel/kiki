@@ -161,7 +161,11 @@ mod tests {
         assert!(buf.sample_count_24k() > 0);
 
         buf.clear();
-        assert_eq!(buf.sample_count_24k(), 0, "24k buffer should be empty after clear");
+        assert_eq!(
+            buf.sample_count_24k(),
+            0,
+            "24k buffer should be empty after clear"
+        );
     }
 
     #[test]

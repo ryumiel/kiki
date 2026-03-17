@@ -48,7 +48,11 @@ export interface StatusFrame extends BaseFrame {
   };
 }
 
-export type StreamFrame = TelemetryFrame | StateFrame | EventFrame | StatusFrame;
+export type StreamFrame =
+  | TelemetryFrame
+  | StateFrame
+  | EventFrame
+  | StatusFrame;
 
 export interface SourceStatus {
   connected: boolean;
@@ -250,7 +254,7 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   const { phase, phase_confidence, kinematics } = state.snapshot;
   if (phase !== "unknown") {
     parts.push(
-      `Flight phase: ${phase} (confidence: ${(phase_confidence * 100).toFixed(0)}%)`
+      `Flight phase: ${phase} (confidence: ${(phase_confidence * 100).toFixed(0)}%)`,
     );
   }
 
@@ -278,7 +282,7 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
     }
     const rcptCount = Object.values(recipients).reduce(
       (sum, arr) => sum + arr.length,
-      0
+      0,
     );
     if (rcptCount > 0) {
       parts.push(`Available recipients: ${rcptCount}`);
@@ -293,7 +297,7 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
     parts.push(
       state.power_state === "unpowered"
         ? "Power state: COLD & DARK (aircraft unpowered)"
-        : "Power state: running"
+        : "Power state: running",
     );
   }
 
@@ -449,7 +453,7 @@ export class CoreStateClient {
 
     console.log(
       `${LOG_PREFIX} Connecting to ${streamUrl.href}` +
-        (this.lastSeq !== null ? ` (Last-Event-ID: ${this.lastSeq})` : "")
+        (this.lastSeq !== null ? ` (Last-Event-ID: ${this.lastSeq})` : ""),
     );
 
     this.request = http.get(streamUrl, { headers }, (res) => {
@@ -616,12 +620,15 @@ export class CoreStateClient {
 
   private handleStatus(frame: StatusFrame): void {
     const { kind, source, message } = frame.payload;
-    const isNoisy = kind === "source_epoch_changed" || kind === "source_stale" || kind === "source_connected";
+    const isNoisy =
+      kind === "source_epoch_changed" ||
+      kind === "source_stale" ||
+      kind === "source_connected";
     const log = isNoisy ? console.debug : console.log;
     log(
       `${LOG_PREFIX} Status: ${kind}` +
         (source ? ` (${source})` : "") +
-        (message ? ` — ${message}` : "")
+        (message ? ` — ${message}` : ""),
     );
 
     if (kind === "resync_required") {
@@ -640,7 +647,7 @@ export class CoreStateClient {
         .get(stateUrl, (res) => {
           if (res.statusCode !== 200) {
             console.error(
-              `${LOG_PREFIX} GET /v1/state returned HTTP ${res.statusCode}`
+              `${LOG_PREFIX} GET /v1/state returned HTTP ${res.statusCode}`,
             );
             resolve();
             return;
@@ -657,22 +664,17 @@ export class CoreStateClient {
               this.state = fullState;
               this.notifyStateChange();
               console.log(
-                `${LOG_PREFIX} Full state synced (revision ${fullState.revision})`
+                `${LOG_PREFIX} Full state synced (revision ${fullState.revision})`,
               );
             } catch {
-              console.error(
-                `${LOG_PREFIX} Failed to parse /v1/state response`
-              );
+              console.error(`${LOG_PREFIX} Failed to parse /v1/state response`);
             }
             resolve();
           });
           res.on("error", () => resolve());
         })
         .on("error", (err) => {
-          console.error(
-            `${LOG_PREFIX} Error fetching /v1/state:`,
-            err.message
-          );
+          console.error(`${LOG_PREFIX} Error fetching /v1/state:`, err.message);
           resolve();
         });
     });

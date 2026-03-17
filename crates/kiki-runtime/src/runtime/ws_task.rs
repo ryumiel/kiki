@@ -1,17 +1,14 @@
 use std::net::SocketAddr;
-use std::sync::{
-    atomic::AtomicBool,
-    Arc,
-};
+use std::sync::{atomic::AtomicBool, Arc};
 
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 
-use kiki_core::contracts::OverlayPayload;
 use kiki_api::world_model::WorldModel;
+use kiki_core::contracts::OverlayPayload;
 
 use super::ws_connection::{handle_agent_connection, WsConnectionDeps};
-use super::{CoreRuntime, TranscriptEvent, ws_server_port};
+use super::{ws_server_port, CoreRuntime, TranscriptEvent};
 
 pub async fn run_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
@@ -23,7 +20,9 @@ pub async fn run_ws_server(
     agent_connected: Arc<AtomicBool>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
-    let addr: SocketAddr = format!("{}:{}", bind_host, ws_server_port()).parse().unwrap();
+    let addr: SocketAddr = format!("{}:{}", bind_host, ws_server_port())
+        .parse()
+        .unwrap();
 
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,

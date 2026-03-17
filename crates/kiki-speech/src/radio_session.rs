@@ -4,8 +4,8 @@ use crate::addressing_policy::AddressingPolicy;
 use crate::command_parser::CommandParserConfig;
 use crate::grammar::{build_radio_session_grammar_phrases, GrammarManager};
 use crate::prefix_resolver::{
-    build_prefix_class_map, build_recipient_prefixes, build_sender_prefixes,
-    dedupe_preserve_order, resolve_prefix_class,
+    build_prefix_class_map, build_recipient_prefixes, build_sender_prefixes, dedupe_preserve_order,
+    resolve_prefix_class,
 };
 use crate::recipient_resolver::RecipientResolver;
 use crate::RecipientClass;
@@ -44,8 +44,7 @@ pub fn build_radio_session_start_config(
     let (parser_recipient_tokens, grammar_recipient_prefixes) =
         build_recipient_prefixes(context, &classes_to_resolve, &prefix_class_map, resolver);
 
-    let (parser_sender_tokens, grammar_sender_prefixes) =
-        build_sender_prefixes(context);
+    let (parser_sender_tokens, grammar_sender_prefixes) = build_sender_prefixes(context);
 
     let mut known_recipients = parser_recipient_tokens;
     known_recipients.extend(known_recipient_tokens.iter().cloned());
@@ -192,9 +191,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use kiki_core::intents::catalog::IntentCatalog;
     use crate::grammar::GrammarManager;
     use crate::recipient_resolver::RecipientResolver;
+    use kiki_core::intents::catalog::IntentCatalog;
 
     fn test_grammar_manager() -> GrammarManager {
         let catalog = Arc::new(
@@ -263,13 +262,30 @@ mod tests {
             }
         }
 
-        assert!(has_jester, "ICS grammar must include Jester-prefixed phrases");
-        assert!(has_chief, "ICS grammar must include GroundCrew-prefixed phrases");
+        assert!(
+            has_jester,
+            "ICS grammar must include Jester-prefixed phrases"
+        );
+        assert!(
+            has_chief,
+            "ICS grammar must include GroundCrew-prefixed phrases"
+        );
 
         // Verify correct prefix-phrase correlation: class-specific phrases must
         // only appear with their own class's prefix.
-        let jester_only = ["track while scan", "tws", "phoenix", "sparrow", "break lock"];
-        let gc_only = ["place chock", "ground power on", "request rearming", "salute"];
+        let jester_only = [
+            "track while scan",
+            "tws",
+            "phoenix",
+            "sparrow",
+            "break lock",
+        ];
+        let gc_only = [
+            "place chock",
+            "ground power on",
+            "request rearming",
+            "salute",
+        ];
 
         for phrase in &config.grammar_phrases {
             if phrase == "[unk]" {
@@ -280,7 +296,8 @@ mod tests {
                     assert!(
                         phrase.starts_with("jester "),
                         "Jester phrase '{}' must have 'jester' prefix, found: '{}'",
-                        marker, phrase
+                        marker,
+                        phrase
                     );
                 }
             }
@@ -289,7 +306,8 @@ mod tests {
                     assert!(
                         phrase.starts_with("chief ") || phrase.starts_with("sarge "),
                         "GroundCrew phrase '{}' must have 'chief'/'sarge' prefix, found: '{}'",
-                        marker, phrase
+                        marker,
+                        phrase
                     );
                 }
             }
@@ -469,8 +487,14 @@ mod tests {
         }
 
         // At least some phrases should start with "arco".
-        let has_arco = config.grammar_phrases.iter().any(|p| p.starts_with("arco "));
-        assert!(has_arco, "Tanker grammar should include 'arco' prefixed phrases");
+        let has_arco = config
+            .grammar_phrases
+            .iter()
+            .any(|p| p.starts_with("arco "));
+        assert!(
+            has_arco,
+            "Tanker grammar should include 'arco' prefixed phrases"
+        );
     }
 
     /// When multiple recipients are on a frequency, only those callsigns
@@ -511,8 +535,14 @@ mod tests {
             }
         }
 
-        let has_overlord = config.grammar_phrases.iter().any(|p| p.starts_with("overlord "));
-        assert!(has_overlord, "AWACS grammar should include 'overlord' prefixed phrases");
+        let has_overlord = config
+            .grammar_phrases
+            .iter()
+            .any(|p| p.starts_with("overlord "));
+        assert!(
+            has_overlord,
+            "AWACS grammar should include 'overlord' prefixed phrases"
+        );
     }
 
     /// Flight wingman with dynamic callsign: "Dodge2-1" must survive as a
@@ -547,19 +577,28 @@ mod tests {
         assert_eq!(config.fallback_class, RecipientClass::Flight);
 
         // Dynamic callsign "dodge" must appear as a prefix.
-        let has_dodge = config.grammar_phrases.iter().any(|p| p.starts_with("dodge "));
-        assert!(has_dodge, "Flight grammar must include dynamic callsign 'dodge' as prefix");
+        let has_dodge = config
+            .grammar_phrases
+            .iter()
+            .any(|p| p.starts_with("dodge "));
+        assert!(
+            has_dodge,
+            "Flight grammar must include dynamic callsign 'dodge' as prefix"
+        );
 
         // Generic role tokens must NOT appear as prefixes (callsigns survived, no injection).
         // With 2 recipients all phrases are prefixed, so starts_with checks are unambiguous.
         let forbidden = ["wingman ", "lead ", "two ", "tree ", "fore ", "element "];
         for phrase in &config.grammar_phrases {
-            if phrase == "[unk]" { continue; }
+            if phrase == "[unk]" {
+                continue;
+            }
             for bad in &forbidden {
                 assert!(
                     !phrase.starts_with(bad),
                     "Flight grammar should use 'dodge'/'viper' not generic '{}', found: '{}'",
-                    bad.trim(), phrase
+                    bad.trim(),
+                    phrase
                 );
             }
         }
@@ -593,17 +632,23 @@ mod tests {
         assert_eq!(config.fallback_class, RecipientClass::JTAC);
 
         let has_axe = config.grammar_phrases.iter().any(|p| p.starts_with("axe "));
-        assert!(has_axe, "JTAC grammar must include tactical callsign 'axe' as prefix");
+        assert!(
+            has_axe,
+            "JTAC grammar must include tactical callsign 'axe' as prefix"
+        );
 
         // Generic role tokens must NOT appear as prefixes (callsigns survived, no injection).
         let forbidden = ["jtac ", "fac ", "forward "];
         for phrase in &config.grammar_phrases {
-            if phrase == "[unk]" { continue; }
+            if phrase == "[unk]" {
+                continue;
+            }
             for bad in &forbidden {
                 assert!(
                     !phrase.starts_with(bad),
                     "JTAC grammar should use 'axe'/'spartan' not generic '{}', found: '{}'",
-                    bad.trim(), phrase
+                    bad.trim(),
+                    phrase
                 );
             }
         }
@@ -634,8 +679,14 @@ mod tests {
             .expect("should produce a config");
 
         // Both callsign prefixes must be present.
-        let has_arco = config.grammar_phrases.iter().any(|p| p.starts_with("arco "));
-        let has_dodge = config.grammar_phrases.iter().any(|p| p.starts_with("dodge "));
+        let has_arco = config
+            .grammar_phrases
+            .iter()
+            .any(|p| p.starts_with("arco "));
+        let has_dodge = config
+            .grammar_phrases
+            .iter()
+            .any(|p| p.starts_with("dodge "));
         assert!(has_arco, "must have arco-prefixed phrases (Tanker)");
         assert!(has_dodge, "must have dodge-prefixed phrases (Flight)");
 
@@ -643,14 +694,19 @@ mod tests {
         // (callsigns survived, so injection should be skipped).
         // With 2 recipients, recipient_count > 1 removes bare Message phrases,
         // so any phrase starting with a forbidden word is definitely a bad injection.
-        let forbidden = ["shell ", "texaco ", "tanker ", "wingman ", "lead ", "element "];
+        let forbidden = [
+            "shell ", "texaco ", "tanker ", "wingman ", "lead ", "element ",
+        ];
         for phrase in &config.grammar_phrases {
-            if phrase == "[unk]" { continue; }
+            if phrase == "[unk]" {
+                continue;
+            }
             for bad in &forbidden {
                 assert!(
                     !phrase.starts_with(bad),
                     "should use callsign prefixes not generic '{}', found: '{}'",
-                    bad.trim(), phrase
+                    bad.trim(),
+                    phrase
                 );
             }
         }
@@ -677,7 +733,10 @@ mod tests {
 
         assert_eq!(config.fallback_class, RecipientClass::ATC);
 
-        let has_batumi = config.grammar_phrases.iter().any(|p| p.starts_with("batumi tower "));
+        let has_batumi = config
+            .grammar_phrases
+            .iter()
+            .any(|p| p.starts_with("batumi tower "));
         assert!(has_batumi, "ATC grammar must include 'batumi tower' prefix");
     }
 
@@ -686,10 +745,13 @@ mod tests {
         let gm = test_grammar_manager();
         let config = build_legacy_radio_session_start_config(RecipientClass::ATC, &gm);
         assert_eq!(config.fallback_class, RecipientClass::ATC);
-        assert!(!config.grammar_json.is_empty(), "grammar JSON must be non-empty");
+        assert!(
+            !config.grammar_json.is_empty(),
+            "grammar JSON must be non-empty"
+        );
         // Validate it's parseable JSON
-        let parsed: Vec<String> = serde_json::from_str(&config.grammar_json)
-            .expect("grammar JSON must be valid");
+        let parsed: Vec<String> =
+            serde_json::from_str(&config.grammar_json).expect("grammar JSON must be valid");
         assert!(!parsed.is_empty(), "grammar must have phrases");
         assert!(!config.require_explicit_recipient);
         assert!(config.grammar_phrases.is_empty());
@@ -706,7 +768,9 @@ mod tests {
             .expect("should produce a config");
 
         for phrase in &config.grammar_phrases {
-            if phrase == "[unk]" { continue; }
+            if phrase == "[unk]" {
+                continue;
+            }
             assert!(
                 !phrase.starts_with("ground crew ") && !phrase.starts_with("ground "),
                 "GroundCrew callsign 'ground crew' must not be a prefix, found: '{}'",

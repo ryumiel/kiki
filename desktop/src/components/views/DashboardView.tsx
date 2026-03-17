@@ -1,9 +1,9 @@
-import React from 'react';
-import { asRecord } from '../../lib/state-viewer-utils';
-import { getNextMsgId } from '../../lib/transcript-dedup';
-import * as processApi from '../../core/processApi';
-import { useWorldStore } from '../../stores/worldStore';
-import { useSessionStore } from '../../stores/sessionStore';
+import type React from "react";
+import * as processApi from "../../core/processApi";
+import { asRecord } from "../../lib/state-viewer-utils";
+import { getNextMsgId } from "../../lib/transcript-dedup";
+import { useSessionStore } from "../../stores/sessionStore";
+import { useWorldStore } from "../../stores/worldStore";
 
 export const DashboardView: React.FC = () => {
   const coreState = useWorldStore((s) => s.coreState);
@@ -13,17 +13,37 @@ export const DashboardView: React.FC = () => {
 
   const dcsConnected = coreState?.status?.dcsBios?.connected ?? false;
   const vaicomConnected = coreState?.status?.vaicomState?.connected ?? false;
-  const dcsStatusLabel = coreConnected ? (dcsConnected ? "Connected" : "Disconnected") : "Unknown";
-  const dcsStatusClass = coreConnected ? (dcsConnected ? "ok" : "error") : "warning";
+  const dcsStatusLabel = coreConnected
+    ? dcsConnected
+      ? "Connected"
+      : "Disconnected"
+    : "Unknown";
+  const dcsStatusClass = coreConnected
+    ? dcsConnected
+      ? "ok"
+      : "error"
+    : "warning";
   const vaicomStatusLabel = coreConnected
-    ? (vaicomConnected ? "Connected" : "Disconnected")
+    ? vaicomConnected
+      ? "Connected"
+      : "Disconnected"
     : "Unknown";
   const vaicomStatusClass = coreConnected
-    ? (vaicomConnected ? "ok" : "error")
+    ? vaicomConnected
+      ? "ok"
+      : "error"
     : "warning";
   const agentConnected = coreState?.status?.agent?.connected ?? false;
-  const agentStatusLabel = coreConnected ? (agentConnected ? "Connected" : "Disconnected") : "Unknown";
-  const agentStatusClass = coreConnected ? (agentConnected ? "ok" : "error") : "warning";
+  const agentStatusLabel = coreConnected
+    ? agentConnected
+      ? "Connected"
+      : "Disconnected"
+    : "Unknown";
+  const agentStatusClass = coreConnected
+    ? agentConnected
+      ? "ok"
+      : "error"
+    : "warning";
 
   const formatUptime = (seconds: number) => {
     const h = Math.floor(seconds / 3600);
@@ -34,12 +54,12 @@ export const DashboardView: React.FC = () => {
   };
 
   const renderCoreServiceRow = () => {
-    const proc = processStatus.find(p => p.name === "Core");
+    const proc = processStatus.find((p) => p.name === "Core");
     let statusText = "Running (in-process)";
     let statusClass = "ok";
 
     if (proc) {
-      if (typeof proc.state === 'string') {
+      if (typeof proc.state === "string") {
         if (proc.state === "Running") {
           statusText = "Running (in-process)";
           statusClass = "ok";
@@ -53,7 +73,7 @@ export const DashboardView: React.FC = () => {
           statusText = "Stopping...";
           statusClass = "warning";
         }
-      } else if ('Failed' in proc.state) {
+      } else if ("Failed" in proc.state) {
         statusText = `Failed: ${proc.state.Failed}`;
         statusClass = "error";
       }
@@ -66,7 +86,11 @@ export const DashboardView: React.FC = () => {
           <div className="status-line">
             <span className={`value ${statusClass}`}>{statusText}</span>
             {proc?.pid ? <span className="meta">PID: {proc.pid}</span> : null}
-            {proc?.uptime_seconds ? <span className="meta">Up: {formatUptime(proc.uptime_seconds)}</span> : null}
+            {proc?.uptime_seconds ? (
+              <span className="meta">
+                Up: {formatUptime(proc.uptime_seconds)}
+              </span>
+            ) : null}
           </div>
         </div>
         <div className="process-controls">
@@ -77,7 +101,7 @@ export const DashboardView: React.FC = () => {
   };
 
   const controls = asRecord(coreState?.controls);
-  const weightOnWheels = controls?.['weight_on_wheels'];
+  const weightOnWheels = controls?.["weight_on_wheels"];
 
   return (
     <div className="tab-content status-tab">
@@ -86,9 +110,7 @@ export const DashboardView: React.FC = () => {
         <div className="status-grid">
           <div className="status-item">
             <span className="label">DCS Connection</span>
-            <span className={`value ${dcsStatusClass}`}>
-              {dcsStatusLabel}
-            </span>
+            <span className={`value ${dcsStatusClass}`}>{dcsStatusLabel}</span>
           </div>
           <div className="status-item">
             <span className="label">Core HTTP API</span>
@@ -107,25 +129,32 @@ export const DashboardView: React.FC = () => {
               <span className="label">Flight Phase</span>
               <span className="value">
                 {coreState.snapshot.phase}
-                {coreState.snapshot.phase_confidence !== undefined && coreState.snapshot.phase_confidence !== null
+                {coreState.snapshot.phase_confidence !== undefined &&
+                coreState.snapshot.phase_confidence !== null
                   ? ` (${(coreState.snapshot.phase_confidence * 100).toFixed(0)}%)`
                   : ""}
               </span>
             </div>
           )}
-          {coreState?.snapshot?.kinematics && coreState.snapshot.kinematics['ias_kts'] != null && (
-            <div className="status-item">
-              <span className="label">Airspeed</span>
-              <span className="value">{coreState.snapshot.kinematics['ias_kts']!.toFixed(1)} kts</span>
-            </div>
-          )}
-          {coreState?.snapshot?.kinematics && coreState.snapshot.kinematics['altitude_ft'] != null && (
-            <div className="status-item">
-              <span className="label">Altitude</span>
-              <span className="value">{coreState.snapshot.kinematics['altitude_ft']!.toFixed(0)} ft</span>
-            </div>
-          )}
-          {coreState && typeof coreState.power_state === 'string' && (
+          {coreState?.snapshot?.kinematics &&
+            coreState.snapshot.kinematics["ias_kts"] != null && (
+              <div className="status-item">
+                <span className="label">Airspeed</span>
+                <span className="value">
+                  {coreState.snapshot.kinematics["ias_kts"]!.toFixed(1)} kts
+                </span>
+              </div>
+            )}
+          {coreState?.snapshot?.kinematics &&
+            coreState.snapshot.kinematics["altitude_ft"] != null && (
+              <div className="status-item">
+                <span className="label">Altitude</span>
+                <span className="value">
+                  {coreState.snapshot.kinematics["altitude_ft"]!.toFixed(0)} ft
+                </span>
+              </div>
+            )}
+          {coreState && typeof coreState.power_state === "string" && (
             <div className="status-item">
               <span className="label">Power State</span>
               <span className="value">{coreState.power_state}</span>
@@ -141,7 +170,7 @@ export const DashboardView: React.FC = () => {
           )}
         </div>
       </div>
-      
+
       <div className="panel services-panel">
         <h2>Services</h2>
         <div className="process-list">
@@ -150,12 +179,14 @@ export const DashboardView: React.FC = () => {
             <div className="process-details">
               <span className="label">Agent Service</span>
               <div className="status-line">
-                <span className={`value ${agentStatusClass}`}>{agentStatusLabel}</span>
+                <span className={`value ${agentStatusClass}`}>
+                  {agentStatusLabel}
+                </span>
               </div>
             </div>
             <div className="process-controls">
-              <button 
-                className="control-btn start" 
+              <button
+                className="control-btn start"
                 onClick={async () => {
                   try {
                     await processApi.startAgent();
@@ -173,8 +204,8 @@ export const DashboardView: React.FC = () => {
               >
                 Start
               </button>
-              <button 
-                className="control-btn stop" 
+              <button
+                className="control-btn stop"
                 onClick={async () => {
                   try {
                     await processApi.stopAgent();

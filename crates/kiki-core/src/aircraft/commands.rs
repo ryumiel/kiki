@@ -2,8 +2,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-const F14_COMMANDS_JSON: &str =
-    include_str!("../../../../contracts/aircraft/f-14/commands.json");
+const F14_COMMANDS_JSON: &str = include_str!("../../../../contracts/aircraft/f-14/commands.json");
 
 static F14_COMMANDS: LazyLock<AircraftCommands> = LazyLock::new(|| {
     serde_json::from_str(F14_COMMANDS_JSON)

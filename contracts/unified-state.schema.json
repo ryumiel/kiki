@@ -19,26 +19,32 @@
       },
       "required": ["dcsBios", "vaicomState", "vaicomEvents", "dcsLua", "agent"]
     },
-     "snapshot": {
-       "type": "object",
-       "additionalProperties": false,
-       "properties": {
-         "kinematics": { "$ref": "#/$defs/snapshotKinematics" },
-         "phase": { "type": "string" },
-         "phase_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
-       },
-       "required": ["kinematics", "phase", "phase_confidence"]
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kinematics": { "$ref": "#/$defs/snapshotKinematics" },
+        "phase": { "type": "string" },
+        "phase_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
       },
+      "required": ["kinematics", "phase", "phase_confidence"]
+    },
     "comms": {
       "type": ["object", "null"],
       "additionalProperties": false,
       "properties": {
         "mission": { "type": "object", "additionalProperties": true },
         "player": { "type": "object", "additionalProperties": true },
-        "radios": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+        "radios": {
+          "type": "array",
+          "items": { "type": "object", "additionalProperties": true }
+        },
         "recipients": {
           "type": "object",
-          "additionalProperties": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "object", "additionalProperties": true }
+          }
         }
       },
       "required": ["mission", "player", "radios", "recipients"]
@@ -47,34 +53,34 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-         "left": {
-           "type": "object",
-           "additionalProperties": false,
-           "properties": {
-             "rpm_pct": { "type": ["number", "null"] },
-             "tit_c": { "type": ["number", "null"] },
-             "ff_kgs": { "type": ["number", "null"] },
-             "rpm_indicated": { "type": ["number", "null"] },
-             "tit_indicated": { "type": ["number", "null"] },
-             "nozzle_pos": { "type": ["number", "null"] },
-             "afterburner_zone": { "type": ["integer", "null"] },
-             "afterburner_l": { "type": ["boolean", "null"] }
-           }
-         },
-         "right": {
-           "type": "object",
-           "additionalProperties": false,
-           "properties": {
-             "rpm_pct": { "type": ["number", "null"] },
-             "tit_c": { "type": ["number", "null"] },
-             "ff_kgs": { "type": ["number", "null"] },
-             "rpm_indicated": { "type": ["number", "null"] },
-             "tit_indicated": { "type": ["number", "null"] },
-             "nozzle_pos": { "type": ["number", "null"] },
-             "afterburner_zone": { "type": ["integer", "null"] },
-             "afterburner_r": { "type": ["boolean", "null"] }
-           }
-         }
+        "left": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "rpm_pct": { "type": ["number", "null"] },
+            "tit_c": { "type": ["number", "null"] },
+            "ff_kgs": { "type": ["number", "null"] },
+            "rpm_indicated": { "type": ["number", "null"] },
+            "tit_indicated": { "type": ["number", "null"] },
+            "nozzle_pos": { "type": ["number", "null"] },
+            "afterburner_zone": { "type": ["integer", "null"] },
+            "afterburner_l": { "type": ["boolean", "null"] }
+          }
+        },
+        "right": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "rpm_pct": { "type": ["number", "null"] },
+            "tit_c": { "type": ["number", "null"] },
+            "ff_kgs": { "type": ["number", "null"] },
+            "rpm_indicated": { "type": ["number", "null"] },
+            "tit_indicated": { "type": ["number", "null"] },
+            "nozzle_pos": { "type": ["number", "null"] },
+            "afterburner_zone": { "type": ["integer", "null"] },
+            "afterburner_r": { "type": ["boolean", "null"] }
+          }
+        }
       }
     },
     "fuel": {
@@ -90,20 +96,20 @@
         "warn_fuel_low_r": { "type": ["boolean", "null"] }
       }
     },
-     "controls": {
-       "type": "object",
-       "additionalProperties": false,
-       "properties": {
-         "gear": { "$ref": "#/$defs/gearState" },
-         "flaps_normalized": { "type": ["number", "null"] },
-         "hook_down": { "type": ["boolean", "null"] },
-         "speedbrake_normalized": { "type": ["number", "null"] },
-         "spoiler_il": { "type": ["number", "null"] },
-         "spoiler_ir": { "type": ["number", "null"] },
-         "wing_sweep_emergency": { "type": ["integer", "null"] },
-         "weight_on_wheels": { "type": ["boolean", "null"] }
-       }
-     },
+    "controls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gear": { "$ref": "#/$defs/gearState" },
+        "flaps_normalized": { "type": ["number", "null"] },
+        "hook_down": { "type": ["boolean", "null"] },
+        "speedbrake_normalized": { "type": ["number", "null"] },
+        "spoiler_il": { "type": ["number", "null"] },
+        "spoiler_ir": { "type": ["number", "null"] },
+        "wing_sweep_emergency": { "type": ["integer", "null"] },
+        "weight_on_wheels": { "type": ["boolean", "null"] }
+      }
+    },
     "systems": {
       "type": "object",
       "additionalProperties": false,
@@ -131,26 +137,26 @@
         }
       }
     },
-     "armament": {
-       "type": "object",
-       "additionalProperties": false,
-       "properties": {
-         "weapon_stations": {
-           "type": "array",
-           "items": {
-             "type": "object",
-             "additionalProperties": false,
-             "properties": {
-               "index": { "type": "integer", "minimum": 0 },
-               "count": { "type": "integer", "minimum": 0 },
-               "weapon_name": { "type": ["string", "null"] }
-             },
-             "required": ["index", "count"]
-           }
-         },
-         "cannon_shells": { "type": ["integer", "null"] }
-       }
-     },
+    "armament": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "weapon_stations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "index": { "type": "integer", "minimum": 0 },
+              "count": { "type": "integer", "minimum": 0 },
+              "weapon_name": { "type": ["string", "null"] }
+            },
+            "required": ["index", "count"]
+          }
+        },
+        "cannon_shells": { "type": ["integer", "null"] }
+      }
+    },
     "identity": {
       "type": "object",
       "additionalProperties": false,

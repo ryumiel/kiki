@@ -2,506 +2,322 @@
   {
     "radio_id": "0",
     "callsign": "Sharqiyah",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield1_0",
     "callsign": "AbuSultan",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield2_0",
     "callsign": "AbuSuwayr",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield26_0",
     "callsign": "ABR",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118500000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield4_0",
     "callsign": "Ismailia",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118100000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield31_0",
     "callsign": "EKH",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield32_0",
     "callsign": "ERH",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield14_0",
     "callsign": "AlMansurah",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield3_0",
     "callsign": "Salihiyah",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield15_0",
     "callsign": "Zaqaziq",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield27_0",
     "callsign": "BAZL",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield24_0",
     "callsign": "BGN",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 134600000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield33_0",
     "callsign": "BSF",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 127100000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield16_0",
     "callsign": "BBES",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield5_0",
     "callsign": "Melez",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield28_0",
     "callsign": "HASH",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield34_0",
     "callsign": "BAR",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield35_0",
     "callsign": "BEAI",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 119100000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield17_0",
     "callsign": "CAI",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118100000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield18_0",
     "callsign": "SPX",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 131200000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield36_0",
     "callsign": "EMY",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield29_0",
     "callsign": "RIH",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 121000000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield30_0",
     "callsign": "ELGO",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118200000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield6_0",
     "callsign": "Fayed",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield37_0",
     "callsign": "GEL",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield7_0",
     "callsign": "Hatzerim",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield12_0",
     "callsign": "HatzerimHeliBase",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield20_0",
     "callsign": "HATZ",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield38_0",
     "callsign": "Hurghada",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 119600000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield19_0",
     "callsign": "ISH",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield39_0",
     "callsign": "JNAB",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield11_0",
     "callsign": "KBT",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield40_0",
     "callsign": "KAM",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield8_0",
     "callsign": "Nevatim",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 132400000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield10_0",
     "callsign": "OVD",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 129900000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield21_0",
     "callsign": "PALM",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield45_0",
     "callsign": "QWN",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield9_0",
     "callsign": "RAM",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield41_0",
     "callsign": "RAM",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 119000000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield22_0",
     "callsign": "SDE",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield42_0",
     "callsign": "SHM",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118900000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield25_0",
     "callsign": "STC",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 121900000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield23_0",
     "callsign": "TELN",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield43_0",
     "callsign": "WAR",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield13_0",
     "callsign": "CCE",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118900000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield44_0",
     "callsign": "WAS",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   }

@@ -70,11 +70,7 @@ impl VaicomMockServer {
             return Err(MockServerError::AlreadyRunning);
         }
 
-        let scenario = self
-            .config
-            .scenario
-            .clone()
-            .unwrap_or_default();
+        let scenario = self.config.scenario.clone().unwrap_or_default();
         let state_port = self.config.state_port;
         let heartbeat_interval = scenario.metadata.heartbeat_interval_ms;
         let running = self.running.clone();

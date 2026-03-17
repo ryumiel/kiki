@@ -88,10 +88,7 @@ mod tests {
         router.set_enabled(false);
         router.send_if_enabled(vec![1, 2, 3], make_context());
 
-        assert!(
-            rx.try_recv().is_err(),
-            "disabled router should not deliver"
-        );
+        assert!(rx.try_recv().is_err(), "disabled router should not deliver");
     }
 
     #[test]

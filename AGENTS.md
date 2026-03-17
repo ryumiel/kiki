@@ -17,8 +17,10 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - Common environment variables: `CORE_BIND_ADDR`, `KIKI_DATA_DIR`, `KIKI_DEV`
 
 ## How to test
+- `cargo fmt --all --check`
 - `cargo test --workspace`
-- `cargo clippy --workspace`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `npm run format:web:check`
 - `npm test` in `rio/`
 - `npm run validate:contracts` in `rio/`
 - `powershell scripts/run-ipc-smoke.ps1`

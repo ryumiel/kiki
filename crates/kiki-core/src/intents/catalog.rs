@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-pub use crate::routing::{RecipientClass, RoutingCategory};
 use crate::error::CoreError;
+pub use crate::routing::{RecipientClass, RoutingCategory};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectCommand {
@@ -99,8 +99,7 @@ struct RawIntentEntry {
 }
 
 fn parse_recipient_class(s: &str) -> Result<RecipientClass, CoreError> {
-    RecipientClass::from_category(s)
-        .ok_or_else(|| CoreError::UnknownRecipientClass(s.to_string()))
+    RecipientClass::from_category(s).ok_or_else(|| CoreError::UnknownRecipientClass(s.to_string()))
 }
 
 impl IntentCatalog {
@@ -115,8 +114,8 @@ impl IntentCatalog {
         exe_path_override: Option<&Path>,
         cwd_override: Option<&Path>,
     ) -> Result<IntentCatalog, CoreError> {
-        use std::path::PathBuf;
         use crate::paths::find_repo_root_from;
+        use std::path::PathBuf;
 
         let exe_path = match exe_path_override {
             Some(path) => Some(path.to_path_buf()),
@@ -446,7 +445,9 @@ mod tests {
 
         // Find workspace root (has contracts/intents/ directory)
         let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let workspace_root = crate_dir.parent().and_then(|p| p.parent())
+        let workspace_root = crate_dir
+            .parent()
+            .and_then(|p| p.parent())
             .expect("workspace root not found");
         let nested = workspace_root.join("crates").join("kiki-core").join("src");
         assert!(
@@ -459,7 +460,9 @@ mod tests {
             .expect("load_default should find repo contracts/intents from nested cwd");
 
         assert!(
-            catalog.find_by_id("COMMS.TANKER_INTENT_TO_REFUEL").is_some(),
+            catalog
+                .find_by_id("COMMS.TANKER_INTENT_TO_REFUEL")
+                .is_some(),
             "expected tanker intent to resolve from default-loaded catalog"
         );
     }
@@ -498,7 +501,10 @@ mod tests {
             parse_recipient_class("Flight").unwrap(),
             RecipientClass::Flight
         );
-        assert_eq!(parse_recipient_class("Crew").unwrap(), RecipientClass::GroundCrew);
+        assert_eq!(
+            parse_recipient_class("Crew").unwrap(),
+            RecipientClass::GroundCrew
+        );
         assert_eq!(parse_recipient_class("JTAC").unwrap(), RecipientClass::JTAC);
     }
 
@@ -551,8 +557,7 @@ mod tests {
 
         // Valid category values (lowercase)
         let valid_categories = HashSet::from([
-            "tanker", "awacs", "atc", "carrier", "wingman", "ground", "jtac",
-            "jester",
+            "tanker", "awacs", "atc", "carrier", "wingman", "ground", "jtac", "jester",
         ]);
 
         let mut id_set = HashSet::new();
@@ -575,7 +580,8 @@ mod tests {
             // (RoutingCategory is validated at parse time, so we only check presence)
             match &intent.routing_category {
                 None => {
-                    missing_required_fields.push(format!("{}: missing routing_category field", intent.id));
+                    missing_required_fields
+                        .push(format!("{}: missing routing_category field", intent.id));
                 }
                 Some(cat) => {
                     let cat_str = cat.to_string();
@@ -613,7 +619,9 @@ mod tests {
             all_intents.len()
         );
         println!("  - All 7 JSON files loaded successfully");
-        println!("  - All intents have required fields: id, description, phrases, routing_category");
+        println!(
+            "  - All intents have required fields: id, description, phrases, routing_category"
+        );
         println!("  - All intent IDs are unique");
         println!("  - All categories are valid lowercase values");
     }
@@ -690,7 +698,9 @@ mod tests {
         let intents = catalog.intents_for_class(RecipientClass::GroundCrew);
         assert_eq!(intents.len(), 1);
         assert!(intents[0].phrases.is_empty());
-        assert!(catalog.get_grammar_phrases(RecipientClass::GroundCrew).is_empty());
+        assert!(catalog
+            .get_grammar_phrases(RecipientClass::GroundCrew)
+            .is_empty());
     }
 
     #[test]
@@ -1125,7 +1135,11 @@ mod tests {
             .iter()
             .collect();
 
-        assert_eq!(jester_intents.len(), 22, "jester.json should have 22 intents");
+        assert_eq!(
+            jester_intents.len(),
+            22,
+            "jester.json should have 22 intents"
+        );
 
         for intent in &jester_intents {
             assert!(
@@ -1162,17 +1176,22 @@ mod tests {
         let jester = catalog.intents_for_class(RecipientClass::Jester);
 
         for intent in jester {
-            let ct = intent.command_type.as_deref()
+            let ct = intent
+                .command_type
+                .as_deref()
                 .unwrap_or_else(|| panic!("{}: missing command_type", intent.id));
             match ct {
                 "menu" => {
-                    let seq = intent.sequence.as_ref()
+                    let seq = intent
+                        .sequence
+                        .as_ref()
                         .unwrap_or_else(|| panic!("{}: menu type but no sequence", intent.id));
                     assert!(!seq.is_empty(), "{}: empty sequence", intent.id);
                 }
                 "direct" => {
-                    intent.direct_command.as_ref()
-                        .unwrap_or_else(|| panic!("{}: direct type but no direct_command", intent.id));
+                    intent.direct_command.as_ref().unwrap_or_else(|| {
+                        panic!("{}: direct type but no direct_command", intent.id)
+                    });
                 }
                 other => panic!("{}: unexpected command_type '{}'", intent.id, other),
             }
@@ -1213,10 +1232,10 @@ mod tests {
             .and_then(|p| p.parent())
             .expect("workspace root not found");
         let map_path = workspace_root.join("contracts/intents/_recipient_map.json");
-        let content = std::fs::read_to_string(&map_path)
-            .expect("failed to read _recipient_map.json");
-        let map: serde_json::Value = serde_json::from_str(&content)
-            .expect("failed to parse _recipient_map.json");
+        let content =
+            std::fs::read_to_string(&map_path).expect("failed to read _recipient_map.json");
+        let map: serde_json::Value =
+            serde_json::from_str(&content).expect("failed to parse _recipient_map.json");
         let class_keywords = map["class_keywords"]
             .as_object()
             .expect("class_keywords must be an object");
@@ -1235,9 +1254,8 @@ mod tests {
         for variant in &all_variants {
             let variant_str = variant.to_string();
             let covered = class_keywords.values().any(|v| {
-                v.as_str().is_some_and(|s| {
-                    RecipientClass::from_category(s) == Some(*variant)
-                })
+                v.as_str()
+                    .is_some_and(|s| RecipientClass::from_category(s) == Some(*variant))
             });
             assert!(
                 covered,

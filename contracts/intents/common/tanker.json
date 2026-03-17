@@ -5,11 +5,7 @@
     {
       "id": "COMMS.TANKER_ABORT_REFUEL",
       "description": "Abort Refuel",
-      "phrases": [
-        "abort refuel",
-        "breakaway",
-        "returning observation"
-      ],
+      "phrases": ["abort refuel", "breakaway", "returning observation"],
       "vaicom_slug": "wMsgLeaderAbortRefueling",
       "vaicom_message_key": "wMsgLeaderAbortRefueling",
       "vaicom_message_id": 4126
@@ -36,11 +32,7 @@
         "ready pre contact"
       ],
       "vaicom_slug": "wMsgLeaderRefuelingReadyPre",
-      "key_sequence": [
-        8,
-        1,
-        2
-      ],
+      "key_sequence": [8, 1, 2],
       "cooldown_seconds": 10,
       "recipient_type": "tanker",
       "vaicom_message_key": "wMsgLeaderRefuelingReadyPre",
@@ -49,17 +41,9 @@
     {
       "id": "COMMS.TANKER_REFUELING_COMPLETE",
       "description": "Refueling complete, departing tanker",
-      "phrases": [
-        "fuel is good",
-        "stop fuel",
-        "stop refueling"
-      ],
+      "phrases": ["fuel is good", "stop fuel", "stop refueling"],
       "vaicom_slug": "wMsgLeaderRefuelingDone",
-      "key_sequence": [
-        8,
-        1,
-        4
-      ],
+      "key_sequence": [8, 1, 4],
       "cooldown_seconds": 10,
       "recipient_type": "tanker",
       "vaicom_message_key": "wMsgLeaderRefuelingDone",
@@ -68,28 +52,18 @@
     {
       "id": "COMMS.TANKER_REQUEST_REFUEL",
       "description": "Request refueling from tanker",
-      "phrases": [
-        "request refuel from tanker",
-        "request tanker refuel"
-      ],
+      "phrases": ["request refuel from tanker", "request tanker refuel"],
       "vaicom_slug": "wMsgLeaderRefueling",
       "vaicom_message_key": "wMsgLeaderRefueling",
       "vaicom_message_id": 4125,
-      "key_sequence": [
-        8,
-        1,
-        1
-      ],
+      "key_sequence": [8, 1, 1],
       "cooldown_seconds": 30,
       "recipient_type": "tanker"
     },
     {
       "id": "COMMS.TANKER_STOP_REFUELING",
       "description": "Stop Refueling",
-      "phrases": [
-        "done refueling",
-        "refueling complete"
-      ],
+      "phrases": ["done refueling", "refueling complete"],
       "vaicom_slug": "wMsgLeaderStopRefueling",
       "vaicom_message_key": "wMsgLeaderStopRefueling",
       "vaicom_message_id": 4128

@@ -110,7 +110,8 @@ impl WidgetRenderer for SubtitleWidget {
         } else {
             0
         };
-        let width = (base_width + text_len * char_width + shape_extra).min(config.subtitle_max_width);
+        let width =
+            (base_width + text_len * char_width + shape_extra).min(config.subtitle_max_width);
         let height =
             (config.subtitle_font_size + 16.0 + config.subtitle_padding * 2.0).ceil() as u32;
         let height = (height as f32 * config.line_height_factor).ceil() as u32;

@@ -1,8 +1,17 @@
 import { randomUUID } from "crypto";
 import WebSocket from "ws";
 
-import { CONTRACT_VERSION, Intent, ToolRequest, ToolResponse, BlockedReason } from "../contracts/index";
-import { encodeBinaryAudioFrame, MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
+import {
+  type BlockedReason,
+  CONTRACT_VERSION,
+  type Intent,
+  type ToolRequest,
+  type ToolResponse,
+} from "../contracts/index";
+import {
+  encodeBinaryAudioFrame,
+  MSG_TYPE_AUDIO_DATA,
+} from "../transport/binary-audio";
 
 export type ToolRequestCallback = (request: ToolRequest) => void;
 export type ToolResponseHandler = (response: ToolResponse) => void;
@@ -18,7 +27,14 @@ export type CallabilityEntry = {
 };
 
 type InternalToolResponse = Omit<ToolResponse, "blockedReason"> & {
-  blockedReason?: BlockedReason | "CORE_UNAVAILABLE" | "TIMEOUT" | "INTENT_NOT_ALLOWLISTED" | "RADIO_NOT_SELECTED" | "FREQ_MISMATCH" | null;
+  blockedReason?:
+    | BlockedReason
+    | "CORE_UNAVAILABLE"
+    | "TIMEOUT"
+    | "INTENT_NOT_ALLOWLISTED"
+    | "RADIO_NOT_SELECTED"
+    | "FREQ_MISMATCH"
+    | null;
 };
 
 type PendingRequest = {
@@ -44,7 +60,8 @@ export class AgentCoordinator {
   constructor(coreUrl: string = "ws://127.0.0.1:7200") {
     this.coreUrl = coreUrl;
     const flag = process.env.AGENT_ENABLE_CAPABILITY_STREAM;
-    this.capabilityStreamEnabled = !!flag && ["1", "true", "yes", "on"].includes(flag.toLowerCase());
+    this.capabilityStreamEnabled =
+      !!flag && ["1", "true", "yes", "on"].includes(flag.toLowerCase());
   }
 
   async connectToCore(): Promise<void> {
@@ -59,7 +76,10 @@ export class AgentCoordinator {
       });
 
       this.coreSocket.on("error", (error) => {
-        console.error("[AgentCoordinator] Core connection error:", error.message);
+        console.error(
+          "[AgentCoordinator] Core connection error:",
+          error.message,
+        );
         reject(error);
       });
 
@@ -82,7 +102,7 @@ export class AgentCoordinator {
           version: CONTRACT_VERSION,
           role: "agent",
           capability_stream_v1: this.capabilityStreamEnabled,
-        })
+        }),
       );
 
       if (this.capabilityStreamEnabled) {
@@ -167,11 +187,15 @@ export class AgentCoordinator {
       JSON.stringify({
         type: "capability_request",
         reason,
-      })
+      }),
     );
   }
 
-  private applyCapabilitySnapshot(seq: number, digest: string, entries: CallabilityEntry[]): void {
+  private applyCapabilitySnapshot(
+    seq: number,
+    digest: string,
+    entries: CallabilityEntry[],
+  ): void {
     if (seq <= 0) {
       this.capabilityStale = true;
       this.requestCapabilitySnapshot("invalid_snapshot_seq");
@@ -188,7 +212,11 @@ export class AgentCoordinator {
     this.capabilityStale = false;
   }
 
-  private applyCapabilityDelta(seq: number, digest: string, changed: CallabilityEntry[]): void {
+  private applyCapabilityDelta(
+    seq: number,
+    digest: string,
+    changed: CallabilityEntry[],
+  ): void {
     if (this.capabilitySeq > 0 && seq !== this.capabilitySeq + 1) {
       this.capabilityStale = true;
       this.requestCapabilitySnapshot("sequence_gap");
@@ -212,7 +240,10 @@ export class AgentCoordinator {
 
   private resolveInputSource(intent: Intent): "radio" | "ics" {
     const capability = this.capabilityMirror.get(intent as string);
-    if (capability?.recipient_class === "Jester" || capability?.routing_category === "ground") {
+    if (
+      capability?.recipient_class === "Jester" ||
+      capability?.routing_category === "ground"
+    ) {
       return "ics";
     }
 
@@ -220,7 +251,7 @@ export class AgentCoordinator {
     if (!capability && !this.unknownInputFallbackWarned.has(intentId)) {
       this.unknownInputFallbackWarned.add(intentId);
       console.warn(
-        `[AgentCoordinator] No capability metadata for intent '${intentId}', defaulting payload.input='radio'`
+        `[AgentCoordinator] No capability metadata for intent '${intentId}', defaulting payload.input='radio'`,
       );
     }
 
@@ -229,7 +260,7 @@ export class AgentCoordinator {
 
   async sendToolRequest(
     intent: Intent,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
   ): Promise<InternalToolResponse> {
     if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
       return {
@@ -274,7 +305,7 @@ export class AgentCoordinator {
       ...args,
       input: inputSource,
     };
-    
+
     const request: ToolRequest = {
       version: CONTRACT_VERSION,
       intent,
@@ -302,7 +333,7 @@ export class AgentCoordinator {
         JSON.stringify({
           type: "tool_request",
           payload: request,
-        })
+        }),
       );
 
       console.log(`[AgentCoordinator] Sent tool request: ${intent}`, payload);
@@ -315,7 +346,12 @@ export class AgentCoordinator {
     }
 
     const pcm16Bytes = audio ? Buffer.from(audio, "base64") : Buffer.alloc(0);
-    const frame = encodeBinaryAudioFrame(MSG_TYPE_AUDIO_DATA, sampleRate, isFinal, pcm16Bytes);
+    const frame = encodeBinaryAudioFrame(
+      MSG_TYPE_AUDIO_DATA,
+      sampleRate,
+      isFinal,
+      pcm16Bytes,
+    );
     this.coreSocket.send(frame);
   }
 
@@ -330,11 +366,13 @@ export class AgentCoordinator {
         text,
         speaker,
         is_final: isFinal,
-      })
+      }),
     );
   }
 
-  sendAgentStatus(state: "idle" | "listening" | "processing" | "responding"): void {
+  sendAgentStatus(
+    state: "idle" | "listening" | "processing" | "responding",
+  ): void {
     if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
       return;
     }
@@ -343,7 +381,7 @@ export class AgentCoordinator {
       JSON.stringify({
         type: "agent_status",
         state,
-      })
+      }),
     );
   }
 

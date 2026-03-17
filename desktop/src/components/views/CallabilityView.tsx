@@ -1,6 +1,13 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
-import { listCapabilities, listRecipientClasses } from "../../core/testRecognitionApi";
-import type { CallabilityEntry, RecipientClass } from "../../core/testRecognitionApi";
+import type React from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  CallabilityEntry,
+  RecipientClass,
+} from "../../core/testRecognitionApi";
+import {
+  listCapabilities,
+  listRecipientClasses,
+} from "../../core/testRecognitionApi";
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -42,7 +49,8 @@ function groupEntries(entries: CallabilityEntry[]): GroupedEntries {
 
 function EntryRow({ entry }: { entry: CallabilityEntry }) {
   const hasCooldown =
-    entry.cooldown_remaining_ms !== undefined && entry.cooldown_remaining_ms > 0;
+    entry.cooldown_remaining_ms !== undefined &&
+    entry.cooldown_remaining_ms > 0;
   return (
     <div
       className={`callability-entry${entry.callable ? " callability-entry--callable" : " callability-entry--blocked"}`}
@@ -54,9 +62,7 @@ function EntryRow({ entry }: { entry: CallabilityEntry }) {
           {entry.callable ? "OK" : "BLOCKED"}
         </span>
         <span className="callability-id">{entry.id}</span>
-        {entry.kind && (
-          <span className="callability-kind">{entry.kind}</span>
-        )}
+        {entry.kind && <span className="callability-kind">{entry.kind}</span>}
         {entry.recipient_class && (
           <span className="callability-class">{entry.recipient_class}</span>
         )}
@@ -73,7 +79,9 @@ function EntryRow({ entry }: { entry: CallabilityEntry }) {
 
 export const CallabilityView: React.FC = () => {
   const [entries, setEntries] = useState<CallabilityEntry[]>([]);
-  const [recipientClasses, setRecipientClasses] = useState<RecipientClass[]>([]);
+  const [recipientClasses, setRecipientClasses] = useState<RecipientClass[]>(
+    [],
+  );
   const [selectedClass, setSelectedClass] = useState<RecipientClass | "">("");
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +89,9 @@ export const CallabilityView: React.FC = () => {
 
   const fetchEntries = useCallback(async () => {
     try {
-      const data = await listCapabilities(selectedClass as RecipientClass | undefined || undefined);
+      const data = await listCapabilities(
+        (selectedClass as RecipientClass | undefined) || undefined,
+      );
       setEntries(data);
       setError(null);
     } catch (e) {
@@ -113,7 +123,7 @@ export const CallabilityView: React.FC = () => {
       !lowerSearch ||
       e.id.toLowerCase().includes(lowerSearch) ||
       (e.recipient_class ?? "").toLowerCase().includes(lowerSearch) ||
-      (e.blocked_reason ?? "").toLowerCase().includes(lowerSearch)
+      (e.blocked_reason ?? "").toLowerCase().includes(lowerSearch),
   );
 
   const { callable, blocked } = groupEntries(filtered);
@@ -132,7 +142,9 @@ export const CallabilityView: React.FC = () => {
         <select
           className="callability-class-filter"
           value={selectedClass}
-          onChange={(e) => setSelectedClass(e.target.value as RecipientClass | "")}
+          onChange={(e) =>
+            setSelectedClass(e.target.value as RecipientClass | "")
+          }
           aria-label="Filter by recipient class"
         >
           <option value="">All Classes</option>
@@ -150,9 +162,7 @@ export const CallabilityView: React.FC = () => {
         </div>
       )}
 
-      {!error && loading && (
-        <div className="callability-empty">Loading...</div>
-      )}
+      {!error && loading && <div className="callability-empty">Loading...</div>}
 
       {!error && !loading && filtered.length === 0 && (
         <div className="callability-empty">

@@ -1,6 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { RecognitionFinalEvent, FallbackEngagedEvent, AmbiguousRecipientEvent } from "../../types/ux-events";
+import type React from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSessionStore } from "../../stores/sessionStore";
+import type {
+  AmbiguousRecipientEvent,
+  FallbackEngagedEvent,
+  RecognitionFinalEvent,
+} from "../../types/ux-events";
 
 /**
  * View A: Voice HUD — real-time PTT feedback, live partial transcripts,
@@ -42,19 +47,29 @@ export const VoiceHudView: React.FC = () => {
 
   // Filter recognition finals and fallbacks from ux events
   const recognitionFinals = useMemo(
-    () => uxEvents.filter((e): e is RecognitionFinalEvent => e.kind === "recognition_final"),
-    [uxEvents]
+    () =>
+      uxEvents.filter(
+        (e): e is RecognitionFinalEvent => e.kind === "recognition_final",
+      ),
+    [uxEvents],
   );
   const fallbacks = useMemo(
-    () => uxEvents.filter((e): e is FallbackEngagedEvent => e.kind === "fallback_engaged"),
-    [uxEvents]
+    () =>
+      uxEvents.filter(
+        (e): e is FallbackEngagedEvent => e.kind === "fallback_engaged",
+      ),
+    [uxEvents],
   );
 
   const ambiguousRecipients = useMemo(
-    () => uxEvents.filter((e): e is AmbiguousRecipientEvent => e.kind === "ambiguous_recipient"),
-    [uxEvents]
+    () =>
+      uxEvents.filter(
+        (e): e is AmbiguousRecipientEvent => e.kind === "ambiguous_recipient",
+      ),
+    [uxEvents],
   );
-  const lastAmbiguous = ambiguousRecipients[ambiguousRecipients.length - 1] ?? null;
+  const lastAmbiguous =
+    ambiguousRecipients[ambiguousRecipients.length - 1] ?? null;
 
   const lastFinal = recognitionFinals[recognitionFinals.length - 1] ?? null;
   const lastFallback = fallbacks[fallbacks.length - 1] ?? null;
@@ -121,7 +136,9 @@ export const VoiceHudView: React.FC = () => {
             </div>
             <div className="status-item">
               <span className="label">Intent</span>
-              <span className={`value ${lastFinal.intentId ? "ok" : "warning"}`}>
+              <span
+                className={`value ${lastFinal.intentId ? "ok" : "warning"}`}
+              >
                 {lastFinal.intentId ?? "None matched"}
               </span>
             </div>
@@ -177,14 +194,24 @@ export const VoiceHudView: React.FC = () => {
           <p className="voice-hud-empty">No recognition events yet</p>
         ) : (
           <div className="voice-hud-history">
-            {[...recognitionFinals].reverse().slice(0, 20).map((evt, i) => (
-              <div key={`${evt.sessionId}-${i}`} className="voice-hud-history-item">
-                <span className="voice-hud-history-text">{evt.rawTranscript}</span>
-                <span className={`voice-hud-history-intent ${evt.intentId ? "ok" : "warning"}`}>
-                  {evt.intentId ?? "no match"}
-                </span>
-              </div>
-            ))}
+            {[...recognitionFinals]
+              .reverse()
+              .slice(0, 20)
+              .map((evt, i) => (
+                <div
+                  key={`${evt.sessionId}-${i}`}
+                  className="voice-hud-history-item"
+                >
+                  <span className="voice-hud-history-text">
+                    {evt.rawTranscript}
+                  </span>
+                  <span
+                    className={`voice-hud-history-intent ${evt.intentId ? "ok" : "warning"}`}
+                  >
+                    {evt.intentId ?? "no match"}
+                  </span>
+                </div>
+              ))}
           </div>
         )}
       </div>

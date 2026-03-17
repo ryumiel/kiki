@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { useEffect, useState } from "react";
 import type { UxEvent } from "../types/ux-events";
 import { UX_EVENT_CHANNEL } from "../types/ux-events";
 
@@ -20,7 +20,7 @@ export function useUxEvents(): UxEvent[] {
       setEvents((prev) =>
         prev.length >= MAX_EVENTS
           ? [...prev.slice(1), event.payload]
-          : [...prev, event.payload]
+          : [...prev, event.payload],
       );
     });
 

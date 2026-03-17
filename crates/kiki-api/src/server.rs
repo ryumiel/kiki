@@ -17,17 +17,15 @@ use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 
-use super::stream::{
-    sse_response_with_subscriptions, StreamBroadcaster, StreamRegistrationError,
-};
+use super::stream::{sse_response_with_subscriptions, StreamBroadcaster, StreamRegistrationError};
+use crate::runtime_trait::ApiRuntime;
+use crate::subscriptions::SubscriptionError;
+use crate::world_model::{SourceStatus, WorldModel};
 use kiki_core::audio_health::AudioHealthSnapshot;
 use kiki_core::context::FlightPhase;
 use kiki_core::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
 use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_core::intents::catalog::RecipientClass;
-use crate::subscriptions::SubscriptionError;
-use crate::world_model::{SourceStatus, WorldModel};
-use crate::runtime_trait::ApiRuntime;
 
 const HTTP_SERVER_PORT: u16 = 7201;
 
@@ -206,7 +204,11 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {
 /// Shared by `build_unified_state()` (HTTP path) and the Tauri event watcher.
 /// Pass `Some(snapshot)` from the Tauri side where `AudioCapture` is
 /// accessible; the HTTP handler passes `None`.
-pub fn build_unified_state_typed(world_model: &WorldModel, agent_connected: bool, audio: Option<AudioHealthSnapshot>) -> UnifiedStateResponse {
+pub fn build_unified_state_typed(
+    world_model: &WorldModel,
+    agent_connected: bool,
+    audio: Option<AudioHealthSnapshot>,
+) -> UnifiedStateResponse {
     let snapshot = &world_model.snapshot_v2;
     let revision = world_model.revision;
 
@@ -269,8 +271,17 @@ pub fn build_unified_state_typed(world_model: &WorldModel, agent_connected: bool
 /// Pass `Some(snapshot)` from the Tauri command side where `AudioCapture` is
 /// accessible; the HTTP handler passes `None` (audio capture runs in the
 /// desktop process, not the core HTTP server process).
-pub fn build_unified_state(world_model: &WorldModel, agent_connected: bool, audio: Option<AudioHealthSnapshot>) -> Value {
-    serde_json::to_value(build_unified_state_typed(world_model, agent_connected, audio)).unwrap_or_default()
+pub fn build_unified_state(
+    world_model: &WorldModel,
+    agent_connected: bool,
+    audio: Option<AudioHealthSnapshot>,
+) -> Value {
+    serde_json::to_value(build_unified_state_typed(
+        world_model,
+        agent_connected,
+        audio,
+    ))
+    .unwrap_or_default()
 }
 
 async fn stream_handler(
@@ -671,8 +682,8 @@ fn phase_label(phase: FlightPhase) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiki_core::context_v2::ContextSnapshotV2;
     use crate::world_model::WorldModel;
+    use kiki_core::context_v2::ContextSnapshotV2;
 
     #[test]
     fn test_build_unified_state_has_all_keys() {

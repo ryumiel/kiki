@@ -1,6 +1,6 @@
 import { useEffect } from "react";
-import { useToastStore } from "../../stores/toastStore";
 import type { Toast as ToastType } from "../../stores/toastStore";
+import { useToastStore } from "../../stores/toastStore";
 import "./Toast.css";
 
 const SEVERITY_ICONS: Record<ToastType["severity"], string> = {

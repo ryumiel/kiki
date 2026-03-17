@@ -1,12 +1,14 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
-  updateTranscriptMessages,
-  resetMsgIdCounter,
   type LogMessage,
+  resetMsgIdCounter,
   type TranscriptPayload,
+  updateTranscriptMessages,
 } from "../lib/transcript-dedup";
 
-function makeEvent(overrides: Partial<TranscriptPayload> = {}): TranscriptPayload {
+function makeEvent(
+  overrides: Partial<TranscriptPayload> = {},
+): TranscriptPayload {
   return {
     text: "hello",
     speaker: "Pilot",
@@ -32,7 +34,10 @@ describe("updateTranscriptMessages", () => {
 
   it("second delta same speaker — concatenates with previous delta text", () => {
     const after1 = updateTranscriptMessages([], makeEvent({ text: "hel" }));
-    const after2 = updateTranscriptMessages(after1, makeEvent({ text: "lo world" }));
+    const after2 = updateTranscriptMessages(
+      after1,
+      makeEvent({ text: "lo world" }),
+    );
 
     expect(after2).toHaveLength(1);
     expect(after2[0].text).toBe("hello world");
@@ -82,8 +87,14 @@ describe("updateTranscriptMessages", () => {
 
   it("empty final text with pending — closes pending entry keeping accumulated text", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "Hello there" }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "", is_final: true }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "Hello there" }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "", is_final: true }),
+    );
 
     expect(msgs).toHaveLength(1);
     expect(msgs[0].text).toBe("Hello there");
@@ -92,8 +103,14 @@ describe("updateTranscriptMessages", () => {
 
   it("pilot delta + kiki delta interleaved — separate entries", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "pilot partial" }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "kiki partial" }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Pilot", text: "pilot partial" }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "kiki partial" }),
+    );
 
     expect(msgs).toHaveLength(2);
     expect(msgs[0].speaker).toBe("Pilot");
@@ -104,14 +121,34 @@ describe("updateTranscriptMessages", () => {
 
   it("interleaved pilot+kiki with finals — correct dedup per speaker", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "p delta" }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "j delta" }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "p final", is_final: true }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "j final", is_final: true }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Pilot", text: "p delta" }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "j delta" }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Pilot", text: "p final", is_final: true }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "j final", is_final: true }),
+    );
 
     expect(msgs).toHaveLength(2);
-    expect(msgs[0]).toMatchObject({ speaker: "Pilot", text: "p final", isFinal: true });
-    expect(msgs[1]).toMatchObject({ speaker: "Kiki", text: "j final", isFinal: true });
+    expect(msgs[0]).toMatchObject({
+      speaker: "Pilot",
+      text: "p final",
+      isFinal: true,
+    });
+    expect(msgs[1]).toMatchObject({
+      speaker: "Kiki",
+      text: "j final",
+      isFinal: true,
+    });
   });
 
   it("100+ messages — oldest trimmed", () => {
@@ -138,10 +175,7 @@ describe("updateTranscriptMessages", () => {
   });
 
   it("null is_final treated as false", () => {
-    const result = updateTranscriptMessages(
-      [],
-      makeEvent({ is_final: null }),
-    );
+    const result = updateTranscriptMessages([], makeEvent({ is_final: null }));
 
     expect(result[0].isFinal).toBe(false);
   });
@@ -156,32 +190,74 @@ describe("updateTranscriptMessages", () => {
 
   it("monotonic IDs are strictly increasing", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ text: "a", is_final: true }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ text: "b", is_final: true }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ text: "c", is_final: true }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ text: "a", is_final: true }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ text: "b", is_final: true }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ text: "c", is_final: true }),
+    );
 
-    const ids = msgs.map(m => m.id);
+    const ids = msgs.map((m) => m.id);
     expect(ids[0]).toBeLessThan(ids[1]);
     expect(ids[1]).toBeLessThan(ids[2]);
   });
 
   it("full 4-event xAI sequence produces exactly 2 messages", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "req partial", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "request final", is_final: true }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "resp partial", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "response final", is_final: true }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Pilot", text: "req partial", is_final: false }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Pilot", text: "request final", is_final: true }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "resp partial", is_final: false }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "response final", is_final: true }),
+    );
 
     expect(msgs).toHaveLength(2);
-    expect(msgs[0]).toMatchObject({ speaker: "Pilot", text: "request final", isFinal: true });
-    expect(msgs[1]).toMatchObject({ speaker: "Kiki", text: "response final", isFinal: true });
+    expect(msgs[0]).toMatchObject({
+      speaker: "Pilot",
+      text: "request final",
+      isFinal: true,
+    });
+    expect(msgs[1]).toMatchObject({
+      speaker: "Kiki",
+      text: "response final",
+      isFinal: true,
+    });
   });
 
   it("concatenates 3 incremental Kiki fragments into one line", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "Copy that.", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: " Can you hear me?", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: " What's next?", is_final: false }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "Copy that.", is_final: false }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({
+        speaker: "Kiki",
+        text: " Can you hear me?",
+        is_final: false,
+      }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: " What's next?", is_final: false }),
+    );
 
     expect(msgs).toHaveLength(1);
     expect(msgs[0].text).toBe("Copy that. Can you hear me? What's next?");
@@ -191,9 +267,22 @@ describe("updateTranscriptMessages", () => {
 
   it("final transcript replaces concatenated partial", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "Texaco,", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: " Viper 1,", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "Texaco, Viper 1, request refuel", is_final: true }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Pilot", text: "Texaco,", is_final: false }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Pilot", text: " Viper 1,", is_final: false }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({
+        speaker: "Pilot",
+        text: "Texaco, Viper 1, request refuel",
+        is_final: true,
+      }),
+    );
 
     expect(msgs).toHaveLength(1);
     expect(msgs[0].text).toBe("Texaco, Viper 1, request refuel");
@@ -203,9 +292,18 @@ describe("updateTranscriptMessages", () => {
 
   it("xAI lifecycle: deltas + empty-text final keeps accumulated text (regression)", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "Good day, pilot.", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: " How can I help?", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "", is_final: true }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "Good day, pilot.", is_final: false }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: " How can I help?", is_final: false }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "", is_final: true }),
+    );
 
     expect(msgs).toHaveLength(1);
     expect(msgs[0].text).toBe("Good day, pilot. How can I help?");
@@ -214,9 +312,18 @@ describe("updateTranscriptMessages", () => {
 
   it("xAI lifecycle: second response creates new entry after first is finalized (regression)", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "First response.", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "", is_final: true }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "Second response.", is_final: false }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "First response.", is_final: false }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "", is_final: true }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "Second response.", is_final: false }),
+    );
 
     expect(msgs).toHaveLength(2);
     expect(msgs[0].text).toBe("First response.");
@@ -227,11 +334,34 @@ describe("updateTranscriptMessages", () => {
 
   it("pilot and kiki full lifecycle produces 2 clean entries (regression)", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: " Good day service.", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: " Good day service.", is_final: true }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "Good day, pilot.", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: " Kiki here.", is_final: false }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "", is_final: true }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({
+        speaker: "Pilot",
+        text: " Good day service.",
+        is_final: false,
+      }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({
+        speaker: "Pilot",
+        text: " Good day service.",
+        is_final: true,
+      }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "Good day, pilot.", is_final: false }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: " Kiki here.", is_final: false }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "", is_final: true }),
+    );
 
     expect(msgs).toHaveLength(2);
     expect(msgs[0].text).toBe(" Good day service.");
@@ -242,11 +372,25 @@ describe("updateTranscriptMessages", () => {
 
   it("new speaker turn after final creates separate entry", () => {
     let msgs: LogMessage[] = [];
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Pilot", text: "Request refuel", is_final: true }));
-    msgs = updateTranscriptMessages(msgs, makeEvent({ speaker: "Kiki", text: "Copy that", is_final: false }));
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Pilot", text: "Request refuel", is_final: true }),
+    );
+    msgs = updateTranscriptMessages(
+      msgs,
+      makeEvent({ speaker: "Kiki", text: "Copy that", is_final: false }),
+    );
 
     expect(msgs).toHaveLength(2);
-    expect(msgs[0]).toMatchObject({ speaker: "Pilot", text: "Request refuel", isFinal: true });
-    expect(msgs[1]).toMatchObject({ speaker: "Kiki", text: "Copy that", isFinal: false });
+    expect(msgs[0]).toMatchObject({
+      speaker: "Pilot",
+      text: "Request refuel",
+      isFinal: true,
+    });
+    expect(msgs[1]).toMatchObject({
+      speaker: "Kiki",
+      text: "Copy that",
+      isFinal: false,
+    });
   });
 });

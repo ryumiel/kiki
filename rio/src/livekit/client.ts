@@ -1,4 +1,4 @@
-import { LiveKitConfig } from "./config";
+import type { LiveKitConfig } from "./config";
 
 export type LiveKitClientState = "idle" | "connected" | "error";
 

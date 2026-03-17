@@ -5,9 +5,7 @@
     {
       "id": "COMMS.JTAC_ADVISE_READY_FOR_BDA",
       "description": "Advise Ready for BDA",
-      "phrases": [
-        "advise ready for bda"
-      ],
+      "phrases": ["advise ready for bda"],
       "vaicom_slug": "wMsgLeaderAdviseWhenReadyToCopyBDA",
       "vaicom_message_key": "wMsgLeaderAdviseWhenReadyToCopyBDA",
       "vaicom_message_id": 4146
@@ -15,10 +13,7 @@
     {
       "id": "COMMS.JTAC_ATTACK_COMPLETE",
       "description": "Attack Complete",
-      "phrases": [
-        "attack complete",
-        "copy kill"
-      ],
+      "phrases": ["attack complete", "copy kill"],
       "vaicom_slug": "wMsgLeader_ATTACK_COMPLETE",
       "vaicom_message_key": "wMsgLeader_ATTACK_COMPLETE",
       "vaicom_message_id": 4145
@@ -26,9 +21,7 @@
     {
       "id": "COMMS.JTAC_BDA",
       "description": "BDA",
-      "phrases": [
-        "standby for bda"
-      ],
+      "phrases": ["standby for bda"],
       "vaicom_slug": "wMsgLeaderBDA",
       "vaicom_message_key": "wMsgLeaderBDA",
       "vaicom_message_id": 4166
@@ -36,9 +29,7 @@
     {
       "id": "COMMS.JTAC_BOMBS_AWAY",
       "description": "Bombs Away",
-      "phrases": [
-        "bombs away"
-      ],
+      "phrases": ["bombs away"],
       "vaicom_slug": "wMsgLeaderBombsAway",
       "vaicom_message_key": "wMsgLeaderBombsAway",
       "vaicom_message_id": 4163
@@ -46,10 +37,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN",
       "description": "Check In",
-      "phrases": [
-        "check in",
-        "checking in"
-      ],
+      "phrases": ["check in", "checking in"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -57,9 +45,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_10_MINUTES",
       "description": "Check In 10 minutes",
-      "phrases": [
-        "playtime one zero minutes"
-      ],
+      "phrases": ["playtime one zero minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -67,9 +53,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_15_MINUTES",
       "description": "Check In 15 minutes",
-      "phrases": [
-        "playtime one fife minutes"
-      ],
+      "phrases": ["playtime one fife minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -77,9 +61,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_20_MINUTES",
       "description": "Check In 20 minutes",
-      "phrases": [
-        "playtime two zero minutes"
-      ],
+      "phrases": ["playtime two zero minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -87,9 +69,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_25_MINUTES",
       "description": "Check In 25 minutes",
-      "phrases": [
-        "playtime two fife minutes"
-      ],
+      "phrases": ["playtime two fife minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -97,9 +77,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_30_MINUTES",
       "description": "Check In 30 minutes",
-      "phrases": [
-        "playtime tree zero minutes"
-      ],
+      "phrases": ["playtime tree zero minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -107,9 +85,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_35_MINUTES",
       "description": "Check In 35 minutes",
-      "phrases": [
-        "playtime tree fife minutes"
-      ],
+      "phrases": ["playtime tree fife minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -117,9 +93,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_40_MINUTES",
       "description": "Check In 40 minutes",
-      "phrases": [
-        "playtime fore zero minutes"
-      ],
+      "phrases": ["playtime fore zero minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -127,9 +101,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_45_MINUTES",
       "description": "Check In 45 minutes",
-      "phrases": [
-        "playtime fore fife minutes"
-      ],
+      "phrases": ["playtime fore fife minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -137,9 +109,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_50_MINUTES",
       "description": "Check In 50 minutes",
-      "phrases": [
-        "playtime fife zero minutes"
-      ],
+      "phrases": ["playtime fife zero minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -147,9 +117,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_55_MINUTES",
       "description": "Check In 55 minutes",
-      "phrases": [
-        "playtime fife fife minutes"
-      ],
+      "phrases": ["playtime fife fife minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -157,9 +125,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_5_MINUTES",
       "description": "Check In 5 minutes",
-      "phrases": [
-        "playtime fife minutes"
-      ],
+      "phrases": ["playtime fife minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -167,9 +133,7 @@
     {
       "id": "COMMS.JTAC_CHECK_IN_60_MINUTES",
       "description": "Check In 60 minutes",
-      "phrases": [
-        "playtime six zero minutes"
-      ],
+      "phrases": ["playtime six zero minutes"],
       "vaicom_slug": "wMsgLeaderCheckIn",
       "vaicom_message_key": "wMsgLeaderCheckIn",
       "vaicom_message_id": 4131
@@ -177,10 +141,7 @@
     {
       "id": "COMMS.JTAC_CHECK_OUT",
       "description": "Check Out",
-      "phrases": [
-        "check out",
-        "checking out"
-      ],
+      "phrases": ["check out", "checking out"],
       "vaicom_slug": "wMsgLeaderCheckOut",
       "vaicom_message_key": "wMsgLeaderCheckOut",
       "vaicom_message_id": 4132
@@ -188,10 +149,7 @@
     {
       "id": "COMMS.JTAC_CONTACT",
       "description": "Contact",
-      "phrases": [
-        "contact",
-        "target visual"
-      ],
+      "phrases": ["contact", "target visual"],
       "vaicom_slug": "wMsgLeaderContact",
       "vaicom_message_key": "wMsgLeaderContact",
       "vaicom_message_id": 4147
@@ -199,11 +157,7 @@
     {
       "id": "COMMS.JTAC_CONTACT_SPARKLE",
       "description": "Contact Sparkle",
-      "phrases": [
-        "contact sparkle",
-        "tally sparkle",
-        "tracking sparkle"
-      ],
+      "phrases": ["contact sparkle", "tally sparkle", "tracking sparkle"],
       "vaicom_slug": "wMsgLeader_CONTACT_SPARKLE",
       "vaicom_message_key": "wMsgLeader_CONTACT_SPARKLE",
       "vaicom_message_id": 4155
@@ -224,9 +178,7 @@
     {
       "id": "COMMS.JTAC_GUNS_GUNS_GUNS",
       "description": "Guns Guns Guns",
-      "phrases": [
-        "guns guns guns"
-      ],
+      "phrases": ["guns guns guns"],
       "vaicom_slug": "wMsgLeaderGuns",
       "vaicom_message_key": "wMsgLeaderGuns",
       "vaicom_message_id": 4162
@@ -252,9 +204,7 @@
     {
       "id": "COMMS.JTAC_IN_FLIGHT_REP",
       "description": "In-flight Rep",
-      "phrases": [
-        "standby for report"
-      ],
+      "phrases": ["standby for report"],
       "vaicom_slug": "wMsgLeaderINFLIGHTREP",
       "vaicom_message_key": "wMsgLeaderINFLIGHTREP",
       "vaicom_message_id": 4167
@@ -262,9 +212,7 @@
     {
       "id": "COMMS.JTAC_IP_INBOUND",
       "description": "IP Inbound",
-      "phrases": [
-        "ip inbound"
-      ],
+      "phrases": ["ip inbound"],
       "vaicom_slug": "wMsgLeader_IP_INBOUND",
       "vaicom_message_key": "wMsgLeader_IP_INBOUND",
       "vaicom_message_id": 4141
@@ -272,9 +220,7 @@
     {
       "id": "COMMS.JTAC_LASER_ON",
       "description": "Laser On",
-      "phrases": [
-        "laser on"
-      ],
+      "phrases": ["laser on"],
       "vaicom_slug": "wMsgLeader_LASER_ON",
       "vaicom_message_key": "wMsgLeader_LASER_ON",
       "vaicom_message_id": 4158
@@ -282,10 +228,7 @@
     {
       "id": "COMMS.JTAC_NINE_LINE_READBACK",
       "description": "Nine-line Readback",
-      "phrases": [
-        "copy niner line",
-        "reading back"
-      ],
+      "phrases": ["copy niner line", "reading back"],
       "vaicom_slug": "wMsgLeader9LineReadback",
       "vaicom_message_key": "wMsgLeader9LineReadback",
       "vaicom_message_id": 4135
@@ -293,9 +236,7 @@
     {
       "id": "COMMS.JTAC_NO_JOY",
       "description": "No Joy",
-      "phrases": [
-        "no joy"
-      ],
+      "phrases": ["no joy"],
       "vaicom_slug": "wMsgLeader_NO_JOY",
       "vaicom_message_key": "wMsgLeader_NO_JOY",
       "vaicom_message_id": 4148
@@ -303,9 +244,7 @@
     {
       "id": "COMMS.JTAC_OFF",
       "description": "OFF",
-      "phrases": [
-        "exit area"
-      ],
+      "phrases": ["exit area"],
       "vaicom_slug": "wMsgLeader_OFF",
       "vaicom_message_key": "wMsgLeader_OFF",
       "vaicom_message_id": 4144
@@ -313,9 +252,7 @@
     {
       "id": "COMMS.JTAC_ONE_MINUTE",
       "description": "One Minute",
-      "phrases": [
-        "one minute"
-      ],
+      "phrases": ["one minute"],
       "vaicom_slug": "wMsgLeader_ONE_MINUTE",
       "vaicom_message_key": "wMsgLeader_ONE_MINUTE",
       "vaicom_message_id": 4142
@@ -323,10 +260,7 @@
     {
       "id": "COMMS.JTAC_PULSE",
       "description": "Pulse",
-      "phrases": [
-        "pulse",
-        "pulse laser"
-      ],
+      "phrases": ["pulse", "pulse laser"],
       "vaicom_slug": "wMsgLeader_PULSE",
       "vaicom_message_key": "wMsgLeader_PULSE",
       "vaicom_message_id": 4152
@@ -334,11 +268,7 @@
     {
       "id": "COMMS.JTAC_READY_FOR_REMARKS",
       "description": "Ready for Remarks",
-      "phrases": [
-        "ready for remarks",
-        "remarks",
-        "say remarks"
-      ],
+      "phrases": ["ready for remarks", "remarks", "say remarks"],
       "vaicom_slug": "wMsgLeaderReadyToCopyRemarks",
       "vaicom_message_key": "wMsgLeaderReadyToCopyRemarks",
       "vaicom_message_id": 4134
@@ -346,9 +276,7 @@
     {
       "id": "COMMS.JTAC_READY_TO_COPY",
       "description": "Ready to Copy",
-      "phrases": [
-        "ready to copy"
-      ],
+      "phrases": ["ready to copy"],
       "vaicom_slug": "wMsgLeaderReadyToCopy",
       "vaicom_message_key": "wMsgLeaderReadyToCopy",
       "vaicom_message_id": 4133
@@ -356,11 +284,7 @@
     {
       "id": "COMMS.JTAC_REQUEST_BDA",
       "description": "Request BDA",
-      "phrases": [
-        "damage report",
-        "request bda",
-        "send damage report"
-      ],
+      "phrases": ["damage report", "request bda", "send damage report"],
       "vaicom_slug": "wMsgLeaderRequestBDA",
       "vaicom_message_key": "wMsgLeaderRequestBDA",
       "vaicom_message_id": 4137
@@ -381,10 +305,7 @@
     {
       "id": "COMMS.JTAC_RIFLE",
       "description": "Rifle",
-      "phrases": [
-        "rifle",
-        "rifle away"
-      ],
+      "phrases": ["rifle", "rifle away"],
       "vaicom_slug": "wMsgLeaderRIFLE",
       "vaicom_message_key": "wMsgLeaderRIFLE",
       "vaicom_message_id": 4164
@@ -392,10 +313,7 @@
     {
       "id": "COMMS.JTAC_ROCKETS",
       "description": "Rockets",
-      "phrases": [
-        "rockets",
-        "rockets away"
-      ],
+      "phrases": ["rockets", "rockets away"],
       "vaicom_slug": "wMsgLeaderRockets",
       "vaicom_message_key": "wMsgLeaderRockets",
       "vaicom_message_id": 4165
@@ -403,10 +321,7 @@
     {
       "id": "COMMS.JTAC_ROPE",
       "description": "Rope",
-      "phrases": [
-        "rope",
-        "rope mark"
-      ],
+      "phrases": ["rope", "rope mark"],
       "vaicom_slug": "wMsgLeader_ROPE",
       "vaicom_message_key": "wMsgLeader_ROPE",
       "vaicom_message_id": 4154
@@ -414,9 +329,7 @@
     {
       "id": "COMMS.JTAC_SHIFT",
       "description": "Shift",
-      "phrases": [
-        "shift beam"
-      ],
+      "phrases": ["shift beam"],
       "vaicom_slug": "wMsgLeader_SHIFT",
       "vaicom_message_key": "wMsgLeader_SHIFT",
       "vaicom_message_id": 4159
@@ -424,10 +337,7 @@
     {
       "id": "COMMS.JTAC_SNAKE",
       "description": "Snake",
-      "phrases": [
-        "snake",
-        "snake mark"
-      ],
+      "phrases": ["snake", "snake mark"],
       "vaicom_slug": "wMsgLeader_SNAKE",
       "vaicom_message_key": "wMsgLeader_SNAKE",
       "vaicom_message_id": 4151
@@ -435,10 +345,7 @@
     {
       "id": "COMMS.JTAC_SPARKLE",
       "description": "Sparkle",
-      "phrases": [
-        "sparkle",
-        "sparkle mark"
-      ],
+      "phrases": ["sparkle", "sparkle mark"],
       "vaicom_slug": "wMsgLeader_SPARKLE",
       "vaicom_message_key": "wMsgLeader_SPARKLE",
       "vaicom_message_id": 4150
@@ -460,10 +367,7 @@
     {
       "id": "COMMS.JTAC_STEADY",
       "description": "Steady",
-      "phrases": [
-        "steady",
-        "steady laser"
-      ],
+      "phrases": ["steady", "steady laser"],
       "vaicom_slug": "wMsgLeader_STEADY",
       "vaicom_message_key": "wMsgLeader_STEADY",
       "vaicom_message_id": 4153
@@ -471,10 +375,7 @@
     {
       "id": "COMMS.JTAC_STOP",
       "description": "Stop",
-      "phrases": [
-        "stop",
-        "stop laser"
-      ],
+      "phrases": ["stop", "stop laser"],
       "vaicom_slug": "wMsgLeader_STOP",
       "vaicom_message_key": "wMsgLeader_STOP",
       "vaicom_message_id": 4156
@@ -482,9 +383,7 @@
     {
       "id": "COMMS.JTAC_TEN_SECONDS",
       "description": "Ten Seconds",
-      "phrases": [
-        "ten seconds"
-      ],
+      "phrases": ["ten seconds"],
       "vaicom_slug": "wMsgLeader_TEN_SECONDS",
       "vaicom_message_key": "wMsgLeader_TEN_SECONDS",
       "vaicom_message_id": 4157
@@ -492,10 +391,7 @@
     {
       "id": "COMMS.JTAC_TERMINATE",
       "description": "Terminate",
-      "phrases": [
-        "terminate",
-        "terminate laser"
-      ],
+      "phrases": ["terminate", "terminate laser"],
       "vaicom_slug": "wMsgLeader_TERMINATE",
       "vaicom_message_key": "wMsgLeader_TERMINATE",
       "vaicom_message_id": 4161
@@ -503,10 +399,7 @@
     {
       "id": "COMMS.JTAC_UNABLE_TO_COMPLY",
       "description": "Unable to Comply",
-      "phrases": [
-        "unable",
-        "unable to comply"
-      ],
+      "phrases": ["unable", "unable to comply"],
       "vaicom_slug": "wMsgLeaderUnableToComply",
       "vaicom_message_key": "wMsgLeaderUnableToComply",
       "vaicom_message_id": 4139
@@ -514,9 +407,7 @@
     {
       "id": "COMMS.JTAC_WHAT_IS_MY_TARGET",
       "description": "What is my Target",
-      "phrases": [
-        "what is my target"
-      ],
+      "phrases": ["what is my target"],
       "vaicom_slug": "wMsgLeaderRequestTargetDescription",
       "vaicom_message_key": "wMsgLeaderRequestTargetDescription",
       "vaicom_message_id": 4138

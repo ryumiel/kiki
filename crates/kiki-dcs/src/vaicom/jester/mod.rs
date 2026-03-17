@@ -29,9 +29,9 @@
 //! # });
 //! ```
 
-use kiki_core::intents::catalog::IntentCatalog;
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::protocol::{DeviceAction, VaicomCommand};
+use kiki_core::intents::catalog::IntentCatalog;
 use std::fmt;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -202,7 +202,6 @@ pub async fn execute_command(
         .await
         .map_err(|e| JesterError::Transport(e.to_string()))
 }
-
 
 /// Maps a Jester command sequence to VAICOM DeviceControl format and executes it.
 /// BACKWARD COMPATIBILITY: This is the legacy API from the old jester.rs

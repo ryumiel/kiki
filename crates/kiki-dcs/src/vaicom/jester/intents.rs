@@ -1,6 +1,6 @@
+use crate::vaicom::jester::commands::JesterCommand;
 use kiki_core::intents::catalog::IntentCatalog;
 use kiki_core::routing::RecipientClass;
-use crate::vaicom::jester::commands::JesterCommand;
 
 fn tokenize(text: &str) -> Vec<&str> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -344,7 +344,9 @@ mod tests {
         let result = m.match_intent("talk to me").expect("talk to me match");
         assert_eq!(result.command, JesterCommand::Unsilence);
 
-        let result = m.match_intent("you can speak").expect("you can speak match");
+        let result = m
+            .match_intent("you can speak")
+            .expect("you can speak match");
         assert_eq!(result.command, JesterCommand::Unsilence);
     }
 

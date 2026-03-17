@@ -11,7 +11,7 @@ Each item is tagged with a priority level from the
 
 ## 1) Clippy compliance — P2
 
-The CI runs `cargo clippy --workspace -- -D warnings`. If a lint is suppressed
+The CI runs `cargo clippy --workspace --all-targets -- -D warnings`. If a lint is suppressed
 with `#[allow(...)]`, the suppression must have a justifying comment explaining
 why the lint does not apply.
 

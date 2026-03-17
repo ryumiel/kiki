@@ -16,12 +16,12 @@ const server = listen({
   socket: {
     open(socket) {
       console.log("[MockDCS] Client connected!");
-      
+
       // Send handshake
       const handshake = {
         type: "hello",
         version: "1.2.0",
-        source: "dcs"
+        source: "dcs",
       };
       socket.write(JSON.stringify(handshake) + "\n");
       console.log(`[MockDCS] Sent handshake: ${JSON.stringify(handshake)}`);
@@ -31,15 +31,15 @@ const server = listen({
 
       // Start telemetry timer (every 100ms)
       const telemetryInterval = setInterval(() => {
-        let modelTime = modelTimePerSocket.get(socket) || 1234.5;
+        const modelTime = modelTimePerSocket.get(socket) || 1234.5;
         const telemetry = {
           type: "telemetry",
           payload: {
             indicated_airspeed_kt: 293.0,
             vertical_speed_fpm: -500.0,
             mach_number: 0.82,
-            model_time_s: modelTime
-          }
+            model_time_s: modelTime,
+          },
         };
         socket.write(JSON.stringify(telemetry) + "\n");
         // Increment model time by 0.1 for next send
@@ -60,24 +60,26 @@ const server = listen({
 
         try {
           const msg = JSON.parse(trimmed);
-          
+
           // Log for verification
           console.log(`[MockDCS] Received: ${JSON.stringify(msg)}`);
 
           if (msg.type === "comm_send") {
             const id = msg.id;
             console.log(`[MockDCS] Processing comm_send ID: ${id}`);
-            
+
             // Simulate DCS processing delay
             setTimeout(() => {
               const response = {
                 type: "response",
                 id: id,
-                success: true
+                success: true,
               };
               const responseStr = JSON.stringify(response) + "\n";
               socket.write(responseStr);
-              console.log(`[MockDCS] Sent response: ${JSON.stringify(response)}`);
+              console.log(
+                `[MockDCS] Sent response: ${JSON.stringify(response)}`,
+              );
             }, 100);
           } else if (msg.type === "device_action") {
             console.log(`[MockDCS] Device action: ${JSON.stringify(msg)}`);
@@ -92,14 +94,14 @@ const server = listen({
 
     close(socket) {
       console.log("[MockDCS] Client disconnected");
-      
+
       // Clear telemetry interval
       const interval = telemetryIntervals.get(socket);
       if (interval) {
         clearInterval(interval);
         telemetryIntervals.delete(socket);
       }
-      
+
       // Clean up model time tracking
       modelTimePerSocket.delete(socket);
     },
@@ -107,7 +109,7 @@ const server = listen({
     error(socket, error) {
       console.error("[MockDCS] Socket error:", error);
     },
-  }
+  },
 });
 
 console.log(`[MockDCS] Listening on ${HOST}:${server.port}...`);

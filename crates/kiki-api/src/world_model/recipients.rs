@@ -11,7 +11,10 @@ impl WorldModel {
         self.resolve_recipients_on_active_freq_for(*self.active_tx_rx.borrow())
     }
 
-    pub(super) fn resolve_recipients_on_active_freq_for(&self, active_tx: ActiveTx) -> Vec<(String, String)> {
+    pub(super) fn resolve_recipients_on_active_freq_for(
+        &self,
+        active_tx: ActiveTx,
+    ) -> Vec<(String, String)> {
         let active_freq_khz = match self.active_radio_frequency_for(active_tx) {
             Some(freq_mhz) => freq_to_khz(freq_mhz),
             None => return vec![],
@@ -84,17 +87,25 @@ fn carrier_callsign_from_fullname(fullname: &str) -> Option<&'static str> {
     if lowered.contains("george washington") || lowered.contains("cvn-73") {
         return Some("Washington");
     }
-    if lowered.contains("john c. stennis") || lowered.contains("john c stennis") || lowered.contains("cvn-74") {
+    if lowered.contains("john c. stennis")
+        || lowered.contains("john c stennis")
+        || lowered.contains("cvn-74")
+    {
         return Some("Stennis");
     }
-    if lowered.contains("harry s. truman") || lowered.contains("harry s truman") || lowered.contains("cvn-75") {
+    if lowered.contains("harry s. truman")
+        || lowered.contains("harry s truman")
+        || lowered.contains("cvn-75")
+    {
         return Some("Truman");
     }
 
     None
 }
 
-pub(super) fn recipients_by_category(state: &VaicomState) -> HashMap<String, HashMap<u64, Recipient>> {
+pub(super) fn recipients_by_category(
+    state: &VaicomState,
+) -> HashMap<String, HashMap<u64, Recipient>> {
     let mut recipients: HashMap<String, HashMap<u64, Recipient>> = HashMap::new();
 
     let mut merge = |available: &Option<HashMap<String, Vec<Recipient>>>| {
@@ -139,9 +150,7 @@ pub(super) fn recipients_by_category(state: &VaicomState) -> HashMap<String, Has
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiki_dcs::vaicom::chunks::{
-        Chunk1Payload, Chunk2Payload, Chunk4Payload, RadioInfo,
-    };
+    use kiki_dcs::vaicom::chunks::{Chunk1Payload, Chunk2Payload, Chunk4Payload, RadioInfo};
 
     fn sample_vaicom_state() -> VaicomState {
         let mut recipients = HashMap::new();

@@ -17,12 +17,22 @@ const collectIntentFiles = (dir) => {
   const files = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
-      for (const sub of fs.readdirSync(path.join(dir, entry.name), { withFileTypes: true })) {
-        if (sub.isFile() && sub.name.endsWith(".json") && !sub.name.startsWith("_")) {
+      for (const sub of fs.readdirSync(path.join(dir, entry.name), {
+        withFileTypes: true,
+      })) {
+        if (
+          sub.isFile() &&
+          sub.name.endsWith(".json") &&
+          !sub.name.startsWith("_")
+        ) {
           files.push(path.join(dir, entry.name, sub.name));
         }
       }
-    } else if (entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith("_")) {
+    } else if (
+      entry.isFile() &&
+      entry.name.endsWith(".json") &&
+      !entry.name.startsWith("_")
+    ) {
       files.push(path.join(dir, entry.name));
     }
   }
@@ -30,7 +40,9 @@ const collectIntentFiles = (dir) => {
 };
 
 const readCatalogIntents = () => {
-  const files = collectIntentFiles(intentDefsDir).sort((a, b) => a.localeCompare(b));
+  const files = collectIntentFiles(intentDefsDir).sort((a, b) =>
+    a.localeCompare(b),
+  );
 
   const comms = [];
   const jester = [];
@@ -71,7 +83,9 @@ const version =
 const checklistIntents = (checklistDoc.checklists ?? [])
   .map((checklist) => checklist?.id)
   .filter((id) => typeof id === "string");
-const systemIntents = (exportMetadata.system ?? []).filter((id) => typeof id === "string");
+const systemIntents = (exportMetadata.system ?? []).filter(
+  (id) => typeof id === "string",
+);
 
 const toTsConst = (name, values) =>
   `export const ${name} = ${JSON.stringify(values, null, 2)} as const;`;
@@ -117,18 +131,18 @@ const tsLines = [
   "",
   "export type SubtitlePayload = {",
   "  version: string;",
-  "  kind: \"subtitle\";",
+  '  kind: "subtitle";',
   "  text: string;",
-  "  severity?: \"info\" | \"warning\" | \"error\";",
+  '  severity?: "info" | "warning" | "error";',
   "  traceId?: string;",
   "};",
   "",
   "export type CommsCardPayload = {",
   "  version: string;",
-  "  kind: \"comms_card\";",
+  '  kind: "comms_card";',
   "  recipient: string;",
   "  intent: Intent;",
-  "  status: \"executed\" | \"blocked\";",
+  '  status: "executed" | "blocked";',
   "  correctedLine?: string;",
   "  blockedReason?: BlockedReason;",
   "  traceId?: string;",
@@ -136,9 +150,9 @@ const tsLines = [
   "",
   "export type ChecklistPayload = {",
   "  version: string;",
-  "  kind: \"checklist\";",
+  '  kind: "checklist";',
   "  title: string;",
-  "  status: \"active\" | \"completed\" | \"aborted\";",
+  '  status: "active" | "completed" | "aborted";',
   "  currentStep: string;",
   "  nextStep?: string;",
   "  traceId?: string;",
@@ -153,7 +167,7 @@ fs.mkdirSync(tsDir, { recursive: true });
 fs.writeFileSync(path.join(tsDir, "index.ts"), tsLines.join("\n"));
 
 const toRustConstArray = (name, values) => {
-  const items = values.map((value) => `    \"${value}\"`).join(",\n");
+  const items = values.map((value) => `    "${value}"`).join(",\n");
   return `pub const ${name}: [&str; ${values.length}] = [\n${items},\n];`;
 };
 
@@ -166,7 +180,7 @@ const rustLines = [
   "",
   "pub use schema::ToolSchemaValidator;",
   "",
-  `pub const CONTRACT_VERSION: &str = \"${version}\";`,
+  `pub const CONTRACT_VERSION: &str = "${version}";`,
   "",
   toRustConstArray("BLOCKED_REASONS", blockedReasons.blockedReasons),
   "",
@@ -177,7 +191,7 @@ const rustLines = [
   toRustConstArray("SYSTEM_INTENTS", systemIntents),
   "",
   "#[derive(Debug, Clone, Serialize, Deserialize)]",
-  "#[serde(rename_all = \"camelCase\")]",
+  '#[serde(rename_all = "camelCase")]',
   "pub struct ToolRequest {",
   "    pub version: String,",
   "    pub intent: String,",
@@ -188,7 +202,7 @@ const rustLines = [
   "}",
   "",
   "#[derive(Debug, Clone, Serialize, Deserialize)]",
-  "#[serde(rename_all = \"camelCase\")]",
+  '#[serde(rename_all = "camelCase")]',
   "pub struct ToolResponse {",
   "    pub version: String,",
   "    pub executed: bool,",
@@ -198,7 +212,7 @@ const rustLines = [
   "}",
   "",
   "#[derive(Debug, Clone, Serialize, Deserialize)]",
-  "#[serde(tag = \"kind\", rename_all = \"snake_case\")]",
+  '#[serde(tag = "kind", rename_all = "snake_case")]',
   "pub enum OverlayPayload {",
   "    Subtitle {",
   "        version: String,",
@@ -226,14 +240,14 @@ const rustLines = [
   "}",
   "",
   "#[derive(Debug, Clone, Serialize, Deserialize)]",
-  "#[serde(rename_all = \"snake_case\")]",
+  '#[serde(rename_all = "snake_case")]',
   "pub enum OverlayStatus {",
   "    Executed,",
   "    Blocked,",
   "}",
   "",
   "#[derive(Debug, Clone, Serialize, Deserialize)]",
-  "#[serde(rename_all = \"snake_case\")]",
+  '#[serde(rename_all = "snake_case")]',
   "pub enum ChecklistStatus {",
   "    Active,",
   "    Completed,",
@@ -241,7 +255,7 @@ const rustLines = [
   "}",
   "",
   "#[derive(Debug, Clone, Serialize, Deserialize)]",
-  "#[serde(rename_all = \"snake_case\")]",
+  '#[serde(rename_all = "snake_case")]',
   "pub enum OverlaySeverity {",
   "    Info,",
   "    Warning,",

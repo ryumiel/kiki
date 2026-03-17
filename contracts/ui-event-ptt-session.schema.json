@@ -49,7 +49,14 @@
           "description": "True when releaseToCompletionMs exceeds the latency budget threshold (LATENCY_BUDGET_MS = 200ms)."
         }
       },
-      "required": ["kind", "observedAt", "sessionId", "channel", "pttEndMs", "timedOut"]
+      "required": [
+        "kind",
+        "observedAt",
+        "sessionId",
+        "channel",
+        "pttEndMs",
+        "timedOut"
+      ]
     }
   }
 }

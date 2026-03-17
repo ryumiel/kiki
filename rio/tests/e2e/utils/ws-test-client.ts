@@ -3,11 +3,12 @@
  * Follows the server-first handshake pattern from trigger-tool.ts.
  * Validates responses against contracts/tool-response.schema.json.
  */
-import WebSocket from "ws";
+
 import { randomUUID } from "node:crypto";
+import type { ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
-import type { ValidateFunction } from "ajv";
+import WebSocket from "ws";
 import {
   CONTRACT_VERSION,
   type Intent,
@@ -39,7 +40,9 @@ export class WsTestClient {
     this.url = url;
     const ajv = new Ajv2020({ allErrors: true });
     addFormats(ajv);
-    this.responseValidator = ajv.compile(loadSchema("tool-response.schema.json"));
+    this.responseValidator = ajv.compile(
+      loadSchema("tool-response.schema.json"),
+    );
   }
 
   /**
@@ -80,7 +83,7 @@ export class WsTestClient {
   async sendToolRequest(
     intent: Intent,
     payload: Record<string, unknown> = {},
-    timeoutMs: number = DEFAULT_TOOL_TIMEOUT_MS
+    timeoutMs: number = DEFAULT_TOOL_TIMEOUT_MS,
   ): Promise<ToolResponse> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new Error("WebSocket not connected");
@@ -102,19 +105,29 @@ export class WsTestClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(traceId);
-        reject(new Error(`Tool request timed out after ${timeoutMs}ms (intent: ${intent})`));
+        reject(
+          new Error(
+            `Tool request timed out after ${timeoutMs}ms (intent: ${intent})`,
+          ),
+        );
       }, timeoutMs);
 
       this.pendingRequests.set(traceId, { resolve, reject, timeout: timer });
 
-      this.ws!.send(
-        JSON.stringify({ type: "tool_request", payload: request })
-      );
+      this.ws!.send(JSON.stringify({ type: "tool_request", payload: request }));
     });
   }
 
-  private handleMessage(data: string, onHandshake?: (value: void) => void): void {
-    let msg: { type: string; payload?: ToolResponse; role?: string; timestamp?: string };
+  private handleMessage(
+    data: string,
+    onHandshake?: (value: void) => void,
+  ): void {
+    let msg: {
+      type: string;
+      payload?: ToolResponse;
+      role?: string;
+      timestamp?: string;
+    };
     try {
       msg = JSON.parse(data);
     } catch {
@@ -129,7 +142,7 @@ export class WsTestClient {
               type: "handshake",
               version: CONTRACT_VERSION,
               role: "agent",
-            })
+            }),
           );
           this.handshakeDone = true;
           onHandshake?.();
@@ -138,7 +151,7 @@ export class WsTestClient {
 
       case "health":
         this.ws!.send(
-          JSON.stringify({ type: "health_ack", timestamp: msg.timestamp })
+          JSON.stringify({ type: "health_ack", timestamp: msg.timestamp }),
         );
         break;
 

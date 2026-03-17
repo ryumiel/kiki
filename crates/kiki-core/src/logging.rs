@@ -17,13 +17,11 @@ impl Default for EventLogger {
 
 impl EventLogger {
     pub fn new(session_dir: Option<PathBuf>) -> Self {
-        let log = session_dir.and_then(|dir| {
-            match SessionLog::create(&dir) {
-                Ok(l) => Some(l),
-                Err(e) => {
-                    eprintln!("[EventLogger] Failed to create session log: {e}");
-                    None
-                }
+        let log = session_dir.and_then(|dir| match SessionLog::create(&dir) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                eprintln!("[EventLogger] Failed to create session log: {e}");
+                None
             }
         });
         Self { log }

@@ -15,10 +15,7 @@ impl StateEmitter {
         Ok(Self { socket, target })
     }
 
-    pub async fn emit_frame(
-        &self,
-        scenario: &Scenario,
-    ) -> Result<(), crate::error::DcsError> {
+    pub async fn emit_frame(&self, scenario: &Scenario) -> Result<(), crate::error::DcsError> {
         for cid in 1..=12 {
             let chunk = self.build_chunk(cid, scenario);
             let json = serde_json::to_vec(&chunk)?;

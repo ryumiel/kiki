@@ -59,7 +59,9 @@ impl ResamplerState {
     /// Create a new, zero-initialized resampler state (equivalent to
     /// zero-padding at the very first chunk boundary).
     pub fn new() -> Self {
-        Self { history: [0i16; HISTORY_LEN] }
+        Self {
+            history: [0i16; HISTORY_LEN],
+        }
     }
 
     /// Reset state to zero (call at session boundaries to prevent cross-session
@@ -143,8 +145,7 @@ pub fn resample_24k_to_16k_stateful(state: &mut ResamplerState, input: &[i16]) -
 
         let mut acc = 0.0f64;
         for (tap, &coeff) in phase.iter().enumerate() {
-            let sample_idx =
-                input_center as isize - (TAPS_PER_PHASE - 1 - tap) as isize;
+            let sample_idx = input_center as isize - (TAPS_PER_PHASE - 1 - tap) as isize;
             acc += coeff * get_sample(sample_idx);
         }
 
@@ -157,7 +158,9 @@ pub fn resample_24k_to_16k_stateful(state: &mut ResamplerState, input: &[i16]) -
     let copy_start = in_len.saturating_sub(HISTORY_LEN);
     let available = in_len - copy_start;
     if available >= HISTORY_LEN {
-        state.history.copy_from_slice(&input[copy_start..copy_start + HISTORY_LEN]);
+        state
+            .history
+            .copy_from_slice(&input[copy_start..copy_start + HISTORY_LEN]);
     } else {
         // Input shorter than HISTORY_LEN: shift old history left, append new.
         state.history.copy_within(available.., 0);
@@ -322,7 +325,12 @@ mod tests {
         // Steady-state samples (away from boundary transients) should be ~100.
         // The polyphase filter has 6 taps per phase so skip the first ~10 output
         // samples where zero-padding affects the result.
-        let steady: Vec<i16> = output.iter().skip(10).take(output.len() - 20).cloned().collect();
+        let steady: Vec<i16> = output
+            .iter()
+            .skip(10)
+            .take(output.len() - 20)
+            .cloned()
+            .collect();
         assert!(
             steady.iter().all(|&s| (s - 100).abs() <= 2),
             "constant signal should remain constant in steady state after resampling"
@@ -339,7 +347,12 @@ mod tests {
             "24000 samples → 16000 samples (1s @ 24kHz → 1s @ 16kHz)"
         );
         // Steady-state samples (away from boundaries) should be ~50.
-        let steady: Vec<i16> = output.iter().skip(10).take(output.len() - 20).cloned().collect();
+        let steady: Vec<i16> = output
+            .iter()
+            .skip(10)
+            .take(output.len() - 20)
+            .cloned()
+            .collect();
         assert!(
             steady.iter().all(|&s| (s - 50).abs() <= 2),
             "constant signal should remain constant"
@@ -371,8 +384,16 @@ mod tests {
         // ceil(2 * 2 / 3) = 2
         assert_eq!(output.len(), 2, "two samples should produce two samples");
         // Both output values should be within the input amplitude range [-100, 100].
-        assert!(output[0] >= -5 && output[0] <= 100, "output[0]={} out of range", output[0]);
-        assert!(output[1] >= -5 && output[1] <= 105, "output[1]={} out of range", output[1]);
+        assert!(
+            output[0] >= -5 && output[0] <= 100,
+            "output[0]={} out of range",
+            output[0]
+        );
+        assert!(
+            output[1] >= -5 && output[1] <= 105,
+            "output[1]={} out of range",
+            output[1]
+        );
     }
 
     /// Relaxed from exact-value check to range check (polyphase FIR vs linear interpolation).
@@ -383,8 +404,16 @@ mod tests {
         // ceil(3 * 2 / 3) = 2
         assert_eq!(output.len(), 2, "three samples should produce two samples");
         // Both output values should be within the input amplitude range.
-        assert!(output[0] >= -5 && output[0] <= 205, "output[0]={} out of range", output[0]);
-        assert!(output[1] >= -5 && output[1] <= 205, "output[1]={} out of range", output[1]);
+        assert!(
+            output[0] >= -5 && output[0] <= 205,
+            "output[0]={} out of range",
+            output[0]
+        );
+        assert!(
+            output[1] >= -5 && output[1] <= 205,
+            "output[1]={} out of range",
+            output[1]
+        );
     }
 
     #[test]
@@ -401,7 +430,12 @@ mod tests {
             output.len()
         );
         // Steady-state samples should reproduce constant signal.
-        let steady: Vec<i16> = output.iter().skip(10).take(output.len() - 20).cloned().collect();
+        let steady: Vec<i16> = output
+            .iter()
+            .skip(10)
+            .take(output.len() - 20)
+            .cloned()
+            .collect();
         assert!(
             steady.iter().all(|&s| (s - 42).abs() <= 2),
             "constant signal should remain constant after resampling"
@@ -421,10 +455,14 @@ mod tests {
         assert_eq!(output.len(), 1600);
         // The filter should significantly attenuate the 12 kHz component.
         // Steady-state RMS should be well below the input RMS of 1000.
-        let steady: Vec<i16> = output.iter().skip(10).take(output.len() - 20).cloned().collect();
-        let rms: f64 = (steady.iter().map(|&s| (s as f64).powi(2)).sum::<f64>()
-            / steady.len() as f64)
-            .sqrt();
+        let steady: Vec<i16> = output
+            .iter()
+            .skip(10)
+            .take(output.len() - 20)
+            .cloned()
+            .collect();
+        let rms: f64 =
+            (steady.iter().map(|&s| (s as f64).powi(2)).sum::<f64>() / steady.len() as f64).sqrt();
         assert!(
             rms < 500.0,
             "Nyquist-frequency component should be attenuated by polyphase filter; rms={}",
@@ -452,7 +490,12 @@ mod tests {
 
         // For a linear ramp, the steady-state output should also be monotonically
         // non-decreasing (skip boundary transients at both ends).
-        let steady: Vec<i16> = output.iter().skip(6).take(output.len().saturating_sub(12)).cloned().collect();
+        let steady: Vec<i16> = output
+            .iter()
+            .skip(6)
+            .take(output.len().saturating_sub(12))
+            .cloned()
+            .collect();
         for i in 1..steady.len() {
             assert!(
                 steady[i] >= steady[i - 1] - 1,
@@ -479,10 +522,14 @@ mod tests {
 
         // Compute RMS of steady-state output (skip boundary transients).
         let skip = 32;
-        let steady: Vec<i16> = output.iter().skip(skip).take(output.len().saturating_sub(skip * 2)).cloned().collect();
-        let out_rms = (steady.iter().map(|&s| (s as f64).powi(2)).sum::<f64>()
-            / steady.len() as f64)
-            .sqrt();
+        let steady: Vec<i16> = output
+            .iter()
+            .skip(skip)
+            .take(output.len().saturating_sub(skip * 2))
+            .cloned()
+            .collect();
+        let out_rms =
+            (steady.iter().map(|&s| (s as f64).powi(2)).sum::<f64>() / steady.len() as f64).sqrt();
 
         // Input RMS of a sine is amplitude / sqrt(2).
         let in_rms = amplitude / 2.0f64.sqrt();
@@ -492,7 +539,9 @@ mod tests {
         assert!(
             ratio > 0.6,
             "1 kHz tone should pass with < 3 dB loss; ratio={:.3} (out_rms={:.1}, in_rms={:.1})",
-            ratio, out_rms, in_rms
+            ratio,
+            out_rms,
+            in_rms
         );
     }
 
@@ -513,10 +562,14 @@ mod tests {
 
         // Compute RMS of steady-state output.
         let skip = 32;
-        let steady: Vec<i16> = output.iter().skip(skip).take(output.len().saturating_sub(skip * 2)).cloned().collect();
-        let out_rms = (steady.iter().map(|&s| (s as f64).powi(2)).sum::<f64>()
-            / steady.len() as f64)
-            .sqrt();
+        let steady: Vec<i16> = output
+            .iter()
+            .skip(skip)
+            .take(output.len().saturating_sub(skip * 2))
+            .cloned()
+            .collect();
+        let out_rms =
+            (steady.iter().map(|&s| (s as f64).powi(2)).sum::<f64>() / steady.len() as f64).sqrt();
 
         let in_rms = amplitude / 2.0f64.sqrt();
         let ratio = out_rms / in_rms;
@@ -547,7 +600,12 @@ mod tests {
 
         // Count zero-crossings in the steady-state output (skip boundary transients).
         let skip = 64;
-        let steady: Vec<i16> = output.iter().skip(skip).take(output.len().saturating_sub(skip * 2)).cloned().collect();
+        let steady: Vec<i16> = output
+            .iter()
+            .skip(skip)
+            .take(output.len().saturating_sub(skip * 2))
+            .cloned()
+            .collect();
 
         let mut crossings = 0usize;
         for i in 1..steady.len() {
@@ -577,11 +635,7 @@ mod tests {
         let input = vec![100i16; 2400];
         let stateless = resample_24k_to_16k(&input);
         let stateful = resample_24k_to_16k_stateful(&mut ResamplerState::new(), &input);
-        assert_eq!(
-            stateless.len(),
-            stateful.len(),
-            "output lengths must match"
-        );
+        assert_eq!(stateless.len(), stateful.len(), "output lengths must match");
         assert_eq!(
             stateless, stateful,
             "stateful and stateless should be identical for a single chunk"

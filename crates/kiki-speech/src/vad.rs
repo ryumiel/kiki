@@ -165,15 +165,24 @@ impl VadState {
         if rms >= threshold {
             // Voiced chunk — reset hangover.
             self.hangover_remaining = self.hangover_chunks;
-            VadDecision { is_silence: false, rms }
+            VadDecision {
+                is_silence: false,
+                rms,
+            }
         } else if self.hangover_remaining > 0 {
             // Within hangover window — still treat as voiced.
             self.hangover_remaining -= 1;
-            VadDecision { is_silence: false, rms }
+            VadDecision {
+                is_silence: false,
+                rms,
+            }
         } else {
             // Silence — update noise floor EMA.
             self.noise_floor = self.alpha * rms + (1.0 - self.alpha) * self.noise_floor;
-            VadDecision { is_silence: true, rms }
+            VadDecision {
+                is_silence: true,
+                rms,
+            }
         }
     }
 
@@ -202,7 +211,10 @@ mod tests {
         let chunk = make_samples(40.0, 480);
         for _ in 0..50 {
             let decision = vad.process(&chunk);
-            assert!(decision.is_silence, "low-RMS chunk must be classified silence");
+            assert!(
+                decision.is_silence,
+                "low-RMS chunk must be classified silence"
+            );
         }
         // After 50 chunks at RMS=40, noise_floor should have moved toward 40.
         // With alpha=0.05: floor converges from 50 → ~41 after 50 steps.
@@ -342,7 +354,10 @@ mod tests {
         let samples = vec![3i16, 4i16];
         let rms = rms_energy(&samples);
         let expected = (12.5f64).sqrt();
-        assert!((rms - expected).abs() < 0.001, "expected {expected}, got {rms}");
+        assert!(
+            (rms - expected).abs() < 0.001,
+            "expected {expected}, got {rms}"
+        );
     }
 
     #[test]

@@ -21,8 +21,8 @@ use kiki_dcs::vaicom::VaicomState;
 use recipients::recipients_by_category;
 
 pub use kiki_core::world_model_types::{
-    ActiveTx, SourceStatus, SourceStatusMap, SOURCE_DCS_BIOS, SOURCE_DCS_LUA,
-    SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
+    ActiveTx, SourceStatus, SourceStatusMap, SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS,
+    SOURCE_VAICOM_STATE,
 };
 
 #[derive(Debug, Clone)]
@@ -119,7 +119,10 @@ impl WorldModel {
     #[cfg(test)]
     pub fn new_with_active_tx_sender() -> (Self, watch::Sender<ActiveTx>) {
         let (tx, rx) = watch::channel(ActiveTx::None);
-        let model = Self { active_tx_rx: rx, ..Self::default() };
+        let model = Self {
+            active_tx_rx: rx,
+            ..Self::default()
+        };
         (model, tx)
     }
 

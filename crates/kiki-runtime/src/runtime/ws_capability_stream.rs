@@ -7,15 +7,18 @@ use std::time::Duration;
 use tokio::sync::{mpsc, RwLock};
 use tokio::task::JoinHandle;
 
-use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_api::world_model::WorldModel;
+use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_dcs::transport::AgentEnvelope;
 
 use super::CoreRuntime;
 
 pub(super) fn capability_stream_enabled() -> bool {
     match std::env::var("CORE_ENABLE_CAPABILITY_STREAM") {
-        Ok(value) => matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+        Ok(value) => matches!(
+            value.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
         Err(_) => false,
     }
 }

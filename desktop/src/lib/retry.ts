@@ -23,7 +23,10 @@ export interface RetryOptions {
  * Resolves with the first successful result, or rejects when maxAttempts exceeded
  * or the AbortSignal is triggered.
  */
-export async function withRetry<T>(fn: () => Promise<T>, opts?: RetryOptions): Promise<T> {
+export async function withRetry<T>(
+  fn: () => Promise<T>,
+  opts?: RetryOptions,
+): Promise<T> {
   const maxAttempts = opts?.maxAttempts ?? Infinity;
   const baseDelayMs = opts?.baseDelayMs ?? 1000;
   const maxDelayMs = opts?.maxDelayMs ?? 30_000;
@@ -51,7 +54,7 @@ export async function withRetry<T>(fn: () => Promise<T>, opts?: RetryOptions): P
       }
 
       // Compute delay: min(base * 2^attempt, max)
-      const exponential = baseDelayMs * Math.pow(2, attempt - 1);
+      const exponential = baseDelayMs * 2 ** (attempt - 1);
       let delay = Math.min(exponential, maxDelayMs);
 
       if (jitter) {

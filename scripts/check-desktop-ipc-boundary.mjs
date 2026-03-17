@@ -32,7 +32,8 @@ function collectFiles(dir, extensions) {
 /** Check if a path segment should be skipped. */
 function shouldSkip(relPath) {
   const normalized = relPath.replace(/\\/g, "/");
-  if (normalized.startsWith("core/") || normalized.includes("/core/")) return true;
+  if (normalized.startsWith("core/") || normalized.includes("/core/"))
+    return true;
   if (normalized.includes("__tests__")) return true;
   return false;
 }

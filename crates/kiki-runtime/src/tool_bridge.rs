@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use kiki_api::world_model::{ActiveTx, ToolValidationContext};
 use kiki_core::contracts;
 use kiki_core::intents::catalog::{IntentCatalog, IntentEntry};
-use kiki_api::world_model::{ActiveTx, ToolValidationContext};
 
 static LEGACY_CHECKLIST_NAMESPACE_COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -391,7 +391,10 @@ fn recipient_from_payload(request: &contracts::ToolRequest) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
-fn is_category_compatible(intent_category: Option<kiki_core::intents::catalog::RoutingCategory>, vaicom_reccat: &str) -> bool {
+fn is_category_compatible(
+    intent_category: Option<kiki_core::intents::catalog::RoutingCategory>,
+    vaicom_reccat: &str,
+) -> bool {
     match intent_category {
         Some(cat) => cat.is_compatible_with_reccat(vaicom_reccat),
         None => false,

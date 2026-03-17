@@ -12,9 +12,15 @@
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string" },
-          "category": { "type": "string", "enum": ["comms", "checklist", "system"] },
+          "category": {
+            "type": "string",
+            "enum": ["comms", "checklist", "system"]
+          },
           "triggers": { "type": "array", "items": { "type": "string" } },
-          "goldLines": { "type": "object", "additionalProperties": { "type": "string" } },
+          "goldLines": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
           "slots": {
             "type": "object",
             "additionalProperties": false,

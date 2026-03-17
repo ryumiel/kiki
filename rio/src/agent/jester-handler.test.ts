@@ -1,7 +1,7 @@
-import { JesterHandler } from "./jester-handler";
-import { AgentCoordinator } from "./coordinator";
+import type { Intent } from "../contracts/index";
+import type { AgentCoordinator } from "./coordinator";
 import * as jester from "./jester";
-import { Intent } from "../contracts/index";
+import { JesterHandler } from "./jester-handler";
 
 vi.mock("./jester", async () => {
   const actual = await vi.importActual<typeof import("./jester")>("./jester");
@@ -29,9 +29,9 @@ describe("JesterHandler", () => {
         category: "radar",
         command_type: "direct",
         verified: true,
-        description: "Test intent"
-      }
-    ]
+        description: "Test intent",
+      },
+    ],
   };
 
   beforeEach(() => {
@@ -81,7 +81,7 @@ describe("JesterHandler", () => {
 
     expect(mockCoordinator.sendToolRequest).toHaveBeenCalledWith(
       "JESTER.TEST_INTENT" as Intent,
-      { sequence: [1, 2, 3] }
+      { sequence: [1, 2, 3] },
     );
   });
 

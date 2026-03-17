@@ -1,9 +1,15 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
-import { render, screen, cleanup, fireEvent, act } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Toast } from "../components/toast/Toast";
 import { ToastContainer } from "../components/toast/ToastContainer";
-import { useToastStore } from "../stores/toastStore";
 import type { Toast as ToastType } from "../stores/toastStore";
+import { useToastStore } from "../stores/toastStore";
 
 function makeToast(overrides: Partial<ToastType> = {}): ToastType {
   return {
@@ -56,12 +62,16 @@ describe("Toast component", () => {
   it("success toast has role=status", () => {
     render(<Toast toast={makeToast({ severity: "success" })} />);
     const statuses = screen.getAllByRole("status");
-    const toastEl = statuses.find((el) => el.classList.contains("toast-success"));
+    const toastEl = statuses.find((el) =>
+      el.classList.contains("toast-success"),
+    );
     expect(toastEl).toBeDefined();
   });
 
   it("has correct severity class", () => {
-    const { container } = render(<Toast toast={makeToast({ severity: "error" })} />);
+    const { container } = render(
+      <Toast toast={makeToast({ severity: "error" })} />,
+    );
     expect(container.querySelector(".toast-error")).toBeDefined();
   });
 
@@ -87,7 +97,15 @@ describe("Toast component", () => {
   it("persistent toast does NOT auto-dismiss", () => {
     const removeToast = vi.fn();
     useToastStore.setState({ toasts: [], removeToast });
-    render(<Toast toast={makeToast({ id: "persist-id", persistent: true, duration: 3000 })} />);
+    render(
+      <Toast
+        toast={makeToast({
+          id: "persist-id",
+          persistent: true,
+          duration: 3000,
+        })}
+      />,
+    );
     act(() => {
       vi.advanceTimersByTime(10000);
     });

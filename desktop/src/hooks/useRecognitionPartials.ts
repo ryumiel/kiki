@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { useEffect, useState } from "react";
 import type { RecognitionPartialEvent } from "../types/ux-events";
 import { RECOGNITION_PARTIAL_CHANNEL } from "../types/ux-events";
 
@@ -13,10 +13,13 @@ export function useRecognitionPartials(): string {
   useEffect(() => {
     let cancelled = false;
 
-    const unlisten = listen<RecognitionPartialEvent>(RECOGNITION_PARTIAL_CHANNEL, (event) => {
-      if (cancelled) return;
-      setText(event.payload.text);
-    });
+    const unlisten = listen<RecognitionPartialEvent>(
+      RECOGNITION_PARTIAL_CHANNEL,
+      (event) => {
+        if (cancelled) return;
+        setText(event.payload.text);
+      },
+    );
 
     return () => {
       cancelled = true;

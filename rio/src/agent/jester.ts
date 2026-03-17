@@ -3,7 +3,13 @@ import { join } from "path";
 
 export interface JesterIntent {
   id: string;
-  category: "radar" | "weapons" | "navigation" | "datalink" | "countermeasures" | "crew";
+  category:
+    | "radar"
+    | "weapons"
+    | "navigation"
+    | "datalink"
+    | "countermeasures"
+    | "crew";
   triggers: string[];
   sequence?: number[];
   command_type: "direct" | "menu" | "unverified";
@@ -16,20 +22,27 @@ export interface JesterIntent {
 }
 
 export interface JesterState {
-  radar_mode: 'unknown' | 'off' | 'tws_auto' | 'rws' | 'pulse_stt' | 'pd_stt' | 'spotlight';
-  selected_weapon: 'unknown' | 'phoenix' | 'sparrow' | 'sidewinder' | 'gun';
+  radar_mode:
+    | "unknown"
+    | "off"
+    | "tws_auto"
+    | "rws"
+    | "pulse_stt"
+    | "pd_stt"
+    | "spotlight";
+  selected_weapon: "unknown" | "phoenix" | "sparrow" | "sidewinder" | "gun";
   jester_silenced: boolean;
 }
 
 export function isRedundant(intent: JesterIntent, state: JesterState): boolean {
   switch (intent.id) {
-    case 'JESTER.RADAR_TWS':
-      return state.radar_mode === 'tws_auto';
-    case 'JESTER.RADAR_RWS':
-      return state.radar_mode === 'rws';
-    case 'JESTER.SILENCE':
+    case "JESTER.RADAR_TWS":
+      return state.radar_mode === "tws_auto";
+    case "JESTER.RADAR_RWS":
+      return state.radar_mode === "rws";
+    case "JESTER.SILENCE":
       return state.jester_silenced;
-    case 'JESTER.UNSILENCE':
+    case "JESTER.UNSILENCE":
       return !state.jester_silenced;
     default:
       return false;
@@ -48,7 +61,10 @@ export function loadJesterIntents(): JesterIntentsData {
     return cachedIntents;
   }
 
-  const schemaPath = join(__dirname, "../../../contracts/aircraft/f-14/commands.json");
+  const schemaPath = join(
+    __dirname,
+    "../../../contracts/aircraft/f-14/commands.json",
+  );
   try {
     const raw = readFileSync(schemaPath, "utf-8");
     cachedIntents = JSON.parse(raw) as JesterIntentsData;
@@ -73,7 +89,9 @@ export function recognizeJesterIntent(transcript: string): JesterMatch | null {
 
   const { commands } = loadJesterIntents();
   const match = commands.find((intent) =>
-    intent.triggers.some((trigger) => normalized.includes(trigger.toLowerCase()))
+    intent.triggers.some((trigger) =>
+      normalized.includes(trigger.toLowerCase()),
+    ),
   );
 
   if (!match) {

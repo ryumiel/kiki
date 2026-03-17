@@ -1,6 +1,9 @@
-import { AgentCoordinator } from "./coordinator";
-import { loadJesterIntents, JesterIntent as JesterIntentDefinition } from "./jester";
-import { Intent } from "../contracts/index";
+import type { Intent } from "../contracts/index";
+import type { AgentCoordinator } from "./coordinator";
+import {
+  type JesterIntent as JesterIntentDefinition,
+  loadJesterIntents,
+} from "./jester";
 
 export interface JesterResult {
   success: boolean;
@@ -27,9 +30,12 @@ export class JesterHandler {
       };
     }
 
-    const response = await this.coordinator.sendToolRequest(intentId as Intent, {
-      sequence: intent.sequence ?? [],
-    });
+    const response = await this.coordinator.sendToolRequest(
+      intentId as Intent,
+      {
+        sequence: intent.sequence ?? [],
+      },
+    );
 
     return {
       success: response.executed,

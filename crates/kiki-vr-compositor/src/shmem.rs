@@ -305,7 +305,10 @@ mod tests {
         let producer = ShmProducer::new(&name).expect("producer create");
         let consumer = ShmConsumer::open(&name).expect("consumer open");
 
-        let mut layout = LayoutDescriptor { widget_count: 2, ..Default::default() };
+        let mut layout = LayoutDescriptor {
+            widget_count: 2,
+            ..Default::default()
+        };
         layout.widgets[0] = WidgetEntry {
             source: 42,
             uv_rect: [0.0, 0.0, 0.5, 1.0],
@@ -363,7 +366,10 @@ mod tests {
         let consumer = ShmConsumer::open(&name).expect("consumer open");
 
         for count in 1..=3u32 {
-            let layout = LayoutDescriptor { widget_count: count, ..Default::default() };
+            let layout = LayoutDescriptor {
+                widget_count: count,
+                ..Default::default()
+            };
             producer.write_layout(&layout);
         }
 
@@ -389,7 +395,11 @@ mod tests {
         let producer = ShmProducer::new(&name).expect("producer create");
         let consumer = ShmConsumer::open(&name).expect("consumer open");
 
-        let mut layout = LayoutDescriptor { widget_count: 1, cylinder_radius_m: 2.5, ..Default::default() };
+        let mut layout = LayoutDescriptor {
+            widget_count: 1,
+            cylinder_radius_m: 2.5,
+            ..Default::default()
+        };
         layout.widgets[0] = WidgetEntry {
             source: 7,
             uv_rect: [0.1, 0.2, 0.8, 0.9],
@@ -426,7 +436,10 @@ mod tests {
         assert_eq!(initial_hb, 0, "heartbeat should start at 0");
 
         // First write + heartbeat
-        let mut layout = LayoutDescriptor { cylinder_radius_m: 1.5, ..Default::default() };
+        let mut layout = LayoutDescriptor {
+            cylinder_radius_m: 1.5,
+            ..Default::default()
+        };
         producer.write_layout(&layout);
         producer.update_heartbeat();
 

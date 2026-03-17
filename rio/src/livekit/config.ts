@@ -31,7 +31,9 @@ export const loadLiveKitConfig = (): LiveKitConfig | null => {
   };
 };
 
-export const loadXaiConfig = (overrides?: XaiConfigOverrides): XaiConfig | null => {
+export const loadXaiConfig = (
+  overrides?: XaiConfigOverrides,
+): XaiConfig | null => {
   const apiKey = process.env.XAI_API_KEY;
 
   if (!apiKey) {

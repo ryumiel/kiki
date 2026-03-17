@@ -1,7 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
-  formatSectionTitle,
   buildSections,
+  formatSectionTitle,
   formatValue,
 } from "../lib/state-viewer-utils";
 

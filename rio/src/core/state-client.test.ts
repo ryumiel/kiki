@@ -1,19 +1,21 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  CoreStateClient,
-  parseSseEvent,
   buildStateContextPrompt,
-  type TelemetryFrame,
-  type StateFrame,
+  CoreStateClient,
   type EventFrame,
+  parseSseEvent,
+  type StateFrame,
   type StatusFrame,
   type StreamFrame,
+  type TelemetryFrame,
   type UnifiedState,
 } from "./state-client";
 
 describe("parseSseEvent", () => {
   it("parses id, event, and data fields", () => {
-    const result = parseSseEvent('id: 42\nevent: telemetry\ndata: {"type":"telemetry"}');
+    const result = parseSseEvent(
+      'id: 42\nevent: telemetry\ndata: {"type":"telemetry"}',
+    );
     expect(result.id).toBe("42");
     expect(result.event).toBe("telemetry");
     expect(result.data).toBe('{"type":"telemetry"}');
@@ -108,7 +110,10 @@ describe("CoreStateClient", () => {
       (client as any).handleFrame(frame);
 
       const state = client.getState();
-      expect(state.snapshot.kinematics).toEqual({ altitude: 15000, airspeed: 350 });
+      expect(state.snapshot.kinematics).toEqual({
+        altitude: 15000,
+        airspeed: 350,
+      });
       expect(state.snapshot.phase).toBe("cruise");
       expect(state.snapshot.phase_confidence).toBe(0.95);
       expect(state.revision).toBe(1);
@@ -192,7 +197,9 @@ describe("CoreStateClient", () => {
       (client as any).handleFrame(frame);
 
       expect(client.getRecentEvents()).toHaveLength(1);
-      expect(client.getRecentEvents()[0].frame.payload.eventType).toBe("radio_message");
+      expect(client.getRecentEvents()[0].frame.payload.eventType).toBe(
+        "radio_message",
+      );
       expect(eventCallback).toHaveBeenCalledWith(frame);
     });
 
@@ -205,7 +212,10 @@ describe("CoreStateClient", () => {
           snapshotSeq: null,
           observedAt: null,
           sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
-          payload: { eventType: "radio_message", observedAt: "2025-01-01T00:00:00Z" },
+          payload: {
+            eventType: "radio_message",
+            observedAt: "2025-01-01T00:00:00Z",
+          },
         } as EventFrame);
       }
 
@@ -225,7 +235,10 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
-        payload: { eventType: "radio_message", observedAt: "2025-01-01T00:00:00Z" },
+        payload: {
+          eventType: "radio_message",
+          observedAt: "2025-01-01T00:00:00Z",
+        },
       } as EventFrame);
 
       (client as any).handleFrame({
@@ -235,12 +248,17 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
-        payload: { eventType: "mission_start", observedAt: "2025-01-01T00:00:01Z" },
+        payload: {
+          eventType: "mission_start",
+          observedAt: "2025-01-01T00:00:01Z",
+        },
       } as EventFrame);
 
       vi.spyOn(Date, "now").mockReturnValue(now);
       expect(client.getRecentEvents(5000)).toHaveLength(1);
-      expect(client.getRecentEvents(5000)[0].frame.payload.eventType).toBe("mission_start");
+      expect(client.getRecentEvents(5000)[0].frame.payload.eventType).toBe(
+        "mission_start",
+      );
 
       vi.restoreAllMocks();
     });
@@ -248,7 +266,9 @@ describe("CoreStateClient", () => {
 
   describe("status frame handling", () => {
     it("logs status frames without crashing", () => {
-      const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+      const debugSpy = vi
+        .spyOn(console, "debug")
+        .mockImplementation(() => undefined);
 
       const frame: StatusFrame = {
         type: "status",
@@ -263,7 +283,7 @@ describe("CoreStateClient", () => {
       (client as any).handleFrame(frame);
 
       expect(debugSpy).toHaveBeenCalledWith(
-        expect.stringContaining("source_connected")
+        expect.stringContaining("source_connected"),
       );
       debugSpy.mockRestore();
     });
@@ -281,13 +301,17 @@ describe("CoreStateClient", () => {
         payload: { phase: "cruise" },
       };
 
-      (client as any).processRawEvent(`id: 42\nevent: telemetry\ndata: ${JSON.stringify(frame)}`);
+      (client as any).processRawEvent(
+        `id: 42\nevent: telemetry\ndata: ${JSON.stringify(frame)}`,
+      );
 
       expect(client.getLastSeq()).toBe(42);
     });
 
     it("handles malformed JSON data gracefully", () => {
-      const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const consoleSpy = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
 
       (client as any).processRawEvent("id: 1\ndata: {invalid json}");
 
@@ -309,7 +333,9 @@ describe("CoreStateClient", () => {
         payload: { phase: "taxi" },
       };
 
-      (client as any).processRawEvent(`id: 1\nevent: telemetry\ndata: ${JSON.stringify(frame)}`);
+      (client as any).processRawEvent(
+        `id: 1\nevent: telemetry\ndata: ${JSON.stringify(frame)}`,
+      );
 
       expect(frames).toHaveLength(1);
       expect(frames[0].type).toBe("telemetry");
@@ -394,7 +420,11 @@ describe("buildStateContextPrompt", () => {
 
   it("includes kinematics when present", () => {
     const state = CoreStateClient.defaultState();
-    state.snapshot.kinematics = { altitude_ft: 15000, ias_kts: 350, heading_rad: 270 };
+    state.snapshot.kinematics = {
+      altitude_ft: 15000,
+      ias_kts: 350,
+      heading_rad: 270,
+    };
 
     const prompt = buildStateContextPrompt(state);
     expect(prompt).toContain("15000");

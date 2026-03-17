@@ -2,10 +2,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
-  resolveAppPaths,
+  type AppPaths,
   ensureDirs,
   loadApiKeyFromEnvFile,
-  AppPaths,
+  resolveAppPaths,
 } from "../paths";
 
 describe("AppPaths resolution", () => {
@@ -39,7 +39,9 @@ describe("AppPaths resolution", () => {
     expect(paths.mode).toBe("dev");
     expect(paths.root).toContain(".kiki-dev");
     // Should find repo root by walking up from __dirname
-    expect(fs.existsSync(path.join(paths.root, "..", "package.json"))).toBe(true);
+    expect(fs.existsSync(path.join(paths.root, "..", "package.json"))).toBe(
+      true,
+    );
   });
 
   it("Tier 3: Fallback to platform-specific installed root (Windows)", () => {
@@ -127,7 +129,7 @@ describe("AppPaths resolution", () => {
     const envFilePath = path.join(configDir, ".env");
     fs.writeFileSync(
       envFilePath,
-      "XAI_API_KEY=sk-from-file\nTEST_VAR_PATHS=should_not_load\n"
+      "XAI_API_KEY=sk-from-file\nTEST_VAR_PATHS=should_not_load\n",
     );
 
     const paths: AppPaths = {

@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { useEffect, useState } from "react";
 import type { PttSessionEvent } from "../types/ux-events";
 import { PTT_SESSION_CHANNEL } from "../types/ux-events";
 

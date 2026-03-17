@@ -35,7 +35,7 @@ function createConnectedClient(): {
 
 function simulateServerEvent(
   client: XaiRealtimeClient,
-  event: Record<string, unknown>
+  event: Record<string, unknown>,
 ): void {
   (client as any).handleMessage(JSON.stringify(event));
 }
@@ -63,7 +63,7 @@ describe("XaiRealtimeClient response lifecycle", () => {
     (client as any).handleMessage(
       JSON.stringify({
         type: "response.done",
-      })
+      }),
     );
 
     expect(client.getIsResponding()).toBe(false);
@@ -88,7 +88,7 @@ describe("XaiRealtimeClient response lifecycle", () => {
     (client as any).handleMessage(
       JSON.stringify({
         type: "response.done",
-      })
+      }),
     );
 
     expect((client as any).pendingCommit).toBe(false);
@@ -148,11 +148,9 @@ describe("XaiRealtimeClient response lifecycle", () => {
       this.readyState = WebSocket.OPEN;
       this.send = vi.fn();
       this.close = vi.fn();
-      this.on = vi.fn(
-        (event: string, cb: (...args: unknown[]) => void) => {
-          eventHandlers[event] = cb;
-        }
-      );
+      this.on = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+        eventHandlers[event] = cb;
+      });
     });
 
     const client = new XaiRealtimeClient({

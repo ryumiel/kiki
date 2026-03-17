@@ -20,9 +20,7 @@ impl CommandReceiver {
     }
 
     /// Starts the command receiver on a specific port. Use port 0 for ephemeral port.
-    pub async fn start_on_port(
-        port: u16,
-    ) -> Result<Self, crate::error::DcsError> {
+    pub async fn start_on_port(port: u16) -> Result<Self, crate::error::DcsError> {
         let commands = Arc::new(Mutex::new(Vec::new()));
         let shutdown_notify = Arc::new(Notify::new());
 

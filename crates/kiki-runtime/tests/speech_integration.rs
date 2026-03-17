@@ -6,20 +6,18 @@ mod vosk_integration {
 
     use tokio::sync::mpsc;
 
+    use kiki_api::world_model::{RadioContext, WorldModel};
     use kiki_core::config_registry::resolve_vosk_model_path;
     use kiki_core::intents::catalog::IntentCatalog;
+    use kiki_runtime::runtime::CoreRuntime;
     use kiki_speech::command_parser::CommandParserConfig;
-    use kiki_speech::grammar::{
-        build_radio_session_grammar_json, GrammarManager,
-    };
+    use kiki_speech::grammar::{build_radio_session_grammar_json, GrammarManager};
     use kiki_speech::orchestrator::{RecognitionOrchestrator, SessionMode};
-    use kiki_speech::RecognitionResult;
     use kiki_speech::ptt_dispatcher::{DispatchOutcome, PttDispatcher};
     use kiki_speech::resampler::resample_24k_to_16k;
     use kiki_speech::worker::VoskInProcess;
     use kiki_speech::RecipientClass;
-    use kiki_api::world_model::{RadioContext, WorldModel};
-    use kiki_runtime::runtime::CoreRuntime;
+    use kiki_speech::RecognitionResult;
 
     fn run_async<F>(future: F) -> F::Output
     where
@@ -38,8 +36,10 @@ mod vosk_integration {
             recipient_class: RecipientClass,
             grammar_json: String,
         ) -> Result<(), kiki_speech::SpeechError>;
-        fn on_ptt_start_universal(&mut self, fallback_class: RecipientClass)
-            -> Result<(), kiki_speech::SpeechError>;
+        fn on_ptt_start_universal(
+            &mut self,
+            fallback_class: RecipientClass,
+        ) -> Result<(), kiki_speech::SpeechError>;
         fn on_ptt_start_structured(
             &mut self,
             fallback_class: RecipientClass,
@@ -156,7 +156,8 @@ mod vosk_integration {
         let orchestrator_grammar = Arc::new(GrammarManager::from_catalog(catalog.as_ref()));
         let backend = Box::new(VoskInProcess::new(model_path));
         let (fallback_tx, _fallback_rx) = mpsc::channel(8);
-        let orchestrator = RecognitionOrchestrator::new(catalog, backend, fallback_tx, orchestrator_grammar);
+        let orchestrator =
+            RecognitionOrchestrator::new(catalog, backend, fallback_tx, orchestrator_grammar);
         (orchestrator, grammar_manager)
     }
 
@@ -534,12 +535,18 @@ mod vosk_integration {
         parser_known_senders: &[&str],
     ) -> RecognitionResult {
         let messages: Vec<String> = message_phrases.iter().map(|s| s.to_string()).collect();
-        let grammar_recipients: Vec<String> =
-            grammar_recipient_prefixes.iter().map(|s| s.to_string()).collect();
-        let grammar_senders: Vec<String> =
-            grammar_sender_prefixes.iter().map(|s| s.to_string()).collect();
-        let parser_recipients: Vec<String> =
-            parser_known_recipients.iter().map(|s| s.to_string()).collect();
+        let grammar_recipients: Vec<String> = grammar_recipient_prefixes
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let grammar_senders: Vec<String> = grammar_sender_prefixes
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let parser_recipients: Vec<String> = parser_known_recipients
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let parser_senders: Vec<String> =
             parser_known_senders.iter().map(|s| s.to_string()).collect();
 
@@ -549,14 +556,17 @@ mod vosk_integration {
             UtteranceTemplate::RecipientMessage,
             UtteranceTemplate::RecipientSenderMessage,
         ];
-        let grammar_json =
-            build_radio_session_grammar_json(&messages, &grammar_recipients, &grammar_senders, &all_templates);
+        let grammar_json = build_radio_session_grammar_json(
+            &messages,
+            &grammar_recipients,
+            &grammar_senders,
+            &all_templates,
+        );
         let parser_config = CommandParserConfig {
             known_recipients: parser_recipients,
             known_senders: parser_senders,
             callsign_number_words: vec![
-                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
-                "niner",
+                "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight", "niner",
             ]
             .into_iter()
             .map(|s| s.to_string())
@@ -1032,8 +1042,7 @@ mod vosk_integration {
         radio_ctx.frequency_mhz = Some(127.5);
         radio_ctx.recipient = Some("Stennis".to_string());
         radio_ctx.recipient_category = Some("Carrier".to_string());
-        radio_ctx.recipients_on_frequency =
-            vec![("Stennis".to_string(), "Carrier".to_string())];
+        radio_ctx.recipients_on_frequency = vec![("Stennis".to_string(), "Carrier".to_string())];
         let outcome = run_async(dispatcher.dispatch(&result, &radio_ctx));
         assert!(
             matches!(

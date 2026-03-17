@@ -1,6 +1,4 @@
-use kiki_core::contracts::{
-    ChecklistStatus, OverlayPayload, OverlaySeverity, OverlayStatus,
-};
+use kiki_core::contracts::{ChecklistStatus, OverlayPayload, OverlaySeverity, OverlayStatus};
 
 /// Returns deterministic mock widget fixtures for DCS-offline VR preview.
 ///

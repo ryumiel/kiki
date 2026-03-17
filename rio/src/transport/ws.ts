@@ -2,38 +2,72 @@ import { randomUUID } from "crypto";
 import { WebSocketServer } from "ws";
 
 import { recognizeIntent } from "../agent/intent";
-import { CONTRACT_VERSION, ToolRequest, ToolResponse } from "../contracts/index";
+import {
+  CONTRACT_VERSION,
+  type ToolRequest,
+  type ToolResponse,
+} from "../contracts/index";
 import { createToolSchemaValidator } from "../validation/tool-schema";
 
 export type AgentEnvelope =
-  | { type: "handshake"; version: string; role: "agent" | "core"; capability_stream_v1?: boolean }
+  | {
+      type: "handshake";
+      version: string;
+      role: "agent" | "core";
+      capability_stream_v1?: boolean;
+    }
   | { type: "tool_request"; payload: ToolRequest }
   | { type: "tool_response"; payload: ToolResponse }
   | { type: "transcript"; text: string; speaker?: string; is_final?: boolean }
-  | { type: "audio_response"; audio: string; sample_rate: number; is_final: boolean; trace_id?: string }
+  | {
+      type: "audio_response";
+      audio: string;
+      sample_rate: number;
+      is_final: boolean;
+      trace_id?: string;
+    }
   | { type: "health"; timestamp: string }
   | { type: "health_ack"; timestamp: string }
-  | { type: "capability_snapshot"; seq: number; digest: string; entries: Array<Record<string, unknown>> }
-  | { type: "capability_delta"; seq: number; digest: string; changed: Array<Record<string, unknown>> }
+  | {
+      type: "capability_snapshot";
+      seq: number;
+      digest: string;
+      entries: Array<Record<string, unknown>>;
+    }
+  | {
+      type: "capability_delta";
+      seq: number;
+      digest: string;
+      changed: Array<Record<string, unknown>>;
+    }
   | { type: "capability_request"; reason: string };
 
 export type AgentServerOptions = {
   port: number;
 };
 
-const isHandshake = (message: AgentEnvelope): message is AgentEnvelope & { type: "handshake" } =>
+const isHandshake = (
+  message: AgentEnvelope,
+): message is AgentEnvelope & { type: "handshake" } =>
   message.type === "handshake";
 
-const isToolRequest = (message: AgentEnvelope): message is AgentEnvelope & { type: "tool_request" } =>
+const isToolRequest = (
+  message: AgentEnvelope,
+): message is AgentEnvelope & { type: "tool_request" } =>
   message.type === "tool_request";
 
-const isTranscript = (message: AgentEnvelope): message is AgentEnvelope & { type: "transcript" } =>
+const isTranscript = (
+  message: AgentEnvelope,
+): message is AgentEnvelope & { type: "transcript" } =>
   message.type === "transcript";
 
-const isHealth = (message: AgentEnvelope): message is AgentEnvelope & { type: "health" } =>
-  message.type === "health";
+const isHealth = (
+  message: AgentEnvelope,
+): message is AgentEnvelope & { type: "health" } => message.type === "health";
 
-const isToolResponse = (message: AgentEnvelope): message is AgentEnvelope & { type: "tool_response" } =>
+const isToolResponse = (
+  message: AgentEnvelope,
+): message is AgentEnvelope & { type: "tool_response" } =>
   message.type === "tool_response";
 
 export const startAgentServer = ({ port }: AgentServerOptions): void => {
@@ -54,10 +88,16 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
       try {
         parsed = JSON.parse(data.toString());
       } catch {
-        console.warn("[AgentServer] Failed to parse incoming message, dropping");
+        console.warn(
+          "[AgentServer] Failed to parse incoming message, dropping",
+        );
         return;
       }
-      if (!parsed || typeof parsed !== "object" || typeof (parsed as { type?: unknown }).type !== "string") {
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        typeof (parsed as { type?: unknown }).type !== "string"
+      ) {
         return;
       }
       const payload = parsed as AgentEnvelope;
@@ -93,12 +133,18 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
           };
 
           if (!validator.validateRequest(request)) {
-            console.warn("Tool request failed validation", validator.requestErrors());
+            console.warn(
+              "Tool request failed validation",
+              validator.requestErrors(),
+            );
             return;
           }
 
           socket.send(
-            JSON.stringify({ type: "tool_request", payload: request } satisfies AgentEnvelope)
+            JSON.stringify({
+              type: "tool_request",
+              payload: request,
+            } satisfies AgentEnvelope),
           );
         }
 
@@ -117,7 +163,10 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
 
       if (isToolRequest(payload)) {
         if (!validator.validateRequest(payload.payload)) {
-          console.warn("Incoming tool request failed validation", validator.requestErrors());
+          console.warn(
+            "Incoming tool request failed validation",
+            validator.requestErrors(),
+          );
           return;
         }
 
@@ -130,17 +179,28 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
         };
 
         if (!validator.validateResponse(response)) {
-          console.warn("Tool response failed validation", validator.responseErrors());
+          console.warn(
+            "Tool response failed validation",
+            validator.responseErrors(),
+          );
           return;
         }
 
-        socket.send(JSON.stringify({ type: "tool_response", payload: response } satisfies AgentEnvelope));
+        socket.send(
+          JSON.stringify({
+            type: "tool_response",
+            payload: response,
+          } satisfies AgentEnvelope),
+        );
         return;
       }
 
       if (isToolResponse(payload)) {
         if (!validator.validateResponse(payload.payload)) {
-          console.warn("Incoming tool response failed validation", validator.responseErrors());
+          console.warn(
+            "Incoming tool response failed validation",
+            validator.responseErrors(),
+          );
           return;
         }
 

@@ -96,20 +96,20 @@ fn get_dcs_paths() -> Result<(PathBuf, PathBuf), ElevatedError> {
 
     let (install_path_str, saved_games_name) =
         if let Ok(key) = hkcu.open_subkey(r"Software\Eagle Dynamics\DCS World OpenBeta") {
-            let path: String = key
-                .get_value("Path")
-                .map_err(|source| ElevatedError::RegistryPath {
-                    branch: "OpenBeta",
-                    source,
-                })?;
+            let path: String =
+                key.get_value("Path")
+                    .map_err(|source| ElevatedError::RegistryPath {
+                        branch: "OpenBeta",
+                        source,
+                    })?;
             (path, "DCS.openbeta")
         } else if let Ok(key) = hkcu.open_subkey(r"Software\Eagle Dynamics\DCS World") {
-            let path: String = key
-                .get_value("Path")
-                .map_err(|source| ElevatedError::RegistryPath {
-                    branch: "Stable",
-                    source,
-                })?;
+            let path: String =
+                key.get_value("Path")
+                    .map_err(|source| ElevatedError::RegistryPath {
+                        branch: "Stable",
+                        source,
+                    })?;
             (path, "DCS")
         } else {
             let default_ob = r"C:\Program Files\Eagle Dynamics\DCS World OpenBeta";
@@ -143,8 +143,7 @@ fn install_vaicom() -> Result<String, ElevatedError> {
     let target_file = target_dir.join("RadioCommandDialogsPanel.lua");
     let backup_file = target_dir.join("RadioCommandDialogsPanel.lua.bak");
 
-    let patch_rel =
-        r"third_party\VAICOM-Community\VAICOM\Resources\Files\Append.Core.RadioCommandDialogsPanel.lua";
+    let patch_rel = r"third_party\VAICOM-Community\VAICOM\Resources\Files\Append.Core.RadioCommandDialogsPanel.lua";
     let patch_file = {
         // CWD-relative (development: cargo run from workspace root)
         let cwd_candidate = PathBuf::from(patch_rel);
@@ -185,8 +184,9 @@ fn install_vaicom() -> Result<String, ElevatedError> {
         source_content, patch_content
     );
 
-    fs::write(&target_file, patched_content)
-        .map_err(|source| ElevatedError::io("failed to write patched file", &target_file, source))?;
+    fs::write(&target_file, patched_content).map_err(|source| {
+        ElevatedError::io("failed to write patched file", &target_file, source)
+    })?;
 
     Ok(format!("Installed VAICOM patch to {:?}", target_file))
 }
@@ -199,13 +199,15 @@ fn restore_scripts() -> Result<String, ElevatedError> {
         .join(r"Scripts\UI\RadioCommandDialogPanel\RadioCommandDialogsPanel.lua.bak");
 
     if backup_file.exists() {
-        fs::copy(&backup_file, &target_file)
-            .map_err(|source| ElevatedError::io("failed to restore from backup", &target_file, source))?;
+        fs::copy(&backup_file, &target_file).map_err(|source| {
+            ElevatedError::io("failed to restore from backup", &target_file, source)
+        })?;
         fs::remove_file(&backup_file).ok();
         Ok("Restored original file from backup".to_string())
     } else if target_file.exists() {
-        fs::remove_file(&target_file)
-            .map_err(|source| ElevatedError::io("failed to remove patched file", &target_file, source))?;
+        fs::remove_file(&target_file).map_err(|source| {
+            ElevatedError::io("failed to remove patched file", &target_file, source)
+        })?;
         Ok("Removed patched file (no backup found, defaulting to vanilla)".to_string())
     } else {
         Ok("No changes found to restore".to_string())

@@ -8,7 +8,6 @@
 
 use log::error;
 
-use kiki_core::intents::catalog::IntentCatalog;
 use crate::audio_buffer::AgentAudioBuffer;
 use crate::command_parser::CommandParserConfig;
 use crate::grammar::GrammarManager;
@@ -16,6 +15,7 @@ use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
 use crate::{
     FallbackContext, RecipientClass, RecognitionOutcome, RecognizerBackend, SessionHandle,
 };
+use kiki_core::intents::catalog::IntentCatalog;
 
 use super::agent_audio_router::AgentAudioRouter;
 use super::orchestrator::RecognitionResult;
@@ -135,7 +135,11 @@ impl<'a> SessionFinalizer<'a> {
                         session_id,
                     }
                 } else {
-                    RecognitionResult::DispatchedWithParameter { intent_id, parameter, session_id }
+                    RecognitionResult::DispatchedWithParameter {
+                        intent_id,
+                        parameter,
+                        session_id,
+                    }
                 }
             }
             RecognitionOutcome::Unknown { .. }
@@ -194,12 +198,7 @@ impl<'a> SessionFinalizer<'a> {
 
     /// Resolve a per-class intent by trying the raw transcript text first,
     /// then falling back to the Vosk grammar id.
-    fn resolve_per_class(
-        &self,
-        raw_text: &str,
-        id: &str,
-        class: RecipientClass,
-    ) -> Option<String> {
+    fn resolve_per_class(&self, raw_text: &str, id: &str, class: RecipientClass) -> Option<String> {
         self.catalog
             .resolve_phrase(class, raw_text)
             .or_else(|| self.catalog.resolve_phrase(class, id))
@@ -237,12 +236,10 @@ mod tests {
             outcomes: Vec<Result<RecognitionOutcome, crate::SpeechError>>,
         ) -> Self {
             let state = Arc::new(MockState::new(outcomes));
-            let backend: Box<dyn RecognizerBackend> =
-                Box::new(MockBackend { state });
+            let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend { state });
             let grammar_manager = make_grammar_manager(catalog.clone());
             let recipient_resolver = RecipientResolver::new();
-            let universal_resolver =
-                UniversalResolver::new(recipient_resolver, catalog.clone());
+            let universal_resolver = UniversalResolver::new(recipient_resolver, catalog.clone());
             let (fallback_tx, fallback_rx) = mpsc::channel::<FallbackRequest>(4);
             let fallback_router = AgentAudioRouter::new(fallback_tx);
             Self {
@@ -299,7 +296,10 @@ mod tests {
             require_explicit_recipient: false,
             session_id: None,
         };
-        let result = run_async(h.finalizer().finalize_command_session(handle, ctx, &mut fin));
+        let result = run_async(
+            h.finalizer()
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
 
         assert!(
             matches!(
@@ -331,7 +331,10 @@ mod tests {
             require_explicit_recipient: false,
             session_id: None,
         };
-        let result = run_async(h.finalizer().finalize_command_session(handle, ctx, &mut fin));
+        let result = run_async(
+            h.finalizer()
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
         assert_eq!(result, RecognitionResult::Fallback);
         assert!(h.fallback_rx.try_recv().is_ok());
     }
@@ -339,10 +342,7 @@ mod tests {
     #[test]
     fn command_session_timeout_returns_fallback() {
         let catalog = load_test_catalog();
-        let mut h = FinalizerHarness::new(
-            catalog,
-            vec![Ok(RecognitionOutcome::Timeout)],
-        );
+        let mut h = FinalizerHarness::new(catalog, vec![Ok(RecognitionOutcome::Timeout)]);
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
         let buf = AgentAudioBuffer::new();
@@ -354,7 +354,10 @@ mod tests {
             require_explicit_recipient: false,
             session_id: None,
         };
-        let result = run_async(h.finalizer().finalize_command_session(handle, ctx, &mut fin));
+        let result = run_async(
+            h.finalizer()
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
         assert_eq!(result, RecognitionResult::Fallback);
         assert!(h.fallback_rx.try_recv().is_ok());
     }
@@ -362,10 +365,7 @@ mod tests {
     #[test]
     fn command_session_overloaded_returns_fallback() {
         let catalog = load_test_catalog();
-        let mut h = FinalizerHarness::new(
-            catalog,
-            vec![Ok(RecognitionOutcome::Overloaded)],
-        );
+        let mut h = FinalizerHarness::new(catalog, vec![Ok(RecognitionOutcome::Overloaded)]);
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
         let buf = AgentAudioBuffer::new();
@@ -377,7 +377,10 @@ mod tests {
             require_explicit_recipient: false,
             session_id: None,
         };
-        let result = run_async(h.finalizer().finalize_command_session(handle, ctx, &mut fin));
+        let result = run_async(
+            h.finalizer()
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
         assert_eq!(result, RecognitionResult::Fallback);
         assert!(h.fallback_rx.try_recv().is_ok());
     }
@@ -400,18 +403,21 @@ mod tests {
             require_explicit_recipient: false,
             session_id: None,
         };
-        let result = run_async(h.finalizer().finalize_command_session(handle, ctx, &mut fin));
-        assert_eq!(result, RecognitionResult::Error("model crashed".to_string()));
+        let result = run_async(
+            h.finalizer()
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Error("model crashed".to_string())
+        );
         assert!(h.fallback_rx.try_recv().is_ok());
     }
 
     #[test]
     fn command_session_backend_err_sends_fallback() {
         let catalog = load_test_catalog();
-        let mut h = FinalizerHarness::new(
-            catalog,
-            vec![Err(crate::SpeechError::WorkerOffline)],
-        );
+        let mut h = FinalizerHarness::new(catalog, vec![Err(crate::SpeechError::WorkerOffline)]);
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
         let buf = AgentAudioBuffer::new();
@@ -423,8 +429,14 @@ mod tests {
             require_explicit_recipient: false,
             session_id: None,
         };
-        let result = run_async(h.finalizer().finalize_command_session(handle, ctx, &mut fin));
-        assert_eq!(result, RecognitionResult::Error("worker offline".to_string()));
+        let result = run_async(
+            h.finalizer()
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
+        assert_eq!(
+            result,
+            RecognitionResult::Error("worker offline".to_string())
+        );
         assert!(h.fallback_rx.try_recv().is_ok());
     }
 
@@ -450,9 +462,16 @@ mod tests {
             require_explicit_recipient: false,
             session_id: None,
         };
-        let result = run_async(h.finalizer().finalize_command_session(handle, ctx, &mut fin));
+        let result = run_async(
+            h.finalizer()
+                .finalize_command_session(handle, ctx, &mut fin),
+        );
         match result {
-            RecognitionResult::Dispatched { intent_id, raw_transcript, .. } => {
+            RecognitionResult::Dispatched {
+                intent_id,
+                raw_transcript,
+                ..
+            } => {
                 assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
                 assert_eq!(raw_transcript, "request takeoff");
             }
@@ -467,10 +486,7 @@ mod tests {
     #[test]
     fn parameter_session_timeout_dispatches_without_parameter() {
         let catalog = load_test_catalog_with_parameter();
-        let mut h = FinalizerHarness::new(
-            catalog,
-            vec![Ok(RecognitionOutcome::Timeout)],
-        );
+        let mut h = FinalizerHarness::new(catalog, vec![Ok(RecognitionOutcome::Timeout)]);
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
         let mut buf = AgentAudioBuffer::new();
@@ -568,13 +584,11 @@ mod tests {
         let catalog = load_test_catalog();
         let grammar_manager = make_grammar_manager(catalog.clone());
         let recipient_resolver = RecipientResolver::new();
-        let universal_resolver =
-            UniversalResolver::new(recipient_resolver, catalog.clone());
+        let universal_resolver = UniversalResolver::new(recipient_resolver, catalog.clone());
         let (fallback_tx, _rx) = mpsc::channel::<FallbackRequest>(1);
         let fallback_router = AgentAudioRouter::new(fallback_tx);
         let state = Arc::new(MockState::new(vec![]));
-        let backend: Box<dyn RecognizerBackend> =
-            Box::new(MockBackend { state });
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend { state });
 
         let finalizer = SessionFinalizer {
             backend: backend.as_ref(),
@@ -584,11 +598,8 @@ mod tests {
             fallback_router: &fallback_router,
         };
 
-        let result = finalizer.resolve_per_class(
-            "request takeoff",
-            "request takeoff",
-            RecipientClass::ATC,
-        );
+        let result =
+            finalizer.resolve_per_class("request takeoff", "request takeoff", RecipientClass::ATC);
         assert_eq!(result, Some("COMMS.ATC_REQUEST_TAKEOFF".to_string()));
     }
 
@@ -597,13 +608,11 @@ mod tests {
         let catalog = load_test_catalog();
         let grammar_manager = make_grammar_manager(catalog.clone());
         let recipient_resolver = RecipientResolver::new();
-        let universal_resolver =
-            UniversalResolver::new(recipient_resolver, catalog.clone());
+        let universal_resolver = UniversalResolver::new(recipient_resolver, catalog.clone());
         let (fallback_tx, _rx) = mpsc::channel::<FallbackRequest>(1);
         let fallback_router = AgentAudioRouter::new(fallback_tx);
         let state = Arc::new(MockState::new(vec![]));
-        let backend: Box<dyn RecognizerBackend> =
-            Box::new(MockBackend { state });
+        let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend { state });
 
         let finalizer = SessionFinalizer {
             backend: backend.as_ref(),

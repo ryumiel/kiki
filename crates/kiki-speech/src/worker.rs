@@ -28,7 +28,10 @@ use parking_lot::Mutex;
 use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{AudioChunk, BackendHealthStatus, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle, SpeechError};
+use super::{
+    AudioChunk, BackendHealthStatus, RecognitionOutcome, RecognizerBackend, SessionConfig,
+    SessionHandle, SpeechError,
+};
 
 enum WorkerCommand {
     StartSession {
@@ -156,7 +159,11 @@ impl VoskInProcess {
         state.record_restart();
         let attempt = state.restart_count();
 
-        tracing::warn!(attempt, max = state.max_restarts(), "Restarting Vosk worker");
+        tracing::warn!(
+            attempt,
+            max = state.max_restarts(),
+            "Restarting Vosk worker"
+        );
 
         // Lock ordering: restart_state → inner (documented, prevents TOCTOU double-spawn).
         // NOTE: handle.join() below blocks while holding both locks. This is safe because
@@ -249,9 +256,7 @@ impl RecognizerBackend for VoskInProcess {
                 (cmd, rx)
             })
             .await?;
-        reply_rx
-            .await
-            .map_err(|_| SpeechError::ChannelClosed)?
+        reply_rx.await.map_err(|_| SpeechError::ChannelClosed)?
     }
 
     fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), SpeechError> {
@@ -284,7 +289,11 @@ impl RecognizerBackend for VoskInProcess {
         }
     }
 
-    async fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), SpeechError> {
+    async fn swap_grammar(
+        &self,
+        session: &SessionHandle,
+        grammar_json: &str,
+    ) -> Result<(), SpeechError> {
         let session = *session;
         let gj = grammar_json.to_string();
         let reply_rx = self
@@ -298,9 +307,7 @@ impl RecognizerBackend for VoskInProcess {
                 (cmd, rx)
             })
             .await?;
-        reply_rx
-            .await
-            .map_err(|_| SpeechError::ChannelClosed)?
+        reply_rx.await.map_err(|_| SpeechError::ChannelClosed)?
     }
 
     async fn partial_result(&self, session: &SessionHandle) -> Result<String, SpeechError> {
@@ -308,32 +315,22 @@ impl RecognizerBackend for VoskInProcess {
         let reply_rx = self
             .send_with_restart(|| {
                 let (tx, rx) = oneshot::channel();
-                let cmd = WorkerCommand::PartialResult {
-                    session,
-                    reply: tx,
-                };
+                let cmd = WorkerCommand::PartialResult { session, reply: tx };
                 (cmd, rx)
             })
             .await?;
-        reply_rx
-            .await
-            .map_err(|_| SpeechError::ChannelClosed)?
+        reply_rx.await.map_err(|_| SpeechError::ChannelClosed)?
     }
 
     async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
         let reply_rx = self
             .send_with_restart(|| {
                 let (tx, rx) = oneshot::channel();
-                let cmd = WorkerCommand::EndSession {
-                    session,
-                    reply: tx,
-                };
+                let cmd = WorkerCommand::EndSession { session, reply: tx };
                 (cmd, rx)
             })
             .await?;
-        reply_rx
-            .await
-            .map_err(|_| SpeechError::ChannelClosed)?
+        reply_rx.await.map_err(|_| SpeechError::ChannelClosed)?
     }
 
     async fn health_check(&self) -> BackendHealthStatus {
@@ -348,7 +345,9 @@ impl RecognizerBackend for VoskInProcess {
             Ok(rx) => rx.await.unwrap_or(BackendHealthStatus::Unavailable {
                 reason: "worker died while processing health check".to_string(),
             }),
-            Err(e) => BackendHealthStatus::Unavailable { reason: e.to_string() },
+            Err(e) => BackendHealthStatus::Unavailable {
+                reason: e.to_string(),
+            },
         }
     }
 }
@@ -363,7 +362,9 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
         match command {
             WorkerCommand::StartSession { config, reply } => {
                 let Some(model_ref) = model.as_ref() else {
-                    let _ = reply.send(Err(SpeechError::ModelLoadFailed(format!("Vosk model not loaded from {model_path}"))));
+                    let _ = reply.send(Err(SpeechError::ModelLoadFailed(format!(
+                        "Vosk model not loaded from {model_path}"
+                    ))));
                     continue;
                 };
 
@@ -380,7 +381,9 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
                     match vosk::Recognizer::new_with_grammar(model_ref, 16_000.0, &grammar_refs) {
                         Some(recognizer) => recognizer,
                         None => {
-                            let _ = reply.send(Err(SpeechError::RecognizerCreateFailed("failed to create recognizer".to_string())));
+                            let _ = reply.send(Err(SpeechError::RecognizerCreateFailed(
+                                "failed to create recognizer".to_string(),
+                            )));
                             continue;
                         }
                     };
@@ -400,7 +403,9 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
                 reply,
             } => {
                 let Some(model_ref) = model.as_ref() else {
-                    let _ = reply.send(Err(SpeechError::ModelLoadFailed(format!("Vosk model not loaded from {model_path}"))));
+                    let _ = reply.send(Err(SpeechError::ModelLoadFailed(format!(
+                        "Vosk model not loaded from {model_path}"
+                    ))));
                     continue;
                 };
 
@@ -424,7 +429,9 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: St
                         let _ = reply.send(Ok(()));
                     }
                     None => {
-                        let _ = reply.send(Err(SpeechError::RecognizerCreateFailed("failed to create parameter recognizer".to_string())));
+                        let _ = reply.send(Err(SpeechError::RecognizerCreateFailed(
+                            "failed to create parameter recognizer".to_string(),
+                        )));
                     }
                 }
             }
@@ -622,9 +629,7 @@ mod tests {
         assert!(result.is_ok(), "stub backend should accept start_session");
 
         let handle = result.unwrap();
-        let outcome = block_on(backend
-            .end_session(handle))
-            .expect("end_session should succeed");
+        let outcome = block_on(backend.end_session(handle)).expect("end_session should succeed");
         match outcome {
             RecognitionOutcome::Unknown { raw_text } => {
                 assert_eq!(raw_text, "vosk-not-enabled");
@@ -640,13 +645,12 @@ mod tests {
     #[test]
     fn stub_backend_push_audio_accepts_data() {
         let backend = VoskInProcess::new("nonexistent-model-path");
-        let handle = block_on(backend
-            .start_session(SessionConfig {
-                grammar_id: RecipientClass::Carrier,
-                session_id: "push-test".to_string(),
-                grammar_json: "[\"[unk]\"]".to_string(),
-            }))
-            .expect("start should succeed");
+        let handle = block_on(backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::Carrier,
+            session_id: "push-test".to_string(),
+            grammar_json: "[\"[unk]\"]".to_string(),
+        }))
+        .expect("start should succeed");
 
         let result = backend.push_audio(
             &handle,
@@ -678,21 +682,19 @@ mod tests {
     fn stub_backend_multiple_sessions() {
         let backend = VoskInProcess::new("nonexistent-model-path");
 
-        let h1 = block_on(backend
-            .start_session(SessionConfig {
-                grammar_id: RecipientClass::ATC,
-                session_id: "s1".to_string(),
-                grammar_json: "[]".to_string(),
-            }))
-            .unwrap();
+        let h1 = block_on(backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::ATC,
+            session_id: "s1".to_string(),
+            grammar_json: "[]".to_string(),
+        }))
+        .unwrap();
 
-        let h2 = block_on(backend
-            .start_session(SessionConfig {
-                grammar_id: RecipientClass::JTAC,
-                session_id: "s2".to_string(),
-                grammar_json: "[]".to_string(),
-            }))
-            .unwrap();
+        let h2 = block_on(backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::JTAC,
+            session_id: "s2".to_string(),
+            grammar_json: "[]".to_string(),
+        }))
+        .unwrap();
 
         assert_ne!(h1, h2, "different sessions should have different handles");
 
@@ -704,16 +706,18 @@ mod tests {
     #[test]
     fn stub_backend_swap_grammar_succeeds_for_known_session() {
         let backend = VoskInProcess::new("nonexistent-model-path");
-        let handle = block_on(backend
-            .start_session(SessionConfig {
-                grammar_id: RecipientClass::GroundCrew,
-                session_id: "swap-test".to_string(),
-                grammar_json: "[\"request refueling\",\"[unk]\"]".to_string(),
-            }))
-            .expect("start should succeed");
+        let handle = block_on(backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::GroundCrew,
+            session_id: "swap-test".to_string(),
+            grammar_json: "[\"request refueling\",\"[unk]\"]".to_string(),
+        }))
+        .expect("start should succeed");
 
         let result = block_on(backend.swap_grammar(&handle, "[\"jet fuel\",\"diesel\",\"[unk]\"]"));
-        assert!(result.is_ok(), "swap_grammar should succeed for a known session");
+        assert!(
+            result.is_ok(),
+            "swap_grammar should succeed for a known session"
+        );
 
         let _ = block_on(backend.end_session(handle));
     }
@@ -724,9 +728,15 @@ mod tests {
         let backend = VoskInProcess::new("nonexistent-model-path");
         let bogus = SessionHandle::new(999);
         let result = block_on(backend.swap_grammar(&bogus, "[\"[unk]\"]"));
-        assert!(result.is_err(), "swap_grammar should fail for unknown session");
         assert!(
-            matches!(result.unwrap_err(), SpeechError::SessionNotFound { id: 999 }),
+            result.is_err(),
+            "swap_grammar should fail for unknown session"
+        );
+        assert!(
+            matches!(
+                result.unwrap_err(),
+                SpeechError::SessionNotFound { id: 999 }
+            ),
             "expected SessionNotFound"
         );
     }
@@ -735,17 +745,23 @@ mod tests {
     #[test]
     fn stub_backend_partial_result_returns_empty_string() {
         let backend = VoskInProcess::new("nonexistent-model-path");
-        let handle = block_on(backend
-            .start_session(SessionConfig {
-                grammar_id: RecipientClass::GroundCrew,
-                session_id: "partial-test".to_string(),
-                grammar_json: "[\"[unk]\"]".to_string(),
-            }))
-            .expect("start should succeed");
+        let handle = block_on(backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::GroundCrew,
+            session_id: "partial-test".to_string(),
+            grammar_json: "[\"[unk]\"]".to_string(),
+        }))
+        .expect("start should succeed");
 
         let result = block_on(backend.partial_result(&handle));
-        assert!(result.is_ok(), "partial_result should succeed for a known session");
-        assert_eq!(result.unwrap(), "", "stub partial_result should return empty string");
+        assert!(
+            result.is_ok(),
+            "partial_result should succeed for a known session"
+        );
+        assert_eq!(
+            result.unwrap(),
+            "",
+            "stub partial_result should return empty string"
+        );
 
         let _ = block_on(backend.end_session(handle));
     }
@@ -756,9 +772,15 @@ mod tests {
         let backend = VoskInProcess::new("nonexistent-model-path");
         let bogus = SessionHandle::new(999);
         let result = block_on(backend.partial_result(&bogus));
-        assert!(result.is_err(), "partial_result should fail for unknown session");
         assert!(
-            matches!(result.unwrap_err(), SpeechError::SessionNotFound { id: 999 }),
+            result.is_err(),
+            "partial_result should fail for unknown session"
+        );
+        assert!(
+            matches!(
+                result.unwrap_err(),
+                SpeechError::SessionNotFound { id: 999 }
+            ),
             "expected SessionNotFound"
         );
     }
@@ -772,13 +794,12 @@ mod tests {
         };
 
         let backend = VoskInProcess::new(model_path);
-        let session = block_on(backend
-            .start_session(SessionConfig {
-                grammar_id: RecipientClass::ATC,
-                session_id: "worker-test".to_string(),
-                grammar_json: "[\"request landing\",\"request takeoff\",\"[unk]\"]".to_string(),
-            }))
-            .expect("start_session should succeed");
+        let session = block_on(backend.start_session(SessionConfig {
+            grammar_id: RecipientClass::ATC,
+            session_id: "worker-test".to_string(),
+            grammar_json: "[\"request landing\",\"request takeoff\",\"[unk]\"]".to_string(),
+        }))
+        .expect("start_session should succeed");
 
         backend
             .push_audio(
@@ -790,9 +811,7 @@ mod tests {
             )
             .expect("push_audio should succeed");
 
-        let outcome = block_on(backend
-            .end_session(session))
-            .expect("end_session should succeed");
+        let outcome = block_on(backend.end_session(session)).expect("end_session should succeed");
 
         match outcome {
             RecognitionOutcome::Intent { .. } | RecognitionOutcome::Unknown { .. } => {}
@@ -840,7 +859,10 @@ mod tests {
         let result = backend.try_restart();
         assert!(result.is_err());
         assert!(
-            matches!(result.unwrap_err(), SpeechError::CircuitBreakerOpen { used: 1, max: 1 }),
+            matches!(
+                result.unwrap_err(),
+                SpeechError::CircuitBreakerOpen { used: 1, max: 1 }
+            ),
             "expected CircuitBreakerOpen"
         );
     }
@@ -855,7 +877,10 @@ mod tests {
         let result = backend.try_restart();
         assert!(result.is_err(), "4th restart should fail");
         assert!(
-            matches!(result.unwrap_err(), SpeechError::CircuitBreakerOpen { used: 3, max: 3 }),
+            matches!(
+                result.unwrap_err(),
+                SpeechError::CircuitBreakerOpen { used: 3, max: 3 }
+            ),
             "expected CircuitBreakerOpen(3/3)"
         );
     }
@@ -924,9 +949,11 @@ mod tests {
     /// Mutex contract, not a production scenario.
     #[test]
     fn restart_serialization_via_lock_is_correct() {
-        let backend = Arc::new(
-            VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 3),
-        );
+        let backend = Arc::new(VoskInProcess::with_factory_and_max_restarts(
+            "fake",
+            stub_factory(),
+            3,
+        ));
         let mut handles = vec![];
         for _ in 0..5 {
             let b = backend.clone();
@@ -1058,7 +1085,10 @@ mod tests {
         }));
         assert!(result.is_err());
         assert!(
-            matches!(result.unwrap_err(), SpeechError::CircuitBreakerOpen { used: 0, max: 0 }),
+            matches!(
+                result.unwrap_err(),
+                SpeechError::CircuitBreakerOpen { used: 0, max: 0 }
+            ),
             "expected CircuitBreakerOpen"
         );
     }

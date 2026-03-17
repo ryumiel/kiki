@@ -58,8 +58,7 @@ impl Serialize for SessionEvent {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         // Serialize kind to a Value so we can inspect its fields
-        let kind_val = serde_json::to_value(&self.kind)
-            .map_err(serde::ser::Error::custom)?;
+        let kind_val = serde_json::to_value(&self.kind).map_err(serde::ser::Error::custom)?;
         // kind_val is {"kind": "ToolExecuted", "payload": {...}}
         // We merge timestamp_ms into the same flat object
         let map = kind_val.as_object().ok_or_else(|| {

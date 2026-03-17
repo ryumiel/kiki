@@ -43,7 +43,17 @@
   "definitions": {
     "CommandEntry": {
       "type": "object",
-      "required": ["id", "name", "category", "command_type", "label", "description", "voice_feedback", "triggers", "verified"],
+      "required": [
+        "id",
+        "name",
+        "category",
+        "command_type",
+        "label",
+        "description",
+        "voice_feedback",
+        "triggers",
+        "verified"
+      ],
       "additionalProperties": false,
       "properties": {
         "id": {
@@ -56,7 +66,14 @@
         },
         "category": {
           "type": "string",
-          "enum": ["radar", "weapons", "navigation", "datalink", "countermeasures", "crew"],
+          "enum": [
+            "radar",
+            "weapons",
+            "navigation",
+            "datalink",
+            "countermeasures",
+            "crew"
+          ],
           "description": "Command category"
         },
         "command_type": {

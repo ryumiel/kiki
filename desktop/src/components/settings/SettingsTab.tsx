@@ -1,7 +1,7 @@
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import * as settingsApi from "../../core/settingsApi";
-import { VrOverlaySettings } from "./VrOverlaySettings";
 import { showToast } from "../../stores/toastStore";
+import { VrOverlaySettings } from "./VrOverlaySettings";
 
 interface SettingsTabProps {
   onAgentRestart: () => void;
@@ -125,7 +125,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
         settingsApi.getSettings<Settings>(),
       ]);
 
-       // Merge settings values into config keys
+      // Merge settings values into config keys
       const merged = allKeys.map((k) => {
         const copy = { ...k };
         if (copy.file === "settings") {
@@ -139,27 +139,25 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
               audio?.input_volume != null
                 ? audio.input_volume.toString()
                 : null;
-           if (copy.key === "audio.output-volume")
-             copy.current_value =
-               audio?.output_volume != null
-                 ? audio.output_volume.toString()
-                 : null;
-           if (copy.key === "audio.agent-volume")
-             copy.current_value =
-               audio?.agent_volume != null
-                 ? audio.agent_volume.toString()
-                 : null;
-           if (copy.key === "audio.sfx-volume")
-             copy.current_value =
-               audio?.sfx_volume != null
-                 ? audio.sfx_volume.toString()
-                 : null;
-           if (copy.key === "audio.system-volume")
-             copy.current_value =
-               audio?.system_volume != null
-                 ? audio.system_volume.toString()
-                 : null;
-           if (copy.key === "dcs.install-path")
+          if (copy.key === "audio.output-volume")
+            copy.current_value =
+              audio?.output_volume != null
+                ? audio.output_volume.toString()
+                : null;
+          if (copy.key === "audio.agent-volume")
+            copy.current_value =
+              audio?.agent_volume != null
+                ? audio.agent_volume.toString()
+                : null;
+          if (copy.key === "audio.sfx-volume")
+            copy.current_value =
+              audio?.sfx_volume != null ? audio.sfx_volume.toString() : null;
+          if (copy.key === "audio.system-volume")
+            copy.current_value =
+              audio?.system_volume != null
+                ? audio.system_volume.toString()
+                : null;
+          if (copy.key === "dcs.install-path")
             copy.current_value = settings.dcs.install_path;
           if (copy.key === "dcs.saved-games-path")
             copy.current_value = settings.dcs.saved_games_path;
@@ -191,11 +189,10 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
     "API Keys & Secrets": configKeys.filter((k) => k.secret),
     "Voice & Model": configKeys.filter(
       (k) =>
-        (k.key.startsWith("xai.") || k.key.startsWith("livekit.")) &&
-        !k.secret
+        (k.key.startsWith("xai.") || k.key.startsWith("livekit.")) && !k.secret,
     ),
     Network: configKeys.filter(
-      (k) => k.key.startsWith("agent.") || k.key.startsWith("core.")
+      (k) => k.key.startsWith("agent.") || k.key.startsWith("core."),
     ),
     "DCS Paths": configKeys.filter((k) => k.key.startsWith("dcs.")),
     Services: configKeys.filter((k) => k.key.startsWith("services.")),
@@ -204,7 +201,9 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
   const startEditing = (key: ConfigKeyInfo) => {
     setEditingKey(key.key);
     // For secrets, start with empty value (masked values aren't useful to edit)
-    setEditValue(key.secret ? "" : key.current_value || key.default_value || "");
+    setEditValue(
+      key.secret ? "" : key.current_value || key.default_value || "",
+    );
   };
 
   const cancelEditing = () => {
@@ -318,7 +317,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
 
   const handleKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
-    key: ConfigKeyInfo
+    key: ConfigKeyInfo,
   ) => {
     if (e.key === "Enter") handleSave(key);
     if (e.key === "Escape") cancelEditing();
@@ -450,239 +449,258 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
 
   return (
     <div className="tab-content settings-tab">
-      <div style={{ display: "flex", borderBottom: "1px solid rgba(255,255,255,0.1)", marginBottom: "20px" }}>
-            <button 
-                onClick={() => setActiveSubTab("general")}
-                style={{
-                    padding: "10px 20px",
-                    background: "transparent",
-                    border: "none",
-                    borderBottom: activeSubTab === "general" ? "2px solid var(--accent)" : "2px solid transparent",
-                    color: activeSubTab === "general" ? "var(--text-primary)" : "var(--text-secondary)",
-                    cursor: "pointer",
-                    fontSize: "0.9rem",
-                    fontWeight: activeSubTab === "general" ? "bold" : "normal"
-                }}
-            >
-                General
-            </button>
-            <button 
-                onClick={() => setActiveSubTab("vr")}
-                style={{
-                    padding: "10px 20px",
-                    background: "transparent",
-                    border: "none",
-                    borderBottom: activeSubTab === "vr" ? "2px solid var(--accent)" : "2px solid transparent",
-                    color: activeSubTab === "vr" ? "var(--text-primary)" : "var(--text-secondary)",
-                    cursor: "pointer",
-                    fontSize: "0.9rem",
-                    fontWeight: activeSubTab === "vr" ? "bold" : "normal"
-                }}
-            >
-                VR Overlay
-            </button>
+      <div
+        style={{
+          display: "flex",
+          borderBottom: "1px solid rgba(255,255,255,0.1)",
+          marginBottom: "20px",
+        }}
+      >
+        <button
+          onClick={() => setActiveSubTab("general")}
+          style={{
+            padding: "10px 20px",
+            background: "transparent",
+            border: "none",
+            borderBottom:
+              activeSubTab === "general"
+                ? "2px solid var(--accent)"
+                : "2px solid transparent",
+            color:
+              activeSubTab === "general"
+                ? "var(--text-primary)"
+                : "var(--text-secondary)",
+            cursor: "pointer",
+            fontSize: "0.9rem",
+            fontWeight: activeSubTab === "general" ? "bold" : "normal",
+          }}
+        >
+          General
+        </button>
+        <button
+          onClick={() => setActiveSubTab("vr")}
+          style={{
+            padding: "10px 20px",
+            background: "transparent",
+            border: "none",
+            borderBottom:
+              activeSubTab === "vr"
+                ? "2px solid var(--accent)"
+                : "2px solid transparent",
+            color:
+              activeSubTab === "vr"
+                ? "var(--text-primary)"
+                : "var(--text-secondary)",
+            cursor: "pointer",
+            fontSize: "0.9rem",
+            fontWeight: activeSubTab === "vr" ? "bold" : "normal",
+          }}
+        >
+          VR Overlay
+        </button>
       </div>
 
       {activeSubTab === "vr" ? (
         <VrOverlaySettings />
       ) : (
         <>
-      {loading && (
-        <div
-          className="panel"
-          style={{ textAlign: "center", padding: "40px" }}
-        >
-          <span style={{ color: "var(--text-secondary)" }}>
-            Loading configuration...
-          </span>
-        </div>
-      )}
-      {error && (
-        <div
-          className="panel"
-          style={{
-            borderLeft: "3px solid var(--error)",
-            padding: "var(--spacing-md)",
-          }}
-        >
-          <span style={{ color: "var(--error)" }}>Error: {error}</span>
-        </div>
-      )}
-      {!loading && !error && (
-        <div className="panel">
-          <h2>Settings</h2>
-          <p
-            style={{
-              color: "var(--text-secondary)",
-              fontSize: "0.85rem",
-              marginBottom: "var(--spacing-lg)",
-              marginTop: 0,
-            }}
-          >
-            Click any value to edit. Press Enter to save, Escape to cancel.
-          </p>
-
-          {Object.entries(groupedKeys).map(
-            ([category, keys]) =>
-              keys.length > 0 && (
-                <div key={category} style={{ marginBottom: "28px" }}>
-                  <h3
-                    style={{
-                      fontSize: "0.95rem",
-                      color: "var(--accent)",
-                      borderBottom: "1px solid rgba(255,255,255,0.08)",
-                      paddingBottom: "var(--spacing-sm)",
-                      marginBottom: "var(--spacing-sm)",
-                      marginTop: 0,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.05em",
-                    }}
-                  >
-                    {category}
-                  </h3>
-                   {keys.map((key) => (
-                     <div
-                       key={key.key}
-                       data-testid={`config-row-${key.key}`}
-                       style={{
-                         display: "flex",
-                         alignItems: "center",
-                         padding: "10px 0",
-                         borderBottom: "1px solid rgba(255,255,255,0.03)",
-                         gap: "var(--spacing-md)",
-                       }}
-                     >
-                      {/* Key name + description */}
-                      <div style={{ flex: "0 0 220px", minWidth: 0 }}>
-                        <div
-                          style={{
-                            fontFamily: "monospace",
-                            fontSize: "0.85rem",
-                            color: "var(--text-primary)",
-                          }}
-                        >
-                          {key.key}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: "0.75rem",
-                            color: "var(--text-secondary)",
-                            marginTop: "2px",
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                          }}
-                          title={key.description}
-                        >
-                          {key.description}
-                        </div>
-                      </div>
-
-                      {/* Value / Editor */}
-                      <div
-                        style={{
-                          flex: 1,
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "8px",
-                          minWidth: 0,
-                        }}
-                      >
-                        {editingKey === key.key ? (
-                          <>
-                            {renderEditor(key)}
-                            <button
-                              onClick={() => handleSave(key)}
-                              style={{
-                                padding: "4px 12px",
-                                fontSize: "0.8rem",
-                                backgroundColor: "var(--accent)",
-                                color: "#fff",
-                                border: "none",
-                                borderRadius: "4px",
-                                cursor: "pointer",
-                              }}
-                            >
-                              Save
-                            </button>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                cancelEditing();
-                              }}
-                              style={{
-                                padding: "4px 12px",
-                                fontSize: "0.8rem",
-                                backgroundColor: "transparent",
-                                color: "var(--text-secondary)",
-                                border: "1px solid rgba(255,255,255,0.15)",
-                                borderRadius: "4px",
-                                cursor: "pointer",
-                              }}
-                            >
-                              Cancel
-                            </button>
-                          </>
-                         ) : (
-                           <div
-                             onClick={() => startEditing(key)}
-                             data-testid={`config-value-${key.key}`}
-                             style={{
-                               cursor: "pointer",
-                               padding: "4px 8px",
-                               borderRadius: "4px",
-                               fontFamily: "monospace",
-                               fontSize: "0.85rem",
-                               backgroundColor: "rgba(255,255,255,0.03)",
-                               border: "1px solid transparent",
-                               transition:
-                                 "border-color 0.15s, background-color 0.15s",
-                               flex: 1,
-                               minWidth: 0,
-                               overflow: "hidden",
-                               textOverflow: "ellipsis",
-                               whiteSpace: "nowrap",
-                             }}
-                             onMouseEnter={(e) => {
-                               e.currentTarget.style.borderColor =
-                                 "rgba(255,255,255,0.15)";
-                               e.currentTarget.style.backgroundColor =
-                                 "rgba(255,255,255,0.06)";
-                             }}
-                             onMouseLeave={(e) => {
-                               e.currentTarget.style.borderColor = "transparent";
-                               e.currentTarget.style.backgroundColor =
-                                 "rgba(255,255,255,0.03)";
-                             }}
-                             title="Click to edit"
-                           >
-                            {renderValue(key)}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Type badge */}
-                      <div
-                        style={{
-                          flex: "0 0 auto",
-                          fontSize: "0.7rem",
-                          color: "var(--text-secondary)",
-                          backgroundColor: "rgba(255,255,255,0.05)",
-                          padding: "2px 8px",
-                          borderRadius: "10px",
-                          fontFamily: "monospace",
-                        }}
-                      >
-                        {key.value_type}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )
+          {loading && (
+            <div
+              className="panel"
+              style={{ textAlign: "center", padding: "40px" }}
+            >
+              <span style={{ color: "var(--text-secondary)" }}>
+                Loading configuration...
+              </span>
+            </div>
           )}
-        </div>
-      )}
-      </>
+          {error && (
+            <div
+              className="panel"
+              style={{
+                borderLeft: "3px solid var(--error)",
+                padding: "var(--spacing-md)",
+              }}
+            >
+              <span style={{ color: "var(--error)" }}>Error: {error}</span>
+            </div>
+          )}
+          {!loading && !error && (
+            <div className="panel">
+              <h2>Settings</h2>
+              <p
+                style={{
+                  color: "var(--text-secondary)",
+                  fontSize: "0.85rem",
+                  marginBottom: "var(--spacing-lg)",
+                  marginTop: 0,
+                }}
+              >
+                Click any value to edit. Press Enter to save, Escape to cancel.
+              </p>
+
+              {Object.entries(groupedKeys).map(
+                ([category, keys]) =>
+                  keys.length > 0 && (
+                    <div key={category} style={{ marginBottom: "28px" }}>
+                      <h3
+                        style={{
+                          fontSize: "0.95rem",
+                          color: "var(--accent)",
+                          borderBottom: "1px solid rgba(255,255,255,0.08)",
+                          paddingBottom: "var(--spacing-sm)",
+                          marginBottom: "var(--spacing-sm)",
+                          marginTop: 0,
+                          textTransform: "uppercase",
+                          letterSpacing: "0.05em",
+                        }}
+                      >
+                        {category}
+                      </h3>
+                      {keys.map((key) => (
+                        <div
+                          key={key.key}
+                          data-testid={`config-row-${key.key}`}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            padding: "10px 0",
+                            borderBottom: "1px solid rgba(255,255,255,0.03)",
+                            gap: "var(--spacing-md)",
+                          }}
+                        >
+                          {/* Key name + description */}
+                          <div style={{ flex: "0 0 220px", minWidth: 0 }}>
+                            <div
+                              style={{
+                                fontFamily: "monospace",
+                                fontSize: "0.85rem",
+                                color: "var(--text-primary)",
+                              }}
+                            >
+                              {key.key}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: "0.75rem",
+                                color: "var(--text-secondary)",
+                                marginTop: "2px",
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}
+                              title={key.description}
+                            >
+                              {key.description}
+                            </div>
+                          </div>
+
+                          {/* Value / Editor */}
+                          <div
+                            style={{
+                              flex: 1,
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "8px",
+                              minWidth: 0,
+                            }}
+                          >
+                            {editingKey === key.key ? (
+                              <>
+                                {renderEditor(key)}
+                                <button
+                                  onClick={() => handleSave(key)}
+                                  style={{
+                                    padding: "4px 12px",
+                                    fontSize: "0.8rem",
+                                    backgroundColor: "var(--accent)",
+                                    color: "#fff",
+                                    border: "none",
+                                    borderRadius: "4px",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    cancelEditing();
+                                  }}
+                                  style={{
+                                    padding: "4px 12px",
+                                    fontSize: "0.8rem",
+                                    backgroundColor: "transparent",
+                                    color: "var(--text-secondary)",
+                                    border: "1px solid rgba(255,255,255,0.15)",
+                                    borderRadius: "4px",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <div
+                                onClick={() => startEditing(key)}
+                                data-testid={`config-value-${key.key}`}
+                                style={{
+                                  cursor: "pointer",
+                                  padding: "4px 8px",
+                                  borderRadius: "4px",
+                                  fontFamily: "monospace",
+                                  fontSize: "0.85rem",
+                                  backgroundColor: "rgba(255,255,255,0.03)",
+                                  border: "1px solid transparent",
+                                  transition:
+                                    "border-color 0.15s, background-color 0.15s",
+                                  flex: 1,
+                                  minWidth: 0,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                                onMouseEnter={(e) => {
+                                  e.currentTarget.style.borderColor =
+                                    "rgba(255,255,255,0.15)";
+                                  e.currentTarget.style.backgroundColor =
+                                    "rgba(255,255,255,0.06)";
+                                }}
+                                onMouseLeave={(e) => {
+                                  e.currentTarget.style.borderColor =
+                                    "transparent";
+                                  e.currentTarget.style.backgroundColor =
+                                    "rgba(255,255,255,0.03)";
+                                }}
+                                title="Click to edit"
+                              >
+                                {renderValue(key)}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Type badge */}
+                          <div
+                            style={{
+                              flex: "0 0 auto",
+                              fontSize: "0.7rem",
+                              color: "var(--text-secondary)",
+                              backgroundColor: "rgba(255,255,255,0.05)",
+                              padding: "2px 8px",
+                              borderRadius: "10px",
+                              fontFamily: "monospace",
+                            }}
+                          >
+                            {key.value_type}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ),
+              )}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

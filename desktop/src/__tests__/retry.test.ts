@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withRetry } from "../lib/retry";
 
 describe("withRetry", () => {
@@ -37,8 +37,13 @@ describe("withRetry", () => {
     const fn = vi.fn().mockRejectedValue(err);
 
     let caught: Error | null = null;
-    const promise = withRetry(fn, { maxAttempts: 3, baseDelayMs: 100, jitter: false })
-      .catch((e) => { caught = e; });
+    const promise = withRetry(fn, {
+      maxAttempts: 3,
+      baseDelayMs: 100,
+      jitter: false,
+    }).catch((e) => {
+      caught = e;
+    });
 
     // Advance through all retry delays: 100ms, 200ms
     await vi.advanceTimersByTimeAsync(500);
@@ -64,7 +69,11 @@ describe("withRetry", () => {
     // We verify behavior indirectly: with jitter=false and known base/max,
     // the 4th call should succeed (no delay for success).
     // Advance enough time for all delays: 1000 + 2000 + 2000 = 5000ms max
-    const promise = withRetry(fn, { baseDelayMs: 1000, maxDelayMs: 2000, jitter: false });
+    const promise = withRetry(fn, {
+      baseDelayMs: 1000,
+      maxDelayMs: 2000,
+      jitter: false,
+    });
     await vi.advanceTimersByTimeAsync(6000);
     const result = await promise;
 
@@ -83,7 +92,11 @@ describe("withRetry", () => {
 
     // With base=1000, max=2000, jitter=false: delays are 1000, 2000, 2000, 2000, 2000
     // Total: 9000ms
-    const promise = withRetry(fn, { baseDelayMs: 1000, maxDelayMs: 2000, jitter: false });
+    const promise = withRetry(fn, {
+      baseDelayMs: 1000,
+      maxDelayMs: 2000,
+      jitter: false,
+    });
     await vi.advanceTimersByTimeAsync(10000);
     const result = await promise;
 
@@ -101,7 +114,11 @@ describe("withRetry", () => {
 
     // base=1000, attempt=1: exponential=1000, jitter = 0.4 * 0.5 * 1000 = 200
     // total delay = 1200ms
-    const promise = withRetry(fn, { baseDelayMs: 1000, maxDelayMs: 30000, jitter: true });
+    const promise = withRetry(fn, {
+      baseDelayMs: 1000,
+      maxDelayMs: 30000,
+      jitter: true,
+    });
     await vi.advanceTimersByTimeAsync(1300);
     await promise;
 
@@ -118,7 +135,9 @@ describe("withRetry", () => {
       baseDelayMs: 10000,
       jitter: false,
       signal: controller.signal,
-    }).catch((e) => { caught = e; });
+    }).catch((e) => {
+      caught = e;
+    });
 
     // Abort while waiting for first retry delay
     controller.abort();
@@ -136,7 +155,9 @@ describe("withRetry", () => {
     controller.abort();
 
     let caught: unknown = null;
-    await withRetry(fn, { signal: controller.signal }).catch((e) => { caught = e; });
+    await withRetry(fn, { signal: controller.signal }).catch((e) => {
+      caught = e;
+    });
 
     expect(caught).toBeTruthy();
     expect((caught as DOMException).name).toBe("AbortError");
@@ -148,8 +169,13 @@ describe("withRetry", () => {
     const fn = vi.fn().mockRejectedValue(err);
 
     let caught: unknown = null;
-    await withRetry(fn, { maxAttempts: 1, baseDelayMs: 100, jitter: false })
-      .catch((e) => { caught = e; });
+    await withRetry(fn, {
+      maxAttempts: 1,
+      baseDelayMs: 100,
+      jitter: false,
+    }).catch((e) => {
+      caught = e;
+    });
 
     expect(caught).toBeTruthy();
     expect((caught as Error).message).toBe("fail once");

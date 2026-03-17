@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
-import { useToastStore, showToast } from "../stores/toastStore";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { showToast, useToastStore } from "../stores/toastStore";
 
 beforeEach(() => {
   useToastStore.setState({ toasts: [] });
@@ -30,7 +30,9 @@ describe("toastStore — addToast", () => {
 
   it("max 5 toasts enforced — 6th evicts oldest non-persistent", () => {
     for (let i = 0; i < 6; i++) {
-      useToastStore.getState().addToast({ severity: "info", message: `msg-${i}` });
+      useToastStore
+        .getState()
+        .addToast({ severity: "info", message: `msg-${i}` });
     }
     const { toasts } = useToastStore.getState();
     expect(toasts).toHaveLength(5);
@@ -43,9 +45,15 @@ describe("toastStore — addToast", () => {
 describe("toastStore — eviction policy", () => {
   it("eviction skips persistent toasts", () => {
     // Add 5 toasts where the first is persistent
-    useToastStore.getState().addToast({ severity: "warning", message: "persistent", persistent: true });
+    useToastStore.getState().addToast({
+      severity: "warning",
+      message: "persistent",
+      persistent: true,
+    });
     for (let i = 1; i < 5; i++) {
-      useToastStore.getState().addToast({ severity: "info", message: `msg-${i}` });
+      useToastStore
+        .getState()
+        .addToast({ severity: "info", message: `msg-${i}` });
     }
     expect(useToastStore.getState().toasts).toHaveLength(5);
 
@@ -60,7 +68,9 @@ describe("toastStore — eviction policy", () => {
 
   it("when all 5 are persistent, 6th is dropped (not shown)", () => {
     for (let i = 0; i < 5; i++) {
-      useToastStore.getState().addToast({ severity: "warning", message: `p-${i}`, persistent: true });
+      useToastStore
+        .getState()
+        .addToast({ severity: "warning", message: `p-${i}`, persistent: true });
     }
     useToastStore.getState().addToast({ severity: "info", message: "dropped" });
     const { toasts } = useToastStore.getState();
@@ -91,7 +101,9 @@ describe("toastStore — default durations", () => {
   });
 
   it("custom duration overrides default", () => {
-    useToastStore.getState().addToast({ severity: "info", message: "x", duration: 1500 });
+    useToastStore
+      .getState()
+      .addToast({ severity: "info", message: "x", duration: 1500 });
     expect(useToastStore.getState().toasts[0].duration).toBe(1500);
   });
 });

@@ -2,7 +2,14 @@ import { invokeCommand as invoke } from "./invoke";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
-export type RecipientClass = "ATC" | "AWACS" | "Carrier" | "Crew" | "Flight" | "JTAC" | "Tanker";
+export type RecipientClass =
+  | "ATC"
+  | "AWACS"
+  | "Carrier"
+  | "Crew"
+  | "Flight"
+  | "JTAC"
+  | "Tanker";
 
 export interface IntentEntry {
   id: string;
@@ -43,17 +50,25 @@ export async function listRecipientClasses(): Promise<RecipientClass[]> {
   return invoke<RecipientClass[]>("list_recipient_classes");
 }
 
-export async function listIntentsForClass(recipientClass: RecipientClass): Promise<IntentEntry[]> {
-  return invoke<IntentEntry[]>("list_intents_for_class", { class: recipientClass });
+export async function listIntentsForClass(
+  recipientClass: RecipientClass,
+): Promise<IntentEntry[]> {
+  return invoke<IntentEntry[]>("list_intents_for_class", {
+    class: recipientClass,
+  });
 }
 
-export async function listCapabilities(recipientClass?: RecipientClass): Promise<CallabilityEntry[]> {
+export async function listCapabilities(
+  recipientClass?: RecipientClass,
+): Promise<CallabilityEntry[]> {
   return invoke<CallabilityEntry[]>("list_capabilities", {
     class: recipientClass ?? null,
   });
 }
 
-export async function startTestRecognition(recipientClass: RecipientClass): Promise<void> {
+export async function startTestRecognition(
+  recipientClass: RecipientClass,
+): Promise<void> {
   await invoke("start_test_recognition", { class: recipientClass });
 }
 
@@ -61,7 +76,9 @@ export async function stopTestRecognition(): Promise<TestRecognitionResult> {
   return invoke<TestRecognitionResult>("stop_test_recognition");
 }
 
-export async function listWavFixtures(recipientClass: RecipientClass): Promise<WavFixture[]> {
+export async function listWavFixtures(
+  recipientClass: RecipientClass,
+): Promise<WavFixture[]> {
   return invoke<WavFixture[]>("list_wav_fixtures", { class: recipientClass });
 }
 

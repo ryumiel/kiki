@@ -4,8 +4,8 @@ use std::sync::Arc;
 use tokio::net::UdpSocket;
 use tokio::sync::{broadcast, RwLock};
 
-use kiki_api::StreamBroadcaster;
 use kiki_api::world_model::WorldModel;
+use kiki_api::StreamBroadcaster;
 
 use super::{CoreRuntime, DCS_BIOS_MULTICAST, DCS_BIOS_PORT};
 

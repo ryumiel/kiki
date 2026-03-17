@@ -32,7 +32,9 @@ export async function getAudioInputLevel(): Promise<number> {
   return invoke<number>("get_audio_input_level");
 }
 
-export async function startAudioCapture(deviceName: string | null): Promise<void> {
+export async function startAudioCapture(
+  deviceName: string | null,
+): Promise<void> {
   await invoke("start_audio_capture", { deviceName });
 }
 
@@ -40,7 +42,10 @@ export async function stopAudioCapture(): Promise<void> {
   await invoke("stop_audio_capture");
 }
 
-export async function playVoiceSample(voiceId: string, deviceName: string | null): Promise<void> {
+export async function playVoiceSample(
+  voiceId: string,
+  deviceName: string | null,
+): Promise<void> {
   await invoke("play_voice_sample", { voiceId, deviceName });
 }
 
@@ -48,6 +53,9 @@ export async function setOutputDevice(deviceName: string): Promise<void> {
   await invoke("set_output_device", { deviceName });
 }
 
-export async function setLaneVolume(lane: "agent" | "sfx" | "system", volume: number): Promise<void> {
+export async function setLaneVolume(
+  lane: "agent" | "sfx" | "system",
+  volume: number,
+): Promise<void> {
   await invoke("set_lane_volume", { lane, volume });
 }

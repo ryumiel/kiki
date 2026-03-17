@@ -5,9 +5,18 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "format": "cargo fmt --all && npm run format:web",
+    "format:check": "cargo fmt --all --check && npm run format:web:check",
+    "format:web": "biome check --write --linter-enabled=false .",
+    "format:web:check": "biome check --linter-enabled=false .",
+    "lint:rust": "cargo clippy --workspace --all-targets -- -D warnings",
+    "lint:web": "biome lint .",
+    "typecheck:desktop": "cd desktop && npx tsc --noEmit",
+    "typecheck:rio": "cd rio && npx tsc -p tsconfig.json --noEmit",
     "validate:mermaid": "node scripts/validate-mermaid.mjs"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.4.7",
     "@mermaid-js/mermaid-cli": "^11.12.0",
     "ws": "^8.17.0"
   }

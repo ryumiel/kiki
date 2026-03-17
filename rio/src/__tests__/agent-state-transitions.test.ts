@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { AgentCoordinator } from "../agent/coordinator";
 
@@ -114,7 +114,7 @@ describe("Agent state transitions", () => {
     expect(mockSend).toHaveBeenCalledTimes(4);
 
     const states = mockSend.mock.calls.map(
-      (call: any[]) => JSON.parse(call[0]).state
+      (call: any[]) => JSON.parse(call[0]).state,
     );
     expect(states).toEqual(["listening", "processing", "responding", "idle"]);
   });
@@ -165,8 +165,14 @@ describe("Agent state transitions", () => {
     setAgentState("idle");
 
     expect(getTransitions()).toEqual([
-      "listening", "processing", "responding", "idle",
-      "listening", "processing", "responding", "idle",
+      "listening",
+      "processing",
+      "responding",
+      "idle",
+      "listening",
+      "processing",
+      "responding",
+      "idle",
     ]);
   });
 });

@@ -13,7 +13,7 @@ export const BLOCKED_REASONS = [
   "GROUND_ONLY",
   "COOLDOWN_ACTIVE",
   "KILL_SWITCH_ENABLED",
-  "NOT_IMPLEMENTED"
+  "NOT_IMPLEMENTED",
 ] as const;
 export type BlockedReason = (typeof BLOCKED_REASONS)[number];
 
@@ -242,7 +242,7 @@ export const COMMS_INTENTS = [
   "COMMS.TANKER_READY_PRECONTACT",
   "COMMS.TANKER_REFUELING_COMPLETE",
   "COMMS.TANKER_REQUEST_REFUEL",
-  "COMMS.TANKER_STOP_REFUELING"
+  "COMMS.TANKER_STOP_REFUELING",
 ] as const;
 export type CommsIntent = (typeof COMMS_INTENTS)[number];
 
@@ -250,13 +250,13 @@ export const CHECKLIST_INTENTS = [
   "CHK.STARTUP",
   "CHK.TAKEOFF",
   "CHK.LANDING",
-  "CHK.REFUEL"
+  "CHK.REFUEL",
 ] as const;
 export type ChecklistIntent = (typeof CHECKLIST_INTENTS)[number];
 
 export const SYSTEM_INTENTS = [
   "SYS.RESET_SEAT_POSITION",
-  "SYS.TOGGLE_PERF_OVERLAY"
+  "SYS.TOGGLE_PERF_OVERLAY",
 ] as const;
 export type SystemIntent = (typeof SYSTEM_INTENTS)[number];
 
@@ -282,11 +282,15 @@ export const JESTER_INTENTS = [
   "JESTER.CM_ECM",
   "JESTER.SILENCE",
   "JESTER.UNSILENCE",
-  "JESTER.CREW_EJECT_WARNING"
+  "JESTER.CREW_EJECT_WARNING",
 ] as const;
 export type JesterIntent = (typeof JESTER_INTENTS)[number];
 
-export type Intent = CommsIntent | ChecklistIntent | SystemIntent | JesterIntent;
+export type Intent =
+  | CommsIntent
+  | ChecklistIntent
+  | SystemIntent
+  | JesterIntent;
 
 export type ToolRequest = {
   version: string;
@@ -334,4 +338,7 @@ export type ChecklistPayload = {
   traceId?: string;
 };
 
-export type OverlayPayload = SubtitlePayload | CommsCardPayload | ChecklistPayload;
+export type OverlayPayload =
+  | SubtitlePayload
+  | CommsCardPayload
+  | ChecklistPayload;

@@ -1,13 +1,16 @@
-import React, { useEffect, useRef } from 'react';
-import { SettingsTab } from '../settings/SettingsTab';
-import { AudioPttTab } from '../audio/AudioPttTab';
-import { useUiStore } from '../../stores/uiStore';
+import type React from "react";
+import { useEffect, useRef } from "react";
+import { useUiStore } from "../../stores/uiStore";
+import { AudioPttTab } from "../audio/AudioPttTab";
+import { SettingsTab } from "../settings/SettingsTab";
 
 interface SettingsViewProps {
   onAgentRestart: () => Promise<void>;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ onAgentRestart }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  onAgentRestart,
+}) => {
   const settingsScrollTarget = useUiStore((s) => s.settingsScrollTarget);
   const setSettingsScrollTarget = useUiStore((s) => s.setSettingsScrollTarget);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -16,7 +19,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onAgentRestart }) =>
     if (!settingsScrollTarget) return;
     const el = document.getElementById(`settings-${settingsScrollTarget}`);
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
     }
     setSettingsScrollTarget(null);
   }, [settingsScrollTarget, setSettingsScrollTarget]);
@@ -27,7 +30,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onAgentRestart }) =>
         <SettingsTab onAgentRestart={onAgentRestart} />
       </div>
 
-      <div id="settings-audio" style={{ marginTop: '2rem' }}>
+      <div id="settings-audio" style={{ marginTop: "2rem" }}>
         <AudioPttTab />
       </div>
 

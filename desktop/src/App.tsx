@@ -1,27 +1,27 @@
 import { useEffect } from "react";
-import { ToastContainer } from "./components/toast/ToastContainer";
-import { showToast } from "./stores/toastStore";
 import { IntentTestingTab } from "./components/intents/IntentTestingTab";
-import { StateViewerModal } from "./components/StateViewerModal";
-import * as processApi from "./core/processApi";
 import { GlobalHeader } from "./components/layout/GlobalHeader";
-import { Sidebar } from "./components/layout/Sidebar";
 import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
 import { MainLayout } from "./components/layout/MainLayout";
-import { DashboardView } from "./components/views/DashboardView";
-import { TranscriptView } from "./components/views/TranscriptView";
-import { TelemetryView } from "./components/views/TelemetryView";
-import { SettingsView } from "./components/views/SettingsView";
-import { VoiceHudView } from "./components/views/VoiceHudView";
-import { RadioPanelView } from "./components/views/RadioPanelView";
+import { Sidebar } from "./components/layout/Sidebar";
+import { StateViewerModal } from "./components/StateViewerModal";
+import { ToastContainer } from "./components/toast/ToastContainer";
 import { ActionFeedbackView } from "./components/views/ActionFeedbackView";
-import { SystemHealthView } from "./components/views/SystemHealthView";
-import { LaunchReadinessView } from "./components/views/LaunchReadinessView";
-import { SessionTimelineView } from "./components/views/SessionTimelineView";
 import { CallabilityView } from "./components/views/CallabilityView";
-import { useWorldStore } from "./stores/worldStore";
+import { DashboardView } from "./components/views/DashboardView";
+import { LaunchReadinessView } from "./components/views/LaunchReadinessView";
+import { RadioPanelView } from "./components/views/RadioPanelView";
+import { SessionTimelineView } from "./components/views/SessionTimelineView";
+import { SettingsView } from "./components/views/SettingsView";
+import { SystemHealthView } from "./components/views/SystemHealthView";
+import { TelemetryView } from "./components/views/TelemetryView";
+import { TranscriptView } from "./components/views/TranscriptView";
+import { VoiceHudView } from "./components/views/VoiceHudView";
+import * as processApi from "./core/processApi";
 import { useSessionStore } from "./stores/sessionStore";
+import { showToast } from "./stores/toastStore";
 import { useUiStore } from "./stores/uiStore";
+import { useWorldStore } from "./stores/worldStore";
 import "./App.css";
 
 function App() {
@@ -44,18 +44,30 @@ function App() {
     let cancelled = false;
     const unlisteners: (() => void)[] = [];
 
-    initWorld().then((cleanup) => {
-      if (cancelled) { cleanup(); } else { unlisteners.push(cleanup); }
-    }).catch((e) => {
-      console.error("Failed to initialize world store:", e);
-      showToast("error", "Failed to initialize world store");
-    });
-    initSession().then((cleanup) => {
-      if (cancelled) { cleanup(); } else { unlisteners.push(cleanup); }
-    }).catch((e) => {
-      console.error("Failed to initialize session store:", e);
-      showToast("error", "Failed to initialize session store");
-    });
+    initWorld()
+      .then((cleanup) => {
+        if (cancelled) {
+          cleanup();
+        } else {
+          unlisteners.push(cleanup);
+        }
+      })
+      .catch((e) => {
+        console.error("Failed to initialize world store:", e);
+        showToast("error", "Failed to initialize world store");
+      });
+    initSession()
+      .then((cleanup) => {
+        if (cancelled) {
+          cleanup();
+        } else {
+          unlisteners.push(cleanup);
+        }
+      })
+      .catch((e) => {
+        console.error("Failed to initialize session store:", e);
+        showToast("error", "Failed to initialize session store");
+      });
     initUi();
 
     return () => {

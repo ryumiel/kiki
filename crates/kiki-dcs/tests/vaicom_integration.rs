@@ -46,9 +46,8 @@ async fn test_state_freshness_with_heartbeat() {
     let timeout = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let (len, _) = socket.recv_from(&mut buffer).await.expect("recv failed");
-            if let Ok(chunk) = serde_json::from_slice::<
-                kiki_dcs::vaicom::protocol::StateChunk,
-            >(&buffer[..len])
+            if let Ok(chunk) =
+                serde_json::from_slice::<kiki_dcs::vaicom::protocol::StateChunk>(&buffer[..len])
             {
                 if chunk.cid == 12 {
                     received_heartbeat = true;

@@ -1,9 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DashboardView } from "../components/views/DashboardView";
 import type { ProcessStatus } from "../core/processApi";
-import { useWorldStore } from "../stores/worldStore";
 import { useSessionStore } from "../stores/sessionStore";
+import { useWorldStore } from "../stores/worldStore";
 
 // ── Mocks ─────────────────────────────────────────────────────────────────
 
@@ -22,7 +22,11 @@ vi.mock("../core/processApi", () => ({
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 function renderDashboard(processStatus: ProcessStatus[]) {
-  useWorldStore.setState({ coreState: null, coreConnected: false, processStatus });
+  useWorldStore.setState({
+    coreState: null,
+    coreConnected: false,
+    processStatus,
+  });
   useSessionStore.setState({ messages: [] });
   return render(<DashboardView />);
 }
@@ -37,7 +41,12 @@ describe("DashboardView — renderCoreServiceRow", () => {
 
   it("shows Failed status with reason and error class when state is { Failed: string }", () => {
     renderDashboard([
-      { name: "Core", state: { Failed: "segfault" }, pid: null, uptime_seconds: null },
+      {
+        name: "Core",
+        state: { Failed: "segfault" },
+        pid: null,
+        uptime_seconds: null,
+      },
     ]);
     const failedText = screen.getByText("Failed: segfault");
     expect(failedText).toBeDefined();

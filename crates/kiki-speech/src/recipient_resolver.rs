@@ -7,8 +7,8 @@
 //! 4. Returns None -- caller routes to Agent Service fallback.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::fs;
+use std::path::Path;
 
 use serde::Deserialize;
 
@@ -52,8 +52,10 @@ impl RecipientResolver {
     /// Load the recipient mapping from `_recipient_map.json` in the given directory.
     pub fn load(dir: &Path) -> Result<Self, crate::SpeechError> {
         let path = dir.join("_recipient_map.json");
-        let content = fs::read_to_string(&path)
-            .map_err(|e| crate::SpeechError::GrammarIo { path: path.clone(), source: e })?;
+        let content = fs::read_to_string(&path).map_err(|e| crate::SpeechError::GrammarIo {
+            path: path.clone(),
+            source: e,
+        })?;
         let map: RecipientMapFile = serde_json::from_str(&content)
             .map_err(|e| crate::SpeechError::GrammarParse { path, source: e })?;
 
@@ -72,7 +74,12 @@ impl RecipientResolver {
         nickname_tokens: HashMap<String, RecipientClass>,
         class_keywords: HashMap<String, RecipientClass>,
     ) -> Self {
-        Self { callsigns, role_tokens, nickname_tokens, class_keywords }
+        Self {
+            callsigns,
+            role_tokens,
+            nickname_tokens,
+            class_keywords,
+        }
     }
 
     pub fn resolve(&self, token: &str) -> Option<RecipientClass> {
@@ -131,7 +138,9 @@ impl RecipientResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn resolver() -> RecipientResolver { RecipientResolver::new() }
+    fn resolver() -> RecipientResolver {
+        RecipientResolver::new()
+    }
 
     #[test]
     fn texaco_resolves_to_tanker() {
@@ -212,11 +221,17 @@ mod tests {
     }
     #[test]
     fn chief_nickname_resolves_to_ground_crew() {
-        assert_eq!(resolver().resolve("chief"), Some(RecipientClass::GroundCrew));
+        assert_eq!(
+            resolver().resolve("chief"),
+            Some(RecipientClass::GroundCrew)
+        );
     }
     #[test]
     fn sarge_nickname_resolves_to_ground_crew() {
-        assert_eq!(resolver().resolve("sarge"), Some(RecipientClass::GroundCrew));
+        assert_eq!(
+            resolver().resolve("sarge"),
+            Some(RecipientClass::GroundCrew)
+        );
     }
     #[test]
     fn ground_resolves_to_atc() {
@@ -230,11 +245,17 @@ mod tests {
     }
     #[test]
     fn nellis_tower_resolves_via_last_word() {
-        assert_eq!(resolver().resolve("nellis tower"), Some(RecipientClass::ATC));
+        assert_eq!(
+            resolver().resolve("nellis tower"),
+            Some(RecipientClass::ATC)
+        );
     }
     #[test]
     fn batumi_tower_resolves_via_last_word() {
-        assert_eq!(resolver().resolve("batumi tower"), Some(RecipientClass::ATC));
+        assert_eq!(
+            resolver().resolve("batumi tower"),
+            Some(RecipientClass::ATC)
+        );
     }
     #[test]
     fn unknown_token_returns_none() {
@@ -303,13 +324,23 @@ mod tests {
         callsigns.insert("tanker".to_string(), RecipientClass::AWACS); // deliberately wrong class
         let mut class_keywords = HashMap::new();
         class_keywords.insert("tanker".to_string(), RecipientClass::Tanker);
-        let r = RecipientResolver::from_maps(callsigns, HashMap::new(), HashMap::new(), class_keywords);
-        assert_eq!(r.resolve("tanker"), Some(RecipientClass::AWACS), "callsign should take priority");
+        let r =
+            RecipientResolver::from_maps(callsigns, HashMap::new(), HashMap::new(), class_keywords);
+        assert_eq!(
+            r.resolve("tanker"),
+            Some(RecipientClass::AWACS),
+            "callsign should take priority"
+        );
     }
 
     #[test]
     fn from_maps_empty_returns_none() {
-        let r = RecipientResolver::from_maps(HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+        let r = RecipientResolver::from_maps(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
         assert_eq!(r.resolve("anything"), None);
     }
 

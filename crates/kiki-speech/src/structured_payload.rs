@@ -2,8 +2,8 @@ use serde_json::{json, Map, Value};
 
 use crate::callsign::resolve_exact_recipient_callsign;
 use crate::command_parser::StructuredCommand;
-use crate::RecognitionResult;
 use crate::RecipientClass;
+use crate::RecognitionResult;
 use kiki_core::world_model_types::RadioContext;
 
 pub struct StructuredPayloadBuildResult {
@@ -200,7 +200,10 @@ mod tests {
             Some("Arco 1-1")
         );
         assert_eq!(
-            result.payload.get("recipient_suffix").and_then(|v| v.as_str()),
+            result
+                .payload
+                .get("recipient_suffix")
+                .and_then(|v| v.as_str()),
             Some("11")
         );
         assert_eq!(
@@ -246,7 +249,10 @@ mod tests {
         let ctx = empty_radio_ctx();
         let out = build_dispatch_payload(&result, &ctx).expect("dispatch variant must return Some");
         assert!(!out.skip_dispatch);
-        assert!(out.payload.is_none(), "no recipient => empty payload => None");
+        assert!(
+            out.payload.is_none(),
+            "no recipient => empty payload => None"
+        );
     }
 
     #[test]
@@ -325,7 +331,16 @@ mod tests {
 
         let result = build_structured_payload(&ctx, RecipientClass::Flight, &command);
         assert!(!result.recipient_ambiguous);
-        assert_eq!(result.payload.get("recipient").and_then(|v| v.as_str()), Some("Uzi21"));
-        assert_eq!(result.payload.get("recipient_suffix").and_then(|v| v.as_str()), Some("2-1"));
+        assert_eq!(
+            result.payload.get("recipient").and_then(|v| v.as_str()),
+            Some("Uzi21")
+        );
+        assert_eq!(
+            result
+                .payload
+                .get("recipient_suffix")
+                .and_then(|v| v.as_str()),
+            Some("2-1")
+        );
     }
 }

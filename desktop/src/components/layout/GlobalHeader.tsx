@@ -1,6 +1,7 @@
-import React, { useRef } from 'react';
-import { useWorldStore } from '../../stores/worldStore';
-import { useUiStore } from '../../stores/uiStore';
+import type React from "react";
+import { useRef } from "react";
+import { useUiStore } from "../../stores/uiStore";
+import { useWorldStore } from "../../stores/worldStore";
 
 export const GlobalHeader: React.FC = () => {
   const coreState = useWorldStore((s) => s.coreState);
@@ -25,15 +26,39 @@ export const GlobalHeader: React.FC = () => {
   if (vaicomConnected) wasVaicomSeen.current = true;
   if (agentConnected) wasAgentSeen.current = true;
 
-  const corePill = coreConnected ? 'ok' : wasCoreSeen.current ? 'error' : 'waiting';
-  const dcsPill = dcsConnected ? 'ok' : wasDcsSeen.current ? 'error' : 'waiting';
-  const vaicomPill = vaicomConnected ? 'ok' : wasVaicomSeen.current ? 'warning' : 'waiting';
-  const agentPill = agentConnected ? 'ok' : wasAgentSeen.current ? 'error' : 'waiting';
+  const corePill = coreConnected
+    ? "ok"
+    : wasCoreSeen.current
+      ? "error"
+      : "waiting";
+  const dcsPill = dcsConnected
+    ? "ok"
+    : wasDcsSeen.current
+      ? "error"
+      : "waiting";
+  const vaicomPill = vaicomConnected
+    ? "ok"
+    : wasVaicomSeen.current
+      ? "warning"
+      : "waiting";
+  const agentPill = agentConnected
+    ? "ok"
+    : wasAgentSeen.current
+      ? "error"
+      : "waiting";
 
-  const coreLabel = coreConnected ? 'OK' : wasCoreSeen.current ? 'ERR' : '...';
-  const dcsLabel = dcsConnected ? 'OK' : wasDcsSeen.current ? 'ERR' : '...';
-  const vaicomLabel = vaicomConnected ? 'OK' : wasVaicomSeen.current ? 'LOST' : '...';
-  const agentLabel = agentConnected ? 'OK' : wasAgentSeen.current ? 'ERR' : '...';
+  const coreLabel = coreConnected ? "OK" : wasCoreSeen.current ? "ERR" : "...";
+  const dcsLabel = dcsConnected ? "OK" : wasDcsSeen.current ? "ERR" : "...";
+  const vaicomLabel = vaicomConnected
+    ? "OK"
+    : wasVaicomSeen.current
+      ? "LOST"
+      : "...";
+  const agentLabel = agentConnected
+    ? "OK"
+    : wasAgentSeen.current
+      ? "ERR"
+      : "...";
 
   return (
     <>
@@ -44,18 +69,12 @@ export const GlobalHeader: React.FC = () => {
           {appMode === "dev" && <span className="dev-badge">DEV</span>}
         </div>
         <div className="header-status-pills">
-          <div className={`status-pill ${corePill}`}>
-            Core: {coreLabel}
-          </div>
-          <div className={`status-pill ${dcsPill}`}>
-            DCS: {dcsLabel}
-          </div>
+          <div className={`status-pill ${corePill}`}>Core: {coreLabel}</div>
+          <div className={`status-pill ${dcsPill}`}>DCS: {dcsLabel}</div>
           <div className={`status-pill ${vaicomPill}`}>
             VAICOM: {vaicomLabel}
           </div>
-          <div className={`status-pill ${agentPill}`}>
-            Agent: {agentLabel}
-          </div>
+          <div className={`status-pill ${agentPill}`}>Agent: {agentLabel}</div>
         </div>
       </header>
       {reconnecting && (

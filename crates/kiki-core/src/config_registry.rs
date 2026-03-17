@@ -441,17 +441,18 @@ pub fn all_keys() -> &'static [ConfigKey] {
 /// assert!(validate_value("agent.ws-port", "7210").is_ok());
 /// ```
 pub fn validate_value(key: &str, value: &str) -> Result<(), CoreError> {
-    let config_key =
-        find_key(key).ok_or_else(|| CoreError::ConfigUnknownKey(key.to_string()))?;
+    let config_key = find_key(key).ok_or_else(|| CoreError::ConfigUnknownKey(key.to_string()))?;
 
     match config_key.value_type {
         ConfigType::String => Ok(()),
-        ConfigType::Float => f32::from_str(value).map(|_| ()).map_err(|_| {
-            CoreError::ConfigInvalidValue {
-                key: key.to_string(),
-                message: format!("invalid float: {}", value),
-            }
-        }),
+        ConfigType::Float => {
+            f32::from_str(value)
+                .map(|_| ())
+                .map_err(|_| CoreError::ConfigInvalidValue {
+                    key: key.to_string(),
+                    message: format!("invalid float: {}", value),
+                })
+        }
         ConfigType::Bool => match value.to_lowercase().as_str() {
             "true" | "false" => Ok(()),
             _ => Err(CoreError::ConfigInvalidValue {
@@ -459,12 +460,14 @@ pub fn validate_value(key: &str, value: &str) -> Result<(), CoreError> {
                 message: format!("invalid bool: {} (expected 'true' or 'false')", value),
             }),
         },
-        ConfigType::Int => i32::from_str(value).map(|_| ()).map_err(|_| {
-            CoreError::ConfigInvalidValue {
-                key: key.to_string(),
-                message: format!("invalid int: {}", value),
-            }
-        }),
+        ConfigType::Int => {
+            i32::from_str(value)
+                .map(|_| ())
+                .map_err(|_| CoreError::ConfigInvalidValue {
+                    key: key.to_string(),
+                    message: format!("invalid int: {}", value),
+                })
+        }
     }
 }
 
@@ -507,8 +510,7 @@ pub fn resolve_vosk_model_path() -> String {
 }
 
 pub fn mask_secret(key: &str, value: &str) -> Result<String, CoreError> {
-    let config_key =
-        find_key(key).ok_or_else(|| CoreError::ConfigUnknownKey(key.to_string()))?;
+    let config_key = find_key(key).ok_or_else(|| CoreError::ConfigUnknownKey(key.to_string()))?;
 
     if !config_key.secret {
         return Ok(value.to_string());

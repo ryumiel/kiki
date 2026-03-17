@@ -86,7 +86,9 @@ mod tests {
 
     impl CapturingExecutor {
         fn new() -> Self {
-            Self { captured_request: None }
+            Self {
+                captured_request: None,
+            }
         }
     }
 
@@ -119,8 +121,13 @@ mod tests {
             "test-ctx",
             None,
         );
-        let req = executor.captured_request.expect("executor should capture request");
-        assert_eq!(req.version, CONTRACT_VERSION, "version must equal CONTRACT_VERSION");
+        let req = executor
+            .captured_request
+            .expect("executor should capture request");
+        assert_eq!(
+            req.version, CONTRACT_VERSION,
+            "version must equal CONTRACT_VERSION"
+        );
         assert_eq!(req.intent, "TEST.INTENT");
         assert_eq!(req.context_id, "test-ctx");
         assert!(req.payload.is_some());
@@ -140,7 +147,9 @@ mod tests {
             "test-ctx",
             Some("test-trace-id".to_string()),
         );
-        let req = executor.captured_request.expect("executor should capture request");
+        let req = executor
+            .captured_request
+            .expect("executor should capture request");
         assert_eq!(req.trace_id.as_deref(), Some("test-trace-id"));
     }
 
@@ -158,7 +167,9 @@ mod tests {
         );
         assert_eq!(result.intent_id, "COMMS.ATC_INBOUND");
         assert!(result.executed);
-        let req = executor.captured_request.expect("executor should capture request");
+        let req = executor
+            .captured_request
+            .expect("executor should capture request");
         assert!(req.payload.is_none());
     }
 

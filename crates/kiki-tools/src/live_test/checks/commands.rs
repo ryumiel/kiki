@@ -153,9 +153,10 @@ impl CommandCheck {
                 } else {
                     // For blocked, success means we got the expected reason or no response
                     events.is_empty()
-                        || test.expected_reason.as_ref().is_some_and(|reason| {
-                            event_texts.iter().any(|t| t.contains(reason))
-                        })
+                        || test
+                            .expected_reason
+                            .as_ref()
+                            .is_some_and(|reason| event_texts.iter().any(|t| t.contains(reason)))
                 };
 
                 let message = if events.is_empty() {
@@ -189,7 +190,8 @@ impl CommandCheck {
     /// Wait for events on the events port
     fn wait_for_event(&self, recipient: &Option<String>) -> Result<Vec<RadioEvent>, LiveTestError> {
         let addr = format!("0.0.0.0:{}", self.config.events_port);
-        let socket = UdpSocket::bind(&addr).map_err(|e| LiveTestError::udp_bind(addr.clone(), e))?;
+        let socket =
+            UdpSocket::bind(&addr).map_err(|e| LiveTestError::udp_bind(addr.clone(), e))?;
 
         socket
             .set_read_timeout(Some(Duration::from_millis(100)))
@@ -256,13 +258,11 @@ impl CommandCheck {
         use kiki_core::intents::IntentCatalog;
 
         match IntentCatalog::load_default() {
-            Ok(catalog) => {
-                catalog
-                    .find_by_id(intent)
-                    .and_then(|entry| entry.routing_category)
-                    .map(|rc| rc.vaicom_reccat())
-                    .unwrap_or("Other")
-            }
+            Ok(catalog) => catalog
+                .find_by_id(intent)
+                .and_then(|entry| entry.routing_category)
+                .map(|rc| rc.vaicom_reccat())
+                .unwrap_or("Other"),
             Err(_) => "Other",
         }
     }
@@ -285,7 +285,7 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         let intent_dir = cwd.parent().unwrap().join("contracts").join("intents");
         std::env::set_var("INTENT_DEFINITIONS_DIR", &intent_dir);
-        
+
         assert_eq!(
             CommandCheck::intent_to_reccat("COMMS.TANKER_REQUEST_REFUEL"),
             "Tanker"

@@ -16,7 +16,7 @@ const DEFAULT_TIMEOUT_MS = 3000;
  */
 export async function checkCoreConnectivity(
   url: string = DEFAULT_CORE_URL,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<boolean> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
@@ -58,14 +58,14 @@ let coreAvailable: boolean | null = null;
 
 export function skipIfCoreUnavailable(
   url: string = DEFAULT_CORE_URL,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ) {
   const probe = (async () => {
     if (coreAvailable === null) {
       coreAvailable = await checkCoreConnectivity(url, timeoutMs);
       if (!coreAvailable) {
         console.log(
-          `[preflight] Core unavailable at ${url} — skipping dependent tests`
+          `[preflight] Core unavailable at ${url} — skipping dependent tests`,
         );
       }
     }
@@ -83,7 +83,7 @@ export function skipIfXaiUnavailable() {
   const missing = !checkXaiApiKey();
   if (missing) {
     console.log(
-      "[preflight] XAI_API_KEY not set — skipping xAI-dependent tests"
+      "[preflight] XAI_API_KEY not set — skipping xAI-dependent tests",
     );
   }
   return describe.skipIf(missing);
@@ -98,7 +98,7 @@ const DEFAULT_AUDIO_WS_URL = "ws://localhost:8080/audio";
  */
 export async function checkAudioWsConnectivity(
   url: string = DEFAULT_AUDIO_WS_URL,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<boolean> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
@@ -130,13 +130,13 @@ let audioWsAvailable: boolean | null = null;
 
 export function skipIfAudioPipelineUnavailable(
   url: string = DEFAULT_AUDIO_WS_URL,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ) {
   const probe = (async () => {
     const hasKey = checkXaiApiKey();
     if (!hasKey) {
       console.log(
-        "[preflight] XAI_API_KEY not set — skipping audio pipeline tests"
+        "[preflight] XAI_API_KEY not set — skipping audio pipeline tests",
       );
       return true; // skip
     }
@@ -145,7 +145,7 @@ export function skipIfAudioPipelineUnavailable(
       audioWsAvailable = await checkAudioWsConnectivity(url, timeoutMs);
       if (!audioWsAvailable) {
         console.log(
-          `[preflight] Audio WS unavailable at ${url} — skipping audio pipeline tests`
+          `[preflight] Audio WS unavailable at ${url} — skipping audio pipeline tests`,
         );
       }
     }

@@ -13,8 +13,6 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc};
 
-use kiki_core::context::FlightPhase;
-use kiki_core::context_v2::ContextSnapshotV2;
 use crate::subscriptions::{
     DcsBiosDeltaPayload, DeltaEngine, DeltaMeta, SubscriptionError, SubscriptionManager,
     SubscriptionUpdateResult, DELTA_COALESCE_MS,
@@ -23,6 +21,8 @@ use crate::world_model::{
     SourceStatus, SourceStatusMap, WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA,
     SOURCE_VAICOM_EVENTS, SOURCE_VAICOM_STATE,
 };
+use kiki_core::context::FlightPhase;
+use kiki_core::context_v2::ContextSnapshotV2;
 
 pub const TELEMETRY_COALESCE_MS: u64 = 250;
 pub const MAX_SSE_CLIENTS: usize = 8;
@@ -175,7 +175,8 @@ impl StreamBroadcaster {
 
     /// Returns the current number of active SSE clients.
     pub fn client_count(&self) -> usize {
-        self.active_clients.load(std::sync::atomic::Ordering::Relaxed)
+        self.active_clients
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn replay_since(&self, last_event_id: Option<u64>) -> ReplayPlan {
@@ -592,7 +593,8 @@ fn sse_response_internal(
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
     let initial_subscriptions = parse_subscriptions(subscribe.as_deref());
 
-    let registration = broadcaster.try_register_client(requested_client_id, initial_subscriptions)?;
+    let registration =
+        broadcaster.try_register_client(requested_client_id, initial_subscriptions)?;
 
     let StreamClientRegistration { guard, delta_rx } = registration;
 
@@ -899,7 +901,10 @@ mod tests {
         }
 
         let result = broadcaster.try_register_client(None, Vec::new());
-        assert!(matches!(result, Err(StreamRegistrationError::MaxClientsReached)));
+        assert!(matches!(
+            result,
+            Err(StreamRegistrationError::MaxClientsReached)
+        ));
     }
 
     #[tokio::test]
@@ -979,7 +984,9 @@ mod tests {
             epoch: 42,
             last_seen_at: Some(Instant::now()),
         };
-        world_model.sources.insert(SOURCE_DCS_LUA.to_string(), dcs_lua_status);
+        world_model
+            .sources
+            .insert(SOURCE_DCS_LUA.to_string(), dcs_lua_status);
 
         let epoch = source_epoch_from_sources(&world_model.sources);
         assert_eq!(

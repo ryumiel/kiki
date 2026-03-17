@@ -1,8 +1,9 @@
-import React, { useMemo, useEffect, useState, useRef } from "react";
-import { useWorldStore } from "../../stores/worldStore";
-import { useUiStore } from "../../stores/uiStore";
-import { getVrHealth, type VrHealthStatus } from "../../core/vrApi";
+import type React from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as audioApi from "../../core/audioApi";
+import { getVrHealth, type VrHealthStatus } from "../../core/vrApi";
+import { useUiStore } from "../../stores/uiStore";
+import { useWorldStore } from "../../stores/worldStore";
 
 interface CheckItem {
   label: string;
@@ -17,7 +18,8 @@ const RMS_BAR_WIDTH = 80; // px
 
 function AudioLevelBar({ rms }: { rms: number }) {
   const pct = Math.min(100, Math.round(rms * 100));
-  const color = pct === 0 ? "var(--error)" : pct < 20 ? "var(--warning)" : "var(--success)";
+  const color =
+    pct === 0 ? "var(--error)" : pct < 20 ? "var(--warning)" : "var(--success)";
   return (
     <span
       className="launch-readiness-rms-bar-wrap"
@@ -26,7 +28,10 @@ function AudioLevelBar({ rms }: { rms: number }) {
     >
       <span
         className="launch-readiness-rms-bar"
-        style={{ width: `${(pct / 100) * RMS_BAR_WIDTH}px`, backgroundColor: color }}
+        style={{
+          width: `${(pct / 100) * RMS_BAR_WIDTH}px`,
+          backgroundColor: color,
+        }}
       />
     </span>
   );
@@ -84,7 +89,11 @@ export const LaunchReadinessView: React.FC = () => {
       }
       micTimerRef.current = setTimeout(async () => {
         if (!wasRunning) {
-          try { await audioApi.stopAudioCapture(); } catch { /* ignore */ }
+          try {
+            await audioApi.stopAudioCapture();
+          } catch {
+            /* ignore */
+          }
         }
         setMicTesting(false);
       }, 3000);
@@ -163,7 +172,9 @@ export const LaunchReadinessView: React.FC = () => {
     items.push({
       label: "PTT Bindings",
       ok: hasAnyBinding,
-      detail: hasAnyBinding ? "At least one slot bound" : "No PTT bindings configured",
+      detail: hasAnyBinding
+        ? "At least one slot bound"
+        : "No PTT bindings configured",
       onClick: () => navigateToSettings("ptt"),
     });
 
@@ -172,7 +183,9 @@ export const LaunchReadinessView: React.FC = () => {
     items.push({
       label: "Audio Drops",
       ok: dropsOk,
-      detail: dropsOk ? "No drops" : `${audioHealth?.dropped_drain_chunks} chunk(s) dropped`,
+      detail: dropsOk
+        ? "No drops"
+        : `${audioHealth?.dropped_drain_chunks} chunk(s) dropped`,
     });
 
     // Process health
@@ -209,7 +222,14 @@ export const LaunchReadinessView: React.FC = () => {
     }
 
     return items;
-  }, [coreState, coreConnected, processStatus, pttState, audioHealth, vrHealth]);
+  }, [
+    coreState,
+    coreConnected,
+    processStatus,
+    pttState,
+    audioHealth,
+    vrHealth,
+  ]);
 
   const loading = coreState === null && !coreConnected && audioHealth === null;
   const allOk = checks.length > 0 && checks.every((c) => c.ok);
@@ -219,7 +239,9 @@ export const LaunchReadinessView: React.FC = () => {
     <div className="launch-readiness-view">
       {/* Summary banner */}
       <div className="launch-readiness-banner">
-        <div className={`launch-readiness-status ${allOk ? "ok" : loading ? "loading" : "error"}`}>
+        <div
+          className={`launch-readiness-status ${allOk ? "ok" : loading ? "loading" : "error"}`}
+        >
           {loading
             ? "Waiting for data..."
             : allOk
@@ -232,14 +254,20 @@ export const LaunchReadinessView: React.FC = () => {
             className="launch-readiness-go-fly-btn"
             onClick={async () => {
               try {
-                const { getCurrentWindow } = await import("@tauri-apps/api/window");
+                const { getCurrentWindow } = await import(
+                  "@tauri-apps/api/window"
+                );
                 await getCurrentWindow().hide();
               } catch {
                 // Fallback: minimize
                 try {
-                  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+                  const { getCurrentWindow } = await import(
+                    "@tauri-apps/api/window"
+                  );
                   await getCurrentWindow().minimize();
-                } catch { /* ignore */ }
+                } catch {
+                  /* ignore */
+                }
               }
             }}
           >
@@ -258,7 +286,9 @@ export const LaunchReadinessView: React.FC = () => {
           {micTesting ? "Recording... (3s)" : "Test Mic"}
         </button>
         {micTesting && (
-          <span className="launch-readiness-mic-indicator">Listening for audio signal...</span>
+          <span className="launch-readiness-mic-indicator">
+            Listening for audio signal...
+          </span>
         )}
       </div>
 
@@ -274,14 +304,29 @@ export const LaunchReadinessView: React.FC = () => {
               onClick={check.onClick}
               role={check.onClick ? "button" : undefined}
               tabIndex={check.onClick ? 0 : undefined}
-              onKeyDown={check.onClick ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); check.onClick!(); } } : undefined}
-              title={check.onClick ? "Click to navigate to settings" : undefined}
+              onKeyDown={
+                check.onClick
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        check.onClick!();
+                      }
+                    }
+                  : undefined
+              }
+              title={
+                check.onClick ? "Click to navigate to settings" : undefined
+              }
             >
-              <span className={`launch-readiness-indicator ${check.ok ? "ok" : "error"}`}>
+              <span
+                className={`launch-readiness-indicator ${check.ok ? "ok" : "error"}`}
+              >
                 {check.ok ? "\u2714" : "\u2716"}
               </span>
               <span className="launch-readiness-label">{check.label}</span>
-              <span className={`launch-readiness-detail ${check.ok ? "" : "error"}`}>
+              <span
+                className={`launch-readiness-detail ${check.ok ? "" : "error"}`}
+              >
                 {check.detail}
               </span>
               {check.extra}

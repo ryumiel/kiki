@@ -24,7 +24,16 @@
       "required": ["algo", "value"]
     }
   },
-  "required": ["version", "aircraft", "seq", "snapshotSeq", "epoch", "observedAt", "ops", "checksum"],
+  "required": [
+    "version",
+    "aircraft",
+    "seq",
+    "snapshotSeq",
+    "epoch",
+    "observedAt",
+    "ops",
+    "checksum"
+  ],
   "$defs": {
     "op": {
       "oneOf": [

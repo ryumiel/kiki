@@ -77,7 +77,10 @@ async fn no_duplicate_begin_under_coalesced_events() {
                 && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
         })
         .count();
-    assert!(begin_count <= 2, "expected at most 2 begins, got {begin_count}");
+    assert!(
+        begin_count <= 2,
+        "expected at most 2 begins, got {begin_count}"
+    );
     assert!(
         begin_count >= end_count,
         "begin_count ({begin_count}) must be >= end_count ({end_count})"
@@ -99,7 +102,10 @@ async fn timeout_before_release_ordering() {
         .expect("session should start");
 
     let transition = session::try_mark_timeout(&terminal_state);
-    assert!(matches!(transition, session::TimeoutTransitionOutcome::MarkedTimedOut));
+    assert!(matches!(
+        transition,
+        session::TimeoutTransitionOutcome::MarkedTimedOut
+    ));
 
     release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
 
@@ -114,7 +120,10 @@ async fn timeout_before_release_ordering() {
         .collect();
     assert_eq!(end_events.len(), 1);
     assert_eq!(
-        end_events[0].1.get("timedOut").and_then(|value| value.as_bool()),
+        end_events[0]
+            .1
+            .get("timedOut")
+            .and_then(|value| value.as_bool()),
         Some(true)
     );
 }
@@ -152,7 +161,10 @@ async fn release_before_timeout_ordering() {
         .collect();
     assert_eq!(end_events.len(), 1);
     assert_eq!(
-        end_events[0].1.get("timedOut").and_then(|value| value.as_bool()),
+        end_events[0]
+            .1
+            .get("timedOut")
+            .and_then(|value| value.as_bool()),
         Some(false)
     );
 }
@@ -203,8 +215,7 @@ async fn blocked_dispatch_emits_tool_blocked() {
     let blocked_events: Vec<_> = events
         .iter()
         .filter(|(ch, payload)| {
-            ch == "ux-event"
-                && payload.get("kind").and_then(|v| v.as_str()) == Some("tool_blocked")
+            ch == "ux-event" && payload.get("kind").and_then(|v| v.as_str()) == Some("tool_blocked")
         })
         .collect();
     assert!(!blocked_events.is_empty());

@@ -3,7 +3,8 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-const F14_CATALOG_JSON: &str = include_str!("../../../../contracts/aircraft/f-14/dcs-bios-catalog.json");
+const F14_CATALOG_JSON: &str =
+    include_str!("../../../../contracts/aircraft/f-14/dcs-bios-catalog.json");
 
 const REQUIRED_CONTROL_IDS: [&str; 53] = [
     "PLT_AIRSPEED_NEEDLE",

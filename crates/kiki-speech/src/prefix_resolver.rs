@@ -119,8 +119,7 @@ pub(super) fn build_recipient_prefixes(
     // "shell"/"texaco"/"tanker".
     for class in classes_to_resolve {
         let has_surviving_prefix = grammar_prefixes.iter().any(|token| {
-            resolve_prefix_class(token, prefix_class_map, resolver)
-                .is_some_and(|cls| cls == *class)
+            resolve_prefix_class(token, prefix_class_map, resolver).is_some_and(|cls| cls == *class)
         });
         if !has_surviving_prefix {
             grammar_prefixes.extend(resolver.tokens_for_class(*class));
@@ -237,8 +236,11 @@ mod tests {
         // Both map to AWACS but the single-word "magic" key must be retained.
         assert_eq!(map.get("magic"), Some(&RecipientClass::AWACS));
         // The full multi-word form is also present.
-        assert!(map.contains_key("magic one one") || map.contains_key("magic 1 1")
-            || map.contains_key("magic"));
+        assert!(
+            map.contains_key("magic one one")
+                || map.contains_key("magic 1 1")
+                || map.contains_key("magic")
+        );
     }
 
     // ── resolve_prefix_class ────────────────────────────────────────────
@@ -408,9 +410,7 @@ mod tests {
     #[test]
     fn prefix_class_map_case_insensitive_via_normalize() {
         // normalize_callsign lowercases, so case differences collapse.
-        let recipients = vec![
-            ("OVERLORD".to_string(), "AWACS".to_string()),
-        ];
+        let recipients = vec![("OVERLORD".to_string(), "AWACS".to_string())];
         let map = build_prefix_class_map(&recipients);
         assert_eq!(map.get("overlord"), Some(&RecipientClass::AWACS));
         // Uppercase key should NOT exist.

@@ -1,4 +1,4 @@
-import { IntentDefinition } from "../data/intent-definitions";
+import type { IntentDefinition } from "../data/intent-definitions";
 
 export type SlotValues = Record<string, string>;
 
@@ -47,7 +47,10 @@ const extractCommand = (normalized: string): string | null => {
   return null;
 };
 
-export const extractSlots = (transcript: string, definition: IntentDefinition): SlotValues => {
+export const extractSlots = (
+  transcript: string,
+  definition: IntentDefinition,
+): SlotValues => {
   const normalized = transcript.toLowerCase();
   const slots: SlotValues = {};
 
@@ -70,7 +73,11 @@ export const extractSlots = (transcript: string, definition: IntentDefinition): 
     slots.atc_unit_name = "Tower";
   }
 
-  if (normalized.includes("carrier") || normalized.includes("mother") || normalized.includes("marshal")) {
+  if (
+    normalized.includes("carrier") ||
+    normalized.includes("mother") ||
+    normalized.includes("marshal")
+  ) {
     slots.carrier_name = normalized.includes("marshal") ? "Marshal" : "Carrier";
   }
 
@@ -105,5 +112,7 @@ export const extractSlots = (transcript: string, definition: IntentDefinition): 
     ...definition.slots.optional,
   ]);
 
-  return Object.fromEntries(Object.entries(slots).filter(([key]) => allowed.has(key)));
+  return Object.fromEntries(
+    Object.entries(slots).filter(([key]) => allowed.has(key)),
+  );
 };

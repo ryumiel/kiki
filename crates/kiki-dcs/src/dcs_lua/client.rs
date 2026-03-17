@@ -67,8 +67,8 @@ impl DcsLuaClient {
             return Err(DcsError::CommandSendFailed);
         }
 
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), response_rx.recv())
-            .await;
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(5), response_rx.recv()).await;
 
         // Always clean up the pending entry, regardless of success or failure.
         {

@@ -3,7 +3,7 @@ use crate::ux_events::{AudioBackpressurePayload, RecognitionPartialPayload, UxEv
 
 use super::super::feedback_event::PttFeedbackEvent;
 
-use kiki_core::contracts::{CONTRACT_VERSION, OverlayPayload, OverlaySeverity};
+use kiki_core::contracts::{OverlayPayload, OverlaySeverity, CONTRACT_VERSION};
 use kiki_speech::actor::{SessionTerminalCause, SpeechHandle};
 
 use parking_lot::Mutex;
@@ -13,8 +13,8 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 use super::feedback::emit_timeout_feedback;
-use super::session::{try_mark_timeout, TimeoutTransitionOutcome};
 use super::session::PttSessionTerminalState;
+use super::session::{try_mark_timeout, TimeoutTransitionOutcome};
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,10 @@ pub(crate) fn spawn_partials_task(
             if let Some(text) = text_opt {
                 let payload: RecognitionPartialPayload =
                     RecognitionPartialPayload::new(session_id.clone(), text.clone());
-                event_sink.emit_ux_event("recognition-partial", serde_json::to_value(&payload).unwrap());
+                event_sink.emit_ux_event(
+                    "recognition-partial",
+                    serde_json::to_value(&payload).unwrap(),
+                );
                 let _ = overlay_tx.send(OverlayPayload::Subtitle {
                     version: CONTRACT_VERSION.to_string(),
                     text: format!("[Recognizing] {}", text),
@@ -91,7 +94,9 @@ pub(crate) fn spawn_timeout_feedback_task(
             let Some(event) = event_opt else {
                 continue;
             };
-            if event.session_id != session_id || event.terminal_cause != SessionTerminalCause::Timeout {
+            if event.session_id != session_id
+                || event.terminal_cause != SessionTerminalCause::Timeout
+            {
                 continue;
             }
 
@@ -257,8 +262,8 @@ async fn run_backpressure_monitor_with_signals(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::test_support::{as_ux_sink, make_test_context, MockAudioSource};
+    use super::*;
     use crate::ux_events::CollectingEventSink;
     use parking_lot::Mutex as ParkingMutex;
     use std::sync::atomic::Ordering;
@@ -385,7 +390,10 @@ mod tests {
 
         ctx.speech_handle.shutdown().await;
         let completed = tokio::time::timeout(Duration::from_secs(1), timeout_task).await;
-        assert!(completed.is_ok(), "timeout task should complete when channel closes");
+        assert!(
+            completed.is_ok(),
+            "timeout task should complete when channel closes"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

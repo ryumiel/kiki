@@ -5,45 +5,29 @@
     {
       "id": "COMMS.AWACS_DECLARE",
       "description": "Request bogey dope or declare",
-      "phrases": [
-        "declare",
-        "declare contact"
-      ],
+      "phrases": ["declare", "declare contact"],
       "vaicom_slug": "wMsgLeaderDeclareBogey",
       "vaicom_message_key": "wMsgLeaderDeclareBogey",
       "vaicom_message_id": 4121,
-      "key_sequence": [
-        8,
-        2,
-        1
-      ],
+      "key_sequence": [8, 2, 1],
       "cooldown_seconds": 15,
       "recipient_type": "awacs"
     },
     {
       "id": "COMMS.AWACS_PICTURE",
       "description": "Request tactical picture",
-      "phrases": [
-        "request picture"
-      ],
+      "phrases": ["request picture"],
       "vaicom_slug": "wMsgLeaderRequestPicture",
       "vaicom_message_key": "wMsgLeaderRequestPicture",
       "vaicom_message_id": 4122,
-      "key_sequence": [
-        8,
-        2,
-        2
-      ],
+      "key_sequence": [8, 2, 2],
       "cooldown_seconds": 20,
       "recipient_type": "awacs"
     },
     {
       "id": "COMMS.AWACS_REQUEST_PICTURE",
       "description": "Request picture",
-      "phrases": [
-        "picture",
-        "say picture"
-      ],
+      "phrases": ["picture", "say picture"],
       "vaicom_slug": "wMsgLeaderPicture",
       "vaicom_message_key": "wMsgLeaderPicture",
       "vaicom_message_id": 4122
@@ -75,9 +59,7 @@
     {
       "id": "COMMS.AWACS_VECTOR_TO_BULLSEYE",
       "description": "Vector to bullseye",
-      "phrases": [
-        "request vector to bullseye"
-      ],
+      "phrases": ["request vector to bullseye"],
       "vaicom_slug": "wMsgLeaderVectorToBullseye",
       "vaicom_message_key": "wMsgLeaderVectorToBullseye",
       "vaicom_message_id": 4117

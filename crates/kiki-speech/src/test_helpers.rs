@@ -27,7 +27,6 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use kiki_core::intents::catalog::IntentCatalog;
 use crate::actor::SpeechHandle;
 use crate::grammar::GrammarManager;
 use crate::orchestrator::RecognitionOrchestrator;
@@ -36,6 +35,7 @@ use crate::{
     AudioChunk, BackendHealthStatus, FallbackRequest, RecognitionOutcome, RecognizerBackend,
     SessionConfig, SessionHandle, SpeechError,
 };
+use kiki_core::intents::catalog::IntentCatalog;
 
 /// Build and block on a one-shot tokio current-thread runtime.
 pub fn run_async<F>(future: F) -> F::Output
@@ -327,7 +327,10 @@ impl RecognizerBackend for SlowBackend {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+    async fn end_session(
+        &self,
+        _session: SessionHandle,
+    ) -> Result<RecognitionOutcome, SpeechError> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: String::new(),
         })
@@ -379,7 +382,10 @@ impl RecognizerBackend for CapturingBackend {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+    async fn end_session(
+        &self,
+        _session: SessionHandle,
+    ) -> Result<RecognitionOutcome, SpeechError> {
         Ok(RecognitionOutcome::Unknown {
             raw_text: String::new(),
         })
@@ -427,7 +433,10 @@ impl RecognizerBackend for ConfigurableBackend {
         Ok(String::new())
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+    async fn end_session(
+        &self,
+        _session: SessionHandle,
+    ) -> Result<RecognitionOutcome, SpeechError> {
         Ok(self.outcome.clone())
     }
 }
@@ -473,7 +482,10 @@ impl RecognizerBackend for FailingHealthBackend {
         Err(SpeechError::WorkerOffline)
     }
 
-    async fn end_session(&self, _session: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+    async fn end_session(
+        &self,
+        _session: SessionHandle,
+    ) -> Result<RecognitionOutcome, SpeechError> {
         Err(SpeechError::WorkerOffline)
     }
 

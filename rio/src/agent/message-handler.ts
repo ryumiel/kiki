@@ -13,7 +13,9 @@ export interface MessageDisplayConfig {
   priority: "normal" | "high" | "critical";
 }
 
-export function getMessageDisplayConfig(message: InterceptedMessage): MessageDisplayConfig {
+export function getMessageDisplayConfig(
+  message: InterceptedMessage,
+): MessageDisplayConfig {
   const textLength = message.text.length;
 
   if (isCriticalMessage(message)) {
@@ -32,7 +34,14 @@ export function getMessageDisplayConfig(message: InterceptedMessage): MessageDis
 }
 
 function isCriticalMessage(message: InterceptedMessage): boolean {
-  const criticalPatterns = [/wave off/i, /bolter/i, /eject/i, /emergency/i, /mayday/i, /bingo/i];
+  const criticalPatterns = [
+    /wave off/i,
+    /bolter/i,
+    /eject/i,
+    /emergency/i,
+    /mayday/i,
+    /bingo/i,
+  ];
 
   return criticalPatterns.some((pattern) => pattern.test(message.text));
 }

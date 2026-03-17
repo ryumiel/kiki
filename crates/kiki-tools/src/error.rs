@@ -296,19 +296,14 @@ pub enum CliError {
     #[error("failed to parse integer value '{value}' for {key}")]
     InvalidIntValue { key: String, value: String },
     #[error("Recipient '{name}' not found. Did you mean: {suggestions}?")]
-    RecipientNotFound {
-        name: String,
-        suggestions: String,
-    },
+    RecipientNotFound { name: String, suggestions: String },
     #[error("Intent {intent_id} has no routing_category")]
     IntentMissingRoutingCategory { intent_id: String },
     #[error("Failed to find VAICOM mapping for {intent_id}")]
     VaicomMappingNotFound { intent_id: String },
     #[error("No theatre information available in VAICOM state. Is DCS running?")]
     MissingTheatreInfo,
-    #[error(
-        "No terrain presets available for theatre '{theatre}'. Supported: Sinai, Kola"
-    )]
+    #[error("No terrain presets available for theatre '{theatre}'. Supported: Sinai, Kola")]
     UnsupportedTheatre { theatre: String },
     #[error("{message}")]
     InvalidArgument { message: String },

@@ -1,11 +1,11 @@
-import { create } from "zustand";
 import { getVersion } from "@tauri-apps/api/app";
+import { create } from "zustand";
+import type { ViewTab } from "../components/layout/Sidebar";
+import type { AudioDevice } from "../core/audioApi";
 import * as audioApi from "../core/audioApi";
 import * as processApi from "../core/processApi";
-import * as pttApi from "../core/pttApi";
-import type { AudioDevice } from "../core/audioApi";
 import type { PttTxSlot } from "../core/pttApi";
-import type { ViewTab } from "../components/layout/Sidebar";
+import * as pttApi from "../core/pttApi";
 import { showToast } from "./toastStore";
 
 export interface UiState {

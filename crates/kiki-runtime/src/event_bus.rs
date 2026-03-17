@@ -57,8 +57,7 @@ mod tests {
 
         // UnifiedStateResponse is Serialize-only — build via the public constructor.
         let wm = kiki_api::world_model::WorldModel::default();
-        let unified =
-            kiki_api::build_unified_state_typed(&wm, false, None);
+        let unified = kiki_api::build_unified_state_typed(&wm, false, None);
         bus.on_event(RuntimeEvent::WorldModelChanged(&unified));
 
         let statuses: Vec<ProcessStatus> = vec![];

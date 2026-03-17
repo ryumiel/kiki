@@ -1,12 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
 import { randomUUID } from "crypto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  CONTRACT_VERSION,
-  ToolRequest,
-  ToolResponse,
-  Intent,
   BLOCKED_REASONS,
   COMMS_INTENTS,
+  CONTRACT_VERSION,
+  Intent,
+  type ToolRequest,
+  type ToolResponse,
 } from "../contracts/index";
 
 type AgentEnvelope =
@@ -14,13 +14,20 @@ type AgentEnvelope =
   | { type: "tool_request"; payload: ToolRequest }
   | { type: "tool_response"; payload: ToolResponse }
   | { type: "transcript"; text: string; speaker?: string; is_final?: boolean }
-  | { type: "audio_response"; audio: string; sample_rate: number; is_final: boolean; trace_id?: string }
+  | {
+      type: "audio_response";
+      audio: string;
+      sample_rate: number;
+      is_final: boolean;
+      trace_id?: string;
+    }
   | { type: "agent_status"; state: string }
   | { type: "health"; timestamp: string }
   | { type: "health_ack"; timestamp: string };
 
 const parseEnvelope = (json: string): AgentEnvelope => JSON.parse(json);
-const serializeEnvelope = (envelope: AgentEnvelope): string => JSON.stringify(envelope);
+const serializeEnvelope = (envelope: AgentEnvelope): string =>
+  JSON.stringify(envelope);
 
 describe("IPC Protocol", () => {
   describe("envelope serialization", () => {
@@ -415,9 +422,11 @@ describe("Agent WS handler malformed messages", () => {
     expect(socket.send).toHaveBeenCalledTimes(1);
 
     // Send malformed data — should not throw
-    expect(() => messageHandlers.message?.(Buffer.from("not json"))).not.toThrow();
+    expect(() =>
+      messageHandlers.message?.(Buffer.from("not json")),
+    ).not.toThrow();
     expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining("Failed to parse incoming message")
+      expect.stringContaining("Failed to parse incoming message"),
     );
 
     warnSpy.mockRestore();
@@ -444,8 +453,12 @@ describe("Agent WS handler malformed messages", () => {
     mockServerState.connectionHandler?.(socket);
 
     // Valid JSON but no type field
-    expect(() => messageHandlers.message?.(Buffer.from('{"foo":"bar"}'))).not.toThrow();
+    expect(() =>
+      messageHandlers.message?.(Buffer.from('{"foo":"bar"}')),
+    ).not.toThrow();
     // Array — valid JSON but not an envelope
-    expect(() => messageHandlers.message?.(Buffer.from("[1,2,3]"))).not.toThrow();
+    expect(() =>
+      messageHandlers.message?.(Buffer.from("[1,2,3]")),
+    ).not.toThrow();
   });
 });

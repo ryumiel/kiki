@@ -1,19 +1,23 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Mock Tauri APIs before importing the store
-const eventHandlers: Record<string, ((event: { payload: unknown }) => void)[]> = {};
+const eventHandlers: Record<string, ((event: { payload: unknown }) => void)[]> =
+  {};
 
 vi.mock("@tauri-apps/api/event", () => {
   return {
-    listen: vi.fn((eventName: string, handler: (e: { payload: unknown }) => void) => {
-      if (!eventHandlers[eventName]) {
-        eventHandlers[eventName] = [];
-      }
-      eventHandlers[eventName].push(handler);
-      return Promise.resolve(() => {
-        eventHandlers[eventName] = eventHandlers[eventName]?.filter((h) => h !== handler) ?? [];
-      });
-    }),
+    listen: vi.fn(
+      (eventName: string, handler: (e: { payload: unknown }) => void) => {
+        if (!eventHandlers[eventName]) {
+          eventHandlers[eventName] = [];
+        }
+        eventHandlers[eventName].push(handler);
+        return Promise.resolve(() => {
+          eventHandlers[eventName] =
+            eventHandlers[eventName]?.filter((h) => h !== handler) ?? [];
+        });
+      },
+    ),
   };
 });
 
@@ -71,7 +75,9 @@ function makeUnifiedState(revision = 1) {
 
 /** Create a promise that will never resolve unless aborted — used to pause reconnect loop. */
 function makeNeverResolving(): Promise<never> {
-  return new Promise(() => { /* intentionally never resolves */ });
+  return new Promise(() => {
+    /* intentionally never resolves */
+  });
 }
 
 describe("worldStore — heartbeat and reconnection", () => {
@@ -188,9 +194,9 @@ describe("worldStore — heartbeat and reconnection", () => {
   it("successful reconnection clears state and shows toast", async () => {
     // Initial fetch ok; reconnect: first attempt fails (causes delay), second succeeds
     mockedGetState
-      .mockResolvedValueOnce(makeUnifiedState(1))  // initial
-      .mockRejectedValueOnce(new Error("down"))    // reconnect attempt 1
-      .mockResolvedValue(makeUnifiedState(2));      // reconnect attempt 2+
+      .mockResolvedValueOnce(makeUnifiedState(1)) // initial
+      .mockRejectedValueOnce(new Error("down")) // reconnect attempt 1
+      .mockResolvedValue(makeUnifiedState(2)); // reconnect attempt 2+
 
     const cleanupFn = await useWorldStore.getState().initialize();
     cleanup = cleanupFn;
@@ -210,14 +216,17 @@ describe("worldStore — heartbeat and reconnection", () => {
 
     expect(useWorldStore.getState().reconnecting).toBe(false);
     expect(useWorldStore.getState().coreConnected).toBe(true);
-    expect(mockedShowToast).toHaveBeenCalledWith("success", "Connection restored");
+    expect(mockedShowToast).toHaveBeenCalledWith(
+      "success",
+      "Connection restored",
+    );
   });
 
   it("reconnectAttempt increments on each failed retry", async () => {
     mockedGetState
-      .mockResolvedValueOnce(makeUnifiedState(1))  // initial
-      .mockRejectedValueOnce(new Error("down"))    // attempt 1 fails
-      .mockReturnValue(makeNeverResolving());       // attempt 2 hangs
+      .mockResolvedValueOnce(makeUnifiedState(1)) // initial
+      .mockRejectedValueOnce(new Error("down")) // attempt 1 fails
+      .mockReturnValue(makeNeverResolving()); // attempt 2 hangs
 
     const cleanupFn = await useWorldStore.getState().initialize();
     cleanup = cleanupFn;

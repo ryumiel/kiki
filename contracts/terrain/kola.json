@@ -2,308 +2,196 @@
   {
     "radio_id": "airfield4_0",
     "callsign": "BAS100",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 257100000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield26_0",
     "callsign": "Enontekio",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 119700000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "EFIV_Ivalo1",
     "callsign": "Ivalo",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118000000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield18_0",
     "callsign": "Ivalo",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118000000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "EFKE_Kemi_Tornio1",
     "callsign": "Kemi",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield3_0",
     "callsign": "KemiTornio",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 119400000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield16_0",
     "callsign": "Kuusamo",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118650000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield22_0",
     "callsign": "Kittila",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118950000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield2_0",
     "callsign": "Rovaniemi",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118700000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield27_0",
     "callsign": "Sodankyla",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 123400000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield20_0",
     "callsign": "Andoya",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118200000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield24_0",
     "callsign": "Alta",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 120400000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield7_0",
     "callsign": "Bodo",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield21_0",
     "callsign": "Bardufoss",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118100000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield25_0",
     "callsign": "Evenes",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118000000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield14_0",
     "callsign": "Kirkenes",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 120350000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield1_0",
     "callsign": "Lakselv",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 118050000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield11_0",
     "callsign": "Jokkmokk",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 123300000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield5_0",
     "callsign": "Kiruna",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 130150000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield15_0",
     "callsign": "Kallax",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 128200000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield17_0",
     "callsign": "Vidsel",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 119200000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield13_0",
     "callsign": "Kalixfors",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 301100000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield19_0",
     "callsign": "alakourtti",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield8_0",
     "callsign": "Severomorsk-1",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 127800000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield12_0",
     "callsign": "Murmansk",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 127300000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield10_0",
     "callsign": "",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": null,
     "modulation": null
   },
   {
     "radio_id": "airfield9_0",
     "callsign": "Olenya",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 131400000.0,
     "modulation": "AM"
   },
   {
     "radio_id": "airfield6_0",
     "callsign": "Severomorsk-3",
-    "roles": [
-      "ground",
-      "tower",
-      "approach"
-    ],
+    "roles": ["ground", "tower", "approach"],
     "frequency_hz": 124300000.0,
     "modulation": "AM"
   }

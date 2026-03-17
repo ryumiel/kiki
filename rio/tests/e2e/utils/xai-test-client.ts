@@ -90,7 +90,7 @@ export class XaiTestClient {
    */
   async sendTextAndWaitForFunctionCall(
     text: string,
-    timeoutMs: number = DEFAULT_TIMEOUT_MS
+    timeoutMs: number = DEFAULT_TIMEOUT_MS,
   ): Promise<FunctionCallResult> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new Error("WebSocket not connected");
@@ -199,7 +199,10 @@ export class XaiTestClient {
     });
   }
 
-  private handleMessage(data: string, onSessionReady?: (value: void) => void): void {
+  private handleMessage(
+    data: string,
+    onSessionReady?: (value: void) => void,
+  ): void {
     let event: Record<string, unknown>;
     try {
       event = JSON.parse(data);
@@ -220,7 +223,10 @@ export class XaiTestClient {
         if (pending) {
           this.pendingFunctionCall = null;
           try {
-            const args = JSON.parse(event.arguments as string) as Record<string, unknown>;
+            const args = JSON.parse(event.arguments as string) as Record<
+              string,
+              unknown
+            >;
             clearTimeout(pending.timeout);
             pending.resolve({
               name: event.name as string,
@@ -230,7 +236,7 @@ export class XaiTestClient {
           } catch (err) {
             clearTimeout(pending.timeout);
             pending.reject(
-              new Error(`Failed to parse function_call args: ${err}`)
+              new Error(`Failed to parse function_call args: ${err}`),
             );
           }
         }
@@ -241,7 +247,7 @@ export class XaiTestClient {
         if (this.pendingFunctionCall) {
           clearTimeout(this.pendingFunctionCall.timeout);
           this.pendingFunctionCall.reject(
-            new Error("xAI returned text instead of function_call")
+            new Error("xAI returned text instead of function_call"),
           );
           this.pendingFunctionCall = null;
         }
@@ -251,7 +257,7 @@ export class XaiTestClient {
         if (this.pendingFunctionCall) {
           clearTimeout(this.pendingFunctionCall.timeout);
           this.pendingFunctionCall.reject(
-            new Error(`xAI error: ${JSON.stringify(event.error)}`)
+            new Error(`xAI error: ${JSON.stringify(event.error)}`),
           );
           this.pendingFunctionCall = null;
         }

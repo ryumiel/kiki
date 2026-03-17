@@ -1,7 +1,7 @@
 import { readFileSync } from "fs";
 import path from "path";
 
-import { Intent } from "../contracts/index";
+import type { Intent } from "../contracts/index";
 
 type SlotDefinitions = {
   required: string[];

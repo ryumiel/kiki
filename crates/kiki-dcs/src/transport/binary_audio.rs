@@ -258,12 +258,14 @@ mod tests {
     #[test]
     fn test_msg_type_audio_capture_is_dispatch_safe() {
         // Use const block as clippy::assertions_on_constants requires for compile-time values.
-        const { assert!(
-            MSG_TYPE_AUDIO_CAPTURE != 0x7B && MSG_TYPE_AUDIO_CAPTURE != 0x5B,
-            "MSG_TYPE_AUDIO_CAPTURE must not equal 0x7B or 0x5B \
+        const {
+            assert!(
+                MSG_TYPE_AUDIO_CAPTURE != 0x7B && MSG_TYPE_AUDIO_CAPTURE != 0x5B,
+                "MSG_TYPE_AUDIO_CAPTURE must not equal 0x7B or 0x5B \
              the TS receiver uses isJsonBuffer() which checks the first byte against these values \
              and would silently misroute binary frames to the JSON parser"
-        ) };
+            )
+        };
     }
 
     fn fixtures_dir() -> String {
@@ -273,12 +275,12 @@ mod tests {
     #[test]
     fn test_fixture_data_frame_4samples_matches_committed() {
         let path = format!("{}/data-frame-4samples.bin", fixtures_dir());
-        let committed = std::fs::read(&path)
-            .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+        let committed =
+            std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
 
         // Decode the committed bytes
-        let frame = decode(&committed)
-            .unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
+        let frame =
+            decode(&committed).unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
 
         assert_eq!(frame.msg_type, MSG_TYPE_AUDIO_CAPTURE, "msgType mismatch");
         assert_eq!(frame.sample_rate, 24000, "sampleRate mismatch");
@@ -291,7 +293,11 @@ mod tests {
             .chunks_exact(2)
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect();
-        assert_eq!(samples, vec![i16::MIN, 0, i16::MAX, 42], "sample values mismatch");
+        assert_eq!(
+            samples,
+            vec![i16::MIN, 0, i16::MAX, 42],
+            "sample values mismatch"
+        );
 
         // Re-encode and assert byte-for-byte equality with committed fixture
         let reencoded = encode(&frame);
@@ -304,11 +310,11 @@ mod tests {
     #[test]
     fn test_fixture_data_frame_empty_matches_committed() {
         let path = format!("{}/data-frame-empty.bin", fixtures_dir());
-        let committed = std::fs::read(&path)
-            .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+        let committed =
+            std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
 
-        let frame = decode(&committed)
-            .unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
+        let frame =
+            decode(&committed).unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
 
         assert_eq!(frame.msg_type, MSG_TYPE_AUDIO_CAPTURE, "msgType mismatch");
         assert_eq!(frame.sample_rate, 24000, "sampleRate mismatch");
@@ -325,11 +331,11 @@ mod tests {
     #[test]
     fn test_fixture_sentinel_frame_matches_committed() {
         let path = format!("{}/sentinel-frame.bin", fixtures_dir());
-        let committed = std::fs::read(&path)
-            .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+        let committed =
+            std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
 
-        let frame = decode(&committed)
-            .unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
+        let frame =
+            decode(&committed).unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
 
         assert_eq!(frame.msg_type, MSG_TYPE_AUDIO_CAPTURE, "msgType mismatch");
         assert_eq!(frame.sample_rate, 24000, "sampleRate mismatch");
@@ -346,16 +352,20 @@ mod tests {
     #[test]
     fn test_fixture_data_frame_single_sample_matches_committed() {
         let path = format!("{}/data-frame-single-sample.bin", fixtures_dir());
-        let committed = std::fs::read(&path)
-            .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
+        let committed =
+            std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
 
-        let frame = decode(&committed)
-            .unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
+        let frame =
+            decode(&committed).unwrap_or_else(|e| panic!("failed to decode fixture {path}: {e}"));
 
         assert_eq!(frame.msg_type, MSG_TYPE_AUDIO_CAPTURE, "msgType mismatch");
         assert_eq!(frame.sample_rate, 24000, "sampleRate mismatch");
         assert!(!frame.is_final, "isFinal should be false");
-        assert_eq!(frame.payload.len(), 2, "payloadLength should be 2 bytes for 1 sample");
+        assert_eq!(
+            frame.payload.len(),
+            2,
+            "payloadLength should be 2 bytes for 1 sample"
+        );
 
         let samples: Vec<i16> = frame
             .payload

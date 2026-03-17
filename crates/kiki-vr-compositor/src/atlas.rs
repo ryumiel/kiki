@@ -2,7 +2,9 @@ use std::cmp;
 
 use crate::protocol::{AtlasHeader, ATLAS_BYTES_PER_PIXEL, ATLAS_HEIGHT, ATLAS_WIDTH};
 use crate::theme::StyleConfig;
-use crate::widgets::{severity_to_shape, ChecklistStatus, CommsStatus, Severity, ShapeIndicator, WidgetRenderer};
+use crate::widgets::{
+    severity_to_shape, ChecklistStatus, CommsStatus, Severity, ShapeIndicator, WidgetRenderer,
+};
 
 // ── CPU shape rasterization ──────────────────────────────────────────────────
 
@@ -347,7 +349,11 @@ impl AtlasRenderer for HeadlessAtlasRenderer {
         _next_step: Option<&str>,
         config: &StyleConfig,
     ) -> Result<Vec<u8>, AtlasError> {
-        Ok(fill_solid_bgra(width, height, checklist_color(status, config)))
+        Ok(fill_solid_bgra(
+            width,
+            height,
+            checklist_color(status, config),
+        ))
     }
 }
 
@@ -458,7 +464,10 @@ impl Atlas {
         severity: Severity,
         config: &StyleConfig,
     ) -> AtlasRect {
-        let widget = crate::widgets::SubtitleWidget { text: text.to_string(), sev: severity };
+        let widget = crate::widgets::SubtitleWidget {
+            text: text.to_string(),
+            sev: severity,
+        };
         let (width, height) = widget.measure(config);
         let rect = match self.packer.allocate(self.width, self.height, width, height) {
             Some(rect) => rect,
@@ -667,7 +676,6 @@ impl Atlas {
             }
         }
     }
-
 }
 
 #[cfg(windows)]
@@ -1095,8 +1103,16 @@ mod windows_impl {
             next_step: Option<&str>,
             config: &StyleConfig,
         ) -> std::result::Result<Vec<u8>, super::AtlasError> {
-            self.render_checklist_styled(width, height, title, status, current_step, next_step, config)
-                .map_err(super::AtlasError::Windows)
+            self.render_checklist_styled(
+                width,
+                height,
+                title,
+                status,
+                current_step,
+                next_step,
+                config,
+            )
+            .map_err(super::AtlasError::Windows)
         }
     }
 
@@ -1493,8 +1509,14 @@ mod tests {
         let rect_off = atlas_off.render_subtitle_styled("Test", Severity::Warning, &cfg_off);
         let rect_on = atlas_on.render_subtitle_styled("Test", Severity::Warning, &cfg_on);
 
-        assert!(!rect_off.is_empty(), "shape_coding=off rect must not be empty");
-        assert!(!rect_on.is_empty(), "shape_coding=on rect must not be empty");
+        assert!(
+            !rect_off.is_empty(),
+            "shape_coding=off rect must not be empty"
+        );
+        assert!(
+            !rect_on.is_empty(),
+            "shape_coding=on rect must not be empty"
+        );
 
         let expected_diff = shape_size + shape_padding;
         assert_eq!(
@@ -1555,7 +1577,10 @@ mod tests {
 
         let rect = atlas.render_widget(&widget, &config);
 
-        assert!(!rect.is_empty(), "TestWidget should allocate a non-empty rect");
+        assert!(
+            !rect.is_empty(),
+            "TestWidget should allocate a non-empty rect"
+        );
         assert_eq!(rect.width, 64);
         assert_eq!(rect.height, 32);
         assert_eq!(widget.kind(), "test");

@@ -735,7 +735,8 @@ mod tests {
         // Scenario: Mission running → MissionEnd (reset prev_mission_identity to None) → same mission re-entered
         // This validates that the bug fix (resetting prev_mission_identity on MissionEnd) works correctly.
         // When prev is None, detect_new_mission should return true unconditionally (line 123 of state.rs).
-        let current = state_with_identity(Some("F-14B"), Some(42), Some("Persian Gulf"), Some(true));
+        let current =
+            state_with_identity(Some("F-14B"), Some(42), Some("Persian Gulf"), Some(true));
         assert!(detect_new_mission(None, &current));
     }
 }

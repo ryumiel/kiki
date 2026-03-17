@@ -27,13 +27,15 @@ export function loadSettingsJson(paths: AppPaths): SettingsJson | null {
     return JSON.parse(raw) as SettingsJson;
   } catch (err) {
     console.warn(
-      `[settings] Failed to read settings.json; ignoring. ${(err as Error).message}`
+      `[settings] Failed to read settings.json; ignoring. ${(err as Error).message}`,
     );
     return null;
   }
 }
 
-export function loadXaiSettingsFromSettingsJson(paths: AppPaths): XaiSettingsFromFile {
+export function loadXaiSettingsFromSettingsJson(
+  paths: AppPaths,
+): XaiSettingsFromFile {
   const settings = loadSettingsJson(paths);
   const xai = settings?.xai;
 

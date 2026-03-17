@@ -1,10 +1,10 @@
-use kiki_core::intents::catalog::IntentCatalog;
 use crate::vaicom::client::VaicomClient;
 use crate::vaicom::radio::VaicomRadioState;
 use crate::vaicom::recipients::RecipientRegistry;
+use kiki_core::intents::catalog::IntentCatalog;
 
 pub use super::comm_types::{CommError, CommResult};
-pub use super::intent_map::{find_vaicom_mapping, command_insert_and_parameters, INTENT_TO_VAICOM};
+pub use super::intent_map::{command_insert_and_parameters, find_vaicom_mapping, INTENT_TO_VAICOM};
 
 const FUZZY_THRESHOLD: f64 = 0.8;
 const MAX_SUGGESTIONS: usize = 3;
@@ -18,11 +18,13 @@ pub async fn execute_comm_intent(
     radio_state: &VaicomRadioState,
     registry: &RecipientRegistry,
 ) -> Result<CommResult, CommError> {
-    let entry = catalog.find_by_id(intent_id)
+    let entry = catalog
+        .find_by_id(intent_id)
         .ok_or_else(|| CommError::UnknownIntent {
             intent_id: intent_id.to_string(),
         })?;
-    let category = entry.routing_category
+    let category = entry
+        .routing_category
         .ok_or_else(|| CommError::UnknownIntent {
             intent_id: intent_id.to_string(),
         })?;
@@ -83,11 +85,13 @@ pub async fn send_intent_direct(
     catalog: &IntentCatalog,
     intent_id: &str,
 ) -> Result<CommResult, CommError> {
-    let entry = catalog.find_by_id(intent_id)
+    let entry = catalog
+        .find_by_id(intent_id)
         .ok_or_else(|| CommError::UnknownIntent {
             intent_id: intent_id.to_string(),
         })?;
-    let category = entry.routing_category
+    let category = entry
+        .routing_category
         .ok_or_else(|| CommError::UnknownIntent {
             intent_id: intent_id.to_string(),
         })?;
@@ -114,9 +118,9 @@ pub async fn send_intent_direct(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiki_core::intents::catalog::RoutingCategory;
     use crate::vaicom::chunks::{Chunk2Payload, Chunk4Payload, RadioInfo, Recipient};
     use crate::vaicom::state::VaicomState;
+    use kiki_core::intents::catalog::RoutingCategory;
     use std::collections::HashMap;
 
     fn make_radio_state(freqs: Vec<f64>) -> VaicomRadioState {
@@ -181,7 +185,11 @@ mod tests {
     #[test]
     fn test_intent_mapping_completeness() {
         let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
-        for intent in catalog.get_all().into_iter().filter(|i| i.id.starts_with("COMMS.")) {
+        for intent in catalog
+            .get_all()
+            .into_iter()
+            .filter(|i| i.id.starts_with("COMMS."))
+        {
             let mapping = INTENT_TO_VAICOM.iter().find(|(id, _, _)| *id == intent.id);
             assert!(
                 mapping.is_some(),

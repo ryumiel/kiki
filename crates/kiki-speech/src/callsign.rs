@@ -113,8 +113,7 @@ pub fn consume_spoken_suffix<'a>(
 }
 
 fn sanitize_callsign_text(text: &str) -> String {
-    text
-        .to_lowercase()
+    text.to_lowercase()
         .chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || ch == '-' || ch.is_whitespace() {
@@ -128,7 +127,10 @@ fn sanitize_callsign_text(text: &str) -> String {
 }
 
 fn split_alpha_prefix_and_digits(token: &str) -> Option<(String, String)> {
-    let alpha_prefix: String = token.chars().take_while(|ch| ch.is_ascii_alphabetic()).collect();
+    let alpha_prefix: String = token
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphabetic())
+        .collect();
     if alpha_prefix.is_empty() {
         return None;
     }
@@ -297,8 +299,9 @@ mod tests {
     use super::*;
 
     fn number_words() -> Vec<String> {
-        ["zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight",
-            "niner"]
+        [
+            "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight", "niner",
+        ]
         .iter()
         .map(|s| s.to_string())
         .collect()
@@ -327,7 +330,8 @@ mod tests {
 
     #[test]
     fn consume_spoken_suffix_accepts_icao_and_plain_words() {
-        let (suffix, remaining) = consume_spoken_suffix("tree niner request refuel", &number_words());
+        let (suffix, remaining) =
+            consume_spoken_suffix("tree niner request refuel", &number_words());
         assert_eq!(suffix.as_deref(), Some("39"));
         assert_eq!(remaining, "request refuel");
 

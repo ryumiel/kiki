@@ -27,10 +27,7 @@
       "minimum": 0
     },
     "ptt_channel": {
-      "oneOf": [
-        { "$ref": "#/$defs/PttChannelContext" },
-        { "type": "null" }
-      ]
+      "oneOf": [{ "$ref": "#/$defs/PttChannelContext" }, { "type": "null" }]
     }
   },
   "required": ["type", "ptt_start_ms"],
@@ -66,7 +63,14 @@
           "type": ["string", "null"]
         }
       },
-      "required": ["channel", "radio_name", "frequency_mhz", "recipient", "recipient_type", "recipient_category"]
+      "required": [
+        "channel",
+        "radio_name",
+        "frequency_mhz",
+        "recipient",
+        "recipient_type",
+        "recipient_category"
+      ]
     }
   }
 }

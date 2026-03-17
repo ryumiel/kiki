@@ -282,8 +282,16 @@ mod tests {
     fn filter_by_category_local_recognition() {
         let mut buf = TranscriptBuffer::new(10);
         buf.push(make_entry("radio", TranscriptCategory::InGame, 1));
-        buf.push(make_entry("recognized", TranscriptCategory::LocalRecognition, 2));
-        buf.push(make_entry("another", TranscriptCategory::LocalRecognition, 3));
+        buf.push(make_entry(
+            "recognized",
+            TranscriptCategory::LocalRecognition,
+            2,
+        ));
+        buf.push(make_entry(
+            "another",
+            TranscriptCategory::LocalRecognition,
+            3,
+        ));
 
         let local = buf.filter_by_category(&TranscriptCategory::LocalRecognition);
         assert_eq!(local.len(), 2);

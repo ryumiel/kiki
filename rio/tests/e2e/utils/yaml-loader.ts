@@ -6,7 +6,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { TestScenario, TestCase, TestMode } from "../types";
+import type { TestCase, TestMode, TestScenario } from "../types";
 
 const SCENARIOS_DIR = path.resolve(__dirname, "..", "scenarios");
 
@@ -27,7 +27,7 @@ export function loadAllScenarios(): TestScenario[] {
 
 export function filterByMode(
   scenario: TestScenario,
-  mode: TestMode
+  mode: TestMode,
 ): TestCase[] {
   return scenario.test_cases.filter((tc) => {
     if (tc.skip_reason) {
@@ -40,7 +40,7 @@ export function filterByMode(
 
 export function getActiveTestCases(
   scenario: TestScenario,
-  mode: TestMode
+  mode: TestMode,
 ): TestCase[] {
   return filterByMode(scenario, mode);
 }

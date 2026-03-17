@@ -1,11 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
+import type { IntentDefinition } from "../data/intent-definitions";
 import { extractSlots, SlotValues } from "./slots";
-import { IntentDefinition } from "../data/intent-definitions";
 
 const makeDefinition = (
   required: string[] = [],
   recommended: string[] = [],
-  optional: string[] = []
+  optional: string[] = [],
 ): IntentDefinition => ({
   id: "COMMS.TEST" as any,
   category: "comms",
@@ -204,7 +204,7 @@ describe("extractSlots", () => {
       const def = makeDefinition(
         ["tanker_callsign"],
         ["own_callsign"],
-        ["fuel_state"]
+        ["fuel_state"],
       );
       const result = extractSlots("Texaco, Viper 1, state 5", def);
       expect(result.tanker_callsign).toBe("Texaco");
@@ -218,7 +218,7 @@ describe("extractSlots", () => {
       const def = makeDefinition(
         ["carrier_name", "own_callsign"],
         ["fuel_state"],
-        []
+        [],
       );
       const result = extractSlots("Carrier, Viper 1, ball, state 4.5", def);
       expect(result.carrier_name).toBe("Carrier");
@@ -230,9 +230,12 @@ describe("extractSlots", () => {
       const def = makeDefinition(
         ["carrier_name", "own_callsign"],
         ["altitude"],
-        []
+        [],
       );
-      const result = extractSlots("Marshal, Mustang 21, inbound angels 15", def);
+      const result = extractSlots(
+        "Marshal, Mustang 21, inbound angels 15",
+        def,
+      );
       expect(result.carrier_name).toBe("Marshal");
       expect(result.own_callsign).toBe("Mustang 21");
       expect(result.altitude).toBe("15");

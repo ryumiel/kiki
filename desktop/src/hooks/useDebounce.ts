@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
  * Debounces a value, returning the debounced version.
@@ -41,7 +41,7 @@ export function useDebounce<T>(value: T, delayMs: number): T {
  */
 export function useDebouncedCallback<T extends (...args: any[]) => void>(
   callback: T,
-  delayMs: number
+  delayMs: number,
 ): (...args: Parameters<T>) => void {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const callbackRef = useRef(callback);
@@ -50,8 +50,14 @@ export function useDebouncedCallback<T extends (...args: any[]) => void>(
     callbackRef.current = callback;
   }, [callback]);
 
-  return useCallback((...args: Parameters<T>) => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => callbackRef.current(...args), delayMs);
-  }, [delayMs]);
+  return useCallback(
+    (...args: Parameters<T>) => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(
+        () => callbackRef.current(...args),
+        delayMs,
+      );
+    },
+    [delayMs],
+  );
 }
