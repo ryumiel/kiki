@@ -20,7 +20,11 @@ Kiki requires low-latency, privacy-preserving, and reliable speech recognition f
 
 ## Architecture
 
-The system is built around a "separability boundary" using the `RecognizerBackend` trait plus an async `SpeechHandle` actor, allowing the Core to remain agnostic of the underlying STT engine while keeping callback-rate ingestion non-blocking.
+The system is built around a "separability boundary" using the
+`RecognizerBackend` trait plus an async `SpeechHandle` actor, allowing the Core
+to remain agnostic of the underlying STT engine while keeping callback-rate
+ingestion non-blocking. Control-plane failures now use typed `SpeechError`
+values rather than `Result<_, String>`.
 
 ### Components
 
@@ -55,13 +59,20 @@ pub enum RecognitionOutcome {
 }
 
 pub trait RecognizerBackend: Send + Sync + 'static {
-  async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, String>;
-    fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), String>;
+    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError>;
+    fn push_audio(&self, session: &SessionHandle, chunk: &AudioChunk) -> Result<(), SpeechError>;
     /// Swap the active grammar mid-session for two-stage parameterized recognition.
-  async fn swap_grammar(&self, session: &SessionHandle, grammar_json: &str) -> Result<(), String>;
+    async fn swap_grammar(
+        &self,
+        session: &SessionHandle,
+        grammar_json: &str,
+    ) -> Result<(), SpeechError>;
     /// Get the current partial transcript without ending the session.
-  async fn partial_result(&self, session: &SessionHandle) -> Result<String, String>;
-  async fn end_session(&self, session: SessionHandle) -> Result<RecognitionOutcome, String>;
+    async fn partial_result(&self, session: &SessionHandle) -> Result<String, SpeechError>;
+    async fn end_session(
+        &self,
+        session: SessionHandle,
+    ) -> Result<RecognitionOutcome, SpeechError>;
 }
 ```
 

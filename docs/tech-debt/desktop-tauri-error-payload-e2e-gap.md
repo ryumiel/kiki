@@ -47,6 +47,6 @@ Medium
 
 ## Related Docs
 
-- [Unstructured Error Types Roadmap](../roadmap/unstructured-error-types.md)
+- [Rust review checks](../guidelines/review-rust.md)
 - [kiki-desktop error boundary](../../crates/kiki-desktop/src/error.rs)
 - [desktop invoke wrapper](../../desktop/src/core/invoke.ts)

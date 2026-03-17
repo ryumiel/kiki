@@ -25,6 +25,11 @@ The crate is intentionally a toolbox rather than a single runtime subsystem. Cra
 - `vaicom/` — UDP protocol and state helpers shared by the binaries.
 - `terrain_presets.rs` — terrain preset export helpers.
 
+## Error Boundaries
+
+- Shared library and subcommand code in this crate now uses typed errors such as `ToolsError` rather than `Result<_, String>`.
+- Binary entrypoints may still erase to `Box<dyn std::error::Error>` where the program only needs to print a failure and exit, such as `kiki-cli` command dispatch and the standalone `terrain_preset_export` helper.
+
 ## Quickstart
 
 ```powershell

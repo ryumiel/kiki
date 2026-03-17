@@ -10,7 +10,7 @@ This crate exists so the host runtime can offer a stable API boundary without mi
 
 - `server.rs` — `run_http_server()`, `build_unified_state()`, and `build_unified_state_typed()`.
 - `stream.rs` — `StreamBroadcaster`, `sse_response()`, `ReplayPlan`, and `StreamFrame`.
-- `subscriptions.rs` — per-client DCS-BIOS delta subscriptions and payload shaping.
+- `subscriptions.rs` — per-client DCS-BIOS delta subscriptions and payload shaping via typed `SubscriptionError` failures.
 - `world_model/` — `WorldModel`, `RadioContext`, and `ToolValidationContext` used by the API layer.
 - `runtime_trait.rs` — `ApiRuntime`, the narrow trait surface the host runtime must implement.
 
@@ -20,6 +20,7 @@ This crate exists so the host runtime can offer a stable API boundary without mi
 - The HTTP server binds to `CORE_BIND_ADDR:7201`; bind failure disables the server instead of crashing the host runtime.
 - SSE delivery is intentionally bounded: up to 8 active clients, a 1024-frame replay ring buffer, and telemetry coalescing at 250 ms.
 - DCS-BIOS delta subscriptions are validated against the F-14 catalog and capped at 256 subscribed control IDs per client.
+- Public API failures in this crate use typed errors rather than `Result<_, String>`; the HTTP and SSE layers convert those errors to wire or presentation responses only at the boundary.
 
 ## Quickstart
 

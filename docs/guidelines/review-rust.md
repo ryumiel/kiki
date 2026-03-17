@@ -35,6 +35,15 @@ Errors should propagate with enough context to diagnose. Use `.context()` or
 equivalent to add caller information. Avoid swallowing errors silently; if an
 error is intentionally ignored, add a brief comment explaining why.
 
+Library and reusable module boundaries should not expose `Result<_, String>`.
+Prefer typed error enums, usually derived with `thiserror`, so callers and
+tests can match variants instead of parsing text.
+
+`Box<dyn Error>` or `anyhow::Error` is acceptable only at explicit erasure
+seams such as process-entry functions, presentation shims, or trait-object
+boundaries where heterogeneous implementations must converge. Those seams
+should be called out in owning module docs so the erasure stays intentional.
+
 ---
 
 ## 4) Unsafe code — P0
