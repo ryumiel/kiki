@@ -65,13 +65,11 @@ if [ -n "$HAS_RUST" ]; then
   fi
 fi
 
-# Run Biome on staged TS/JS/CSS/JSON files
+# Run full repo web lint when TS/JS/CSS/JSON files are staged
 if [ -n "$HAS_BIOME" ]; then
-  if command -v npx >/dev/null 2>&1; then
-    if ! npx --no-install biome check --staged --files-ignore-unknown=true --linter-enabled=false --no-errors-on-unmatched; then
-      echo "❌ Pre-commit hook failed: Biome found formatting issues"
-      VALIDATION_FAILED=1
-    fi
+  if ! npm run lint:web; then
+    echo "❌ Pre-commit hook failed: web lint failed"
+    VALIDATION_FAILED=1
   fi
 fi
 
@@ -97,20 +95,14 @@ fi
 
 # Run markdownlint on staged .md files
 if [ -n "$HAS_MD" ]; then
-  MD_FILES=$(echo "$STAGED_FILES" | grep -E '\.md$')
-
-  if ! node scripts/validate-mermaid.mjs $MD_FILES; then
+  if ! node scripts/validate-mermaid.mjs; then
     echo "❌ Pre-commit hook failed: Mermaid validation failed"
     VALIDATION_FAILED=1
   fi
 
-  if command -v npx >/dev/null 2>&1; then
-    # Current npx is npm exec; use an explicit "--" so markdownlint-cli2
-    # receives its own flags instead of npm trying to parse them.
-    if ! npx --yes -- markdownlint-cli2 --config .markdownlint.json $MD_FILES 2>/dev/null; then
-      echo "❌ Pre-commit hook failed: Markdown lint errors found"
-      VALIDATION_FAILED=1
-    fi
+  if ! npm run lint:markdown; then
+    echo "❌ Pre-commit hook failed: Markdown lint errors found"
+    VALIDATION_FAILED=1
   fi
 fi
 
