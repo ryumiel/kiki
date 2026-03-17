@@ -373,8 +373,16 @@ impl StreamBroadcaster {
 
     pub fn emit_state(&self, world_model: &WorldModel) {
         if let Some(comms) = &world_model.comms {
+            let comms_payload =
+                match serde_json::to_value(crate::state_contract::comms_response_data(comms)) {
+                    Ok(payload) => payload,
+                    Err(error) => {
+                        println!("[stream] Failed to serialize comms state: {}", error);
+                        return;
+                    }
+                };
             let payload = json!({
-                "comms": crate::state_contract::comms_response_data(comms)
+                "comms": comms_payload
             });
 
             let source_epoch = source_epoch_from_sources(&world_model.sources);

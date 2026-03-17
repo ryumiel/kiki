@@ -10,6 +10,13 @@ export const RadioPanelView: React.FC = () => {
   const radios = comms?.radios ?? [];
   const recipients = comms?.recipients ?? {};
 
+  const getRadioFrequencyMhz = (
+    radio: (typeof radios)[number],
+  ): number | null => radio.frequencyMhz ?? radio.frequency_mhz ?? null;
+
+  const getRecipientList = (contacts: (typeof recipients)[string]) =>
+    Array.isArray(contacts) ? contacts : Object.values(contacts ?? {});
+
   const missionLabel = comms?.mission?.title ?? comms?.mission?.theatre ?? "—";
   const playerLabel = comms?.player?.callsign ?? comms?.player?.username ?? "—";
 
@@ -65,25 +72,32 @@ export const RadioPanelView: React.FC = () => {
           <p className="radio-panel-empty">No radio data available</p>
         ) : (
           <div className="radio-panel-grid">
-            {radios.map((radio) => (
-              <div
-                key={`${radio.name}-${radio.frequency_mhz}-${radio.modulation ?? "none"}`}
-                className="radio-panel-card"
-              >
-                <div className="radio-panel-card-header">
-                  <span className="radio-panel-card-name">{radio.name}</span>
-                  {radio.guard && (
-                    <span className="radio-panel-guard-badge">GRD</span>
+            {radios.map((radio) => {
+              const frequencyMhz = getRadioFrequencyMhz(radio);
+              return (
+                <div
+                  key={`${radio.name}-${frequencyMhz ?? "unknown"}-${radio.modulation ?? "none"}`}
+                  className="radio-panel-card"
+                >
+                  <div className="radio-panel-card-header">
+                    <span className="radio-panel-card-name">{radio.name}</span>
+                    {radio.guard && (
+                      <span className="radio-panel-guard-badge">GRD</span>
+                    )}
+                  </div>
+                  <div className="radio-panel-card-freq">
+                    {frequencyMhz != null
+                      ? `${frequencyMhz.toFixed(3)} MHz`
+                      : "Unknown"}
+                  </div>
+                  {radio.modulation && (
+                    <div className="radio-panel-card-mod">
+                      {radio.modulation}
+                    </div>
                   )}
                 </div>
-                <div className="radio-panel-card-freq">
-                  {radio.frequency_mhz.toFixed(3)} MHz
-                </div>
-                {radio.modulation && (
-                  <div className="radio-panel-card-mod">{radio.modulation}</div>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -99,8 +113,11 @@ export const RadioPanelView: React.FC = () => {
               <div key={category} className="radio-panel-roster-group">
                 <h3 className="radio-panel-roster-category">{category}</h3>
                 <div className="radio-panel-roster-list">
-                  {Object.entries(contacts).map(([id, info]) => (
-                    <div key={id} className="radio-panel-roster-item">
+                  {getRecipientList(contacts).map((info) => (
+                    <div
+                      key={`${info.id_ ?? info.callsign}-${info.callsign}`}
+                      className="radio-panel-roster-item"
+                    >
                       <span className="radio-panel-roster-callsign">
                         {info.callsign}
                       </span>

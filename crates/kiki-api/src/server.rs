@@ -748,7 +748,7 @@ mod tests {
     fn test_build_unified_state_audio_none_omits_field() {
         let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
         let value = build_unified_state(&world_model, false, None);
-        assert!(value.get("audio").is_none() || value["audio"].is_null());
+        assert!(value.get("audio").is_none());
     }
 
     #[test]
@@ -808,7 +808,7 @@ mod tests {
             panic!("unified state contract drift: {}", messages.join(" | "));
         }
 
-        assert!(value["audio"].is_null() || value.get("audio").is_none());
+        assert!(value.get("audio").is_none());
         assert!(value["controls"]["weight_on_wheels"].is_boolean());
         assert!(value["armament"]["weapon_stations"].is_array());
         assert!(value["comms"]["recipients"]["ATC"].is_array());
