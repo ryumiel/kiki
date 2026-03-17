@@ -3,6 +3,7 @@ import {
   buildStateContextPrompt,
   CoreStateClient,
   type EventFrame,
+  normalizeUnifiedState,
   parseSseEvent,
   type StateFrame,
   type StatusFrame,
@@ -413,6 +414,39 @@ describe("CoreStateClient", () => {
       expect(client.isConnected()).toBe(false);
       expect(asTestClient().shouldReconnect).toBe(false);
     });
+  });
+});
+
+describe("normalizeUnifiedState", () => {
+  it("fills missing comms with null", () => {
+    const normalized = normalizeUnifiedState({
+      version: "1.0.0",
+      revision: 1,
+      status: {
+        dcsBios: { connected: false, stale: true, epoch: 0, lastSeenAt: null },
+        vaicomState: {
+          connected: false,
+          stale: true,
+          epoch: 0,
+          lastSeenAt: null,
+        },
+        vaicomEvents: {
+          connected: false,
+          stale: true,
+          epoch: 0,
+          lastSeenAt: null,
+        },
+        dcsLua: { connected: false, stale: true, epoch: 0, lastSeenAt: null },
+        agent: { connected: false, stale: true, epoch: 0, lastSeenAt: null },
+      },
+      snapshot: {
+        kinematics: {},
+        phase: "unknown",
+        phase_confidence: 0,
+      },
+    });
+
+    expect(normalized.comms).toBeNull();
   });
 });
 

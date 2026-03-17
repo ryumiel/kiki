@@ -374,7 +374,7 @@ impl StreamBroadcaster {
     pub fn emit_state(&self, world_model: &WorldModel) {
         if let Some(comms) = &world_model.comms {
             let payload = json!({
-                "comms": crate::server::comms_response_data(comms)
+                "comms": crate::state_contract::comms_response_data(comms)
             });
 
             let source_epoch = source_epoch_from_sources(&world_model.sources);

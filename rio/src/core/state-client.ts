@@ -203,6 +203,10 @@ export interface UnifiedState {
   power_state?: PowerState;
 }
 
+type RawUnifiedState = Omit<UnifiedState, "comms"> & {
+  comms?: CommsState | null;
+};
+
 export interface BufferedEvent {
   frame: EventFrame;
   receivedAt: number;
@@ -341,6 +345,13 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
 
   if (parts.length === 0) return "";
   return `Current DCS state:\n${parts.join("\n")}`;
+}
+
+export function normalizeUnifiedState(state: RawUnifiedState): UnifiedState {
+  return {
+    ...state,
+    comms: state.comms ?? null,
+  };
 }
 
 export class CoreStateClient {
@@ -662,7 +673,9 @@ export class CoreStateClient {
           });
           res.on("end", () => {
             try {
-              const fullState = JSON.parse(body) as UnifiedState;
+              const fullState = normalizeUnifiedState(
+                JSON.parse(body) as RawUnifiedState,
+              );
               this.state = fullState;
               this.notifyStateChange();
               console.log(
