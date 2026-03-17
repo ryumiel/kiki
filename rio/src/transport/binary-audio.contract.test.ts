@@ -1,6 +1,6 @@
-import Ajv2020 from "ajv/dist/2020";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import Ajv2020 from "ajv/dist/2020";
 import { describe, expect, it } from "vitest";
 import type { FallbackAudioMessage } from "./audio-ws";
 import {
@@ -74,7 +74,9 @@ describe("Binary Audio Wire Contract Tests", () => {
 
         // Verify sample values
         for (let i = 0; i < fixture.expected.samples.length; i++) {
-          expect(frame.payload.readInt16LE(i * 2)).toBe(fixture.expected.samples[i]);
+          expect(frame.payload.readInt16LE(i * 2)).toBe(
+            fixture.expected.samples[i],
+          );
         }
       });
     }

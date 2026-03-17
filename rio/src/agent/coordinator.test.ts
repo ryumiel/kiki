@@ -231,7 +231,10 @@ describe("AgentCoordinator", () => {
         }
       };
 
-      asInternals(coordinator).sendToolRequest("COMMS.TANKER_REQUEST_REFUEL", {});
+      asInternals(coordinator).sendToolRequest(
+        "COMMS.TANKER_REQUEST_REFUEL",
+        {},
+      );
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sentData = mockSend.mock.calls[0][0];
@@ -340,7 +343,9 @@ describe("AgentCoordinator", () => {
 
       const internals = asInternals(coordinator);
       const first = internals.resolveInputSource("COMMS.TANKER_REQUEST_REFUEL");
-      const second = internals.resolveInputSource("COMMS.TANKER_REQUEST_REFUEL");
+      const second = internals.resolveInputSource(
+        "COMMS.TANKER_REQUEST_REFUEL",
+      );
 
       expect(first).toBe("radio");
       expect(second).toBe("radio");

@@ -129,7 +129,10 @@ describe("XaiRealtimeClient response lifecycle", () => {
   it("sends response.cancel on 30s timeout then force resets after 2s grace", () => {
     vi.useFakeTimers();
     const { client, mockSend } = createConnectedClient();
-    const forceResetSpy = vi.spyOn(asInternals(client), "forceResetResponseState");
+    const forceResetSpy = vi.spyOn(
+      asInternals(client),
+      "forceResetResponseState",
+    );
 
     client.commitAndRespond();
     expect(client.getIsResponding()).toBe(true);

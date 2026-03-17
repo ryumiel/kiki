@@ -1,7 +1,7 @@
 import type { Intent } from "../contracts/index";
 import type { AgentCoordinator } from "./coordinator";
-import * as jester from "./jester";
 import type { JesterIntentsData } from "./jester";
+import * as jester from "./jester";
 import { JesterHandler } from "./jester-handler";
 
 vi.mock("./jester", async () => {

@@ -1,7 +1,7 @@
-import * as dotenv from "dotenv";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as dotenv from "dotenv";
 
 export interface AppPaths {
   root: string;
