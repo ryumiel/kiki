@@ -46,7 +46,7 @@ mod tests {
     use kiki_dcs::vaicom::chunks::Recipient;
 
     #[test]
-    fn comms_response_preserves_camel_case_radio_fields() {
+    fn comms_response_preserves_existing_radio_field_names() {
         let comms = CommsState {
             mission: MissionContext {
                 theatre: Some("Caucasus".to_string()),
