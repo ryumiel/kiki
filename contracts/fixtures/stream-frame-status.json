@@ -1,0 +1,13 @@
+{
+  "type": "status",
+  "schemaVersion": "1.0.0",
+  "seq": 60,
+  "snapshotSeq": null,
+  "observedAt": null,
+  "sourceEpoch": { "dcsBios": 8, "vaicom": 0, "dcsLua": 0 },
+  "payload": {
+    "kind": "source_connected",
+    "source": "dcsBios",
+    "message": "source connection established"
+  }
+}

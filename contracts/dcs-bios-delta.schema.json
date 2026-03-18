@@ -1,9 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kiki:dcs-bios-delta",
   "title": "DcsBiosDelta",
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "kind": { "type": "string" },
     "version": { "type": "string" },
     "aircraft": { "type": "string" },
     "seq": { "type": "integer", "minimum": 0 },

@@ -5,12 +5,28 @@ import {
   type EventFrame,
   normalizeUnifiedState,
   parseSseEvent,
-  type StateFrame,
+  type StateCommsFrame,
+  type StateDeltaFrame,
   type StatusFrame,
   type StreamFrame,
   type TelemetryFrame,
+  type TelemetryPayload,
   type UnifiedState,
 } from "./state-client";
+
+const defaultPayload = (): TelemetryPayload => ({
+  kinematics: {},
+  engine: {},
+  fuel: {},
+  controls: {},
+  systems: {},
+  warnings: { warnings: {} },
+  armament: { weapon_stations: [], cannon_shells: null },
+  identity: {},
+  power_state: "unknown",
+  phase: { name: "startup", confidence: 0 },
+  phase_confidence: 0,
+});
 
 type TestableCoreStateClient = {
   drainBuffer: (buffer: string) => string;
@@ -113,8 +129,9 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
         payload: {
-          kinematics: { altitude: 15000, airspeed: 350 },
-          phase: "cruise",
+          ...defaultPayload(),
+          kinematics: { altitude_ft: 15000, ias_kts: 350 },
+          phase: { name: "enroute", confidence: 0.95 },
           phase_confidence: 0.95,
         },
       };
@@ -123,16 +140,16 @@ describe("CoreStateClient", () => {
 
       const state = client.getState();
       expect(state.snapshot.kinematics).toEqual({
-        altitude: 15000,
-        airspeed: 350,
+        altitude_ft: 15000,
+        ias_kts: 350,
       });
-      expect(state.snapshot.phase).toBe("cruise");
+      expect(state.snapshot.phase).toBe("enroute");
       expect(state.snapshot.phase_confidence).toBe(0.95);
       expect(state.revision).toBe(1);
       expect(stateChanges).toHaveLength(1);
     });
 
-    it("preserves existing fields when payload is partial", () => {
+    it("each telemetry frame replaces state completely", () => {
       asTestClient().handleFrame({
         type: "telemetry",
         schemaVersion: "1.0.0",
@@ -140,8 +157,12 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "taxi", kinematics: { altitude: 0 } },
-      } as TelemetryFrame);
+        payload: {
+          ...defaultPayload(),
+          phase: { name: "taxi", confidence: 0.9 },
+          kinematics: { altitude_ft: 0 },
+        },
+      });
 
       asTestClient().handleFrame({
         type: "telemetry",
@@ -150,17 +171,21 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 2, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "takeoff" },
-      } as TelemetryFrame);
+        payload: {
+          ...defaultPayload(),
+          phase: { name: "takeoff", confidence: 0.85 },
+          kinematics: { ias_kts: 120 },
+        },
+      });
 
       expect(client.getState().snapshot.phase).toBe("takeoff");
-      expect(client.getState().snapshot.kinematics).toEqual({ altitude: 0 });
+      expect(client.getState().snapshot.kinematics).toEqual({ ias_kts: 120 });
     });
   });
 
   describe("state frame handling", () => {
     it("updates comms from state frame payload", () => {
-      const frame: StateFrame = {
+      const frame: StateCommsFrame = {
         type: "state",
         schemaVersion: "1.0.0",
         seq: 2,
@@ -168,6 +193,7 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
         payload: {
+          kind: "comms",
           comms: {
             mission: { theatre: "Caucasus" },
             player: { callsign: "Sniper 1-1" },
@@ -186,6 +212,60 @@ describe("CoreStateClient", () => {
       expect(state.comms?.radios).toHaveLength(1);
       expect(state.comms?.recipients.ATC).toHaveLength(1);
       expect(state.revision).toBe(1);
+    });
+
+    it("delta frame does not wipe comms state", () => {
+      // First, set comms via a comms state frame
+      const commsFrame: StateCommsFrame = {
+        type: "state",
+        schemaVersion: "1.0.0",
+        seq: 1,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
+        payload: {
+          kind: "comms",
+          comms: {
+            mission: { theatre: "Caucasus" },
+            player: { callsign: "Sniper 1-1" },
+            radios: [{ frequencyMhz: 251.0 }],
+            recipients: {},
+          },
+        },
+      };
+      asTestClient().handleFrame(commsFrame);
+      expect(client.getState().comms).not.toBeNull();
+
+      // Now send a delta state frame — comms must NOT be wiped
+      const deltaFrame: StateDeltaFrame = {
+        type: "state",
+        schemaVersion: "1.0.0",
+        seq: 2,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        payload: {
+          kind: "dcs_bios_delta",
+          version: "1.0.0",
+          aircraft: "F-14B",
+          seq: 5,
+          snapshotSeq: 11,
+          epoch: 1,
+          observedAt: "2026-02-15T12:00:01Z",
+          ops: [{ op: "upsert", id: "ALT_FEET", value: 15000 }],
+          checksum: null,
+        },
+      };
+      asTestClient().handleFrame(deltaFrame);
+
+      // comms must still be intact
+      expect(client.getState().comms).not.toBeNull();
+      expect(client.getState().comms?.player).toEqual({
+        callsign: "Sniper 1-1",
+      });
+      // revision should NOT have incremented from the delta frame
+      // (only comms frame increments)
+      expect(client.getState().revision).toBe(1);
     });
   });
 
@@ -312,7 +392,10 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "cruise" },
+        payload: {
+          ...defaultPayload(),
+          phase: { name: "enroute", confidence: 0.9 },
+        },
       };
 
       asTestClient().processRawEvent(
@@ -344,7 +427,10 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "taxi" },
+        payload: {
+          ...defaultPayload(),
+          phase: { name: "taxi", confidence: 0.8 },
+        },
       };
 
       asTestClient().processRawEvent(
@@ -366,7 +452,10 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "taxi" },
+        payload: {
+          ...defaultPayload(),
+          phase: { name: "taxi", confidence: 0.8 },
+        },
       };
       const frame2: TelemetryFrame = {
         type: "telemetry",
@@ -375,7 +464,10 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 2, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "takeoff" },
+        payload: {
+          ...defaultPayload(),
+          phase: { name: "takeoff", confidence: 0.85 },
+        },
       };
 
       const raw =

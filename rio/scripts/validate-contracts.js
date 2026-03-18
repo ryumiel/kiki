@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const Ajv2020 = require("ajv/dist/2020");
+const addFormats = require("ajv-formats");
 
 const rootDir = path.resolve(__dirname, "../..");
 const contractsDir = path.join(rootDir, "contracts");
@@ -10,8 +11,13 @@ const loadJson = (file) =>
   JSON.parse(fs.readFileSync(path.join(contractsDir, file), "utf8"));
 
 const ajv = new Ajv2020({ allErrors: true });
+addFormats(ajv, ["date-time"]);
 
 ajv.addSchema(loadJson("schemas/callability-entry.schema.json"));
+ajv.addSchema(loadJson("schemas/telemetry-payload.schema.json"));
+ajv.addSchema(loadJson("schemas/state-comms-payload.schema.json"));
+ajv.addSchema(loadJson("schemas/state-delta-payload.schema.json"));
+ajv.addSchema(loadJson("dcs-bios-delta.schema.json"));
 
 const validateFile = (schemaFile, dataFile) => {
   const schema = loadJson(schemaFile);
@@ -99,6 +105,20 @@ const run = () => {
     "capability-request.schema.json",
     "fixtures/capability-request.json",
   );
+  validateFile(
+    "stream-frame.schema.json",
+    "fixtures/stream-frame-telemetry.json",
+  );
+  validateFile(
+    "stream-frame.schema.json",
+    "fixtures/stream-frame-state-comms.json",
+  );
+  validateFile(
+    "stream-frame.schema.json",
+    "fixtures/stream-frame-state-delta.json",
+  );
+  validateFile("stream-frame.schema.json", "fixtures/stream-frame-event.json");
+  validateFile("stream-frame.schema.json", "fixtures/stream-frame-status.json");
   validateBinaryFixtures();
   console.log("Contract validation passed.");
 };

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kiki:state-comms-payload",
+  "title": "StateCommsPayload",
+  "description": "State frame payload for VAICOM communications context updates.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "kind": { "const": "comms" },
+    "comms": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "mission": { "type": "object", "additionalProperties": true },
+        "player": { "type": "object", "additionalProperties": true },
+        "radios": {
+          "type": "array",
+          "items": { "type": "object", "additionalProperties": true }
+        },
+        "recipients": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "object", "additionalProperties": true }
+          }
+        }
+      },
+      "required": ["mission", "player", "radios", "recipients"]
+    }
+  },
+  "required": ["kind", "comms"]
+}

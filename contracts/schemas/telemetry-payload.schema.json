@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kiki:telemetry-payload",
+  "title": "TelemetryPayload",
+  "description": "Flat serialization of ContextSnapshotV2 with injected v1-compat phase object. Not a $ref to unified-state.schema.json — the shapes overlap at field level but differ structurally.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "kinematics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ias_kts": { "type": ["number", "null"] },
+        "altitude_ft": { "type": ["number", "null"] },
+        "vs_fpm": { "type": ["number", "null"] },
+        "aoa_deg": { "type": ["number", "null"] },
+        "mach_number": { "type": ["number", "null"] },
+        "tas_ms": { "type": ["number", "null"] },
+        "g_force": { "type": ["number", "null"] },
+        "heading_rad": { "type": ["number", "null"] },
+        "pitch_rad": { "type": ["number", "null"] },
+        "bank_rad": { "type": ["number", "null"] },
+        "slip_ball": { "type": ["number", "null"] },
+        "radar_alt_ft": { "type": ["number", "null"] }
+      }
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "left": { "$ref": "#/$defs/engineData" },
+        "right": { "$ref": "#/$defs/engineData" }
+      }
+    },
+    "fuel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total_lbs": { "type": ["number", "null"] },
+        "internal_kg": { "type": ["number", "null"] },
+        "external_kg": { "type": ["number", "null"] },
+        "bingo_lbs": { "type": ["number", "null"] },
+        "warn_bingo": { "type": ["boolean", "null"] },
+        "warn_fuel_low_l": { "type": ["boolean", "null"] },
+        "warn_fuel_low_r": { "type": ["boolean", "null"] }
+      }
+    },
+    "controls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gear": { "$ref": "#/$defs/gearState" },
+        "flaps_normalized": { "type": ["number", "null"] },
+        "hook_down": { "type": ["boolean", "null"] },
+        "speedbrake_normalized": { "type": ["number", "null"] },
+        "spoiler_il": { "type": ["number", "null"] },
+        "spoiler_ir": { "type": ["number", "null"] },
+        "wing_sweep_emergency": { "type": ["integer", "null"] },
+        "weight_on_wheels": { "type": ["boolean", "null"] }
+      }
+    },
+    "systems": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hyd_press_comb": { "type": ["number", "null"] },
+        "hyd_press_fly": { "type": ["number", "null"] },
+        "gen_l_sw": { "type": ["boolean", "null"] },
+        "gen_r_sw": { "type": ["boolean", "null"] },
+        "emerg_gen_sw": { "type": ["boolean", "null"] },
+        "afcs_pitch": { "type": ["boolean", "null"] },
+        "afcs_roll": { "type": ["boolean", "null"] },
+        "master_caution": { "type": ["boolean", "null"] },
+        "master_arm": { "type": ["boolean", "null"] },
+        "gun_rate_high": { "type": ["boolean", "null"] },
+        "gun_rate_low": { "type": ["boolean", "null"] }
+      }
+    },
+    "warnings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "warnings": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
+        }
+      }
+    },
+    "armament": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "weapon_stations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "index": { "type": "integer", "minimum": 0 },
+              "count": { "type": "integer", "minimum": 0 },
+              "weapon_name": { "type": ["string", "null"] }
+            },
+            "required": ["index", "count"]
+          }
+        },
+        "cannon_shells": { "type": ["integer", "null"] }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "aircraft_type": { "type": ["string", "null"] },
+        "pilot_name": { "type": ["string", "null"] },
+        "mission_start_s": { "type": ["number", "null"] }
+      }
+    },
+    "power_state": {
+      "type": "string",
+      "enum": ["unknown", "unpowered", "running"]
+    },
+    "phase": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "V1-compat injected phase object (overwrites serde-serialized FlightPhase string).",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "startup",
+            "taxi",
+            "takeoff",
+            "enroute",
+            "bfm",
+            "refuel",
+            "approach",
+            "landing",
+            "shutdown"
+          ]
+        },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "required": ["name", "confidence"]
+    },
+    "phase_confidence": {
+      "type": "number",
+      "description": "Redundant top-level phase confidence (retained for backward compat). Future cleanup candidate.",
+      "minimum": 0,
+      "maximum": 1
+    }
+  },
+  "required": [
+    "kinematics",
+    "engine",
+    "fuel",
+    "controls",
+    "systems",
+    "warnings",
+    "armament",
+    "identity",
+    "power_state",
+    "phase",
+    "phase_confidence"
+  ],
+  "$defs": {
+    "engineData": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rpm_pct": { "type": ["number", "null"] },
+        "tit_c": { "type": ["number", "null"] },
+        "ff_kgs": { "type": ["number", "null"] },
+        "rpm_indicated": { "type": ["number", "null"] },
+        "tit_indicated": { "type": ["number", "null"] },
+        "nozzle_pos": { "type": ["number", "null"] },
+        "afterburner_zone": { "type": ["integer", "null"] },
+        "afterburner_l": { "type": ["boolean", "null"] },
+        "afterburner_r": { "type": ["boolean", "null"] }
+      }
+    },
+    "gearState": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "lever_down": { "type": ["boolean", "null"] },
+        "nose_down": { "type": ["boolean", "null"] },
+        "left_down": { "type": ["boolean", "null"] },
+        "right_down": { "type": ["boolean", "null"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kiki:state-delta-payload",
+  "title": "StateDeltaPayload",
+  "description": "State frame payload for DCS-BIOS delta updates. Wraps dcs-bios-delta with a required kind discriminator.",
+  "allOf": [
+    { "$ref": "urn:kiki:dcs-bios-delta" },
+    {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "dcs_bios_delta" }
+      },
+      "required": ["kind"]
+    }
+  ]
+}
