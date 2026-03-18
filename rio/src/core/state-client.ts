@@ -14,8 +14,19 @@ interface BaseFrame {
   sourceEpoch: SourceEpoch;
 }
 
+export type FlightPhaseName =
+  | "startup"
+  | "taxi"
+  | "takeoff"
+  | "enroute"
+  | "bfm"
+  | "refuel"
+  | "approach"
+  | "landing"
+  | "shutdown";
+
 export interface TelemetryPhase {
-  name: string;
+  name: FlightPhaseName;
   confidence: number;
 }
 
