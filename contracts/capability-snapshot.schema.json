@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CapabilitySnapshot",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "type": { "const": "capability_snapshot" },
+    "seq": { "type": "integer", "minimum": 1 },
+    "digest": { "type": "string" },
+    "entries": {
+      "type": "array",
+      "items": { "$ref": "urn:kiki:callability-entry#/$defs/callabilityEntry" }
+    }
+  },
+  "required": ["type", "seq", "digest", "entries"]
+}

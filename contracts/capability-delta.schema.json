@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CapabilityDelta",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "type": { "const": "capability_delta" },
+    "seq": { "type": "integer", "minimum": 1 },
+    "digest": { "type": "string" },
+    "changed": {
+      "type": "array",
+      "items": { "$ref": "urn:kiki:callability-entry#/$defs/callabilityEntry" }
+    }
+  },
+  "required": ["type", "seq", "digest", "changed"]
+}

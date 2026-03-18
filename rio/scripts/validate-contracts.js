@@ -11,6 +11,8 @@ const loadJson = (file) =>
 
 const ajv = new Ajv2020({ allErrors: true });
 
+ajv.addSchema(loadJson("schemas/callability-entry.schema.json"));
+
 const validateFile = (schemaFile, dataFile) => {
   const schema = loadJson(schemaFile);
   const data = loadJson(dataFile);
@@ -81,6 +83,18 @@ const run = () => {
   validateFile("intent-ux.schema.json", "intent-ux.json");
   validateFile("checklists.schema.json", "checklists.json");
   validateFile("fallback-audio.schema.json", "fallback-audio-example.json");
+  validateFile(
+    "capability-snapshot.schema.json",
+    "fixtures/capability-snapshot.json",
+  );
+  validateFile(
+    "capability-delta.schema.json",
+    "fixtures/capability-delta.json",
+  );
+  validateFile(
+    "capability-request.schema.json",
+    "fixtures/capability-request.json",
+  );
   validateBinaryFixtures();
   console.log("Contract validation passed.");
 };
