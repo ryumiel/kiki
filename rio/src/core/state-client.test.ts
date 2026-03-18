@@ -7,7 +7,6 @@ import {
   parseSseEvent,
   type StateCommsFrame,
   type StateDeltaFrame,
-  type StateFrame,
   type StatusFrame,
   type StreamFrame,
   type TelemetryFrame,
@@ -115,8 +114,8 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
         payload: {
-          kinematics: { altitude: 15000, airspeed: 350 },
-          phase: "cruise",
+          kinematics: { altitude_ft: 15000, ias_kts: 350 },
+          phase: { name: "enroute", confidence: 0.95 },
           phase_confidence: 0.95,
         },
       };
@@ -125,10 +124,10 @@ describe("CoreStateClient", () => {
 
       const state = client.getState();
       expect(state.snapshot.kinematics).toEqual({
-        altitude: 15000,
-        airspeed: 350,
+        altitude_ft: 15000,
+        ias_kts: 350,
       });
-      expect(state.snapshot.phase).toBe("cruise");
+      expect(state.snapshot.phase).toBe("enroute");
       expect(state.snapshot.phase_confidence).toBe(0.95);
       expect(state.revision).toBe(1);
       expect(stateChanges).toHaveLength(1);
@@ -142,8 +141,11 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "taxi", kinematics: { altitude: 0 } },
-      } as TelemetryFrame);
+        payload: {
+          phase: { name: "taxi", confidence: 0.9 },
+          kinematics: { altitude_ft: 0 },
+        },
+      });
 
       asTestClient().handleFrame({
         type: "telemetry",
@@ -152,11 +154,11 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 2, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "takeoff" },
-      } as TelemetryFrame);
+        payload: { phase: { name: "takeoff", confidence: 0.85 } },
+      });
 
       expect(client.getState().snapshot.phase).toBe("takeoff");
-      expect(client.getState().snapshot.kinematics).toEqual({ altitude: 0 });
+      expect(client.getState().snapshot.kinematics).toEqual({ altitude_ft: 0 });
     });
   });
 
@@ -225,7 +227,12 @@ describe("CoreStateClient", () => {
           kind: "dcs_bios_delta",
           version: "1.0.0",
           aircraft: "F-14B",
+          seq: 5,
+          snapshotSeq: 11,
+          epoch: 1,
+          observedAt: "2026-02-15T12:00:01Z",
           ops: [{ op: "upsert", id: "ALT_FEET", value: 15000 }],
+          checksum: null,
         },
       };
       asTestClient().handleFrame(deltaFrame);
@@ -364,7 +371,7 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "cruise" },
+        payload: { phase: { name: "enroute", confidence: 0.9 } },
       };
 
       asTestClient().processRawEvent(
@@ -396,7 +403,7 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "taxi" },
+        payload: { phase: { name: "taxi", confidence: 0.8 } },
       };
 
       asTestClient().processRawEvent(
@@ -418,7 +425,7 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "taxi" },
+        payload: { phase: { name: "taxi", confidence: 0.8 } },
       };
       const frame2: TelemetryFrame = {
         type: "telemetry",
@@ -427,7 +434,7 @@ describe("CoreStateClient", () => {
         snapshotSeq: null,
         observedAt: null,
         sourceEpoch: { dcsBios: 2, vaicom: 0, dcsLua: 0 },
-        payload: { phase: "takeoff" },
+        payload: { phase: { name: "takeoff", confidence: 0.85 } },
       };
 
       const raw =

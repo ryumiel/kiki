@@ -14,9 +14,28 @@ interface BaseFrame {
   sourceEpoch: SourceEpoch;
 }
 
+export interface TelemetryPhase {
+  name: string;
+  confidence: number;
+}
+
+export interface TelemetryPayload {
+  kinematics?: KinematicsState;
+  engine?: EngineState;
+  fuel?: FuelState;
+  controls?: FlightControlsState;
+  systems?: SystemsState;
+  warnings?: WarningsState;
+  armament?: ArmamentState;
+  identity?: IdentityState;
+  power_state?: PowerState;
+  phase?: TelemetryPhase;
+  phase_confidence?: number;
+}
+
 export interface TelemetryFrame extends BaseFrame {
   type: "telemetry";
-  payload: Record<string, unknown>;
+  payload: TelemetryPayload;
 }
 
 export interface StateCommsFrame extends BaseFrame {
@@ -27,11 +46,29 @@ export interface StateCommsFrame extends BaseFrame {
   };
 }
 
+export interface DcsBiosDeltaOp {
+  op: "upsert" | "remove";
+  id: string;
+  value?: unknown;
+}
+
+export interface DeltaChecksum {
+  algo: string;
+  value: string;
+}
+
 export interface StateDeltaFrame extends BaseFrame {
   type: "state";
   payload: {
     kind: "dcs_bios_delta";
-    [key: string]: unknown;
+    version: string;
+    aircraft: string;
+    seq: number;
+    snapshotSeq: number | null;
+    epoch: number;
+    observedAt: string | null;
+    ops: DcsBiosDeltaOp[];
+    checksum: DeltaChecksum | null;
   };
 }
 
@@ -561,7 +598,7 @@ export class CoreStateClient {
         break;
       case "state":
         if (frame.payload.kind === "comms") {
-          this.handleCommsState(frame as StateCommsFrame);
+          this.handleCommsState(frame);
         }
         // dcs_bios_delta frames are per-client subscription payloads;
         // they do not carry comms data and must not wipe comms state.
@@ -590,8 +627,11 @@ export class CoreStateClient {
     if (p.warnings && typeof p.warnings === "object") {
       this.state.warnings = p.warnings as WarningsState;
     }
-    if (typeof p.phase === "string") {
-      this.state.snapshot.phase = p.phase;
+    if (p.phase && typeof p.phase === "object" && "name" in p.phase) {
+      this.state.snapshot.phase = p.phase.name;
+      if (typeof p.phase.confidence === "number") {
+        this.state.snapshot.phase_confidence = p.phase.confidence;
+      }
     }
     if (typeof p.phase_confidence === "number") {
       this.state.snapshot.phase_confidence = p.phase_confidence;
@@ -617,18 +657,16 @@ export class CoreStateClient {
     this.notifyStateChange();
   }
 
-  private handleCommsState(frame: StateCommsFrame): void {
-    const comms =
-      frame.payload.comms && typeof frame.payload.comms === "object"
-        ? (frame.payload.comms as Record<string, unknown>)
-        : null;
+  private handleCommsState(frame: StateFrame): void {
+    if (frame.payload.kind !== "comms") return;
+    const comms = frame.payload.comms;
 
     this.state.comms = comms
       ? {
-          mission: (comms.mission as Record<string, unknown>) ?? {},
-          player: (comms.player as Record<string, unknown>) ?? {},
-          radios: (comms.radios as CommsRadio[]) ?? [],
-          recipients: (comms.recipients as Record<string, Recipient[]>) ?? {},
+          mission: comms.mission ?? {},
+          player: comms.player ?? {},
+          radios: comms.radios ?? [],
+          recipients: comms.recipients ?? {},
         }
       : null;
 

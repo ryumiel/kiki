@@ -737,7 +737,22 @@ fn delta_payload_to_frame(
     };
 
     payload.kind = Some(STATE_KIND_DCS_BIOS_DELTA.to_string());
-    let payload_json = serde_json::to_value(payload).unwrap_or_else(|_| json!({ "ops": [] }));
+    let payload_json = match serde_json::to_value(payload) {
+        Ok(json) => json,
+        Err(error) => {
+            log::warn!(
+                "Failed to serialize delta payload, dropping frame: {}",
+                error
+            );
+            return broadcaster.new_frame(
+                "state",
+                snapshot_seq,
+                observed_at,
+                source_epoch,
+                json!({ "kind": STATE_KIND_DCS_BIOS_DELTA, "version": "1.0.0", "aircraft": "", "seq": 0, "snapshotSeq": null, "epoch": 0, "observedAt": null, "ops": [], "checksum": null }),
+            );
+        }
+    };
     broadcaster.new_frame(
         "state",
         snapshot_seq,
@@ -1065,6 +1080,7 @@ mod tests {
             .with_document("urn:kiki:state-comms-payload".to_string(), comms_sub)
             .with_document("urn:kiki:state-delta-payload".to_string(), delta_sub)
             .with_document("urn:kiki:dcs-bios-delta".to_string(), dcs_bios_delta)
+            .should_validate_formats(true)
             .compile(&stream_frame)
             .unwrap_or_else(|e| panic!("Failed to compile stream-frame schema: {e}"))
     }
@@ -1249,6 +1265,17 @@ mod tests {
             "checksum": null
         });
         let frame = make_envelope("state", payload);
+        assert_schema_invalid(&compiled, &frame);
+    }
+
+    #[test]
+    fn test_status_frame_rejects_invalid_date_time_format() {
+        let compiled = compile_stream_frame_schema();
+        let mut frame = make_envelope(
+            "status",
+            status_payload("source_connected", "dcsBios", Some("test".to_string())),
+        );
+        frame["observedAt"] = Value::String("not-a-date".to_string());
         assert_schema_invalid(&compiled, &frame);
     }
 
