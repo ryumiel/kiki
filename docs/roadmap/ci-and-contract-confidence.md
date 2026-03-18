@@ -45,8 +45,11 @@ commit 4ae3ab4. What remains is contract validation and test infrastructure:
   generated from `contracts/` schemas
 - capability stream envelope types (`CapabilitySnapshot`, `CapabilityDelta`, `CapabilityRequest`)
   are code-only with no standalone schema in `contracts/`
-- `ToolSchemaValidator` in `crates/kiki-core/src/contracts/schema.rs` loads and compiles tool
-  schemas at runtime but has no unit tests covering valid or invalid payloads
+- ~~`ToolSchemaValidator` in `crates/kiki-core/src/contracts/schema.rs` loads and compiles tool
+  schemas at runtime but has no unit tests covering valid or invalid payloads~~ — **done**:
+  18 inline tests added in `schema.rs` covering positive, negative, and struct round-trip
+  validation; format enforcement enabled via `should_validate_formats(true)`; `ToolResponse`
+  struct aligned with schema (`suggestions` field added)
 - 32 speech integration tests in `crates/kiki-runtime/tests/speech_integration.rs` silently skip
   when a Vosk model is absent and never execute in CI
 
@@ -98,7 +101,7 @@ When this roadmap item closes:
 - capability stream envelopes have standalone schemas in `contracts/`
 - Agent Service TypeScript state types are generated from `contracts/` schemas rather than
   maintained by hand
-- `ToolSchemaValidator` has positive and negative unit tests
+- ~~`ToolSchemaValidator` has positive and negative unit tests~~ — **done** (added inline tests in `schema.rs`)
 - speech pipeline tests execute in CI against a real or mock backend
 
 ## Non-Goals
