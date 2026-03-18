@@ -15,6 +15,7 @@
     "lint:web": "biome lint .",
     "typecheck:desktop": "cd desktop && npx tsc --noEmit",
     "typecheck:rio": "cd rio && npx tsc -p tsconfig.json --noEmit",
+    "prepare": "git config core.hooksPath scripts/hooks",
     "validate:mermaid": "node scripts/validate-mermaid.mjs"
   },
   "devDependencies": {

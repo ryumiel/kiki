@@ -304,10 +304,9 @@ describe("AgentCoordinator", () => {
     it("includes input='radio' when no capability entry exists", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
-      void coordinator.sendToolRequest(
-        "COMMS.TANKER_REQUEST_REFUEL",
-        { recipient: "Texaco" },
-      );
+      void coordinator.sendToolRequest("COMMS.TANKER_REQUEST_REFUEL", {
+        recipient: "Texaco",
+      });
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sentData = mockSend.mock.calls[0][0];
