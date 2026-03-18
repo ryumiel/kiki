@@ -119,6 +119,17 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   [../ipc/core-agent.md](../ipc/core-agent.md), and
   [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md).
 
+### Release and Distribution Pipeline
+
+- **Status:** `Planned`
+- **Outcome:** Kiki can be built, versioned, and distributed to users through an automated pipeline
+  so releases are reproducible and auditable.
+- **Roadmap doc:** [release-and-distribution-pipeline.md](release-and-distribution-pipeline.md)
+- **Quantified gaps:** No release CI workflow, no changelog, no `cargo audit` in CI, version numbers
+  declared in 3 places independently, no code signing, no Tauri updater configured.
+- **Primary references:** [../ci/pipeline-architecture.md](../ci/pipeline-architecture.md),
+  [../tech-debt/no-cargo-release-profiles.md](../tech-debt/no-cargo-release-profiles.md).
+
 ### Telemetry Completeness and Source Quality
 
 - **Status:** `Planned`

@@ -267,7 +267,7 @@ describe("AgentCoordinator", () => {
         callable: true,
       });
 
-      const _promise = coordinator.sendToolRequest("JESTER.RADAR_TWS", {});
+      void coordinator.sendToolRequest("JESTER.RADAR_TWS", {});
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sentData = mockSend.mock.calls[0][0];
@@ -287,7 +287,7 @@ describe("AgentCoordinator", () => {
         callable: true,
       });
 
-      const _promise = coordinator.sendToolRequest("COMMS.GROUND_POWER_ON", {
+      void coordinator.sendToolRequest("COMMS.GROUND_POWER_ON", {
         recipient: "Ground Crew",
       });
 
@@ -304,7 +304,7 @@ describe("AgentCoordinator", () => {
     it("includes input='radio' when no capability entry exists", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
-      const _promise = coordinator.sendToolRequest(
+      void coordinator.sendToolRequest(
         "COMMS.TANKER_REQUEST_REFUEL",
         { recipient: "Texaco" },
       );
@@ -322,7 +322,7 @@ describe("AgentCoordinator", () => {
     it("preserves existing payload fields when adding input", async () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
-      const _promise = coordinator.sendToolRequest("COMMS.ATC_INBOUND", {
+      void coordinator.sendToolRequest("COMMS.ATC_INBOUND", {
         recipient: "Batumi Tower",
         callsign: "Enfield 1-1",
         position: "10 miles south",

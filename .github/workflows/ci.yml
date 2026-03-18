@@ -97,6 +97,10 @@ jobs:
           CARGO_TARGET_DIR: target/clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # kiki-elevated-helper is excluded because it requires Windows
+      # administrator privileges (UAC) to run and its tests interact with
+      # the DCS World installation via registry and file system operations
+      # that cannot be simulated in CI.
       - name: Cargo test
         env:
           CARGO_TARGET_DIR: target/dev

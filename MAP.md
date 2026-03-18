@@ -97,6 +97,7 @@
 
 - Where is the CI pipeline architecture documented? → [docs/ci/pipeline-architecture.md](docs/ci/pipeline-architecture.md)
 - Where is the CI LFS caching strategy documented? → [docs/ci/lfs-bandwidth-optimization.md](docs/ci/lfs-bandwidth-optimization.md)
+- Where is the documentation validation CI workflow? → [.github/workflows/docs.yml](.github/workflows/docs.yml)
 
 ## Supporting References
 
