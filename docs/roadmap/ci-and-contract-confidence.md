@@ -1,6 +1,6 @@
 # CI and Contract Confidence Roadmap
 
-> **Status:** Planned
+> **Status:** Active
 > **Affected areas:** `.github/workflows/`, `contracts/`, `rio/`, `crates/kiki-core/`, `crates/kiki-runtime/`, `crates/kiki-dcs/`
 
 ## Goal
@@ -32,8 +32,15 @@ commit 4ae3ab4. What remains is contract validation and test infrastructure:
   `contracts/` directory on every push
 - binary wire contract fixtures in `contracts/fixtures/` are consumed by both Rust and TypeScript
   test suites — this is the established exemplary pattern for cross-language contract testing
-- `unified-state.schema.json` (9.3 KB, the schema with the widest usage) has no automated
-  validation that its shape matches Rust structs or TypeScript types
+- ~~`unified-state.schema.json` has no automated validation that its shape matches Rust structs~~ —
+  **closed in PR #20**: `test_build_unified_state_matches_contract_schema` validates a
+  representative `WorldModel` against the contract schema in Rust tests
+- `CoreStateClient.fetchFullState()` has no end-to-end integration test exercising the full
+  Rust serialization → HTTP → TypeScript deserialization path; a drift between `/v1/state`
+  output and the TS `UnifiedState` type would not be caught
+- `stream-frame.schema.json` treats `stateFrame` and `telemetryFrame` payloads generically
+  (`"additionalProperties": true`); it does not constrain state frame payloads against the
+  comms contract shape or reference `unified-state.schema.json`
 - TypeScript state types in `rio/src/core/state-client.ts` are hand-maintained rather than
   generated from `contracts/` schemas
 - capability stream envelope types (`CapabilitySnapshot`, `CapabilityDelta`, `CapabilityRequest`)
@@ -85,7 +92,9 @@ When this roadmap item closes:
 
 ## Exit Criteria
 
-- `unified-state.schema.json` has automated Rust-side validation that fails CI on schema drift
+- ~~`unified-state.schema.json` has automated Rust-side validation that fails CI on schema drift~~ — **done** (PR #20)
+- `CoreStateClient.fetchFullState()` has an end-to-end integration test covering the Rust → HTTP → TS deserialization path
+- `stream-frame.schema.json` state/telemetry payloads are constrained against their respective contract schemas instead of accepting any object
 - capability stream envelopes have standalone schemas in `contracts/`
 - Agent Service TypeScript state types are generated from `contracts/` schemas rather than
   maintained by hand
