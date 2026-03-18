@@ -70,7 +70,7 @@ fn load_schema(file: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{ToolRequest, ToolResponse};
+    use crate::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
     use serde_json::json;
 
     // -- Positive: validate_request (raw JSON) --
@@ -79,7 +79,7 @@ mod tests {
     fn test_valid_request_minimal() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
             "contextId": "ctx-1"
         });
@@ -90,7 +90,7 @@ mod tests {
     fn test_valid_request_full() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
             "contextId": "ctx-1",
             "payload": { "frequency": 251.0 },
@@ -104,7 +104,7 @@ mod tests {
     fn test_valid_request_null_optionals() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
             "contextId": "ctx-1",
             "payload": null,
@@ -120,7 +120,7 @@ mod tests {
     fn test_valid_response_minimal() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "executed": true
         });
         assert!(v.validate_response(&payload).is_ok());
@@ -130,7 +130,7 @@ mod tests {
     fn test_valid_response_full() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "executed": false,
             "blockedReason": "RADIO_NOT_ACTIVE",
             "suggestions": ["Try tuning the radio first"],
@@ -144,7 +144,7 @@ mod tests {
     fn test_valid_response_null_optionals() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "executed": true,
             "blockedReason": null,
             "suggestions": null,
@@ -160,7 +160,7 @@ mod tests {
     fn test_request_missing_required_field() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "contextId": "ctx-1"
             // missing "intent"
         });
@@ -172,7 +172,7 @@ mod tests {
     fn test_request_wrong_type() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
             "contextId": 42  // should be string
         });
@@ -184,7 +184,7 @@ mod tests {
     fn test_request_extra_property() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
             "contextId": "ctx-1",
             "unknownField": "should be rejected"
@@ -197,7 +197,7 @@ mod tests {
     fn test_request_invalid_timestamp() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
             "contextId": "ctx-1",
             "timestamp": "not-a-date"
@@ -212,7 +212,7 @@ mod tests {
     fn test_response_missing_required_field() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0"
+            "version": CONTRACT_VERSION
             // missing "executed"
         });
         let err = v.validate_response(&payload).unwrap_err();
@@ -223,7 +223,7 @@ mod tests {
     fn test_response_wrong_type() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "executed": "yes"  // should be boolean
         });
         let err = v.validate_response(&payload).unwrap_err();
@@ -234,7 +234,7 @@ mod tests {
     fn test_response_extra_property() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "executed": true,
             "unknownField": "should be rejected"
         });
@@ -246,7 +246,7 @@ mod tests {
     fn test_response_invalid_timestamp() {
         let v = ToolSchemaValidator::new();
         let payload = json!({
-            "version": "0.1.0",
+            "version": CONTRACT_VERSION,
             "executed": true,
             "timestamp": "not-a-date"
         });
@@ -260,7 +260,7 @@ mod tests {
     fn test_tool_request_struct_minimal() {
         let v = ToolSchemaValidator::new();
         let req = ToolRequest {
-            version: "0.1.0".into(),
+            version: CONTRACT_VERSION.into(),
             intent: "COMMS.ATC_INBOUND".into(),
             payload: None,
             context_id: "ctx-1".into(),
@@ -274,7 +274,7 @@ mod tests {
     fn test_tool_request_struct_full() {
         let v = ToolSchemaValidator::new();
         let req = ToolRequest {
-            version: "0.1.0".into(),
+            version: CONTRACT_VERSION.into(),
             intent: "COMMS.ATC_INBOUND".into(),
             payload: Some(json!({ "frequency": 251.0 })),
             context_id: "ctx-1".into(),
@@ -290,7 +290,7 @@ mod tests {
     fn test_tool_response_struct_minimal() {
         let v = ToolSchemaValidator::new();
         let resp = ToolResponse {
-            version: "0.1.0".into(),
+            version: CONTRACT_VERSION.into(),
             executed: true,
             blocked_reason: None,
             suggestions: None,
@@ -304,7 +304,7 @@ mod tests {
     fn test_tool_response_struct_full() {
         let v = ToolSchemaValidator::new();
         let resp = ToolResponse {
-            version: "0.1.0".into(),
+            version: CONTRACT_VERSION.into(),
             executed: false,
             blocked_reason: Some("RADIO_NOT_ACTIVE".into()),
             suggestions: Some(vec!["Try tuning the radio first".into()]),

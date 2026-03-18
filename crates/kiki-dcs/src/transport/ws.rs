@@ -1,6 +1,6 @@
 use std::net::TcpStream;
 use std::thread::sleep;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tungstenite::stream::MaybeTlsStream;
@@ -288,10 +288,7 @@ fn write_envelope(
 }
 
 fn now_timestamp() -> String {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs_f64().to_string())
-        .unwrap_or_else(|_| "0".to_string())
+    chrono::Utc::now().to_rfc3339()
 }
 
 #[cfg(test)]
