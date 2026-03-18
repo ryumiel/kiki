@@ -72,12 +72,15 @@ mod tests {
     use super::*;
     use crate::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
     use serde_json::json;
+    use std::sync::LazyLock;
+
+    static VALIDATOR: LazyLock<ToolSchemaValidator> = LazyLock::new(ToolSchemaValidator::new);
 
     // -- Positive: validate_request (raw JSON) --
 
     #[test]
     fn test_valid_request_minimal() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
@@ -88,7 +91,7 @@ mod tests {
 
     #[test]
     fn test_valid_request_full() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
@@ -102,7 +105,7 @@ mod tests {
 
     #[test]
     fn test_valid_request_null_optionals() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
@@ -118,7 +121,7 @@ mod tests {
 
     #[test]
     fn test_valid_response_minimal() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "executed": true
@@ -128,7 +131,7 @@ mod tests {
 
     #[test]
     fn test_valid_response_full() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "executed": false,
@@ -142,7 +145,7 @@ mod tests {
 
     #[test]
     fn test_valid_response_null_optionals() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "executed": true,
@@ -158,7 +161,7 @@ mod tests {
 
     #[test]
     fn test_request_missing_required_field() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "contextId": "ctx-1"
@@ -170,7 +173,7 @@ mod tests {
 
     #[test]
     fn test_request_wrong_type() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
@@ -182,7 +185,7 @@ mod tests {
 
     #[test]
     fn test_request_extra_property() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
@@ -195,7 +198,7 @@ mod tests {
 
     #[test]
     fn test_request_invalid_timestamp() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "intent": "COMMS.ATC_INBOUND",
@@ -210,7 +213,7 @@ mod tests {
 
     #[test]
     fn test_response_missing_required_field() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION
             // missing "executed"
@@ -221,7 +224,7 @@ mod tests {
 
     #[test]
     fn test_response_wrong_type() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "executed": "yes"  // should be boolean
@@ -232,7 +235,7 @@ mod tests {
 
     #[test]
     fn test_response_extra_property() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "executed": true,
@@ -244,7 +247,7 @@ mod tests {
 
     #[test]
     fn test_response_invalid_timestamp() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let payload = json!({
             "version": CONTRACT_VERSION,
             "executed": true,
@@ -258,7 +261,7 @@ mod tests {
 
     #[test]
     fn test_tool_request_struct_minimal() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let req = ToolRequest {
             version: CONTRACT_VERSION.into(),
             intent: "COMMS.ATC_INBOUND".into(),
@@ -272,7 +275,7 @@ mod tests {
 
     #[test]
     fn test_tool_request_struct_full() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let req = ToolRequest {
             version: CONTRACT_VERSION.into(),
             intent: "COMMS.ATC_INBOUND".into(),
@@ -288,7 +291,7 @@ mod tests {
 
     #[test]
     fn test_tool_response_struct_minimal() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let resp = ToolResponse {
             version: CONTRACT_VERSION.into(),
             executed: true,
@@ -302,7 +305,7 @@ mod tests {
 
     #[test]
     fn test_tool_response_struct_full() {
-        let v = ToolSchemaValidator::new();
+        let v = &*VALIDATOR;
         let resp = ToolResponse {
             version: CONTRACT_VERSION.into(),
             executed: false,
