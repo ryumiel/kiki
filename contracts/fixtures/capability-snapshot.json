@@ -1,0 +1,35 @@
+{
+  "type": "capability_snapshot",
+  "seq": 1,
+  "digest": "a1b2c3d4e5f60718",
+  "entries": [
+    {
+      "id": "comms.tanker.request_refueling",
+      "kind": "comms",
+      "recipient_class": "Tanker",
+      "routing_category": "tanker",
+      "callable": true,
+      "cooldown_remaining_ms": 0
+    },
+    {
+      "id": "jester.set_radar_mode",
+      "kind": "jester",
+      "callable": false,
+      "blocked_reason": "JESTER_NOT_AVAILABLE"
+    },
+    {
+      "id": "comms.atc.request_taxi",
+      "kind": "comms",
+      "recipient_class": "ATC",
+      "routing_category": "atc",
+      "callable": false,
+      "blocked_reason": "FREQUENCY_MISMATCH",
+      "cooldown_remaining_ms": 3000
+    },
+    {
+      "id": "checklist.startup",
+      "kind": "checklist",
+      "callable": true
+    }
+  ]
+}

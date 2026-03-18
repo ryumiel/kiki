@@ -295,6 +295,150 @@ fn now_timestamp() -> String {
 mod tests {
     use super::*;
     use crate::transport::binary_audio::{decode, encode, BinaryAudioFrame, MSG_TYPE_AUDIO_DATA};
+    use kiki_core::routing::{RecipientClass, RoutingCategory};
+
+    fn load_contract_schema(file: &str) -> serde_json::Value {
+        let path = format!("{}/../../contracts/{}", env!("CARGO_MANIFEST_DIR"), file);
+        let content =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("Failed to read {path}: {e}"));
+        serde_json::from_str(&content).unwrap_or_else(|e| panic!("Failed to parse {path}: {e}"))
+    }
+
+    /// Compile a capability envelope schema with the shared callability-entry
+    /// sub-schema registered for cross-file `$ref` resolution.
+    /// The `with_document` key must match the `$id` in `callability-entry.schema.json`.
+    fn compile_envelope_schema(schema_file: &str) -> jsonschema::JSONSchema {
+        let sub_schema = load_contract_schema("schemas/callability-entry.schema.json");
+        let envelope_schema = load_contract_schema(schema_file);
+        jsonschema::JSONSchema::options()
+            .with_document("urn:kiki:callability-entry".to_string(), sub_schema)
+            .compile(&envelope_schema)
+            .unwrap_or_else(|e| panic!("Failed to compile {schema_file}: {e}"))
+    }
+
+    fn assert_schema_valid(compiled: &jsonschema::JSONSchema, value: &serde_json::Value) {
+        if let Err(errors) = compiled.validate(value) {
+            let msgs: Vec<String> = errors.map(|e| e.to_string()).collect();
+            panic!("Schema validation failed: {}", msgs.join(", "));
+        }
+    }
+
+    #[test]
+    fn test_capability_snapshot_matches_contract_schema() {
+        let compiled = compile_envelope_schema("capability-snapshot.schema.json");
+
+        let envelope = AgentEnvelope::CapabilitySnapshot {
+            seq: 1,
+            digest: "abc123".to_string(),
+            entries: vec![
+                CallabilityEntry {
+                    id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
+                    kind: "comms".to_string(),
+                    recipient_class: Some(RecipientClass::Tanker),
+                    routing_category: Some(RoutingCategory::Tanker),
+                    callable: true,
+                    blocked_reason: None,
+                    cooldown_remaining_ms: None,
+                },
+                CallabilityEntry {
+                    id: "COMMS.WINGMAN_REJOIN".to_string(),
+                    kind: "comms".to_string(),
+                    recipient_class: None,
+                    routing_category: None,
+                    callable: false,
+                    blocked_reason: Some("no_recipient".to_string()),
+                    cooldown_remaining_ms: Some(5000),
+                },
+            ],
+        };
+
+        let value = serde_json::to_value(&envelope).expect("Failed to serialize");
+        assert_schema_valid(&compiled, &value);
+    }
+
+    #[test]
+    fn test_capability_delta_matches_contract_schema() {
+        let compiled = compile_envelope_schema("capability-delta.schema.json");
+
+        let envelope = AgentEnvelope::CapabilityDelta {
+            seq: 2,
+            digest: "def456".to_string(),
+            changed: vec![CallabilityEntry {
+                id: "COMMS.ATC_REQUEST_LANDING".to_string(),
+                kind: "comms".to_string(),
+                recipient_class: Some(RecipientClass::ATC),
+                routing_category: Some(RoutingCategory::Atc),
+                callable: true,
+                blocked_reason: None,
+                cooldown_remaining_ms: None,
+            }],
+        };
+
+        let value = serde_json::to_value(&envelope).expect("Failed to serialize");
+        assert_schema_valid(&compiled, &value);
+    }
+
+    #[test]
+    fn test_capability_request_matches_contract_schema() {
+        let compiled = compile_envelope_schema("capability-request.schema.json");
+
+        let envelope = AgentEnvelope::CapabilityRequest {
+            reason: "session_start".to_string(),
+        };
+
+        let value = serde_json::to_value(&envelope).expect("Failed to serialize");
+        assert_schema_valid(&compiled, &value);
+    }
+
+    #[test]
+    fn test_capability_snapshot_rejects_invalid_seq() {
+        let compiled = compile_envelope_schema("capability-snapshot.schema.json");
+
+        let invalid = serde_json::json!({
+            "type": "capability_snapshot",
+            "seq": 0,
+            "digest": "abc",
+            "entries": []
+        });
+        assert!(
+            compiled.validate(&invalid).is_err(),
+            "seq: 0 should be rejected (minimum: 1)"
+        );
+    }
+
+    #[test]
+    fn test_capability_snapshot_rejects_invalid_kind() {
+        let compiled = compile_envelope_schema("capability-snapshot.schema.json");
+
+        let invalid = serde_json::json!({
+            "type": "capability_snapshot",
+            "seq": 1,
+            "digest": "abc",
+            "entries": [{
+                "id": "test",
+                "kind": "unknown",
+                "callable": true
+            }]
+        });
+        assert!(
+            compiled.validate(&invalid).is_err(),
+            "kind: 'unknown' should be rejected by enum constraint"
+        );
+    }
+
+    #[test]
+    fn test_capability_request_rejects_empty_reason() {
+        let compiled = compile_envelope_schema("capability-request.schema.json");
+
+        let invalid = serde_json::json!({
+            "type": "capability_request",
+            "reason": ""
+        });
+        assert!(
+            compiled.validate(&invalid).is_err(),
+            "empty reason should be rejected (minLength: 1)"
+        );
+    }
 
     #[test]
     fn test_transcript_with_speaker_and_is_final() {

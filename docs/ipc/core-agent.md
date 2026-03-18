@@ -16,12 +16,10 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 - [Unified State](../../contracts/unified-state.schema.json)
 - [Stream Frame](../../contracts/stream-frame.schema.json)
 - [Audio Response](../../contracts/audio-response.schema.json) — legacy JSON/base64 compatibility envelope
-
-Capability snapshot and delta envelopes are currently code-defined in
-`crates/kiki-dcs/src/transport/ws.rs`, emitted by
-`crates/kiki-runtime/src/runtime/ws_capability_stream.rs`, and consumed by
-`rio/src/agent/coordinator.ts`; they are not yet backed by a standalone schema
-under `contracts/`.
+- [Capability Snapshot](../../contracts/capability-snapshot.schema.json)
+- [Capability Delta](../../contracts/capability-delta.schema.json)
+- [Capability Request](../../contracts/capability-request.schema.json)
+- [Callability Entry (shared sub-schema)](../../contracts/schemas/callability-entry.schema.json)
 
 ## Message Types
 - `handshake` — version/role negotiation at connection start, plus optional `capability_stream_v1` feature negotiation.

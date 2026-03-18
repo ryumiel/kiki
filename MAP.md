@@ -53,6 +53,8 @@
 - Where is the unified world-model contract? → [contracts/unified-state.schema.json](contracts/unified-state.schema.json)
 - Where are tool request and response schemas? → [contracts/tool-request.schema.json](contracts/tool-request.schema.json)
 - Where are UI event schemas? → [contracts/ui-event-ux.schema.json](contracts/ui-event-ux.schema.json)
+- Where are capability stream envelope schemas? → [contracts/capability-snapshot.schema.json](contracts/capability-snapshot.schema.json), [contracts/capability-delta.schema.json](contracts/capability-delta.schema.json), [contracts/capability-request.schema.json](contracts/capability-request.schema.json)
+- Where is the callability entry sub-schema? → [contracts/schemas/callability-entry.schema.json](contracts/schemas/callability-entry.schema.json)
 
 ## Product, Domain, and Planning
 

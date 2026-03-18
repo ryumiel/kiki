@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kiki:callability-entry",
+  "$ref": "#/$defs/callabilityEntry",
+  "$defs": {
+    "callabilityEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "kind": {
+          "type": "string",
+          "enum": ["comms", "jester", "checklist", "system"]
+        },
+        "recipient_class": {
+          "type": "string",
+          "enum": [
+            "ATC",
+            "Carrier",
+            "AWACS",
+            "Tanker",
+            "Flight",
+            "GroundCrew",
+            "Jester",
+            "JTAC"
+          ]
+        },
+        "routing_category": {
+          "type": "string",
+          "enum": [
+            "tanker",
+            "awacs",
+            "atc",
+            "carrier",
+            "wingman",
+            "ground",
+            "jester",
+            "jtac"
+          ]
+        },
+        "callable": { "type": "boolean" },
+        "blocked_reason": { "type": "string" },
+        "cooldown_remaining_ms": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["id", "kind", "callable"]
+    }
+  }
+}

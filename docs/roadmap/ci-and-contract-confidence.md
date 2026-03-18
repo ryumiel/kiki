@@ -95,14 +95,21 @@ When this roadmap item closes:
 
 ## Exit Criteria
 
-- ~~`unified-state.schema.json` has automated Rust-side validation that fails CI on schema drift~~ — **done** (PR #20)
-- `CoreStateClient.fetchFullState()` has an end-to-end integration test covering the Rust → HTTP → TS deserialization path
-- `stream-frame.schema.json` state/telemetry payloads are constrained against their respective contract schemas instead of accepting any object
-- capability stream envelopes have standalone schemas in `contracts/`
-- Agent Service TypeScript state types are generated from `contracts/` schemas rather than
-  maintained by hand
-- ~~`ToolSchemaValidator` has positive and negative unit tests~~ — **done** (added inline tests in `schema.rs`)
-- speech pipeline tests execute in CI against a real or mock backend
+Remaining items are sequenced by dependency chain — each step unblocks or stabilizes the next:
+
+1. ~~`unified-state.schema.json` has automated Rust-side validation that fails CI on schema drift~~ — **done** (PR #20)
+2. ~~`ToolSchemaValidator` has positive and negative unit tests~~ — **done** (added inline tests in `schema.rs`)
+3. ~~capability stream envelopes have standalone schemas in `contracts/`~~ — **done**: schemas added in `contracts/capability-snapshot.schema.json`, `capability-delta.schema.json`, `capability-request.schema.json`, and `contracts/schemas/callability-entry.schema.json`; Rust validation tests added in `crates/kiki-dcs/src/transport/ws.rs`
+4. `stream-frame.schema.json` state/telemetry payloads are constrained against their respective
+   contract schemas instead of accepting any object — depends on envelope schemas (#3) existing
+   first
+5. Agent Service TypeScript state types are generated from `contracts/` schemas rather than
+   maintained by hand — schemas should be stable (#3, #4) before running codegen against them
+6. `CoreStateClient.fetchFullState()` has an end-to-end integration test covering the Rust → HTTP
+   → TS deserialization path — priority drops once codegen (#5) eliminates hand-maintained type
+   drift
+7. speech pipeline tests execute in CI against a real or mock backend — independent but deferred
+   due to infrastructure complexity (Vosk model provisioning or mock backend)
 
 ## Non-Goals
 
