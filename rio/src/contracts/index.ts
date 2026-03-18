@@ -305,6 +305,7 @@ export type ToolResponse = {
   version: string;
   executed: boolean;
   blockedReason?: BlockedReason | null;
+  suggestions?: string[] | null;
   traceId?: string;
   timestamp?: string;
 };

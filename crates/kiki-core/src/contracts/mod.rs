@@ -272,6 +272,7 @@ pub struct ToolResponse {
     pub version: String,
     pub executed: bool,
     pub blocked_reason: Option<String>,
+    pub suggestions: Option<Vec<String>>,
     pub trace_id: Option<String>,
     pub timestamp: Option<String>,
 }

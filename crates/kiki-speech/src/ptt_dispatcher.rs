@@ -230,6 +230,7 @@ mod tests {
                 version: CONTRACT_VERSION.to_string(),
                 executed: true,
                 blocked_reason: None,
+                suggestions: None,
                 trace_id: None,
                 timestamp: None,
             }
