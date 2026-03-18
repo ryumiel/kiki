@@ -49,11 +49,8 @@ fn has_any_value(obj: &serde_json::Value, keys: &[&str]) -> bool {
     keys.iter().any(|k| !obj[*k].is_null())
 }
 
-fn recipient_values(value: &serde_json::Value) -> Vec<&serde_json::Value> {
-    value
-        .as_array()
-        .map(|a| a.iter().collect())
-        .unwrap_or_default()
+fn recipient_values(value: &serde_json::Value) -> &[serde_json::Value] {
+    value.as_array().map(|a| a.as_slice()).unwrap_or(&[])
 }
 
 fn radio_frequency_mhz(radio: &serde_json::Value) -> Option<f64> {
@@ -447,7 +444,7 @@ fn find_recipient_category(state: &serde_json::Value, recipient_name: &str) -> O
     let needle = recipient_name.to_lowercase();
 
     for (cat_key, recs) in recipients {
-        let found = recipient_values(recs).into_iter().any(|r| {
+        let found = recipient_values(recs).iter().any(|r| {
             r["callsign"]
                 .as_str()
                 .map(|c| c.to_lowercase().contains(&needle))
