@@ -304,14 +304,28 @@ mod tests {
         serde_json::from_str(&content).unwrap_or_else(|e| panic!("Failed to parse {path}: {e}"))
     }
 
+    /// Compile a capability envelope schema with the shared callability-entry
+    /// sub-schema registered for cross-file `$ref` resolution.
+    /// The `with_document` key must match the `$id` in `callability-entry.schema.json`.
+    fn compile_envelope_schema(schema_file: &str) -> jsonschema::JSONSchema {
+        let sub_schema = load_contract_schema("schemas/callability-entry.schema.json");
+        let envelope_schema = load_contract_schema(schema_file);
+        jsonschema::JSONSchema::options()
+            .with_document("urn:kiki:callability-entry".to_string(), sub_schema)
+            .compile(&envelope_schema)
+            .unwrap_or_else(|e| panic!("Failed to compile {schema_file}: {e}"))
+    }
+
+    fn assert_schema_valid(compiled: &jsonschema::JSONSchema, value: &serde_json::Value) {
+        if let Err(errors) = compiled.validate(value) {
+            let msgs: Vec<String> = errors.map(|e| e.to_string()).collect();
+            panic!("Schema validation failed: {}", msgs.join(", "));
+        }
+    }
+
     #[test]
     fn test_capability_snapshot_matches_contract_schema() {
-        let sub_schema = load_contract_schema("schemas/callability-entry.schema.json");
-        let envelope_schema_val = load_contract_schema("capability-snapshot.schema.json");
-        let compiled = jsonschema::JSONSchema::options()
-            .with_document("urn:kiki:callability-entry".to_string(), sub_schema)
-            .compile(&envelope_schema_val)
-            .expect("Failed to compile schema");
+        let compiled = compile_envelope_schema("capability-snapshot.schema.json");
 
         let envelope = AgentEnvelope::CapabilitySnapshot {
             seq: 1,
@@ -339,21 +353,12 @@ mod tests {
         };
 
         let value = serde_json::to_value(&envelope).expect("Failed to serialize");
-        let result = compiled.validate(&value);
-        if let Err(errors) = result {
-            let msgs: Vec<String> = errors.map(|e| e.to_string()).collect();
-            panic!("Schema validation failed: {}", msgs.join(", "));
-        }
+        assert_schema_valid(&compiled, &value);
     }
 
     #[test]
     fn test_capability_delta_matches_contract_schema() {
-        let sub_schema = load_contract_schema("schemas/callability-entry.schema.json");
-        let envelope_schema_val = load_contract_schema("capability-delta.schema.json");
-        let compiled = jsonschema::JSONSchema::options()
-            .with_document("urn:kiki:callability-entry".to_string(), sub_schema)
-            .compile(&envelope_schema_val)
-            .expect("Failed to compile schema");
+        let compiled = compile_envelope_schema("capability-delta.schema.json");
 
         let envelope = AgentEnvelope::CapabilityDelta {
             seq: 2,
@@ -370,42 +375,25 @@ mod tests {
         };
 
         let value = serde_json::to_value(&envelope).expect("Failed to serialize");
-        let result = compiled.validate(&value);
-        if let Err(errors) = result {
-            let msgs: Vec<String> = errors.map(|e| e.to_string()).collect();
-            panic!("Schema validation failed: {}", msgs.join(", "));
-        }
+        assert_schema_valid(&compiled, &value);
     }
 
     #[test]
     fn test_capability_request_matches_contract_schema() {
-        let envelope_schema_val = load_contract_schema("capability-request.schema.json");
-        let compiled = jsonschema::JSONSchema::options()
-            .compile(&envelope_schema_val)
-            .expect("Failed to compile schema");
+        let compiled = compile_envelope_schema("capability-request.schema.json");
 
         let envelope = AgentEnvelope::CapabilityRequest {
             reason: "session_start".to_string(),
         };
 
         let value = serde_json::to_value(&envelope).expect("Failed to serialize");
-        let result = compiled.validate(&value);
-        if let Err(errors) = result {
-            let msgs: Vec<String> = errors.map(|e| e.to_string()).collect();
-            panic!("Schema validation failed: {}", msgs.join(", "));
-        }
+        assert_schema_valid(&compiled, &value);
     }
 
     #[test]
     fn test_capability_snapshot_rejects_invalid_seq() {
-        let sub_schema = load_contract_schema("schemas/callability-entry.schema.json");
-        let envelope_schema_val = load_contract_schema("capability-snapshot.schema.json");
-        let compiled = jsonschema::JSONSchema::options()
-            .with_document("urn:kiki:callability-entry".to_string(), sub_schema)
-            .compile(&envelope_schema_val)
-            .expect("Failed to compile schema");
+        let compiled = compile_envelope_schema("capability-snapshot.schema.json");
 
-        // seq: 0 violates minimum: 1
         let invalid = serde_json::json!({
             "type": "capability_snapshot",
             "seq": 0,
@@ -420,14 +408,8 @@ mod tests {
 
     #[test]
     fn test_capability_snapshot_rejects_invalid_kind() {
-        let sub_schema = load_contract_schema("schemas/callability-entry.schema.json");
-        let envelope_schema_val = load_contract_schema("capability-snapshot.schema.json");
-        let compiled = jsonschema::JSONSchema::options()
-            .with_document("urn:kiki:callability-entry".to_string(), sub_schema)
-            .compile(&envelope_schema_val)
-            .expect("Failed to compile schema");
+        let compiled = compile_envelope_schema("capability-snapshot.schema.json");
 
-        // kind: "unknown" is not in the enum
         let invalid = serde_json::json!({
             "type": "capability_snapshot",
             "seq": 1,
@@ -446,12 +428,8 @@ mod tests {
 
     #[test]
     fn test_capability_request_rejects_empty_reason() {
-        let envelope_schema_val = load_contract_schema("capability-request.schema.json");
-        let compiled = jsonschema::JSONSchema::options()
-            .compile(&envelope_schema_val)
-            .expect("Failed to compile schema");
+        let compiled = compile_envelope_schema("capability-request.schema.json");
 
-        // empty reason violates minLength: 1
         let invalid = serde_json::json!({
             "type": "capability_request",
             "reason": ""

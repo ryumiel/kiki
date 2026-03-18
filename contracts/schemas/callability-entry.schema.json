@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:kiki:callability-entry",
+  "$ref": "#/$defs/callabilityEntry",
   "$defs": {
     "callabilityEntry": {
       "type": "object",
