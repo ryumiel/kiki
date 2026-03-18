@@ -19,10 +19,23 @@ export interface TelemetryFrame extends BaseFrame {
   payload: Record<string, unknown>;
 }
 
-export interface StateFrame extends BaseFrame {
+export interface StateCommsFrame extends BaseFrame {
   type: "state";
-  payload: Record<string, unknown>;
+  payload: {
+    kind: "comms";
+    comms: CommsState | null;
+  };
 }
+
+export interface StateDeltaFrame extends BaseFrame {
+  type: "state";
+  payload: {
+    kind: "dcs_bios_delta";
+    [key: string]: unknown;
+  };
+}
+
+export type StateFrame = StateCommsFrame | StateDeltaFrame;
 
 export interface EventFrame extends BaseFrame {
   type: "event";
@@ -547,7 +560,11 @@ export class CoreStateClient {
         this.handleTelemetry(frame);
         break;
       case "state":
-        this.handleCommsState(frame);
+        if (frame.payload.kind === "comms") {
+          this.handleCommsState(frame as StateCommsFrame);
+        }
+        // dcs_bios_delta frames are per-client subscription payloads;
+        // they do not carry comms data and must not wipe comms state.
         break;
       case "event":
         this.handleEvent(frame);
@@ -600,7 +617,7 @@ export class CoreStateClient {
     this.notifyStateChange();
   }
 
-  private handleCommsState(frame: StateFrame): void {
+  private handleCommsState(frame: StateCommsFrame): void {
     const comms =
       frame.payload.comms && typeof frame.payload.comms === "object"
         ? (frame.payload.comms as Record<string, unknown>)

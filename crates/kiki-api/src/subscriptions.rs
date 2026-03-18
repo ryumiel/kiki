@@ -81,6 +81,8 @@ pub struct DcsBiosDeltaPayload {
     pub observed_at: Option<String>,
     pub ops: Vec<DcsBiosDeltaOp>,
     pub checksum: Option<DeltaChecksum>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -289,6 +291,7 @@ impl SubscriptionManager {
                 observed_at: meta.observed_at.clone(),
                 ops,
                 checksum: None,
+                kind: None,
             };
 
             truncate_payload_to_max_bytes(&mut payload);
@@ -772,6 +775,7 @@ mod tests {
             observed_at: Some("2026-02-15T00:00:00Z".to_string()),
             ops: original_ops.clone(),
             checksum: None,
+            kind: None,
         };
 
         let oversized_before = serde_json::to_vec(&payload)

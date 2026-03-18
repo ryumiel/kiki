@@ -29,6 +29,8 @@ pub const MAX_SSE_CLIENTS: usize = 8;
 pub const MAX_RING_BUFFER_EVENTS: usize = 1024;
 const STREAM_SCHEMA_VERSION: &str = "1.0.0";
 const SOURCE_STALE_AFTER_SECS: u64 = 2;
+const STATE_KIND_COMMS: &str = "comms";
+const STATE_KIND_DCS_BIOS_DELTA: &str = "dcs_bios_delta";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StreamFrame {
@@ -382,6 +384,7 @@ impl StreamBroadcaster {
                     }
                 };
             let payload = json!({
+                "kind": STATE_KIND_COMMS,
                 "comms": comms_payload
             });
 
@@ -723,7 +726,7 @@ fn parse_subscriptions(raw: Option<&str>) -> Vec<String> {
 
 fn delta_payload_to_frame(
     broadcaster: &StreamBroadcaster,
-    payload: DcsBiosDeltaPayload,
+    mut payload: DcsBiosDeltaPayload,
 ) -> StreamFrame {
     let snapshot_seq = payload.snapshot_seq;
     let observed_at = payload.observed_at.clone();
@@ -733,6 +736,7 @@ fn delta_payload_to_frame(
         dcs_lua: 0,
     };
 
+    payload.kind = Some(STATE_KIND_DCS_BIOS_DELTA.to_string());
     let payload_json = serde_json::to_value(payload).unwrap_or_else(|_| json!({ "ops": [] }));
     broadcaster.new_frame(
         "state",
@@ -896,6 +900,7 @@ mod tests {
     use super::*;
     use crate::world_model::{CommsRadio, CommsState, MissionContext, PlayerInfo};
     use kiki_dcs::vaicom::chunks::Recipient;
+    use serde_json::Value;
 
     #[tokio::test]
     async fn ninth_client_is_rejected_after_max_sse_clients() {
@@ -1008,6 +1013,11 @@ mod tests {
 
         let frame = rx.try_recv().expect("state frame should be broadcast");
         assert_eq!(frame.lane_type, "state");
+        assert_eq!(
+            frame.payload["kind"],
+            serde_json::Value::String("comms".to_string()),
+            "state comms frame must include kind discriminator"
+        );
         assert!(frame.payload["comms"].is_object());
         assert_eq!(
             frame.payload["comms"]["mission"]["theatre"],
@@ -1032,6 +1042,228 @@ mod tests {
                 SubscriptionError::DuplicateClient(ref client_id)
             )) if client_id == "client-1"
         ));
+    }
+
+    // --- Schema validation helpers (pattern from ws.rs) ---
+
+    fn load_contract_schema(file: &str) -> serde_json::Value {
+        let path = format!("{}/../../contracts/{}", env!("CARGO_MANIFEST_DIR"), file);
+        let content =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("Failed to read {path}: {e}"));
+        serde_json::from_str(&content).unwrap_or_else(|e| panic!("Failed to parse {path}: {e}"))
+    }
+
+    fn compile_stream_frame_schema() -> jsonschema::JSONSchema {
+        let telemetry_sub = load_contract_schema("schemas/telemetry-payload.schema.json");
+        let comms_sub = load_contract_schema("schemas/state-comms-payload.schema.json");
+        let delta_sub = load_contract_schema("schemas/state-delta-payload.schema.json");
+        let dcs_bios_delta = load_contract_schema("dcs-bios-delta.schema.json");
+        let stream_frame = load_contract_schema("stream-frame.schema.json");
+
+        jsonschema::JSONSchema::options()
+            .with_document("urn:kiki:telemetry-payload".to_string(), telemetry_sub)
+            .with_document("urn:kiki:state-comms-payload".to_string(), comms_sub)
+            .with_document("urn:kiki:state-delta-payload".to_string(), delta_sub)
+            .with_document("urn:kiki:dcs-bios-delta".to_string(), dcs_bios_delta)
+            .compile(&stream_frame)
+            .unwrap_or_else(|e| panic!("Failed to compile stream-frame schema: {e}"))
+    }
+
+    fn assert_schema_valid(compiled: &jsonschema::JSONSchema, value: &serde_json::Value) {
+        if let Err(errors) = compiled.validate(value) {
+            let msgs: Vec<String> = errors
+                .map(|e| format!("{} at {}", e, e.instance_path))
+                .collect();
+            panic!(
+                "Schema validation failed:\n{}\nValue:\n{}",
+                msgs.join("\n"),
+                serde_json::to_string_pretty(value).unwrap_or_default()
+            );
+        }
+    }
+
+    fn assert_schema_invalid(compiled: &jsonschema::JSONSchema, value: &serde_json::Value) {
+        assert!(
+            compiled.validate(value).is_err(),
+            "Expected schema validation to fail but it passed for:\n{}",
+            serde_json::to_string_pretty(value).unwrap_or_default()
+        );
+    }
+
+    fn make_envelope(lane_type: &str, payload: Value) -> Value {
+        json!({
+            "type": lane_type,
+            "schemaVersion": "1.0.0",
+            "seq": 1,
+            "snapshotSeq": null,
+            "observedAt": null,
+            "sourceEpoch": { "dcsBios": 1, "vaicom": 0, "dcsLua": 0 },
+            "payload": payload
+        })
+    }
+
+    // --- Positive schema tests ---
+
+    #[test]
+    fn test_telemetry_frame_matches_stream_frame_schema() {
+        let compiled = compile_stream_frame_schema();
+        let world_model = WorldModel::default();
+        let payload = telemetry_payload(
+            &world_model.snapshot_v2,
+            world_model.snapshot_v2.phase,
+            world_model.snapshot_v2.phase_confidence,
+        );
+        let frame = make_envelope("telemetry", payload);
+        assert_schema_valid(&compiled, &frame);
+    }
+
+    #[test]
+    fn test_state_comms_frame_matches_stream_frame_schema() {
+        let compiled = compile_stream_frame_schema();
+        let comms = CommsState {
+            mission: MissionContext {
+                theatre: Some("Caucasus".to_string()),
+                ..Default::default()
+            },
+            player: PlayerInfo {
+                callsign: Some("Sniper 1-1".to_string()),
+                ..Default::default()
+            },
+            radios: vec![CommsRadio {
+                name: "UHF".to_string(),
+                frequency_mhz: 251.0,
+                modulation: Some("AM".to_string()),
+                volume: Some(1.0),
+                guard: Some(false),
+                intercom: Some(false),
+                device_id: Some(1),
+            }],
+            recipients: HashMap::from([(
+                "ATC".to_string(),
+                HashMap::from([(
+                    1001,
+                    Recipient {
+                        id: 1001,
+                        callsign: "Batumi Tower".to_string(),
+                        freq: Some(251_000_000.0),
+                        ..Default::default()
+                    },
+                )]),
+            )]),
+            ..Default::default()
+        };
+
+        let comms_payload =
+            serde_json::to_value(crate::state_contract::comms_response_data(&comms)).unwrap();
+        let payload = json!({
+            "kind": "comms",
+            "comms": comms_payload
+        });
+
+        let frame = make_envelope("state", payload);
+        assert_schema_valid(&compiled, &frame);
+    }
+
+    #[test]
+    fn test_state_delta_frame_matches_stream_frame_schema() {
+        let compiled = compile_stream_frame_schema();
+        let delta = DcsBiosDeltaPayload {
+            version: "1.0.0".to_string(),
+            aircraft: "F-14B".to_string(),
+            seq: 0,
+            snapshot_seq: Some(1),
+            epoch: 1,
+            observed_at: Some("2026-02-15T00:00:00Z".to_string()),
+            ops: vec![crate::subscriptions::DcsBiosDeltaOp::Upsert {
+                id: "ALT_FEET".to_string(),
+                value: Value::Number(serde_json::Number::from(15000)),
+            }],
+            checksum: None,
+            kind: Some("dcs_bios_delta".to_string()),
+        };
+
+        let payload = serde_json::to_value(delta).unwrap();
+        let frame = make_envelope("state", payload);
+        assert_schema_valid(&compiled, &frame);
+    }
+
+    #[test]
+    fn test_status_frame_matches_stream_frame_schema() {
+        let compiled = compile_stream_frame_schema();
+        for kind in &[
+            "resync_required",
+            "source_connected",
+            "source_stale",
+            "source_epoch_changed",
+        ] {
+            let payload = status_payload(kind, "dcsBios", Some("test".to_string()));
+            let frame = make_envelope("status", payload);
+            assert_schema_valid(&compiled, &frame);
+        }
+    }
+
+    #[test]
+    fn test_event_frame_matches_stream_frame_schema() {
+        let compiled = compile_stream_frame_schema();
+        let payload = json!({
+            "kind": "radio_message",
+            "observedAt": "2026-02-15T00:00:00Z",
+            "text": "Sniper 1-1, roger"
+        });
+        let frame = make_envelope("event", payload);
+        assert_schema_valid(&compiled, &frame);
+    }
+
+    // --- Negative schema tests ---
+
+    #[test]
+    fn test_state_frame_rejects_missing_kind() {
+        let compiled = compile_stream_frame_schema();
+        // State payload with comms data but no kind discriminator
+        let payload =
+            json!({ "comms": { "mission": {}, "player": {}, "radios": [], "recipients": {} } });
+        let frame = make_envelope("state", payload);
+        assert_schema_invalid(&compiled, &frame);
+    }
+
+    #[test]
+    fn test_state_frame_rejects_unknown_kind() {
+        let compiled = compile_stream_frame_schema();
+        let payload = json!({ "kind": "unknown_type", "comms": null });
+        let frame = make_envelope("state", payload);
+        assert_schema_invalid(&compiled, &frame);
+    }
+
+    #[test]
+    fn test_state_frame_rejects_delta_without_kind() {
+        let compiled = compile_stream_frame_schema();
+        // Delta-shaped payload (version, aircraft, ops) but no kind discriminator
+        let payload = json!({
+            "version": "1.0.0",
+            "aircraft": "F-14B",
+            "seq": 0,
+            "snapshotSeq": 1,
+            "epoch": 1,
+            "observedAt": "2026-02-15T00:00:00Z",
+            "ops": [{ "op": "upsert", "id": "ALT_FEET", "value": 15000 }],
+            "checksum": null
+        });
+        let frame = make_envelope("state", payload);
+        assert_schema_invalid(&compiled, &frame);
+    }
+
+    #[test]
+    fn test_telemetry_frame_rejects_extra_top_level_field() {
+        let compiled = compile_stream_frame_schema();
+        let world_model = WorldModel::default();
+        let mut payload = telemetry_payload(
+            &world_model.snapshot_v2,
+            world_model.snapshot_v2.phase,
+            world_model.snapshot_v2.phase_confidence,
+        );
+        payload["bogus_extra_field"] = Value::String("should fail".to_string());
+        let frame = make_envelope("telemetry", payload);
+        assert_schema_invalid(&compiled, &frame);
     }
 
     #[test]

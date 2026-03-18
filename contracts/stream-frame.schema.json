@@ -27,7 +27,7 @@
           },
           "required": ["dcsBios", "vaicom", "dcsLua"]
         },
-        "payload": { "type": "object", "additionalProperties": true }
+        "payload": { "$ref": "urn:kiki:telemetry-payload" }
       },
       "required": [
         "type",
@@ -58,7 +58,12 @@
           },
           "required": ["dcsBios", "vaicom", "dcsLua"]
         },
-        "payload": { "type": "object", "additionalProperties": true }
+        "payload": {
+          "oneOf": [
+            { "$ref": "urn:kiki:state-comms-payload" },
+            { "$ref": "urn:kiki:state-delta-payload" }
+          ]
+        }
       },
       "required": [
         "type",

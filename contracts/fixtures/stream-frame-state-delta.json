@@ -1,0 +1,22 @@
+{
+  "type": "state",
+  "schemaVersion": "1.0.0",
+  "seq": 44,
+  "snapshotSeq": 11,
+  "observedAt": null,
+  "sourceEpoch": { "dcsBios": 8, "vaicom": 0, "dcsLua": 0 },
+  "payload": {
+    "kind": "dcs_bios_delta",
+    "version": "1.0.0",
+    "aircraft": "F-14B",
+    "seq": 5,
+    "snapshotSeq": 11,
+    "epoch": 8,
+    "observedAt": "2026-02-15T12:00:01Z",
+    "ops": [
+      { "op": "upsert", "id": "PLT_ALT_FEET", "value": 15200 },
+      { "op": "upsert", "id": "PLT_IAS_KNOTS", "value": 345 }
+    ],
+    "checksum": null
+  }
+}

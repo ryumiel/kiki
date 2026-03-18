@@ -1,0 +1,23 @@
+{
+  "type": "state",
+  "schemaVersion": "1.0.0",
+  "seq": 43,
+  "snapshotSeq": 10,
+  "observedAt": null,
+  "sourceEpoch": { "dcsBios": 7, "vaicom": 4, "dcsLua": 0 },
+  "payload": {
+    "kind": "comms",
+    "comms": {
+      "mission": { "theatre": "Caucasus" },
+      "player": { "callsign": "Sniper 1-1" },
+      "radios": [
+        { "name": "UHF", "frequencyMhz": 251.0, "modulation": "AM" }
+      ],
+      "recipients": {
+        "ATC": [
+          { "id_": 1001, "callsign": "Batumi Tower", "freq": 251000000.0 }
+        ]
+      }
+    }
+  }
+}

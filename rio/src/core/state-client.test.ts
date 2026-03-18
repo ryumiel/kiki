@@ -5,6 +5,8 @@ import {
   type EventFrame,
   normalizeUnifiedState,
   parseSseEvent,
+  type StateCommsFrame,
+  type StateDeltaFrame,
   type StateFrame,
   type StatusFrame,
   type StreamFrame,
@@ -160,7 +162,7 @@ describe("CoreStateClient", () => {
 
   describe("state frame handling", () => {
     it("updates comms from state frame payload", () => {
-      const frame: StateFrame = {
+      const frame: StateCommsFrame = {
         type: "state",
         schemaVersion: "1.0.0",
         seq: 2,
@@ -168,6 +170,7 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
         payload: {
+          kind: "comms",
           comms: {
             mission: { theatre: "Caucasus" },
             player: { callsign: "Sniper 1-1" },
@@ -186,6 +189,55 @@ describe("CoreStateClient", () => {
       expect(state.comms?.radios).toHaveLength(1);
       expect(state.comms?.recipients.ATC).toHaveLength(1);
       expect(state.revision).toBe(1);
+    });
+
+    it("delta frame does not wipe comms state", () => {
+      // First, set comms via a comms state frame
+      const commsFrame: StateCommsFrame = {
+        type: "state",
+        schemaVersion: "1.0.0",
+        seq: 1,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
+        payload: {
+          kind: "comms",
+          comms: {
+            mission: { theatre: "Caucasus" },
+            player: { callsign: "Sniper 1-1" },
+            radios: [{ frequencyMhz: 251.0 }],
+            recipients: {},
+          },
+        },
+      };
+      asTestClient().handleFrame(commsFrame);
+      expect(client.getState().comms).not.toBeNull();
+
+      // Now send a delta state frame — comms must NOT be wiped
+      const deltaFrame: StateDeltaFrame = {
+        type: "state",
+        schemaVersion: "1.0.0",
+        seq: 2,
+        snapshotSeq: null,
+        observedAt: null,
+        sourceEpoch: { dcsBios: 1, vaicom: 0, dcsLua: 0 },
+        payload: {
+          kind: "dcs_bios_delta",
+          version: "1.0.0",
+          aircraft: "F-14B",
+          ops: [{ op: "upsert", id: "ALT_FEET", value: 15000 }],
+        },
+      };
+      asTestClient().handleFrame(deltaFrame);
+
+      // comms must still be intact
+      expect(client.getState().comms).not.toBeNull();
+      expect(client.getState().comms?.player).toEqual({
+        callsign: "Sniper 1-1",
+      });
+      // revision should NOT have incremented from the delta frame
+      // (only comms frame increments)
+      expect(client.getState().revision).toBe(1);
     });
   });
 
