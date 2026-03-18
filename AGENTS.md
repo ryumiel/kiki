@@ -30,7 +30,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 
 ## Contributing
 - See [CONTRIBUTING.md](CONTRIBUTING.md) for commit policy, pull request policy, and shared hook usage.
-- This repository uses shared hooks from `scripts/hooks`; configure them once per clone with `git config core.hooksPath scripts/hooks`.
+- This repository uses shared hooks from `scripts/hooks`; `npm install` configures them automatically via the `prepare` script.
 - If you already use a custom `core.hooksPath`, merge these hooks into that setup instead of overwriting it blindly.
 - Optional convenience: `git config commit.template .gitmessage.txt`.
 

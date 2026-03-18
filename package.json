@@ -18,9 +18,14 @@
     "prepare": "git config core.hooksPath scripts/hooks",
     "validate:mermaid": "node scripts/validate-mermaid.mjs"
   },
+  "lint-staged": {
+    "*.{css,js,json,jsonc,mjs,ts,tsx}": "biome check --write --linter-enabled=false",
+    "*.{css,js,mjs,ts,tsx}": "biome lint"
+  },
   "devDependencies": {
     "@biomejs/biome": "^2.4.7",
     "@mermaid-js/mermaid-cli": "^11.12.0",
+    "lint-staged": "^16.4.0",
     "markdownlint-cli2": "^0.21.0",
     "ws": "^8.17.0"
   }
