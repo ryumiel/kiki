@@ -84,6 +84,10 @@ const run = () => {
   validateFile("checklists.schema.json", "checklists.json");
   validateFile("fallback-audio.schema.json", "fallback-audio-example.json");
   validateFile(
+    "capabilities-catalog.schema.json",
+    "fixtures/capabilities-catalog.json",
+  );
+  validateFile(
     "capability-snapshot.schema.json",
     "fixtures/capability-snapshot.json",
   );

@@ -1,0 +1,26 @@
+{
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "comms.atc.request_taxi",
+      "kind": "comms",
+      "recipient_class": "ATC",
+      "routing_category": "atc",
+      "callable": true
+    },
+    {
+      "id": "jester.set_radar_mode",
+      "kind": "jester",
+      "recipient_class": "Jester",
+      "routing_category": "jester",
+      "callable": false,
+      "blocked_reason": "JESTER_NOT_AVAILABLE",
+      "cooldown_remaining_ms": 0
+    },
+    {
+      "id": "checklist.startup",
+      "kind": "checklist",
+      "callable": true
+    }
+  ]
+}
