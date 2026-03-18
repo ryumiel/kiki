@@ -741,7 +741,7 @@ fn delta_payload_to_frame(
         Ok(json) => json,
         Err(error) => {
             log::warn!(
-                "Failed to serialize delta payload, dropping frame: {}",
+                "Failed to serialize delta payload, emitting fallback frame: {}",
                 error
             );
             return broadcaster.new_frame(

@@ -20,17 +20,17 @@ export interface TelemetryPhase {
 }
 
 export interface TelemetryPayload {
-  kinematics?: KinematicsState;
-  engine?: EngineState;
-  fuel?: FuelState;
-  controls?: FlightControlsState;
-  systems?: SystemsState;
-  warnings?: WarningsState;
-  armament?: ArmamentState;
-  identity?: IdentityState;
-  power_state?: PowerState;
-  phase?: TelemetryPhase;
-  phase_confidence?: number;
+  kinematics: KinematicsState;
+  engine: EngineState;
+  fuel: FuelState;
+  controls: FlightControlsState;
+  systems: SystemsState;
+  warnings: WarningsState;
+  armament: ArmamentState;
+  identity: IdentityState;
+  power_state: NonNullPowerState;
+  phase: TelemetryPhase;
+  phase_confidence: number;
 }
 
 export interface TelemetryFrame extends BaseFrame {
@@ -46,11 +46,9 @@ export interface StateCommsFrame extends BaseFrame {
   };
 }
 
-export interface DcsBiosDeltaOp {
-  op: "upsert" | "remove";
-  id: string;
-  value?: unknown;
-}
+export type DcsBiosDeltaOp =
+  | { op: "upsert"; id: string; value: unknown }
+  | { op: "remove"; id: string };
 
 export interface DeltaChecksum {
   algo: string;
@@ -175,7 +173,8 @@ export interface IdentityState {
   mission_start_s?: number | null;
 }
 
-export type PowerState = "unknown" | "unpowered" | "running" | null;
+export type NonNullPowerState = "unknown" | "unpowered" | "running";
+export type PowerState = NonNullPowerState | null;
 
 export interface GearState {
   lever_down: boolean;
@@ -615,43 +614,18 @@ export class CoreStateClient {
   private handleTelemetry(frame: TelemetryFrame): void {
     const p = frame.payload;
 
-    if (p.kinematics && typeof p.kinematics === "object") {
-      this.state.snapshot.kinematics = p.kinematics as KinematicsState;
-    }
-    if (p.controls && typeof p.controls === "object") {
-      this.state.controls = p.controls as FlightControlsState;
-    }
-    if (p.armament && typeof p.armament === "object") {
-      this.state.armament = p.armament as ArmamentState;
-    }
-    if (p.warnings && typeof p.warnings === "object") {
-      this.state.warnings = p.warnings as WarningsState;
-    }
-    if (p.phase && typeof p.phase === "object" && "name" in p.phase) {
-      this.state.snapshot.phase = p.phase.name;
-      if (typeof p.phase.confidence === "number") {
-        this.state.snapshot.phase_confidence = p.phase.confidence;
-      }
-    }
-    if (typeof p.phase_confidence === "number") {
-      this.state.snapshot.phase_confidence = p.phase_confidence;
-    }
-
-    if (p.engine && typeof p.engine === "object") {
-      this.state.engine = p.engine as EngineState;
-    }
-    if (p.fuel && typeof p.fuel === "object") {
-      this.state.fuel = p.fuel as FuelState;
-    }
-    if (p.systems && typeof p.systems === "object") {
-      this.state.systems = p.systems as SystemsState;
-    }
-    if (p.identity && typeof p.identity === "object") {
-      this.state.identity = p.identity as IdentityState;
-    }
-    if (typeof p.power_state === "string" || p.power_state === null) {
-      this.state.power_state = p.power_state as PowerState;
-    }
+    this.state.snapshot.kinematics = p.kinematics;
+    this.state.controls = p.controls;
+    this.state.armament = p.armament;
+    this.state.warnings = p.warnings;
+    this.state.snapshot.phase = p.phase.name;
+    // Use phase.confidence over the redundant top-level phase_confidence
+    this.state.snapshot.phase_confidence = p.phase.confidence;
+    this.state.engine = p.engine;
+    this.state.fuel = p.fuel;
+    this.state.systems = p.systems;
+    this.state.identity = p.identity;
+    this.state.power_state = p.power_state;
 
     this.state.revision++;
     this.notifyStateChange();
