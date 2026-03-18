@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, LazyLock,
 };
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,6 +29,8 @@ use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_core::intents::catalog::RecipientClass;
 
 const HTTP_SERVER_PORT: u16 = 7201;
+
+static SCHEMA_VALIDATOR: LazyLock<ToolSchemaValidator> = LazyLock::new(ToolSchemaValidator::new);
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -351,9 +353,8 @@ async fn command_handler(
     };
 
     let payload = apply_defaults(payload);
-    let validator = ToolSchemaValidator::new();
 
-    if let Err(errors) = validator.validate_request(&payload) {
+    if let Err(errors) = SCHEMA_VALIDATOR.validate_request(&payload) {
         return error_response(
             StatusCode::UNPROCESSABLE_ENTITY,
             "SCHEMA_VALIDATION_FAILED",
