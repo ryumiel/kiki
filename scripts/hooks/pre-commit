@@ -65,8 +65,13 @@ if [ -n "$HAS_RUST" ]; then
   fi
 fi
 
-# Run full repo web lint when TS/JS/CSS/JSON files are staged
+# Run full repo web formatting + lint when TS/JS/CSS/JSON files are staged
 if [ -n "$HAS_BIOME" ]; then
+  if ! npm run format:web:check; then
+    echo "❌ Pre-commit hook failed: web formatting check failed"
+    VALIDATION_FAILED=1
+  fi
+
   if ! npm run lint:web; then
     echo "❌ Pre-commit hook failed: web lint failed"
     VALIDATION_FAILED=1

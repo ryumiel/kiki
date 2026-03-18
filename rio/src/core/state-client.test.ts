@@ -3,6 +3,7 @@ import {
   buildStateContextPrompt,
   CoreStateClient,
   type EventFrame,
+  normalizeUnifiedState,
   parseSseEvent,
   type StateFrame,
   type StatusFrame,
@@ -167,10 +168,12 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
         payload: {
-          mission: { theatre: "Caucasus" },
-          player: { callsign: "Sniper 1-1" },
-          radios: [{ frequencyMhz: 127.5 }],
-          recipients: { ATC: [{ id: "batumi_tower" }] },
+          comms: {
+            mission: { theatre: "Caucasus" },
+            player: { callsign: "Sniper 1-1" },
+            radios: [{ frequencyMhz: 127.5 }],
+            recipients: { ATC: [{ id_: 1001, callsign: "Batumi Tower" }] },
+          },
         },
       };
 
@@ -199,7 +202,7 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 1, dcsLua: 0 },
         payload: {
-          eventType: "radio_message",
+          kind: "radio_message",
           observedAt: "2025-01-01T00:00:00Z",
           text: "Sniper 1-1, roger",
         },
@@ -208,7 +211,7 @@ describe("CoreStateClient", () => {
       asTestClient().handleFrame(frame);
 
       expect(client.getRecentEvents()).toHaveLength(1);
-      expect(client.getRecentEvents()[0].frame.payload.eventType).toBe(
+      expect(client.getRecentEvents()[0].frame.payload.kind).toBe(
         "radio_message",
       );
       expect(eventCallback).toHaveBeenCalledWith(frame);
@@ -224,7 +227,7 @@ describe("CoreStateClient", () => {
           observedAt: null,
           sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
           payload: {
-            eventType: "radio_message",
+            kind: "radio_message",
             observedAt: "2025-01-01T00:00:00Z",
           },
         } as EventFrame);
@@ -247,7 +250,7 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
         payload: {
-          eventType: "radio_message",
+          kind: "radio_message",
           observedAt: "2025-01-01T00:00:00Z",
         },
       } as EventFrame);
@@ -260,14 +263,14 @@ describe("CoreStateClient", () => {
         observedAt: null,
         sourceEpoch: { dcsBios: 0, vaicom: 0, dcsLua: 0 },
         payload: {
-          eventType: "mission_start",
+          kind: "mission_start",
           observedAt: "2025-01-01T00:00:01Z",
         },
       } as EventFrame);
 
       vi.spyOn(Date, "now").mockReturnValue(now);
       expect(client.getRecentEvents(5000)).toHaveLength(1);
-      expect(client.getRecentEvents(5000)[0].frame.payload.eventType).toBe(
+      expect(client.getRecentEvents(5000)[0].frame.payload.kind).toBe(
         "mission_start",
       );
 
@@ -414,6 +417,39 @@ describe("CoreStateClient", () => {
   });
 });
 
+describe("normalizeUnifiedState", () => {
+  it("fills missing comms with null", () => {
+    const normalized = normalizeUnifiedState({
+      version: "1.0.0",
+      revision: 1,
+      status: {
+        dcsBios: { connected: false, stale: true, epoch: 0, lastSeenAt: null },
+        vaicomState: {
+          connected: false,
+          stale: true,
+          epoch: 0,
+          lastSeenAt: null,
+        },
+        vaicomEvents: {
+          connected: false,
+          stale: true,
+          epoch: 0,
+          lastSeenAt: null,
+        },
+        dcsLua: { connected: false, stale: true, epoch: 0, lastSeenAt: null },
+        agent: { connected: false, stale: true, epoch: 0, lastSeenAt: null },
+      },
+      snapshot: {
+        kinematics: {},
+        phase: "unknown",
+        phase_confidence: 0,
+      },
+    });
+
+    expect(normalized.comms).toBeNull();
+  });
+});
+
 describe("buildStateContextPrompt", () => {
   it("returns empty string for default state", () => {
     expect(buildStateContextPrompt(CoreStateClient.defaultState())).toBe("");
@@ -449,7 +485,7 @@ describe("buildStateContextPrompt", () => {
       mission: {},
       player: { callsign: "Sniper 1-1" },
       radios: [{ frequencyMhz: 127.5 }],
-      recipients: { ATC: [{ id: "tower" }] },
+      recipients: { ATC: [{ id_: 1001, callsign: "Batumi Tower" }] },
     };
 
     const prompt = buildStateContextPrompt(state);

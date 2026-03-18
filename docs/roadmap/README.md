@@ -51,14 +51,15 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 
 ### CI and Contract Confidence
 
-- **Status:** `Planned`
+- **Status:** `Active`
 - **Outcome:** CI exercises all workspace crates on every merge and cross-module contracts are
   validated automatically, so regressions and schema drift are caught before they reach a mission.
 - **Roadmap doc:** [ci-and-contract-confidence.md](ci-and-contract-confidence.md)
-- **Current baseline:** `cargo test --workspace` (10 of 11 crates) now runs on every merge as of
-  commit 4ae3ab4. Remaining scope: `ToolSchemaValidator` tests, unified-state schema Rust
-  validation, capability stream schemas, TypeScript state type codegen, and speech test CI
-  strategy. Estimated ~1–2 weeks remaining.
+- **Current baseline:** Rust-side unified-state schema validation landed in PR #20
+  (`test_build_unified_state_matches_contract_schema`). Biome format + lint enforced in CI.
+  Remaining scope: `ToolSchemaValidator` tests, end-to-end `CoreStateClient.fetchFullState()`
+  integration test, `stream-frame.schema.json` state payload tightening, capability stream
+  schemas, TypeScript state type codegen, and speech test CI strategy.
 - **Primary references:** [../../contracts/](../../contracts/),
   [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml), and
   [../ipc/core-agent.md](../ipc/core-agent.md).

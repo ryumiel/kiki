@@ -99,7 +99,7 @@ stateClient.onConnectionChanged((connected) => {
   );
 });
 stateClient.onEventReceived((event) => {
-  console.log(`[CoreStateClient] Event: ${event.payload.eventType}`);
+  console.log(`[CoreStateClient] Event: ${event.payload.kind}`);
 });
 stateClient.connect();
 

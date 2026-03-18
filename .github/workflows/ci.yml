@@ -46,8 +46,11 @@ jobs:
       - name: Cargo fmt
         run: cargo fmt --all --check
 
-      - name: Biome
+      - name: Biome format check
         run: npm run format:web:check
+
+      - name: Biome lint
+        run: npm run lint:web
 
   rust:
     name: Rust (Clippy + Test + Build + IPC Smoke)

@@ -19,6 +19,7 @@ use tokio::sync::{broadcast, RwLock};
 
 use super::stream::{sse_response_with_subscriptions, StreamBroadcaster, StreamRegistrationError};
 use crate::runtime_trait::ApiRuntime;
+use crate::state_contract::{comms_response_data, CommsResponseData};
 use crate::subscriptions::SubscriptionError;
 use crate::world_model::{SourceStatus, WorldModel};
 use kiki_core::audio_health::AudioHealthSnapshot;
@@ -43,23 +44,6 @@ pub struct SourceStatusResponse {
     pub connected: bool,
     pub stale: bool,
     pub epoch: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CommsRadioResponse {
-    pub name: String,
-    pub frequency_mhz: f64,
-    pub modulation: Option<String>,
-    pub volume: Option<f64>,
-    pub guard: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CommsResponseData {
-    pub mission: serde_json::Value,
-    pub player: serde_json::Value,
-    pub radios: Vec<CommsRadioResponse>,
-    pub recipients: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -230,22 +214,7 @@ pub fn build_unified_state_typed(
         phase_confidence: snapshot.phase_confidence as f64,
     };
 
-    let comms = world_model.comms.as_ref().map(|c| CommsResponseData {
-        mission: serde_json::to_value(&c.mission).unwrap_or(json!({})),
-        player: serde_json::to_value(&c.player).unwrap_or(json!({})),
-        radios: c
-            .radios
-            .iter()
-            .map(|r| CommsRadioResponse {
-                name: r.name.clone(),
-                frequency_mhz: r.frequency_mhz,
-                modulation: r.modulation.clone(),
-                volume: r.volume,
-                guard: r.guard,
-            })
-            .collect(),
-        recipients: serde_json::to_value(&c.recipients).unwrap_or(json!({})),
-    });
+    let comms = world_model.comms.as_ref().map(comms_response_data);
 
     UnifiedStateResponse {
         version: CONTRACT_VERSION.to_string(),
@@ -683,7 +652,78 @@ fn phase_label(phase: FlightPhase) -> &'static str {
 mod tests {
     use super::*;
     use crate::world_model::WorldModel;
+    use jsonschema::JSONSchema;
+    use kiki_core::context::FlightPhase;
     use kiki_core::context_v2::ContextSnapshotV2;
+
+    fn load_contract_schema(file: &str) -> serde_json::Value {
+        let path = format!("{}/../../contracts/{}", env!("CARGO_MANIFEST_DIR"), file);
+        let payload = std::fs::read_to_string(path).expect("missing contract schema");
+        serde_json::from_str(&payload).expect("invalid contract schema")
+    }
+
+    fn representative_world_model() -> WorldModel {
+        let mut world_model = WorldModel {
+            revision: 42,
+            ..WorldModel::default()
+        };
+        world_model.snapshot_v2.phase = FlightPhase::Enroute;
+        world_model.snapshot_v2.phase_confidence = 0.95;
+        world_model.snapshot_v2.kinematics.altitude_ft = Some(15_000.0);
+        world_model.snapshot_v2.kinematics.ias_kts = Some(350.0);
+        world_model.snapshot_v2.controls.weight_on_wheels = Some(false);
+        world_model.snapshot_v2.controls.speedbrake_normalized = Some(0.25);
+        world_model.snapshot_v2.systems.master_arm = Some(true);
+        world_model.snapshot_v2.fuel.total_lbs = Some(12_500.0);
+        world_model.snapshot_v2.engine.left.rpm_pct = Some(88.0);
+        world_model.snapshot_v2.engine.right.rpm_pct = Some(87.0);
+        world_model.snapshot_v2.identity.aircraft_type = Some("F-14B".to_string());
+        world_model.snapshot_v2.power_state = kiki_core::context_v2::PowerState::Running;
+        world_model.snapshot_v2.armament.weapon_stations =
+            vec![kiki_core::context_v2::WeaponStation {
+                index: 1,
+                count: 2,
+                weapon_name: Some("AIM-9L".to_string()),
+            }];
+        world_model
+            .snapshot_v2
+            .warnings
+            .warnings
+            .insert("master_caution".to_string(), true);
+        world_model.comms = Some(crate::world_model::CommsState {
+            mission: crate::world_model::MissionContext {
+                theatre: Some("Caucasus".to_string()),
+                ..Default::default()
+            },
+            player: crate::world_model::PlayerInfo {
+                callsign: Some("Sniper 1-1".to_string()),
+                ..Default::default()
+            },
+            radios: vec![crate::world_model::CommsRadio {
+                name: "UHF".to_string(),
+                frequency_mhz: 251.0,
+                modulation: Some("AM".to_string()),
+                volume: Some(1.0),
+                guard: Some(false),
+                intercom: Some(false),
+                device_id: Some(1),
+            }],
+            recipients: std::collections::HashMap::from([(
+                "ATC".to_string(),
+                std::collections::HashMap::from([(
+                    1001,
+                    kiki_dcs::vaicom::chunks::Recipient {
+                        id: 1001,
+                        callsign: "Batumi Tower".to_string(),
+                        freq: Some(251_000_000.0),
+                        ..Default::default()
+                    },
+                )]),
+            )]),
+            ..Default::default()
+        });
+        world_model
+    }
 
     #[test]
     fn test_build_unified_state_has_all_keys() {
@@ -708,7 +748,7 @@ mod tests {
     fn test_build_unified_state_audio_none_omits_field() {
         let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
         let value = build_unified_state(&world_model, false, None);
-        assert!(value.get("audio").is_none() || value["audio"].is_null());
+        assert!(value.get("audio").is_none());
     }
 
     #[test]
@@ -753,5 +793,25 @@ mod tests {
                 key
             );
         }
+    }
+
+    #[test]
+    fn test_build_unified_state_matches_contract_schema() {
+        let schema = JSONSchema::compile(&load_contract_schema("unified-state.schema.json"))
+            .expect("contract schema should compile");
+        let world_model = representative_world_model();
+        let value = serde_json::to_value(build_unified_state_typed(&world_model, true, None))
+            .expect("unified state should serialize");
+
+        if let Err(errors) = schema.validate(&value) {
+            let messages = errors.map(|error| error.to_string()).collect::<Vec<_>>();
+            panic!("unified state contract drift: {}", messages.join(" | "));
+        }
+
+        assert!(value.get("audio").is_none());
+        assert!(value["controls"]["weight_on_wheels"].is_boolean());
+        assert!(value["armament"]["weapon_stations"].is_array());
+        assert!(value["comms"]["recipients"]["ATC"].is_array());
+        assert!(value["comms"]["radios"][0]["frequencyMhz"].is_number());
     }
 }

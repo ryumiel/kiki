@@ -27,7 +27,7 @@ export interface StateFrame extends BaseFrame {
 export interface EventFrame extends BaseFrame {
   type: "event";
   payload: {
-    eventType: string;
+    kind: string;
     observedAt: string;
     [key: string]: unknown;
   };
@@ -67,7 +67,7 @@ export interface CommsRadio {
 }
 
 export interface Recipient {
-  id: string;
+  id_: number;
   [key: string]: unknown;
 }
 
@@ -177,11 +177,6 @@ export interface WarningsState {
 
 export interface SnapshotState {
   kinematics: KinematicsState;
-  controls?: FlightControlsState;
-  armament?: ArmamentState;
-  warnings?: WarningsState;
-  config: Record<string, unknown>;
-  radio: Record<string, unknown>;
   phase: string;
   phase_confidence: number;
 }
@@ -200,10 +195,17 @@ export interface UnifiedState {
   comms: CommsState | null;
   engine?: EngineState;
   fuel?: FuelState;
+  controls?: FlightControlsState;
   systems?: SystemsState;
+  warnings?: WarningsState;
+  armament?: ArmamentState;
   identity?: IdentityState;
   power_state?: PowerState;
 }
+
+type RawUnifiedState = Omit<UnifiedState, "comms"> & {
+  comms?: CommsState | null;
+};
 
 export interface BufferedEvent {
   frame: EventFrame;
@@ -345,6 +347,13 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   return `Current DCS state:\n${parts.join("\n")}`;
 }
 
+export function normalizeUnifiedState(state: RawUnifiedState): UnifiedState {
+  return {
+    ...state,
+    comms: state.comms ?? null,
+  };
+}
+
 export class CoreStateClient {
   private baseUrl: string;
   private state: UnifiedState;
@@ -385,8 +394,6 @@ export class CoreStateClient {
       },
       snapshot: {
         kinematics: {},
-        config: {},
-        radio: {},
         phase: "unknown",
         phase_confidence: 0,
       },
@@ -558,13 +565,13 @@ export class CoreStateClient {
       this.state.snapshot.kinematics = p.kinematics as KinematicsState;
     }
     if (p.controls && typeof p.controls === "object") {
-      this.state.snapshot.controls = p.controls as FlightControlsState;
+      this.state.controls = p.controls as FlightControlsState;
     }
     if (p.armament && typeof p.armament === "object") {
-      this.state.snapshot.armament = p.armament as ArmamentState;
+      this.state.armament = p.armament as ArmamentState;
     }
     if (p.warnings && typeof p.warnings === "object") {
-      this.state.snapshot.warnings = p.warnings as WarningsState;
+      this.state.warnings = p.warnings as WarningsState;
     }
     if (typeof p.phase === "string") {
       this.state.snapshot.phase = p.phase;
@@ -594,14 +601,19 @@ export class CoreStateClient {
   }
 
   private handleCommsState(frame: StateFrame): void {
-    const p = frame.payload;
+    const comms =
+      frame.payload.comms && typeof frame.payload.comms === "object"
+        ? (frame.payload.comms as Record<string, unknown>)
+        : null;
 
-    this.state.comms = {
-      mission: (p.mission as Record<string, unknown>) ?? {},
-      player: (p.player as Record<string, unknown>) ?? {},
-      radios: (p.radios as CommsRadio[]) ?? [],
-      recipients: (p.recipients as Record<string, Recipient[]>) ?? {},
-    };
+    this.state.comms = comms
+      ? {
+          mission: (comms.mission as Record<string, unknown>) ?? {},
+          player: (comms.player as Record<string, unknown>) ?? {},
+          radios: (comms.radios as CommsRadio[]) ?? [],
+          recipients: (comms.recipients as Record<string, Recipient[]>) ?? {},
+        }
+      : null;
 
     this.state.revision++;
     this.notifyStateChange();
@@ -661,7 +673,9 @@ export class CoreStateClient {
           });
           res.on("end", () => {
             try {
-              const fullState = JSON.parse(body) as UnifiedState;
+              const fullState = normalizeUnifiedState(
+                JSON.parse(body) as RawUnifiedState,
+              );
               this.state = fullState;
               this.notifyStateChange();
               console.log(

@@ -373,8 +373,16 @@ impl StreamBroadcaster {
 
     pub fn emit_state(&self, world_model: &WorldModel) {
         if let Some(comms) = &world_model.comms {
+            let comms_payload =
+                match serde_json::to_value(crate::state_contract::comms_response_data(comms)) {
+                    Ok(payload) => payload,
+                    Err(error) => {
+                        log::warn!("Failed to serialize comms state: {}", error);
+                        Value::Null
+                    }
+                };
             let payload = json!({
-                "comms": serde_json::to_value(comms).unwrap_or(Value::Null)
+                "comms": comms_payload
             });
 
             let source_epoch = source_epoch_from_sources(&world_model.sources);
@@ -392,8 +400,6 @@ impl StreamBroadcaster {
     pub fn emit_event(&self, kind: &str, event_data: Value, world_model: &WorldModel) {
         let mut payload = event_data;
         payload["kind"] = Value::String(kind.to_string());
-        // Backward compatibility: keep eventType alongside kind
-        payload["eventType"] = Value::String(kind.to_string());
         if payload.get("observedAt").is_none() {
             payload["observedAt"] = Value::String(utc_now_iso8601());
         }
@@ -885,7 +891,11 @@ fn phase_label(phase: FlightPhase) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
+    use crate::world_model::{CommsRadio, CommsState, MissionContext, PlayerInfo};
+    use kiki_dcs::vaicom::chunks::Recipient;
 
     #[tokio::test]
     async fn ninth_client_is_rejected_after_max_sse_clients() {
@@ -948,12 +958,62 @@ mod tests {
             serde_json::Value::String("test_kind".to_string()),
             "payload.kind must match the passed kind"
         );
-        assert_eq!(
-            frame.payload["eventType"],
-            serde_json::Value::String("test_kind".to_string()),
-            "payload.eventType must be preserved for backward compat"
+        assert!(
+            frame.payload.get("eventType").is_none(),
+            "legacy eventType must not be emitted"
         );
         assert_eq!(frame.lane_type, "event");
+    }
+
+    #[tokio::test]
+    async fn emit_state_wraps_normalized_comms_payload() {
+        let broadcaster = StreamBroadcaster::new();
+        let mut world_model = WorldModel::default();
+        let mut rx = broadcaster.subscribe();
+
+        world_model.comms = Some(CommsState {
+            mission: MissionContext {
+                theatre: Some("Caucasus".to_string()),
+                ..Default::default()
+            },
+            player: PlayerInfo {
+                callsign: Some("Sniper 1-1".to_string()),
+                ..Default::default()
+            },
+            radios: vec![CommsRadio {
+                name: "UHF".to_string(),
+                frequency_mhz: 251.0,
+                modulation: Some("AM".to_string()),
+                volume: Some(1.0),
+                guard: Some(false),
+                intercom: Some(false),
+                device_id: Some(1),
+            }],
+            recipients: HashMap::from([(
+                "ATC".to_string(),
+                HashMap::from([(
+                    1001,
+                    Recipient {
+                        id: 1001,
+                        callsign: "Batumi Tower".to_string(),
+                        freq: Some(251_000_000.0),
+                        ..Default::default()
+                    },
+                )]),
+            )]),
+            ..Default::default()
+        });
+
+        broadcaster.emit_state(&world_model);
+
+        let frame = rx.try_recv().expect("state frame should be broadcast");
+        assert_eq!(frame.lane_type, "state");
+        assert!(frame.payload["comms"].is_object());
+        assert_eq!(
+            frame.payload["comms"]["mission"]["theatre"],
+            serde_json::Value::String("Caucasus".to_string())
+        );
+        assert!(frame.payload["comms"]["recipients"]["ATC"].is_array());
     }
 
     #[tokio::test]

@@ -49,6 +49,14 @@ fn has_any_value(obj: &serde_json::Value, keys: &[&str]) -> bool {
     keys.iter().any(|k| !obj[*k].is_null())
 }
 
+fn recipient_values(value: &serde_json::Value) -> &[serde_json::Value] {
+    value.as_array().map(|a| a.as_slice()).unwrap_or(&[])
+}
+
+fn radio_frequency_mhz(radio: &serde_json::Value) -> Option<f64> {
+    radio["frequencyMhz"].as_f64()
+}
+
 fn print_engine_side(label: &str, data: &serde_json::Value, ab_key: &str) {
     let mut parts = Vec::new();
     if let Some(rpm) = data["rpm_pct"].as_f64() {
@@ -261,8 +269,8 @@ fn print_unified_state(state: &serde_json::Value) {
         if let Some(recipients) = comms.get("recipients").and_then(|v| v.as_object()) {
             let total: usize = recipients
                 .values()
-                .filter_map(|v| v.as_object())
-                .map(|obj| obj.len())
+                .map(recipient_values)
+                .map(|v| v.len())
                 .sum();
             println!("  Recipients: {}", total);
         }
@@ -330,25 +338,23 @@ pub fn run_recipients(
                 continue;
             }
         }
-        if let Some(obj) = recs.as_object() {
-            for (_id_key, r) in obj {
-                let callsign = r["callsign"].as_str().unwrap_or("?");
-                let freq = r["freq"]
-                    .as_f64()
-                    .map(|f| format!("{:.3}", f))
-                    .unwrap_or_else(|| "-".into());
-                let fullname = r["fullname"].as_str().unwrap_or("-");
-                let coalition = r["coalition"].as_str().unwrap_or("-");
-                let unit_id = r["id_"]
-                    .as_u64()
-                    .map(|id| id.to_string())
-                    .unwrap_or_else(|| "-".into());
-                println!(
-                    "{:<24} {:<12} {:<12} {:<24} {:<12} {:<10}",
-                    callsign, cat_key, freq, fullname, coalition, unit_id
-                );
-                count += 1;
-            }
+        for r in recipient_values(recs) {
+            let callsign = r["callsign"].as_str().unwrap_or("?");
+            let freq = r["freq"]
+                .as_f64()
+                .map(|f| format!("{:.3}", f))
+                .unwrap_or_else(|| "-".into());
+            let fullname = r["fullname"].as_str().unwrap_or("-");
+            let coalition = r["coalition"].as_str().unwrap_or("-");
+            let unit_id = r["id_"]
+                .as_u64()
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "-".into());
+            println!(
+                "{:<24} {:<12} {:<12} {:<24} {:<12} {:<10}",
+                callsign, cat_key, freq, fullname, coalition, unit_id
+            );
+            count += 1;
         }
     }
 
@@ -438,16 +444,14 @@ fn find_recipient_category(state: &serde_json::Value, recipient_name: &str) -> O
     let needle = recipient_name.to_lowercase();
 
     for (cat_key, recs) in recipients {
-        if let Some(obj) = recs.as_object() {
-            let found = obj.values().any(|r| {
-                r["callsign"]
-                    .as_str()
-                    .map(|c| c.to_lowercase().contains(&needle))
-                    .unwrap_or(false)
-            });
-            if found {
-                return Some(cat_key.to_lowercase());
-            }
+        let found = recipient_values(recs).iter().any(|r| {
+            r["callsign"]
+                .as_str()
+                .map(|c| c.to_lowercase().contains(&needle))
+                .unwrap_or(false)
+        });
+        if found {
+            return Some(cat_key.to_lowercase());
         }
     }
 
@@ -510,8 +514,7 @@ pub fn run_radio(client: &CoreClient, raw_json: bool) -> Result<(), CliError> {
 
             for r in radios {
                 let name = r["name"].as_str().unwrap_or("?");
-                let freq = r["frequency_mhz"]
-                    .as_f64()
+                let freq = radio_frequency_mhz(r)
                     .map(|f| format!("{:.3}", f))
                     .unwrap_or_else(|| "-".into());
                 let modulation = r["modulation"].as_str().unwrap_or("-");
