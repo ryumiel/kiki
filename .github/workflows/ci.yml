@@ -73,6 +73,8 @@ jobs:
         with:
           components: clippy
 
+      - uses: ilammy/msvc-dev-cmd@v1
+
       - id: rust-version
         name: Resolve Rust version
         run: |
