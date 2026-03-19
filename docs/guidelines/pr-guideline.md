@@ -6,7 +6,7 @@ This guideline defines how to write pull request titles and descriptions so they
 
 ---
 
-## 1. PR Title
+## 1) PR Title
 
 ### Rule
 
@@ -66,7 +66,7 @@ refactor(editor): update editor_panel.tsx and timeline.ts and clip_store.rs
 
 ---
 
-## 2. PR Description
+## 2) PR Description
 
 ### Purpose
 
@@ -107,7 +107,7 @@ It should **not** duplicate the diff.
 
 ---
 
-## 3. Recommended PR Description Template
+## 3) Recommended PR Description Template
 
 ```md
 ## Summary
@@ -158,7 +158,7 @@ It should **not** duplicate the diff.
 
 ---
 
-## 4. Writing Guidance
+## 4) Writing Guidance
 
 ### Summary
 
@@ -239,7 +239,7 @@ Bad:
 
 ---
 
-## 5. Breaking Changes
+## 5) Breaking Changes
 
 If the change is breaking:
 
@@ -264,7 +264,7 @@ Example description entry:
 
 ---
 
-## 6. Checklist
+## 6) Checklist
 
 Use this before opening or merging a PR.
 
@@ -280,7 +280,7 @@ Use this before opening or merging a PR.
 
 ---
 
-## 7. Example
+## 7) Example
 
 ### Title
 
@@ -338,7 +338,7 @@ Users need a faster way to rearrange camera clips without deleting and recreatin
 
 ---
 
-## 8. Team Policy
+## 8) Team Policy
 
 PR titles must follow Conventional Commits.
 
