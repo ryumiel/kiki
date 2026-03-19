@@ -8,6 +8,25 @@
     { "$ref": "#/$defs/statusFrame" }
   ],
   "$defs": {
+    "sourceEpoch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dcsBios": { "type": "integer", "minimum": 0 },
+        "vaicom": { "type": "integer", "minimum": 0 },
+        "dcsLua": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["dcsBios", "vaicom", "dcsLua"]
+    },
+    "statusKind": {
+      "type": "string",
+      "enum": [
+        "resync_required",
+        "source_connected",
+        "source_stale",
+        "source_epoch_changed"
+      ]
+    },
     "telemetryFrame": {
       "type": "object",
       "additionalProperties": false,
@@ -17,16 +36,7 @@
         "seq": { "type": "integer", "minimum": 0 },
         "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
         "observedAt": { "type": ["string", "null"], "format": "date-time" },
-        "sourceEpoch": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "dcsBios": { "type": "integer", "minimum": 0 },
-            "vaicom": { "type": "integer", "minimum": 0 },
-            "dcsLua": { "type": "integer", "minimum": 0 }
-          },
-          "required": ["dcsBios", "vaicom", "dcsLua"]
-        },
+        "sourceEpoch": { "$ref": "#/$defs/sourceEpoch" },
         "payload": { "$ref": "urn:kiki:telemetry-payload" }
       },
       "required": [
@@ -48,16 +58,7 @@
         "seq": { "type": "integer", "minimum": 0 },
         "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
         "observedAt": { "type": ["string", "null"], "format": "date-time" },
-        "sourceEpoch": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "dcsBios": { "type": "integer", "minimum": 0 },
-            "vaicom": { "type": "integer", "minimum": 0 },
-            "dcsLua": { "type": "integer", "minimum": 0 }
-          },
-          "required": ["dcsBios", "vaicom", "dcsLua"]
-        },
+        "sourceEpoch": { "$ref": "#/$defs/sourceEpoch" },
         "payload": {
           "oneOf": [
             { "$ref": "urn:kiki:state-comms-payload" },
@@ -84,16 +85,7 @@
         "seq": { "type": "integer", "minimum": 0 },
         "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
         "observedAt": { "type": ["string", "null"], "format": "date-time" },
-        "sourceEpoch": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "dcsBios": { "type": "integer", "minimum": 0 },
-            "vaicom": { "type": "integer", "minimum": 0 },
-            "dcsLua": { "type": "integer", "minimum": 0 }
-          },
-          "required": ["dcsBios", "vaicom", "dcsLua"]
-        },
+        "sourceEpoch": { "$ref": "#/$defs/sourceEpoch" },
         "payload": {
           "type": "object",
           "properties": { "kind": { "type": "string" } },
@@ -120,29 +112,12 @@
         "seq": { "type": "integer", "minimum": 0 },
         "snapshotSeq": { "type": ["integer", "null"], "minimum": 0 },
         "observedAt": { "type": ["string", "null"], "format": "date-time" },
-        "sourceEpoch": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "dcsBios": { "type": "integer", "minimum": 0 },
-            "vaicom": { "type": "integer", "minimum": 0 },
-            "dcsLua": { "type": "integer", "minimum": 0 }
-          },
-          "required": ["dcsBios", "vaicom", "dcsLua"]
-        },
+        "sourceEpoch": { "$ref": "#/$defs/sourceEpoch" },
         "payload": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "kind": {
-              "type": "string",
-              "enum": [
-                "resync_required",
-                "source_connected",
-                "source_stale",
-                "source_epoch_changed"
-              ]
-            },
+            "kind": { "$ref": "#/$defs/statusKind" },
             "source": { "type": "string" },
             "message": { "type": "string" }
           },

@@ -19,16 +19,7 @@
       },
       "required": ["dcsBios", "vaicomState", "vaicomEvents", "dcsLua", "agent"]
     },
-    "snapshot": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kinematics": { "$ref": "#/$defs/snapshotKinematics" },
-        "phase": { "type": "string" },
-        "phase_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
-      },
-      "required": ["kinematics", "phase", "phase_confidence"]
-    },
+    "snapshot": { "$ref": "#/$defs/snapshotState" },
     "comms": {
       "type": ["object", "null"],
       "additionalProperties": false,
@@ -49,55 +40,8 @@
       },
       "required": ["mission", "player", "radios", "recipients"]
     },
-    "engine": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "left": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "rpm_pct": { "type": ["number", "null"] },
-            "tit_c": { "type": ["number", "null"] },
-            "ff_kgs": { "type": ["number", "null"] },
-            "rpm_indicated": { "type": ["number", "null"] },
-            "tit_indicated": { "type": ["number", "null"] },
-            "nozzle_pos": { "type": ["number", "null"] },
-            "afterburner_zone": { "type": ["integer", "null"] },
-            "afterburner_l": { "type": ["boolean", "null"] },
-            "afterburner_r": { "type": ["boolean", "null"] }
-          }
-        },
-        "right": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "rpm_pct": { "type": ["number", "null"] },
-            "tit_c": { "type": ["number", "null"] },
-            "ff_kgs": { "type": ["number", "null"] },
-            "rpm_indicated": { "type": ["number", "null"] },
-            "tit_indicated": { "type": ["number", "null"] },
-            "nozzle_pos": { "type": ["number", "null"] },
-            "afterburner_zone": { "type": ["integer", "null"] },
-            "afterburner_l": { "type": ["boolean", "null"] },
-            "afterburner_r": { "type": ["boolean", "null"] }
-          }
-        }
-      }
-    },
-    "fuel": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "total_lbs": { "type": ["number", "null"] },
-        "internal_kg": { "type": ["number", "null"] },
-        "external_kg": { "type": ["number", "null"] },
-        "bingo_lbs": { "type": ["number", "null"] },
-        "warn_bingo": { "type": ["boolean", "null"] },
-        "warn_fuel_low_l": { "type": ["boolean", "null"] },
-        "warn_fuel_low_r": { "type": ["boolean", "null"] }
-      }
-    },
+    "engine": { "$ref": "#/$defs/engineState" },
+    "fuel": { "$ref": "#/$defs/fuelState" },
     "controls": {
       "type": "object",
       "additionalProperties": false,
@@ -114,23 +58,7 @@
         "weight_on_wheels": { "type": ["boolean", "null"] }
       }
     },
-    "systems": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "hyd_press_comb": { "type": ["number", "null"] },
-        "hyd_press_fly": { "type": ["number", "null"] },
-        "gen_l_sw": { "type": ["boolean", "null"] },
-        "gen_r_sw": { "type": ["boolean", "null"] },
-        "emerg_gen_sw": { "type": ["boolean", "null"] },
-        "afcs_pitch": { "type": ["boolean", "null"] },
-        "afcs_roll": { "type": ["boolean", "null"] },
-        "master_caution": { "type": ["boolean", "null"] },
-        "master_arm": { "type": ["boolean", "null"] },
-        "gun_rate_high": { "type": ["boolean", "null"] },
-        "gun_rate_low": { "type": ["boolean", "null"] }
-      }
-    },
+    "systems": { "$ref": "#/$defs/systemsState" },
     "warnings": {
       "type": "object",
       "additionalProperties": false,
@@ -147,32 +75,14 @@
       "properties": {
         "weapon_stations": {
           "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "index": { "type": "integer", "minimum": 0 },
-              "count": { "type": "integer", "minimum": 0 },
-              "weapon_name": { "type": ["string", "null"] }
-            },
-            "required": ["index", "count"]
-          }
+          "items": { "$ref": "#/$defs/weaponStation" }
         },
         "cannon_shells": { "type": ["integer", "null"] }
       }
     },
-    "identity": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "aircraft_type": { "type": ["string", "null"] },
-        "pilot_name": { "type": ["string", "null"] },
-        "mission_start_s": { "type": ["number", "null"] }
-      }
-    },
+    "identity": { "$ref": "#/$defs/identityState" },
     "power_state": {
-      "type": ["string", "null"],
-      "enum": ["unknown", "unpowered", "running", null]
+      "oneOf": [{ "$ref": "#/$defs/nonNullPowerState" }, { "type": "null" }]
     }
   },
   "required": ["version", "revision", "status", "snapshot", "comms"],
@@ -186,7 +96,7 @@
         "epoch": { "type": "integer", "minimum": 0 },
         "lastSeenAt": { "type": ["string", "null"], "format": "date-time" }
       },
-      "required": ["connected", "stale", "epoch"]
+      "required": ["connected", "stale", "epoch", "lastSeenAt"]
     },
     "snapshotKinematics": {
       "type": "object",
@@ -239,19 +149,11 @@
       "properties": {
         "weapon_stations": {
           "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "index": { "type": "integer", "minimum": 0 },
-              "count": { "type": "integer", "minimum": 0 },
-              "weapon_name": { "type": ["string", "null"] }
-            },
-            "required": ["index", "count"]
-          }
+          "items": { "$ref": "#/$defs/weaponStation" }
         },
         "cannon_shells": { "type": ["integer", "null"] }
-      }
+      },
+      "required": ["weapon_stations"]
     },
     "snapshotWarnings": {
       "type": "object",
@@ -262,6 +164,92 @@
           "additionalProperties": { "type": "boolean" }
         }
       }
+    },
+    "snapshotState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kinematics": { "$ref": "#/$defs/snapshotKinematics" },
+        "phase": { "type": "string" },
+        "phase_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "required": ["kinematics", "phase", "phase_confidence"]
+    },
+    "engineData": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rpm_pct": { "type": ["number", "null"] },
+        "tit_c": { "type": ["number", "null"] },
+        "ff_kgs": { "type": ["number", "null"] },
+        "rpm_indicated": { "type": ["number", "null"] },
+        "tit_indicated": { "type": ["number", "null"] },
+        "nozzle_pos": { "type": ["number", "null"] },
+        "afterburner_zone": { "type": ["integer", "null"] },
+        "afterburner_l": { "type": ["boolean", "null"] },
+        "afterburner_r": { "type": ["boolean", "null"] }
+      }
+    },
+    "engineState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "left": { "$ref": "#/$defs/engineData" },
+        "right": { "$ref": "#/$defs/engineData" }
+      }
+    },
+    "fuelState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "total_lbs": { "type": ["number", "null"] },
+        "internal_kg": { "type": ["number", "null"] },
+        "external_kg": { "type": ["number", "null"] },
+        "bingo_lbs": { "type": ["number", "null"] },
+        "warn_bingo": { "type": ["boolean", "null"] },
+        "warn_fuel_low_l": { "type": ["boolean", "null"] },
+        "warn_fuel_low_r": { "type": ["boolean", "null"] }
+      }
+    },
+    "systemsState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hyd_press_comb": { "type": ["number", "null"] },
+        "hyd_press_fly": { "type": ["number", "null"] },
+        "gen_l_sw": { "type": ["boolean", "null"] },
+        "gen_r_sw": { "type": ["boolean", "null"] },
+        "emerg_gen_sw": { "type": ["boolean", "null"] },
+        "afcs_pitch": { "type": ["boolean", "null"] },
+        "afcs_roll": { "type": ["boolean", "null"] },
+        "master_caution": { "type": ["boolean", "null"] },
+        "master_arm": { "type": ["boolean", "null"] },
+        "gun_rate_high": { "type": ["boolean", "null"] },
+        "gun_rate_low": { "type": ["boolean", "null"] }
+      }
+    },
+    "identityState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "aircraft_type": { "type": ["string", "null"] },
+        "pilot_name": { "type": ["string", "null"] },
+        "mission_start_s": { "type": ["number", "null"] }
+      }
+    },
+    "weaponStation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "count": { "type": "integer", "minimum": 0 },
+        "weapon_name": { "type": ["string", "null"] }
+      },
+      "required": ["index", "count"]
+    },
+    "nonNullPowerState": {
+      "type": "string",
+      "enum": ["unknown", "unpowered", "running"]
     }
   }
 }

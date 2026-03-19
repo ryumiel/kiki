@@ -143,7 +143,9 @@ function formatRustOutputs(rootDir) {
       stdio: "ignore",
     });
   } catch {
-    // cargo fmt not available — skip silently (CI may not have Rust toolchain in this job)
+    console.warn(
+      "Warning: cargo fmt not available — Rust output may not be formatted",
+    );
   }
 }
 

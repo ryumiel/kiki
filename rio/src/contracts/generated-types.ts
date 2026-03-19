@@ -11,6 +11,11 @@ export type StreamFrame =
 export type StateDeltaPayload = DcsBiosDelta & {
   kind: "dcs_bios_delta";
 };
+export type StatusKind =
+  | "resync_required"
+  | "source_connected"
+  | "source_stale"
+  | "source_epoch_changed";
 
 export interface TelemetryFrame {
   type: "telemetry";
@@ -18,12 +23,13 @@ export interface TelemetryFrame {
   seq: number;
   snapshotSeq: number | null;
   observedAt: string | null;
-  sourceEpoch: {
-    dcsBios: number;
-    vaicom: number;
-    dcsLua: number;
-  };
+  sourceEpoch: SourceEpoch;
   payload: TelemetryPayload;
+}
+export interface SourceEpoch {
+  dcsBios: number;
+  vaicom: number;
+  dcsLua: number;
 }
 /**
  * Flat serialization of ContextSnapshotV2 with injected v1-compat phase object. Not a $ref to unified-state.schema.json — the shapes overlap at field level but differ structurally.
@@ -150,11 +156,7 @@ export interface StateFrame {
   seq: number;
   snapshotSeq: number | null;
   observedAt: string | null;
-  sourceEpoch: {
-    dcsBios: number;
-    vaicom: number;
-    dcsLua: number;
-  };
+  sourceEpoch: SourceEpoch;
   payload: StateCommsPayload | StateDeltaPayload;
 }
 /**
@@ -211,11 +213,7 @@ export interface EventFrame {
   seq: number;
   snapshotSeq: number | null;
   observedAt: string | null;
-  sourceEpoch: {
-    dcsBios: number;
-    vaicom: number;
-    dcsLua: number;
-  };
+  sourceEpoch: SourceEpoch;
   payload: {
     kind: string;
     [k: string]: unknown | undefined;
@@ -227,21 +225,19 @@ export interface StatusFrame {
   seq: number;
   snapshotSeq: number | null;
   observedAt: string | null;
-  sourceEpoch: {
-    dcsBios: number;
-    vaicom: number;
-    dcsLua: number;
-  };
+  sourceEpoch: SourceEpoch;
   payload: {
-    kind:
-      | "resync_required"
-      | "source_connected"
-      | "source_stale"
-      | "source_epoch_changed";
+    kind: StatusKind;
     source?: string;
     message?: string;
   };
 }
+
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "nonNullPowerState".
+ */
+export type NonNullPowerState = "unknown" | "unpowered" | "running";
 
 /**
  * Unified state snapshot with v2 sections: engine, fuel, controls, systems, warnings, armament, identity, power_state. All v2 sections are optional for backward compatibility.
@@ -256,11 +252,7 @@ export interface UnifiedState {
     dcsLua: SourceStatus;
     agent: SourceStatus;
   };
-  snapshot: {
-    kinematics: KinematicsState;
-    phase: string;
-    phase_confidence: number;
-  };
+  snapshot: SnapshotState;
   comms: {
     mission: {
       [k: string]: unknown | undefined;
@@ -279,39 +271,8 @@ export interface UnifiedState {
         | undefined;
     };
   } | null;
-  engine?: {
-    left?: {
-      rpm_pct?: number | null;
-      tit_c?: number | null;
-      ff_kgs?: number | null;
-      rpm_indicated?: number | null;
-      tit_indicated?: number | null;
-      nozzle_pos?: number | null;
-      afterburner_zone?: number | null;
-      afterburner_l?: boolean | null;
-      afterburner_r?: boolean | null;
-    };
-    right?: {
-      rpm_pct?: number | null;
-      tit_c?: number | null;
-      ff_kgs?: number | null;
-      rpm_indicated?: number | null;
-      tit_indicated?: number | null;
-      nozzle_pos?: number | null;
-      afterburner_zone?: number | null;
-      afterburner_l?: boolean | null;
-      afterburner_r?: boolean | null;
-    };
-  };
-  fuel?: {
-    total_lbs?: number | null;
-    internal_kg?: number | null;
-    external_kg?: number | null;
-    bingo_lbs?: number | null;
-    warn_bingo?: boolean | null;
-    warn_fuel_low_l?: boolean | null;
-    warn_fuel_low_r?: boolean | null;
-  };
+  engine?: EngineState;
+  fuel?: FuelState;
   controls?: {
     gear?: GearState | null;
     flaps_normalized?: number | null;
@@ -322,38 +283,18 @@ export interface UnifiedState {
     wing_sweep_emergency?: number | null;
     weight_on_wheels?: boolean | null;
   };
-  systems?: {
-    hyd_press_comb?: number | null;
-    hyd_press_fly?: number | null;
-    gen_l_sw?: boolean | null;
-    gen_r_sw?: boolean | null;
-    emerg_gen_sw?: boolean | null;
-    afcs_pitch?: boolean | null;
-    afcs_roll?: boolean | null;
-    master_caution?: boolean | null;
-    master_arm?: boolean | null;
-    gun_rate_high?: boolean | null;
-    gun_rate_low?: boolean | null;
-  };
+  systems?: SystemsState;
   warnings?: {
     warnings?: {
       [k: string]: boolean | undefined;
     };
   };
   armament?: {
-    weapon_stations?: {
-      index: number;
-      count: number;
-      weapon_name?: string | null;
-    }[];
+    weapon_stations?: WeaponStation[];
     cannon_shells?: number | null;
   };
-  identity?: {
-    aircraft_type?: string | null;
-    pilot_name?: string | null;
-    mission_start_s?: number | null;
-  };
-  power_state?: "unknown" | "unpowered" | "running" | null;
+  identity?: IdentityState;
+  power_state?: NonNullPowerState | null;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
@@ -363,7 +304,16 @@ export interface SourceStatus {
   connected: boolean;
   stale: boolean;
   epoch: number;
-  lastSeenAt?: string | null;
+  lastSeenAt: string | null;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "snapshotState".
+ */
+export interface SnapshotState {
+  kinematics: KinematicsState;
+  phase: string;
+  phase_confidence: number;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
@@ -385,6 +335,42 @@ export interface KinematicsState {
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "engineState".
+ */
+export interface EngineState {
+  left?: EngineData;
+  right?: EngineData;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "engineData".
+ */
+export interface EngineData {
+  rpm_pct?: number | null;
+  tit_c?: number | null;
+  ff_kgs?: number | null;
+  rpm_indicated?: number | null;
+  tit_indicated?: number | null;
+  nozzle_pos?: number | null;
+  afterburner_zone?: number | null;
+  afterburner_l?: boolean | null;
+  afterburner_r?: boolean | null;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "fuelState".
+ */
+export interface FuelState {
+  total_lbs?: number | null;
+  internal_kg?: number | null;
+  external_kg?: number | null;
+  bingo_lbs?: number | null;
+  warn_bingo?: boolean | null;
+  warn_fuel_low_l?: boolean | null;
+  warn_fuel_low_r?: boolean | null;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
  * via the `definition` "gearState".
  */
 export interface GearState {
@@ -392,6 +378,41 @@ export interface GearState {
   nose_down: boolean;
   left_down: boolean;
   right_down: boolean;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "systemsState".
+ */
+export interface SystemsState {
+  hyd_press_comb?: number | null;
+  hyd_press_fly?: number | null;
+  gen_l_sw?: boolean | null;
+  gen_r_sw?: boolean | null;
+  emerg_gen_sw?: boolean | null;
+  afcs_pitch?: boolean | null;
+  afcs_roll?: boolean | null;
+  master_caution?: boolean | null;
+  master_arm?: boolean | null;
+  gun_rate_high?: boolean | null;
+  gun_rate_low?: boolean | null;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "weaponStation".
+ */
+export interface WeaponStation {
+  index: number;
+  count: number;
+  weapon_name?: string | null;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "identityState".
+ */
+export interface IdentityState {
+  aircraft_type?: string | null;
+  pilot_name?: string | null;
+  mission_start_s?: number | null;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
@@ -412,11 +433,7 @@ export interface FlightControlsState {
  * via the `definition` "snapshotArmament".
  */
 export interface ArmamentState {
-  weapon_stations?: {
-    index: number;
-    count: number;
-    weapon_name?: string | null;
-  }[];
+  weapon_stations: WeaponStation[];
   cannon_shells?: number | null;
 }
 /**
@@ -427,6 +444,32 @@ export interface WarningsState {
   warnings?: {
     [k: string]: boolean | undefined;
   };
+}
+
+/**
+ * This interface was referenced by `TelemetryPayload`'s JSON-Schema
+ * via the `definition` "flightPhaseName".
+ */
+export type FlightPhaseName =
+  | "startup"
+  | "taxi"
+  | "takeoff"
+  | "enroute"
+  | "bfm"
+  | "refuel"
+  | "approach"
+  | "landing"
+  | "shutdown";
+
+/**
+ * V1-compat injected phase object (overwrites serde-serialized FlightPhase string).
+ *
+ * This interface was referenced by `TelemetryPayload`'s JSON-Schema
+ * via the `definition` "telemetryPhase".
+ */
+export interface TelemetryPhase {
+  name: FlightPhaseName;
+  confidence: number;
 }
 
 /**
@@ -443,6 +486,14 @@ export type DcsBiosDeltaOp =
       op: "remove";
       id: string;
     };
+/**
+ * This interface was referenced by `DcsBiosDelta`'s JSON-Schema
+ * via the `definition` "deltaChecksum".
+ */
+export interface DeltaChecksum {
+  algo: string;
+  value: string;
+}
 
 export interface CallabilityEntry {
   id: string;
@@ -537,101 +588,7 @@ export interface CapabilityRequest {
   reason: string;
 }
 
-export interface SnapshotState {
-  kinematics: KinematicsState;
-  phase: string;
-  phase_confidence: number;
-}
-
-export interface EngineState {
-  left?: EngineData;
-  right?: EngineData;
-}
-
-export interface EngineData {
-  rpm_pct?: number | null;
-  tit_c?: number | null;
-  ff_kgs?: number | null;
-  rpm_indicated?: number | null;
-  tit_indicated?: number | null;
-  nozzle_pos?: number | null;
-  afterburner_zone?: number | null;
-  afterburner_l?: boolean | null;
-  afterburner_r?: boolean | null;
-}
-
-export interface FuelState {
-  total_lbs?: number | null;
-  internal_kg?: number | null;
-  external_kg?: number | null;
-  bingo_lbs?: number | null;
-  warn_bingo?: boolean | null;
-  warn_fuel_low_l?: boolean | null;
-  warn_fuel_low_r?: boolean | null;
-}
-
-export interface SystemsState {
-  hyd_press_comb?: number | null;
-  hyd_press_fly?: number | null;
-  gen_l_sw?: boolean | null;
-  gen_r_sw?: boolean | null;
-  emerg_gen_sw?: boolean | null;
-  afcs_pitch?: boolean | null;
-  afcs_roll?: boolean | null;
-  master_caution?: boolean | null;
-  master_arm?: boolean | null;
-  gun_rate_high?: boolean | null;
-  gun_rate_low?: boolean | null;
-}
-
-export interface IdentityState {
-  aircraft_type?: string | null;
-  pilot_name?: string | null;
-  mission_start_s?: number | null;
-}
-
-export interface WeaponStation {
-  index: number;
-  count: number;
-  weapon_name?: string | null;
-}
-
-export interface SourceEpoch {
-  dcsBios: number;
-  vaicom: number;
-  dcsLua: number;
-}
-
-export type FlightPhaseName =
-  | "startup"
-  | "taxi"
-  | "takeoff"
-  | "enroute"
-  | "bfm"
-  | "refuel"
-  | "approach"
-  | "landing"
-  | "shutdown";
-
-export interface TelemetryPhase {
-  name: FlightPhaseName;
-  confidence: number;
-}
-
-export type NonNullPowerState = "unknown" | "unpowered" | "running";
-
 export type PowerState = NonNullPowerState | null;
-
-export interface DeltaChecksum {
-  algo: string;
-  value: string;
-}
-
-export type StatusKind =
-  | "resync_required"
-  | "source_connected"
-  | "source_stale"
-  | "source_epoch_changed";
 
 export type StateCommsFrame = StateFrame & {
   payload: StateCommsPayload;
