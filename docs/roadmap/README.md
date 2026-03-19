@@ -51,18 +51,20 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 
 ### CI and Contract Confidence
 
-- **Status:** `Active`
+- **Status:** `Complete`
 - **Outcome:** CI exercises all workspace crates on every merge and cross-module contracts are
   validated automatically, so regressions and schema drift are caught before they reach a mission.
 - **Roadmap doc:** [ci-and-contract-confidence.md](ci-and-contract-confidence.md)
-- **Current baseline:** Rust-side unified-state schema validation landed in PR #20
-  (`test_build_unified_state_matches_contract_schema`). Biome format + lint enforced in CI.
-  Remaining scope: `ToolSchemaValidator` tests, end-to-end `CoreStateClient.fetchFullState()`
-  integration test, `stream-frame.schema.json` state payload tightening, capability stream
-  schemas, TypeScript state type codegen, and speech test CI strategy.
-- **Primary references:** [../../contracts/](../../contracts/),
-  [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml), and
-  [../ipc/core-agent.md](../ipc/core-agent.md).
+- **Owning docs:** [../../contracts/](../../contracts/),
+  [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml),
+  [../ipc/core-agent.md](../ipc/core-agent.md), and
+  [../../CONTRIBUTING.md](../../CONTRIBUTING.md).
+- **Closeout note:** All seven exit criteria are closed. Unified-state schema validation (PR
+  #20), ToolSchemaValidator tests, capability stream schemas, stream-frame payload
+  constraining, TypeScript state type codegen (PR #24), cross-language fixture integration
+  test (PR #27), and speech integration test CI path resolution are all complete. The Vosk
+  model was already provisioned via Git LFS; 32 speech tests now execute against the real
+  model in CI with hard-fail on missing model.
 
 ### Operational Infrastructure Maturity
 

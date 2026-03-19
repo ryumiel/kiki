@@ -1,13 +1,12 @@
 #[cfg(feature = "vosk-recognition")]
 mod vosk_integration {
     use std::future::Future;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use tokio::sync::mpsc;
 
     use kiki_api::world_model::{RadioContext, WorldModel};
-    use kiki_core::config_registry::resolve_vosk_model_path;
     use kiki_core::intents::catalog::IntentCatalog;
     use kiki_runtime::runtime::CoreRuntime;
     use kiki_speech::command_parser::CommandParserConfig;
@@ -102,14 +101,40 @@ mod vosk_integration {
         }
     }
 
-    fn model_path_if_available() -> Option<String> {
-        let path = resolve_vosk_model_path();
-        if Path::new(&path).exists() {
-            Some(path)
-        } else {
-            eprintln!("Skipping vosk test: model not found at {path}");
-            None
+    /// Walk up from the crate directory to find the workspace root.
+    ///
+    /// `find_repo_root_from()` cannot be used here because it returns the first
+    /// ancestor with a `Cargo.toml`, which is the crate's own manifest when
+    /// called from `CARGO_MANIFEST_DIR`. This helper looks specifically for
+    /// `[workspace]` to distinguish the workspace root from crate manifests.
+    fn workspace_root() -> PathBuf {
+        let mut dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        loop {
+            let cargo_toml = dir.join("Cargo.toml");
+            if cargo_toml.is_file()
+                && std::fs::read_to_string(&cargo_toml)
+                    .map(|c| c.lines().any(|line| line.trim() == "[workspace]"))
+                    .unwrap_or(false)
+            {
+                return dir.to_path_buf();
+            }
+            dir = dir.parent().unwrap_or_else(|| {
+                panic!(
+                    "workspace root not found from {}",
+                    env!("CARGO_MANIFEST_DIR")
+                )
+            });
         }
+    }
+
+    fn model_path() -> String {
+        let path = kiki_speech::resolve_model_path(&workspace_root());
+        assert!(
+            Path::new(&path).exists(),
+            "Vosk model not found at {path}. Ensure Git LFS files are checked \
+             out (git lfs pull)."
+        );
+        path
     }
 
     fn make_sine_wave_24k(seconds: f32, hz: f32, amplitude: i16) -> Vec<i16> {
@@ -128,7 +153,9 @@ mod vosk_integration {
     /// Load a 24 kHz mono 16-bit PCM WAV fixture, returning raw i16 samples.
     /// Panics if the file doesn't exist or has an unexpected format.
     fn load_wav_fixture(name: &str) -> Vec<i16> {
-        let path = Path::new("test-data/speech-fixtures").join(format!("{name}.wav"));
+        let path = workspace_root()
+            .join("test-data/speech-fixtures")
+            .join(format!("{name}.wav"));
         assert!(
             path.exists(),
             "WAV fixture not found: {}. Run test-data/speech-fixtures/generate_phrases.ps1 to create.",
@@ -148,10 +175,7 @@ mod vosk_integration {
 
     /// Build an orchestrator wired to a real Vosk backend and the production intent catalog.
     fn build_orchestrator(model_path: &str) -> (RecognitionOrchestrator, GrammarManager) {
-        let catalog = Arc::new(
-            IntentCatalog::load(Path::new("contracts/intents"))
-                .expect("intent catalog should load"),
-        );
+        let catalog = Arc::new(IntentCatalog::load_default().expect("intent catalog should load"));
         let grammar_manager = GrammarManager::from_catalog(catalog.as_ref());
         let orchestrator_grammar = Arc::new(GrammarManager::from_catalog(catalog.as_ref()));
         let backend = Box::new(VoskInProcess::new(model_path));
@@ -185,9 +209,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_integration_atc_phrase() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
 
         orch.on_ptt_start(
@@ -213,9 +235,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_integration_silence() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
 
         orch.on_ptt_start(
@@ -243,9 +263,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_atc_request_takeoff() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -261,9 +279,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_atc_inbound_for_landing() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -279,9 +295,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_carrier_request_inbound() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -297,9 +311,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_carrier_tomcat_ball() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -315,9 +327,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_tanker_abort_refuel() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -333,9 +343,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_awacs_bogey_dope() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -351,9 +359,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_crew_ground_power_on() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -369,9 +375,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_flight_break_right() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -387,9 +391,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_flight_return_to_base() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -405,9 +407,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_jtac_ready_to_copy() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -423,9 +423,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_jtac_bombs_away() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(&mut orch, &gm, RecipientClass::JTAC, "jtac_bombs_away_24k");
         assert!(
@@ -471,9 +469,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_crew_request_refueling_two_stage() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav_chunked(
             &mut orch,
@@ -588,9 +584,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_dynamic_tanker_arco_approaching_for_refuel() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, _gm) = build_orchestrator(&model_path);
         let result = recognize_wav_structured_dynamic(
             &mut orch,
@@ -611,9 +605,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_dynamic_tanker_arco_colt_approaching_for_refuel() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, _gm) = build_orchestrator(&model_path);
         let result = recognize_wav_structured_dynamic(
             &mut orch,
@@ -634,9 +626,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_dynamic_tanker_arco_one_one_approaching_for_refuel() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, _gm) = build_orchestrator(&model_path);
         let result = recognize_wav_structured_dynamic(
             &mut orch,
@@ -662,9 +652,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_dynamic_tanker_arco_colt_one_approaching_for_refuel() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, _gm) = build_orchestrator(&model_path);
         let result = recognize_wav_structured_dynamic(
             &mut orch,
@@ -690,9 +678,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_dynamic_tanker_arco_one_one_colt_one_one_approaching_for_refuel() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, _gm) = build_orchestrator(&model_path);
         let result = recognize_wav_structured_dynamic(
             &mut orch,
@@ -719,9 +705,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_dynamic_awacs_magic_request_picture() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, _gm) = build_orchestrator(&model_path);
         let result = recognize_wav_structured_dynamic(
             &mut orch,
@@ -742,9 +726,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_dynamic_carrier_lincoln_request_inbound() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, _gm) = build_orchestrator(&model_path);
         let result = recognize_wav_structured_dynamic(
             &mut orch,
@@ -765,9 +747,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_dynamic_flight_colt_close_formation() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, _gm) = build_orchestrator(&model_path);
         let result = recognize_wav_structured_dynamic(
             &mut orch,
@@ -788,9 +768,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_structured_awacs_request_picture_universal() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav_universal(
             &mut orch,
@@ -814,9 +792,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_structured_magic_bogey_dope_universal() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav_universal(
             &mut orch,
@@ -837,9 +813,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_structured_flight_close_formation_universal() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav_universal(
             &mut orch,
@@ -859,9 +833,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_structured_tower_request_takeoff_universal() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav_universal(
             &mut orch,
@@ -882,9 +854,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_structured_tanker_request_refuel_universal() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav_universal(
             &mut orch,
@@ -904,9 +874,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_structured_carrier_request_inbound_universal() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav_universal(
             &mut orch,
@@ -926,9 +894,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_structured_flight_engage_bandits_universal() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav_universal(
             &mut orch,
@@ -950,9 +916,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_wav_structured_flight_attack_air_defenses_universal() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav_universal(
             &mut orch,
@@ -1001,9 +965,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_e2e_wav_to_dispatch_atc() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
@@ -1028,9 +990,7 @@ mod vosk_integration {
 
     #[test]
     fn vosk_e2e_wav_to_dispatch_carrier() {
-        let Some(model_path) = model_path_if_available() else {
-            return;
-        };
+        let model_path = model_path();
         let (mut orch, gm) = build_orchestrator(&model_path);
         let result = recognize_wav(
             &mut orch,
