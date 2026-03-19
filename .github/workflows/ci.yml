@@ -61,28 +61,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Add Git bash and Python to PATH
+      - name: Add Git bash to PATH
         shell: pwsh
-        run: |
-          echo "C:\Program Files\Git\usr\bin" >> $env:GITHUB_PATH
-          $py = (Get-Command python -ErrorAction SilentlyContinue).Source
-          if ($py) {
-            $pyDir = Split-Path $py
-            echo $pyDir >> $env:GITHUB_PATH
-            # git-restore-mtime needs python3; miniconda only ships python.exe
-            $py3 = Join-Path $pyDir "python3.exe"
-            if (!(Test-Path $py3)) { Copy-Item $py $py3 }
-          } else {
-            echo "C:\Users\ryumi\miniconda3" >> $env:GITHUB_PATH
-            echo "C:\Users\ryumi\miniconda3\Scripts" >> $env:GITHUB_PATH
-          }
+        run: echo "C:\Program Files\Git\usr\bin" >> $env:GITHUB_PATH
 
       - name: Restore LFS cache
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
-
-      - name: Restore source file timestamps
-        uses: chetan/git-restore-mtime-action@d186aca54f8760da4dec55313195e51ed3ebb0b3 # v2
 
       - uses: dtolnay/rust-toolchain@stable
 
