@@ -54,21 +54,31 @@ jobs:
 
   rust:
     name: Rust (Clippy + Test + Build + IPC Smoke)
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 50
+    env:
+      # Override .cargo/config.toml lld-link (not available on self-hosted runner)
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
+      # dtolnay/rust-toolchain uses shell: bash internally.
+      # Use Git\bin (not Git\usr\bin) to avoid GNU link shadowing MSVC link.exe.
+      - name: Add Git bash to PATH
+        shell: pwsh
+        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
+
       - name: Restore LFS cache
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
 
-      - name: Restore source file timestamps
-        uses: chetan/git-restore-mtime-action@d186aca54f8760da4dec55313195e51ed3ebb0b3 # v2
-
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: ilammy/msvc-dev-cmd@v1
 
       - id: rust-version
         name: Resolve Rust version
