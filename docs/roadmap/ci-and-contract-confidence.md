@@ -35,9 +35,10 @@ commit 4ae3ab4. What remains is contract validation and test infrastructure:
 - ~~`unified-state.schema.json` has no automated validation that its shape matches Rust structs~~ —
   **closed in PR #20**: `test_build_unified_state_matches_contract_schema` validates a
   representative `WorldModel` against the contract schema in Rust tests
-- `CoreStateClient.fetchFullState()` has no end-to-end integration test exercising the full
-  Rust serialization → HTTP → TypeScript deserialization path; a drift between `/v1/state`
-  output and the TS `UnifiedState` type would not be caught
+- ~~`CoreStateClient.fetchFullState()` has no end-to-end integration test exercising the full
+  Rust serialization → HTTP → TypeScript deserialization path~~ — **closed**: Rust test
+  generates a fixture from `build_unified_state_typed()`, CI passes it to the
+  `contract-validation` job for schema validation and TS consumption testing
 - `stream-frame.schema.json` treats `stateFrame` and `telemetryFrame` payloads generically
   (`"additionalProperties": true`); it does not constrain state frame payloads against the
   comms contract shape or reference `unified-state.schema.json`
@@ -112,9 +113,13 @@ Remaining items are sequenced by dependency chain — each step unblocks or stab
    `json-schema-to-typescript`; 14 inline schema types promoted to `$defs` for native JSTS
    generation; GearState nullable mismatch resolved; phantom `lastSeenAt` removed;
    `--check` mode wired into CI `contract-validation` job to detect drift on every push
-6. `CoreStateClient.fetchFullState()` has an end-to-end integration test covering the Rust → HTTP
-   → TS deserialization path — priority drops once codegen (#5) eliminates hand-maintained type
-   drift
+6. ~~`CoreStateClient.fetchFullState()` has an end-to-end integration test covering the Rust → HTTP
+   → TS deserialization path~~ — **done**: Rust test `test_write_unified_state_fixture` generates
+   `contracts/fixtures/unified-state-full.json` from `build_unified_state_typed()` with a
+   representative `WorldModel`; CI uploads the fixture as an artifact to the
+   `contract-validation` job where `validate-contracts.js` validates it against
+   `unified-state.schema.json` and a TS integration test proves `normalizeUnifiedState()` +
+   `buildStateContextPrompt()` consume the Rust output correctly
 7. speech pipeline tests execute in CI against a real or mock backend — independent but deferred
    due to infrastructure complexity (Vosk model provisioning or mock backend)
 

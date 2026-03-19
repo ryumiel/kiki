@@ -61,3 +61,6 @@ docs/notes/
 
 # CI-generated files
 .lfs-assets-id
+
+# Generated test fixtures (produced by cargo test, not committed)
+contracts/fixtures/unified-state-full.json
