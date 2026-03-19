@@ -15,7 +15,10 @@ runs:
   steps:
     - name: Generate LFS file list for cache key
       shell: pwsh
-      run: git lfs ls-files -l | ForEach-Object { ($_ -split '\s+')[0] } | Sort-Object | Set-Content .lfs-assets-id
+      run: |
+          $hashes = git lfs ls-files -l | ForEach-Object { ($_ -split '\s+')[0] } | Sort-Object
+          # Write with LF line endings to keep hashFiles() stable across OS
+          [IO.File]::WriteAllText('.lfs-assets-id', ($hashes -join "`n") + "`n")
 
     - name: Restore LFS cache
       id: lfs-cache
