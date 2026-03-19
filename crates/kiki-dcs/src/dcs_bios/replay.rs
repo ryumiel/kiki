@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
+use log::{debug, info};
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct CapturedMessage {
     pub timing: f64,
@@ -122,22 +124,22 @@ impl ReplayFrame {
 pub fn run_replay_test<P: AsRef<Path>>(path: P) -> Result<(), DcsError> {
     let mut harness = ReplayHarness::from_json_file(path)?;
 
-    println!("Loaded {} messages", harness.message_count());
+    info!("Loaded {} messages", harness.message_count());
 
     let first = harness.step().ok_or(DcsError::ReplayEmpty)?;
-    println!("Initial: {}", first.describe());
+    debug!("Initial: {}", first.describe());
 
     let frames = harness.step_n(9);
     for frame in frames {
-        println!("{}", frame.describe());
+        debug!("{}", frame.describe());
     }
 
     let remaining = harness.step_all();
     if let Some(last) = remaining.last() {
-        println!("Final: {}", last.describe());
+        debug!("Final: {}", last.describe());
     }
 
-    println!("Replay complete: {} total frames", harness.message_count());
+    info!("Replay complete: {} total frames", harness.message_count());
     Ok(())
 }
 

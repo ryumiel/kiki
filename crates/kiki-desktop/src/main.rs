@@ -209,7 +209,7 @@ fn main() {
                             std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
                         ),
                         Err(e) => {
-                            eprintln!("Tray setup failed: {e}, falling back to visible window");
+                            log::warn!("Tray setup failed: {e}, falling back to visible window");
                             false
                         }
                     }

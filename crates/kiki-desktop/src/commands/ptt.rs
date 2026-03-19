@@ -7,6 +7,8 @@ use kiki_runtime::settings;
 use std::time::{Duration, Instant};
 use tauri::State;
 
+use log::warn;
+
 #[derive(serde::Serialize, Clone)]
 pub struct SlotRecipient {
     pub callsign: String,
@@ -225,7 +227,7 @@ pub async fn set_ptt_binding(
             .save_bindings(&id, &all_bindings)
             .await
             .map_err(|e| {
-                eprintln!("[PTT] Failed to persist per-aircraft PTT binding: {e}");
+                warn!("Failed to persist per-aircraft PTT binding: {e}");
                 DesktopCommandError::from(e)
             })?;
     } else {
@@ -240,7 +242,7 @@ pub async fn set_ptt_binding(
             settings::save_settings(current_settings)?;
             Ok(())
         })() {
-            eprintln!("[PTT] Failed to persist PTT binding: {}", error);
+            warn!("Failed to persist PTT binding: {}", error);
             return Err(error);
         }
     }

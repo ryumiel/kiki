@@ -17,6 +17,8 @@ use std::sync::Arc;
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 
+use log::warn;
+
 use crate::vaicom::protocol::StateChunk;
 use crate::vaicom::{VAICOM_DEFAULT_PORT, VAICOM_EVENTS_PORT, VAICOM_STATE_PORT};
 
@@ -80,7 +82,7 @@ impl VaicomMockServer {
             if let Err(e) =
                 run_state_sender(state_port, scenario, heartbeat_interval, running, shutdown).await
             {
-                eprintln!("[MockServer] State sender error: {}", e);
+                warn!("State sender error: {}", e);
             }
         });
 

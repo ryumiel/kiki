@@ -8,6 +8,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use super::protocol::{DcsCommand, DcsEvent, DcsResponse, IncomingMessage};
 use super::DCS_LUA_DEFAULT_PORT;
 use crate::error::DcsError;
+use log::{info, warn};
 
 pub struct DcsLuaClient {
     port: u16,
@@ -89,28 +90,28 @@ impl DcsLuaClient {
         mut command_rx: mpsc::Receiver<DcsCommand>,
     ) -> Result<(), DcsError> {
         let addr = format!("127.0.0.1:{}", self.port);
-        println!("[DCS-Lua] Client will connect to {}", addr);
+        info!("Client will connect to {}", addr);
 
         loop {
             tokio::select! {
                 result = TcpStream::connect(&addr) => {
                     match result {
                         Ok(stream) => {
-                            println!("[DCS-Lua] Connected to DCS Lua server at {}", addr);
+                            info!("Connected to DCS Lua server at {}", addr);
                             self.handle_connection(stream, &mut shutdown, &mut command_rx).await;
                             {
                                 let mut guard = self.active_writer.write().await;
                                 *guard = None;
                             }
-                            println!("[DCS-Lua] Disconnected from DCS Lua server, reconnecting...");
+                            warn!("Disconnected from DCS Lua server, reconnecting...");
                         }
                         Err(e) => {
-                            println!("[DCS-Lua] Connection failed: {}", e);
+                            warn!("Connection failed: {}", e);
                         }
                     }
                 }
                 _ = shutdown.recv() => {
-                    println!("[DCS-Lua] Shutting down client");
+                    info!("Shutting down client");
                     return Ok(());
                 }
             }
@@ -118,7 +119,7 @@ impl DcsLuaClient {
             tokio::select! {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
                 _ = shutdown.recv() => {
-                    println!("[DCS-Lua] Shutting down client");
+                    info!("Shutting down client");
                     return Ok(());
                 }
             }
@@ -185,12 +186,12 @@ impl DcsLuaClient {
                                     }
                                 }
                                 Err(e) => {
-                                    println!("[DCS-Lua] Parse error: {} for: {}", e, trimmed);
+                                    warn!("Parse error: {} for: {}", e, trimmed);
                                 }
                             }
                         }
                         Err(e) => {
-                            println!("[DCS-Lua] Read error: {}", e);
+                            warn!("Read error: {}", e);
                             break;
                         }
                     }
@@ -198,11 +199,11 @@ impl DcsLuaClient {
                 Some(cmd) = command_rx.recv() => {
                     let json = serde_json::to_string(&cmd).unwrap_or_default();
                     if write_tx.try_send(json).is_err() {
-                        println!("[DCS-Lua] Dropped: Writer queue full/closed");
+                        warn!("Dropped: Writer queue full/closed");
                     }
                 }
                 _ = shutdown.recv() => {
-                    println!("[DCS-Lua] Connection shutdown");
+                    info!("Connection shutdown");
                     break;
                 }
             }
@@ -215,7 +216,7 @@ impl DcsLuaClient {
 
         drop(write_tx);
         let _ = write_task.await;
-        println!("[DCS-Lua] DCS disconnected");
+        info!("DCS disconnected");
     }
 }
 

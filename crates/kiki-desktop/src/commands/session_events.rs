@@ -3,6 +3,8 @@ use crate::AppState;
 use std::io::{BufRead, BufReader};
 use tauri::State;
 
+use log::warn;
+
 /// A single session event returned by `get_session_events`.
 ///
 /// Fields are flattened from the JSONL format:
@@ -91,7 +93,7 @@ pub fn get_session_events(
         let file = match std::fs::File::open(path) {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("[get_session_events] Failed to open {path:?}: {e}");
+                warn!("Failed to open session log {path:?}: {e}");
                 continue;
             }
         };
