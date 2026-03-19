@@ -1,6 +1,6 @@
 # CI and Contract Confidence Roadmap
 
-> **Status:** Active
+> **Status:** Complete
 > **Affected areas:** `.github/workflows/`, `contracts/`, `rio/`, `crates/kiki-core/`, `crates/kiki-runtime/`, `crates/kiki-dcs/`
 
 ## Goal
@@ -51,8 +51,9 @@ commit 4ae3ab4. What remains is contract validation and test infrastructure:
   18 inline tests added in `schema.rs` covering positive, negative, and struct round-trip
   validation; format enforcement enabled via `should_validate_formats(true)`; `ToolResponse`
   struct aligned with schema (`suggestions` field added)
-- 32 speech integration tests in `crates/kiki-runtime/tests/speech_integration.rs` silently skip
-  when a Vosk model is absent and never execute in CI
+- ~~32 speech integration tests in `crates/kiki-runtime/tests/speech_integration.rs` silently skip
+  when a Vosk model is absent and never execute in CI~~ — **done**: path resolution fixed to
+  use `workspace_root()` and existing unified resolvers; tests hard-fail if model is absent
 
 ## Pilot-Visible Outcomes
 
@@ -120,8 +121,11 @@ Remaining items are sequenced by dependency chain — each step unblocks or stab
    `contract-validation` job where `validate-contracts.js` validates it against
    `unified-state.schema.json` and a TS integration test proves `normalizeUnifiedState()` +
    `buildStateContextPrompt()` consume the Rust output correctly
-7. speech pipeline tests execute in CI against a real or mock backend — independent but deferred
-   due to infrastructure complexity (Vosk model provisioning or mock backend)
+7. ~~speech pipeline tests execute in CI against a real or mock backend~~ — **done**: speech
+   integration tests now use `workspace_root()` + `kiki_speech::resolve_model_path()` +
+   `IntentCatalog::load_default()` to resolve paths correctly from the crate directory;
+   Vosk model was already provisioned in CI via Git LFS; 32 tests converted from graceful
+   skip to hard-fail
 
 ## Non-Goals
 
