@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
-
+import type { CallabilityEntry } from "../contracts/generated-types";
 import {
   type BlockedReason,
   CONTRACT_VERSION,
@@ -13,18 +13,10 @@ import {
   MSG_TYPE_AUDIO_DATA,
 } from "../transport/binary-audio";
 
+export type { CallabilityEntry } from "../contracts/generated-types";
+
 export type ToolRequestCallback = (request: ToolRequest) => void;
 export type ToolResponseHandler = (response: ToolResponse) => void;
-
-export type CallabilityEntry = {
-  id: string;
-  kind: "comms" | "jester" | "checklist" | "system";
-  recipient_class?: string;
-  routing_category?: string;
-  callable: boolean;
-  blocked_reason?: string;
-  cooldown_remaining_ms?: number;
-};
 
 type InternalToolResponse = Omit<ToolResponse, "blockedReason"> & {
   blockedReason?:

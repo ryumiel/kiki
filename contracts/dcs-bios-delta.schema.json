@@ -17,13 +17,7 @@
       "items": { "$ref": "#/$defs/op" }
     },
     "checksum": {
-      "type": ["object", "null"],
-      "additionalProperties": false,
-      "properties": {
-        "algo": { "type": "string" },
-        "value": { "type": "string" }
-      },
-      "required": ["algo", "value"]
+      "oneOf": [{ "$ref": "#/$defs/deltaChecksum" }, { "type": "null" }]
     }
   },
   "required": [
@@ -59,6 +53,15 @@
           "required": ["op", "id"]
         }
       ]
+    },
+    "deltaChecksum": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "algo": { "type": "string" },
+        "value": { "type": "string" }
+      },
+      "required": ["algo", "value"]
     }
   }
 }

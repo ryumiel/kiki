@@ -515,21 +515,11 @@ describe("normalizeUnifiedState", () => {
       version: "1.0.0",
       revision: 1,
       status: {
-        dcsBios: { connected: false, stale: true, epoch: 0, lastSeenAt: null },
-        vaicomState: {
-          connected: false,
-          stale: true,
-          epoch: 0,
-          lastSeenAt: null,
-        },
-        vaicomEvents: {
-          connected: false,
-          stale: true,
-          epoch: 0,
-          lastSeenAt: null,
-        },
-        dcsLua: { connected: false, stale: true, epoch: 0, lastSeenAt: null },
-        agent: { connected: false, stale: true, epoch: 0, lastSeenAt: null },
+        dcsBios: { connected: false, stale: true, epoch: 0 },
+        vaicomState: { connected: false, stale: true, epoch: 0 },
+        vaicomEvents: { connected: false, stale: true, epoch: 0 },
+        dcsLua: { connected: false, stale: true, epoch: 0 },
+        agent: { connected: false, stale: true, epoch: 0 },
       },
       snapshot: {
         kinematics: {},

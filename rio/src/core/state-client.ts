@@ -1,124 +1,47 @@
 import http from "node:http";
 
-export interface SourceEpoch {
-  dcsBios: number;
-  vaicom: number;
-  dcsLua: number;
-}
+import type {
+  EventFrame,
+  SourceStatus,
+  StateFrame,
+  StatusFrame,
+  StreamFrame,
+  TelemetryFrame,
+  UnifiedState,
+} from "../contracts/generated-types";
 
-interface BaseFrame {
-  schemaVersion: string;
-  seq: number;
-  snapshotSeq: number | null;
-  observedAt: string | null;
-  sourceEpoch: SourceEpoch;
-}
-
-export type FlightPhaseName =
-  | "startup"
-  | "taxi"
-  | "takeoff"
-  | "enroute"
-  | "bfm"
-  | "refuel"
-  | "approach"
-  | "landing"
-  | "shutdown";
-
-export interface TelemetryPhase {
-  name: FlightPhaseName;
-  confidence: number;
-}
-
-export interface TelemetryPayload {
-  kinematics: KinematicsState;
-  engine: EngineState;
-  fuel: FuelState;
-  controls: FlightControlsState;
-  systems: SystemsState;
-  warnings: WarningsState;
-  armament: ArmamentState;
-  identity: IdentityState;
-  power_state: NonNullPowerState;
-  phase: TelemetryPhase;
-  phase_confidence: number;
-}
-
-export interface TelemetryFrame extends BaseFrame {
-  type: "telemetry";
-  payload: TelemetryPayload;
-}
-
-export interface StateCommsFrame extends BaseFrame {
-  type: "state";
-  payload: {
-    kind: "comms";
-    comms: CommsState | null;
-  };
-}
-
-export type DcsBiosDeltaOp =
-  | { op: "upsert"; id: string; value: unknown }
-  | { op: "remove"; id: string };
-
-export interface DeltaChecksum {
-  algo: string;
-  value: string;
-}
-
-export interface StateDeltaFrame extends BaseFrame {
-  type: "state";
-  payload: {
-    kind: "dcs_bios_delta";
-    version: string;
-    aircraft: string;
-    seq: number;
-    snapshotSeq: number | null;
-    epoch: number;
-    observedAt: string | null;
-    ops: DcsBiosDeltaOp[];
-    checksum: DeltaChecksum | null;
-  };
-}
-
-export type StateFrame = StateCommsFrame | StateDeltaFrame;
-
-export interface EventFrame extends BaseFrame {
-  type: "event";
-  payload: {
-    kind: string;
-    observedAt: string;
-    [key: string]: unknown;
-  };
-}
-
-export type StatusKind =
-  | "resync_required"
-  | "source_connected"
-  | "source_stale"
-  | "source_epoch_changed";
-
-export interface StatusFrame extends BaseFrame {
-  type: "status";
-  payload: {
-    kind: StatusKind;
-    source?: string;
-    message?: string;
-  };
-}
-
-export type StreamFrame =
-  | TelemetryFrame
-  | StateFrame
-  | EventFrame
-  | StatusFrame;
-
-export interface SourceStatus {
-  connected: boolean;
-  stale: boolean;
-  epoch: number;
-  lastSeenAt: string | null;
-}
+export type {
+  ArmamentState,
+  DcsBiosDeltaOp,
+  DeltaChecksum,
+  EngineData,
+  EngineState,
+  EventFrame,
+  FlightControlsState,
+  FlightPhaseName,
+  FuelState,
+  GearState,
+  IdentityState,
+  KinematicsState,
+  NonNullPowerState,
+  PowerState,
+  SnapshotState,
+  SourceEpoch,
+  SourceStatus,
+  StateCommsFrame,
+  StateDeltaFrame,
+  StateFrame,
+  StatusFrame,
+  StatusKind,
+  StreamFrame,
+  SystemsState,
+  TelemetryFrame,
+  TelemetryPayload,
+  TelemetryPhase,
+  UnifiedState,
+  WarningsState,
+  WeaponStation,
+} from "../contracts/generated-types";
 
 export interface CommsRadio {
   frequencyMhz: number;
@@ -135,132 +58,6 @@ export interface CommsState {
   player: Record<string, unknown>;
   radios: CommsRadio[];
   recipients: Record<string, Recipient[]>;
-}
-
-export interface EngineData {
-  rpm_pct?: number | null;
-  tit_c?: number | null;
-  ff_kgs?: number | null;
-  rpm_indicated?: number | null;
-  tit_indicated?: number | null;
-  nozzle_pos?: number | null;
-  afterburner_zone?: number | null;
-  afterburner_l?: boolean | null;
-  afterburner_r?: boolean | null;
-}
-
-export interface EngineState {
-  left?: EngineData;
-  right?: EngineData;
-}
-
-export interface FuelState {
-  total_lbs?: number | null;
-  internal_kg?: number | null;
-  external_kg?: number | null;
-  bingo_lbs?: number | null;
-  warn_bingo?: boolean | null;
-  warn_fuel_low_l?: boolean | null;
-  warn_fuel_low_r?: boolean | null;
-}
-
-export interface SystemsState {
-  hyd_press_comb?: number | null;
-  hyd_press_fly?: number | null;
-  gen_l_sw?: boolean | null;
-  gen_r_sw?: boolean | null;
-  emerg_gen_sw?: boolean | null;
-  afcs_pitch?: boolean | null;
-  afcs_roll?: boolean | null;
-  master_caution?: boolean | null;
-  master_arm?: boolean | null;
-  gun_rate_high?: boolean | null;
-  gun_rate_low?: boolean | null;
-}
-
-export interface IdentityState {
-  aircraft_type?: string | null;
-  pilot_name?: string | null;
-  mission_start_s?: number | null;
-}
-
-export type NonNullPowerState = "unknown" | "unpowered" | "running";
-export type PowerState = NonNullPowerState | null;
-
-export interface GearState {
-  lever_down: boolean;
-  nose_down: boolean;
-  left_down: boolean;
-  right_down: boolean;
-}
-
-export interface KinematicsState {
-  ias_kts?: number | null;
-  altitude_ft?: number | null;
-  vs_fpm?: number | null;
-  aoa_deg?: number | null;
-  mach_number?: number | null;
-  tas_ms?: number | null;
-  g_force?: number | null;
-  heading_rad?: number | null;
-  pitch_rad?: number | null;
-  bank_rad?: number | null;
-  slip_ball?: number | null;
-  radar_alt_ft?: number | null;
-}
-
-export interface FlightControlsState {
-  gear?: GearState | null;
-  flaps_normalized?: number | null;
-  hook_down?: boolean | null;
-  speedbrake_normalized?: number | null;
-  spoiler_il?: number | null;
-  spoiler_ir?: number | null;
-  wing_sweep_emergency?: number | null;
-  weight_on_wheels?: boolean | null;
-}
-
-export interface WeaponStation {
-  index: number;
-  count: number;
-  weapon_name?: string | null;
-}
-
-export interface ArmamentState {
-  weapon_stations: WeaponStation[];
-  cannon_shells?: number | null;
-}
-
-export interface WarningsState {
-  warnings: Record<string, boolean>;
-}
-
-export interface SnapshotState {
-  kinematics: KinematicsState;
-  phase: string;
-  phase_confidence: number;
-}
-
-export interface UnifiedState {
-  version: string;
-  revision: number;
-  status: {
-    dcsBios: SourceStatus;
-    vaicomState: SourceStatus;
-    vaicomEvents: SourceStatus;
-    dcsLua: SourceStatus;
-    agent: SourceStatus;
-  };
-  snapshot: SnapshotState;
-  comms: CommsState | null;
-  engine?: EngineState;
-  fuel?: FuelState;
-  controls?: FlightControlsState;
-  systems?: SystemsState;
-  warnings?: WarningsState;
-  armament?: ArmamentState;
-  identity?: IdentityState;
-  power_state?: PowerState;
 }
 
 type RawUnifiedState = Omit<UnifiedState, "comms"> & {
@@ -343,7 +140,7 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
       parts.push(radioInfo);
     }
     const rcptCount = Object.values(recipients).reduce(
-      (sum, arr) => sum + arr.length,
+      (sum, arr) => sum + (arr ? arr.length : 0),
       0,
     );
     if (rcptCount > 0) {
@@ -440,7 +237,6 @@ export class CoreStateClient {
       connected: false,
       stale: true,
       epoch: 0,
-      lastSeenAt: null,
     });
     return {
       version: "1.0.0",

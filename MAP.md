@@ -98,6 +98,13 @@
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
 - Where is the Agent Service documented? → [rio/README.md](rio/README.md)
 
+## Codegen
+
+- Where is the contract codegen orchestrator? → [scripts/codegen/index.js](scripts/codegen/index.js) (run via `npm run generate:contracts` from `rio/`; requires root `npm ci` first for `json-schema-to-typescript`; supports `--check` for CI drift detection)
+- Where is the enum/const/Rust codegen module? → [scripts/codegen/generate-enums.js](scripts/codegen/generate-enums.js)
+- Where is the JSTS schema-to-TypeScript type generation module? → [scripts/codegen/generate-types.js](scripts/codegen/generate-types.js)
+- Where are the generated TypeScript state types? → [rio/src/contracts/generated-types.ts](rio/src/contracts/generated-types.ts) (auto-generated from `contracts/` schemas; do not edit by hand)
+
 ## CI and Infrastructure
 
 - Where is the CI pipeline architecture documented? → [docs/ci/pipeline-architecture.md](docs/ci/pipeline-architecture.md)

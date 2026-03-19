@@ -49,7 +49,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "gear": { "$ref": "#/$defs/gearState" },
+        "gear": {
+          "oneOf": [{ "$ref": "#/$defs/gearState" }, { "type": "null" }]
+        },
         "flaps_normalized": { "type": ["number", "null"] },
         "hook_down": { "type": ["boolean", "null"] },
         "speedbrake_normalized": { "type": ["number", "null"] },
@@ -115,33 +117,8 @@
         "mission_start_s": { "type": ["number", "null"] }
       }
     },
-    "power_state": {
-      "type": "string",
-      "enum": ["unknown", "unpowered", "running"]
-    },
-    "phase": {
-      "type": "object",
-      "additionalProperties": false,
-      "description": "V1-compat injected phase object (overwrites serde-serialized FlightPhase string).",
-      "properties": {
-        "name": {
-          "type": "string",
-          "enum": [
-            "startup",
-            "taxi",
-            "takeoff",
-            "enroute",
-            "bfm",
-            "refuel",
-            "approach",
-            "landing",
-            "shutdown"
-          ]
-        },
-        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
-      },
-      "required": ["name", "confidence"]
-    },
+    "power_state": { "$ref": "#/$defs/nonNullPowerState" },
+    "phase": { "$ref": "#/$defs/telemetryPhase" },
     "phase_confidence": {
       "type": "number",
       "description": "Redundant top-level phase confidence (retained for backward compat). Future cleanup candidate.",
@@ -179,14 +156,43 @@
       }
     },
     "gearState": {
-      "type": ["object", "null"],
+      "type": "object",
       "additionalProperties": false,
       "properties": {
-        "lever_down": { "type": ["boolean", "null"] },
-        "nose_down": { "type": ["boolean", "null"] },
-        "left_down": { "type": ["boolean", "null"] },
-        "right_down": { "type": ["boolean", "null"] }
-      }
+        "lever_down": { "type": "boolean" },
+        "nose_down": { "type": "boolean" },
+        "left_down": { "type": "boolean" },
+        "right_down": { "type": "boolean" }
+      },
+      "required": ["lever_down", "nose_down", "left_down", "right_down"]
+    },
+    "flightPhaseName": {
+      "type": "string",
+      "enum": [
+        "startup",
+        "taxi",
+        "takeoff",
+        "enroute",
+        "bfm",
+        "refuel",
+        "approach",
+        "landing",
+        "shutdown"
+      ]
+    },
+    "telemetryPhase": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "V1-compat injected phase object (overwrites serde-serialized FlightPhase string).",
+      "properties": {
+        "name": { "$ref": "#/$defs/flightPhaseName" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "required": ["name", "confidence"]
+    },
+    "nonNullPowerState": {
+      "type": "string",
+      "enum": ["unknown", "unpowered", "running"]
     }
   }
 }

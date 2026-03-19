@@ -204,14 +204,27 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
       - uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: 'npm'
-          cache-dependency-path: rio/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            rio/package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+        working-directory: .
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Check codegen drift
+        run: npm run generate:contracts -- --check
 
       - name: Validate contracts
         run: npm run validate:contracts
