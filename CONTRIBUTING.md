@@ -29,6 +29,8 @@ Optional convenience: `git config commit.template .gitmessage.txt`.
 
 ## Pull Request Policy
 
+PR titles and descriptions must follow the [PR Guideline](docs/guidelines/pr-guideline.md).
+
 Keep durable docs, contracts, and verification aligned in the same PR when behavior,
 boundaries, or workflows change.
 
