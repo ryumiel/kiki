@@ -237,7 +237,6 @@ export class CoreStateClient {
       connected: false,
       stale: true,
       epoch: 0,
-      lastSeenAt: null,
     });
     return {
       version: "1.0.0",

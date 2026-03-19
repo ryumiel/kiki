@@ -304,7 +304,6 @@ export interface SourceStatus {
   connected: boolean;
   stale: boolean;
   epoch: number;
-  lastSeenAt?: string | null;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema
