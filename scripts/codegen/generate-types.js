@@ -226,6 +226,24 @@ export async function generateTypes(rootDir) {
     if (exportMatch) {
       const name = exportMatch[1];
       if (seenExports.has(name) || typesToRemove.has(name)) {
+        // Remove any immediately preceding JSDoc block from output
+        while (dedupedLines.length > 0) {
+          const last = dedupedLines[dedupedLines.length - 1];
+          if (last.trim() === "") {
+            dedupedLines.pop();
+            continue;
+          }
+          if (last.trimStart().startsWith("*/")) {
+            // Walk backwards through the JSDoc block
+            dedupedLines.pop();
+            while (dedupedLines.length > 0) {
+              const jl = dedupedLines.pop();
+              if (jl.trimStart().startsWith("/**")) break;
+            }
+            break;
+          }
+          break;
+        }
         // Determine if this is a multi-line block or single-line type alias
         braceDepth = 0;
         for (const ch of line) {
@@ -255,19 +273,10 @@ export async function generateTypes(rootDir) {
       seenExports.add(name);
     }
 
-    // Also skip orphaned JSDoc comments that precede a skipped export
-    // (a comment block followed by a blank line or another comment)
     dedupedLines.push(line);
   }
 
   combined = dedupedLines.join("\n");
-
-  // Remove orphaned JSDoc: a /** ... */ block immediately followed by
-  // a blank line and then another /** or end-of-string.
-  combined = combined.replace(
-    /\/\*\*[\s\S]*?\*\/\s*\n\s*\n(?=\/\*\*|\s*$)/g,
-    "",
-  );
 
   // Clean up multiple consecutive blank lines
   combined = combined.replace(/\n{3,}/g, "\n\n");

@@ -469,10 +469,6 @@ export interface CallabilityEntry {
   blocked_reason?: string;
   cooldown_remaining_ms?: number;
 }
-/**
- * This interface was referenced by `CallabilityEntry`'s JSON-Schema
- * via the `definition` "callabilityEntry".
- */
 
 export interface CapabilitySnapshot {
   type: "capability_snapshot";

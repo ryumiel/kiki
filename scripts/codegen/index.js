@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,10 +112,12 @@ function formatTsOutputs(rootDir) {
   const tsFiles = [
     path.join(rootDir, "rio", "src", "contracts", "index.ts"),
     path.join(rootDir, "rio", "src", "contracts", "generated-types.ts"),
-  ];
-  const targets = tsFiles.filter((f) => fs.existsSync(f)).join(" ");
-  if (!targets) return;
-  execSync(`npx biome format --write ${targets}`, {
+  ].filter((f) => fs.existsSync(f));
+  if (tsFiles.length === 0) return;
+  const biomeCli = fileURLToPath(
+    import.meta.resolve("@biomejs/biome/bin/biome"),
+  );
+  execFileSync(process.execPath, [biomeCli, "format", "--write", ...tsFiles], {
     cwd: rootDir,
     stdio: "ignore",
   });
@@ -136,7 +138,10 @@ function formatRustOutputs(rootDir) {
   );
   if (!fs.existsSync(rsFile)) return;
   try {
-    execSync(`cargo fmt -- ${rsFile}`, { cwd: rootDir, stdio: "ignore" });
+    execFileSync("cargo", ["fmt", "--", rsFile], {
+      cwd: rootDir,
+      stdio: "ignore",
+    });
   } catch {
     // cargo fmt not available — skip silently (CI may not have Rust toolchain in this job)
   }
