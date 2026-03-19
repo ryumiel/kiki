@@ -69,6 +69,10 @@ jobs:
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Restore source file timestamps
         uses: chetan/git-restore-mtime-action@d186aca54f8760da4dec55313195e51ed3ebb0b3 # v2
 
