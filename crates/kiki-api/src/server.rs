@@ -1,3 +1,4 @@
+use log::{error, info, warn};
 use std::net::SocketAddr;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -133,10 +134,17 @@ pub async fn run_http_server(
         .parse()
         .expect("valid HTTP bind address");
 
+    if !addr.ip().is_loopback() {
+        warn!(
+            "Binding to non-loopback address {}. The server will be accessible from the network.",
+            addr
+        );
+    }
+
     let listener = match TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(e) => {
-            println!("[HTTP] Failed to bind: {}. HTTP API disabled.", e);
+            error!("Failed to bind: {}. HTTP API disabled.", e);
             return;
         }
     };
@@ -160,15 +168,15 @@ pub async fn run_http_server(
         .route("/v1/briefing", get(briefing_handler))
         .route("/v1/debug/metrics", get(debug_metrics_handler))
         .with_state(state);
-    println!("[HTTP] Server listening on http://{}", addr);
+    info!("Server listening on http://{}", addr);
 
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
         let _ = shutdown.recv().await;
-        println!("[HTTP] Shutting down server.");
+        info!("Shutting down server.");
     });
 
     if let Err(e) = server.await {
-        println!("[HTTP] Server error: {}", e);
+        error!("Server error: {}", e);
     }
 }
 

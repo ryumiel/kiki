@@ -11,6 +11,7 @@ Accepted architecture and design decisions live here. Use ADRs for durable choic
 | [ADR-007](adr-007-intent-routing-radio-gating.md) | Accepted | Make Core-owned routing and radio gating rules the canonical validation model for comms execution. |
 | [ADR-008](adr-008-dcs-source-selection.md) | Accepted | Define the durable semantic source-selection policy across KikiExport, DCS-BIOS, and VAICOM. |
 | [ADR-009](adr-009-aircraft-data-architecture.md) | Accepted | Introduce per-aircraft JSON definition files and device-ID-based TX mapping to replace scattered hardcoded F-14 data. |
+| [ADR-010](adr-010-workspace-logging-convention.md) | Accepted | Establish `log` as the workspace logging facade with `tracing` forwarding policy and documented exemptions. |
 
 ## Usage Rules
 

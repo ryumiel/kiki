@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio::task::JoinHandle;
 
+use log::{debug, info, warn};
+
 use crate::tool_bridge::ToolBridge;
 use kiki_api::world_model::{ToolValidationContext, WorldModel};
 use kiki_api::{run_http_server, ApiRuntime, StreamBroadcaster};
@@ -223,10 +225,10 @@ impl CoreRuntime {
                 let cmd =
                     kiki_dcs::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(&intent, None);
                 if let kiki_dcs::dcs_lua::protocol::DcsCommand::CommSend { id, .. } = &cmd {
-                    println!("[Core] Enqueued command {}", id);
+                    debug!("Enqueued command {}", id);
                 }
                 if self.command_tx.try_send(cmd).is_err() {
-                    println!("[Core] Dropped: Command Queue Full");
+                    warn!("Dropped: Command Queue Full");
                 }
             } else if intent.starts_with("JESTER.") {
                 let mut sequence_override: Option<Vec<u8>> = None;
@@ -270,7 +272,7 @@ impl CoreRuntime {
                         },
                     };
                     if self.command_tx.try_send(cmd).is_err() {
-                        println!("[Core] Dropped: Jester Command Queue Full");
+                        warn!("Dropped: Jester Command Queue Full");
                     }
                 } else {
                     response.executed = false;
@@ -387,20 +389,20 @@ impl CoreRuntime {
 
                     handles.push(tokio::spawn(async move {
                         if let Err(e) = state_listener.run().await {
-                            println!("[VAICOM] State listener error: {}", e);
+                            log::error!("VAICOM state listener error: {}", e);
                         }
                     }));
                     handles.push(tokio::spawn(async move {
                         if let Err(e) = event_listener.run().await {
-                            println!("[VAICOM] Event listener error: {}", e);
+                            log::error!("VAICOM event listener error: {}", e);
                         }
                     }));
 
                     // Send initial RequestUpdate so DCS starts broadcasting state chunks
                     if let Err(e) = vaicom_client.send_request_update().await {
-                        eprintln!("[VAICOM] Initial RequestUpdate failed: {}", e);
+                        warn!("VAICOM initial RequestUpdate failed: {}", e);
                     } else {
-                        println!("[VAICOM] Sent initial RequestUpdate to DCS");
+                        info!("VAICOM sent initial RequestUpdate to DCS");
                     }
 
                     let vaicom_shutdown = shutdown_rx.resubscribe();
@@ -426,8 +428,8 @@ impl CoreRuntime {
                     rx
                 }
                 Err(e) => {
-                    println!(
-                        "[VAICOM] Initialization failed: {}. Running without VAICOM manager.",
+                    log::error!(
+                        "VAICOM initialization failed: {}. Running without VAICOM manager.",
                         e
                     );
                     command_rx
@@ -529,7 +531,7 @@ impl CoreRuntime {
 }
 
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    println!("[Core] Starting Naval Aviation Core...");
+    info!("Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
     let handles = CoreRuntime::start(
         CoreRuntimeConfig {
@@ -540,10 +542,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
 
-    println!("[Core] Ready. Press Ctrl+C to stop.");
+    info!("Ready. Press Ctrl+C to stop.");
 
     tokio::signal::ctrl_c().await?;
-    println!("\n[Core] Shutting down...");
+    info!("Shutting down...");
 
     let _ = shutdown_tx.send(());
 
@@ -554,7 +556,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await;
 
-    println!("[Core] Shutdown complete.");
+    info!("Shutdown complete.");
     Ok(())
 }
 

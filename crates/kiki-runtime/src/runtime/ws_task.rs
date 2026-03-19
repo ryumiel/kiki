@@ -1,3 +1,4 @@
+use log::{error, info, warn};
 use std::net::SocketAddr;
 use std::sync::{atomic::AtomicBool, Arc};
 
@@ -24,22 +25,29 @@ pub async fn run_ws_server(
         .parse()
         .unwrap();
 
+    if !addr.ip().is_loopback() {
+        warn!(
+            "Binding to non-loopback address {}. The server will be accessible from the network.",
+            addr
+        );
+    }
+
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
-            println!("[WS] Failed to bind: {}. Agent IPC disabled.", e);
+            error!("Failed to bind: {}. Agent IPC disabled.", e);
             return;
         }
     };
 
-    println!("[WS] Server listening on ws://{}", addr);
+    info!("Server listening on ws://{}", addr);
 
     loop {
         tokio::select! {
             result = listener.accept() => {
                 match result {
                     Ok((stream, peer)) => {
-                        println!("[WS] Client connected from {}", peer);
+                        info!("Client connected from {}", peer);
                         tokio::spawn(handle_agent_connection(stream, WsConnectionDeps {
                             runtime: runtime.clone(),
                             world_model: world_model.clone(),
@@ -51,12 +59,12 @@ pub async fn run_ws_server(
                         }));
                     }
                     Err(e) => {
-                        println!("[WS] Accept error: {}", e);
+                        error!("Accept error: {}", e);
                     }
                 }
             }
             _ = shutdown.recv() => {
-                println!("[WS] Shutting down server.");
+                info!("Shutting down server.");
                 break;
             }
         }

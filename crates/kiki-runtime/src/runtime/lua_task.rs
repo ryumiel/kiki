@@ -1,3 +1,4 @@
+use log::{debug, error, info, warn};
 use tokio::sync::{broadcast, mpsc};
 
 use kiki_dcs::dcs_lua::{DcsCommand, DcsEvent, DcsLuaClient, TelemetryPayload};
@@ -16,36 +17,33 @@ pub async fn run_dcs_lua_client(
 
     let client_task = tokio::spawn(async move {
         if let Err(e) = client.run(shutdown, command_rx).await {
-            println!("[DCS-Lua] Client error: {}", e);
+            error!("Client error: {}", e);
         }
     });
 
     while let Some(event) = event_rx.recv().await {
         match event {
             DcsEvent::Hello(payload) => {
-                println!(
-                    "[DCS-Lua] Hello from DCS: version={}, source={:?}",
+                info!(
+                    "Hello from DCS: version={}, source={:?}",
                     payload.version, payload.source
                 );
             }
             DcsEvent::MissionChange { payload } => {
-                println!(
-                    "[DCS-Lua] Mission changed: {:?} ({:?})",
+                info!(
+                    "Mission changed: {:?} ({:?})",
                     payload.mission_name, payload.theatre
                 );
             }
             DcsEvent::SimulationStop { .. } => {
-                println!("[DCS-Lua] Simulation stopped");
+                info!("Simulation stopped");
             }
             DcsEvent::Response(response) => {
-                println!(
-                    "[DCS-Lua] Response for {}: success={}",
-                    response.id, response.success
-                );
+                debug!("Response for {}: success={}", response.id, response.success);
             }
             DcsEvent::Message { payload } => {
                 let sender = payload.sender.as_deref().unwrap_or("Unknown");
-                println!("[DCS-Lua] Message from {}: {}", sender, payload.text);
+                debug!("Message from {}: {}", sender, payload.text);
 
                 let _ = radio_tx
                     .send(RadioMessage {
@@ -56,7 +54,7 @@ pub async fn run_dcs_lua_client(
             }
             DcsEvent::Telemetry { payload } => {
                 if let Err(e) = telemetry_tx.send(*payload).await {
-                    eprintln!("[DCS-Lua] Failed to send telemetry: {}", e);
+                    warn!("Failed to send telemetry: {}", e);
                 }
             }
         }

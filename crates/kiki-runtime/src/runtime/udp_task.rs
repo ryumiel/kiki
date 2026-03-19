@@ -1,6 +1,8 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use log::{debug, error, info, warn};
+
 use tokio::net::UdpSocket;
 use tokio::sync::{broadcast, RwLock};
 
@@ -20,18 +22,18 @@ pub async fn run_udp_listener(
     let socket = match UdpSocket::bind(bind_addr).await {
         Ok(s) => s,
         Err(e) => {
-            println!("[UDP] Failed to bind: {}. DCS-BIOS telemetry disabled.", e);
+            error!("Failed to bind: {}. DCS-BIOS telemetry disabled.", e);
             return;
         }
     };
 
     let multicast_addr: std::net::Ipv4Addr = DCS_BIOS_MULTICAST.parse().unwrap();
     if let Err(e) = socket.join_multicast_v4(multicast_addr, std::net::Ipv4Addr::UNSPECIFIED) {
-        println!("[UDP] Failed to join multicast: {}. Continuing anyway.", e);
+        warn!("Failed to join multicast: {}. Continuing anyway.", e);
     }
 
-    println!(
-        "[UDP] Listening for DCS-BIOS on {}:{}",
+    info!(
+        "Listening for DCS-BIOS on {}:{}",
         DCS_BIOS_MULTICAST, DCS_BIOS_PORT
     );
 
@@ -63,8 +65,8 @@ pub async fn run_udp_listener(
                                 .ias_kts
                                 .map(|ias| format!("{:.0}", ias))
                                 .unwrap_or_else(|| "N/A".to_string());
-                            println!(
-                                "[UDP] {} packets | Phase: {:?} | IAS: {} kts",
+                            debug!(
+                                "{} packets | Phase: {:?} | IAS: {} kts",
                                 packet_count,
                                 runtime_snapshot.phase,
                                 ias_str
@@ -72,12 +74,12 @@ pub async fn run_udp_listener(
                         }
                     }
                     Err(e) => {
-                        println!("[UDP] Receive error: {}", e);
+                        error!("Receive error: {}", e);
                     }
                 }
             }
             _ = shutdown.recv() => {
-                println!("[UDP] Shutting down listener.");
+                info!("Shutting down listener.");
                 break;
             }
         }

@@ -48,16 +48,22 @@ try {
   }
 
   # Wait for core WS server to be ready
+  # Check both stdout (println!) and stderr (env_logger) since structured
+  # logging routes through env_logger which writes to stderr.
   $readyDeadline = $startTime.AddSeconds(15)
   $coreReady = $false
   while ((Get-Date) -lt $readyDeadline) {
+    $ready = $false
     if (Test-Path $coreLog) {
       $ready = Select-String -Path $coreLog -Pattern "Server listening on ws://" -Quiet
-      if ($ready) {
-        Write-Host "Core WS server ready."
-        $coreReady = $true
-        break
-      }
+    }
+    if (-not $ready -and (Test-Path $coreErrorLog)) {
+      $ready = Select-String -Path $coreErrorLog -Pattern "Server listening on ws://" -Quiet
+    }
+    if ($ready) {
+      Write-Host "Core WS server ready."
+      $coreReady = $true
+      break
     }
     # Check for early exit (build/startup failure)
     if ($coreProcess.HasExited) {
@@ -93,6 +99,9 @@ try {
     $coreMatch = $false
     if (Test-Path $coreLog) {
       $coreMatch = Select-String -Path $coreLog -Pattern "Client handshake: role=agent" -Quiet
+    }
+    if (-not $coreMatch -and (Test-Path $coreErrorLog)) {
+      $coreMatch = Select-String -Path $coreErrorLog -Pattern "Client handshake: role=agent" -Quiet
     }
     if ($agentMatch -and $coreMatch) {
       Write-Host "IPC smoke test passed."

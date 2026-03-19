@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use futures_util::{SinkExt, StreamExt};
+use log::{debug, error, info, warn};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio_tungstenite::tungstenite::Message;
@@ -36,13 +37,13 @@ fn log_invalid_inbound_text(classification: &InboundTextClassification, text: &s
 
     match invalid_inbound_branch_label(classification) {
         Some("invalid_json") => {
-            eprintln!("[WS] Invalid JSON envelope | raw: {}", preview);
+            warn!("Invalid JSON envelope | raw: {}", preview);
         }
         Some("invalid_envelope") => {
-            eprintln!("[WS] Invalid envelope schema/type | raw: {}", preview);
+            warn!("Invalid envelope schema/type | raw: {}", preview);
         }
         _ => {
-            eprintln!("[WS] Failed to deserialize envelope | raw: {}", preview);
+            warn!("Failed to deserialize envelope | raw: {}", preview);
         }
     }
 }
@@ -76,23 +77,20 @@ async fn handle_inbound_binary(runtime: &Arc<RwLock<CoreRuntime>>, data: &[u8]) 
 
             if let Some(playback) = playback {
                 if let Err(error) = playback.write_samples(&frame.payload) {
-                    eprintln!("[Runtime] Audio playback failed: error={}", error);
+                    error!("Audio playback failed: error={}", error);
                 }
                 if frame.is_final {
                     playback.finish();
                 }
             } else {
-                println!("[Runtime] Binary audio frame received but no playback configured");
+                debug!("Binary audio frame received but no playback configured");
             }
         }
         Ok(frame) => {
-            eprintln!(
-                "[Runtime] Unknown binary audio msg_type: 0x{:02X}",
-                frame.msg_type
-            );
+            warn!("Unknown binary audio msg_type: 0x{:02X}", frame.msg_type);
         }
         Err(error) => {
-            eprintln!("[Runtime] Failed to parse binary audio frame: {}", error);
+            error!("Failed to parse binary audio frame: {}", error);
         }
     }
 }
@@ -111,7 +109,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
     let ws_stream = match tokio_tungstenite::accept_async(stream).await {
         Ok(ws) => ws,
         Err(e) => {
-            println!("[WS] Handshake failed: {}", e);
+            error!("Handshake failed: {}", e);
             return;
         }
     };
@@ -173,8 +171,8 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                 match msg {
                     Some(Ok(Message::Text(text))) => {
                         if is_inbound_text_oversized(text.len()) {
-                            eprintln!(
-                                "[WS] Closing connection: inbound text frame too large ({} bytes > {} bytes)",
+                            warn!(
+                                "Closing connection: inbound text frame too large ({} bytes > {} bytes)",
                                 text.len(),
                                 MAX_INBOUND_TEXT_BYTES
                             );
@@ -207,8 +205,8 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                                 inbound_counters.unknown_envelope_count =
                                     inbound_counters.unknown_envelope_count.saturating_add(1);
                                 if should_log_count(inbound_counters.unknown_envelope_count) {
-                                    eprintln!(
-                                        "[WS] Ignoring unknown envelope type '{}' (count: {})",
+                                    warn!(
+                                        "Ignoring unknown envelope type '{}' (count: {})",
                                         envelope_type,
                                         inbound_counters.unknown_envelope_count
                                     );
@@ -224,12 +222,12 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                         handle_inbound_binary(&runtime, &data).await;
                     }
                     Some(Ok(Message::Close(_))) | None => {
-                        println!("[WS] Client disconnected.");
+                        info!("Client disconnected.");
                         agent_connected.store(false, Ordering::SeqCst);
                         break;
                     }
                     Some(Err(e)) => {
-                        println!("[WS] Read error: {}", e);
+                        error!("Read error: {}", e);
                         agent_connected.store(false, Ordering::SeqCst);
                         break;
                     }
@@ -237,7 +235,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                 }
             }
             _ = shutdown.recv() => {
-                println!("[WS] Connection shutdown.");
+                info!("Connection shutdown.");
                 agent_connected.store(false, Ordering::SeqCst);
                 break;
             }
@@ -249,11 +247,11 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
     capability_task.abort();
     if let Err(error) = capability_task.await {
         if !error.is_cancelled() {
-            eprintln!("[WS] Capability task join error: {}", error);
+            error!("Capability task join error: {}", error);
         }
     }
     if let Err(error) = write_task.await {
-        eprintln!("[WS] Writer task join error: {}", error);
+        error!("Writer task join error: {}", error);
     }
 }
 
