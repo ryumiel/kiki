@@ -6,7 +6,7 @@
 ## Goal
 
 Ensure CI exercises all workspace crates on every merge and that cross-module contracts between
-Core and the Agent Service are validated automatically, so regressions in untested code paths are
+Core and the rio are validated automatically, so regressions in untested code paths are
 caught before they affect real missions.
 
 ## Why This Is A Roadmap Item
@@ -14,7 +14,7 @@ caught before they affect real missions.
 The contract layer has a gap that workspace test coverage alone does not close. Binary wire
 fixtures are already shared between Rust and TypeScript test suites, which is the right pattern.
 But the unified-state schema — the largest and most important cross-module schema — has no
-automated drift detection. TypeScript types for state structures in the Agent Service are
+automated drift detection. TypeScript types for state structures in the rio are
 hand-maintained against `contracts/` rather than generated from them, and the capability stream
 envelope types have no standalone schema at all.
 
@@ -59,10 +59,10 @@ When this roadmap item closes:
 
 - regressions in speech, comms, VR, and telemetry processing are caught at the merge gate, not
   discovered after a mission failure
-- contract changes between Core and the Agent Service fail CI rather than causing silent
+- contract changes between Core and the rio fail CI rather than causing silent
   deserialization errors at runtime
 - the system can be trusted not to silently accumulate schema drift between what Core serializes
-  and what the Agent Service deserializes
+  and what the rio deserializes
 
 ## Technical Enablers
 
@@ -71,7 +71,7 @@ When this roadmap item closes:
   already established in `contracts/fixtures/`
 - standalone schemas for capability stream envelopes (`CapabilitySnapshot`, `CapabilityDelta`,
   `CapabilityRequest`) added to `contracts/`, making them first-class contract artifacts
-- TypeScript type generation for Agent Service state types driven from `contracts/` schemas,
+- TypeScript type generation for rio state types driven from `contracts/` schemas,
   consistent with the existing intent and blocked-reason codegen pattern in `rio/`
 - unit tests for `ToolSchemaValidator` covering known-good and known-bad payloads, making the
   runtime schema compiler observable through the test suite
@@ -82,7 +82,7 @@ When this roadmap item closes:
 ## Key Risks / Unknowns
 
 - generating TypeScript types from JSON schemas requires selecting a codegen tool and integrating
-  it into the existing `rio/` build pipeline without disrupting the current Agent Service build
+  it into the existing `rio/` build pipeline without disrupting the current rio build
 - running speech integration tests against a real Vosk model in CI requires either downloading a
   ~50 MB model on each run or caching it as an LFS asset, both of which add CI complexity
 
@@ -106,10 +106,11 @@ Remaining items are sequenced by dependency chain — each step unblocks or stab
    `urn:kiki:state-comms-payload` and `urn:kiki:state-delta-payload`; `kind` discriminator
    added to Rust emitters; TS consumer dispatches by `payload.kind`; Rust + TS + fixture
    validation tests added
-5. ~~Agent Service TypeScript state types are generated from `contracts/` schemas rather than
-   maintained by hand~~ — **done**: modular codegen pipeline in `scripts/codegen/` generates
-   `rio/src/contracts/generated-types.ts` from JSON Schemas via `json-schema-to-typescript`;
-   GearState nullable mismatch resolved; hand-written types replaced with schema-derived types;
+5. ~~Rio TypeScript state types are generated from `contracts/` schemas rather than
+   maintained by hand~~ — **done** (PR #24): modular codegen pipeline in `scripts/codegen/`
+   generates `rio/src/contracts/generated-types.ts` from JSON Schemas via
+   `json-schema-to-typescript`; 14 inline schema types promoted to `$defs` for native JSTS
+   generation; GearState nullable mismatch resolved; phantom `lastSeenAt` removed;
    `--check` mode wired into CI `contract-validation` job to detect drift on every push
 6. `CoreStateClient.fetchFullState()` has an end-to-end integration test covering the Rust → HTTP
    → TS deserialization path — priority drops once codegen (#5) eliminates hand-maintained type
