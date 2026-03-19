@@ -65,11 +65,16 @@ jobs:
         shell: pwsh
         run: |
           echo "C:\Program Files\Git\usr\bin" >> $env:GITHUB_PATH
-          echo "$env:USERPROFILE\miniconda3" >> $env:GITHUB_PATH
-          echo "$env:USERPROFILE\miniconda3\Scripts" >> $env:GITHUB_PATH
-          # git-restore-mtime needs python3; miniconda only ships python.exe
-          if (!(Test-Path "$env:USERPROFILE\miniconda3\python3.exe")) {
-            Copy-Item "$env:USERPROFILE\miniconda3\python.exe" "$env:USERPROFILE\miniconda3\python3.exe"
+          $py = (Get-Command python -ErrorAction SilentlyContinue).Source
+          if ($py) {
+            $pyDir = Split-Path $py
+            echo $pyDir >> $env:GITHUB_PATH
+            # git-restore-mtime needs python3; miniconda only ships python.exe
+            $py3 = Join-Path $pyDir "python3.exe"
+            if (!(Test-Path $py3)) { Copy-Item $py $py3 }
+          } else {
+            echo "C:\Users\ryumi\miniconda3" >> $env:GITHUB_PATH
+            echo "C:\Users\ryumi\miniconda3\Scripts" >> $env:GITHUB_PATH
           }
 
       - name: Restore LFS cache
