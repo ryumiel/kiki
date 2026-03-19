@@ -106,8 +106,11 @@ Remaining items are sequenced by dependency chain — each step unblocks or stab
    `urn:kiki:state-comms-payload` and `urn:kiki:state-delta-payload`; `kind` discriminator
    added to Rust emitters; TS consumer dispatches by `payload.kind`; Rust + TS + fixture
    validation tests added
-5. Agent Service TypeScript state types are generated from `contracts/` schemas rather than
-   maintained by hand — schemas should be stable (#3, #4) before running codegen against them
+5. ~~Agent Service TypeScript state types are generated from `contracts/` schemas rather than
+   maintained by hand~~ — **done**: modular codegen pipeline in `scripts/codegen/` generates
+   `rio/src/contracts/generated-types.ts` from JSON Schemas via `json-schema-to-typescript`;
+   GearState nullable mismatch resolved; hand-written types replaced with schema-derived types;
+   `--check` mode wired into CI `contract-validation` job to detect drift on every push
 6. `CoreStateClient.fetchFullState()` has an end-to-end integration test covering the Rust → HTTP
    → TS deserialization path — priority drops once codegen (#5) eliminates hand-maintained type
    drift

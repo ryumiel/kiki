@@ -1,0 +1,148 @@
+#!/usr/bin/env node
+import { execSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { generateEnums } from "./generate-enums.js";
+import { generateTypes } from "./generate-types.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, "../..");
+
+const isCheck = process.argv.includes("--check");
+
+/**
+ * Files that codegen writes to. Each entry is checked for drift in --check mode.
+ */
+const outputFiles = [
+  path.join(rootDir, "rio", "src", "contracts", "index.ts"),
+  path.join(rootDir, "crates", "kiki-core", "src", "contracts", "mod.rs"),
+  path.join(rootDir, "rio", "src", "contracts", "generated-types.ts"),
+];
+
+async function main() {
+  if (isCheck) {
+    // Save current committed content for comparison.
+    const before = new Map();
+    for (const file of outputFiles) {
+      if (fs.existsSync(file)) {
+        before.set(file, fs.readFileSync(file, "utf8"));
+      }
+    }
+
+    /** Restore all saved files to their original content. */
+    function restoreFiles() {
+      for (const [file, content] of before) {
+        fs.writeFileSync(file, content, "utf8");
+      }
+      // Remove files that were created but didn't exist before.
+      for (const file of outputFiles) {
+        if (!before.has(file) && fs.existsSync(file)) {
+          fs.unlinkSync(file);
+        }
+      }
+    }
+
+    let driftDetected = false;
+    try {
+      // Run codegen in place.
+      generateEnums(rootDir);
+      await generateTypes(rootDir);
+      formatTsOutputs(rootDir);
+      formatRustOutputs(rootDir);
+
+      // Compare outputs.
+      for (const file of outputFiles) {
+        const hadBefore = before.has(file);
+        const existsNow = fs.existsSync(file);
+
+        if (!hadBefore && !existsNow) continue;
+
+        if (hadBefore && !existsNow) {
+          console.error(
+            `Codegen drift: ${path.relative(rootDir, file)} was removed by codegen.`,
+          );
+          driftDetected = true;
+          continue;
+        }
+
+        if (!hadBefore && existsNow) {
+          console.error(
+            `Codegen drift: ${path.relative(rootDir, file)} was created by codegen but is not committed.`,
+          );
+          driftDetected = true;
+          continue;
+        }
+
+        const beforeContent = before.get(file);
+        const afterContent = fs.readFileSync(file, "utf8");
+        if (beforeContent !== afterContent) {
+          console.error(
+            `Codegen drift detected in ${path.relative(rootDir, file)}. Run 'npm run generate:contracts' to update.`,
+          );
+          driftDetected = true;
+        }
+      }
+    } finally {
+      restoreFiles();
+    }
+
+    if (driftDetected) {
+      process.exit(1);
+    }
+
+    console.log("Codegen check passed: all outputs up to date.");
+    process.exit(0);
+  }
+
+  // Normal mode: generate in place.
+  generateEnums(rootDir);
+  await generateTypes(rootDir);
+  formatTsOutputs(rootDir);
+  formatRustOutputs(rootDir);
+  console.log("Codegen complete.");
+}
+
+/**
+ * Run Biome format on the TypeScript output files so committed output is
+ * always Biome-formatted and `npm run format:web:check` never flags drift.
+ */
+function formatTsOutputs(rootDir) {
+  const tsFiles = [
+    path.join(rootDir, "rio", "src", "contracts", "index.ts"),
+    path.join(rootDir, "rio", "src", "contracts", "generated-types.ts"),
+  ];
+  const targets = tsFiles.filter((f) => fs.existsSync(f)).join(" ");
+  if (!targets) return;
+  execSync(`npx biome format --write ${targets}`, {
+    cwd: rootDir,
+    stdio: "ignore",
+  });
+}
+
+/**
+ * Run cargo fmt on the Rust output file so committed output is always
+ * rustfmt-formatted and `cargo fmt --check` never flags drift.
+ */
+function formatRustOutputs(rootDir) {
+  const rsFile = path.join(
+    rootDir,
+    "crates",
+    "kiki-core",
+    "src",
+    "contracts",
+    "mod.rs",
+  );
+  if (!fs.existsSync(rsFile)) return;
+  try {
+    execSync(`cargo fmt -- ${rsFile}`, { cwd: rootDir, stdio: "ignore" });
+  } catch {
+    // cargo fmt not available — skip silently (CI may not have Rust toolchain in this job)
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -9,7 +9,7 @@
     "start": "node dist/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "generate:contracts": "node ../scripts/generate-contracts.js",
+    "generate:contracts": "node ../scripts/codegen/index.js",
     "validate:contracts": "node scripts/validate-contracts.js",
     "simulate:transcripts": "node -r ts-node/register tests/sim/transcript.ts",
     "text-test": "npx tsx src/cli-text.ts"

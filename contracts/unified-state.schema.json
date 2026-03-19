@@ -102,7 +102,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "gear": { "$ref": "#/$defs/gearState" },
+        "gear": {
+          "oneOf": [{ "$ref": "#/$defs/gearState" }, { "type": "null" }]
+        },
         "flaps_normalized": { "type": ["number", "null"] },
         "hook_down": { "type": ["boolean", "null"] },
         "speedbrake_normalized": { "type": ["number", "null"] },
@@ -173,7 +175,7 @@
       "enum": ["unknown", "unpowered", "running", null]
     }
   },
-  "required": ["version", "revision", "status", "snapshot"],
+  "required": ["version", "revision", "status", "snapshot", "comms"],
   "$defs": {
     "sourceStatus": {
       "type": "object",
@@ -205,20 +207,23 @@
       }
     },
     "gearState": {
-      "type": ["object", "null"],
+      "type": "object",
       "additionalProperties": false,
       "properties": {
-        "lever_down": { "type": ["boolean", "null"] },
-        "nose_down": { "type": ["boolean", "null"] },
-        "left_down": { "type": ["boolean", "null"] },
-        "right_down": { "type": ["boolean", "null"] }
-      }
+        "lever_down": { "type": "boolean" },
+        "nose_down": { "type": "boolean" },
+        "left_down": { "type": "boolean" },
+        "right_down": { "type": "boolean" }
+      },
+      "required": ["lever_down", "nose_down", "left_down", "right_down"]
     },
     "snapshotFlightControls": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "gear": { "$ref": "#/$defs/gearState" },
+        "gear": {
+          "oneOf": [{ "$ref": "#/$defs/gearState" }, { "type": "null" }]
+        },
         "flaps_normalized": { "type": ["number", "null"] },
         "hook_down": { "type": ["boolean", "null"] },
         "speedbrake_normalized": { "type": ["number", "null"] },
