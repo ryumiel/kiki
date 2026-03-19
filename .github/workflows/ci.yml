@@ -64,6 +64,8 @@ jobs:
         with:
           fetch-depth: 0
 
+      # dtolnay/rust-toolchain uses shell: bash internally.
+      # Use Git\bin (not Git\usr\bin) to avoid GNU link shadowing MSVC link.exe.
       - name: Add Git bash to PATH
         shell: pwsh
         run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
