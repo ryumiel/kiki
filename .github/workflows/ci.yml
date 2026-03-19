@@ -64,6 +64,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Add Git bash to PATH
+        shell: pwsh
+        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
+
       - name: Restore LFS cache
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
