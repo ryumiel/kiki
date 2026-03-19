@@ -9,6 +9,8 @@ use std::fs::File;
 use std::path::PathBuf;
 use tauri::State;
 
+use log::{info, warn};
+
 const VOICE_SAMPLE_RATE: u32 = 48_000;
 
 fn resolve_voice_path(voice_id: &str) -> Result<PathBuf, DesktopCommandError> {
@@ -132,7 +134,7 @@ pub fn set_output_device(
     state: State<AppState>,
     device_name: String,
 ) -> Result<(), DesktopCommandError> {
-    println!("[Tauri] Set output device: {}", device_name);
+    info!("Set output device: {}", device_name);
     let selected_device = if device_name.trim().is_empty() {
         None
     } else {
@@ -194,7 +196,7 @@ pub fn set_lane_volume(
         }
         crate::settings::save_settings(settings)
     })() {
-        eprintln!("[Audio] Failed to persist lane volume: {}", e);
+        warn!("Failed to persist lane volume: {}", e);
     }
 
     Ok(())

@@ -14,6 +14,7 @@ use kiki_core::contracts::{
 use kiki_core::intents::CallabilityEntry;
 
 use crate::error::DcsError;
+use log::debug;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -130,7 +131,7 @@ impl AgentClient {
                     trace_id: payload.trace_id.clone(),
                     round_trip_ms: start.elapsed().as_millis(),
                 };
-                println!(
+                debug!(
                     "IPC latency_ms={} intent={} trace_id={}",
                     report.round_trip_ms,
                     report.intent,

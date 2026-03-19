@@ -4,6 +4,8 @@
 
 use tauri::{AppHandle, Emitter};
 
+use log::warn;
+
 /// Emit an overlay notification to the Tauri frontend.
 ///
 /// The frontend listens for 'overlay-trigger' events with payload:
@@ -37,7 +39,7 @@ pub fn emit_overlay(app_handle: &AppHandle, message: &str, duration_ms: Option<u
     };
 
     if let Err(e) = app_handle.emit("overlay-trigger", payload) {
-        eprintln!("[OverlayBridge] Failed to emit overlay event: {}", e);
+        warn!("Failed to emit overlay event: {}", e);
     }
 }
 

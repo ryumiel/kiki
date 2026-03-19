@@ -12,6 +12,7 @@ use crate::vaicom::chunks::{
 use crate::vaicom::jester::JesterState;
 use crate::vaicom::protocol::StateChunk;
 use crate::vaicom::MissionLifecycleEvent;
+use log::{debug, info, warn};
 
 /// Timeout in seconds after which VAICOM state is considered stale.
 pub const STALE_TIMEOUT_SECS: u64 = 2;
@@ -92,8 +93,8 @@ impl VaicomState {
         } else {
             let lower = id.to_lowercase();
             if lower.contains("f-14") || lower.contains("f14") {
-                log::warn!(
-                    "[VAICOM] Aircraft ID '{}' looks like F-14 but is not in the known variants list — \
+                warn!(
+                    "Aircraft ID '{}' looks like F-14 but is not in the known variants list — \
                      update contracts/aircraft/f-14/definition.json if this is a valid F-14 variant",
                     id
                 );
@@ -173,17 +174,14 @@ impl VaicomStateListener {
         let mut buffer = [0u8; 65535];
         let mut state_buffer = StateBuffer::new();
 
-        println!("[VAICOM] State listener started on {}", addr);
+        info!("State listener started on {}", addr);
 
         let mut total_packets = 0u64;
         loop {
             let (len, src) = socket.recv_from(&mut buffer).await?;
             total_packets += 1;
             if total_packets == 1 {
-                println!(
-                    "[VAICOM] First packet received from {} ({} bytes)",
-                    src, len
-                );
+                info!("First packet received from {} ({} bytes)", src, len);
             }
 
             let data = &buffer[..len];
@@ -191,9 +189,9 @@ impl VaicomStateListener {
             if let Some(lifecycle_tx) = &self.lifecycle_sender {
                 if let Ok(text) = std::str::from_utf8(data) {
                     if let Some(event) = parse_beacon(text) {
-                        println!("[VAICOM] Beacon detected: {:?}", event);
+                        debug!("Beacon detected: {:?}", event);
                         if let Err(e) = lifecycle_tx.send(event).await {
-                            eprintln!("[VAICOM] Failed to send lifecycle event: {}", e);
+                            warn!("Failed to send lifecycle event: {}", e);
                         }
                         continue;
                     }
@@ -202,21 +200,21 @@ impl VaicomStateListener {
 
             if let Ok(chunk) = serde_json::from_slice::<StateChunk>(data) {
                 if total_packets <= 11 {
-                    println!("[VAICOM] Chunk {} received", chunk.cid);
+                    debug!("Chunk {} received", chunk.cid);
                 }
                 state_buffer.add_chunk(chunk);
                 if state_buffer.is_complete() {
                     if total_packets <= 12 {
-                        println!("[VAICOM] All 11 chunks received — state assembled");
+                        info!("All 11 chunks received — state assembled");
                     }
                     let state = state_buffer.extract_state();
                     if let Err(e) = self.sender.send(state).await {
-                        eprintln!("Failed to send VAICOM state: {}", e);
+                        warn!("Failed to send VAICOM state: {}", e);
                     }
                 }
             } else if total_packets <= 3 {
                 let preview = String::from_utf8_lossy(&buffer[..len.min(100)]);
-                eprintln!("[VAICOM] Failed to parse packet from {}: {}", src, preview);
+                warn!("Failed to parse packet from {}: {}", src, preview);
             }
         }
     }
@@ -229,7 +227,7 @@ fn parse_beacon(text: &str) -> Option<MissionLifecycleEvent> {
     } else if trimmed == "missiondata.update.beacon.unlock" {
         Some(MissionLifecycleEvent::MissionEnd)
     } else if trimmed.starts_with("missiondata.update.beacon.") {
-        eprintln!("[VAICOM] Unknown beacon format: {}", trimmed);
+        warn!("Unknown beacon format: {}", trimmed);
         None
     } else {
         None
@@ -286,7 +284,7 @@ impl StateBuffer {
                         self.chunk1 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }
@@ -297,7 +295,7 @@ impl StateBuffer {
                         self.chunk2 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }
@@ -308,7 +306,7 @@ impl StateBuffer {
                         self.chunk3 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }
@@ -319,7 +317,7 @@ impl StateBuffer {
                         self.chunk4 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }
@@ -330,7 +328,7 @@ impl StateBuffer {
                         self.chunk5 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }
@@ -341,7 +339,7 @@ impl StateBuffer {
                         self.chunk6 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }
@@ -352,7 +350,7 @@ impl StateBuffer {
                         self.chunk7 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }
@@ -363,7 +361,7 @@ impl StateBuffer {
                         self.chunk8 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }
@@ -374,7 +372,7 @@ impl StateBuffer {
                         self.chunk9 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }
@@ -385,7 +383,7 @@ impl StateBuffer {
                         self.chunk10 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }
@@ -396,7 +394,7 @@ impl StateBuffer {
                         self.chunk11 = Some(p);
                     }
                     Err(e) => {
-                        eprintln!("[VAICOM] Chunk {} payload parse error: {}", cid, e);
+                        warn!("Chunk {} payload parse error: {}", cid, e);
                     }
                 }
             }

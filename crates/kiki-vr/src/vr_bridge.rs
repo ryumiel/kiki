@@ -39,6 +39,7 @@ use kiki_vr_compositor::{
 use kiki_vr_compositor::shmem::{ShmProducer, DEFAULT_SHM_NAME};
 
 use crate::vr_settings::{VrSettings, ZoneConfig};
+use log::warn;
 
 /// Hard ceiling matching `protocol::MAX_WIDGETS`.
 const MAX_WIDGETS: usize = kiki_vr_compositor::protocol::MAX_WIDGETS;
@@ -611,7 +612,7 @@ impl VrBridge {
                 ((final_opacity * 255.0).round() as u8).max(1)
             };
             if rect.is_empty() {
-                eprintln!("[VrBridge] Widget rendering failed (atlas full or zero-size)");
+                warn!("Widget rendering failed (atlas full or zero-size)");
                 continue;
             }
             rendered.push((*anchor, rect, *kind, cfg.clone(), opacity));

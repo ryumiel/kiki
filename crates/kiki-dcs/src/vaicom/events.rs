@@ -3,6 +3,8 @@ use crate::vaicom::protocol::RadioEvent;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::Sender;
 
+use log::warn;
+
 pub struct VaicomEventListener {
     port: u16,
     sender: Sender<RadioEvent>,
@@ -23,7 +25,7 @@ impl VaicomEventListener {
             if let Ok(event) = serde_json::from_slice::<RadioEvent>(&buf[..len]) {
                 if event.domsg {
                     if let Err(e) = self.sender.send(event).await {
-                        eprintln!("Failed to send VAICOM event: {}", e);
+                        warn!("Failed to send VAICOM event: {}", e);
                     }
                 }
             }
