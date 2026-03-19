@@ -181,7 +181,7 @@ impl VaicomStateListener {
             let (len, src) = socket.recv_from(&mut buffer).await?;
             total_packets += 1;
             if total_packets == 1 {
-                debug!("First packet received from {} ({} bytes)", src, len);
+                info!("First packet received from {} ({} bytes)", src, len);
             }
 
             let data = &buffer[..len];
