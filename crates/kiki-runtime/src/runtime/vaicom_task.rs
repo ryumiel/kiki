@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use log::{debug, error, info, warn};
+
 use tokio::sync::{broadcast, mpsc, RwLock};
 
 use kiki_api::world_model::WorldModel;
@@ -43,7 +45,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
         mut shutdown,
     } = ctx;
 
-    println!("[VAICOM] Manager started.");
+    info!("Manager started.");
     let mut current_state: Option<VaicomState> = None;
     let mut prev_mission_identity: Option<MissionIdentity> = None;
     let mut in_ready_room_mode = true;
@@ -55,7 +57,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
             _ = poll_interval.tick() => {
                 if current_state.as_ref().is_none_or(|s| s.is_stale()) {
                     if let Err(e) = vaicom_client.send_request_update().await {
-                        eprintln!("[VAICOM] Periodic RequestUpdate failed: {}", e);
+                        warn!("Periodic RequestUpdate failed: {}", e);
                     }
                 }
             }
@@ -75,20 +77,20 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                     let still_stale = current_state.as_ref().is_none_or(|s| s.is_stale());
                     if still_stale {
                         if !in_ready_room_mode {
-                            println!("[VAICOM] State stale - entering Ready Room mode");
+                            info!("State stale - entering Ready Room mode");
                             in_ready_room_mode = true;
                         }
 
                         match &cmd {
                             DcsCommand::CommSend { id, payload, .. } => {
                                 let intent_id = payload.intent_id.as_deref().unwrap_or(id);
-                                eprintln!("[VAICOM] Comm intent {} blocked: STATE_STALE (Ready Room mode)", intent_id);
+                                warn!("Comm intent {} blocked: STATE_STALE (Ready Room mode)", intent_id);
                             }
                             DcsCommand::JesterCommand { .. } => {
-                                eprintln!("[VAICOM] Jester command blocked: STATE_STALE (Ready Room mode)");
+                                warn!("Jester command blocked: STATE_STALE (Ready Room mode)");
                             }
                             _ => {
-                                eprintln!("[VAICOM] Command blocked: STATE_STALE (Ready Room mode)");
+                                warn!("Command blocked: STATE_STALE (Ready Room mode)");
                             }
                         }
                         continue;
@@ -98,7 +100,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 match cmd {
                     DcsCommand::CommSend { id, payload, .. } => {
                         let intent_id = payload.intent_id.as_deref().unwrap_or(&id);
-                        println!("[VAICOM] Routing comm intent {}", intent_id);
+                        debug!("Routing comm intent {}", intent_id);
 
                         let radio_state = current_state.as_ref()
                             .and_then(VaicomRadioState::from_state)
@@ -117,28 +119,28 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                             &registry,
                         ).await {
                             Ok(kiki_dcs::vaicom::CommResult::Executed) => {
-                                println!("[VAICOM] Comm intent {} executed", intent_id);
+                                debug!("Comm intent {} executed", intent_id);
                             }
                             Ok(kiki_dcs::vaicom::CommResult::Blocked { reason, suggestions }) => {
                                 if suggestions.is_empty() {
-                                    eprintln!("[VAICOM] Comm intent {} blocked: {}", intent_id, reason);
+                                    warn!("Comm intent {} blocked: {}", intent_id, reason);
                                 } else {
-                                    eprintln!("[VAICOM] Comm intent {} blocked: {}. Suggestions: {:?}", intent_id, reason, suggestions);
+                                    warn!("Comm intent {} blocked: {}. Suggestions: {:?}", intent_id, reason, suggestions);
                                 }
                             }
                             Err(e) => {
-                                eprintln!("[VAICOM] Failed to execute comm intent: {}", e);
+                                error!("Failed to execute comm intent: {}", e);
                             }
                         }
                     }
                     DcsCommand::JesterCommand { payload, .. } => {
-                        println!("[VAICOM] Routing Jester command");
+                        debug!("Routing Jester command");
                         if let Err(e) = kiki_dcs::vaicom::execute_jester_command(&vaicom_client, payload.sequence).await {
-                             eprintln!("[VAICOM] Failed to execute Jester command: {}", e);
+                             error!("Failed to execute Jester command: {}", e);
                         }
                     }
                     _ => {
-                        println!("[VAICOM] Unsupported command type: {:?}", cmd);
+                        warn!("Unsupported command type: {:?}", cmd);
                     }
                 }
             }
@@ -152,7 +154,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 let is_now_fresh = state.is_fresh();
 
                 if was_stale && is_now_fresh && in_ready_room_mode {
-                    println!("[VAICOM] State recovered - leaving Ready Room mode");
+                    info!("State recovered - leaving Ready Room mode");
                     in_ready_room_mode = false;
                 }
 
@@ -208,7 +210,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
              Some(lifecycle_event) = lifecycle_rx.recv() => {
                  match lifecycle_event {
                      MissionLifecycleEvent::MissionStart => {
-                         println!("[VAICOM] Mission started");
+                         info!("Mission started");
                          // Dedup guard: update prev_mission_identity from current_state to prevent
                          // detect_new_mission from also firing MissionStart on the next state update
                          if let Some(state) = &current_state {
@@ -226,7 +228,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                          );
                      }
                     MissionLifecycleEvent::MissionEnd => {
-                        println!("[VAICOM] Mission ended");
+                        info!("Mission ended");
                         let wm = world_model.read().await;
                         stream_broadcaster.emit_event(
                             "mission_end",
@@ -240,7 +242,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 }
             }
             _ = shutdown.recv() => {
-                println!("[VAICOM] Shutting down manager.");
+                info!("Shutting down manager.");
                 break;
             }
         }

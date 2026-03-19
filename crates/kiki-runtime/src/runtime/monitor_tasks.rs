@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use log::info;
+
 use tokio::sync::{broadcast, mpsc, RwLock};
 
 use kiki_api::world_model::WorldModel;
@@ -13,7 +15,7 @@ pub async fn run_lua_telemetry_consumer(
     stream_broadcaster: Arc<StreamBroadcaster>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
-    println!("[DCS-Lua] Telemetry consumer started");
+    info!("Telemetry consumer started");
     loop {
         tokio::select! {
             Some(payload) = telemetry_rx.recv() => {
@@ -23,7 +25,7 @@ pub async fn run_lua_telemetry_consumer(
                 stream_broadcaster.emit_status(&model);
             }
             _ = shutdown.recv() => {
-                println!("[DCS-Lua] Telemetry consumer shutting down");
+                info!("Telemetry consumer shutting down");
                 break;
             }
         }

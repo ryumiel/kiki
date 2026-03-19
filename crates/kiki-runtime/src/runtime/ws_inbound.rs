@@ -3,6 +3,7 @@ use std::sync::{
     Arc,
 };
 
+use log::{debug, error, info, warn};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, RwLock};
 
@@ -125,12 +126,12 @@ pub(super) async fn handle_inbound_envelope(
             capability_stream_v1,
         } => {
             if version != CONTRACT_VERSION {
-                println!("[WS] Version mismatch: {} vs {}", version, CONTRACT_VERSION);
+                warn!("Version mismatch: {} vs {}", version, CONTRACT_VERSION);
                 ctx.agent_connected.store(false, Ordering::SeqCst);
                 return DispatchOutcome::Disconnect;
             }
 
-            println!("[WS] Client handshake: role={}", role);
+            info!("Client handshake: role={}", role);
             if role == "agent" {
                 ctx.agent_connected.store(true, Ordering::SeqCst);
                 ctx.capability_peer_supported
@@ -150,7 +151,7 @@ pub(super) async fn handle_inbound_envelope(
                     let _ = ctx.response_tx.send(response_json).await;
                 }
                 Err(error) => {
-                    eprintln!("[WS] Failed to serialize tool_response envelope: {}", error);
+                    error!("Failed to serialize tool_response envelope: {}", error);
                 }
             }
         }
@@ -161,7 +162,7 @@ pub(super) async fn handle_inbound_envelope(
                     let _ = ctx.response_tx.send(ack_json).await;
                 }
                 Err(error) => {
-                    eprintln!("[WS] Failed to serialize health_ack envelope: {}", error);
+                    error!("Failed to serialize health_ack envelope: {}", error);
                 }
             }
         }
@@ -183,16 +184,16 @@ pub(super) async fn handle_inbound_envelope(
                 match STANDARD.decode(&audio) {
                     Ok(pcm_bytes) => {
                         if let Err(error) = playback.write_samples(&pcm_bytes) {
-                            eprintln!(
-                                "[Runtime] Audio playback failed: trace_id={}, error={}",
+                            error!(
+                                "Audio playback failed: trace_id={}, error={}",
                                 trace_id.as_deref().unwrap_or("none"),
                                 error
                             );
                         }
                     }
                     Err(error) => {
-                        eprintln!(
-                            "[Runtime] Base64 decode failed: trace_id={}, error={}",
+                        error!(
+                            "Base64 decode failed: trace_id={}, error={}",
                             trace_id.as_deref().unwrap_or("none"),
                             error
                         );
@@ -202,8 +203,8 @@ pub(super) async fn handle_inbound_envelope(
                     playback.finish();
                 }
             } else {
-                println!(
-                    "[Runtime] Audio response received but no playback configured: {} bytes, {}Hz, final={}",
+                debug!(
+                    "Audio response received but no playback configured: {} bytes, {}Hz, final={}",
                     audio.len(),
                     sample_rate,
                     is_final
@@ -216,8 +217,8 @@ pub(super) async fn handle_inbound_envelope(
             is_final,
         } => {
             let text_str = text.clone().unwrap_or_default();
-            println!(
-                "[Runtime] Received transcript: speaker={:?}, final={:?}, text={}",
+            debug!(
+                "Received transcript: speaker={:?}, final={:?}, text={}",
                 speaker, is_final, text_str
             );
 
@@ -254,13 +255,13 @@ pub(super) async fn handle_inbound_envelope(
             let _ = ctx.transcript_tx.send(event);
         }
         AgentEnvelope::AgentStatus { state } => {
-            println!("[Runtime] Agent status: {}", state);
+            info!("Agent status: {}", state);
             let _ = ctx.agent_status_tx.send(state);
         }
         AgentEnvelope::CapabilityRequest { reason } => {
             if !is_capability_request_reason_valid(&reason) {
-                eprintln!(
-                    "[WS] Ignoring capability_request with oversized reason ({} > {})",
+                warn!(
+                    "Ignoring capability_request with oversized reason ({} > {})",
                     reason.len(),
                     MAX_CAPABILITY_REQUEST_REASON_LEN
                 );
@@ -277,8 +278,8 @@ pub(super) async fn handle_inbound_envelope(
                 .ignored_capability_from_agent_count
                 .saturating_add(1);
             if should_log_count(ctx.counters.ignored_capability_from_agent_count) {
-                eprintln!(
-                    "[WS] Ignoring agent-originated capability snapshot/delta (count: {})",
+                warn!(
+                    "Ignoring agent-originated capability snapshot/delta (count: {})",
                     ctx.counters.ignored_capability_from_agent_count
                 );
             }
@@ -286,8 +287,8 @@ pub(super) async fn handle_inbound_envelope(
         AgentEnvelope::Overlay { payload: _ } => {
             ctx.counters.overlay_ignore_count = ctx.counters.overlay_ignore_count.saturating_add(1);
             if should_log_count(ctx.counters.overlay_ignore_count) {
-                eprintln!(
-                    "[WS] Agent-initiated overlay ignored (count: {})",
+                warn!(
+                    "Agent-initiated overlay ignored (count: {})",
                     ctx.counters.overlay_ignore_count
                 );
             }
