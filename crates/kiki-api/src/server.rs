@@ -796,6 +796,37 @@ mod tests {
         }
     }
 
+    /// Fixture generator: writes contracts/fixtures/unified-state-full.json
+    /// for the cross-language integration test in the CI contract-validation
+    /// job. This is NOT a pure test — it has a filesystem side effect by
+    /// design.
+    #[test]
+    fn test_write_unified_state_fixture() {
+        let world_model = representative_world_model();
+        let value = serde_json::to_value(build_unified_state_typed(&world_model, true, None))
+            .expect("unified state should serialize");
+
+        // Validate against the contract schema before writing
+        let schema = JSONSchema::compile(&load_contract_schema("unified-state.schema.json"))
+            .expect("contract schema should compile");
+        if let Err(errors) = schema.validate(&value) {
+            let messages = errors.map(|error| error.to_string()).collect::<Vec<_>>();
+            panic!(
+                "fixture would violate contract schema: {}",
+                messages.join(" | ")
+            );
+        }
+
+        let fixture_path = format!(
+            "{}/../../contracts/fixtures/unified-state-full.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let pretty =
+            serde_json::to_string_pretty(&value).expect("fixture should serialize to pretty JSON");
+        std::fs::write(&fixture_path, format!("{}\n", pretty))
+            .unwrap_or_else(|e| panic!("failed to write fixture to {fixture_path}: {e}"));
+    }
+
     #[test]
     fn test_build_unified_state_matches_contract_schema() {
         let schema = JSONSchema::compile(&load_contract_schema("unified-state.schema.json"))

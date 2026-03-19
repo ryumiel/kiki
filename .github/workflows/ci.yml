@@ -116,6 +116,14 @@ jobs:
           CARGO_TARGET_DIR: target/dev
         run: cargo test --workspace --exclude kiki-elevated-helper --verbose
 
+      - name: Upload unified-state fixture
+        uses: actions/upload-artifact@v4
+        with:
+          name: unified-state-fixture
+          path: contracts/fixtures/unified-state-full.json
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Build CLI binary
         env:
           CARGO_TARGET_DIR: target/dev
@@ -206,6 +214,7 @@ jobs:
 
   contract-validation:
     name: Contract Validation
+    needs: [rust]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -213,6 +222,12 @@ jobs:
         working-directory: rio
     steps:
       - uses: actions/checkout@v6
+
+      - name: Download unified-state fixture
+        uses: actions/download-artifact@v4
+        with:
+          name: unified-state-fixture
+          path: contracts/fixtures/
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -238,6 +253,9 @@ jobs:
 
       - name: Validate contracts
         run: npm run validate:contracts
+
+      - name: Run cross-language integration tests
+        run: npx vitest run src/core/state-client.integration.test.ts
 
       - name: Validate intent contract drift
         run: node ../scripts/validate-intent-contracts.mjs
