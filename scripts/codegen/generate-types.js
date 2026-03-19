@@ -44,6 +44,11 @@ export async function generateTypes(rootDir) {
           `Cannot navigate pointer /${parts.join("/")} — hit non-object at "${part}"`,
         );
       }
+      if (!(part in current)) {
+        throw new Error(
+          `Cannot navigate pointer /${parts.join("/")} — property "${part}" does not exist`,
+        );
+      }
       current = current[part];
     }
     return current;

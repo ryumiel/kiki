@@ -140,12 +140,18 @@ function formatRustOutputs(rootDir) {
   try {
     execFileSync("cargo", ["fmt", "--", rsFile], {
       cwd: rootDir,
-      stdio: "ignore",
+      stdio: "pipe",
     });
-  } catch {
-    console.warn(
-      "Warning: cargo fmt not available — Rust output may not be formatted",
-    );
+  } catch (err) {
+    if (err.code === "ENOENT") {
+      console.warn(
+        "Warning: cargo fmt not found — Rust output may not be formatted",
+      );
+    } else {
+      throw new Error(
+        `cargo fmt failed on ${path.relative(rootDir, rsFile)}: ${err.stderr?.toString().trim() || err.message}`,
+      );
+    }
   }
 }
 
