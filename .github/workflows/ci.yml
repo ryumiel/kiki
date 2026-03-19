@@ -70,6 +70,8 @@ jobs:
         uses: ./.github/actions/restore-lfs-cache
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - id: rust-version
         name: Resolve Rust version
