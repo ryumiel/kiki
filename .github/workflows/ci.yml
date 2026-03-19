@@ -66,7 +66,7 @@ jobs:
 
       - name: Add Git bash to PATH
         shell: pwsh
-        run: echo "C:\Program Files\Git\usr\bin" >> $env:GITHUB_PATH
+        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
 
       - name: Restore LFS cache
         id: lfs
