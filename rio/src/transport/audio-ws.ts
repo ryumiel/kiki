@@ -1,5 +1,8 @@
 import { WebSocketServer } from "ws";
+import { createLogger } from "../logging";
 import { decodeBinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE } from "./binary-audio";
+
+const log = createLogger("rio:transport-audio");
 
 type AudioServerOptions = {
   port: number;
@@ -63,19 +66,19 @@ const isAudioMessage = (payload: unknown): payload is AudioMessage => {
 export const formatChannelLog = (ctx: PttChannelContext): string => {
   if (ctx.is_fallback) {
     const rcpt = ctx.recipient ?? "unknown";
-    return `[Audio] Fallback recovery — Vosk miss for ${rcpt}`;
+    return `Fallback recovery — Vosk miss for ${rcpt}`;
   }
   if (ctx.recipient_type === "SystemAgent") {
-    return "[Audio] Receiving on SystemAgent — Kiki";
+    return "Receiving on SystemAgent — Kiki";
   }
   if (ctx.recipient_type === "Ics") {
-    return "[Audio] Receiving on ICS — Intercom";
+    return "Receiving on ICS — Intercom";
   }
   const radio = ctx.radio_name ?? "Unknown";
   const freq =
     ctx.frequency_mhz != null ? `${ctx.frequency_mhz} MHz` : "unknown freq";
   const rcpt = ctx.recipient ? `${ctx.recipient}` : "no recipient";
-  return `[Audio] Receiving on ${ctx.channel} — ${radio} ${freq} — ${rcpt}`;
+  return `Receiving on ${ctx.channel} — ${radio} ${freq} — ${rcpt}`;
 };
 
 export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
@@ -136,8 +139,9 @@ export const startAudioServer = (options: AudioServerOptions): void => {
         return;
       }
 
-      console.debug(
-        `[Audio] Received ${decoded.payload.length / 2} samples (binary)`,
+      log.debug(
+        { samples: decoded.payload.length / 2 },
+        "Received samples (binary)",
       );
 
       if (options.onAudio) {
@@ -146,7 +150,7 @@ export const startAudioServer = (options: AudioServerOptions): void => {
     });
   });
 
-  console.log(`Audio WS server listening on :${port}`);
+  log.info({ port }, "Audio WS server listening");
 };
 
 function isJsonBuffer(buf: Buffer): boolean {
@@ -182,11 +186,9 @@ function handleTextMessage(
     currentPttStartMs = pttMsg.ptt_start_ms ?? null;
     setChannel(channel);
     const latencyMs = Date.now() - (currentPttStartMs ?? Date.now());
-    console.log(
-      `[Audio:sid=${currentSessionId}] PTT start received (Δ=${latencyMs}ms from PTT press)`,
-    );
+    log.info({ sid: currentSessionId, latencyMs }, "PTT start received");
     if (channel) {
-      console.log(formatChannelLog(channel));
+      log.info(formatChannelLog(channel));
     }
     return;
   }
@@ -208,8 +210,9 @@ function handleTextMessage(
     };
     setSessionContext(fallbackMsg.session_id, Date.now());
     setChannel(synthesizedChannel);
-    console.log(
-      `[Audio:fallback] session=${fallbackMsg.session_id} class=${fallbackMsg.recipient_class} — Vosk miss, routing to cloud STT`,
+    log.info(
+      { session: fallbackMsg.session_id, class: fallbackMsg.recipient_class },
+      "Vosk miss, routing to cloud STT",
     );
     return;
   }
@@ -219,9 +222,9 @@ function handleTextMessage(
   }
 
   if (payload.ptt_channel) {
-    console.debug(formatChannelLog(payload.ptt_channel));
+    log.debug(formatChannelLog(payload.ptt_channel));
   }
-  console.debug(`[Audio] Received ${payload.audio_chunk.length} samples`);
+  log.debug({ samples: payload.audio_chunk.length }, "Received samples");
 
   if (options.onAudio) {
     const pcm16 = new Int16Array(payload.audio_chunk);

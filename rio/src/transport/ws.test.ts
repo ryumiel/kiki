@@ -8,6 +8,17 @@ import {
   type ToolResponse,
 } from "../contracts/index";
 
+const mockLogger = {
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+  fatal: vi.fn(),
+};
+vi.mock("../logging", () => ({
+  createLogger: () => mockLogger,
+}));
+
 type AgentEnvelope =
   | { type: "handshake"; version: string; role: "agent" | "core" }
   | { type: "tool_request"; payload: ToolRequest }
@@ -413,7 +424,6 @@ describe("Agent WS handler malformed messages", () => {
   }
 
   it("drops non-JSON messages without crashing", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { startAgentServer } = await import("./ws");
 
     startAgentServer({ port: 7201 });
@@ -428,11 +438,9 @@ describe("Agent WS handler malformed messages", () => {
     expect(() =>
       messageHandlers.message?.(Buffer.from("not json")),
     ).not.toThrow();
-    expect(warnSpy).toHaveBeenCalledWith(
+    expect(mockLogger.warn).toHaveBeenCalledWith(
       expect.stringContaining("Failed to parse incoming message"),
     );
-
-    warnSpy.mockRestore();
   });
 
   it("drops messages with null parsed value without crashing", async () => {

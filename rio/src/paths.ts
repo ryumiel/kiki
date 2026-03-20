@@ -2,6 +2,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as dotenv from "dotenv";
+import { createLogger } from "./logging";
+
+const log = createLogger("rio:paths");
 
 export interface AppPaths {
   root: string;
@@ -64,8 +67,9 @@ export function loadApiKeyFromEnvFile(paths: AppPaths): void {
       process.env.XAI_API_KEY = apiKey;
     }
   } catch (err) {
-    console.warn(
-      `[paths] Failed to parse .env for XAI_API_KEY; ignoring. ${(err as Error).message}`,
+    log.warn(
+      { err: (err as Error).message },
+      "Failed to parse .env for XAI_API_KEY; ignoring",
     );
   }
 }

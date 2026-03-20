@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createLogger } from "../logging";
+
+const log = createLogger("rio:jester");
 
 export interface JesterIntent {
   id: string;
@@ -70,7 +73,7 @@ export function loadJesterIntents(): JesterIntentsData {
     cachedIntents = JSON.parse(raw) as JesterIntentsData;
     return cachedIntents;
   } catch {
-    console.warn("Failed to load commands.json, using empty defaults");
+    log.warn("Failed to load commands.json, using empty defaults");
     return { version: "0.0.0", commands: [] };
   }
 }

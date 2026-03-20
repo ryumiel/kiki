@@ -1,5 +1,4 @@
 import http from "node:http";
-
 import type {
   EventFrame,
   SourceStatus,
@@ -9,6 +8,7 @@ import type {
   TelemetryFrame,
   UnifiedState,
 } from "../contracts/generated-types";
+import { createLogger } from "../logging";
 
 export type {
   ArmamentState,
@@ -74,10 +74,11 @@ export type FrameCallback = (frame: StreamFrame) => void;
 export type EventCallback = (event: EventFrame) => void;
 export type ConnectionCallback = (connected: boolean) => void;
 
+const log = createLogger("rio:state-client");
+
 const MAX_BUFFERED_EVENTS = 50;
 const RECONNECT_BASE_MS = 3000;
 const RECONNECT_MAX_MS = 30000;
-const LOG_PREFIX = "[CoreStateClient]";
 
 interface ParsedSseEvent {
   id?: string;
@@ -314,14 +315,14 @@ export class CoreStateClient {
       headers["Last-Event-ID"] = String(this.lastSeq);
     }
 
-    console.log(
-      `${LOG_PREFIX} Connecting to ${streamUrl.href}` +
-        (this.lastSeq !== null ? ` (Last-Event-ID: ${this.lastSeq})` : ""),
+    log.info(
+      { url: streamUrl.href, lastSeq: this.lastSeq },
+      "Connecting to SSE stream",
     );
 
     this.request = http.get(streamUrl, { headers }, (res) => {
       if (res.statusCode !== 200) {
-        console.error(`${LOG_PREFIX} HTTP ${res.statusCode} from SSE stream`);
+        log.error({ statusCode: res.statusCode }, "HTTP error from SSE stream");
         res.destroy();
         this.scheduleReconnect();
         return;
@@ -339,20 +340,20 @@ export class CoreStateClient {
       });
 
       res.on("end", () => {
-        console.log(`${LOG_PREFIX} SSE stream ended`);
+        log.info("SSE stream ended");
         this.setConnected(false);
         this.scheduleReconnect();
       });
 
       res.on("error", (err) => {
-        console.error(`${LOG_PREFIX} SSE stream error:`, err.message);
+        log.error({ err: err.message }, "SSE stream error");
         this.setConnected(false);
         this.scheduleReconnect();
       });
     });
 
     this.request.on("error", (err) => {
-      console.error(`${LOG_PREFIX} Connection error:`, err.message);
+      log.error({ err: err.message }, "Connection error");
       this.setConnected(false);
       this.scheduleReconnect();
     });
@@ -386,7 +387,7 @@ export class CoreStateClient {
     try {
       frame = JSON.parse(parsed.data) as StreamFrame;
     } catch {
-      console.error(`${LOG_PREFIX} Failed to parse SSE data`);
+      log.error("Failed to parse SSE data");
       return;
     }
 
@@ -473,17 +474,20 @@ export class CoreStateClient {
       kind === "source_epoch_changed" ||
       kind === "source_stale" ||
       kind === "source_connected";
-    const log = isNoisy ? console.debug : console.log;
-    log(
-      `${LOG_PREFIX} Status: ${kind}` +
-        (source ? ` (${source})` : "") +
-        (message ? ` — ${message}` : ""),
-    );
+    const statusMsg =
+      `Status: ${kind}` +
+      (source ? ` (${source})` : "") +
+      (message ? ` — ${message}` : "");
+    if (isNoisy) {
+      log.debug(statusMsg);
+    } else {
+      log.info(statusMsg);
+    }
 
     if (kind === "resync_required") {
-      console.log(`${LOG_PREFIX} Resync required — fetching full state`);
+      log.info("Resync required — fetching full state");
       this.fetchFullState().catch((err) => {
-        console.error(`${LOG_PREFIX} Resync fetch failed:`, err);
+        log.error({ err }, "Resync fetch failed");
       });
     }
   }
@@ -495,8 +499,9 @@ export class CoreStateClient {
       http
         .get(stateUrl, (res) => {
           if (res.statusCode !== 200) {
-            console.error(
-              `${LOG_PREFIX} GET /v1/state returned HTTP ${res.statusCode}`,
+            log.error(
+              { statusCode: res.statusCode },
+              "GET /v1/state returned HTTP error",
             );
             resolve();
             return;
@@ -514,18 +519,16 @@ export class CoreStateClient {
               );
               this.state = fullState;
               this.notifyStateChange();
-              console.log(
-                `${LOG_PREFIX} Full state synced (revision ${fullState.revision})`,
-              );
+              log.info({ revision: fullState.revision }, "Full state synced");
             } catch {
-              console.error(`${LOG_PREFIX} Failed to parse /v1/state response`);
+              log.error("Failed to parse /v1/state response");
             }
             resolve();
           });
           res.on("error", () => resolve());
         })
         .on("error", (err) => {
-          console.error(`${LOG_PREFIX} Error fetching /v1/state:`, err.message);
+          log.error({ err: err.message }, "Error fetching /v1/state");
           resolve();
         });
     });
@@ -538,7 +541,7 @@ export class CoreStateClient {
     const delay = this.reconnectDelay;
     this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, RECONNECT_MAX_MS);
 
-    console.log(`${LOG_PREFIX} Reconnecting in ${delay}ms...`);
+    log.info({ delayMs: delay }, "Reconnecting");
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.startStream();

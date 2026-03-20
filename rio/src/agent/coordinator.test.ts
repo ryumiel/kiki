@@ -3,6 +3,17 @@ import WebSocket from "ws";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
 import { AgentCoordinator, type CallabilityEntry } from "./coordinator";
 
+const mockLogger = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+  fatal: vi.fn(),
+}));
+vi.mock("../logging", () => ({
+  createLogger: () => mockLogger,
+}));
+
 vi.mock("ws", () => {
   const MockWebSocket = vi.fn();
   Object.defineProperties(MockWebSocket, {
@@ -248,14 +259,8 @@ describe("AgentCoordinator", () => {
   });
 
   describe("sendToolRequest with payload.input", () => {
-    let warnSpy: ReturnType<typeof vi.spyOn>;
-
     beforeEach(() => {
-      warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    });
-
-    afterEach(() => {
-      warnSpy.mockRestore();
+      mockLogger.warn.mockClear();
     });
 
     it("includes input='ics' when capability recipient class is Jester", async () => {
@@ -348,9 +353,12 @@ describe("AgentCoordinator", () => {
 
       expect(first).toBe("radio");
       expect(second).toBe("radio");
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0][0])).toContain(
-        "No capability metadata for intent",
+      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+      expect(mockLogger.warn.mock.calls[0][0]).toMatchObject({
+        intentId: "COMMS.TANKER_REQUEST_REFUEL",
+      });
+      expect(mockLogger.warn.mock.calls[0][1]).toContain(
+        "No capability metadata",
       );
     });
   });

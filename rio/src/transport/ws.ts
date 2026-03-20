@@ -7,7 +7,10 @@ import {
   type ToolRequest,
   type ToolResponse,
 } from "../contracts/index";
+import { createLogger } from "../logging";
 import { createToolSchemaValidator } from "../validation/tool-schema";
+
+const log = createLogger("rio:transport-ws");
 
 export type AgentEnvelope =
   | {
@@ -88,9 +91,7 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
       try {
         parsed = JSON.parse(data.toString());
       } catch {
-        console.warn(
-          "[AgentServer] Failed to parse incoming message, dropping",
-        );
+        log.warn("Failed to parse incoming message, dropping");
         return;
       }
       if (
@@ -133,9 +134,9 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
           };
 
           if (!validator.validateRequest(request)) {
-            console.warn(
+            log.warn(
+              { errors: validator.requestErrors() },
               "Tool request failed validation",
-              validator.requestErrors(),
             );
             return;
           }
@@ -163,9 +164,9 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
 
       if (isToolRequest(payload)) {
         if (!validator.validateRequest(payload.payload)) {
-          console.warn(
+          log.warn(
+            { errors: validator.requestErrors() },
             "Incoming tool request failed validation",
-            validator.requestErrors(),
           );
           return;
         }
@@ -179,9 +180,9 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
         };
 
         if (!validator.validateResponse(response)) {
-          console.warn(
+          log.warn(
+            { errors: validator.responseErrors() },
             "Tool response failed validation",
-            validator.responseErrors(),
           );
           return;
         }
@@ -197,18 +198,21 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
 
       if (isToolResponse(payload)) {
         if (!validator.validateResponse(payload.payload)) {
-          console.warn(
+          log.warn(
+            { errors: validator.responseErrors() },
             "Incoming tool response failed validation",
-            validator.responseErrors(),
           );
           return;
         }
 
         const status = payload.payload.executed ? "executed" : "blocked";
-        console.log(`Tool response received (${status})`, payload.payload);
+        log.info(
+          { status, payload: payload.payload },
+          "Tool response received",
+        );
       }
     });
   });
 
-  console.log(`Agent WS server listening on :${port}`);
+  log.info({ port }, "Agent WS server listening");
 };

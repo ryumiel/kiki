@@ -1,7 +1,10 @@
 import type { Intent } from "../contracts/index";
 import { loadIntentDefinitions } from "../data/intent-definitions";
+import { createLogger } from "../logging";
 import { extractSlots, type SlotValues } from "./slots";
 import { renderGoldLine } from "./templates";
+
+const log = createLogger("rio:intent");
 
 type IntentMatch = {
   intent: Intent;
@@ -29,7 +32,7 @@ export const recognizeIntent = (transcript: string): IntentMatch | null => {
   const slots = extractSlots(transcript, match);
   const missingSlots = match.slots.required.filter((slot) => !slots[slot]);
   if (missingSlots.length > 0) {
-    console.warn(`Missing required slots for ${match.id}`, missingSlots);
+    log.warn({ intent: match.id, missingSlots }, "Missing required slots");
   }
 
   return {
