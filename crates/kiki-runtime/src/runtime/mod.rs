@@ -573,6 +573,12 @@ impl CoreRuntime {
     }
 }
 
+/// Headless entrypoint used by kiki-tools (`kiki-runtime` standalone binary).
+///
+/// `data_dir: None` is intentional: the headless path has no writable data directory,
+/// so no IPC token file is written and IPC auth is disabled. There is therefore no
+/// token file to clean up on shutdown. The GUI path (RuntimeWiring) provides a
+/// data_dir and calls RuntimeWiring::shutdown() which removes the token file.
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     info!("Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
