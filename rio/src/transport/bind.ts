@@ -20,9 +20,12 @@ function isLoopback(host: string): boolean {
  * `CORE_BIND_ADDR` governs both the Rust Core (HTTP API, WS server) and
  * the Node rio servers (Agent WS, Audio WS) despite the "CORE" prefix.
  * This keeps all network listeners configurable from a single env var.
+ * Note: the Rust Core parses this value as a SocketAddr (IP literals only),
+ * so "localhost" is normalized to "127.0.0.1" here for cross-side consistency.
  */
 export function resolveBindHost(): string {
-  const host = process.env.CORE_BIND_ADDR?.trim() || "127.0.0.1";
+  const raw = process.env.CORE_BIND_ADDR?.trim() || "127.0.0.1";
+  const host = raw === "localhost" ? "127.0.0.1" : raw;
 
   if (!isLoopback(host)) {
     log.warn(

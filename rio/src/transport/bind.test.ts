@@ -63,10 +63,10 @@ describe("resolveBindHost", () => {
     expect(mockLogger.warn).not.toHaveBeenCalled();
   });
 
-  it('does not warn for "localhost"', async () => {
+  it('normalizes "localhost" to "127.0.0.1" and does not warn', async () => {
     process.env.CORE_BIND_ADDR = "localhost";
     const { resolveBindHost } = await import("./bind");
-    resolveBindHost();
+    expect(resolveBindHost()).toBe("127.0.0.1");
     expect(mockLogger.warn).not.toHaveBeenCalled();
   });
 
