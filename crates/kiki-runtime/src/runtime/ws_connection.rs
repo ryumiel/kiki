@@ -210,6 +210,10 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                                 authenticated = dispatch_ctx.authenticated;
                             }
                             InboundTextClassification::UnknownType { envelope_type } => {
+                                if !authenticated && expected_token.is_some() {
+                                    warn!("Disconnecting unauthenticated client: unknown envelope type '{}'", envelope_type);
+                                    break;
+                                }
                                 inbound_counters.unknown_envelope_count =
                                     inbound_counters.unknown_envelope_count.saturating_add(1);
                                 if should_log_count(inbound_counters.unknown_envelope_count) {
@@ -222,6 +226,10 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                             }
                             InboundTextClassification::InvalidJson
                             | InboundTextClassification::InvalidEnvelope => {
+                                if !authenticated && expected_token.is_some() {
+                                    warn!("Disconnecting unauthenticated client: invalid frame");
+                                    break;
+                                }
                                 log_invalid_inbound_text(&classification, &text);
                             }
                         }
