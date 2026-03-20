@@ -49,7 +49,7 @@ export interface LoggerOptions {
  */
 export function createLogger(module: string, options?: LoggerOptions): Logger {
   if (options?.fd != null && options.fd !== 1) {
-    const dest = pino.destination(options.fd);
+    const dest = pino.destination({ fd: options.fd, sync: true });
     const custom = pino(
       {
         level: resolveLevel(),

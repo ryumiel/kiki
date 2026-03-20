@@ -377,8 +377,11 @@ describe("audio-ws", () => {
     // fallback_audio is metadata only — onAudio should NOT be called
     expect(onAudioMock).not.toHaveBeenCalled();
 
-    // Verify log output
-    expect(mockLogger.info).toHaveBeenCalled();
+    // Verify structured log output for fallback path
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      { session: "test-session-42", class: "Tanker" },
+      "Vosk miss, routing to cloud STT",
+    );
   });
 
   it("binary frame after fallback_audio reaches onAudio with is_fallback channel", async () => {
