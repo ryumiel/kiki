@@ -39,8 +39,8 @@ export function loadIpcToken(): string | null {
           return token;
         }
       }
-    } catch {
-      log.warn({ tokenPath }, "Failed to read IPC token file");
+    } catch (err) {
+      log.warn({ tokenPath, err }, "Failed to read IPC token file");
     }
   }
 

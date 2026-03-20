@@ -129,8 +129,8 @@ export const startAudioServer = (options: AudioServerOptions): void => {
           `http://${req.headers.host ?? "localhost"}`,
         );
         provided = url.searchParams.get("token") ?? "";
-      } catch {
-        log.warn("Audio WS auth failed: malformed URL");
+      } catch (err) {
+        log.warn({ err }, "Audio WS auth failed: malformed URL");
         socket.close(1008, "Unauthorized");
         return;
       }

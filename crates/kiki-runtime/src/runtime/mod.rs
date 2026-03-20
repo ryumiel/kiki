@@ -371,7 +371,11 @@ impl CoreRuntime {
 
         if ipc_token.is_none() {
             if let Ok(bind_addr) = std::env::var("CORE_BIND_ADDR") {
-                if bind_addr != "127.0.0.1" && bind_addr != "localhost" && bind_addr != "::1" {
+                let is_loopback = bind_addr
+                    .parse::<std::net::IpAddr>()
+                    .map(|ip| ip.is_loopback())
+                    .unwrap_or(bind_addr == "localhost");
+                if !is_loopback {
                     warn!(
                         "IPC auth is disabled but CORE_BIND_ADDR={} — server is network-accessible without authentication",
                         bind_addr

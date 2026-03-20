@@ -59,7 +59,26 @@ impl AgentAudioSender {
         context: FallbackContext,
     ) -> Result<(), RuntimeError> {
         let connect_url = match &self.token {
-            Some(token) => format!("{}?token={}", self.agent_url, token),
+            Some(token) => {
+                // Percent-encode non-unreserved characters (RFC 3986 §2.3)
+                let encoded: String = token
+                    .as_ref()
+                    .bytes()
+                    .map(|b| {
+                        if b.is_ascii_alphanumeric()
+                            || b == b'-'
+                            || b == b'_'
+                            || b == b'.'
+                            || b == b'~'
+                        {
+                            format!("{}", b as char)
+                        } else {
+                            format!("%{:02X}", b)
+                        }
+                    })
+                    .collect();
+                format!("{}?token={}", self.agent_url, encoded)
+            }
             None => self.agent_url.clone(),
         };
         let base_url = self.agent_url.clone();
