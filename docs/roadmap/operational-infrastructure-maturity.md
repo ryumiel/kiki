@@ -27,9 +27,9 @@ files and has no `tracing_subscriber` initialization, so structured log output i
 practice. On the TypeScript side, the Agent Service uses raw `console.*` calls with ad-hoc bracket
 prefixes rather than a structured logging library.
 
-Network binding posture is inconsistent. The Rust Core correctly defaults to `127.0.0.1`, but the
-Node WebSocket servers bind to `0.0.0.0`, and no IPC endpoint currently requires authentication.
-There is also no warning when `CORE_BIND_ADDR` is configured to a non-loopback address.
+Network binding posture is now consistent: the Rust Core and both Node WebSocket servers (Agent WS,
+Audio WS) default to `127.0.0.1` via `CORE_BIND_ADDR`, and configuring a non-loopback address
+produces a visible log warning on both sides. No IPC endpoint currently requires authentication.
 
 The `/health` endpoint reports only status and version. It does not reflect subsystem liveness such
 as DCS-BIOS connectivity, speech engine state, or agent process health. Runtime metrics exposed

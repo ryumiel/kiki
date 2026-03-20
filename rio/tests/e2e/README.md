@@ -220,7 +220,7 @@ describe.skipIf(!process.env.XAI_API_KEY)("xAI Intent Recognition", () => {
 |----------|----------|---------|
 | `XAI_API_KEY` | Mode 2 only | xAI Grok Realtime API authentication |
 | `CORE_WS_URL` | Optional | Override Core WebSocket URL (default: `ws://127.0.0.1:7200`) |
-| `CORE_BIND_ADDR` | Optional | Override Core bind address (default: `127.0.0.1`). Set to `0.0.0.0` for WSL ↔ Windows cross-network access. |
+| `CORE_BIND_ADDR` | Optional | Override bind address for the Rust Core and rio WebSocket servers (Agent WS, Audio WS). Default: `127.0.0.1`. Set to `0.0.0.0` for WSL ↔ Windows cross-network access. |
 
 All variables are loaded automatically from the repo-root `.env` file via the vitest setup (`tests/setup.ts`).
 

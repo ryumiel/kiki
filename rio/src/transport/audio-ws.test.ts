@@ -16,13 +16,17 @@ vi.mock("../logging", () => ({
   createLogger: () => mockLogger,
 }));
 
+vi.mock("./bind", () => ({
+  resolveBindHost: () => "127.0.0.1",
+}));
+
 type ConnectionHandler = (socket: {
   on: (event: string, handler: (data: Buffer | string) => void) => void;
 }) => void;
 
 const mockState: {
   connectionHandler: ConnectionHandler | null;
-  serverOptions: { port: number } | null;
+  serverOptions: { host?: string; port: number } | null;
 } = {
   connectionHandler: null,
   serverOptions: null,
@@ -35,7 +39,7 @@ vi.mock("ws", () => {
 
   function MockWebSocketServer(
     this: MockWebSocketServerInstance,
-    options: { port: number },
+    options: { host?: string; port: number },
   ) {
     mockState.serverOptions = options;
     this.on = (event: string, handler: ConnectionHandler): void => {
@@ -61,7 +65,7 @@ describe("audio-ws", () => {
 
     startAudioServer({ port: 8080 });
 
-    expect(mockState.serverOptions).toEqual({ port: 8080 });
+    expect(mockState.serverOptions).toEqual({ host: "127.0.0.1", port: 8080 });
     expect(mockState.connectionHandler).toBeTypeOf("function");
   });
 

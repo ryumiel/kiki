@@ -19,6 +19,10 @@ vi.mock("../logging", () => ({
   createLogger: () => mockLogger,
 }));
 
+vi.mock("./bind", () => ({
+  resolveBindHost: () => "127.0.0.1",
+}));
+
 type AgentEnvelope =
   | { type: "handshake"; version: string; role: "agent" | "core" }
   | { type: "tool_request"; payload: ToolRequest }
