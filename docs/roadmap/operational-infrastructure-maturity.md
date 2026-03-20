@@ -20,16 +20,15 @@ operational posture of a running Kiki instance remains too opaque to validate or
 
 ## Current Status
 
-Logging coverage in the Rust codebase is uneven: the majority of diagnostic output still uses
-`println!` and `eprintln!` rather than `log::*` or `tracing`, and the `init_logging()` setup
-currently strips timestamps and log levels from output. The `tracing` crate appears in only two
-files and has no `tracing_subscriber` initialization, so structured log output is not available in
-practice. On the TypeScript side, the Agent Service uses raw `console.*` calls with ad-hoc bracket
-prefixes rather than a structured logging library.
+Logging has improved: `init_logging()` now includes timestamps, levels, and module paths in output.
+The Agent Service (rio/) uses structured pino logging throughout. However, the majority of Rust
+diagnostic output still uses `println!` and `eprintln!` rather than `log::*` or `tracing`. The
+`tracing` crate appears in only two files and has no `tracing_subscriber` initialization, so
+structured trace output is not available in practice.
 
-Network binding posture is inconsistent. The Rust Core correctly defaults to `127.0.0.1`, but the
-Node WebSocket servers bind to `0.0.0.0`, and no IPC endpoint currently requires authentication.
-There is also no warning when `CORE_BIND_ADDR` is configured to a non-loopback address.
+Network binding posture is now consistent: the Rust Core and both Node WebSocket servers (Agent WS,
+Audio WS) default to `127.0.0.1` via `CORE_BIND_ADDR`, and configuring a non-loopback address
+produces a visible log warning on both sides. No IPC endpoint currently requires authentication.
 
 The `/health` endpoint reports only status and version. It does not reflect subsystem liveness such
 as DCS-BIOS connectivity, speech engine state, or agent process health. Runtime metrics exposed

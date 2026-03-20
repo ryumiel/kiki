@@ -9,6 +9,7 @@ import {
 } from "../contracts/index";
 import { createLogger } from "../logging";
 import { createToolSchemaValidator } from "../validation/tool-schema";
+import { resolveBindHost } from "./bind";
 
 const log = createLogger("rio:transport-ws");
 
@@ -74,7 +75,8 @@ const isToolResponse = (
   message.type === "tool_response";
 
 export const startAgentServer = ({ port }: AgentServerOptions): void => {
-  const server = new WebSocketServer({ port });
+  const host = resolveBindHost();
+  const server = new WebSocketServer({ host, port });
   const validator = createToolSchemaValidator();
 
   server.on("connection", (socket) => {
@@ -214,5 +216,5 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
     });
   });
 
-  log.info({ port }, "Agent WS server listening");
+  log.info({ host, port }, "Agent WS server listening");
 };

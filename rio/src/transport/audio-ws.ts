@@ -1,6 +1,7 @@
 import { WebSocketServer } from "ws";
 import { createLogger } from "../logging";
 import { decodeBinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE } from "./binary-audio";
+import { resolveBindHost } from "./bind";
 
 const log = createLogger("rio:transport-audio");
 
@@ -110,7 +111,8 @@ let currentPttStartMs: number | null = null;
 
 export const startAudioServer = (options: AudioServerOptions): void => {
   const { port } = options;
-  const server = new WebSocketServer({ port });
+  const host = resolveBindHost();
+  const server = new WebSocketServer({ host, port });
 
   server.on("connection", (socket) => {
     let currentChannel: PttChannelContext | null = null;
@@ -150,7 +152,7 @@ export const startAudioServer = (options: AudioServerOptions): void => {
     });
   });
 
-  log.info({ port }, "Audio WS server listening");
+  log.info({ host, port }, "Audio WS server listening");
 };
 
 function isJsonBuffer(buf: Buffer): boolean {
