@@ -82,15 +82,16 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
 
       # Self-hosted runner keeps target/ across runs for fast incremental builds.
-      # Guard against unbounded growth by cleaning when it exceeds 3 GB.
+      # Guard against unbounded growth by cleaning when it exceeds 10 GB.
+      # Baseline after a clean build is ~6.6 GB (clippy 1.2 GB + dev 5.5 GB).
       - name: Prune target if oversized
         shell: pwsh
         run: |
           $targetMB = (Get-ChildItem -Path target -Recurse -ErrorAction SilentlyContinue |
                        Measure-Object -Property Length -Sum).Sum / 1MB
           Write-Host "target/ size: $([math]::Round($targetMB))MB"
-          if ($targetMB -gt 3072) {
-            Write-Host "Exceeds 3GB threshold, running cargo clean"
+          if ($targetMB -gt 10240) {
+            Write-Host "Exceeds 10GB threshold, running cargo clean"
             cargo clean
           }
 
