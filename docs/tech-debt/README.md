@@ -23,6 +23,7 @@ This directory tracks structural debt that should survive individual tasks or PR
 | [Manual contract code generation](manual-contract-generation.md) | Accepted debt | `scripts/generate-contracts.js`, `rio/`, `kiki-core` | Dual-language contract code generation must be run manually; stale generated code is possible. |
 | [Rio bare catch blocks](rio-bare-catch-blocks.md) | Accepted debt | `rio/src/` (4 files, 5 sites) | Bare `catch {}` blocks discard error details; exceptions are logged without message or stack trace. |
 | [IPC token file permissions race](ipc-token-file-permissions-race.md) | Accepted debt | `kiki-core` | Token file is briefly world-readable between write and chmod on Unix; atomic restricted-mode creation needs platform-specific APIs. |
+| [WS handshake role enforcement](ws-handshake-role-enforcement.md) | Accepted debt | `kiki-runtime` | Core WS accepts any `role` value in handshake; no validation against an allowed-role set. |
 
 ## Update Rules
 
