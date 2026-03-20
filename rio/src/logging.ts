@@ -17,8 +17,19 @@ export interface Logger {
   fatal(msg: string): void;
 }
 
+const VALID_LEVELS = new Set([
+  "fatal",
+  "error",
+  "warn",
+  "info",
+  "debug",
+  "trace",
+  "silent",
+]);
+
 function resolveLevel(): string {
-  if (process.env.LOG_LEVEL) return process.env.LOG_LEVEL;
+  const raw = process.env.LOG_LEVEL?.trim().toLowerCase();
+  if (raw && VALID_LEVELS.has(raw)) return raw;
   const debug = process.env.KIKI_DEBUG;
   if (debug && debug !== "0" && debug.toLowerCase() !== "false") return "debug";
   return "info";
