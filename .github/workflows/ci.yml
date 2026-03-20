@@ -65,6 +65,11 @@ jobs:
           fetch-depth: 0
           clean: false          # keep target/ between runs on self-hosted runner
 
+      # Remove stale untracked files from previous runs, but preserve target/.
+      - name: Clean workspace except target
+        shell: pwsh
+        run: git clean -ffdx -e target
+
       # dtolnay/rust-toolchain uses shell: bash internally.
       # Use Git\bin (not Git\usr\bin) to avoid GNU link shadowing MSVC link.exe.
       - name: Add Git bash to PATH
@@ -160,7 +165,7 @@ jobs:
         shell: pwsh
         run: |
           Get-ChildItem -Path target -Recurse -Filter *.pdb -ErrorAction SilentlyContinue |
-            Remove-Item -Force
+            Remove-Item -Force -ErrorAction SilentlyContinue
 
       - name: Save LFS cache
         if: github.ref == 'refs/heads/main' && steps.lfs.outputs.cache-hit != 'true'
