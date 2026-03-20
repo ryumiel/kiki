@@ -63,6 +63,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          clean: false          # keep target/ between runs on self-hosted runner
 
       # dtolnay/rust-toolchain uses shell: bash internally.
       # Use Git\bin (not Git\usr\bin) to avoid GNU link shadowing MSVC link.exe.
@@ -80,27 +81,18 @@ jobs:
 
       - uses: ilammy/msvc-dev-cmd@v1
 
-      - id: rust-version
-        name: Resolve Rust version
+      # Self-hosted runner keeps target/ across runs for fast incremental builds.
+      # Guard against unbounded growth by cleaning when it exceeds 3 GB.
+      - name: Prune target if oversized
+        shell: pwsh
         run: |
-          $rustc = rustc -Vv
-          $release = (($rustc | Select-String '^release:').ToString().Split(':', 2)[1]).Trim()
-          $commit = (($rustc | Select-String '^commit-hash:').ToString().Split(':', 2)[1]).Trim()
-          $hostTriple = (($rustc | Select-String '^host:').ToString().Split(':', 2)[1]).Trim()
-          "cache-key=$release-$commit-$hostTriple" >> $env:GITHUB_OUTPUT
-
-      - id: rust-target-cache
-        name: Restore Rust target cache
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            ~\.cargo\registry\index
-            ~\.cargo\registry\src
-            ~\.cargo\git
-            target
-          key: ${{ runner.os }}-rust-target-v6-main-${{ steps.rust-version.outputs.cache-key }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}-${{ hashFiles('**/rust-toolchain.toml', '**/rust-toolchain', '.cargo/config.toml', '.cargo/config') }}
-          restore-keys: |
-            ${{ runner.os }}-rust-target-v6-main-
+          $targetMB = (Get-ChildItem -Path target -Recurse -ErrorAction SilentlyContinue |
+                       Measure-Object -Property Length -Sum).Sum / 1MB
+          Write-Host "target/ size: $([math]::Round($targetMB))MB"
+          if ($targetMB -gt 3072) {
+            Write-Host "Exceeds 3GB threshold, running cargo clean"
+            cargo clean
+          }
 
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.22.1 --locked
@@ -163,27 +155,11 @@ jobs:
         if: always() && steps.smoke.outcome == 'failure' && steps.smoke-retry.outcome == 'failure'
         run: exit 1
 
-      - name: Strip debug symbols and downloaded crates before cache save
-        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
+      - name: Remove stale debug symbols
         shell: pwsh
         run: |
-          # Remove .pdb debug symbols (~400 MB)
           Get-ChildItem -Path target -Recurse -Filter *.pdb -ErrorAction SilentlyContinue |
             Remove-Item -Force
-          # Safety net: remove .crate tarballs even if save paths change later
-          $cacheDir = Join-Path $env:USERPROFILE '.cargo' 'registry' 'cache'
-          if (Test-Path $cacheDir) { Remove-Item -Recurse -Force $cacheDir }
-
-      - name: Save Rust target cache
-        if: github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~\.cargo\registry\index
-            ~\.cargo\registry\src
-            ~\.cargo\git
-            target
-          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
 
       - name: Save LFS cache
         if: github.ref == 'refs/heads/main' && steps.lfs.outputs.cache-hit != 'true'
