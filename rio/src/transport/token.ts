@@ -10,6 +10,16 @@ const ENV_VAR = "KIKI_IPC_TOKEN";
 /**
  * Load the IPC auth token from env var or token file.
  * Returns null if no token is available.
+ *
+ * Resolution order:
+ * 1. KIKI_IPC_TOKEN env var (takes precedence, used in tests and manual setups)
+ * 2. $KIKI_DATA_DIR/ipc-token file (written by Core at startup in the GUI path)
+ *
+ * Note: file-based loading requires KIKI_DATA_DIR to be set. In the normal GUI
+ * startup path, kiki-desktop sets this env var before launching rio. In
+ * unconfigured/dev setups where neither source is available, null is returned
+ * and rio connects without auth (which matches Core's behaviour when data_dir
+ * is also absent).
  */
 export function loadIpcToken(): string | null {
   const envToken = process.env[ENV_VAR]?.trim();
