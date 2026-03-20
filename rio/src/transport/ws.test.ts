@@ -414,6 +414,26 @@ vi.mock("ws", () => {
   return { WebSocketServer: MockWebSocketServer };
 });
 
+describe("Agent WS server startup", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockServerState.connectionHandler = null;
+    mockServerState.serverOptions = null;
+    vi.resetModules();
+  });
+
+  it("starts server with loopback host and provided port", async () => {
+    const { startAgentServer } = await import("./ws");
+
+    startAgentServer({ port: 7201 });
+
+    expect(mockServerState.serverOptions).toEqual({
+      host: "127.0.0.1",
+      port: 7201,
+    });
+  });
+});
+
 describe("Agent WS handler malformed messages", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -433,17 +453,6 @@ describe("Agent WS handler malformed messages", () => {
     };
     return { socket, messageHandlers };
   }
-
-  it("starts server with loopback host and provided port", async () => {
-    const { startAgentServer } = await import("./ws");
-
-    startAgentServer({ port: 7201 });
-
-    expect(mockServerState.serverOptions).toEqual({
-      host: "127.0.0.1",
-      port: 7201,
-    });
-  });
 
   it("drops non-JSON messages without crashing", async () => {
     const { startAgentServer } = await import("./ws");

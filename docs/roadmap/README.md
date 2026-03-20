@@ -73,8 +73,8 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   production grade across both Rust and TypeScript sides so the system can be operated and diagnosed
   under real conditions.
 - **Roadmap doc:** [operational-infrastructure-maturity.md](operational-infrastructure-maturity.md)
-- **Quantified gaps:** ~208 `println!`/`eprintln!` in non-tools Rust code, `init_logging()`
-  strips timestamps and log levels, `/health` reports only status and version.
+- **Quantified gaps:** ~208 `println!`/`eprintln!` in non-tools Rust code, `/health` reports
+  only status and version.
 - **Primary references:** [../arch/overview.md](../arch/overview.md),
   [../ipc/core-agent.md](../ipc/core-agent.md), and
   [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md).
