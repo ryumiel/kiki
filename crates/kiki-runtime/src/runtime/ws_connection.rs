@@ -30,6 +30,7 @@ pub(super) struct WsConnectionDeps {
     pub(super) transcript_tx: broadcast::Sender<TranscriptEvent>,
     pub(super) agent_status_tx: broadcast::Sender<String>,
     pub(super) agent_connected: Arc<AtomicBool>,
+    pub(super) expected_token: Option<Arc<str>>,
 }
 
 fn log_invalid_inbound_text(classification: &InboundTextClassification, text: &str) {
@@ -104,6 +105,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
         transcript_tx,
         agent_status_tx,
         agent_connected,
+        expected_token,
     } = deps;
 
     let ws_stream = match tokio_tungstenite::accept_async(stream).await {
@@ -120,6 +122,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
         version: CONTRACT_VERSION.to_string(),
         role: "core".to_string(),
         capability_stream_v1: Some(capability_stream_enabled()),
+        auth_token: None, // Server MUST NOT include auth_token (client-to-server only)
     };
     let handshake_json = serde_json::to_string(&handshake).unwrap();
     if write.send(Message::Text(handshake_json)).await.is_err() {
@@ -193,6 +196,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                                     agent_connected: &agent_connected,
                                     capability_peer_supported: &capability_peer_supported,
                                     counters: &mut inbound_counters,
+                                    expected_token: &expected_token,
                                 };
 
                                 if handle_inbound_envelope(&mut dispatch_ctx, envelope).await
@@ -302,6 +306,7 @@ mod tests {
                     transcript_tx,
                     agent_status_tx,
                     agent_connected,
+                    expected_token: None,
                 },
             )
             .await;
@@ -326,6 +331,7 @@ mod tests {
             version: CONTRACT_VERSION.to_string(),
             role: "agent".to_string(),
             capability_stream_v1: Some(true),
+            auth_token: None,
         };
 
         let handshake_json = serde_json::to_string(&handshake).unwrap();

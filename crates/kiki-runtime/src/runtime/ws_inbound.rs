@@ -61,6 +61,7 @@ pub(super) struct InboundDispatchCtx<'a> {
     pub(super) agent_connected: &'a Arc<AtomicBool>,
     pub(super) capability_peer_supported: &'a Arc<AtomicBool>,
     pub(super) counters: &'a mut InboundCounters,
+    pub(super) expected_token: &'a Option<Arc<str>>,
 }
 
 pub(super) fn is_inbound_text_oversized(text_len: usize) -> bool {
@@ -124,11 +125,21 @@ pub(super) async fn handle_inbound_envelope(
             version,
             role,
             capability_stream_v1,
+            auth_token,
         } => {
             if version != CONTRACT_VERSION {
                 warn!("Version mismatch: {} vs {}", version, CONTRACT_VERSION);
                 ctx.agent_connected.store(false, Ordering::SeqCst);
                 return DispatchOutcome::Disconnect;
+            }
+
+            if let Some(expected) = ctx.expected_token.as_ref() {
+                let provided = auth_token.as_deref().unwrap_or("");
+                if !kiki_core::ipc_token::verify_token(expected, provided) {
+                    warn!("IPC auth failed: invalid token from {}", role);
+                    return DispatchOutcome::Disconnect;
+                }
+                debug!("IPC auth succeeded for {}", role);
             }
 
             info!("Client handshake: role={}", role);
@@ -372,6 +383,7 @@ mod tests {
                 version,
                 role,
                 capability_stream_v1,
+                ..
             }) => {
                 assert_eq!(version, CONTRACT_VERSION);
                 assert_eq!(role, "agent");
@@ -444,6 +456,7 @@ mod tests {
                 version: CONTRACT_VERSION.to_string(),
                 role: "agent".to_string(),
                 capability_stream_v1: Some(true),
+                auth_token: None,
             },
             AgentEnvelope::ToolRequest {
                 payload: tool_request,
@@ -527,6 +540,7 @@ mod tests {
             agent_connected: &agent_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
+            expected_token: &None,
         };
 
         let outcome = handle_inbound_envelope(
@@ -535,6 +549,7 @@ mod tests {
                 version: "999.0.0".to_string(),
                 role: "agent".to_string(),
                 capability_stream_v1: Some(true),
+                auth_token: None,
             },
         )
         .await;
@@ -564,6 +579,7 @@ mod tests {
             agent_connected: &agent_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
+            expected_token: &None,
         };
 
         let outcome = handle_inbound_envelope(
@@ -603,6 +619,7 @@ mod tests {
             agent_connected: &agent_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
+            expected_token: &None,
         };
 
         let outcome = handle_inbound_envelope(
@@ -643,6 +660,7 @@ mod tests {
             agent_connected: &agent_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
+            expected_token: &None,
         };
 
         let outcome = handle_inbound_envelope(
@@ -692,6 +710,7 @@ mod tests {
             agent_connected: &agent_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
+            expected_token: &None,
         };
 
         let _ = handle_inbound_envelope(

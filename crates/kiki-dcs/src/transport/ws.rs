@@ -24,6 +24,8 @@ pub enum AgentEnvelope {
         role: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capability_stream_v1: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auth_token: Option<String>,
     },
     ToolRequest {
         payload: ToolRequest,
@@ -165,6 +167,7 @@ impl AgentClient {
                 version,
                 role,
                 capability_stream_v1: _,
+                auth_token: _,
             } => {
                 if version != CONTRACT_VERSION {
                     return Err(DcsError::HandshakeVersionMismatch);
@@ -184,6 +187,7 @@ impl AgentClient {
             version: CONTRACT_VERSION.to_string(),
             role: "core".to_string(),
             capability_stream_v1: Some(false),
+            auth_token: None,
         };
         write_envelope(&mut socket, &handshake)?;
 

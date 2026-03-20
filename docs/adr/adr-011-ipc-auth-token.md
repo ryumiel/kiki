@@ -1,0 +1,57 @@
+# ADR-011: IPC Auth Token
+
+## Status
+Accepted
+
+## Context
+Kiki's IPC surface spans four servers across two runtimes (Rust Core on ports
+7200/7201, Node rio on ports 7210/8080) with no authentication. All listeners
+default to loopback binding, which provides network isolation. However, when
+`CORE_BIND_ADDR` is set to a non-loopback address (a supported configuration),
+every endpoint is exposed unauthenticated to the LAN. Even on loopback, any
+local process can connect without proving it belongs to the Kiki session.
+
+The Operational Infrastructure Maturity roadmap requires a startup-generated
+auth token for IPC endpoints as the final exit criterion.
+
+## Decision
+The Core generates a 32-byte cryptographically random token at startup using
+`rand::thread_rng()` (backed by `OsRng`). The token is:
+
+- Written to `<data_dir>/ipc-token` for file-based distribution
+- Overridable via `KIKI_IPC_TOKEN` env var for testing and manual operation
+- Passed to all server tasks as `Option<Arc<str>>` (None = auth disabled)
+
+**HTTP endpoints** (port 7201) require `Authorization: Bearer <token>` on all
+`/v1/*` routes. `/health` is exempt (readiness probe). Unauthorized requests
+receive a 401 JSON error with code `AUTH_REQUIRED`.
+
+**WebSocket endpoints** (ports 7200, 7210) validate `auth_token` in the existing
+`AgentEnvelope::Handshake` message (additive optional field, client-to-server
+only). The server handshake does not include the token. Invalid tokens cause a
+WS close with code 4401.
+
+**Audio WebSocket** (port 8080) accepts the token as a `?token=<value>` query
+parameter on WS upgrade.
+
+Token comparison uses `subtle::ConstantTimeEq` to prevent timing side-channels.
+
+### Drivers
+1. Startup sequence must not change (Core first, then rio, then desktop)
+2. Test infrastructure must remain simple (auth is injectable/optional)
+3. Wire format changes must be additive (backward-compatible handshake)
+
+## Consequences
+- New file artifact (`ipc-token`) that must be cleaned up on shutdown
+- All IPC consumers updated to include the token
+- Tests that create servers directly pass `None` for the token (no auth check)
+- On Windows, token file relies on NTFS user isolation rather than explicit ACLs;
+  for LAN-exposed deployments, TLS should be evaluated separately
+- Future token rotation would require a new mechanism (out of scope)
+
+## Alternatives considered
+- **Pull-based token endpoint**: Rejected because an unauthenticated endpoint
+  defeats the purpose when `CORE_BIND_ADDR` is non-loopback
+- **Nonce challenge protocol**: Rejected as disproportionate complexity for the
+  local-machine defense-in-depth threat model
+- **mTLS**: Out of scope; separate concern with higher infrastructure cost

@@ -332,6 +332,7 @@ See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for z
 - **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). Notable new contracts include [Unified State](../../contracts/unified-state.schema.json), [Stream Frame](../../contracts/stream-frame.schema.json), [Transcripts Response](../../contracts/transcripts-response.schema.json), and [Briefing Response](../../contracts/briefing-response.schema.json). **Do not restate schema fields here.**
 - **VAICOM Adapter**: Module entry and local ownership docs are in [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
 - **Agent Service Boundary**: See [agent-service-boundary.md](agent-service-boundary.md) for the contract between Core and Agent Service (rio).
+- **IPC Authentication**: All IPC endpoints require a startup-generated auth token except `/health`. See [IPC Authentication](../ipc/core-agent.md#ipc-authentication) and [ADR-011](../adr/adr-011-ipc-auth-token.md). Override with `KIKI_IPC_TOKEN` env var.
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
 - **Audio WebSocket Port**: The desktop app streams audio to the Agent Service on port `8080`.
 

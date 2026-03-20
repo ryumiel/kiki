@@ -103,6 +103,7 @@ pub struct CoreRuntime {
 pub struct CoreRuntimeConfig {
     pub vaicom_mode: bool,
     pub session_dir: Option<std::path::PathBuf>,
+    pub data_dir: Option<std::path::PathBuf>,
 }
 
 impl CoreRuntime {
@@ -338,6 +339,15 @@ impl CoreRuntime {
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> RuntimeHandles {
+        // Generate IPC auth token before spawning any server tasks
+        let ipc_token = kiki_core::ipc_token::resolve_token();
+        if let Some(data_dir) = &config.data_dir {
+            if let Err(e) = kiki_core::ipc_token::write_token_file(&ipc_token, data_dir) {
+                warn!("Failed to write IPC token file: {}", e);
+            }
+        }
+        let ipc_token: Option<Arc<str>> = Some(Arc::from(ipc_token.as_str()));
+
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let (radio_message_tx, mut radio_message_rx) = mpsc::channel::<RadioMessage>(32);
         let (overlay_tx, _) = broadcast::channel::<OverlayPayload>(64);
@@ -474,6 +484,7 @@ impl CoreRuntime {
             ws_transcript_tx,
             ws_agent_status_tx,
             ws_agent_connected,
+            ipc_token.clone(),
         )));
 
         let http_runtime: Arc<RwLock<dyn ApiRuntime>> = runtime.clone();
@@ -487,6 +498,7 @@ impl CoreRuntime {
             http_stream,
             http_agent_connected,
             http_shutdown,
+            ipc_token.clone(),
         )));
 
         let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
@@ -537,6 +549,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         CoreRuntimeConfig {
             vaicom_mode: true,
             session_dir: None,
+            data_dir: None,
         },
         shutdown_rx,
     )

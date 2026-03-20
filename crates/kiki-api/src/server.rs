@@ -9,6 +9,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
     http::{HeaderMap, StatusCode},
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -28,6 +29,7 @@ use kiki_core::context::FlightPhase;
 use kiki_core::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
 use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_core::intents::catalog::RecipientClass;
+use kiki_core::ipc_token::verify_token;
 
 const HTTP_SERVER_PORT: u16 = 7201;
 
@@ -40,6 +42,7 @@ struct HttpServerState {
     stream_broadcaster: Arc<StreamBroadcaster>,
     agent_connected: Arc<AtomicBool>,
     started_at: Arc<Instant>,
+    token: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,6 +131,7 @@ pub async fn run_http_server(
     stream_broadcaster: Arc<StreamBroadcaster>,
     agent_connected: Arc<AtomicBool>,
     mut shutdown: broadcast::Receiver<()>,
+    token: Option<Arc<str>>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
     let addr: SocketAddr = format!("{}:{}", bind_host, HTTP_SERVER_PORT)
@@ -155,10 +159,12 @@ pub async fn run_http_server(
         stream_broadcaster,
         agent_connected,
         started_at: Arc::new(Instant::now()),
+        token,
     };
 
-    let app = Router::new()
-        .route("/health", get(health_handler))
+    let public = Router::new().route("/health", get(health_handler));
+
+    let authed = Router::new()
         .route("/v1/state", get(state_handler))
         .route("/v1/stream", get(stream_handler))
         .route("/v1/subscriptions", post(subscriptions_handler))
@@ -166,8 +172,18 @@ pub async fn run_http_server(
         .route("/v1/capabilities", get(capabilities_handler))
         .route("/v1/transcripts", get(transcripts_handler))
         .route("/v1/briefing", get(briefing_handler))
-        .route("/v1/debug/metrics", get(debug_metrics_handler))
-        .with_state(state);
+        .route("/v1/debug/metrics", get(debug_metrics_handler));
+
+    let authed = if state.token.is_some() {
+        authed.layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ))
+    } else {
+        authed
+    };
+
+    let app = public.merge(authed).with_state(state);
     info!("Server listening on http://{}", addr);
 
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -185,6 +201,38 @@ async fn health_handler() -> Json<Value> {
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION")
     }))
+}
+
+async fn auth_middleware(
+    State(state): State<HttpServerState>,
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> Response {
+    let provided = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+
+    let authorized = match (&state.token, provided) {
+        (Some(expected), Some(provided)) => verify_token(expected, provided),
+        _ => false,
+    };
+
+    if authorized {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": {
+                    "code": "AUTH_REQUIRED",
+                    "message": "Valid Authorization: Bearer <token> header required"
+                }
+            })),
+        )
+            .into_response()
+    }
 }
 
 async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {

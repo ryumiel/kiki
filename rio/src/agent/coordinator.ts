@@ -13,6 +13,7 @@ import {
   encodeBinaryAudioFrame,
   MSG_TYPE_AUDIO_DATA,
 } from "../transport/binary-audio";
+import { reloadIpcToken } from "../transport/token";
 
 const log = createLogger("rio:coordinator");
 
@@ -50,9 +51,14 @@ export class AgentCoordinator {
   private capabilityStale = true;
   private capabilityStreamEnabled: boolean;
   private unknownInputFallbackWarned: Set<string> = new Set();
+  private token: string | null;
 
-  constructor(coreUrl: string = "ws://127.0.0.1:7200") {
+  constructor(
+    coreUrl: string = "ws://127.0.0.1:7200",
+    options?: { token?: string | null },
+  ) {
     this.coreUrl = coreUrl;
+    this.token = options?.token ?? null;
     const flag = process.env.AGENT_ENABLE_CAPABILITY_STREAM;
     this.capabilityStreamEnabled =
       !!flag && ["1", "true", "yes", "on"].includes(flag.toLowerCase());
@@ -87,14 +93,16 @@ export class AgentCoordinator {
 
   private sendHandshake(): void {
     if (this.coreSocket?.readyState === WebSocket.OPEN) {
-      this.coreSocket.send(
-        JSON.stringify({
-          type: "handshake",
-          version: CONTRACT_VERSION,
-          role: "agent",
-          capability_stream_v1: this.capabilityStreamEnabled,
-        }),
-      );
+      const msg: Record<string, unknown> = {
+        type: "handshake",
+        version: CONTRACT_VERSION,
+        role: "agent",
+        capability_stream_v1: this.capabilityStreamEnabled,
+      };
+      if (this.token) {
+        msg.auth_token = this.token;
+      }
+      this.coreSocket.send(JSON.stringify(msg));
 
       if (this.capabilityStreamEnabled) {
         this.requestCapabilitySnapshot("session_start");
@@ -112,6 +120,8 @@ export class AgentCoordinator {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       log.info("Attempting reconnect to core...");
+      // Re-read token in case it was written after initial startup
+      this.token = reloadIpcToken();
       this.connectToCore()
         .then(() => {
           this.reconnectDelay = 3000;

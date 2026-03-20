@@ -11,6 +11,7 @@ use kiki_core::contracts::OverlayPayload;
 use super::ws_connection::{handle_agent_connection, WsConnectionDeps};
 use super::{ws_server_port, CoreRuntime, TranscriptEvent};
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
@@ -19,6 +20,7 @@ pub async fn run_ws_server(
     transcript_tx: broadcast::Sender<TranscriptEvent>,
     agent_status_tx: broadcast::Sender<String>,
     agent_connected: Arc<AtomicBool>,
+    expected_token: Option<Arc<str>>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
     let addr: SocketAddr = format!("{}:{}", bind_host, ws_server_port())
@@ -56,6 +58,7 @@ pub async fn run_ws_server(
                             transcript_tx: transcript_tx.clone(),
                             agent_status_tx: agent_status_tx.clone(),
                             agent_connected: agent_connected.clone(),
+                            expected_token: expected_token.clone(),
                         }));
                     }
                     Err(e) => {

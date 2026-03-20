@@ -13,6 +13,7 @@ pub struct CoreClient {
     agent: ureq::Agent,
     host: String,
     port: u16,
+    token: Option<String>,
 }
 
 impl CoreClient {
@@ -26,7 +27,15 @@ impl CoreClient {
             agent,
             host: host.to_string(),
             port,
+            token: None,
         }
+    }
+
+    /// Set the IPC auth token for authenticated requests.
+    #[allow(dead_code)]
+    pub fn with_token(mut self, token: Option<String>) -> Self {
+        self.token = token;
+        self
     }
 
     /// Base URL for the Core HTTP server.
@@ -37,9 +46,11 @@ impl CoreClient {
     /// GET a JSON response from the given path.
     pub fn get_json(&self, path: &str) -> Result<serde_json::Value, HttpClientError> {
         let target = format!("{}{}", self.base_url(), path);
-        let resp = self
-            .agent
-            .get(&target)
+        let mut req = self.agent.get(&target);
+        if let Some(token) = &self.token {
+            req = req.header("Authorization", &format!("Bearer {}", token));
+        }
+        let resp = req
             .call()
             .map_err(|e| HttpClientError::request("GET", target.clone(), e))?;
         read_json_body(resp, target)
@@ -61,9 +72,11 @@ impl CoreClient {
         } else {
             format!("{}{}?{}", self.base_url(), path, query)
         };
-        let resp = self
-            .agent
-            .get(&target)
+        let mut req = self.agent.get(&target);
+        if let Some(token) = &self.token {
+            req = req.header("Authorization", &format!("Bearer {}", token));
+        }
+        let resp = req
             .call()
             .map_err(|e| HttpClientError::request("GET", target.clone(), e))?;
         read_json_body(resp, target)
@@ -76,31 +89,40 @@ impl CoreClient {
         body: &serde_json::Value,
     ) -> Result<serde_json::Value, HttpClientError> {
         let target = format!("{}{}", self.base_url(), path);
-        let resp = self
-            .agent
-            .post(&target)
+        let mut req = self.agent.post(&target);
+        if let Some(token) = &self.token {
+            req = req.header("Authorization", &format!("Bearer {}", token));
+        }
+        let resp = req
             .send_json(body)
             .map_err(|e| HttpClientError::request("POST", target.clone(), e))?;
         read_json_body(resp, target)
     }
 
     /// Check whether the Core server is reachable.
+    ///
+    /// Uses `/health` which is exempt from auth, so this works even
+    /// when the client has no token configured.
     pub fn is_core_running(&self) -> bool {
-        self.get_json("/v1/state").is_ok()
+        let target = format!("{}/health", self.base_url());
+        self.agent.get(&target).call().is_ok()
     }
 
     /// Open an SSE (Server-Sent Events) stream from the given path.
     ///
     /// Returns a boxed reader that yields SSE events. The caller is
     /// responsible for reading and parsing the event stream.
-    ///
     pub fn get_sse(&self, path: &str) -> Result<Box<dyn Read + Send + Sync>, HttpClientError> {
         let target = format!("{}{}", self.base_url(), path);
         let config = ureq::Agent::config_builder().timeout_global(None).build();
         let streaming_agent: ureq::Agent = config.into();
-        let resp = streaming_agent
+        let mut req = streaming_agent
             .get(&target)
-            .header("Accept", "text/event-stream")
+            .header("Accept", "text/event-stream");
+        if let Some(token) = &self.token {
+            req = req.header("Authorization", &format!("Bearer {}", token));
+        }
+        let resp = req
             .call()
             .map_err(|e| HttpClientError::request("GET", target, e))?;
         Ok(Box::new(resp.into_body().into_reader()))

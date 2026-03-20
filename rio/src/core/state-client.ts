@@ -214,6 +214,7 @@ export function normalizeUnifiedState(state: RawUnifiedState): UnifiedState {
 
 export class CoreStateClient {
   private baseUrl: string;
+  private token: string | null;
   private state: UnifiedState;
   private eventBuffer: BufferedEvent[] = [];
   private lastSeq: number | null = null;
@@ -228,8 +229,12 @@ export class CoreStateClient {
   private eventCallback: EventCallback | null = null;
   private connectionCallback: ConnectionCallback | null = null;
 
-  constructor(baseUrl: string = "http://127.0.0.1:7201") {
+  constructor(
+    baseUrl: string = "http://127.0.0.1:7201",
+    options?: { token?: string | null },
+  ) {
     this.baseUrl = baseUrl;
+    this.token = options?.token ?? null;
     this.state = CoreStateClient.defaultState();
   }
 
@@ -313,6 +318,10 @@ export class CoreStateClient {
 
     if (this.lastSeq !== null) {
       headers["Last-Event-ID"] = String(this.lastSeq);
+    }
+
+    if (this.token) {
+      headers["Authorization"] = `Bearer ${this.token}`;
     }
 
     log.info(
@@ -494,10 +503,14 @@ export class CoreStateClient {
 
   private fetchFullState(): Promise<void> {
     const stateUrl = new URL("/v1/state", this.baseUrl);
+    const fetchHeaders: Record<string, string> = {};
+    if (this.token) {
+      fetchHeaders["Authorization"] = `Bearer ${this.token}`;
+    }
 
     return new Promise((resolve) => {
       http
-        .get(stateUrl, (res) => {
+        .get(stateUrl, { headers: fetchHeaders }, (res) => {
           if (res.statusCode !== 200) {
             log.error(
               { statusCode: res.statusCode },

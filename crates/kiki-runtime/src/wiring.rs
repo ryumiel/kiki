@@ -263,10 +263,10 @@ impl RuntimeWiring {
     /// * `rt` — a Tokio runtime handle used for async initialisation.
     pub fn new(rt: tokio::runtime::Handle) -> Result<Self, WiringError> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
-        let session_dir = kiki_core::paths::AppPaths::resolve()
-            .ok()
-            .map(|p| p.sessions);
-        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir);
+        let app_paths = kiki_core::paths::AppPaths::resolve().ok();
+        let session_dir = app_paths.as_ref().map(|p| p.sessions.clone());
+        let data_dir = app_paths.as_ref().map(|p| p.root.clone());
+        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir, data_dir);
 
         // ── Stage CONTEXT — Workspace and Model Context ─────────────
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
@@ -341,6 +341,7 @@ impl RuntimeWiring {
     fn build_stage_bootstrap(
         rt: &tokio::runtime::Handle,
         session_dir: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
     ) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let runtime_handles = rt.block_on(async {
@@ -348,6 +349,7 @@ impl RuntimeWiring {
                 CoreRuntimeConfig {
                     vaicom_mode: true,
                     session_dir,
+                    data_dir,
                 },
                 shutdown_rx,
             )
@@ -1173,6 +1175,7 @@ mod tests {
                 CoreRuntimeConfig {
                     vaicom_mode: true,
                     session_dir: None,
+                    data_dir: None,
                 },
                 shutdown_rx,
             )
