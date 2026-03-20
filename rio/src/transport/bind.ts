@@ -2,16 +2,8 @@ import { createLogger } from "../logging";
 
 const log = createLogger("rio:transport-bind");
 
-/** Matches fully-expanded IPv6 loopback, e.g. "0000:0000:0000:0000:0000:0000:0000:0001". */
-const IPV6_LOOPBACK_EXPANDED = /^(?:0{1,4}:){7}0{0,3}1$/;
-
 function isLoopback(host: string): boolean {
-  return (
-    host === "localhost" ||
-    host.startsWith("127.") ||
-    host === "::1" ||
-    IPV6_LOOPBACK_EXPANDED.test(host)
-  );
+  return host.startsWith("127.") || host.toLowerCase() === "localhost";
 }
 
 /**
@@ -20,12 +12,27 @@ function isLoopback(host: string): boolean {
  * `CORE_BIND_ADDR` governs both the Rust Core (HTTP API, WS server) and
  * the Node rio servers (Agent WS, Audio WS) despite the "CORE" prefix.
  * This keeps all network listeners configurable from a single env var.
- * Note: the Rust Core parses this value as a SocketAddr (IP literals only),
- * so "localhost" is normalized to "127.0.0.1" here for cross-side consistency.
+ *
+ * Only IPv4 addresses are supported. The Rust Core parses this value via
+ * `SocketAddr::parse`, which produces ambiguous results for bare IPv6
+ * literals (e.g. `::1:7200`). If IPv6 support is needed in the future,
+ * both sides must be updated together.
+ *
+ * "localhost" (any casing) is normalized to "127.0.0.1" for cross-side
+ * consistency, since the Rust Core accepts only IP literals.
  */
 export function resolveBindHost(): string {
   const raw = process.env.CORE_BIND_ADDR?.trim() || "127.0.0.1";
-  const host = raw === "localhost" ? "127.0.0.1" : raw;
+
+  if (raw.includes(":")) {
+    log.warn(
+      { value: raw },
+      `CORE_BIND_ADDR contains ":" which looks like IPv6. Only IPv4 addresses are supported. Falling back to 127.0.0.1.`,
+    );
+    return "127.0.0.1";
+  }
+
+  const host = raw.toLowerCase() === "localhost" ? "127.0.0.1" : raw;
 
   if (!isLoopback(host)) {
     log.warn(

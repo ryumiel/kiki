@@ -33,6 +33,12 @@ describe("resolveBindHost", () => {
     expect(resolveBindHost()).toBe("127.0.0.1");
   });
 
+  it('returns "127.0.0.1" for whitespace-only CORE_BIND_ADDR', async () => {
+    process.env.CORE_BIND_ADDR = "   ";
+    const { resolveBindHost } = await import("./bind");
+    expect(resolveBindHost()).toBe("127.0.0.1");
+  });
+
   it("returns env var value when set", async () => {
     process.env.CORE_BIND_ADDR = "0.0.0.0";
     const { resolveBindHost } = await import("./bind");
@@ -56,8 +62,8 @@ describe("resolveBindHost", () => {
     expect(mockLogger.warn).not.toHaveBeenCalled();
   });
 
-  it('does not warn for "::1"', async () => {
-    process.env.CORE_BIND_ADDR = "::1";
+  it('does not warn for "127.0.0.2" (any 127.x loopback)', async () => {
+    process.env.CORE_BIND_ADDR = "127.0.0.2";
     const { resolveBindHost } = await import("./bind");
     resolveBindHost();
     expect(mockLogger.warn).not.toHaveBeenCalled();
@@ -70,17 +76,30 @@ describe("resolveBindHost", () => {
     expect(mockLogger.warn).not.toHaveBeenCalled();
   });
 
-  it('does not warn for expanded IPv6 loopback "0:0:0:0:0:0:0:1"', async () => {
-    process.env.CORE_BIND_ADDR = "0:0:0:0:0:0:0:1";
+  it('normalizes "LOCALHOST" (case-insensitive) to "127.0.0.1"', async () => {
+    process.env.CORE_BIND_ADDR = "LOCALHOST";
     const { resolveBindHost } = await import("./bind");
-    resolveBindHost();
+    expect(resolveBindHost()).toBe("127.0.0.1");
     expect(mockLogger.warn).not.toHaveBeenCalled();
   });
 
-  it('does not warn for fully-padded IPv6 loopback "0000:0000:0000:0000:0000:0000:0000:0001"', async () => {
-    process.env.CORE_BIND_ADDR = "0000:0000:0000:0000:0000:0000:0000:0001";
+  it('rejects IPv6 "::1" and falls back to 127.0.0.1 with warning', async () => {
+    process.env.CORE_BIND_ADDR = "::1";
     const { resolveBindHost } = await import("./bind");
-    resolveBindHost();
-    expect(mockLogger.warn).not.toHaveBeenCalled();
+    expect(resolveBindHost()).toBe("127.0.0.1");
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      { value: "::1" },
+      expect.stringContaining("Only IPv4 addresses are supported"),
+    );
+  });
+
+  it("rejects expanded IPv6 and falls back to 127.0.0.1 with warning", async () => {
+    process.env.CORE_BIND_ADDR = "0:0:0:0:0:0:0:1";
+    const { resolveBindHost } = await import("./bind");
+    expect(resolveBindHost()).toBe("127.0.0.1");
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      { value: "0:0:0:0:0:0:0:1" },
+      expect.stringContaining("Only IPv4 addresses are supported"),
+    );
   });
 });
