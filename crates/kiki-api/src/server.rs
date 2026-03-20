@@ -902,4 +902,131 @@ mod tests {
         assert!(value["comms"]["recipients"]["ATC"].is_array());
         assert!(value["comms"]["radios"][0]["frequencyMhz"].is_number());
     }
+
+    // ── auth_middleware tests ────────────────────────────────────────────────
+
+    /// Minimal ApiRuntime stub for HTTP auth tests — returns no-op responses.
+    struct StubRuntime;
+
+    impl crate::runtime_trait::ApiRuntime for StubRuntime {
+        fn process_tool_request(
+            &mut self,
+            _ctx: &kiki_core::world_model_types::ToolValidationContext,
+            request: kiki_core::contracts::ToolRequest,
+        ) -> kiki_core::contracts::ToolResponse {
+            kiki_core::contracts::ToolResponse {
+                version: request.version,
+                executed: false,
+                blocked_reason: Some("STUB".to_string()),
+                suggestions: None,
+                trace_id: request.trace_id,
+                timestamp: None,
+            }
+        }
+
+        fn resolve_capabilities(
+            &self,
+            _ctx: &kiki_core::world_model_types::ToolValidationContext,
+            _filter: Option<kiki_core::intents::catalog::RecipientClass>,
+        ) -> Vec<kiki_core::intents::capabilities::CallabilityEntry> {
+            vec![]
+        }
+    }
+
+    /// Build a minimal router that mirrors the auth split in run_http_server:
+    /// /health is public, /v1/state is behind auth_middleware when token is Some.
+    fn build_test_router(token: Option<Arc<str>>) -> axum::Router {
+        use std::sync::atomic::AtomicBool;
+        use tokio::sync::RwLock;
+
+        let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
+        let state = HttpServerState {
+            runtime: Arc::new(RwLock::new(StubRuntime))
+                as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
+            world_model: Arc::new(RwLock::new(world_model)),
+            stream_broadcaster: crate::stream::StreamBroadcaster::new(),
+            agent_connected: Arc::new(AtomicBool::new(false)),
+            started_at: Arc::new(std::time::Instant::now()),
+            token,
+        };
+
+        let public = axum::Router::new().route("/health", axum::routing::get(health_handler));
+        let authed = axum::Router::new().route("/v1/state", axum::routing::get(state_handler));
+        let authed = if state.token.is_some() {
+            authed.layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                auth_middleware,
+            ))
+        } else {
+            authed
+        };
+        public.merge(authed).with_state(state)
+    }
+
+    #[tokio::test]
+    async fn health_is_accessible_without_auth() {
+        use tower::ServiceExt;
+
+        let app = build_test_router(Some(Arc::from("secret-token")));
+        let req = axum::http::Request::builder()
+            .uri("/health")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn v1_state_returns_401_without_token_header() {
+        use tower::ServiceExt;
+
+        let app = build_test_router(Some(Arc::from("secret-token")));
+        let req = axum::http::Request::builder()
+            .uri("/v1/state")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn v1_state_returns_401_with_wrong_token() {
+        use tower::ServiceExt;
+
+        let app = build_test_router(Some(Arc::from("secret-token")));
+        let req = axum::http::Request::builder()
+            .uri("/v1/state")
+            .header("Authorization", "Bearer wrong-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn v1_state_succeeds_with_correct_bearer_token() {
+        use tower::ServiceExt;
+
+        let app = build_test_router(Some(Arc::from("secret-token")));
+        let req = axum::http::Request::builder()
+            .uri("/v1/state")
+            .header("Authorization", "Bearer secret-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn v1_state_accessible_without_auth_when_no_token_configured() {
+        use tower::ServiceExt;
+
+        let app = build_test_router(None);
+        let req = axum::http::Request::builder()
+            .uri("/v1/state")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
 }
