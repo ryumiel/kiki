@@ -1,10 +1,7 @@
+import { isIPv4 } from "node:net";
 import { createLogger } from "../logging";
 
 const log = createLogger("rio:transport-bind");
-
-function isLoopback(host: string): boolean {
-  return host.startsWith("127.") || host.toLowerCase() === "localhost";
-}
 
 /**
  * Resolve the bind host for WebSocket servers.
@@ -13,10 +10,10 @@ function isLoopback(host: string): boolean {
  * the Node rio servers (Agent WS, Audio WS) despite the "CORE" prefix.
  * This keeps all network listeners configurable from a single env var.
  *
- * Only IPv4 addresses are supported. The Rust Core parses this value via
- * `SocketAddr::parse`, which produces ambiguous results for bare IPv6
- * literals (e.g. `::1:7200`). If IPv6 support is needed in the future,
- * both sides must be updated together.
+ * Only bare IPv4 addresses are supported (e.g. `127.0.0.1`, `0.0.0.0`).
+ * The Rust Core parses this value via `SocketAddr::parse`, which rejects
+ * hostnames and produces ambiguous results for bare IPv6 literals. If
+ * IPv6 support is needed in the future, both sides must be updated together.
  *
  * "localhost" (any casing) is normalized to "127.0.0.1" for cross-side
  * consistency, since the Rust Core accepts only IP literals.
@@ -24,22 +21,24 @@ function isLoopback(host: string): boolean {
 export function resolveBindHost(): string {
   const raw = process.env.CORE_BIND_ADDR?.trim() || "127.0.0.1";
 
-  if (raw.includes(":")) {
+  if (raw.toLowerCase() === "localhost") {
+    return "127.0.0.1";
+  }
+
+  if (!isIPv4(raw)) {
     log.warn(
       { value: raw },
-      `CORE_BIND_ADDR contains ":" which looks like IPv6. Only IPv4 addresses are supported. Falling back to 127.0.0.1.`,
+      `CORE_BIND_ADDR "${raw}" is not a valid IPv4 address. Only bare IPv4 addresses are supported (not IPv6 or host:port). Falling back to 127.0.0.1.`,
     );
     return "127.0.0.1";
   }
 
-  const host = raw.toLowerCase() === "localhost" ? "127.0.0.1" : raw;
-
-  if (!isLoopback(host)) {
+  if (!raw.startsWith("127.")) {
     log.warn(
-      { host },
-      `Binding to non-loopback address ${host}. The server will be accessible from the network.`,
+      { host: raw },
+      `Binding to non-loopback address ${raw}. The server will be accessible from the network.`,
     );
   }
 
-  return host;
+  return raw;
 }

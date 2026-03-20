@@ -89,7 +89,7 @@ describe("resolveBindHost", () => {
     expect(resolveBindHost()).toBe("127.0.0.1");
     expect(mockLogger.warn).toHaveBeenCalledWith(
       { value: "::1" },
-      expect.stringContaining("Only IPv4 addresses are supported"),
+      expect.stringContaining("not a valid IPv4 address"),
     );
   });
 
@@ -99,7 +99,27 @@ describe("resolveBindHost", () => {
     expect(resolveBindHost()).toBe("127.0.0.1");
     expect(mockLogger.warn).toHaveBeenCalledWith(
       { value: "0:0:0:0:0:0:0:1" },
-      expect.stringContaining("Only IPv4 addresses are supported"),
+      expect.stringContaining("not a valid IPv4 address"),
+    );
+  });
+
+  it("rejects hostname and falls back to 127.0.0.1 with warning", async () => {
+    process.env.CORE_BIND_ADDR = "my-host";
+    const { resolveBindHost } = await import("./bind");
+    expect(resolveBindHost()).toBe("127.0.0.1");
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      { value: "my-host" },
+      expect.stringContaining("not a valid IPv4 address"),
+    );
+  });
+
+  it("rejects host:port format and falls back to 127.0.0.1 with warning", async () => {
+    process.env.CORE_BIND_ADDR = "127.0.0.1:7200";
+    const { resolveBindHost } = await import("./bind");
+    expect(resolveBindHost()).toBe("127.0.0.1");
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      { value: "127.0.0.1:7200" },
+      expect.stringContaining("not a valid IPv4 address"),
     );
   });
 });
