@@ -30,7 +30,7 @@ export function loadSettingsJson(paths: AppPaths): SettingsJson | null {
     return JSON.parse(raw) as SettingsJson;
   } catch (err) {
     log.warn(
-      { err: (err as Error).message },
+      { err: err instanceof Error ? err : new Error(String(err)) },
       "Failed to read settings.json; ignoring",
     );
     return null;

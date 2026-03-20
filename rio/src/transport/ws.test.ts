@@ -407,6 +407,7 @@ vi.mock("ws", () => {
 
 describe("Agent WS handler malformed messages", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     mockServerState.connectionHandler = null;
     vi.resetModules();
   });

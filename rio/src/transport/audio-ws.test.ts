@@ -50,6 +50,7 @@ vi.mock("ws", () => {
 
 describe("audio-ws", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     mockState.connectionHandler = null;
     mockState.serverOptions = null;
     vi.resetModules();

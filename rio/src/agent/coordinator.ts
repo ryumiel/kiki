@@ -70,7 +70,7 @@ export class AgentCoordinator {
       });
 
       this.coreSocket.on("error", (error) => {
-        log.error({ err: error.message }, "Core connection error");
+        log.error({ err: error }, "Core connection error");
         reject(error);
       });
 

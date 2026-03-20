@@ -122,7 +122,10 @@ process.on("SIGINT", async () => {
   process.exit(0);
 });
 
-main().catch((err: Error) => {
-  log.fatal({ err: err.message }, "Fatal error");
+main().catch((err: unknown) => {
+  log.fatal(
+    { err: err instanceof Error ? err : new Error(String(err)) },
+    "Fatal error",
+  );
   process.exit(1);
 });

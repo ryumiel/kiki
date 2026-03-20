@@ -346,14 +346,14 @@ export class CoreStateClient {
       });
 
       res.on("error", (err) => {
-        log.error({ err: err.message }, "SSE stream error");
+        log.error({ err }, "SSE stream error");
         this.setConnected(false);
         this.scheduleReconnect();
       });
     });
 
     this.request.on("error", (err) => {
-      log.error({ err: err.message }, "Connection error");
+      log.error({ err }, "Connection error");
       this.setConnected(false);
       this.scheduleReconnect();
     });
@@ -528,7 +528,7 @@ export class CoreStateClient {
           res.on("error", () => resolve());
         })
         .on("error", (err) => {
-          log.error({ err: err.message }, "Error fetching /v1/state");
+          log.error({ err }, "Error fetching /v1/state");
           resolve();
         });
     });

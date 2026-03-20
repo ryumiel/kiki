@@ -19,7 +19,8 @@ export interface Logger {
 
 function resolveLevel(): string {
   if (process.env.LOG_LEVEL) return process.env.LOG_LEVEL;
-  if (process.env.KIKI_DEBUG) return "debug";
+  const debug = process.env.KIKI_DEBUG;
+  if (debug && debug !== "0" && debug.toLowerCase() !== "false") return "debug";
   return "info";
 }
 

@@ -243,16 +243,16 @@ if (xaiConfig) {
       setAgentState("idle");
     })
     .catch((error) => {
-      log.warn({ err: error.message }, "Connection failed");
+      log.warn({ err: error }, "Connection failed");
       log.info("Starting xAI without core connection...");
       client.connect().catch((e) => {
-        log.error({ err: e.message }, "xAI connection also failed");
+        log.error({ err: e }, "xAI connection also failed");
       });
     });
 } else {
   log.info("XAI_API_KEY not set; skipping xAI Realtime connection.");
   coordinator.connectToCore().catch((error) => {
-    log.warn({ err: error.message }, "Core connection failed");
+    log.warn({ err: error }, "Core connection failed");
   });
 }
 

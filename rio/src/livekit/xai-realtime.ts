@@ -238,7 +238,7 @@ export class XaiRealtimeClient {
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
         }
-        log.error({ err: error.message }, "Error");
+        log.error({ err: error }, "Error");
         reject(error);
       });
 

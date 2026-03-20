@@ -68,7 +68,7 @@ export function loadApiKeyFromEnvFile(paths: AppPaths): void {
     }
   } catch (err) {
     log.warn(
-      { err: (err as Error).message },
+      { err: err instanceof Error ? err : new Error(String(err)) },
       "Failed to parse .env for XAI_API_KEY; ignoring",
     );
   }
