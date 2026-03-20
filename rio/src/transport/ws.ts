@@ -91,6 +91,8 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
 
     socket.send(JSON.stringify(handshake));
 
+    let handshakeComplete = false;
+
     socket.on("message", (data) => {
       let parsed: unknown;
       try {
@@ -107,6 +109,12 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
         return;
       }
       const payload = parsed as AgentEnvelope;
+
+      if (token && !handshakeComplete && !isHandshake(payload)) {
+        log.warn("IPC auth failed: message received before handshake");
+        socket.close(1008, "Unauthorized");
+        return;
+      }
 
       if (isHandshake(payload)) {
         if (payload.version !== CONTRACT_VERSION) {
@@ -126,6 +134,7 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
           }
           log.debug("IPC auth succeeded");
         }
+        handshakeComplete = true;
       }
 
       if (isTranscript(payload)) {

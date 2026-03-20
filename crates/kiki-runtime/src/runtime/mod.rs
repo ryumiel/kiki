@@ -80,6 +80,17 @@ pub struct RuntimeHandles {
     pub overlay_tx: broadcast::Sender<OverlayPayload>,
     pub transcript_tx: broadcast::Sender<TranscriptEvent>,
     pub agent_status_tx: broadcast::Sender<String>,
+    pub ipc_token_dir: Option<std::path::PathBuf>,
+}
+
+impl RuntimeHandles {
+    pub fn cleanup_token_file(&self) {
+        if let Some(data_dir) = &self.ipc_token_dir {
+            if let Err(e) = kiki_core::ipc_token::remove_token_file(data_dir) {
+                log::warn!("Failed to remove IPC token file: {}", e);
+            }
+        }
+    }
 }
 
 pub struct CoreRuntime {
@@ -339,14 +350,28 @@ impl CoreRuntime {
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> RuntimeHandles {
-        // Generate IPC auth token before spawning any server tasks
-        let ipc_token = kiki_core::ipc_token::resolve_token();
-        if let Some(data_dir) = &config.data_dir {
-            if let Err(e) = kiki_core::ipc_token::write_token_file(&ipc_token, data_dir) {
+        // Generate IPC auth token before spawning any server tasks.
+        // Only enforce auth when the token can actually be distributed.
+        let ipc_token: Option<Arc<str>> = if std::env::var(kiki_core::ipc_token::ENV_VAR_NAME)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .is_some()
+        {
+            // Explicit env var override — always enforce auth
+            let token = kiki_core::ipc_token::resolve_token();
+            Some(Arc::from(token.as_str()))
+        } else if let Some(data_dir) = &config.data_dir {
+            // Generate and write token file
+            let token = kiki_core::ipc_token::resolve_token();
+            if let Err(e) = kiki_core::ipc_token::write_token_file(&token, data_dir) {
                 warn!("Failed to write IPC token file: {}", e);
             }
-        }
-        let ipc_token: Option<Arc<str>> = Some(Arc::from(ipc_token.as_str()));
+            Some(Arc::from(token.as_str()))
+        } else {
+            // No data_dir and no env var — cannot distribute token, skip auth
+            warn!("IPC auth disabled: no data_dir configured and KIKI_IPC_TOKEN not set");
+            None
+        };
 
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let (radio_message_tx, mut radio_message_rx) = mpsc::channel::<RadioMessage>(32);
@@ -529,6 +554,7 @@ impl CoreRuntime {
             overlay_tx,
             transcript_tx,
             agent_status_tx,
+            ipc_token_dir: config.data_dir.clone(),
         }
     }
 

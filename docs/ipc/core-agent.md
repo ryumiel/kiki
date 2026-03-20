@@ -280,7 +280,7 @@ only).
 }
 ```
 
-Invalid or missing tokens cause a WebSocket close with code `4401`.
+Invalid or missing tokens cause connection termination (rio Agent WS closes with code `1008`; Rust Core WS drops the connection).
 
 ### Audio WebSocket Authentication (Port 8080)
 

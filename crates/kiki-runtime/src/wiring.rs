@@ -969,6 +969,16 @@ impl RuntimeWiring {
     /// Sends the shutdown signal to all subsystems.
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(());
+        // Clean up the IPC token file so stale tokens are not left on disk.
+        // The data_dir is resolved from AppPaths during bootstrap.
+        if let Some(data_dir) = kiki_core::paths::AppPaths::resolve()
+            .ok()
+            .map(|p| p.root.clone())
+        {
+            if let Err(e) = kiki_core::ipc_token::remove_token_file(&data_dir) {
+                log::warn!("Failed to remove IPC token file: {}", e);
+            }
+        }
     }
 }
 

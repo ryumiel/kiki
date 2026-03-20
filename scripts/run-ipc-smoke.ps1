@@ -31,6 +31,11 @@ try {
   $coreLog = Join-Path $logDir "core-smoke-$timestamp.log"
   $coreErrorLog = Join-Path $logDir "core-smoke-error-$timestamp.log"
 
+  # --- IPC auth token: use a shared token for smoke test ---
+  $ipcToken = [System.Guid]::NewGuid().ToString("N") + [System.Guid]::NewGuid().ToString("N")
+  $env:KIKI_IPC_TOKEN = $ipcToken
+  Write-Host "IPC auth token set for smoke test."
+
   # --- Start CORE first so it binds the WS port before the agent connects ---
   Write-Host "Starting core on port $coreWsPort..."
   $env:CORE_WS_PORT = "$coreWsPort"

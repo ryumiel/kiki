@@ -28,8 +28,9 @@ receive a 401 JSON error with code `AUTH_REQUIRED`.
 
 **WebSocket endpoints** (ports 7200, 7210) validate `auth_token` in the existing
 `AgentEnvelope::Handshake` message (additive optional field, client-to-server
-only). The server handshake does not include the token. Invalid tokens cause a
-WS close with code 4401.
+only). The server handshake does not include the token. Invalid or missing tokens
+cause connection termination (rio Agent WS closes with code `1008`; Rust Core WS
+drops the connection).
 
 **Audio WebSocket** (port 8080) accepts the token as a `?token=<value>` query
 parameter on WS upgrade.

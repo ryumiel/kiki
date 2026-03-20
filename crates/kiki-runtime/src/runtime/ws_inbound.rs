@@ -62,6 +62,7 @@ pub(super) struct InboundDispatchCtx<'a> {
     pub(super) capability_peer_supported: &'a Arc<AtomicBool>,
     pub(super) counters: &'a mut InboundCounters,
     pub(super) expected_token: &'a Option<Arc<str>>,
+    pub(super) authenticated: bool,
 }
 
 pub(super) fn is_inbound_text_oversized(text_len: usize) -> bool {
@@ -120,6 +121,12 @@ pub(super) async fn handle_inbound_envelope(
     ctx: &mut InboundDispatchCtx<'_>,
     envelope: AgentEnvelope,
 ) -> DispatchOutcome {
+    // Reject all non-handshake messages until the client has authenticated.
+    if !ctx.authenticated && !matches!(envelope, AgentEnvelope::Handshake { .. }) {
+        warn!("Rejecting message before handshake authentication");
+        return DispatchOutcome::Disconnect;
+    }
+
     match envelope {
         AgentEnvelope::Handshake {
             version,
@@ -142,6 +149,7 @@ pub(super) async fn handle_inbound_envelope(
                 debug!("IPC auth succeeded for {}", role);
             }
 
+            ctx.authenticated = true;
             info!("Client handshake: role={}", role);
             if role == "agent" {
                 ctx.agent_connected.store(true, Ordering::SeqCst);
@@ -541,6 +549,7 @@ mod tests {
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
             expected_token: &None,
+            authenticated: true,
         };
 
         let outcome = handle_inbound_envelope(
@@ -580,6 +589,7 @@ mod tests {
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
             expected_token: &None,
+            authenticated: true,
         };
 
         let outcome = handle_inbound_envelope(
@@ -620,6 +630,7 @@ mod tests {
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
             expected_token: &None,
+            authenticated: true,
         };
 
         let outcome = handle_inbound_envelope(
@@ -661,6 +672,7 @@ mod tests {
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
             expected_token: &None,
+            authenticated: true,
         };
 
         let outcome = handle_inbound_envelope(
@@ -711,6 +723,7 @@ mod tests {
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
             expected_token: &None,
+            authenticated: true,
         };
 
         let _ = handle_inbound_envelope(

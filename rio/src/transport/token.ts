@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "../logging";
@@ -50,9 +51,5 @@ export function reloadIpcToken(): string | null {
  */
 export function verifyToken(expected: string, provided: string): boolean {
   if (expected.length !== provided.length) return false;
-  let result = 0;
-  for (let i = 0; i < expected.length; i++) {
-    result |= expected.charCodeAt(i) ^ provided.charCodeAt(i);
-  }
-  return result === 0;
+  return timingSafeEqual(Buffer.from(expected), Buffer.from(provided));
 }

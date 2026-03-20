@@ -168,6 +168,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
     );
 
     let mut inbound_counters = InboundCounters::default();
+    let mut authenticated = expected_token.is_none(); // pre-authenticated if no token configured
     loop {
         tokio::select! {
             msg = read.next() => {
@@ -197,6 +198,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                                     capability_peer_supported: &capability_peer_supported,
                                     counters: &mut inbound_counters,
                                     expected_token: &expected_token,
+                                    authenticated,
                                 };
 
                                 if handle_inbound_envelope(&mut dispatch_ctx, envelope).await
@@ -204,6 +206,8 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                                 {
                                     break;
                                 }
+                                // Persist authenticated state across messages
+                                authenticated = dispatch_ctx.authenticated;
                             }
                             InboundTextClassification::UnknownType { envelope_type } => {
                                 inbound_counters.unknown_envelope_count =
@@ -223,6 +227,11 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                         }
                     }
                     Some(Ok(Message::Binary(data))) => {
+                        if !authenticated {
+                            warn!("Rejecting binary frame before handshake authentication");
+                            agent_connected.store(false, Ordering::SeqCst);
+                            break;
+                        }
                         handle_inbound_binary(&runtime, &data).await;
                     }
                     Some(Ok(Message::Close(_))) | None => {

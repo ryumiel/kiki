@@ -118,11 +118,18 @@ export const startAudioServer = (options: AudioServerOptions): void => {
 
   server.on("connection", (socket, req) => {
     if (token) {
-      const url = new URL(
-        req.url ?? "",
-        `http://${req.headers.host ?? "localhost"}`,
-      );
-      const provided = url.searchParams.get("token") ?? "";
+      let provided = "";
+      try {
+        const url = new URL(
+          req.url ?? "",
+          `http://${req.headers.host ?? "localhost"}`,
+        );
+        provided = url.searchParams.get("token") ?? "";
+      } catch {
+        log.warn("Audio WS auth failed: malformed URL");
+        socket.close(1008, "Unauthorized");
+        return;
+      }
       if (!verifyToken(token, provided)) {
         log.warn("Audio WS auth failed: invalid token");
         socket.close(1008, "Unauthorized");
