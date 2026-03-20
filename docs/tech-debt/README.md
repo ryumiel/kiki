@@ -22,6 +22,7 @@ This directory tracks structural debt that should survive individual tasks or PR
 | [Desktop crate wide dependency surface](desktop-wide-dependency-surface.md) | Accepted debt | `crates/kiki-desktop/` | Desktop shell depends on 7 internal crates directly instead of only `kiki-runtime`. |
 | [Manual contract code generation](manual-contract-generation.md) | Accepted debt | `scripts/generate-contracts.js`, `rio/`, `kiki-core` | Dual-language contract code generation must be run manually; stale generated code is possible. |
 | [Rio bare catch blocks](rio-bare-catch-blocks.md) | Accepted debt | `rio/src/` (4 files, 5 sites) | Bare `catch {}` blocks discard error details; exceptions are logged without message or stack trace. |
+| [IPC token file permissions race](ipc-token-file-permissions-race.md) | Accepted debt | `kiki-core` | Token file is briefly world-readable between write and chmod on Unix; atomic restricted-mode creation needs platform-specific APIs. |
 
 ## Update Rules
 
