@@ -348,8 +348,18 @@ impl CoreRuntime {
             .filter(|v| !v.trim().is_empty())
             .is_some()
         {
-            // Explicit env var override — always enforce auth
+            // Explicit env var override — always enforce auth.
+            // Also write the token file when data_dir is available so that
+            // file-based IPC clients can obtain the same token.
             let token = kiki_core::ipc_token::resolve_token();
+            if let Some(data_dir) = &config.data_dir {
+                if let Err(e) = kiki_core::ipc_token::write_token_file(&token, data_dir) {
+                    warn!(
+                        "Failed to write IPC token file for env-provided token: {}. Auth remains enabled via KIKI_IPC_TOKEN.",
+                        e
+                    );
+                }
+            }
             Some(Arc::from(token.as_str()))
         } else if let Some(data_dir) = &config.data_dir {
             // Generate and write token file.

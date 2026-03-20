@@ -250,9 +250,11 @@ remains unauthenticated as a readiness probe. See
 
 ### Token Distribution
 
-The Core generates a 32-byte random token at startup and writes it to
-`<data_dir>/ipc-token`. Consumers read the token from this file or from the
-`KIKI_IPC_TOKEN` environment variable (which takes precedence).
+At startup, the Core either uses the `KIKI_IPC_TOKEN` environment variable
+(if set) or generates a new 32-byte random token. When a `data_dir` is
+configured, the token is written to `<data_dir>/ipc-token` regardless of
+source. Consumers resolve the token from `KIKI_IPC_TOKEN` (takes precedence)
+or from the `<data_dir>/ipc-token` file.
 
 ### HTTP Authentication (Port 7201)
 

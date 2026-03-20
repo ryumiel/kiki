@@ -1,8 +1,11 @@
 //! IPC auth token generation, distribution, and verification.
 //!
-//! The Core process generates a single random token at startup and distributes
-//! it via a well-known file at `<data_dir>/ipc-token`. All IPC consumers
-//! (rio, desktop, CLI tools) read this file or accept `KIKI_IPC_TOKEN` env var.
+//! The Core process generates or resolves a single token at startup. When
+//! `KIKI_IPC_TOKEN` is set, that value is used directly; otherwise a random
+//! token is generated. When a writable `data_dir` is configured, the token
+//! is written to `<data_dir>/ipc-token` so file-based consumers can read it.
+//! IPC consumers (rio, desktop, CLI tools) resolve the token from
+//! `KIKI_IPC_TOKEN` when set, or from the well-known file when available.
 //!
 //! Token verification uses constant-time comparison (`subtle::ConstantTimeEq`)
 //! to prevent timing side-channels. Do not replace with `==`.
