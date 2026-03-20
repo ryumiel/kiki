@@ -1,4 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mockLogger = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+  fatal: vi.fn(),
+}));
+
+vi.mock("../logging", () => ({
+  createLogger: () => mockLogger,
+}));
+
 import {
   buildStateContextPrompt,
   CoreStateClient,
@@ -360,9 +373,7 @@ describe("CoreStateClient", () => {
 
   describe("status frame handling", () => {
     it("logs status frames without crashing", () => {
-      const debugSpy = vi
-        .spyOn(console, "debug")
-        .mockImplementation(() => undefined);
+      mockLogger.debug.mockClear();
 
       const frame: StatusFrame = {
         type: "status",
@@ -376,10 +387,9 @@ describe("CoreStateClient", () => {
 
       asTestClient().handleFrame(frame);
 
-      expect(debugSpy).toHaveBeenCalledWith(
+      expect(mockLogger.debug).toHaveBeenCalledWith(
         expect.stringContaining("source_connected"),
       );
-      debugSpy.mockRestore();
     });
   });
 
@@ -406,14 +416,11 @@ describe("CoreStateClient", () => {
     });
 
     it("handles malformed JSON data gracefully", () => {
-      const consoleSpy = vi
-        .spyOn(console, "error")
-        .mockImplementation(() => undefined);
+      mockLogger.error.mockClear();
 
       asTestClient().processRawEvent("id: 1\ndata: {invalid json}");
 
-      expect(consoleSpy).toHaveBeenCalled();
-      consoleSpy.mockRestore();
+      expect(mockLogger.error).toHaveBeenCalled();
     });
 
     it("invokes frame callback on every parsed frame", () => {

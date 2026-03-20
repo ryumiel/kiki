@@ -1,6 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { createLogger } from "./logging";
 import type { AppPaths } from "./paths";
+
+const log = createLogger("rio:settings");
 
 export type SettingsJson = {
   xai?: {
@@ -26,8 +29,9 @@ export function loadSettingsJson(paths: AppPaths): SettingsJson | null {
     const raw = fs.readFileSync(settingsPath, "utf8");
     return JSON.parse(raw) as SettingsJson;
   } catch (err) {
-    console.warn(
-      `[settings] Failed to read settings.json; ignoring. ${(err as Error).message}`,
+    log.warn(
+      { err: err instanceof Error ? err : new Error(String(err)) },
+      "Failed to read settings.json; ignoring",
     );
     return null;
   }

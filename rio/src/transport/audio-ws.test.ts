@@ -5,6 +5,17 @@ import {
   MSG_TYPE_AUDIO_CAPTURE,
 } from "./binary-audio";
 
+const mockLogger = {
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+  fatal: vi.fn(),
+};
+vi.mock("../logging", () => ({
+  createLogger: () => mockLogger,
+}));
+
 type ConnectionHandler = (socket: {
   on: (event: string, handler: (data: Buffer | string) => void) => void;
 }) => void;
@@ -39,6 +50,7 @@ vi.mock("ws", () => {
 
 describe("audio-ws", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     mockState.connectionHandler = null;
     mockState.serverOptions = null;
     vi.resetModules();
@@ -56,9 +68,6 @@ describe("audio-ws", () => {
   // --- Legacy JSON tests (backward compat) ---
 
   it("logs receipt for audio chunks (legacy JSON)", async () => {
-    const debugSpy = vi
-      .spyOn(console, "debug")
-      .mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080 });
@@ -80,8 +89,10 @@ describe("audio-ws", () => {
 
     messageHandlers.message?.(Buffer.from(JSON.stringify(payload)));
 
-    expect(debugSpy).toHaveBeenCalledWith("[Audio] Received 3 samples");
-    debugSpy.mockRestore();
+    expect(mockLogger.debug).toHaveBeenCalledWith(
+      expect.objectContaining({ samples: 3 }),
+      "Received samples",
+    );
   });
 
   it("accepts legacy JSON audio message with is_last: true", async () => {
@@ -149,7 +160,6 @@ describe("audio-ws", () => {
 
   it("handles ptt_start JSON message with channel context", async () => {
     const onAudioMock = vi.fn();
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080, onAudio: onAudioMock });
@@ -179,13 +189,10 @@ describe("audio-ws", () => {
 
     // ptt_start is metadata only -- onAudio should NOT be called
     expect(onAudioMock).not.toHaveBeenCalled();
-
-    logSpy.mockRestore();
   });
 
   it("handles binary audio_capture frame", async () => {
     const onAudioMock = vi.fn();
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080, onAudio: onAudioMock });
@@ -241,13 +248,10 @@ describe("audio-ws", () => {
     });
 
     expect(isLastArg).toBe(false);
-
-    logSpy.mockRestore();
   });
 
   it("handles is_last binary frame", async () => {
     const onAudioMock = vi.fn();
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080, onAudio: onAudioMock });
@@ -292,13 +296,10 @@ describe("audio-ws", () => {
     expect(audioArg.length).toBe(0);
     expect(channelArg?.recipient_type).toBe("SystemAgent");
     expect(isLastArg).toBe(true);
-
-    logSpy.mockRestore();
   });
 
   it("uses null channel when no ptt_start was sent before binary frame", async () => {
     const onAudioMock = vi.fn();
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080, onAudio: onAudioMock });
@@ -325,16 +326,10 @@ describe("audio-ws", () => {
     expect(onAudioMock).toHaveBeenCalledTimes(1);
     const [, channelArg] = onAudioMock.mock.calls[0];
     expect(channelArg).toBeNull();
-
-    logSpy.mockRestore();
   });
 
   it("rejects binary frame with invalid header (too short)", async () => {
     const onAudioMock = vi.fn();
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const warnSpy = vi
-      .spyOn(console, "warn")
-      .mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080, onAudio: onAudioMock });
@@ -352,16 +347,12 @@ describe("audio-ws", () => {
     messageHandlers.message?.(Buffer.from([0x02, 0xc0, 0x5d]));
 
     expect(onAudioMock).not.toHaveBeenCalled();
-
-    logSpy.mockRestore();
-    warnSpy.mockRestore();
   });
 
   // --- Fallback audio tests ---
 
   it("fallback_audio sets channel with is_fallback: true and recipient_type: Radio", async () => {
     const onAudioMock = vi.fn();
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080, onAudio: onAudioMock });
@@ -386,17 +377,15 @@ describe("audio-ws", () => {
     // fallback_audio is metadata only — onAudio should NOT be called
     expect(onAudioMock).not.toHaveBeenCalled();
 
-    // Verify log output
-    expect(logSpy).toHaveBeenCalledWith(
-      expect.stringContaining("[Audio:fallback]"),
+    // Verify structured log output for fallback path
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      { session: "test-session-42", class: "Tanker" },
+      "Vosk miss, routing to cloud STT",
     );
-
-    logSpy.mockRestore();
   });
 
   it("binary frame after fallback_audio reaches onAudio with is_fallback channel", async () => {
     const onAudioMock = vi.fn();
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080, onAudio: onAudioMock });
@@ -441,13 +430,10 @@ describe("audio-ws", () => {
       recipient_category: "Carrier",
       is_fallback: true,
     });
-
-    logSpy.mockRestore();
   });
 
   it("fallback_audio with missing fields does not crash", async () => {
     const onAudioMock = vi.fn();
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { startAudioServer } = await import("./audio-ws");
 
     startAudioServer({ port: 8080, onAudio: onAudioMock });
@@ -470,8 +456,6 @@ describe("audio-ws", () => {
 
     // Should not crash, onAudio should not be called
     expect(onAudioMock).not.toHaveBeenCalled();
-
-    logSpy.mockRestore();
   });
 
   it("buildChannelSystemPrompt returns fallback-specific prompt for is_fallback", async () => {
@@ -532,7 +516,6 @@ describe("audio-ws", () => {
   });
 
   it("session context is set to fallback values after fallback_audio handler", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { startAudioServer, getSessionContext } = await import("./audio-ws");
 
     startAudioServer({ port: 8080 });
@@ -561,8 +544,6 @@ describe("audio-ws", () => {
     expect(ctx.sessionId).toBe("fb-ctx-test");
     expect(ctx.pttStartMs).toBeGreaterThanOrEqual(beforeMs);
     expect(ctx.pttStartMs).toBeLessThanOrEqual(afterMs);
-
-    logSpy.mockRestore();
   });
 
   it("empty sentinel binary frame decodes correctly", () => {

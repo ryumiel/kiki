@@ -1,6 +1,9 @@
 import WebSocket from "ws";
+import { createLogger } from "../logging";
 import type { PttChannelContext } from "../transport/audio-ws";
 import { buildChannelSystemPrompt } from "../transport/audio-ws";
+
+const log = createLogger("rio:xai-realtime");
 
 export interface XaiRealtimeConfig {
   apiKey: string;
@@ -221,7 +224,7 @@ export class XaiRealtimeClient {
       this.ws.on("open", () => {
         this.state = "connected";
         this.lastError = null;
-        console.log("[xAI Realtime] Connected");
+        log.info("Connected");
         this.sendSessionConfig();
         resolve();
       });
@@ -235,7 +238,7 @@ export class XaiRealtimeClient {
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
         }
-        console.error("[xAI Realtime] Error:", error.message);
+        log.error({ err: error }, "Error");
         reject(error);
       });
 
@@ -247,7 +250,7 @@ export class XaiRealtimeClient {
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
         }
-        console.log(`[xAI Realtime] Closed: ${code} ${reason.toString()}`);
+        log.info({ code, reason: reason.toString() }, "Closed");
       });
 
       this.ws.on("message", (data) => {
@@ -292,8 +295,12 @@ export class XaiRealtimeClient {
       this.ws.send(JSON.stringify(event));
     } else {
       const eventType = (event as Record<string, unknown>)?.type ?? "unknown";
-      console.log(
-        `[xAI] Send dropped: type=${eventType} ws=${this.ws ? `readyState=${this.ws.readyState}` : "null"}`,
+      log.info(
+        {
+          eventType,
+          wsState: this.ws ? `readyState=${this.ws.readyState}` : "null",
+        },
+        "Send dropped",
       );
     }
   }
@@ -305,11 +312,11 @@ export class XaiRealtimeClient {
 
       switch (eventType) {
         case "session.created":
-          console.log("[xAI Realtime] Session created");
+          log.info("Session created");
           break;
 
         case "session.updated":
-          console.debug("[xAI Realtime] Session configured");
+          log.debug("Session configured");
           break;
 
         case "conversation.item.input_audio_transcription.completed":
@@ -335,7 +342,7 @@ export class XaiRealtimeClient {
           break;
 
         case "response.output_audio.done":
-          console.log("[xAI Realtime] Audio response complete");
+          log.info("Audio response complete");
           if (this.audioDoneCallback) {
             this.audioDoneCallback();
           }
@@ -354,14 +361,15 @@ export class XaiRealtimeClient {
           break;
 
         case "conversation.item.added":
-          console.debug("[xAI Realtime] Conversation item added:", event.item);
+          log.debug({ item: event.item }, "Conversation item added");
           break;
 
         case "response.done": {
           this.clearResponseTimer();
           const responseDone = event as ResponseDoneEvent;
-          console.log(
-            `[xAI] response.done: status=${responseDone.response?.status ?? "unknown"}`,
+          log.info(
+            { status: responseDone.response?.status ?? "unknown" },
+            "response.done",
           );
           this.isResponding = false;
           if (this.responseDoneCallback) {
@@ -375,7 +383,7 @@ export class XaiRealtimeClient {
         }
 
         case "error":
-          console.error("[xAI Realtime] Error event:", event.error);
+          log.error({ err: event.error }, "Error event");
           this.isResponding = false;
           this.pendingCommit = false;
           this.clearResponseTimer();
@@ -388,7 +396,7 @@ export class XaiRealtimeClient {
           break;
       }
     } catch (error) {
-      console.error("[xAI Realtime] Failed to parse message:", error);
+      log.error({ err: error }, "Failed to parse message");
     }
   }
 
@@ -403,7 +411,7 @@ export class XaiRealtimeClient {
 
     try {
       const args = JSON.parse(argsStr) as Record<string, unknown>;
-      console.log(`[xAI Realtime] Function call: ${name}`, args);
+      log.info({ name, args }, "Function call");
 
       const result = await this.functionCallCallback(name, args, callId);
 
@@ -420,7 +428,7 @@ export class XaiRealtimeClient {
       this.startResponseTimer();
       this.send({ type: "response.create" });
     } catch (error) {
-      console.error("[xAI Realtime] Function call error:", error);
+      log.error({ err: error }, "Function call error");
     }
   }
 
@@ -443,14 +451,12 @@ export class XaiRealtimeClient {
         return;
       }
 
-      console.warn("[xAI] Response timeout (30s) - sending response.cancel");
+      log.warn("Response timeout (30s) - sending response.cancel");
       this.send({ type: "response.cancel" });
       this.cancelSent = true;
 
       this.responseTimer = setTimeout(() => {
-        console.warn(
-          "[xAI] Grace period expired - force resetting response state",
-        );
+        log.warn("Grace period expired - force resetting response state");
         this.forceResetResponseState();
       }, 2000);
     }, 30000);
@@ -474,14 +480,13 @@ export class XaiRealtimeClient {
   }
 
   commitAndRespond(): void {
-    console.log(
-      `[xAI] commitAndRespond: isResponding=${this.isResponding} pendingCommit=${this.pendingCommit}`,
+    log.info(
+      { isResponding: this.isResponding, pendingCommit: this.pendingCommit },
+      "commitAndRespond",
     );
     if (this.isResponding) {
       this.pendingCommit = true;
-      console.log(
-        "[xAI] Queuing commit — waiting for current response to complete",
-      );
+      log.info("Queuing commit — waiting for current response to complete");
       return;
     }
 

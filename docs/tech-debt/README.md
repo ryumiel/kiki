@@ -21,6 +21,7 @@ This directory tracks structural debt that should survive individual tasks or PR
 | [No workspace dependency centralization](no-workspace-dependency-centralization.md) | Accepted debt | Root `Cargo.toml`, all crate manifests | Each crate pins dependency versions independently; no `[workspace.dependencies]` for shared version management. |
 | [Desktop crate wide dependency surface](desktop-wide-dependency-surface.md) | Accepted debt | `crates/kiki-desktop/` | Desktop shell depends on 7 internal crates directly instead of only `kiki-runtime`. |
 | [Manual contract code generation](manual-contract-generation.md) | Accepted debt | `scripts/generate-contracts.js`, `rio/`, `kiki-core` | Dual-language contract code generation must be run manually; stale generated code is possible. |
+| [Rio bare catch blocks](rio-bare-catch-blocks.md) | Accepted debt | `rio/src/` (4 files, 5 sites) | Bare `catch {}` blocks discard error details; exceptions are logged without message or stack trace. |
 
 ## Update Rules
 

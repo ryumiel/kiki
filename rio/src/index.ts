@@ -5,10 +5,6 @@ const appPaths = resolveAppPaths();
 ensureDirs(appPaths);
 loadApiKeyFromEnvFile(appPaths);
 
-if (!process.env.KIKI_DEBUG) {
-  console.debug = () => {};
-}
-
 import { AgentCoordinator } from "./agent/coordinator";
 import { JesterHandler } from "./agent/jester-handler";
 import type { BlockedReason, Intent } from "./contracts/index";
@@ -16,8 +12,11 @@ import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 import { LiveKitClient } from "./livekit/client";
 import { loadLiveKitConfig, loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
+import { createLogger } from "./logging";
 import { getSessionContext, startAudioServer } from "./transport/audio-ws";
 import { startAgentServer } from "./transport/ws";
+
+const log = createLogger("rio:index");
 
 /**
  * Maps blocked reasons to specific TTS messages for voice feedback.
@@ -94,12 +93,10 @@ const jesterHandler = new JesterHandler(coordinator);
 
 const stateClient = new CoreStateClient(coreHttpUrl);
 stateClient.onConnectionChanged((connected) => {
-  console.log(
-    `[CoreStateClient] SSE ${connected ? "connected" : "disconnected"}`,
-  );
+  log.info({ connected }, `SSE ${connected ? "connected" : "disconnected"}`);
 });
 stateClient.onEventReceived((event) => {
-  console.log(`[CoreStateClient] Event: ${event.payload.kind}`);
+  log.info({ kind: event.payload.kind }, "Event received");
 });
 stateClient.connect();
 
@@ -114,9 +111,7 @@ if (xaiConfig) {
     if (isFinal) {
       const session = getSessionContext();
       const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
-      console.log(
-        `[Transcript FINAL] ${text}${delta !== null ? ` (Δ=${delta}ms)` : ""}`,
-      );
+      log.info({ text, deltaMs: delta }, "Transcript final");
     }
     coordinator.sendTranscript(text, "pilot", isFinal);
   });
@@ -138,14 +133,12 @@ if (xaiConfig) {
   client.onResponseDone(() => {
     const session = getSessionContext();
     const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
-    console.log(
-      `[Agent] Response complete${delta !== null ? ` (Δ=${delta}ms)` : ""}`,
-    );
+    log.info({ deltaMs: delta }, "Response complete");
     setAgentState("idle");
   });
 
   client.onFunctionCall(async (name, args, _callId) => {
-    console.log(`[Function Call] ${name}`, args);
+    log.info({ name, args }, "Function call");
 
     switch (name) {
       case "execute_comm": {
@@ -242,24 +235,24 @@ if (xaiConfig) {
   coordinator
     .connectToCore()
     .then(() => {
-      console.log("Connected to core, starting xAI Realtime...");
+      log.info("Connected to core, starting xAI Realtime...");
       return client.connect();
     })
     .then(() => {
-      console.log("xAI Realtime connected, status:", client.getStatus());
+      log.info({ status: client.getStatus() }, "xAI Realtime connected");
       setAgentState("idle");
     })
     .catch((error) => {
-      console.warn("Connection failed:", error.message);
-      console.log("Starting xAI without core connection...");
+      log.warn({ err: error }, "Connection failed");
+      log.info("Starting xAI without core connection...");
       client.connect().catch((e) => {
-        console.error("xAI connection also failed:", e.message);
+        log.error({ err: e }, "xAI connection also failed");
       });
     });
 } else {
-  console.log("XAI_API_KEY not set; skipping xAI Realtime connection.");
+  log.info("XAI_API_KEY not set; skipping xAI Realtime connection.");
   coordinator.connectToCore().catch((error) => {
-    console.warn("Core connection failed:", error.message);
+    log.warn({ err: error }, "Core connection failed");
   });
 }
 
@@ -270,13 +263,13 @@ if (liveKitConfig) {
     .connect()
     .then(() => {
       const status = client.getStatus();
-      console.log("LiveKit status", status);
+      log.info({ status }, "LiveKit status");
     })
     .catch((error) => {
-      console.warn("LiveKit connection failed", error);
+      log.warn({ err: error }, "LiveKit connection failed");
     });
 } else {
-  console.log("LiveKit config not set; skipping connection.");
+  log.info("LiveKit config not set; skipping connection.");
 }
 
 startAgentServer({ port });
@@ -301,8 +294,16 @@ startAudioServer({
     const session = getSessionContext();
     const sid = session.sessionId ?? "?";
     const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
-    console.debug(
-      `[Audio:sid=${sid}] onAudio: buf=${audioBuffer.length}B isLast=${isLast} pttActive=${pttActive} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`,
+    log.debug(
+      {
+        sid,
+        bufBytes: audioBuffer.length,
+        isLast,
+        pttActive,
+        audioSent: audioSentSinceCommit,
+        deltaMs: delta,
+      },
+      "onAudio",
     );
 
     // Accept: is_fallback (Vosk recovery) or SystemAgent (always cloud)
@@ -311,15 +312,21 @@ startAudioServer({
       !xaiClient ||
       (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
     ) {
-      console.log(
-        `[Audio:sid=${sid}] Rejected: client=${!!xaiClient} type=${channel?.recipient_type} fallback=${channel?.is_fallback}`,
+      log.info(
+        {
+          sid,
+          hasClient: !!xaiClient,
+          recipientType: channel?.recipient_type,
+          fallback: channel?.is_fallback,
+        },
+        "Audio rejected",
       );
       return;
     }
 
     // Guard: reject fallback if a REAL PTT session owns pttActive
     if (channel?.is_fallback === true && pttActive && !fallbackInProgress) {
-      console.warn(`[Audio:sid=${sid}] Fallback rejected: PTT session active`);
+      log.warn({ sid }, "Fallback rejected: PTT session active");
       return;
     }
 
@@ -329,7 +336,7 @@ startAudioServer({
       !pttActive &&
       xaiClient.getIsResponding()
     ) {
-      console.warn(`[Audio:sid=${sid}] Fallback rejected: xAI mid-response`);
+      log.warn({ sid }, "Fallback rejected: xAI mid-response");
       return;
     }
 
@@ -340,15 +347,17 @@ startAudioServer({
         audioSentSinceCommit = false;
         setAgentState("idle");
       }
-      console.warn(
-        `[Audio:sid=${sid}] xAI not connected, dropping audio (state=${xaiClient.getStatus().state})`,
+      log.warn(
+        { sid, state: xaiClient.getStatus().state },
+        "xAI not connected, dropping audio",
       );
       return;
     }
 
     if (channel?.is_fallback === true) {
-      console.log(
-        `[Audio:sid=${sid}] Fallback audio from Vosk miss (recipient=${channel.recipient})`,
+      log.info(
+        { sid, recipient: channel.recipient },
+        "Fallback audio from Vosk miss",
       );
     }
 
@@ -358,7 +367,10 @@ startAudioServer({
       const dcsContext =
         buildStateContextPrompt(stateClient.getState()) || undefined;
       xaiClient.updateChannelContext(channel, dcsContext);
-      console.log("[xAI] Channel context updated:", channel?.recipient_type);
+      log.info(
+        { sid, recipientType: channel?.recipient_type },
+        "Channel context updated",
+      );
       // NOTE: Do NOT call input_audio_buffer.clear here.
       // xAI Grok's server rejects this event (despite their docs listing it),
       // which kills the WebSocket connection and drops all audio.
@@ -372,7 +384,7 @@ startAudioServer({
       const firstDelta = session.pttStartMs
         ? Date.now() - session.pttStartMs
         : null;
-      console.log(`[Audio:sid=${sid}] First audio Δ=${firstDelta}ms`);
+      log.info({ sid, deltaMs: firstDelta }, "First audio");
       setAgentState("listening");
     }
 
@@ -384,8 +396,15 @@ startAudioServer({
     }
 
     if (isLast) {
-      console.log(
-        `[Audio:sid=${sid}] PTT end: chunks=${audioChunkCount} totalBytes=${audioTotalBytes} audioSent=${audioSentSinceCommit}${delta !== null ? ` Δ=${delta}ms` : ""}`,
+      log.info(
+        {
+          sid,
+          chunks: audioChunkCount,
+          totalBytes: audioTotalBytes,
+          audioSent: audioSentSinceCommit,
+          deltaMs: delta,
+        },
+        "PTT end",
       );
       pttActive = false;
       fallbackInProgress = false;

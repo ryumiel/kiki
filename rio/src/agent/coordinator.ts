@@ -8,10 +8,13 @@ import {
   type ToolRequest,
   type ToolResponse,
 } from "../contracts/index";
+import { createLogger } from "../logging";
 import {
   encodeBinaryAudioFrame,
   MSG_TYPE_AUDIO_DATA,
 } from "../transport/binary-audio";
+
+const log = createLogger("rio:coordinator");
 
 export type { CallabilityEntry } from "../contracts/generated-types";
 
@@ -61,21 +64,18 @@ export class AgentCoordinator {
       this.coreSocket = new WebSocket(this.coreUrl);
 
       this.coreSocket.on("open", () => {
-        console.log("[AgentCoordinator] Connected to core");
+        log.info("Connected to core");
         this.sendHandshake();
         resolve();
       });
 
       this.coreSocket.on("error", (error) => {
-        console.error(
-          "[AgentCoordinator] Core connection error:",
-          error.message,
-        );
+        log.error({ err: error }, "Core connection error");
         reject(error);
       });
 
       this.coreSocket.on("close", () => {
-        console.log("[AgentCoordinator] Core connection closed");
+        log.info("Core connection closed");
         this.scheduleReconnect();
       });
 
@@ -111,7 +111,7 @@ export class AgentCoordinator {
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      console.log("[AgentCoordinator] Attempting reconnect to core...");
+      log.info("Attempting reconnect to core...");
       this.connectToCore()
         .then(() => {
           this.reconnectDelay = 3000;
@@ -168,7 +168,7 @@ export class AgentCoordinator {
         this.applyCapabilityDelta(seq, message.digest ?? "", changed);
       }
     } catch (error) {
-      console.error("[AgentCoordinator] Failed to parse core message:", error);
+      log.error({ err: error }, "Failed to parse core message");
     }
   }
 
@@ -242,8 +242,9 @@ export class AgentCoordinator {
     const intentId = intent as string;
     if (!capability && !this.unknownInputFallbackWarned.has(intentId)) {
       this.unknownInputFallbackWarned.add(intentId);
-      console.warn(
-        `[AgentCoordinator] No capability metadata for intent '${intentId}', defaulting payload.input='radio'`,
+      log.warn(
+        { intentId },
+        "No capability metadata, defaulting payload.input='radio'",
       );
     }
 
@@ -328,7 +329,7 @@ export class AgentCoordinator {
         }),
       );
 
-      console.log(`[AgentCoordinator] Sent tool request: ${intent}`, payload);
+      log.info({ intent, payload }, "Sent tool request");
     });
   }
 
