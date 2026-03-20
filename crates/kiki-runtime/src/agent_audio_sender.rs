@@ -11,6 +11,7 @@
 use futures_util::{SinkExt, StreamExt};
 use kiki_dcs::transport::binary_audio::{encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE};
 use kiki_speech::FallbackContext;
+use std::sync::Arc;
 use tokio::runtime::Handle;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -27,20 +28,21 @@ pub const DEFAULT_AGENT_URL: &str = "ws://127.0.0.1:8080";
 /// `send_audio_for_recognition` is called.
 pub struct AgentAudioSender {
     agent_url: String,
+    token: Option<Arc<str>>,
 }
 
 impl AgentAudioSender {
     /// Create a new fallback sender targeting the given Agent Service URL.
     ///
     /// No connection is established at construction time.
-    pub fn new(agent_url: String) -> Self {
+    pub fn new(agent_url: String, token: Option<Arc<str>>) -> Self {
         log::debug!("[AgentAudio] Created sender targeting {agent_url}");
-        Self { agent_url }
+        Self { agent_url, token }
     }
 
-    /// Create a fallback sender using the default Agent Service URL.
+    /// Create a fallback sender using the default Agent Service URL with no auth token.
     pub fn default_url() -> Self {
-        Self::new(DEFAULT_AGENT_URL.to_string())
+        Self::new(DEFAULT_AGENT_URL.to_string(), None)
     }
 
     /// Send buffered 24 kHz PCM16 audio to the Agent Service for recognition.
@@ -56,7 +58,11 @@ impl AgentAudioSender {
         audio_24k: Vec<i16>,
         context: FallbackContext,
     ) -> Result<(), RuntimeError> {
-        let url = self.agent_url.clone();
+        let connect_url = match &self.token {
+            Some(token) => format!("{}?token={}", self.agent_url, token),
+            None => self.agent_url.clone(),
+        };
+        let base_url = self.agent_url.clone();
         let sample_count = audio_24k.len();
 
         log::info!(
@@ -68,7 +74,7 @@ impl AgentAudioSender {
         let handle = Handle::try_current().map_err(|_| RuntimeError::MissingTokioRuntime)?;
 
         handle.spawn(async move {
-            if let Err(e) = send_audio_task(&url, audio_24k, &context).await {
+            if let Err(e) = send_audio_task(&connect_url, &base_url, audio_24k, &context).await {
                 log::warn!(
                     "[AgentAudio] Failed to send audio to Agent Service: {e} ({})",
                     context
@@ -92,16 +98,17 @@ fn build_metadata_json(context: &FallbackContext) -> String {
 }
 
 async fn send_audio_task(
-    url: &str,
+    connect_url: &str,
+    base_url: &str,
     audio_24k: Vec<i16>,
     context: &FallbackContext,
 ) -> Result<(), RuntimeError> {
-    let connect_result =
-        tokio::time::timeout(std::time::Duration::from_secs(5), connect_async(url))
-            .await
-            .map_err(|_| {
-                RuntimeError::AgentAudio(format!("connection timeout after 5s to {url}"))
-            })?;
+    let connect_result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        connect_async(connect_url),
+    )
+    .await
+    .map_err(|_| RuntimeError::AgentAudio(format!("connection timeout after 5s to {base_url}")))?;
 
     let (ws_stream, _) = connect_result
         .map_err(|error| RuntimeError::AgentAudio(format!("WebSocket connect failed: {error}")))?;
@@ -144,7 +151,7 @@ async fn send_audio_task(
     log::info!(
         "[AgentAudio] Audio sent successfully: {} samples to {} ({})",
         audio_24k.len(),
-        url,
+        base_url,
         context
     );
 
@@ -161,7 +168,7 @@ mod tests {
 
     #[test]
     fn test_new_does_not_connect() {
-        let sender = AgentAudioSender::new("ws://127.0.0.1:9999".to_string());
+        let sender = AgentAudioSender::new("ws://127.0.0.1:9999".to_string(), None);
         assert_eq!(sender.agent_url, "ws://127.0.0.1:9999");
     }
 
@@ -218,7 +225,7 @@ mod tests {
 
     #[test]
     fn test_send_audio_without_runtime_returns_error() {
-        let sender = AgentAudioSender::new("ws://127.0.0.1:1".to_string());
+        let sender = AgentAudioSender::new("ws://127.0.0.1:1".to_string(), None);
         let ctx = FallbackContext {
             session_id: "no-runtime".to_string(),
             recipient_class: RecipientClass::ATC,
@@ -230,7 +237,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_audio_empty_does_not_panic() {
-        let sender = AgentAudioSender::new("ws://127.0.0.1:1".to_string());
+        let sender = AgentAudioSender::new("ws://127.0.0.1:1".to_string(), None);
         let ctx = FallbackContext {
             session_id: "test".to_string(),
             recipient_class: RecipientClass::ATC,
@@ -244,7 +251,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_audio_with_samples_does_not_panic() {
-        let sender = AgentAudioSender::new("ws://127.0.0.1:1".to_string());
+        let sender = AgentAudioSender::new("ws://127.0.0.1:1".to_string(), None);
         let ctx = FallbackContext {
             session_id: "test-with-audio".to_string(),
             recipient_class: RecipientClass::Carrier,
@@ -259,7 +266,7 @@ mod tests {
 
     #[tokio::test]
     async fn fallback_integration_agent_fallback_sender_constructs_without_connecting() {
-        let sender = AgentAudioSender::new("ws://127.0.0.1:19999".to_string());
+        let sender = AgentAudioSender::new("ws://127.0.0.1:19999".to_string(), None);
         let context = FallbackContext {
             session_id: "no-server".to_string(),
             recipient_class: RecipientClass::ATC,
@@ -311,7 +318,7 @@ mod tests {
             (metadata, data_frame, sentinel_frame)
         });
 
-        let sender = AgentAudioSender::new(format!("ws://{addr}"));
+        let sender = AgentAudioSender::new(format!("ws://{addr}"), None);
         let samples = vec![123i16, -456, 789, -1024];
         let expected_payload = pcm16_to_bytes(&samples);
         let context = FallbackContext {

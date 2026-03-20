@@ -117,6 +117,7 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
       }
 
       if (isHandshake(payload)) {
+        if (handshakeComplete) return; // already authenticated, ignore duplicate
         if (payload.version !== CONTRACT_VERSION) {
           socket.close(1008, "Version mismatch");
           return;

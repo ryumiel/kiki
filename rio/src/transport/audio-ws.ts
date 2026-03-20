@@ -118,6 +118,10 @@ export const startAudioServer = (options: AudioServerOptions): void => {
 
   server.on("connection", (socket, req) => {
     if (token) {
+      // Auth via query param (?token=) is intentional: WebSocket upgrade requests
+      // cannot carry custom headers from all clients. The audio WS client is the
+      // Rust desktop process (localhost-only in practice). Consider switching to
+      // header-based auth in the future if all clients support it.
       let provided = "";
       try {
         const url = new URL(

@@ -67,6 +67,9 @@ export function reloadIpcToken(): string | null {
 export function verifyToken(expected: string, provided: string): boolean {
   const expectedBuf = Buffer.from(expected);
   const providedBuf = Buffer.from(provided);
+  // Length check is not constant-time, but this is acceptable: generated tokens
+  // are always 64 hex characters (fixed, deterministic from source code), so
+  // the length carries no secret information.
   if (expectedBuf.byteLength !== providedBuf.byteLength) return false;
   return timingSafeEqual(expectedBuf, providedBuf);
 }

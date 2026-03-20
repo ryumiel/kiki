@@ -143,7 +143,8 @@ pub(super) async fn handle_inbound_envelope(
             if let Some(expected) = ctx.expected_token.as_ref() {
                 let provided = auth_token.as_deref().unwrap_or("");
                 if !kiki_core::ipc_token::verify_token(expected, provided) {
-                    warn!("IPC auth failed: invalid token from {}", role);
+                    let role_display: String = role.chars().take(32).collect();
+                    warn!("IPC auth failed: invalid token from {}", role_display);
                     return DispatchOutcome::Disconnect;
                 }
                 debug!("IPC auth succeeded for {}", role);

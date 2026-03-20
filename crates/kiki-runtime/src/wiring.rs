@@ -143,6 +143,7 @@ struct BootstrapStageOutputs {
     transcript_tx: broadcast::Sender<crate::runtime::TranscriptEvent>,
     agent_status_tx: broadcast::Sender<String>,
     ipc_token_dir: Option<PathBuf>,
+    ipc_token: Option<Arc<str>>,
 }
 
 struct ContextStageOutputs {
@@ -284,6 +285,7 @@ impl RuntimeWiring {
             &context.intent_dir,
             &context.workspace_path,
             &services.audio_capture,
+            bootstrap.ipc_token.clone(),
         )?;
 
         // ── Stage SPEECH_HEALTH — Speech Health Gate ────────────────
@@ -370,6 +372,7 @@ impl RuntimeWiring {
             transcript_tx: runtime_handles.transcript_tx,
             agent_status_tx: runtime_handles.agent_status_tx,
             ipc_token_dir: runtime_handles.ipc_token_dir,
+            ipc_token: runtime_handles.ipc_token,
         }
     }
 
@@ -443,6 +446,7 @@ impl RuntimeWiring {
         intent_dir: &Path,
         workspace_path: &Path,
         audio_capture: &Arc<AudioCapture>,
+        ipc_token: Option<Arc<str>>,
     ) -> Result<SpeechPipelineStageOutputs, WiringError> {
         let catalog = Arc::new(IntentCatalog::load(intent_dir)?);
         let intent_catalog = Arc::clone(&catalog);
@@ -450,7 +454,7 @@ impl RuntimeWiring {
         let recipient_resolver = RecipientResolver::load(intent_dir)?;
         let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
-        let fallback_sender = AgentAudioSender::new(DEFAULT_AGENT_URL.to_string());
+        let fallback_sender = AgentAudioSender::new(DEFAULT_AGENT_URL.to_string(), ipc_token);
 
         rt.spawn(async move {
             while let Some(request) = fallback_rx.recv().await {

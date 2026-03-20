@@ -81,6 +81,7 @@ pub struct RuntimeHandles {
     pub transcript_tx: broadcast::Sender<TranscriptEvent>,
     pub agent_status_tx: broadcast::Sender<String>,
     pub ipc_token_dir: Option<std::path::PathBuf>,
+    pub ipc_token: Option<Arc<str>>,
 }
 
 pub struct CoreRuntime {
@@ -368,6 +369,17 @@ impl CoreRuntime {
             None
         };
 
+        if ipc_token.is_none() {
+            if let Ok(bind_addr) = std::env::var("CORE_BIND_ADDR") {
+                if bind_addr != "127.0.0.1" && bind_addr != "localhost" && bind_addr != "::1" {
+                    warn!(
+                        "IPC auth is disabled but CORE_BIND_ADDR={} — server is network-accessible without authentication",
+                        bind_addr
+                    );
+                }
+            }
+        }
+
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let (radio_message_tx, mut radio_message_rx) = mpsc::channel::<RadioMessage>(32);
         let (overlay_tx, _) = broadcast::channel::<OverlayPayload>(64);
@@ -550,6 +562,7 @@ impl CoreRuntime {
             transcript_tx,
             agent_status_tx,
             ipc_token_dir: config.data_dir.clone(),
+            ipc_token,
         }
     }
 
