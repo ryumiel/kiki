@@ -142,6 +142,7 @@ struct BootstrapStageOutputs {
     overlay_tx: broadcast::Sender<kiki_core::contracts::OverlayPayload>,
     transcript_tx: broadcast::Sender<crate::runtime::TranscriptEvent>,
     agent_status_tx: broadcast::Sender<String>,
+    ipc_token_dir: Option<PathBuf>,
 }
 
 struct ContextStageOutputs {
@@ -196,6 +197,9 @@ pub struct RuntimeWiring {
     /// `start_services()` to emit user-visible feedback once the event sink is wired.
     pub(crate) startup_speech_error: Option<String>,
     pub(crate) feedback_tx: broadcast::Sender<crate::ptt::feedback_event::PttFeedbackEvent>,
+    /// Path to the data directory where the IPC token file was written.
+    /// Used by `shutdown()` to remove the token file without re-resolving AppPaths.
+    ipc_token_dir: Option<PathBuf>,
     // Ownership anchor — the GrammarManager is shared via Arc into the
     // SpeechHandle; keeping it here ensures the allocation survives.
     #[allow(dead_code)]
@@ -335,6 +339,7 @@ impl RuntimeWiring {
             feedback_tx,
             aircraft_ptt_store,
             world_state_tx,
+            ipc_token_dir: bootstrap.ipc_token_dir,
         })
     }
 
@@ -364,6 +369,7 @@ impl RuntimeWiring {
             overlay_tx: runtime_handles.overlay_tx,
             transcript_tx: runtime_handles.transcript_tx,
             agent_status_tx: runtime_handles.agent_status_tx,
+            ipc_token_dir: runtime_handles.ipc_token_dir,
         }
     }
 
@@ -970,12 +976,9 @@ impl RuntimeWiring {
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(());
         // Clean up the IPC token file so stale tokens are not left on disk.
-        // The data_dir is resolved from AppPaths during bootstrap.
-        if let Some(data_dir) = kiki_core::paths::AppPaths::resolve()
-            .ok()
-            .map(|p| p.root.clone())
-        {
-            if let Err(e) = kiki_core::ipc_token::remove_token_file(&data_dir) {
+        // Use the path captured at bootstrap rather than re-resolving AppPaths.
+        if let Some(data_dir) = &self.ipc_token_dir {
+            if let Err(e) = kiki_core::ipc_token::remove_token_file(data_dir) {
                 log::warn!("Failed to remove IPC token file: {}", e);
             }
         }

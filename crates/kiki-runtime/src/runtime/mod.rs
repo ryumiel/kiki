@@ -83,16 +83,6 @@ pub struct RuntimeHandles {
     pub ipc_token_dir: Option<std::path::PathBuf>,
 }
 
-impl RuntimeHandles {
-    pub fn cleanup_token_file(&self) {
-        if let Some(data_dir) = &self.ipc_token_dir {
-            if let Err(e) = kiki_core::ipc_token::remove_token_file(data_dir) {
-                log::warn!("Failed to remove IPC token file: {}", e);
-            }
-        }
-    }
-}
-
 pub struct CoreRuntime {
     pub(crate) ingest: IngestCoordinator,
     rules: RuleEngine,
