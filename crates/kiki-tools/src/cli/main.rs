@@ -9,6 +9,27 @@ use standalone::ConfigAction;
 use std::path::PathBuf;
 use vaicom::VaicomAction;
 
+/// Load the IPC auth token from the env var or token file, matching the same
+/// resolution order used by the Core and rio.
+fn load_ipc_token() -> Option<String> {
+    // Prefer explicit env var
+    if let Ok(t) = std::env::var(kiki_core::ipc_token::ENV_VAR_NAME) {
+        let trimmed = t.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    // Fall back to file written by Core at startup
+    if let Ok(paths) = kiki_core::paths::AppPaths::resolve() {
+        if let Ok(token) = kiki_core::ipc_token::read_token_file(&paths.root) {
+            if !token.is_empty() {
+                return Some(token);
+            }
+        }
+    }
+    None
+}
+
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
@@ -120,7 +141,7 @@ async fn main() {
     kiki_core::logging::init_logging();
 
     let args = Args::parse();
-    let client = CoreClient::new(&args.host, args.port);
+    let client = CoreClient::new(&args.host, args.port).with_token(load_ipc_token());
 
     let result: Result<(), Box<dyn std::error::Error>> = match args.command {
         Some(Commands::Doctor) => {

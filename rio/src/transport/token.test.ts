@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 describe("verifyToken", () => {
@@ -51,5 +54,60 @@ describe("loadIpcToken", () => {
     process.env.KIKI_IPC_TOKEN = "  trimmed-token  ";
     const { loadIpcToken } = await import("./token");
     expect(loadIpcToken()).toBe("trimmed-token");
+  });
+
+  it("loads token from file when KIKI_DATA_DIR is set", async () => {
+    delete process.env.KIKI_IPC_TOKEN;
+    const tmpDir = mkdtempSync(join(tmpdir(), "kiki-token-test-"));
+    try {
+      writeFileSync(join(tmpDir, "ipc-token"), "file-based-token");
+      process.env.KIKI_DATA_DIR = tmpDir;
+      const { loadIpcToken } = await import("./token");
+      expect(loadIpcToken()).toBe("file-based-token");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("trims whitespace from file token", async () => {
+    delete process.env.KIKI_IPC_TOKEN;
+    const tmpDir = mkdtempSync(join(tmpdir(), "kiki-token-test-"));
+    try {
+      writeFileSync(
+        join(tmpDir, "ipc-token"),
+        "  file-token-with-whitespace\n",
+      );
+      process.env.KIKI_DATA_DIR = tmpDir;
+      const { loadIpcToken } = await import("./token");
+      expect(loadIpcToken()).toBe("file-token-with-whitespace");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns null when token file is missing", async () => {
+    delete process.env.KIKI_IPC_TOKEN;
+    const tmpDir = mkdtempSync(join(tmpdir(), "kiki-token-test-"));
+    try {
+      // No ipc-token file written
+      process.env.KIKI_DATA_DIR = tmpDir;
+      const { loadIpcToken } = await import("./token");
+      expect(loadIpcToken()).toBeNull();
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("env var takes precedence over file", async () => {
+    process.env.KIKI_IPC_TOKEN = "env-wins";
+    const tmpDir = mkdtempSync(join(tmpdir(), "kiki-token-test-"));
+    try {
+      writeFileSync(join(tmpDir, "ipc-token"), "file-token");
+      process.env.KIKI_DATA_DIR = tmpDir;
+      const { loadIpcToken } = await import("./token");
+      expect(loadIpcToken()).toBe("env-wins");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

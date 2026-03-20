@@ -361,12 +361,17 @@ impl CoreRuntime {
             let token = kiki_core::ipc_token::resolve_token();
             Some(Arc::from(token.as_str()))
         } else if let Some(data_dir) = &config.data_dir {
-            // Generate and write token file
+            // Generate and write token file.
+            // Only enforce auth if the file write succeeded; otherwise clients
+            // cannot obtain the token and would be permanently locked out.
             let token = kiki_core::ipc_token::resolve_token();
-            if let Err(e) = kiki_core::ipc_token::write_token_file(&token, data_dir) {
-                warn!("Failed to write IPC token file: {}", e);
+            match kiki_core::ipc_token::write_token_file(&token, data_dir) {
+                Ok(_) => Some(Arc::from(token.as_str())),
+                Err(e) => {
+                    warn!("Failed to write IPC token file: {}. IPC auth disabled.", e);
+                    None
+                }
             }
-            Some(Arc::from(token.as_str()))
         } else {
             // No data_dir and no env var — cannot distribute token, skip auth
             warn!("IPC auth disabled: no data_dir configured and KIKI_IPC_TOKEN not set");

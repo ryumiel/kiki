@@ -32,7 +32,6 @@ impl CoreClient {
     }
 
     /// Set the IPC auth token for authenticated requests.
-    #[allow(dead_code)]
     pub fn with_token(mut self, token: Option<String>) -> Self {
         self.token = token;
         self

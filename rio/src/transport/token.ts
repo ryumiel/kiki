@@ -48,8 +48,15 @@ export function reloadIpcToken(): string | null {
 
 /**
  * Constant-time string comparison for token verification.
+ *
+ * Compares byte lengths (not string character lengths) before calling
+ * timingSafeEqual, because equal string .length values can still produce
+ * different byte lengths for non-ASCII input, which would cause
+ * timingSafeEqual to throw.
  */
 export function verifyToken(expected: string, provided: string): boolean {
-  if (expected.length !== provided.length) return false;
-  return timingSafeEqual(Buffer.from(expected), Buffer.from(provided));
+  const expectedBuf = Buffer.from(expected);
+  const providedBuf = Buffer.from(provided);
+  if (expectedBuf.byteLength !== providedBuf.byteLength) return false;
+  return timingSafeEqual(expectedBuf, providedBuf);
 }

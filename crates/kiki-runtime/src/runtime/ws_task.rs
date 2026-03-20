@@ -11,6 +11,9 @@ use kiki_core::contracts::OverlayPayload;
 use super::ws_connection::{handle_agent_connection, WsConnectionDeps};
 use super::{ws_server_port, CoreRuntime, TranscriptEvent};
 
+// Each argument is a distinct channel/handle with a different type; grouping
+// them into a struct would require exposing internal types across module
+// boundaries. The argument count is stable and all callers are in this crate.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
