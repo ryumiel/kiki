@@ -2,6 +2,18 @@ import { createLogger } from "../logging";
 
 const log = createLogger("rio:transport-bind");
 
+/** Matches fully-expanded IPv6 loopback, e.g. "0000:0000:0000:0000:0000:0000:0000:0001". */
+const IPV6_LOOPBACK_EXPANDED = /^(?:0{1,4}:){7}0{0,3}1$/;
+
+function isLoopback(host: string): boolean {
+  return (
+    host === "localhost" ||
+    host.startsWith("127.") ||
+    host === "::1" ||
+    IPV6_LOOPBACK_EXPANDED.test(host)
+  );
+}
+
 /**
  * Resolve the bind host for WebSocket servers.
  *
@@ -12,7 +24,7 @@ const log = createLogger("rio:transport-bind");
 export function resolveBindHost(): string {
   const host = process.env.CORE_BIND_ADDR?.trim() || "127.0.0.1";
 
-  if (!host.startsWith("127.") && host !== "::1" && host !== "localhost") {
+  if (!isLoopback(host)) {
     log.warn(
       { host },
       `Binding to non-loopback address ${host}. The server will be accessible from the network.`,

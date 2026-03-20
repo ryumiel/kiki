@@ -69,4 +69,18 @@ describe("resolveBindHost", () => {
     resolveBindHost();
     expect(mockLogger.warn).not.toHaveBeenCalled();
   });
+
+  it('does not warn for expanded IPv6 loopback "0:0:0:0:0:0:0:1"', async () => {
+    process.env.CORE_BIND_ADDR = "0:0:0:0:0:0:0:1";
+    const { resolveBindHost } = await import("./bind");
+    resolveBindHost();
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
+
+  it('does not warn for fully-padded IPv6 loopback "0000:0000:0000:0000:0000:0000:0000:0001"', async () => {
+    process.env.CORE_BIND_ADDR = "0000:0000:0000:0000:0000:0000:0000:0001";
+    const { resolveBindHost } = await import("./bind");
+    resolveBindHost();
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
 });
