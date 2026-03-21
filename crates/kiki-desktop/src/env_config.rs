@@ -1,9 +1,9 @@
 use crate::error::DesktopCommandError;
-use kiki_core::config_registry::{
+use kiki_runtime::config_registry::{
     all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile, ConfigType,
 };
-use kiki_core::dotenv;
-use kiki_core::paths::AppPaths;
+use kiki_runtime::dotenv;
+use kiki_runtime::AppPaths;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 

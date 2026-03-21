@@ -21,7 +21,20 @@ pub mod ux_events;
 pub mod wiring;
 
 pub use error::{BridgeError, RuntimeError, WiringError};
-use kiki_speech::RecipientClass;
+
+// -- Re-exports for downstream consumers --
+pub use kiki_api::build_unified_state;
+pub use kiki_api::world_model::WorldModel;
+pub use kiki_core::aircraft::AircraftDefinition;
+pub use kiki_core::config_registry;
+pub use kiki_core::contracts::{OverlayPayload, OverlaySeverity, CONTRACT_VERSION};
+pub use kiki_core::dotenv;
+pub use kiki_core::intents::capabilities::CallabilityEntry;
+pub use kiki_core::intents::catalog::{IntentCatalog, IntentEntry};
+pub use kiki_core::logging;
+pub use kiki_core::paths::{AppMode, AppPaths};
+pub use kiki_speech::actor::SpeechHandle;
+pub use kiki_speech::{RecipientClass, RecognitionResult};
 
 /// Tracks who currently owns the PTT / test session.
 #[derive(Debug, Clone, PartialEq, Eq)]

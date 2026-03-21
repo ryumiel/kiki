@@ -172,7 +172,7 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
 
 fn emit_startup_speech_error(
     app: &tauri::App,
-    overlay_tx: &broadcast::Sender<kiki_core::contracts::OverlayPayload>,
+    overlay_tx: &broadcast::Sender<kiki_runtime::OverlayPayload>,
     sfx_bank: &Arc<Mutex<SfxBank>>,
     audio_mixer: &Arc<Mutex<AudioMixer>>,
     msg: &str,
@@ -181,10 +181,10 @@ fn emit_startup_speech_error(
         Arc::new(crate::ux_events::TauriEventSink(app.handle().clone()));
     event_sink.emit_overlay(msg, Some(10_000));
 
-    let _ = overlay_tx.send(kiki_core::contracts::OverlayPayload::Subtitle {
-        version: kiki_core::contracts::CONTRACT_VERSION.to_string(),
+    let _ = overlay_tx.send(kiki_runtime::OverlayPayload::Subtitle {
+        version: kiki_runtime::CONTRACT_VERSION.to_string(),
         text: msg.to_string(),
-        severity: Some(kiki_core::contracts::OverlaySeverity::Error),
+        severity: Some(kiki_runtime::OverlaySeverity::Error),
         trace_id: None,
     });
 

@@ -17,11 +17,11 @@ mod wiring;
 use audio::{AudioCapture, AudioMixer, SfxBank};
 use bridge::stream::BridgeClient;
 use error::DesktopBootstrapError;
-use kiki_api::world_model::WorldModel;
-use kiki_core::intents::catalog::IntentCatalog;
 use kiki_runtime::ptt::AircraftPttStore;
 use kiki_runtime::runtime::CoreRuntime;
-use kiki_speech::actor::SpeechHandle;
+use kiki_runtime::IntentCatalog;
+use kiki_runtime::SpeechHandle;
+use kiki_runtime::WorldModel;
 use parking_lot::Mutex;
 use ptt::{PttBinding, PttHandler, PttTxSlot};
 use settings::PttBindingConfig;
@@ -166,7 +166,7 @@ fn coordinate_shutdown(app: &AppHandle) {
 }
 
 fn main() {
-    kiki_core::logging::init_logging();
+    kiki_runtime::logging::init_logging();
     let speech_shutdown_started = Arc::new(AtomicBool::new(false));
 
     // Create a tokio runtime context so `Handle::current()` works inside
