@@ -1,4 +1,4 @@
-use log::error;
+use log::{debug, error, warn};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -217,7 +217,16 @@ impl PttHandler {
                 drop(state);
                 let _ = self.captured_notify_tx.send(captured.clone());
                 if let Err(e) = self.captured_binding_tx.try_send(captured) {
-                    error!("Failed to send captured binding: {e}");
+                    match e {
+                        tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                            debug!(
+                                "Captured binding channel full; previous binding not yet drained"
+                            );
+                        }
+                        tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                            error!("Failed to send captured binding: channel closed");
+                        }
+                    }
                 }
                 self.notify_state_change();
                 return Ok(None);
@@ -250,7 +259,14 @@ impl PttHandler {
         state.active_channel = Some(channel);
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
-            error!("Failed to send press event: {e}");
+            match e {
+                tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                    warn!("PTT event channel full; press event dropped");
+                }
+                tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                    error!("Failed to send press event: channel closed");
+                }
+            }
         }
         self.notify_state_change();
         Ok(Some(channel))
@@ -278,7 +294,14 @@ impl PttHandler {
             state.active_channel = None;
             drop(state);
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
-                error!("Failed to send release event: {e}");
+                match e {
+                    tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                        warn!("PTT event channel full; release event dropped");
+                    }
+                    tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                        error!("Failed to send release event: channel closed");
+                    }
+                }
             }
             self.notify_state_change();
         }
@@ -295,7 +318,14 @@ impl PttHandler {
         state.active_channel = Some(channel);
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
-            error!("Failed to send simulated press event: {e}");
+            match e {
+                tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                    warn!("PTT event channel full; simulated press event dropped");
+                }
+                tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                    error!("Failed to send simulated press event: channel closed");
+                }
+            }
         }
         self.notify_state_change();
         Ok(())
@@ -306,7 +336,14 @@ impl PttHandler {
         state.active_channel = None;
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
-            error!("Failed to send simulated release event: {e}");
+            match e {
+                tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                    warn!("PTT event channel full; simulated release event dropped");
+                }
+                tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                    error!("Failed to send simulated release event: channel closed");
+                }
+            }
         }
         self.notify_state_change();
     }
@@ -317,7 +354,14 @@ impl PttHandler {
         if let Some(channel) = state.active_channel.take() {
             drop(state);
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
-                error!("Failed to send release event in release_all: {e}");
+                match e {
+                    tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                        warn!("PTT event channel full; release_all event dropped");
+                    }
+                    tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                        error!("Failed to send release event in release_all: channel closed");
+                    }
+                }
             }
             self.notify_state_change();
         }
