@@ -220,7 +220,7 @@ async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_seconds": uptime_seconds,
         "ready": ready,
-        // Keys use camelCase to match the /v1/state wire format convention.
+        // Subsystem keys use camelCase to match the /v1/state wire format convention.
         "subsystems": {
             "dcsBios": dcs_bios,
             "dcsLua": dcs_lua,
