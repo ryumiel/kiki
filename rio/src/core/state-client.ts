@@ -437,17 +437,26 @@ export class CoreStateClient {
     if (frame.payload.kind !== "comms") return;
     const comms = frame.payload.comms;
 
+    // null comms means server-side serialization failure — keep previous state
+    // rather than wiping known-good comms data on a transient error.
+    if (!comms) {
+      if (comms === null) {
+        log.warn(
+          "Received null comms in state frame (server serialization error); ignoring",
+        );
+      }
+      return;
+    }
+
     // Stream frame comms payload has the same wire shape as UnifiedState.comms
     // (both produced by Rust comms_response_data()). Loose stream-frame schema
     // typing is tracked in docs/tech-debt/stream-comms-schema-loose-typing.md.
-    this.state.comms = comms
-      ? ({
-          mission: comms.mission ?? {},
-          player: comms.player ?? {},
-          radios: comms.radios ?? [],
-          recipients: comms.recipients ?? {},
-        } as unknown as NonNullable<UnifiedState["comms"]>)
-      : undefined;
+    this.state.comms = {
+      mission: comms.mission ?? {},
+      player: comms.player ?? {},
+      radios: comms.radios ?? [],
+      recipients: comms.recipients ?? {},
+    } as unknown as NonNullable<UnifiedState["comms"]>;
 
     this.state.revision++;
     this.notifyStateChange();
