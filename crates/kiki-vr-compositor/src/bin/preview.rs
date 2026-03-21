@@ -1,4 +1,5 @@
 use eframe::egui;
+use log::{info, warn};
 
 use kiki_vr_compositor::atlas::{Atlas, AtlasError, AtlasRect};
 use kiki_vr_compositor::config::{SettingsFile, VrPreviewConfig};
@@ -11,6 +12,25 @@ use kiki_vr_compositor::widgets::{
 use kiki_vr_compositor::zone_layout::{compute_zone_placements, AnchorZone};
 
 fn main() -> eframe::Result<()> {
+    // Mirrors kiki_core::logging::init_logging() format — kept inline to
+    // avoid pulling the full kiki-core dependency into this lightweight preview tool.
+    {
+        use std::io::Write;
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+            .format(|buf, record| {
+                let ts = buf.timestamp_seconds();
+                writeln!(
+                    buf,
+                    "{} [{}] [{}] {}",
+                    ts,
+                    record.level(),
+                    record.module_path().unwrap_or("unknown"),
+                    record.args()
+                )
+            })
+            .init();
+    }
+
     let args = parse_args();
 
     if args.headless {
@@ -40,7 +60,7 @@ fn main() -> eframe::Result<()> {
     };
 
     if args.standalone {
-        eprintln!("[preview] mode: standalone");
+        info!("mode: standalone");
         let preview_data = match args.config_path {
             Some(path) => build_preview_data_from_config(&path)
                 .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?,
@@ -54,7 +74,7 @@ fn main() -> eframe::Result<()> {
             Box::new(move |_cc| Ok(Box::new(PreviewApp::new_standalone(preview_data.clone())))),
         )
     } else {
-        eprintln!("[preview] mode: shm-consumer");
+        info!("mode: shm-consumer");
         use kiki_vr_compositor::shmem::{ShmConsumer, DEFAULT_SHM_NAME};
         match ShmConsumer::open(DEFAULT_SHM_NAME) {
             Ok(consumer) => eframe::run_native(
@@ -64,10 +84,8 @@ fn main() -> eframe::Result<()> {
             ),
             Err(_) => {
                 // No producer running — show informative message and fall back to standalone
-                eprintln!(
-                    "[preview] No SHM producer found. Run with --standalone for local preview."
-                );
-                eprintln!("[preview] Waiting mode requires VrBridge to be publishing.");
+                warn!("No SHM producer found. Run with --standalone for local preview.");
+                warn!("Waiting mode requires VrBridge to be publishing.");
                 let preview_data = build_preview_data()
                     .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
                 eframe::run_native(
@@ -205,8 +223,8 @@ fn write_headless_png(atlas: &Atlas, output_path: &str) -> Result<(), PreviewBui
                 message: format!("output png '{output_path}' is empty"),
             });
         }
-        eprintln!(
-            "[preview] wrote headless atlas png: {output_path} ({} bytes)",
+        info!(
+            "wrote headless atlas png: {output_path} ({} bytes)",
             metadata.len()
         );
         Ok(())
@@ -339,8 +357,8 @@ fn build_preview_data_from_config(path: &str) -> Result<PreviewData, PreviewBuil
         })
         .collect();
 
-    eprintln!(
-        "[preview] loaded config: theme={}, safe_zone={}°, cylinder_r={}m, {} widgets",
+    info!(
+        "loaded config: theme={}, safe_zone={}deg, cylinder_r={}m, {} widgets",
         config.theme_preset,
         config.safe_zone_deg,
         config.cylinder_radius_m,
