@@ -23,7 +23,8 @@ pub mod wiring;
 pub use error::{BridgeError, RuntimeError, WiringError};
 
 // -- Re-exports for downstream consumers --
-pub use kiki_api::{build_unified_state, world_model};
+pub use kiki_api::build_unified_state;
+pub use kiki_api::world_model::WorldModel;
 pub use kiki_core::aircraft::AircraftDefinition;
 pub use kiki_core::config_registry;
 pub use kiki_core::contracts::{OverlayPayload, OverlaySeverity, CONTRACT_VERSION};
