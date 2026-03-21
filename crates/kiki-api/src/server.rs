@@ -287,10 +287,10 @@ pub fn build_unified_state_typed(
     let revision = world_model.revision;
 
     let status = StatusResponse {
-        dcs_bios: source_status_to_response(world_model.sources.get("dcs_bios")),
-        vaicom_state: source_status_to_response(world_model.sources.get("vaicom_state")),
-        vaicom_events: source_status_to_response(world_model.sources.get("vaicom_events")),
-        dcs_lua: source_status_to_response(world_model.sources.get("dcs_lua")),
+        dcs_bios: source_status_to_response(world_model.sources.get(SOURCE_DCS_BIOS)),
+        vaicom_state: source_status_to_response(world_model.sources.get(SOURCE_VAICOM_STATE)),
+        vaicom_events: source_status_to_response(world_model.sources.get(SOURCE_VAICOM_EVENTS)),
+        dcs_lua: source_status_to_response(world_model.sources.get(SOURCE_DCS_LUA)),
         agent: SourceStatusResponse {
             connected: agent_connected,
             stale: false,
