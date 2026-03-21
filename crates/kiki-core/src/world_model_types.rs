@@ -16,7 +16,8 @@ pub const SOURCE_VAICOM_STATE: &str = "vaicom_state";
 pub const SOURCE_VAICOM_EVENTS: &str = "vaicom_events";
 
 /// A source is considered stale if no data has arrived within this window.
-/// Shared by the SSE stream status events and the `/health` endpoint.
+/// Used as the canonical staleness threshold by [`SourceStatus::realtime_stale`]
+/// and its callers.
 pub const SOURCE_STALE_AFTER_SECS: u64 = 2;
 
 pub type SourceStatusMap = HashMap<String, SourceStatus>;

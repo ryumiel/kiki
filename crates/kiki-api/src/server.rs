@@ -293,7 +293,7 @@ pub fn build_unified_state_typed(
         dcs_lua: source_status_to_response(world_model.sources.get(SOURCE_DCS_LUA)),
         agent: SourceStatusResponse {
             connected: agent_connected,
-            stale: false,
+            stale: !agent_connected,
             epoch: 0,
         },
     };
