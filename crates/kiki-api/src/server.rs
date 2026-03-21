@@ -19,6 +19,8 @@ use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 
+use tower_http::cors::CorsLayer;
+
 use super::stream::{sse_response_with_subscriptions, StreamBroadcaster, StreamRegistrationError};
 use crate::runtime_trait::ApiRuntime;
 use crate::state_contract::{comms_response_data, CommsResponseData};
@@ -186,8 +188,11 @@ pub async fn run_http_server(
         authed
     };
 
-    let app = public.merge(authed).with_state(state);
-    info!("Server listening on http://{}", addr);
+    let app = public
+        .merge(authed)
+        .layer(CorsLayer::new())
+        .with_state(state);
+    info!("Server listening on http://{} (CORS: deny-all)", addr);
 
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
         let _ = shutdown.recv().await;
@@ -1001,7 +1006,10 @@ mod tests {
         } else {
             authed
         };
-        public.merge(authed).with_state(state)
+        public
+            .merge(authed)
+            .layer(CorsLayer::new())
+            .with_state(state)
     }
 
     #[tokio::test]
@@ -1099,7 +1107,10 @@ mod tests {
 
         let public = axum::Router::new().route("/health", axum::routing::get(health_handler));
         let authed = axum::Router::new().route("/v1/state", axum::routing::get(state_handler));
-        let router = public.merge(authed).with_state(state);
+        let router = public
+            .merge(authed)
+            .layer(CorsLayer::new())
+            .with_state(state);
 
         HealthTestHarness {
             world_model,
@@ -1224,5 +1235,90 @@ mod tests {
             "stale source should report not connected"
         );
         assert_eq!(dcs_bios["epoch"], 5);
+    }
+
+    // ── CORS tests ──────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn cors_omits_acao_for_cross_origin_request() {
+        use tower::ServiceExt;
+
+        let app = build_test_router(Some(Arc::from("secret-token")));
+        let req = axum::http::Request::builder()
+            .uri("/v1/state")
+            .header("Origin", "http://evil.com")
+            .header("Authorization", "Bearer secret-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        // CORS layer does not block the request at HTTP level; it omits the
+        // Access-Control-Allow-Origin header, causing the browser to reject.
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert!(
+            resp.headers().get("access-control-allow-origin").is_none(),
+            "cross-origin request must not receive Access-Control-Allow-Origin"
+        );
+    }
+
+    #[tokio::test]
+    async fn cors_preflight_handled_before_auth() {
+        use tower::ServiceExt;
+
+        let app = build_test_router(Some(Arc::from("secret-token")));
+        let req = axum::http::Request::builder()
+            .method("OPTIONS")
+            .uri("/v1/state")
+            .header("Origin", "http://evil.com")
+            .header("Access-Control-Request-Method", "GET")
+            .header("Access-Control-Request-Headers", "Authorization")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        // Preflight must not hit auth middleware (browsers don't send credentials)
+        assert_ne!(
+            resp.status(),
+            axum::http::StatusCode::UNAUTHORIZED,
+            "OPTIONS preflight must not be rejected by auth middleware"
+        );
+        // Deny-all: no Access-Control-Allow-Origin in response
+        assert!(
+            resp.headers().get("access-control-allow-origin").is_none(),
+            "preflight must not include Access-Control-Allow-Origin for denied origin"
+        );
+    }
+
+    #[tokio::test]
+    async fn cors_does_not_affect_same_origin_requests() {
+        use tower::ServiceExt;
+
+        let app = build_test_router(Some(Arc::from("secret-token")));
+        let req = axum::http::Request::builder()
+            .uri("/v1/state")
+            .header("Authorization", "Bearer secret-token")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        // No Origin header = same-origin or non-browser; CORS is a no-op
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn cors_health_accessible_with_cross_origin() {
+        use tower::ServiceExt;
+
+        let app = build_test_router(Some(Arc::from("secret-token")));
+        let req = axum::http::Request::builder()
+            .uri("/health")
+            .header("Origin", "http://evil.com")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        // /health returns 200 regardless — it's public and CORS doesn't block
+        // at the HTTP level. The browser would block the response client-side.
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        assert!(
+            resp.headers().get("access-control-allow-origin").is_none(),
+            "/health must not expose Access-Control-Allow-Origin for cross-origin"
+        );
     }
 }

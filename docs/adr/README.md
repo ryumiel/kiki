@@ -12,6 +12,8 @@ Accepted architecture and design decisions live here. Use ADRs for durable choic
 | [ADR-008](adr-008-dcs-source-selection.md) | Accepted | Define the durable semantic source-selection policy across KikiExport, DCS-BIOS, and VAICOM. |
 | [ADR-009](adr-009-aircraft-data-architecture.md) | Accepted | Introduce per-aircraft JSON definition files and device-ID-based TX mapping to replace scattered hardcoded F-14 data. |
 | [ADR-010](adr-010-workspace-logging-convention.md) | Accepted | Establish `log` as the workspace logging facade with `tracing` forwarding policy and documented exemptions. |
+| [ADR-011](adr-011-ipc-auth-token.md) | Accepted | Startup-generated auth token for all IPC endpoints with constant-time comparison and per-protocol distribution. |
+| [ADR-012](adr-012-cors-middleware.md) | Accepted | Deny-all CORS middleware as outermost HTTP layer to block browser-based confused deputy attacks. |
 
 ## Usage Rules
 
