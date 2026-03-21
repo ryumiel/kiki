@@ -1,6 +1,6 @@
 # Operational Infrastructure Maturity Roadmap
 
-> **Status:** Planned
+> **Status:** Complete
 > **Affected areas:** `crates/kiki-core/`, `crates/kiki-runtime/`, `crates/kiki-api/`, `rio/`, `.github/workflows/`
 
 ## Goal
@@ -32,8 +32,9 @@ visible log warnings on non-loopback (PRs #29, #32).
 **IPC authentication** is complete: all IPC endpoints require a startup-generated auth token
 (`KIKI_IPC_TOKEN`), except `/health`. See [ADR-011](../adr/adr-011-ipc-auth-token.md).
 
-**Remaining:** The `/health` endpoint reports only status and version. It does not yet reflect
-subsystem liveness such as DCS-BIOS connectivity, speech engine state, or agent process health.
+**Health endpoint** is complete: `/health` reports subsystem liveness including DCS-BIOS, DCS Lua,
+VAICOM State, VAICOM Events, and Agent connectivity with real-time staleness detection and a
+computed `ready` boolean for pre-mission readiness checks.
 
 ## Pilot-Visible Outcomes
 

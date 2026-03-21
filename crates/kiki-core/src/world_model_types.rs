@@ -4,7 +4,7 @@
 //! downstream crates like `kiki-speech` and `kiki-api`.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::routing::RecipientClass;
 
@@ -15,6 +15,11 @@ pub const SOURCE_DCS_LUA: &str = "dcs_lua";
 pub const SOURCE_VAICOM_STATE: &str = "vaicom_state";
 pub const SOURCE_VAICOM_EVENTS: &str = "vaicom_events";
 
+/// A source is considered stale if no data has arrived within this window.
+/// Used as the canonical staleness threshold by [`SourceStatus::realtime_stale`]
+/// and its callers.
+pub const SOURCE_STALE_AFTER_SECS: u64 = 2;
+
 pub type SourceStatusMap = HashMap<String, SourceStatus>;
 
 #[derive(Debug, Clone)]
@@ -23,6 +28,20 @@ pub struct SourceStatus {
     pub stale: bool,
     pub epoch: u64,
     pub last_seen_at: Option<Instant>,
+}
+
+impl SourceStatus {
+    /// Compute staleness at read time from `last_seen_at`.
+    ///
+    /// Returns `true` if no data has ever arrived or the last update is
+    /// older than [`SOURCE_STALE_AFTER_SECS`].  This is the single source
+    /// of truth for real-time staleness — prefer it over the stored
+    /// `stale` field, which is only updated on data arrival.
+    pub fn realtime_stale(&self) -> bool {
+        self.last_seen_at
+            .map(|at| at.elapsed() > Duration::from_secs(SOURCE_STALE_AFTER_SECS))
+            .unwrap_or(true)
+    }
 }
 
 impl Default for SourceStatus {
