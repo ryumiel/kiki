@@ -13,6 +13,7 @@ import { reloadIpcToken } from "../transport/token";
 
 export type {
   ArmamentState,
+  CommsRadio,
   DcsBiosDeltaOp,
   DeltaChecksum,
   EngineData,
@@ -24,8 +25,11 @@ export type {
   GearState,
   IdentityState,
   KinematicsState,
+  MissionContext,
   NonNullPowerState,
+  PlayerInfo,
   PowerState,
+  RecipientInfo,
   SnapshotState,
   SourceEpoch,
   SourceStatus,
@@ -43,27 +47,6 @@ export type {
   WarningsState,
   WeaponStation,
 } from "../contracts/generated-types";
-
-export interface CommsRadio {
-  frequencyMhz: number;
-  [key: string]: unknown;
-}
-
-export interface Recipient {
-  id_: number;
-  [key: string]: unknown;
-}
-
-export interface CommsState {
-  mission: Record<string, unknown>;
-  player: Record<string, unknown>;
-  radios: CommsRadio[];
-  recipients: Record<string, Recipient[]>;
-}
-
-type RawUnifiedState = Omit<UnifiedState, "comms"> & {
-  comms?: CommsState | null;
-};
 
 export interface BufferedEvent {
   frame: EventFrame;
@@ -206,11 +189,13 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   return `Current DCS state:\n${parts.join("\n")}`;
 }
 
-export function normalizeUnifiedState(state: RawUnifiedState): UnifiedState {
-  return {
-    ...state,
-    comms: state.comms ?? null,
-  };
+export function normalizeUnifiedState(
+  state: Record<string, unknown>,
+): UnifiedState {
+  // The HTTP response matches UnifiedState directly: comms is absent (not null)
+  // when VAICOM has never connected, and typed when present.
+  const raw = state as unknown as UnifiedState;
+  return { ...raw, comms: raw.comms ?? undefined };
 }
 
 export class CoreStateClient {
@@ -260,7 +245,6 @@ export class CoreStateClient {
         phase: "unknown",
         phase_confidence: 0,
       },
-      comms: null,
     };
   }
 
@@ -453,14 +437,17 @@ export class CoreStateClient {
     if (frame.payload.kind !== "comms") return;
     const comms = frame.payload.comms;
 
+    // Stream frame comms payload has the same wire shape as UnifiedState.comms
+    // (both produced by Rust comms_response_data()). Loose stream-frame schema
+    // typing is tracked in docs/tech-debt/stream-comms-schema-loose-typing.md.
     this.state.comms = comms
-      ? {
+      ? ({
           mission: comms.mission ?? {},
           player: comms.player ?? {},
           radios: comms.radios ?? [],
           recipients: comms.recipients ?? {},
-        }
-      : null;
+        } as unknown as NonNullable<UnifiedState["comms"]>)
+      : undefined;
 
     this.state.revision++;
     this.notifyStateChange();
@@ -529,7 +516,7 @@ export class CoreStateClient {
           res.on("end", () => {
             try {
               const fullState = normalizeUnifiedState(
-                JSON.parse(body) as RawUnifiedState,
+                JSON.parse(body) as Record<string, unknown>,
               );
               this.state = fullState;
               this.notifyStateChange();
