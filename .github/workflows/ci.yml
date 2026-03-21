@@ -285,6 +285,9 @@ jobs:
 
       - uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --locked
+
       - uses: actions/setup-node@v6
         with:
           node-version: 20
