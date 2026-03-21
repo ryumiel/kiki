@@ -254,6 +254,63 @@ jobs:
       - name: Simulate transcripts
         run: npm run simulate:transcripts
 
+  e2e:
+    name: Desktop E2E (Playwright)
+    needs: [rust]
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+    continue-on-error: true
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
+      E2E_CDP_TIMEOUT_MS: "300000"
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          clean: false
+
+      - name: Clean workspace except target
+        shell: pwsh
+        run: git clean -ffdx -e target
+
+      - name: Add Git bash to PATH
+        shell: pwsh
+        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
+
+      - name: Restore LFS cache
+        uses: ./.github/actions/restore-lfs-cache
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        run: npm ci
+        working-directory: desktop
+
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
+        working-directory: desktop
+
+      - name: Run e2e tests
+        run: npm run test:e2e
+        working-directory: desktop
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: desktop/test-results/
+          retention-days: 7
+
   desktop-ipc-boundary:
     name: Desktop IPC Boundary
     runs-on: ubuntu-latest
