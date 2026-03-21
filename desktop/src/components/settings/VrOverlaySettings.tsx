@@ -1070,7 +1070,9 @@ export function VrOverlaySettings() {
                 }}
               >
                 <span>Safe Zone</span>
-                <span>{settings.safe_zone_deg.toFixed(1)}°</span>
+                <span aria-hidden="true">
+                  {settings.safe_zone_deg.toFixed(1)}°
+                </span>
               </label>
               <input
                 id="vr-safe-zone"
@@ -1098,7 +1100,9 @@ export function VrOverlaySettings() {
                 }}
               >
                 <span>Cylinder Radius</span>
-                <span>{settings.cylinder_radius_m.toFixed(1)}m</span>
+                <span aria-hidden="true">
+                  {settings.cylinder_radius_m.toFixed(1)}m
+                </span>
               </label>
               <input
                 id="vr-cylinder-radius"
@@ -1128,7 +1132,9 @@ export function VrOverlaySettings() {
                 }}
               >
                 <span>Vertical Offset</span>
-                <span>{settings.cylinder_vertical_offset_m.toFixed(2)}m</span>
+                <span aria-hidden="true">
+                  {settings.cylinder_vertical_offset_m.toFixed(2)}m
+                </span>
               </label>
               <input
                 id="vr-vertical-offset"
@@ -1538,7 +1544,7 @@ export function VrOverlaySettings() {
                   }}
                 >
                   <span>Opacity</span>
-                  <span>
+                  <span aria-hidden="true">
                     {settings.style_overrides.opacity !== null
                       ? (settings.style_overrides.opacity ?? 1).toFixed(2)
                       : "default"}
@@ -1653,7 +1659,7 @@ export function VrOverlaySettings() {
                   }}
                 >
                   <span>Earcon Volume</span>
-                  <span>
+                  <span aria-hidden="true">
                     {(
                       (settings.earcons ?? { volume: 1.0 }).volume ?? 1.0
                     ).toFixed(2)}
