@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted debt
+Resolved
 
 ## Affected Modules
 
@@ -29,13 +29,18 @@ Tauri command wrappers in `kiki-desktop` need type re-exports from each crate fo
 
 This reduces the desktop crate's dependency surface from 7 to 2 internal crates.
 
-## Cleanup Trigger
+## Resolution
 
-When the Tauri command surface is next refactored, or when a new crate is added and would need yet another direct dependency from desktop.
+Resolved by adding `pub use` re-exports in `kiki-runtime/src/lib.rs` and
+updating `kiki-desktop` imports to use `kiki_runtime::` paths.
 
-## Priority
+- Removed direct deps: `kiki-core`, `kiki-speech`, `kiki-api`, `kiki-dcs`
+- Retained: `kiki-runtime`, `kiki-tools`, `kiki-vr` (Windows-only)
+- Result: 7 → 3 internal crate dependencies
 
-Low
+`kiki-tools` is retained because it depends on `kiki-runtime` (re-exporting
+would create a circular dependency) and because its `patcher` module has zero
+internal crate dependencies — no transitive coupling.
 
 ## Related Docs
 

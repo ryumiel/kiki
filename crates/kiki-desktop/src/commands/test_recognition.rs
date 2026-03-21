@@ -1,9 +1,7 @@
 use crate::error::DesktopCommandError;
 use crate::AppState;
 use crate::SessionOwner;
-use kiki_core::intents::capabilities::CallabilityEntry;
-use kiki_core::intents::catalog::IntentEntry;
-use kiki_speech::{RecipientClass, RecognitionResult};
+use kiki_runtime::{CallabilityEntry, IntentEntry, RecipientClass, RecognitionResult};
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, State};
 

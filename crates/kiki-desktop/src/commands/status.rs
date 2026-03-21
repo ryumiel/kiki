@@ -1,6 +1,6 @@
 use crate::error::DesktopCommandError;
 use crate::AppState;
-use kiki_api::build_unified_state;
+use kiki_runtime::build_unified_state;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use tauri::State;
@@ -35,7 +35,7 @@ pub fn get_core_health(_state: State<'_, AppState>) -> Result<Value, DesktopComm
 
 #[tauri::command]
 pub async fn get_app_mode() -> Result<String, DesktopCommandError> {
-    use kiki_core::paths::{AppMode, AppPaths};
+    use kiki_runtime::{AppMode, AppPaths};
 
     let app_paths = AppPaths::resolve().map_err(|e| {
         DesktopCommandError::io(

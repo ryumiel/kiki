@@ -14,7 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [features]
 default = ["vosk-recognition"]
-vosk-recognition = ["kiki-speech/vosk-recognition"]
+vosk-recognition = ["kiki-runtime/vosk-recognition"]
 
 [dependencies]
 tauri = { version = "2.0", features = ["tray-icon"] }
@@ -36,10 +36,6 @@ gilrs = "0.11"
 rubato = "0.14"
 opusic-c = "1.5"
 ogg = "0.9"
-kiki-core = { path = "../kiki-core" }
-kiki-speech = { path = "../kiki-speech" }
-kiki-api = { path = "../kiki-api" }
-kiki-dcs = { path = "../kiki-dcs" }
 kiki-runtime = { path = "../kiki-runtime" }
 kiki-tools = { path = "../kiki-tools" }
 

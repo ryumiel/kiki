@@ -1,9 +1,9 @@
 use crate::error::DesktopCommandError;
 use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
 use crate::AppState;
-use kiki_core::aircraft::AircraftDefinition;
 use kiki_runtime::ptt::ptt_bindings_to_config;
 use kiki_runtime::settings;
+use kiki_runtime::AircraftDefinition;
 use std::time::{Duration, Instant};
 use tauri::State;
 
