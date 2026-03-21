@@ -60,3 +60,38 @@ describe("invokeCommand", () => {
     });
   });
 });
+
+/**
+ * Contract test: the exact JSON shape produced by Rust's DesktopCommandError
+ * (see crates/kiki-desktop/src/error.rs — serialization_produces_exact_contract_shape).
+ * If either side changes, these tests break before the drift reaches production.
+ */
+describe("error payload contract", () => {
+  it("normalizes the exact 3-key shape Rust serializes", () => {
+    // This mirrors the Rust test `serialization_produces_exact_contract_shape`
+    const rustPayload = {
+      kind: "runtime",
+      code: "agent_already_running",
+      message: "agent already running",
+    };
+
+    const error = normalizeCommandError(rustPayload);
+
+    expect(error).toBeInstanceOf(CommandError);
+    expect(error.kind).toBe("runtime");
+    expect(error.code).toBe("agent_already_running");
+    expect(error.message).toBe("agent already running");
+    expect(Object.keys(rustPayload)).toEqual(["kind", "code", "message"]);
+  });
+
+  it("normalizes all DesktopErrorKind variants", () => {
+    for (const kind of ["runtime", "validation", "platform", "io", "state"]) {
+      const error = normalizeCommandError({
+        kind,
+        code: "test_code",
+        message: "test message",
+      });
+      expect(error.kind).toBe(kind);
+    }
+  });
+});

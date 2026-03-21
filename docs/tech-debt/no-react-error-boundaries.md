@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted debt
+Resolved
 
 ## Affected Modules
 
@@ -30,7 +30,21 @@ Before any release to external users. A white-screen crash with no feedback is u
 
 High
 
+## Resolution
+
+A root `<ErrorBoundary>` now wraps `<App />` in `main.tsx`, catching any
+unhandled render error with a full-screen fallback showing the error message and
+a Reload button. Each of the 12 view tabs is additionally wrapped with a
+per-view `<ErrorBoundary viewName="...">` so a crash in one view shows an inline
+fallback with a Retry button instead of taking down the entire app.
+
+Caught errors are forwarded to the Rust backend via a `log_frontend_error` Tauri
+command for persistent logging. Tests cover root fallback rendering, view-level
+fallback rendering, and recovery after retry.
+
 ## Related Docs
 
 - [desktop/README.md](../../desktop/README.md)
 - [docs/arch/ui-observability.md](../arch/ui-observability.md)
+- [desktop/src/components/ErrorBoundary.tsx](../../desktop/src/components/ErrorBoundary.tsx)
+- [crates/kiki-desktop/src/commands/diagnostics.rs](../../crates/kiki-desktop/src/commands/diagnostics.rs)

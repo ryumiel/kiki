@@ -97,8 +97,8 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
       let parsed: unknown;
       try {
         parsed = JSON.parse(data.toString());
-      } catch {
-        log.warn("Failed to parse incoming message, dropping");
+      } catch (err) {
+        log.warn({ err }, "Failed to parse incoming message, dropping");
         return;
       }
       if (

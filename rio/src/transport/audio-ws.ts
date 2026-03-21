@@ -196,7 +196,8 @@ function handleTextMessage(
   let payload: unknown;
   try {
     payload = JSON.parse(text);
-  } catch {
+  } catch (err) {
+    log.warn({ err }, "Failed to parse audio-ws message");
     return;
   }
 

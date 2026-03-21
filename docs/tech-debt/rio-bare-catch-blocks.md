@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted debt
+Resolved
 
 ## Affected Modules
 
@@ -49,6 +49,16 @@ Next time any of the affected files are modified for a functional change.
 ## Priority
 
 Low
+
+## Resolution
+
+All 5 bare `catch {}` blocks now capture the error variable and pass it to
+pino's error serializer as `{ err }`:
+
+- `rio/src/core/state-client.ts` (2 sites): SSE parse + /v1/state parse
+- `rio/src/agent/jester.ts` (1 site): commands.json load
+- `rio/src/transport/audio-ws.ts` (1 site): audio-ws message parse
+- `rio/src/transport/ws.ts` (1 site): incoming message parse
 
 ## Related Docs
 

@@ -72,8 +72,8 @@ export function loadJesterIntents(): JesterIntentsData {
     const raw = readFileSync(schemaPath, "utf-8");
     cachedIntents = JSON.parse(raw) as JesterIntentsData;
     return cachedIntents;
-  } catch {
-    log.warn("Failed to load commands.json, using empty defaults");
+  } catch (err) {
+    log.warn({ err }, "Failed to load commands.json, using empty defaults");
     return { version: "0.0.0", commands: [] };
   }
 }
