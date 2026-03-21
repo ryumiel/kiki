@@ -303,11 +303,12 @@ jobs:
         working-directory: desktop
 
       - name: Run e2e tests
+        id: e2e
         run: npm run test:e2e
         working-directory: desktop
 
       - name: Upload test results
-        if: failure()
+        if: always() && steps.e2e.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: playwright-results
