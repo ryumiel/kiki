@@ -24,7 +24,12 @@ vi.mock("./bind", () => ({
 }));
 
 type AgentEnvelope =
-  | { type: "handshake"; version: string; role: "agent" | "core" }
+  | {
+      type: "handshake";
+      version: string;
+      role: "agent" | "core";
+      auth_token?: string;
+    }
   | { type: "tool_request"; payload: ToolRequest }
   | { type: "tool_response"; payload: ToolResponse }
   | { type: "transcript"; text: string; speaker?: string; is_final?: boolean }

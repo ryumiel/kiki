@@ -94,6 +94,11 @@ pub fn remove_token_file(data_dir: &Path) -> io::Result<()> {
 /// Uses `subtle::ConstantTimeEq` to prevent timing side-channels.
 /// Do NOT replace this with `==` or any short-circuiting comparison.
 pub fn verify_token(expected: &str, provided: &str) -> bool {
+    // Reject empty tokens outright — prevents verify_token("", "") returning true.
+    if expected.is_empty() || provided.is_empty() {
+        return false;
+    }
+
     let expected_bytes = expected.as_bytes();
     let provided_bytes = provided.as_bytes();
 

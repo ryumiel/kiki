@@ -65,6 +65,9 @@ export function reloadIpcToken(): string | null {
  * timingSafeEqual to throw.
  */
 export function verifyToken(expected: string, provided: string): boolean {
+  // Reject empty tokens outright — prevents verifyToken("", "") returning true.
+  if (!expected || !provided) return false;
+
   const expectedBuf = Buffer.from(expected);
   const providedBuf = Buffer.from(provided);
   // Length check is not constant-time. This may reveal the token length, but
