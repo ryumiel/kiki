@@ -1,9 +1,5 @@
 # Desktop CSS Minify Warning
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `desktop/`

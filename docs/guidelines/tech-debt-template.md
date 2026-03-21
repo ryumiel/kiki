@@ -1,8 +1,8 @@
 # Tech Debt Template
 
-Use this template when a structural limitation or accepted gap should survive
-beyond the current PR or session. If the debt is small enough to fix
-immediately, fix it instead of documenting it.
+Use this template for active structural limitations or accepted gaps that
+should survive beyond the current PR or session. If the debt is small enough to
+fix immediately, fix it instead of documenting it.
 
 ## When To Add A Tech Debt Item
 
@@ -22,10 +22,6 @@ immediately, fix it instead of documenting it.
 
 ```md
 # <Title>
-
-## Status
-
-Accepted debt | Resolved
 
 ## Affected Modules
 
@@ -64,9 +60,13 @@ relate to this debt>
 
 - Tech debt is not a roadmap item by default. Only promote it to a roadmap
   item when resolving it becomes a project-level target outcome.
-- Update `docs/tech-debt/README.md` when adding or resolving a debt item.
-- When debt is resolved, either mark the item as resolved or delete the file
-  and remove its entry from the README.
+- Update `docs/tech-debt/README.md` when adding, reprioritizing, or removing a
+  debt item.
+- When debt is resolved, delete the file and remove its entry from the README;
+  do not keep a resolved-debt archive in `docs/tech-debt/`.
+- If the resolution produced durable decisions, behavior changes,
+  constraints, or maintenance guidance that are not obvious from code alone,
+  update the owning docs in the same change.
 - See [project-management-model.md](project-management-model.md) section 3.4
   (Issue — tech debt clarification) and
   [documentation-standard.md](documentation-standard.md) section 5.9 for the

@@ -1,9 +1,5 @@
 # Roadmap Docs Drifting Into Issue Tracking
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `docs/roadmap/`

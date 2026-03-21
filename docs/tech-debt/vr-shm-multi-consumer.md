@@ -1,9 +1,5 @@
 # VR SHM Multi-Consumer Gap
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `crates/kiki-vr`

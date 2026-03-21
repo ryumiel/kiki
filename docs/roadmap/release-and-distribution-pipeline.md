@@ -9,15 +9,15 @@ Kiki can be built, versioned, and distributed to users through an automated pipe
 
 ## Why This Is A Roadmap Item
 
-The project currently has no release automation, no changelog, no dependency auditing, no binary distribution CI, and no auto-update mechanism. Shipping a binary to users today requires manual builds on a local machine with no reproducibility guarantee. This spans multiple PRs across CI, Cargo configuration, Tauri updater config, and potentially a signing infrastructure.
+The project currently has no release automation, no changelog, no binary distribution CI, and no auto-update mechanism. Validation CI already covers dependency auditing, but shipping a binary to users today still requires manual builds on a local machine with no reproducibility guarantee. This spans multiple PRs across CI, Cargo configuration, Tauri updater config, version governance, and potentially a signing infrastructure.
 
 ## Current Status
 
-- CI validates correctness (clippy, tests, contracts) but does not produce distributable artifacts.
+- CI validates correctness (clippy, tests, contracts) and dependency auditing, but does not produce distributable artifacts.
 - Tauri bundle configuration has `"targets": "all"` but no CI job invokes `cargo tauri build`.
 - No `CHANGELOG.md` or automated changelog generation exists.
 - Version numbers (`0.1.0`) are declared in three places independently (`kiki-desktop/Cargo.toml`, `tauri.conf.json`, `desktop/package.json`) with no unification.
-- No `cargo audit` or `npm audit` runs in CI.
+- `cargo audit` and `npm audit` already run in CI, but release-specific packaging and distribution steps are still absent.
 - No code signing or notarization is configured.
 - No Tauri updater plugin or update server URL is configured.
 
@@ -32,7 +32,7 @@ The project currently has no release automation, no changelog, no dependency aud
 1. **Cargo release profiles** — `lto`, `codegen-units = 1`, `strip` for optimized release binaries. (See [tech debt: no-cargo-release-profiles](../tech-debt/no-cargo-release-profiles.md))
 2. **Unified versioning** — single source of version truth, ideally `workspace.package.version` in root `Cargo.toml`, propagated to `tauri.conf.json` and `package.json`.
 3. **Release CI workflow** — triggered on version tag push, runs `cargo tauri build`, uploads artifacts to GitHub Releases.
-4. **Dependency auditing** — `cargo audit` and `npm audit` as CI gates (blocking or advisory).
+4. **Dependency auditing** — `cargo audit` and `npm audit` as CI gates (already present in validation CI; decide whether release CI should keep them advisory or blocking).
 5. **Changelog automation** — generate from conventional commit history (e.g., `git-cliff` or `conventional-changelog`).
 6. **Benchmarking baseline** — criterion benchmarks for audio resampler, DCS-BIOS parser, and binary codec to detect performance regressions before release. (Not blocking for first release, but needed for sustained quality.)
 
@@ -54,7 +54,7 @@ The project currently has no release automation, no changelog, no dependency aud
 - [ ] A tagged push to `main` triggers a CI workflow that produces a signed (or at least reproducible) Windows installer
 - [ ] The installer includes all required native DLLs (Vosk, etc.)
 - [ ] A `CHANGELOG.md` is generated from conventional commit history
-- [ ] `cargo audit` runs in CI (at minimum advisory, ideally blocking)
+- [x] Dependency auditing (`cargo audit` and `npm audit`) runs in CI (currently advisory)
 - [ ] Version numbers are derived from a single source
 
 ## Non-Goals

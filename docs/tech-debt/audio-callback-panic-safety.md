@@ -1,9 +1,5 @@
 # Audio Callback Panic Safety
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `crates/kiki-runtime` (capture.rs, mixer.rs)

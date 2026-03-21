@@ -1,9 +1,5 @@
 # WS Handshake Role Enforcement
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `crates/kiki-runtime/src/runtime/ws_inbound.rs`

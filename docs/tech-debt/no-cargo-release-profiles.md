@@ -1,9 +1,5 @@
 # No Cargo Release Profiles
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - Root `Cargo.toml`

@@ -25,13 +25,13 @@ The source-quality baseline is already implemented:
 
 What remains open:
 
-- **Group A bug (fix immediately):** `fuel_lbs` from DCS-BIOS is extracted into `F14Telemetry` and
-  mapped to `SnapshotFuel.total_lbs` by `ingest.rs`, but that path writes to
-  `CoreRuntime.snapshot` (used only for internal rule evaluation). The published `WorldModel`
-  path in `bios_mapping.rs` skips `fuel_lbs` entirely, so `fuel.total_lbs` is always `None` in
-  the `/v1/state` API and SSE stream. The same gap affects `warn_bingo`, `warn_fuel_low_l`, and
-  `warn_fuel_low_r` — mapped into `SnapshotFuel` by `ingest.rs` but only into
-  `SnapshotWarnings` (not `SnapshotFuel`) by `bios_mapping.rs`.
+- **Group A publication gap (fix immediately):** `fuel_lbs` from DCS-BIOS is extracted into
+  `F14Telemetry` and used by `ingest.rs` only for the internal `CoreRuntime.snapshot` path that
+  supports rule evaluation. The published `WorldModel` path in `bios_mapping.rs` does not map
+  `fuel_lbs` at all, so `fuel.total_lbs` stays `None` in the `/v1/state` API and SSE stream. The
+  same split affects `warn_bingo`, `warn_fuel_low_l`, and `warn_fuel_low_r`: `ingest.rs` places
+  them in `SnapshotFuel`, while `bios_mapping.rs` currently publishes them only through
+  `SnapshotWarnings`, not `SnapshotFuel`.
 - the DCS-BIOS catalog has 1,041 controls; only 53 are mapped today. Approximately 45
   `PLT_WARN_*` warning controls are available but unmapped — these cover engine fire, oil,
   hydraulic, oxygen, and canopy warnings, all of which are safety-critical.

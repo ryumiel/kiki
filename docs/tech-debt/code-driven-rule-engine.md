@@ -1,9 +1,5 @@
 # Code-Driven Rule Engine
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `crates/kiki-core`

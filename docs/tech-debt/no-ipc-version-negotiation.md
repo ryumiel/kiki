@@ -1,9 +1,5 @@
 # Exact-Match-Only IPC Version Checking
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `contracts/`

@@ -128,8 +128,9 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 - **Outcome:** Kiki can be built, versioned, and distributed to users through an automated pipeline
   so releases are reproducible and auditable.
 - **Roadmap doc:** [release-and-distribution-pipeline.md](release-and-distribution-pipeline.md)
-- **Quantified gaps:** No release CI workflow, no changelog, no `cargo audit` in CI, version numbers
-  declared in 3 places independently, no code signing, no Tauri updater configured.
+- **Quantified gaps:** No release CI workflow, no changelog, version numbers declared in 3 places
+  independently, no code signing, and no Tauri updater configured. Dependency auditing now runs in
+  CI, but release packaging and version governance remain open.
 - **Primary references:** [../ci/pipeline-architecture.md](../ci/pipeline-architecture.md),
   [../tech-debt/no-cargo-release-profiles.md](../tech-debt/no-cargo-release-profiles.md).
 
@@ -140,8 +141,10 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   systems and other still-missing fields become reliable inputs for voice, rules, and UX.
 - **Roadmap doc:** [telemetry-completeness-and-source-quality.md](telemetry-completeness-and-source-quality.md)
 - **Current boundary:** Group A telemetry is complete; the next major expansion is Group B slow
-  systems such as electrical, hydraulics, caution lights, and similar gaps. Note: a `fuel_lbs`
-  BIOS mapping bug was discovered during analysis (Group A fix needed before Group B expansion).
+  systems such as electrical, hydraulics, caution lights, and similar gaps. One Group A
+  publication gap still needs cleanup: DCS-BIOS `fuel_lbs` is ingested for internal runtime use
+  but not mapped into the published `WorldModel`, so `fuel.total_lbs` remains absent from
+  `/v1/state` and SSE output.
 - **Primary references:** [ADR-008](../adr/adr-008-dcs-source-selection.md),
   [../arch/dcs-data-source-implementation.md](../arch/dcs-data-source-implementation.md), and
   [../arch/vaicom-comms-model.md](../arch/vaicom-comms-model.md).

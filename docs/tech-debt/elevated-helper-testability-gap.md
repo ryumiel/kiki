@@ -1,9 +1,5 @@
 # Elevated Helper Testability Gap
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `crates/kiki-elevated-helper`

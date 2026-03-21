@@ -1,9 +1,5 @@
 # IPC Token File Permissions Race
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `crates/kiki-core/src/ipc_token.rs`

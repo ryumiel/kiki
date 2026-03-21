@@ -1,9 +1,5 @@
 # Stream Comms Schema Loose Typing
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `contracts/schemas/state-comms-payload.schema.json`
@@ -55,6 +51,5 @@ Low
 
 ## Related Docs
 
-- [docs/tech-debt/desktop-type-generation-gap.md](desktop-type-generation-gap.md)
 - [contracts/unified-state.schema.json](../../contracts/unified-state.schema.json)
 - [contracts/schemas/state-comms-payload.schema.json](../../contracts/schemas/state-comms-payload.schema.json)

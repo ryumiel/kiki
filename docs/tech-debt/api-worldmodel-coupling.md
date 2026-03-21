@@ -1,9 +1,5 @@
 # API Layer WorldModel Coupling
 
-## Status
-
-Accepted debt
-
 ## Affected Modules
 
 - `crates/kiki-api`

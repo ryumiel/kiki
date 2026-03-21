@@ -100,8 +100,11 @@ If it records a decision and its rationale, it is an ADR.
 **Important distinction:** An issue is the problem statement, not the patch.
 
 **Clarification:** Tech debt is a kind of future issue or problem to solve. It is not a roadmap item by default.
-Kiki keeps durable visibility for structural debt in `docs/tech-debt/`, and a roadmap item may reference
-that debt only when resolving it becomes a project-level target outcome.
+Kiki records active structural debt in `docs/tech-debt/`. When a debt item is resolved, delete
+the debt record. If the resolution leaves behind durable decisions, behavior changes,
+constraints, or maintenance guidance that are not obvious from code alone, capture that in the
+owning docs in the same change. A roadmap item may reference that debt only when resolving it
+becomes a project-level target outcome.
 
 ### 3.5 Pull Request (PR)
 

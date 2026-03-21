@@ -287,11 +287,11 @@ in `docs/arch/`. If it records a decision and its rationale, it belongs in `docs
 
 ### 5.9 `docs/tech-debt/` (debt register)
 
-**Purpose:** Track known structural debt that should survive beyond any one run or PR.
+**Purpose:** Track active structural debt that should survive beyond any one run or PR.
 
 **Clarification:** Tech debt is a class of future problem or issue, not a roadmap item by default.
-If resolving a debt item becomes a project-level target outcome, the roadmap may reference that debt,
-but the debt record still belongs in `docs/tech-debt/`.
+If resolving a debt item becomes a project-level target outcome, the roadmap may reference it, but
+the debt record still belongs in `docs/tech-debt/` while the debt remains active.
 
 **Recommended fields:**
 
@@ -300,9 +300,12 @@ but the debt record still belongs in `docs/tech-debt/`.
 - impact
 - why it exists
 - cleanup trigger or suggested fix
-- status or priority
+- priority
 
-**Rule:** Keep debt explicit and discoverable.
+**Rule:** Keep debt explicit and discoverable while it is active. When debt is resolved, delete
+the debt record rather than keeping a resolved-debt archive in `docs/tech-debt/`. If the
+resolution produced durable decisions, behavior changes, constraints, or maintenance guidance that
+are not obvious from code alone, update the owning docs in the same change.
 
 ---
 
@@ -646,7 +649,7 @@ Recommended ongoing gardening activities:
 - keep `AGENTS.md` small and navigational
 - update `MAP.md` whenever files or directories move
 - add ADRs when durable decisions are made
-- update `docs/tech-debt/` when structural debt is discovered or resolved
+- update `docs/tech-debt/` when structural debt is discovered, reprioritized, or removed after resolution
 - add module docs only when a module becomes complex enough to justify them
 - capture tricky behavior in module docs, `docs/arch/`, `docs/knowledge/`, or `docs/harness/` based on ownership
 - reclassify or delete files that still live in repo-local retirement buckets until those buckets disappear
