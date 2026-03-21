@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted debt
+Resolved
 
 ## Affected Modules
 
@@ -47,7 +47,13 @@ Next dependency version bump, or when adding a new workspace crate. Also a good 
 
 ## Priority
 
-Low
+Low (resolved)
+
+## Resolution
+
+Resolved by centralizing 17 shared dependencies into `[workspace.dependencies]`
+in the root `Cargo.toml`. All 11 crate manifests now use `{ workspace = true }`
+references. thiserror was unified from mixed v1/v2 to v2 workspace-wide.
 
 ## Related Docs
 
