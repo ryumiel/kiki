@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted debt
+Resolved
 
 ## Affected Modules
 
@@ -29,9 +29,12 @@ Option C: Integrate the generator into a `build.rs` in `kiki-core` by invoking `
 
 Option A is the lowest-risk approach and can be done immediately.
 
-## Cleanup Trigger
+## Resolution
 
-When contract data next changes and the generated files are accidentally committed stale, or when the "CI and Contract Confidence" roadmap item addresses TypeScript state type codegen.
+Option A was implemented: the codegen pipeline (`scripts/codegen/index.js`) has
+a `--check` mode that regenerates all outputs and fails if any differ from the
+committed files. This is wired into the CI `contract-validation` job and covers
+all output files including the desktop frontend (`desktop/src/contracts/generated-types.ts`).
 
 ## Priority
 

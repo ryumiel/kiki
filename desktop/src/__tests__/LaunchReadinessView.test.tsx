@@ -79,7 +79,7 @@ function makeState(overrides: Partial<UnifiedState> = {}): UnifiedState {
     warnings: {},
     armament: {},
     identity: {},
-    power_state: {},
+    power_state: null,
     ...overrides,
   };
 }

@@ -71,7 +71,7 @@ function makeUnifiedState(revision = 1) {
     warnings: {},
     armament: {},
     identity: {},
-    power_state: {},
+    power_state: null,
   };
 }
 

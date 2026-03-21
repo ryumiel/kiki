@@ -23,7 +23,7 @@ function makeCoreState(version: string): UnifiedState {
     warnings: {},
     armament: {},
     identity: {},
-    power_state: {},
+    power_state: null,
   };
 }
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted debt
+Resolved
 
 ## Affected Modules
 
@@ -27,9 +27,16 @@ The desktop frontend was built before the contract generation pipeline was matur
 3. Replace hand-written interfaces in `coreApi.ts` and `types/` with imports from the generated module.
 4. Add a CI validation step that checks generated types are up-to-date.
 
-## Cleanup Trigger
+## Resolution
 
-When the `UnifiedState` schema next changes, or when the "CI and Contract Confidence" roadmap item addresses TypeScript state type codegen (already listed as remaining scope).
+The codegen pipeline (`scripts/codegen/generate-types.js`) was extended to emit
+`desktop/src/contracts/generated-types.ts` alongside the existing rio output.
+Hand-written types in `desktop/src/core/coreApi.ts` were replaced with imports
+from the generated module. The `unified-state.schema.json` was strengthened with
+typed `$defs` for `missionContext`, `playerInfo`, `commsRadio`, `recipientInfo`,
+and `audioHealthSnapshot`, and `comms` was removed from `required` to match the
+actual `skip_serializing_if` behavior. CI `--check` mode covers the new desktop
+output file.
 
 ## Priority
 
