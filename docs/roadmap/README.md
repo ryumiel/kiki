@@ -68,7 +68,7 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 
 ### Operational Infrastructure Maturity
 
-- **Status:** `Planned`
+- **Status:** `Complete`
 - **Outcome:** Bring logging, network security, health reporting, and runtime observability to
   production grade across both Rust and TypeScript sides so the system can be operated and diagnosed
   under real conditions.

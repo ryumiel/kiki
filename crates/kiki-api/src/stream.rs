@@ -28,7 +28,6 @@ pub const TELEMETRY_COALESCE_MS: u64 = 250;
 pub const MAX_SSE_CLIENTS: usize = 8;
 pub const MAX_RING_BUFFER_EVENTS: usize = 1024;
 const STREAM_SCHEMA_VERSION: &str = "1.0.0";
-const SOURCE_STALE_AFTER_SECS: u64 = 2;
 const STATE_KIND_COMMS: &str = "comms";
 const STATE_KIND_DCS_BIOS_DELTA: &str = "dcs_bios_delta";
 
@@ -841,12 +840,7 @@ fn source_signals(world_model: &WorldModel) -> [(&'static str, SourceSignal); 4]
 }
 
 fn map_source_signal(status: Option<&SourceStatus>) -> SourceSignal {
-    let stale = status
-        .and_then(|s| {
-            s.last_seen_at
-                .map(|at| at.elapsed() > Duration::from_secs(SOURCE_STALE_AFTER_SECS))
-        })
-        .unwrap_or(true);
+    let stale = status.map(|s| s.realtime_stale()).unwrap_or(true);
     let connected = status.map(|s| s.connected).unwrap_or(false) && !stale;
     SourceSignal {
         connected,

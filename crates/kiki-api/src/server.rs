@@ -23,7 +23,10 @@ use super::stream::{sse_response_with_subscriptions, StreamBroadcaster, StreamRe
 use crate::runtime_trait::ApiRuntime;
 use crate::state_contract::{comms_response_data, CommsResponseData};
 use crate::subscriptions::SubscriptionError;
-use crate::world_model::{SourceStatus, WorldModel};
+use crate::world_model::{
+    SourceStatus, WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS,
+    SOURCE_VAICOM_STATE,
+};
 use kiki_core::audio_health::AudioHealthSnapshot;
 use kiki_core::context::FlightPhase;
 use kiki_core::contracts::{ToolRequest, ToolSchemaValidator, CONTRACT_VERSION};
@@ -196,10 +199,39 @@ pub async fn run_http_server(
     }
 }
 
-async fn health_handler() -> Json<Value> {
+async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
+    let wm = state.world_model.read().await;
+    let agent_connected = state.agent_connected.load(Ordering::SeqCst);
+    let uptime_seconds = state.started_at.elapsed().as_secs();
+
+    let dcs_bios = source_status_for_health(wm.sources.get(SOURCE_DCS_BIOS));
+    let dcs_lua = source_status_for_health(wm.sources.get(SOURCE_DCS_LUA));
+    let vaicom_state = source_status_for_health(wm.sources.get(SOURCE_VAICOM_STATE));
+    let vaicom_events = source_status_for_health(wm.sources.get(SOURCE_VAICOM_EVENTS));
+
+    let any_source_live = dcs_bios.connected
+        || dcs_lua.connected
+        || vaicom_state.connected
+        || vaicom_events.connected;
+    let ready = agent_connected && any_source_live;
+
     Json(json!({
         "status": "ok",
-        "version": env!("CARGO_PKG_VERSION")
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_seconds": uptime_seconds,
+        "ready": ready,
+        // Keys use camelCase to match the /v1/state wire format convention.
+        "subsystems": {
+            "dcsBios": dcs_bios,
+            "dcsLua": dcs_lua,
+            "vaicomState": vaicom_state,
+            "vaicomEvents": vaicom_events,
+            "agent": SourceStatusResponse {
+                connected: agent_connected,
+                stale: !agent_connected,
+                epoch: 0,
+            },
+        }
     }))
 }
 
@@ -384,6 +416,30 @@ fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusRespo
             stale: s.stale,
             epoch: s.epoch,
         },
+        None => SourceStatusResponse {
+            connected: false,
+            stale: true,
+            epoch: 0,
+        },
+    }
+}
+
+/// Compute source status at read time using [`SourceStatus::realtime_stale`].
+///
+/// Unlike [`source_status_to_response`] (which reads the stored `stale`
+/// field), this function derives staleness from `last_seen_at.elapsed()`.
+/// A source that was once connected but stopped sending data will
+/// correctly report `stale: true` and `connected: false`.
+fn source_status_for_health(status: Option<&SourceStatus>) -> SourceStatusResponse {
+    match status {
+        Some(s) => {
+            let stale = s.realtime_stale();
+            SourceStatusResponse {
+                connected: s.connected && !stale,
+                stale,
+                epoch: s.epoch,
+            }
+        }
         None => SourceStatusResponse {
             connected: false,
             stale: true,
@@ -1028,5 +1084,160 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    // ── health enrichment tests ─────────────────────────────────────────────
+
+    struct HealthTestHarness {
+        world_model: Arc<tokio::sync::RwLock<WorldModel>>,
+        agent_connected: Arc<AtomicBool>,
+        router: axum::Router,
+    }
+
+    fn build_health_test_harness() -> HealthTestHarness {
+        use std::sync::atomic::AtomicBool;
+        use tokio::sync::RwLock;
+
+        let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
+        let world_model = Arc::new(RwLock::new(world_model));
+        let agent_connected = Arc::new(AtomicBool::new(false));
+
+        let state = HttpServerState {
+            runtime: Arc::new(RwLock::new(StubRuntime))
+                as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
+            world_model: world_model.clone(),
+            stream_broadcaster: crate::stream::StreamBroadcaster::new(),
+            agent_connected: agent_connected.clone(),
+            started_at: Arc::new(std::time::Instant::now()),
+            token: None,
+        };
+
+        let public = axum::Router::new().route("/health", axum::routing::get(health_handler));
+        let authed = axum::Router::new().route("/v1/state", axum::routing::get(state_handler));
+        let router = public.merge(authed).with_state(state);
+
+        HealthTestHarness {
+            world_model,
+            agent_connected,
+            router,
+        }
+    }
+
+    async fn get_health_json(router: axum::Router) -> Value {
+        use tower::ServiceExt;
+
+        let req = axum::http::Request::builder()
+            .uri("/health")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn health_returns_subsystem_status() {
+        let harness = build_health_test_harness();
+        let json = get_health_json(harness.router).await;
+
+        assert_eq!(json["status"], "ok");
+        assert!(json["version"].is_string());
+        assert!(json["uptime_seconds"].is_number());
+        assert!(json["ready"].is_boolean());
+
+        let subs = &json["subsystems"];
+        for key in &["dcsBios", "dcsLua", "vaicomState", "vaicomEvents", "agent"] {
+            assert!(subs[key].is_object(), "missing subsystem key: {}", key);
+            assert!(
+                subs[key]["connected"].is_boolean(),
+                "{} missing connected",
+                key
+            );
+            assert!(subs[key]["stale"].is_boolean(), "{} missing stale", key);
+            assert!(subs[key]["epoch"].is_number(), "{} missing epoch", key);
+        }
+    }
+
+    #[tokio::test]
+    async fn health_ready_true_when_agent_and_source_connected() {
+        let harness = build_health_test_harness();
+        harness.agent_connected.store(true, Ordering::SeqCst);
+        {
+            let mut wm = harness.world_model.write().await;
+            wm.sources.insert(
+                SOURCE_DCS_BIOS.to_string(),
+                SourceStatus {
+                    connected: true,
+                    stale: false,
+                    epoch: 1,
+                    last_seen_at: Some(std::time::Instant::now()),
+                },
+            );
+        }
+        let json = get_health_json(harness.router).await;
+        assert_eq!(json["ready"], true);
+    }
+
+    #[tokio::test]
+    async fn health_ready_false_when_agent_disconnected() {
+        let harness = build_health_test_harness();
+        // agent_connected defaults to false
+        {
+            let mut wm = harness.world_model.write().await;
+            wm.sources.insert(
+                SOURCE_DCS_BIOS.to_string(),
+                SourceStatus {
+                    connected: true,
+                    stale: false,
+                    epoch: 1,
+                    last_seen_at: Some(std::time::Instant::now()),
+                },
+            );
+        }
+        let json = get_health_json(harness.router).await;
+        assert_eq!(json["ready"], false);
+    }
+
+    #[tokio::test]
+    async fn health_ready_false_when_no_sources_connected() {
+        let harness = build_health_test_harness();
+        harness.agent_connected.store(true, Ordering::SeqCst);
+        // No sources inserted — all default to disconnected
+        let json = get_health_json(harness.router).await;
+        assert_eq!(json["ready"], false);
+    }
+
+    #[tokio::test]
+    async fn health_stale_when_source_silent() {
+        let harness = build_health_test_harness();
+        {
+            let mut wm = harness.world_model.write().await;
+            wm.sources.insert(
+                SOURCE_DCS_BIOS.to_string(),
+                SourceStatus {
+                    connected: true,
+                    stale: false,
+                    epoch: 5,
+                    // last_seen_at is far in the past — well beyond the 2s threshold
+                    last_seen_at: Some(
+                        std::time::Instant::now() - std::time::Duration::from_secs(10),
+                    ),
+                },
+            );
+        }
+        let json = get_health_json(harness.router).await;
+        let dcs_bios = &json["subsystems"]["dcsBios"];
+        assert_eq!(
+            dcs_bios["stale"], true,
+            "source should be stale after 10s silence"
+        );
+        assert_eq!(
+            dcs_bios["connected"], false,
+            "stale source should report not connected"
+        );
+        assert_eq!(dcs_bios["epoch"], 5);
     }
 }
