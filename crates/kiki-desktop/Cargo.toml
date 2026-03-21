@@ -19,19 +19,19 @@ vosk-recognition = ["kiki-speech/vosk-recognition"]
 [dependencies]
 tauri = { version = "2.0", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-chrono = { version = "0.4", features = ["serde"] }
-tokio = { version = "1", features = ["full"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
+tokio = { workspace = true, features = ["full"] }
 cpal = "0.17"
 ringbuf = "0.4"
 base64 = "0.21"
 tokio-tungstenite = "0.21"
-futures-util = "0.3"
-uuid = { version = "1", features = ["v4"] }
-parking_lot = "0.12"
-log = "0.4"
-thiserror = "1"
+futures-util = { workspace = true }
+uuid = { workspace = true }
+parking_lot = { workspace = true }
+log = { workspace = true }
+thiserror = { workspace = true }
 gilrs = "0.11"
 rubato = "0.14"
 opusic-c = "1.5"
@@ -62,4 +62,4 @@ windows = { version = "0.58", features = [
 ] }
 
 [dev-dependencies]
-async-trait = "0.1"
+async-trait = { workspace = true }

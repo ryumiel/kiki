@@ -15,16 +15,16 @@ kiki-speech = { path = "../kiki-speech" }
 kiki-api = { path = "../kiki-api" }
 clap = { version = "4.5", features = ["derive"] }
 ctrlc = "3"
-hex = "0.4"
-regex = "1.10"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-serde_yaml = "0.9"
-thiserror = "2"
-tokio = { version = "1", features = ["full"] }
+hex = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 ureq = { version = "3", features = ["json"] }
 walkdir = "2"
-jsonschema = "0.17.1"
+jsonschema = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
