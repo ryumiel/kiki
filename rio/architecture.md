@@ -1,4 +1,4 @@
-# Agent Service Architecture
+# Rio Architecture
 
 ## Data Flow
 1. **Pilot Voice**: Captured from the desktop/runtime audio path and streamed to the current

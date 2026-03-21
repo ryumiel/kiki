@@ -1,7 +1,7 @@
-//! Agent Service fallback channel for speech recognition.
+//! Rio fallback channel for speech recognition.
 //!
 //! When Vosk local recognition fails or is unavailable, this module sends
-//! buffered audio to the Agent Service (port 8080) for cloud-based recognition
+//! buffered audio to Rio (port 8080) for cloud-based recognition
 //! via xAI Grok. The result comes back asynchronously as a `tool_request`
 //! on the Core's WebSocket port (7200).
 //!
@@ -18,10 +18,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::RuntimeError;
 
-/// Default Agent Service WebSocket URL for audio fallback.
+/// Default Rio WebSocket URL for audio fallback.
 pub const DEFAULT_AGENT_URL: &str = "ws://127.0.0.1:8080";
 
-/// Fire-and-forget sender that forwards audio to the Agent Service
+/// Fire-and-forget sender that forwards audio to Rio
 /// when local Vosk recognition fails or is unavailable.
 ///
 /// Connection is lazy — no WebSocket connection is established until
@@ -32,7 +32,7 @@ pub struct AgentAudioSender {
 }
 
 impl AgentAudioSender {
-    /// Create a new fallback sender targeting the given Agent Service URL.
+    /// Create a new fallback sender targeting the given Rio URL.
     ///
     /// No connection is established at construction time.
     pub fn new(agent_url: String, token: Option<Arc<str>>) -> Self {
@@ -40,18 +40,18 @@ impl AgentAudioSender {
         Self { agent_url, token }
     }
 
-    /// Create a fallback sender using the default Agent Service URL with no auth token.
+    /// Create a fallback sender using the default Rio URL with no auth token.
     pub fn default_url() -> Self {
         Self::new(DEFAULT_AGENT_URL.to_string(), None)
     }
 
-    /// Send buffered 24 kHz PCM16 audio to the Agent Service for recognition.
+    /// Send buffered 24 kHz PCM16 audio to Rio for recognition.
     ///
     /// This is fire-and-forget: a tokio task is spawned to handle the connection
     /// and transmission. The caller is never blocked. If the connection or send
     /// fails, the error is logged but `Ok(())` is returned.
     ///
-    /// The Agent Service will process the audio and send the recognition result
+    /// Rio will process the audio and send the recognition result
     /// back via a `tool_request` on the Core's WebSocket port (7200).
     pub fn send_audio_for_recognition(
         &self,
@@ -80,7 +80,7 @@ impl AgentAudioSender {
         let sample_count = audio_24k.len();
 
         log::info!(
-            "[AgentAudio] Queuing audio for Agent Service: {} samples, {}",
+            "[AgentAudio] Queuing audio for Rio: {} samples, {}",
             sample_count,
             context
         );
@@ -90,7 +90,7 @@ impl AgentAudioSender {
         handle.spawn(async move {
             if let Err(e) = send_audio_task(&connect_url, &base_url, audio_24k, &context).await {
                 log::warn!(
-                    "[AgentAudio] Failed to send audio to Agent Service: {e} ({})",
+                    "[AgentAudio] Failed to send audio to Rio: {e} ({})",
                     context
                 );
             }

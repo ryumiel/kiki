@@ -45,7 +45,7 @@ Kiki-authored integration guidance with external reference snapshots.
 - [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)
 - [DCS-BIOS Adapter](../../crates/kiki-dcs/src/dcs_bios/README.md)
 - [External References](../references/README.md)
-- [Core-Agent IPC](../ipc/core-agent.md)
+- [Core-Agent IPC](../ipc/core-rio.md)
 - [VR Overlay SHM](../ipc/vr-overlay-shmem.md)
 - [Roadmap](../roadmap/README.md)
 - [Documentation Standard](../guidelines/documentation-standard.md)

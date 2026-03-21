@@ -57,7 +57,7 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 - **Roadmap doc:** [ci-and-contract-confidence.md](ci-and-contract-confidence.md)
 - **Owning docs:** [../../contracts/](../../contracts/),
   [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml),
-  [../ipc/core-agent.md](../ipc/core-agent.md), and
+  [../ipc/core-rio.md](../ipc/core-rio.md), and
   [../../CONTRIBUTING.md](../../CONTRIBUTING.md).
 - **Closeout note:** All seven exit criteria are closed. Unified-state schema validation (PR
   #20), ToolSchemaValidator tests, capability stream schemas, stream-frame payload
@@ -74,8 +74,8 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   under real conditions.
 - **Roadmap doc:** [operational-infrastructure-maturity.md](operational-infrastructure-maturity.md)
 - **Owning docs:** [../arch/overview.md](../arch/overview.md),
-  [../ipc/core-agent.md](../ipc/core-agent.md),
-  [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md), and
+  [../ipc/core-rio.md](../ipc/core-rio.md),
+  [../arch/rio-boundary.md](../arch/rio-boundary.md), and
   [../adr/adr-011-ipc-auth-token.md](../adr/adr-011-ipc-auth-token.md).
 - **Closeout note:** All eight exit criteria are closed: Rust logging migration (PRs #29-30),
   TypeScript pino logging (PR #31), loopback-default binding (PR #32), CI auditing (PR #33),
@@ -118,9 +118,9 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   naming, tooling parity, and operability story still need follow-through before this capability is
   cleanly complete.
 - **Roadmap doc:** [provider-backed-realtime-voice-path.md](provider-backed-realtime-voice-path.md)
-- **Primary dependencies:** [../ipc/desktop-agent-audio.md](../ipc/desktop-agent-audio.md),
-  [../ipc/core-agent.md](../ipc/core-agent.md), and
-  [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md).
+- **Primary dependencies:** [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md),
+  [../ipc/core-rio.md](../ipc/core-rio.md), and
+  [../arch/rio-boundary.md](../arch/rio-boundary.md).
 
 ### Release and Distribution Pipeline
 
@@ -156,7 +156,7 @@ risk; fixing the substrate first reduces that risk for everything that follows.
   boundaries, telemetry-aware assistance, tool execution, and the baseline runtime surfaces needed
   for real mission use.
 - **Owning docs:** [../arch/overview.md](../arch/overview.md),
-  [../ipc/core-agent.md](../ipc/core-agent.md), [../../contracts/](../../contracts/),
+  [../ipc/core-rio.md](../ipc/core-rio.md), [../../contracts/](../../contracts/),
   [../specs/interaction-model.md](../specs/interaction-model.md), and
   [../arch/system-actions-flow.md](../arch/system-actions-flow.md).
 

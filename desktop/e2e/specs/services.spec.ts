@@ -38,9 +38,9 @@ test.describe("Kiki Launcher - Services Control", () => {
     await expect(infoText).toHaveText("No controls (in-process)");
   });
 
-  test("should display Agent Service with controls", async ({ tauriPage }) => {
+  test("should display Rio with controls", async ({ tauriPage }) => {
     const agentLabel = tauriPage.locator(".process-item .label", {
-      hasText: "Agent Service",
+      hasText: "Rio",
     });
     await expect(agentLabel).toBeVisible();
 
@@ -52,11 +52,11 @@ test.describe("Kiki Launcher - Services Control", () => {
     await expect(stopButton).toBeVisible();
   });
 
-  test("should have Start enabled and Stop disabled when Agent service is stopped", async ({
+  test("should have Start enabled and Stop disabled when Rio is stopped", async ({
     tauriPage,
   }) => {
     const agentLabel = tauriPage.locator(".process-item .label", {
-      hasText: "Agent Service",
+      hasText: "Rio",
     });
     const processItem = agentLabel.locator("..").locator("..");
     const statusValue = processItem.locator(".value");

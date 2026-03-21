@@ -10,7 +10,7 @@ Complete setup guide for running Kiki - Naval Aviation Voice Companion.
 |----------|---------|---------|
 | [DCS World](https://www.digitalcombatsimulator.com/) | Latest | Flight simulator |
 | [DCS-BIOS](https://github.com/DCS-Skunkworks/dcs-bios) | Latest | Cockpit telemetry export |
-| [Node.js](https://nodejs.org/) | 18+ | Agent service runtime |
+| [Node.js](https://nodejs.org/) | 18+ | Rio runtime |
 | [Rust](https://rustup.rs/) | Latest stable | Core service build |
 | [cmake](https://cmake.org/) | 3.20+ | Build tool for C/C++ dependencies |
 
@@ -84,7 +84,7 @@ Ensure these ports are available and not blocked by firewall.
 ### Configuration
 1. Install VAICOM PRO in DCS
 2. Launch DCS World
-3. Launch `kiki-cli`, `kiki-headless`, or the desktop runtime alongside the Agent Service
+3. Launch `kiki-cli`, `kiki-headless`, or the desktop runtime alongside Rio
 4. Kiki will automatically connect to VAICOM
 
 For detailed integration information, see [crates/kiki-dcs/src/vaicom/README.md](../crates/kiki-dcs/src/vaicom/README.md).
@@ -104,7 +104,7 @@ cd kiki
 ### 2. Install Dependencies
 
 ```bash
-# Agent service
+# Rio
 cd rio
 npm install
 
@@ -129,9 +129,9 @@ Kiki stores configuration in `<app-data>/config/`:
 - `settings.json` — User preferences (audio, DCS paths, services, xAI voice/model)
 
 **Config ownership / precedence**:
-- **Secrets** (like `xai.api-key`) are stored in `.env` and are typically injected into the Agent Service process by the launcher.
+- **Secrets** (like `xai.api-key`) are stored in `.env` and are typically injected into the Rio process by the launcher.
 - **xAI preferences** (`xai.voice`, `xai.model`) live in `settings.json`.
-- The Agent Service will only read `XAI_API_KEY` from `.env` as a fallback when it was not injected via environment variables.
+- Rio will only read `XAI_API_KEY` from `.env` as a fallback when it was not injected via environment variables.
 
 **Set your xAI API key** (required for voice agent):
 
@@ -298,7 +298,7 @@ Build without audio hardware (e.g., for testing):
 cargo build -p kiki-headless --no-default-features
 ```
 
-### Terminal 2: Agent Service
+### Terminal 2: Rio
 
 ```bash
 cd rio
@@ -350,8 +350,8 @@ powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
 ```
 
 **Linux/Manual:**
-Start the Agent Service in one terminal (`cd rio && npm run dev`) and `kiki-cli` in another (`cargo run --bin kiki-cli`). Look for:
-- Agent: `[INFO] Connected to core`
+Start Rio in one terminal (`cd rio && npm run dev`) and `kiki-cli` in another (`cargo run --bin kiki-cli`). Look for:
+- Rio: `[INFO] Connected to core`
 - Core: `[INFO] Agent connection established`
 
 ### 2. Test with DCS World
@@ -445,7 +445,7 @@ cargo test --workspace
 # Rust core tests (Windows alternative)
 powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 
-# Agent service tests
+# Rio tests
 cd rio && npm test
 ```
 
@@ -468,7 +468,7 @@ kiki/
 │   ├── kiki-vr/              # VR overlay runtime bridge (Windows)
 │   ├── kiki-vr-compositor/   # VR atlas rendering and shared-memory producer
 │   └── kiki-tools/           # `kiki-cli` plus VAICOM and DCS operational CLIs
-├── rio/                # Node/TypeScript agent service
+├── rio/                # Node/TypeScript Rio service
 ├── desktop/            # Tauri frontend and build config
 ├── contracts/          # JSON schemas and contracts
 ├── scripts/            # Build and run scripts

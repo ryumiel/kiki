@@ -3,14 +3,14 @@
 ## Overview
 
 The audio subsystem captures pilot voice via a CPAL input stream, resamples to 24 kHz mono
-PCM16, and streams to the Agent Service over a WebSocket audio bridge. The Agent Service
+PCM16, and streams to Rio over a WebSocket audio bridge. Rio
 forwards audio to the xAI Grok Realtime API and streams the spoken response back as binary
 PCM16 frames. A lane-based `AudioMixer` (`crates/kiki-runtime/src/audio/mixer.rs`) routes three
 concurrent audio sources — agent voice, SFX, and system samples — through a single CPAL output
 stream. PTT (push-to-talk) is handled by a multi-channel `PttHandler` polled by a gilrs
 joystick listener.
 
-This note complements the canonical architecture and integration docs in [overview.md](overview.md) and [../ipc/desktop-agent-audio.md](../ipc/desktop-agent-audio.md), plus the supporting subsystem note [../../crates/kiki-runtime/audio-mixer.md](../../crates/kiki-runtime/audio-mixer.md). It keeps the implementation learnings, tuning details, and failure cases that would be too low-level for those canonical docs.
+This note complements the canonical architecture and integration docs in [overview.md](overview.md) and [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md), plus the supporting subsystem note [../../crates/kiki-runtime/audio-mixer.md](../../crates/kiki-runtime/audio-mixer.md). It keeps the implementation learnings, tuning details, and failure cases that would be too low-level for those canonical docs.
 
 ## Key Learnings
 
@@ -62,7 +62,7 @@ Audio is transmitted as binary WebSocket frames with a 6-byte fixed header:
   frames are binary (`MSG_TYPE_AUDIO_CAPTURE = 0x02`). `ptt_channel` is sent once, not
   repeated.
 - **Path B (downlink)**: all agent audio frames are binary (`MSG_TYPE_AUDIO_DATA = 0x01`).
-- xAI delivers audio as base64; conversion to raw bytes happens once at the agent-service
+- xAI delivers audio as base64; conversion to raw bytes happens once at the rio
   coordinator boundary (`Buffer.from(audio, 'base64')`). Core receives raw binary.
 - The `ws` Node library auto-detects `Buffer` type and sends as a binary frame; no explicit
   `{binary: true}` flag needed.
@@ -72,7 +72,7 @@ Audio is transmitted as binary WebSocket frames with a 6-byte fixed header:
   binary audio.
 - Code: `rio/src/transport/binary-audio.ts`, `rio/src/transport/audio-ws.ts`,
   `crates/kiki-runtime/src/bridge/stream.rs`
-- IPC doc: `../ipc/desktop-agent-audio.md`
+- IPC doc: `../ipc/desktop-rio-audio.md`
 
 ### 4. xAI Audio Pipeline and PTT Lifecycle
 
@@ -144,7 +144,7 @@ Bindings are stored as `HashMap<PttTxSlot, PttBindingConfig>` with a first-press
 
 ### 7. Transcript Handling
 
-Transcripts flow: Agent Service → Core WS (`TranscriptEvent` broadcast channel) → Tauri
+Transcripts flow: Rio → Core WS (`TranscriptEvent` broadcast channel) → Tauri
 `app_handle.emit("transcript-event", payload)` → React state.
 
 - **Dedup algorithm** (update-in-place): for each incoming event, search backwards for the
@@ -210,5 +210,5 @@ The playback path resamples 24 kHz audio to the device's native rate using `Sinc
 ## Related Docs
 
 - [Audio Mixer Design](../../crates/kiki-runtime/audio-mixer.md)
-- [Desktop-Agent Audio IPC](../ipc/desktop-agent-audio.md)
+- [Desktop-Rio Audio IPC](../ipc/desktop-rio-audio.md)
 - [Architecture Overview](overview.md)

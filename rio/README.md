@@ -1,6 +1,6 @@
-# Agent Service
+# Rio
 
-The Agent Service is the "AI Lane" of the Kiki system. It orchestrates voice interaction, intent recognition, and system tool execution via the Rust Core.
+Rio is the "AI Lane" of the Kiki system. It orchestrates voice interaction, intent recognition, and system tool execution via the Rust Core.
 
 ## Purpose
 - **Voice Orchestration**: Captures pilot audio and interacts with xAI Grok Realtime API.
@@ -8,14 +8,14 @@ The Agent Service is the "AI Lane" of the Kiki system. It orchestrates voice int
 - **Core Coordination**: Dispatches validated tool requests to the Core and handles responses.
 
 ## Public API
-The Agent Service acts primarily as a WebSocket client to the Core.
+Rio acts primarily as a WebSocket client to the Core.
 - **Target**: `ws://127.0.0.1:7200` (Canonical Core Port)
 - **Protocol**: JSON IPC with `{ type, payload }` envelope.
 - **Contracts**: Governed by [contracts/](../contracts/).
 
 ## Servers
-The Agent Service runs two WebSocket servers:
-- **Agent WS** (port 7210): Receives tool requests and state updates from the Core.
+Rio runs two WebSocket servers:
+- **Rio WS** (port 7210): Receives tool requests and state updates from the Core.
 - **Audio WS** (port 8080): Streams PTT-gated audio from the Launcher for voice processing.
 
 ## Dependencies
@@ -27,7 +27,7 @@ The Agent Service runs two WebSocket servers:
 1. Ensure the Core is running on port `7200`.
 2. Configure the xAI API key via the Core config (writes `<app-data>/config/.env`):
    - `cargo run --bin kiki-cli -- config set xai.api-key sk-your-key`
-   - The Launcher injects `XAI_API_KEY` into the Agent Service on startup.
+   - The Launcher injects `XAI_API_KEY` into Rio on startup.
 3. Configure xAI preferences in `<app-data>/config/settings.json`:
    - `xai.voice` (e.g., `"Ara"`)
    - `xai.model` (e.g., `"grok-2-realtime"`)

@@ -811,7 +811,7 @@ impl RuntimeWiring {
                 }
                 Err(_) => {
                     log::info!(
-                        "[Bridge] Agent Service not running at ws://localhost:8080; audio bridge will connect on PTT press"
+                        "[Bridge] Rio not running at ws://localhost:8080; audio bridge will connect on PTT press"
                     );
                 }
             }

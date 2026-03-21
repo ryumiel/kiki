@@ -193,7 +193,7 @@ function resolvePath(ref, fileDir) {
   }
 
   // Strategy 3: strip leading ../ and try from root
-  // e.g. "../../docs/ipc/core-agent.md" → "docs/ipc/core-agent.md"
+  // e.g. "../../docs/ipc/core-rio.md" → "docs/ipc/core-rio.md"
   const stripped = ref.replace(/^(\.\.\/)+/, "");
   if (stripped !== ref) {
     const fromRootStripped = path.resolve(ROOT, stripped);

@@ -77,10 +77,10 @@ while let Ok(next) = rx.try_recv() {  // non-blocking drain
 
 The bridge does **not** connect at startup. Instead:
 - Connection attempt made only when PTT is pressed (`should_connect` flag)
-- If agent service is not running, graceful error: "audio bridge will connect on PTT press"
+- If Rio is not running, graceful error: "audio bridge will connect on PTT press"
 - Reconnection is transparent to user
 
-**Why**: Agent service may not be ready at desktop-app startup. Lazy connect decouples the desktop app from agent readiness.
+**Why**: Rio may not be ready at desktop-app startup. Lazy connect decouples the desktop app from agent readiness.
 
 ### 3. Two-Stage Grammar Swap
 

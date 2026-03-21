@@ -3,7 +3,7 @@
 ## Overview
 
 The Kiki desktop app is a Tauri 2 application (`desktop/` frontend, `crates/kiki-desktop/` backend) that embeds the Rust Core as an in-process
-library (`Arc<RwLock<CoreRuntime>>`), manages child processes (Agent Service), handles PTT/audio
+library (`Arc<RwLock<CoreRuntime>>`), manages child processes (Rio), handles PTT/audio
 input, and publishes settings via a unified config registry backed by `.env` and `settings.json`.
 The Windows toolchain uses `rust-lld` (configured in `.cargo/config.toml`) to eliminate any
 dependency on a VS Developer Shell for all Rust builds and CI jobs.

@@ -177,7 +177,7 @@ export const DashboardView: React.FC = () => {
           {renderCoreServiceRow()}
           <div className="process-item">
             <div className="process-details">
-              <span className="label">Agent Service</span>
+              <span className="label">Rio</span>
               <div className="status-line">
                 <span className={`value ${agentStatusClass}`}>
                   {agentStatusLabel}

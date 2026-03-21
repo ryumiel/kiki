@@ -70,7 +70,7 @@ The module implements a layered architecture:
 3. **Recognition**: Local engine (Vosk) matches speech against a context-specific grammar.
 4. **Structured Parsing**: Recognized text is parsed into `StructuredCommand` (recipient token, sender, cue, command phrase, appendices).
 5. **Resolution**: `RecipientResolver` maps tokens to `RecipientClass`; `CommandParser` extracts command structure.
-6. **Fallback**: On failure or uncertainty, buffered 24 kHz audio is forwarded to the Agent Service.
+6. **Fallback**: On failure or uncertainty, buffered 24 kHz audio is forwarded to Rio.
 
 See [architecture.md](./architecture.md) for detailed data flow, thread models,
 recipient-addressing rules, structured command handling, and the implemented

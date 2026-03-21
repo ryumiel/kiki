@@ -1,7 +1,7 @@
-//! 24 kHz ring buffer for Agent Service fallback audio.
+//! 24 kHz ring buffer for Rio fallback audio.
 //!
 //! Accepts raw 24 kHz mono PCM16 audio from the desktop capture pipeline and
-//! stores it in a capped ring buffer for Agent Service fallback forwarding.
+//! stores it in a capped ring buffer for Rio fallback forwarding.
 //! 16 kHz audio for Vosk recognition arrives via a separate channel (dual-path
 //! mode) and does not flow through this buffer.
 
@@ -15,7 +15,7 @@ const DEFAULT_MAX_SAMPLES_24K: usize = 240_000;
 /// Audio buffer for the speech pipeline's 24 kHz agent path.
 ///
 /// - **24 kHz ring buffer**: Retains the most recent ~10 seconds of raw audio
-///   so the Agent Service can retrieve it as a fallback when Vosk is uncertain.
+///   so Rio can retrieve it as a fallback when Vosk is uncertain.
 ///
 /// All audio is mono PCM16. No compression or encoding is applied.
 pub struct AgentAudioBuffer {

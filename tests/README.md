@@ -39,7 +39,7 @@ The `tests/scenarios/` directory contains YAML fixtures used to mock DCS-BIOS te
 
 ## Verification
 
-To ensure the Core remains in sync with the Agent Service, run contract validation in the `rio` directory:
+To ensure the Core remains in sync with Rio, run contract validation in the `rio` directory:
 ```bash
 npm run validate:contracts
 ```

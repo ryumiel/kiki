@@ -11,7 +11,7 @@ or adding ad-hoc instrumentation.
 
 ## Why This Is A Roadmap Item
 
-This work is cross-cutting across the Rust runtime, API server, Agent Service, CI pipeline, and
+This work is cross-cutting across the Rust runtime, API server, Rio, CI pipeline, and
 desktop surfaces. It is roadmap-level rather than issue-level because no single area owns it and
 because other active roadmap work — including the provider voice path and any future telemetry
 expansion — depends on being able to observe and debug the system under real conditions. Without
@@ -20,8 +20,7 @@ operational posture of a running Kiki instance remains too opaque to validate or
 
 ## Current Status
 
-**Logging** is complete: `init_logging()` includes timestamps, levels, and module paths. The Agent
-Service (rio/) uses structured pino logging throughout. Workspace-wide Rust logging migration
+**Logging** is complete: `init_logging()` includes timestamps, levels, and module paths. Rio (rio/) uses structured pino logging throughout. Workspace-wide Rust logging migration
 (Waves 1-2, PRs #29-30) and TypeScript migration (Wave 3, PR #31) are done.
 
 **Network binding** is complete: all listeners default to `127.0.0.1` via `CORE_BIND_ADDR`, with
@@ -51,7 +50,7 @@ When this roadmap item closes:
 - migration of library and runtime Rust code from `println!`/`eprintln!` to `log::*` or `tracing`,
   with CLI tools remaining exempt
 - log output that includes timestamp, level, and module path
-- adoption of a structured logging library in the Agent Service (rio/)
+- adoption of a structured logging library in Rio (rio/)
 - all Node WebSocket listeners defaulting to loopback binding
 - a lightweight shared-secret auth token generated at startup and required by IPC endpoints
 - `/health` enriched with subsystem liveness derived from `WorldModel.sources` and agent connection
@@ -65,21 +64,21 @@ When this roadmap item closes:
   whose output is consumed programmatically or by the user directly at the CLI
 - the startup-generated auth token adds IPC coordination complexity and must not break the
   desktop-to-core-to-agent startup sequence
-- structured logging adoption in rio/ must preserve the existing `KIKI_DEBUG` gating behavior
+- structured logging adoption in Rio must preserve the existing `KIKI_DEBUG` gating behavior
   without introducing silent log suppression
 
 ## Dependencies
 
 - [../arch/overview.md](../arch/overview.md)
-- [../ipc/core-agent.md](../ipc/core-agent.md)
-- [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md)
+- [../ipc/core-rio.md](../ipc/core-rio.md)
+- [../arch/rio-boundary.md](../arch/rio-boundary.md)
 
 ## Exit Criteria
 
 - library and runtime Rust code uses `log::*` or `tracing` exclusively; CLI tools are explicitly
   exempt and documented as such
 - log output includes timestamp, level, and module path in all runtime contexts
-- the Agent Service uses a structured logging library throughout
+- Rio uses a structured logging library throughout
 - all network listeners default to loopback binding
 - IPC endpoints require a startup-generated auth token
 - `/health` reports subsystem liveness

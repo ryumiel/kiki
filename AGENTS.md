@@ -1,12 +1,12 @@
 # AGENTS
 
 ## What this repo is
-Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The workspace combines a Rust core/runtime, a Tauri desktop app, a headless runtime, a Node/TypeScript agent service, and VR overlay components. Root docs stay navigational; durable truth lives in `contracts/` and the canonical buckets under `docs/`.
+Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The workspace combines a Rust core/runtime, a Tauri desktop app, a headless runtime, a Node/TypeScript Rio service, and VR overlay components. Root docs stay navigational; durable truth lives in `contracts/` and the canonical buckets under `docs/`.
 
 ## Golden Path
 1. **Telemetry ingestion**: DCS-BIOS exports cockpit state over UDP multicast to the Core runtime. See [docs/arch/overview.md](docs/arch/overview.md).
-2. **Voice capture and recognition**: local speech handling and optional agent-side voice services feed recognition and dispatch. See [docs/ipc/desktop-agent-audio.md](docs/ipc/desktop-agent-audio.md) and [docs/arch/agent-service-boundary.md](docs/arch/agent-service-boundary.md).
-3. **Contract-defined IPC**: the Agent Service sends `tool_request` payloads to the Core over the canonical interfaces in [docs/ipc/core-agent.md](docs/ipc/core-agent.md) and [contracts/](contracts/).
+2. **Voice capture and recognition**: local speech handling and optional agent-side voice services feed recognition and dispatch. See [docs/ipc/desktop-rio-audio.md](docs/ipc/desktop-rio-audio.md) and [docs/arch/rio-boundary.md](docs/arch/rio-boundary.md).
+3. **Contract-defined IPC**: Rio sends `tool_request` payloads to the Core over the canonical interfaces in [docs/ipc/core-rio.md](docs/ipc/core-rio.md) and [contracts/](contracts/).
 4. **Intent execution and state updates**: the Core applies rules, executes actions, updates unified state, and emits overlay or UX events. See [docs/arch/overview.md](docs/arch/overview.md) and [contracts/unified-state.schema.json](contracts/unified-state.schema.json).
 5. **Pilot feedback**: desktop UI and Windows VR overlay consumers render results and health feedback. See [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md) and [desktop/README.md](desktop/README.md).
 
@@ -62,7 +62,7 @@ Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The worksp
 - [docs/getting-started.md](docs/getting-started.md)
 - [docs/arch/overview.md](docs/arch/overview.md)
 - [docs/knowledge/README.md](docs/knowledge/README.md)
-- [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
+- [docs/ipc/core-rio.md](docs/ipc/core-rio.md)
 - [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)
 - [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)
 - [docs/guidelines/project-management-model.md](docs/guidelines/project-management-model.md)

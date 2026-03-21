@@ -5,7 +5,7 @@
 
 ## Goal
 
-Establish a durable provider-backed realtime voice path for the Agent Service that can handle
+Establish a durable provider-backed realtime voice path for Rio that can handle
 speech input, audio output, and tool-calling without weakening the current Core contracts or the
 local fast lane.
 
@@ -20,11 +20,11 @@ and not yet generalized into a clearly owned transport strategy.
 
 The current implementation already covers substantial groundwork:
 
-- the Agent Service has a real xAI Realtime client with session configuration, transcript events,
+- Rio has a real xAI Realtime client with session configuration, transcript events,
   audio response handling, function-call handling, response lifecycle guards, and channel-context
   prompt updates
 - desktop/runtime audio already reaches the agent over the dedicated audio WebSocket documented in
-  [../ipc/desktop-agent-audio.md](../ipc/desktop-agent-audio.md)
+  [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md)
 - xAI model and voice are configurable through runtime settings and environment injection
 - there is existing test coverage for xAI session behavior and xAI-backed intent paths
 
@@ -42,7 +42,7 @@ What is still incomplete or misleading:
   the callback but is never registered as a tool.
 - the xAI Realtime WebSocket has confirmed zero reconnection logic. If the connection drops due to
   a network hiccup, API rate limit, or server timeout, the voice AI lane dies permanently until the
-  Agent Service is restarted. Both `AgentCoordinator` and `CoreStateClient` already implement
+  Rio is restarted. Both `AgentCoordinator` and `CoreStateClient` already implement
   reconnection with exponential backoff — the same pattern should be applied here.
 - the stale checklist enum includes `"taxi"` and `"shutdown"` which do not exist in the
   `CHECKLIST_INTENTS` contract (only `startup`, `takeoff`, `landing`, and `refuel` are defined).
@@ -81,9 +81,9 @@ When this roadmap item closes:
 ## Dependencies
 
 - [../../rio/README.md](../../rio/README.md)
-- [../ipc/desktop-agent-audio.md](../ipc/desktop-agent-audio.md)
-- [../ipc/core-agent.md](../ipc/core-agent.md)
-- [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md)
+- [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md)
+- [../ipc/core-rio.md](../ipc/core-rio.md)
+- [../arch/rio-boundary.md](../arch/rio-boundary.md)
 - [../../contracts/tool-request.schema.json](../../contracts/tool-request.schema.json)
 - [../../contracts/tool-response.schema.json](../../contracts/tool-response.schema.json)
 
@@ -106,6 +106,6 @@ When this roadmap item closes:
 ## Closeout Rule
 
 When this roadmap item is complete, move durable behavior and operating guidance into
-[../../rio/README.md](../../rio/README.md), [../ipc/desktop-agent-audio.md](../ipc/desktop-agent-audio.md),
-and [../arch/agent-service-boundary.md](../arch/agent-service-boundary.md), then delete or reduce
+[../../rio/README.md](../../rio/README.md), [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md),
+and [../arch/rio-boundary.md](../arch/rio-boundary.md), then delete or reduce
 this file so it only reflects any still-open provider follow-up work.

@@ -20,7 +20,7 @@ The Heatblur F-14 Tomcat module uses a multi-device architecture for its AI RIO 
 When Kiki sends a command to DCS via VAICOM, it is processed through the
 following routing chain:
 
-1. **Agent Service or CLI**: Determines the intent and command parameters.
+1. **Rio or CLI**: Determines the intent and command parameters.
 2. **Core Runtime**: Wraps the command in a `DeviceAction`.
 3. **VAICOM Lua**: Receives the action and calls `GetDevice(id):performClickableAction(command, value)`.
 4. **DCS World**: Routes the call to the specific device script based on `id`.

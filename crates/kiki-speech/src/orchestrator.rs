@@ -98,9 +98,9 @@ impl RecognitionOrchestrator {
         }
     }
 
-    /// Control whether the agent service is used as a fallback when local
+    /// Control whether Rio is used as a fallback when local
     /// recognition fails (Unknown/Timeout/Error). Defaults to `true`.
-    /// Set to `false` for test sessions to prevent audio leaking to Agent Service.
+    /// Set to `false` for test sessions to prevent audio leaking to Rio.
     pub fn set_agent_fallback_enabled(&mut self, enabled: bool) {
         self.fallback_router.set_enabled(enabled);
     }

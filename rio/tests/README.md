@@ -1,4 +1,4 @@
-# Agent Service Testing
+# Rio Testing
 
 ## How to Run
 Tests are powered by [Vitest](https://vitest.dev/).
@@ -12,7 +12,7 @@ npm run test:watch
 ```
 
 ## Contract Validation
-The Agent Service strictly enforces IPC contracts defined in the [contracts](../../contracts) directory.
+Rio strictly enforces IPC contracts defined in the [contracts](../../contracts) directory.
 
 ```bash
 # Validate local implementation against JSON schemas

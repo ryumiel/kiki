@@ -1,6 +1,6 @@
 # End-to-End Testing Guide
 
-This directory contains three complementary test modes for validating the Agent Service's voice orchestration, intent recognition, and IPC integration with the Rust Core.
+This directory contains three complementary test modes for validating Rio's voice orchestration, intent recognition, and IPC integration with the Rust Core.
 
 ## Test Modes Overview
 
@@ -268,7 +268,7 @@ CORE_WS_URL=ws://127.0.0.1:7200
 
 ## References
 
-- [IPC Protocol](../../../docs/ipc/core-agent.md)
+- [IPC Protocol](../../../docs/ipc/core-rio.md)
 - [Intent Specifications](../../../docs/specs/comms-intents.md)
 - [Tool Contracts](../../../contracts/)
 - [xAI Realtime API](https://docs.xai.com/api/realtime)

@@ -79,7 +79,7 @@ pub enum RecognitionResult {
     Error(String),
 }
 
-/// Request to send audio to the Agent Service for fallback recognition.
+/// Request to send audio to Rio for fallback recognition.
 #[derive(Debug, Clone)]
 pub struct FallbackRequest {
     pub audio_samples: Vec<i16>,
@@ -100,7 +100,7 @@ pub enum PttPressOutcome {
     Error(String),
 }
 
-/// Context metadata sent alongside fallback audio to the Agent Service.
+/// Context metadata sent alongside fallback audio to Rio.
 ///
 /// Used when local Vosk recognition fails or is unavailable.
 /// Provides session tracking and recipient classification for intent routing.

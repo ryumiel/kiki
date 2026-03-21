@@ -88,7 +88,7 @@ try {
   }
 
   # --- Start agent, pointing it at the core's random port ---
-  Write-Host "Starting agent service (connecting to core on port $coreWsPort)..."
+  Write-Host "Starting Rio (connecting to core on port $coreWsPort)..."
   $agentErrorPath = Join-Path $logDir "agent-error.log"
   $env:CORE_WS_URL = "ws://127.0.0.1:$coreWsPort"
   $env:CORE_HTTP_URL = "http://127.0.0.1:0"

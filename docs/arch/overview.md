@@ -18,7 +18,7 @@ The system follows a **domain crates + runtime wrappers** architecture with a se
 1. **Domain and API crates** (`kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`) - Authoritative local logic, telemetry/domain adapters, speech grammars, unified state shaping, and contract-bound HTTP/SSE surfaces.
 2. **Platform runtime** (`crates/kiki-runtime/`) - Long-lived supervisor for audio, PTT, speech wiring, DCS/VAICOM ingest, overlay broadcast bootstrap, settings, and bridge services. Compiles without Tauri. Used by both desktop and headless wrappers.
 3. **Wrappers and operator entry points** (`kiki-desktop`, `kiki-headless`, `kiki-tools`) - Tauri desktop shell, headless runtime host, and CLI/ops tools.
-4. **Agent Service** (`rio/`) - Node/TypeScript service handling voice-agent orchestration, AI fallback, and Core IPC.
+4. **Rio** (`rio/`) - Node/TypeScript service handling voice-agent orchestration, AI fallback, and Core IPC.
 
 On Windows, `kiki-runtime` bootstraps a typed overlay broadcast, the desktop app subscribes to it, and `kiki-vr` provides a Send+Sync `VrOverlayHandle` that renders overlay payloads on a dedicated thread. `kiki-vr` translates `kiki-core` overlay contracts into atlas updates via `kiki-vr-compositor` and publishes them to named shared memory for the OpenXR API layer (`openxr-layer/`).
 
@@ -137,7 +137,7 @@ Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Wid
 
 ## Two-Lane Behavior Model
 
-The system uses a **two-lane architecture** to balance reliability with AI capabilities. The **CoreRuntime** (integrated into the Kiki App) handles the Local Lane, while the **Agent Service** handles the AI Lane.
+The system uses a **two-lane architecture** to balance reliability with AI capabilities. The **CoreRuntime** (integrated into the Kiki App) handles the Local Lane, while **Rio** handles the AI Lane.
 
 | Lane | Purpose | Characteristics |
 |------|---------|-----------------|
@@ -153,7 +153,7 @@ Recognition responsibility is split: local Vosk sessions remain the default path
 - Blocked reason generation
 - Primary structured speech recognition and grammar-based intent extraction via Vosk
 
-**AI Lane** (Agent Service) handles:
+**AI Lane** (Rio) handles:
 - Cloud STT/TTS and realtime conversation
 - Semantic fallback for low-confidence or failed local recognition
 - Comm phrasing and grading
@@ -238,7 +238,7 @@ flowchart LR
 
 Key design decisions:
 - **AudioMixer (mixer.rs)**: Manages 3 fixed lanes (Agent, SFX, System) with per-lane volume control.
-- **Agent Lane**: Plays binary WebSocket frames from rio (agent service). Resampled at runtime from 24kHz to device rate using `rubato::SincFixedIn`.
+- **Agent Lane**: Plays binary WebSocket frames from Rio. Resampled at runtime from 24kHz to device rate using `rubato::SincFixedIn`.
 - **SFX Lane**: Plays pre-loaded sound effects (PTT clicks, UI feedback). SFX are pre-resampled at load time to minimize callback latency.
 - **System Lane**: Plays voice samples for settings verification. Pre-resampled at decode time.
 - **Volume Control**: Per-lane volume (0.0-1.0) is multiplied by the master `output_volume` setting.
@@ -270,7 +270,7 @@ flowchart TD
 ```
 
 Key design decisions:
-- **Vosk-first for all channels**: All PTT TX slots (TX1/TX2 Radio, TX3 ICS, TX4 System+Agent) route through local Vosk recognition. ICS resolves with Crew grammar, System+Agent with System grammar. Agent Service is an optional fallback, not required for intent recognition.
+- **Vosk-first for all channels**: All PTT TX slots (TX1/TX2 Radio, TX3 ICS, TX4 System+Agent) route through local Vosk recognition. ICS resolves with Crew grammar, System+Agent with System grammar. Rio is an optional fallback, not required for intent recognition.
 - **Fallback boundary**: WS forwarding to rio is best-effort and non-blocking. The local path remains authoritative when it produces a confident structured result; rio handles low-confidence or fallback sessions.
 - **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the speech actor; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
 - **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The desktop shell never imports backend types directly — this eliminates the layer violation.
@@ -324,17 +324,17 @@ See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for z
 
 ## Authoritative Resources
 
-- **Communication Protocol**: See [IPC Documentation](../ipc/core-agent.md) for WebSocket and JSON schema details.
+- **Communication Protocol**: See [IPC Documentation](../ipc/core-rio.md) for WebSocket and JSON schema details.
 - **Unified DCS Data Plane**: See [unified-dcs-data-plane.md](unified-dcs-data-plane.md) for Core-owned source reconciliation, state snapshotting, and SSE stream semantics.
 - **VR Overlay Shared Memory**: See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md) for the atlas + layout shared memory protocol.
 - **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, `/v1/command`, `/v1/stream` (SSE), `/v1/transcripts`, and `/v1/briefing` endpoints. See `crates/kiki-api/src/server.rs`.
-- **Audio Streaming**: See [Desktop -> Agent Audio](../ipc/desktop-agent-audio.md) for PTT-gated audio streaming with channel context.
+- **Audio Streaming**: See [Desktop -> Agent Audio](../ipc/desktop-rio-audio.md) for PTT-gated audio streaming with channel context.
 - **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). Notable new contracts include [Unified State](../../contracts/unified-state.schema.json), [Stream Frame](../../contracts/stream-frame.schema.json), [Transcripts Response](../../contracts/transcripts-response.schema.json), and [Briefing Response](../../contracts/briefing-response.schema.json). **Do not restate schema fields here.**
 - **VAICOM Adapter**: Module entry and local ownership docs are in [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
-- **Agent Service Boundary**: See [agent-service-boundary.md](agent-service-boundary.md) for the contract between Core and Agent Service (rio).
-- **IPC Authentication**: All IPC endpoints require a startup-generated auth token except `/health`. See [IPC Authentication](../ipc/core-agent.md#ipc-authentication) and [ADR-011](../adr/adr-011-ipc-auth-token.md). Override with `KIKI_IPC_TOKEN` env var.
+- **Rio Boundary**: See [rio-boundary.md](rio-boundary.md) for the contract between Core and Rio.
+- **IPC Authentication**: All IPC endpoints require a startup-generated auth token except `/health`. See [IPC Authentication](../ipc/core-rio.md#ipc-authentication) and [ADR-011](../adr/adr-011-ipc-auth-token.md). Override with `KIKI_IPC_TOKEN` env var.
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
-- **Audio WebSocket Port**: The desktop app streams audio to the Agent Service on port `8080`.
+- **Audio WebSocket Port**: The desktop app streams audio to Rio on port `8080`.
 
 ---
 

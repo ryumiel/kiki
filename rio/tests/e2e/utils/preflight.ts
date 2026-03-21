@@ -92,7 +92,7 @@ export function skipIfXaiUnavailable() {
 const DEFAULT_AUDIO_WS_URL = "ws://localhost:8080/audio";
 
 /**
- * Attempt a WebSocket connection to the Agent Service audio endpoint.
+ * Attempt a WebSocket connection to the Rio audio endpoint.
  * Resolves `true` if the connection succeeds within the timeout,
  * `false` otherwise. The socket is immediately closed after probe.
  */

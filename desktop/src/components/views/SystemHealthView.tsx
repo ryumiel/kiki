@@ -68,7 +68,7 @@ export const SystemHealthView: React.FC = () => {
     // Agent service
     const agentConnected = coreState?.status?.agent?.connected ?? false;
     items.push({
-      label: "Agent Service",
+      label: "Rio",
       ok: agentConnected,
       detail: agentConnected ? "Connected" : "Disconnected",
     });

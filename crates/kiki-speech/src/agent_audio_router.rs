@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::{FallbackContext, FallbackRequest};
 
-/// Routes failed-recognition audio to the Agent Service fallback channel.
+/// Routes failed-recognition audio to the Rio fallback channel.
 ///
 /// Owns the `mpsc::Sender<FallbackRequest>` and an `enabled` guard.  When
 /// disabled, [`send_if_enabled`](Self::send_if_enabled) is a silent no-op,
@@ -24,7 +24,7 @@ impl AgentAudioRouter {
         Self { tx, enabled: true }
     }
 
-    /// Control whether the agent service is used as a fallback when local
+    /// Control whether Rio is used as a fallback when local
     /// recognition fails.  Defaults to `true`.
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;

@@ -1,8 +1,8 @@
-# Core-Agent IPC
+# Core-Rio IPC
 
 ## Purpose
-The Core-Agent IPC connects the local runtime WebSocket server in `kiki-runtime` to the `rio`
-agent service. It carries handshake and tool-execution traffic, transcript and agent-status
+The Core-Rio IPC connects the local runtime WebSocket server in `kiki-runtime` to `rio`.
+It carries handshake and tool-execution traffic, transcript and agent-status
 signals, optional capability snapshots and deltas, and agent-to-core audio playback frames.
 High-rate world-state publication now lives on the HTTP/SSE surface at port `7201` rather than
 on the command socket itself.
@@ -43,7 +43,7 @@ Examples in this document are illustrative and non-authoritative; schema files i
 4. On mismatch, connection is rejected.
 
 ### Tool Execution
-1. Agent Service sends a `tool_request` with a unique `traceId`.
+1. Rio sends a `tool_request` with a unique `traceId`.
 2. Core processes the request (e.g., interacting with DCS-BIOS).
 3. Core returns a `tool_response` with the matching `traceId`.
 
@@ -106,7 +106,7 @@ outside the agent WebSocket loop.
 ```
 
 ### Transcript Streaming
-The Agent Service sends `transcript` messages to relay voice transcription.
+Rio sends `transcript` messages to relay voice transcription.
 For canonical shape and downstream query payloads, use [transcripts-response.schema.json](../../contracts/transcripts-response.schema.json).
 
 **Example (delta):**
@@ -298,7 +298,7 @@ Connections without a valid token are closed with code `1008`.
 
 - **Port**: The Rust Core listens on the canonical WebSocket port `7200`.
 - **Trace Correlation**: All request-response pairs MUST share the same `traceId`.
-- **Reconnect Behavior**: The Agent Service should implement exponential backoff if the connection to the Core is dropped.
+- **Reconnect Behavior**: Rio should implement exponential backoff if the connection to the Core is dropped.
 - **Port Conflicts**: If port `7200` is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.
 
 For field-level validation, always defer to schemas in [contracts/](../../contracts/).

@@ -18,7 +18,7 @@ function expectFrame<T>(frame: T | null): T {
 }
 
 // Fixtures live at contracts/fixtures/ relative to workspace root.
-// __dirname = agent-service/src/transport/ → go up 3 levels to reach workspace root,
+// __dirname = rio/src/transport/ → go up 3 levels to reach workspace root,
 // then into contracts/fixtures/
 const fixturesDir = join(__dirname, "../../../contracts/fixtures");
 const contractsDir = join(__dirname, "../../../contracts");

@@ -4,7 +4,7 @@
 //! 1. Exact callsign match (e.g. "texaco" -> Tanker).
 //! 2. Role-token match (e.g. "tower" -> ATC, "overlord" -> AWACS).
 //! 3. Class keyword match (e.g. "atc", "tanker", "flight").
-//! 4. Returns None -- caller routes to Agent Service fallback.
+//! 4. Returns None -- caller routes to Rio fallback.
 
 use std::collections::HashMap;
 use std::fs;

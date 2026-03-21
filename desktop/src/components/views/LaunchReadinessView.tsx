@@ -137,7 +137,7 @@ export const LaunchReadinessView: React.FC = () => {
     // Agent
     const agentConnected = coreState?.status?.agent?.connected ?? false;
     items.push({
-      label: "Agent Service",
+      label: "Rio",
       ok: agentConnected,
       detail: agentConnected ? "Connected" : "Disconnected",
     });
