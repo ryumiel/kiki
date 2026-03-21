@@ -1059,7 +1059,8 @@ export function VrOverlaySettings() {
             </div>
 
             <div style={{ marginBottom: "12px" }}>
-              <div
+              <label
+                htmlFor="vr-safe-zone"
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
@@ -1069,10 +1070,12 @@ export function VrOverlaySettings() {
                 }}
               >
                 <span>Safe Zone</span>
-                <span>{settings.safe_zone_deg.toFixed(1)}°</span>
-              </div>
+                <span aria-hidden="true">
+                  {settings.safe_zone_deg.toFixed(1)}°
+                </span>
+              </label>
               <input
-                aria-label="Safe Zone"
+                id="vr-safe-zone"
                 type="range"
                 min="0"
                 max="20"
@@ -1086,7 +1089,8 @@ export function VrOverlaySettings() {
             </div>
 
             <div style={{ marginBottom: "12px" }}>
-              <div
+              <label
+                htmlFor="vr-cylinder-radius"
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
@@ -1096,10 +1100,12 @@ export function VrOverlaySettings() {
                 }}
               >
                 <span>Cylinder Radius</span>
-                <span>{settings.cylinder_radius_m.toFixed(1)}m</span>
-              </div>
+                <span aria-hidden="true">
+                  {settings.cylinder_radius_m.toFixed(1)}m
+                </span>
+              </label>
               <input
-                aria-label="Cylinder Radius"
+                id="vr-cylinder-radius"
                 type="range"
                 min="0.5"
                 max="3.5"
@@ -1115,7 +1121,8 @@ export function VrOverlaySettings() {
             </div>
 
             <div style={{ marginBottom: "12px" }}>
-              <div
+              <label
+                htmlFor="vr-vertical-offset"
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
@@ -1125,10 +1132,12 @@ export function VrOverlaySettings() {
                 }}
               >
                 <span>Vertical Offset</span>
-                <span>{settings.cylinder_vertical_offset_m.toFixed(2)}m</span>
-              </div>
+                <span aria-hidden="true">
+                  {settings.cylinder_vertical_offset_m.toFixed(2)}m
+                </span>
+              </label>
               <input
-                aria-label="Vertical Offset"
+                id="vr-vertical-offset"
                 type="range"
                 min="-1.2"
                 max="1.2"
@@ -1525,7 +1534,8 @@ export function VrOverlaySettings() {
                   gridColumn: "1 / -1",
                 }}
               >
-                <div
+                <label
+                  htmlFor="vr-opacity"
                   style={{
                     display: "flex",
                     justifyContent: "space-between",
@@ -1534,14 +1544,14 @@ export function VrOverlaySettings() {
                   }}
                 >
                   <span>Opacity</span>
-                  <span>
+                  <span aria-hidden="true">
                     {settings.style_overrides.opacity !== null
                       ? (settings.style_overrides.opacity ?? 1).toFixed(2)
                       : "default"}
                   </span>
-                </div>
+                </label>
                 <input
-                  aria-label="Opacity"
+                  id="vr-opacity"
                   type="range"
                   min="0"
                   max="1"
@@ -1639,7 +1649,8 @@ export function VrOverlaySettings() {
               <div
                 style={{ display: "flex", flexDirection: "column", gap: "4px" }}
               >
-                <div
+                <label
+                  htmlFor="vr-earcon-volume"
                   style={{
                     display: "flex",
                     justifyContent: "space-between",
@@ -1647,15 +1658,15 @@ export function VrOverlaySettings() {
                     color: "var(--text-secondary)",
                   }}
                 >
-                  <span>Volume</span>
-                  <span>
+                  <span>Earcon Volume</span>
+                  <span aria-hidden="true">
                     {(
                       (settings.earcons ?? { volume: 1.0 }).volume ?? 1.0
                     ).toFixed(2)}
                   </span>
-                </div>
+                </label>
                 <input
-                  aria-label="Earcon Volume"
+                  id="vr-earcon-volume"
                   type="range"
                   min="0"
                   max="1"

@@ -123,9 +123,9 @@ test.describe("Kiki Launcher - Audio & PTT", () => {
   });
 
   test("should display PTT binding status", async ({ tauriPage }) => {
-    // Check for grid headers instead of "Current Binding"
-    const channelHeader = tauriPage.getByText("Channel", { exact: true });
-    await expect(channelHeader).toBeVisible();
+    // Check for grid headers — "TX Slot" is the aviation-specific term (renamed from "Channel" in #12)
+    const txSlotHeader = tauriPage.getByText("TX Slot", { exact: true });
+    await expect(txSlotHeader).toBeVisible();
 
     const bindingHeader = tauriPage.getByText("Binding", { exact: true });
     await expect(bindingHeader).toBeVisible();
