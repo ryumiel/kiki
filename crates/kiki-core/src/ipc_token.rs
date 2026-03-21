@@ -82,10 +82,11 @@ pub fn read_token_file(data_dir: &Path) -> io::Result<String> {
 /// Remove the token file on clean shutdown.
 pub fn remove_token_file(data_dir: &Path) -> io::Result<()> {
     let path = data_dir.join(TOKEN_FILE_NAME);
-    if path.exists() {
-        std::fs::remove_file(&path)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
-    Ok(())
 }
 
 /// Constant-time token comparison.
