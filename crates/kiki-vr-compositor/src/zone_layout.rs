@@ -1,6 +1,8 @@
 //! Zone-based layout engine mapping a 3×3 anchor grid to cylindrical
 //! coordinates with per-zone stacking (widgets grow inward from edges).
 
+use log::warn;
+
 use crate::layout::CylinderConfig;
 
 const MAX_SAFE_ZONE_DEG: f32 = 20.0;
@@ -41,7 +43,7 @@ impl AnchorZone {
             "bottom-center" => AnchorZone::BottomCenter,
             "bottom-right" => AnchorZone::BottomRight,
             _ => {
-                eprintln!("[vr-compositor] unknown anchor '{s}', falling back to bottom-center");
+                warn!("unknown anchor '{s}', falling back to bottom-center");
                 AnchorZone::BottomCenter
             }
         }
@@ -192,7 +194,7 @@ pub fn compute_zone_placements(
 fn clamp_safe_zone(deg: f32) -> f32 {
     let clamped = deg.clamp(0.0, MAX_SAFE_ZONE_DEG);
     if clamped == 0.0 {
-        eprintln!("[vr-compositor] warning: safe_zone_deg is 0 — zones at maximum spread");
+        warn!("safe_zone_deg is 0 — zones at maximum spread");
     }
     clamped
 }

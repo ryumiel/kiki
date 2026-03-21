@@ -3416,7 +3416,9 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "env_logger",
  "glam",
+ "log",
  "serde",
  "serde_json",
  "windows 0.58.0",

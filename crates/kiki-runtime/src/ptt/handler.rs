@@ -1,3 +1,4 @@
+use log::error;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -216,7 +217,7 @@ impl PttHandler {
                 drop(state);
                 let _ = self.captured_notify_tx.send(captured.clone());
                 if let Err(e) = self.captured_binding_tx.try_send(captured) {
-                    eprintln!("[PTT] Failed to send captured binding: {e}");
+                    error!("Failed to send captured binding: {e}");
                 }
                 self.notify_state_change();
                 return Ok(None);
@@ -249,7 +250,7 @@ impl PttHandler {
         state.active_channel = Some(channel);
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
-            eprintln!("[PTT] Failed to send press event: {e}");
+            error!("Failed to send press event: {e}");
         }
         self.notify_state_change();
         Ok(Some(channel))
@@ -277,7 +278,7 @@ impl PttHandler {
             state.active_channel = None;
             drop(state);
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
-                eprintln!("[PTT] Failed to send release event: {e}");
+                error!("Failed to send release event: {e}");
             }
             self.notify_state_change();
         }
@@ -294,7 +295,7 @@ impl PttHandler {
         state.active_channel = Some(channel);
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
-            eprintln!("[PTT] Failed to send simulated press event: {e}");
+            error!("Failed to send simulated press event: {e}");
         }
         self.notify_state_change();
         Ok(())
@@ -305,7 +306,7 @@ impl PttHandler {
         state.active_channel = None;
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
-            eprintln!("[PTT] Failed to send simulated release event: {e}");
+            error!("Failed to send simulated release event: {e}");
         }
         self.notify_state_change();
     }
@@ -316,7 +317,7 @@ impl PttHandler {
         if let Some(channel) = state.active_channel.take() {
             drop(state);
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
-                eprintln!("[PTT] Failed to send release event in release_all: {e}");
+                error!("Failed to send release event in release_all: {e}");
             }
             self.notify_state_change();
         }

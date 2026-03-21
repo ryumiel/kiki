@@ -1,3 +1,4 @@
+use log::info;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -298,18 +299,18 @@ impl ToolBridge {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 keybd_event(VK_F12 as u8, 0, KEYEVENTF_KEYUP, 0);
             }
-            println!("[ToolBridge] Executed seat reset (F12)");
+            info!("Executed seat reset (F12)");
             None
         }
         #[cfg(not(windows))]
         {
-            println!("[ToolBridge] Seat reset not implemented on this platform");
+            info!("Seat reset not implemented on this platform");
             Some("NOT_IMPLEMENTED".to_string())
         }
     }
 
     fn execute_overlay_toggle(&self) -> Option<String> {
-        println!("[ToolBridge] Overlay toggle requested (IPC to desktop client)");
+        info!("Overlay toggle requested (IPC to desktop client)");
         None
     }
 

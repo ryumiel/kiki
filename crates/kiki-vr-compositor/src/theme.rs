@@ -1,3 +1,5 @@
+use log::warn;
+
 /// RGBA colour stored as `[f32; 4]` (0.0–1.0 per channel).
 pub type Rgba = [f32; 4];
 
@@ -144,7 +146,7 @@ impl ThemePreset {
             "cockpit" => ThemePreset::Cockpit,
             "high_contrast" | "high-contrast" => ThemePreset::HighContrast,
             _ => {
-                eprintln!("[vr-compositor] unknown theme preset '{s}', falling back to dark");
+                warn!("unknown theme preset '{s}', falling back to dark");
                 ThemePreset::Dark
             }
         }
