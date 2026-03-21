@@ -253,24 +253,15 @@ export interface UnifiedState {
     agent: SourceStatus;
   };
   snapshot: SnapshotState;
-  comms: {
-    mission: {
-      [k: string]: unknown | undefined;
-    };
-    player: {
-      [k: string]: unknown | undefined;
-    };
-    radios: {
-      [k: string]: unknown | undefined;
-    }[];
+  comms?: {
+    mission: MissionContext;
+    player: PlayerInfo;
+    radios: CommsRadio[];
     recipients: {
-      [k: string]:
-        | {
-            [k: string]: unknown | undefined;
-          }[]
-        | undefined;
+      [k: string]: RecipientInfo[] | undefined;
     };
-  } | null;
+  };
+  audio?: AudioHealthSnapshot;
   engine?: EngineState;
   fuel?: FuelState;
   controls?: {
@@ -331,6 +322,75 @@ export interface KinematicsState {
   bank_rad?: number | null;
   slip_ball?: number | null;
   radar_alt_ft?: number | null;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "missionContext".
+ */
+export interface MissionContext {
+  theatre?: string | null;
+  title?: string | null;
+  briefing?: string | null;
+  details?: string | null;
+  multiplayer?: boolean | null;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "playerInfo".
+ */
+export interface PlayerInfo {
+  callsign?: string | null;
+  username?: string | null;
+  coalition?: string | null;
+  unit_id?: number | null;
+  airborne?: boolean | null;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "commsRadio".
+ */
+export interface CommsRadio {
+  name: string;
+  frequencyMhz: number;
+  modulation?: string | null;
+  volume?: number | null;
+  guard?: boolean | null;
+  intercom?: boolean;
+  device_id?: number;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "recipientInfo".
+ */
+export interface RecipientInfo {
+  id_: number;
+  callsign: string;
+  fullname?: string | null;
+  type?: string | null;
+  freq?: number | null;
+  coalition?: string | null;
+  ishuman?: boolean | null;
+  mod?: string | null;
+  index?: number | null;
+  range?: number | null;
+  pos?: unknown;
+  altfreq?: number[] | null;
+  playerid?: string | null;
+}
+/**
+ * This interface was referenced by `UnifiedState`'s JSON-Schema
+ * via the `definition` "audioHealthSnapshot".
+ */
+export interface AudioHealthSnapshot {
+  capture_active: boolean;
+  device_name?: string | null;
+  rms_level: number;
+  ptt_active: boolean;
+  dropped_spsc_samples: number;
+  dropped_drain_chunks: number;
+  dropped_drain_chunks_16k: number;
+  error_flag: boolean;
+  last_error?: string | null;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema

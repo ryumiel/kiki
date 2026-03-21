@@ -106,7 +106,7 @@ export const RadioPanelView: React.FC = () => {
               <div key={category} className="radio-panel-roster-group">
                 <h3 className="radio-panel-roster-category">{category}</h3>
                 <div className="radio-panel-roster-list">
-                  {contacts.map((info) => (
+                  {contacts?.map((info) => (
                     <div
                       key={`${info.id_ ?? info.callsign}-${info.callsign}`}
                       className="radio-panel-roster-item"

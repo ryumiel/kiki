@@ -97,7 +97,7 @@ describe("CoreStateClient", () => {
       expect(state.version).toBe("1.0.0");
       expect(state.revision).toBe(0);
       expect(state.snapshot.phase).toBe("unknown");
-      expect(state.comms).toBeNull();
+      expect(state.comms).toBeUndefined();
       expect(state.status.dcsBios.connected).toBe(false);
       expect(state.status.vaicomState.stale).toBe(true);
     });
@@ -517,7 +517,7 @@ describe("CoreStateClient", () => {
 });
 
 describe("normalizeUnifiedState", () => {
-  it("fills missing comms with null", () => {
+  it("fills missing comms with undefined", () => {
     const normalized = normalizeUnifiedState({
       version: "1.0.0",
       revision: 1,
@@ -535,7 +535,7 @@ describe("normalizeUnifiedState", () => {
       },
     });
 
-    expect(normalized.comms).toBeNull();
+    expect(normalized.comms).toBeUndefined();
   });
 });
 
@@ -573,7 +573,7 @@ describe("buildStateContextPrompt", () => {
     state.comms = {
       mission: {},
       player: { callsign: "Sniper 1-1" },
-      radios: [{ frequencyMhz: 127.5 }],
+      radios: [{ name: "UHF", frequencyMhz: 127.5 }],
       recipients: { ATC: [{ id_: 1001, callsign: "Batumi Tower" }] },
     };
 

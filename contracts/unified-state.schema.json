@@ -21,25 +21,26 @@
     },
     "snapshot": { "$ref": "#/$defs/snapshotState" },
     "comms": {
-      "type": ["object", "null"],
+      "type": "object",
       "additionalProperties": false,
       "properties": {
-        "mission": { "type": "object", "additionalProperties": true },
-        "player": { "type": "object", "additionalProperties": true },
+        "mission": { "$ref": "#/$defs/missionContext" },
+        "player": { "$ref": "#/$defs/playerInfo" },
         "radios": {
           "type": "array",
-          "items": { "type": "object", "additionalProperties": true }
+          "items": { "$ref": "#/$defs/commsRadio" }
         },
         "recipients": {
           "type": "object",
           "additionalProperties": {
             "type": "array",
-            "items": { "type": "object", "additionalProperties": true }
+            "items": { "$ref": "#/$defs/recipientInfo" }
           }
         }
       },
       "required": ["mission", "player", "radios", "recipients"]
     },
+    "audio": { "$ref": "#/$defs/audioHealthSnapshot" },
     "engine": { "$ref": "#/$defs/engineState" },
     "fuel": { "$ref": "#/$defs/fuelState" },
     "controls": {
@@ -85,7 +86,7 @@
       "oneOf": [{ "$ref": "#/$defs/nonNullPowerState" }, { "type": "null" }]
     }
   },
-  "required": ["version", "revision", "status", "snapshot", "comms"],
+  "required": ["version", "revision", "status", "snapshot"],
   "$defs": {
     "sourceStatus": {
       "type": "object",
@@ -96,6 +97,91 @@
         "epoch": { "type": "integer", "minimum": 0 }
       },
       "required": ["connected", "stale", "epoch"]
+    },
+    "missionContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "theatre": { "type": ["string", "null"] },
+        "title": { "type": ["string", "null"] },
+        "briefing": { "type": ["string", "null"] },
+        "details": { "type": ["string", "null"] },
+        "multiplayer": { "type": ["boolean", "null"] }
+      }
+    },
+    "playerInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "callsign": { "type": ["string", "null"] },
+        "username": { "type": ["string", "null"] },
+        "coalition": { "type": ["string", "null"] },
+        "unit_id": { "type": ["integer", "null"] },
+        "airborne": { "type": ["boolean", "null"] }
+      }
+    },
+    "commsRadio": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "frequencyMhz": { "type": "number" },
+        "modulation": { "type": ["string", "null"] },
+        "volume": { "type": ["number", "null"] },
+        "guard": { "type": ["boolean", "null"] },
+        "intercom": { "type": "boolean" },
+        "device_id": { "type": "integer" }
+      },
+      "required": ["name", "frequencyMhz"]
+    },
+    "recipientInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id_": { "type": "integer" },
+        "callsign": { "type": "string" },
+        "fullname": { "type": ["string", "null"] },
+        "type": { "type": ["string", "null"] },
+        "freq": { "type": ["number", "null"] },
+        "coalition": { "type": ["string", "null"] },
+        "ishuman": { "type": ["boolean", "null"] },
+        "mod": { "type": ["string", "null"] },
+        "index": { "type": ["integer", "null"] },
+        "range": { "type": ["number", "null"] },
+        "pos": {},
+        "altfreq": {
+          "oneOf": [
+            { "type": "array", "items": { "type": "number" } },
+            { "type": "null" }
+          ]
+        },
+        "playerid": { "type": ["string", "null"] }
+      },
+      "required": ["id_", "callsign"]
+    },
+    "audioHealthSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "capture_active": { "type": "boolean" },
+        "device_name": { "type": ["string", "null"] },
+        "rms_level": { "type": "number" },
+        "ptt_active": { "type": "boolean" },
+        "dropped_spsc_samples": { "type": "integer", "minimum": 0 },
+        "dropped_drain_chunks": { "type": "integer", "minimum": 0 },
+        "dropped_drain_chunks_16k": { "type": "integer", "minimum": 0 },
+        "error_flag": { "type": "boolean" },
+        "last_error": { "type": ["string", "null"] }
+      },
+      "required": [
+        "capture_active",
+        "rms_level",
+        "ptt_active",
+        "dropped_spsc_samples",
+        "dropped_drain_chunks",
+        "dropped_drain_chunks_16k",
+        "error_flag"
+      ]
     },
     "snapshotKinematics": {
       "type": "object",

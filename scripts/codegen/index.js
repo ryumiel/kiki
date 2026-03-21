@@ -19,6 +19,7 @@ const outputFiles = [
   path.join(rootDir, "rio", "src", "contracts", "index.ts"),
   path.join(rootDir, "crates", "kiki-core", "src", "contracts", "mod.rs"),
   path.join(rootDir, "rio", "src", "contracts", "generated-types.ts"),
+  path.join(rootDir, "desktop", "src", "contracts", "generated-types.ts"),
 ];
 
 async function main() {
@@ -112,6 +113,7 @@ function formatTsOutputs(rootDir) {
   const tsFiles = [
     path.join(rootDir, "rio", "src", "contracts", "index.ts"),
     path.join(rootDir, "rio", "src", "contracts", "generated-types.ts"),
+    path.join(rootDir, "desktop", "src", "contracts", "generated-types.ts"),
   ].filter((f) => fs.existsSync(f));
   if (tsFiles.length === 0) return;
   const biomeCli = fileURLToPath(

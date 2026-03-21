@@ -105,7 +105,8 @@
 - Where is the contract codegen orchestrator? → [scripts/codegen/index.js](scripts/codegen/index.js) (run via `npm run generate:contracts` from `rio/`; requires root `npm ci` first for `json-schema-to-typescript`; supports `--check` for CI drift detection)
 - Where is the enum/const/Rust codegen module? → [scripts/codegen/generate-enums.js](scripts/codegen/generate-enums.js)
 - Where is the JSTS schema-to-TypeScript type generation module? → [scripts/codegen/generate-types.js](scripts/codegen/generate-types.js)
-- Where are the generated TypeScript state types? → [rio/src/contracts/generated-types.ts](rio/src/contracts/generated-types.ts) (auto-generated from `contracts/` schemas; do not edit by hand)
+- Where are the generated TypeScript state types for rio? → [rio/src/contracts/generated-types.ts](rio/src/contracts/generated-types.ts) (auto-generated from `contracts/` schemas; do not edit by hand)
+- Where are the generated TypeScript state types for desktop? → [desktop/src/contracts/generated-types.ts](desktop/src/contracts/generated-types.ts) (auto-generated from `contracts/` schemas; do not edit by hand)
 
 ## CI and Infrastructure
 

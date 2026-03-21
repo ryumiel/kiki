@@ -38,7 +38,7 @@ function makeState(
       warnings: {},
       armament: {},
       identity: {},
-      power_state: {},
+      power_state: null,
     },
   };
 }

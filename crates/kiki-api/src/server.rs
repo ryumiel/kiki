@@ -949,6 +949,62 @@ mod tests {
         assert!(value["comms"]["radios"][0]["frequencyMhz"].is_number());
     }
 
+    #[test]
+    fn test_build_unified_state_absent_comms_matches_contract_schema() {
+        let schema = JSONSchema::compile(&load_contract_schema("unified-state.schema.json"))
+            .expect("contract schema should compile");
+        // Default world model has comms = None (VAICOM never connected)
+        let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
+        assert!(world_model.comms.is_none());
+
+        let value = serde_json::to_value(build_unified_state_typed(&world_model, false, None))
+            .expect("unified state should serialize");
+
+        if let Err(errors) = schema.validate(&value) {
+            let messages = errors.map(|error| error.to_string()).collect::<Vec<_>>();
+            panic!(
+                "absent-comms unified state contract drift: {}",
+                messages.join(" | ")
+            );
+        }
+
+        assert!(
+            value.get("comms").is_none(),
+            "comms should be absent when VAICOM never connected"
+        );
+        assert!(
+            value.get("audio").is_none(),
+            "audio should be absent when not capturing"
+        );
+    }
+
+    #[test]
+    fn test_build_unified_state_with_audio_matches_contract_schema() {
+        let schema = JSONSchema::compile(&load_contract_schema("unified-state.schema.json"))
+            .expect("contract schema should compile");
+        let world_model = representative_world_model();
+        let audio = AudioHealthSnapshot {
+            capture_active: true,
+            rms_level: 0.42,
+            ptt_active: false,
+            ..Default::default()
+        };
+        let value =
+            serde_json::to_value(build_unified_state_typed(&world_model, true, Some(audio)))
+                .expect("unified state should serialize");
+
+        if let Err(errors) = schema.validate(&value) {
+            let messages = errors.map(|error| error.to_string()).collect::<Vec<_>>();
+            panic!(
+                "unified state with audio contract drift: {}",
+                messages.join(" | ")
+            );
+        }
+
+        assert!(value["audio"].is_object());
+        assert_eq!(value["audio"]["capture_active"], true);
+    }
+
     // ── auth_middleware tests ────────────────────────────────────────────────
 
     /// Minimal ApiRuntime stub for HTTP auth tests — returns no-op responses.
