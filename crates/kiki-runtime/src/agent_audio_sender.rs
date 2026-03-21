@@ -61,8 +61,8 @@ impl AgentAudioSender {
         let connect_url = match &self.token {
             Some(token) => {
                 // Percent-encode non-unreserved characters (RFC 3986 §2.3).
-                // Note: agent_url is always DEFAULT_AGENT_URL (no existing query
-                // string), so simple ?token= append is safe.
+                // Assumes agent_url has no existing query string (true for
+                // DEFAULT_AGENT_URL; callers with custom URLs should verify).
                 let mut encoded = String::new();
                 for b in token.as_ref().bytes() {
                     if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'~'

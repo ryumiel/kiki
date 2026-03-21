@@ -9,6 +9,7 @@ import type {
   UnifiedState,
 } from "../contracts/generated-types";
 import { createLogger } from "../logging";
+import { reloadIpcToken } from "../transport/token";
 
 export type {
   ArmamentState,
@@ -557,6 +558,8 @@ export class CoreStateClient {
     log.info({ delayMs: delay }, "Reconnecting");
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
+      // Re-read token in case it was written after initial startup
+      this.token = reloadIpcToken();
       this.startStream();
     }, delay);
   }
