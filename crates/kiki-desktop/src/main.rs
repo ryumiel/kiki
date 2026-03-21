@@ -281,6 +281,7 @@ fn main() {
             commands::test_recognition::stop_test_recognition,
             commands::test_recognition::list_wav_fixtures,
             commands::test_recognition::test_recognition_with_wav,
+            commands::diagnostics::log_frontend_error,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

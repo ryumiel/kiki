@@ -200,6 +200,21 @@ mod tests {
         assert_eq!(json["message"], "Preview binary not found (preview.exe)");
     }
 
+    /// Contract test: pins the exact 3-key JSON shape the frontend expects.
+    /// See desktop/src/__tests__/invoke.test.ts — "error payload contract".
+    #[test]
+    fn serialization_produces_exact_contract_shape() {
+        let error = DesktopCommandError::runtime("agent_already_running", "agent already running");
+        let json = serde_json::to_value(&error).expect("serialize");
+        let obj = json.as_object().expect("should be object");
+
+        // Exactly 3 keys — no extra fields that could confuse the frontend normalizer
+        assert_eq!(obj.len(), 3);
+        assert_eq!(obj["kind"], "runtime");
+        assert_eq!(obj["code"], "agent_already_running");
+        assert_eq!(obj["message"], "agent already running");
+    }
+
     #[test]
     fn bootstrap_error_to_io_error_preserves_kind_and_message() {
         let addr_in_use = io::Error::from(DesktopBootstrapError::PortInUse { port: 7200 });

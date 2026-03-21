@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted debt
+Resolved
 
 ## Affected Modules
 
@@ -45,8 +45,24 @@ structured error fields.
 
 Medium
 
+## Resolution
+
+A contract test pair now pins the error payload shape from both sides:
+
+- **Rust** (`crates/kiki-desktop/src/error.rs`):
+  `serialization_produces_exact_contract_shape` asserts the serialized JSON
+  contains exactly 3 keys (`kind`, `code`, `message`) with expected values.
+- **TypeScript** (`desktop/src/__tests__/invoke.test.ts`): "error payload
+  contract" suite normalizes the same 3-key shape and asserts all
+  `DesktopErrorKind` variants are handled.
+
+If either side changes the payload shape, the corresponding test breaks before
+the drift reaches production. The Tauri IPC transport is a framework guarantee
+that doesn't need a dedicated integration test.
+
 ## Related Docs
 
 - [Rust review checks](../guidelines/review-rust.md)
 - [kiki-desktop error boundary](../../crates/kiki-desktop/src/error.rs)
 - [desktop invoke wrapper](../../desktop/src/core/invoke.ts)
+- [desktop invoke tests](../../desktop/src/__tests__/invoke.test.ts)

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { IntentTestingTab } from "./components/intents/IntentTestingTab";
 import { GlobalHeader } from "./components/layout/GlobalHeader";
 import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
@@ -104,35 +105,79 @@ function App() {
       sidebar={<Sidebar activeTab={activeTab} setActiveTab={setActiveTab} />}
       footer={<GlobalStatusBar />}
     >
-      {activeTab === "dashboard" && <DashboardView />}
+      {activeTab === "dashboard" && (
+        <ErrorBoundary viewName="Dashboard">
+          <DashboardView />
+        </ErrorBoundary>
+      )}
       {activeTab === "settings" && (
-        <SettingsView
-          onAgentRestart={async () => {
-            try {
-              await processApi.restartAgent();
-            } catch (e) {
-              console.error("Failed to restart agent:", e);
-              showToast("error", "Failed to restart agent");
-            }
-          }}
-        />
+        <ErrorBoundary viewName="Settings">
+          <SettingsView
+            onAgentRestart={async () => {
+              try {
+                await processApi.restartAgent();
+              } catch (e) {
+                console.error("Failed to restart agent:", e);
+                showToast("error", "Failed to restart agent");
+              }
+            }}
+          />
+        </ErrorBoundary>
       )}
-      {activeTab === "comms" && <TranscriptView />}
+      {activeTab === "comms" && (
+        <ErrorBoundary viewName="Comms">
+          <TranscriptView />
+        </ErrorBoundary>
+      )}
       {activeTab === "telemetry" && (
-        <TelemetryView
-          openStateViewer={openStateViewer}
-          copyStateToClipboard={copyStateToClipboard}
-          copyFeedback={copyFeedback}
-        />
+        <ErrorBoundary viewName="Telemetry">
+          <TelemetryView
+            openStateViewer={openStateViewer}
+            copyStateToClipboard={copyStateToClipboard}
+            copyFeedback={copyFeedback}
+          />
+        </ErrorBoundary>
       )}
-      {activeTab === "voice-hud" && <VoiceHudView />}
-      {activeTab === "radio-panel" && <RadioPanelView />}
-      {activeTab === "action-feedback" && <ActionFeedbackView />}
-      {activeTab === "system-health" && <SystemHealthView />}
-      {activeTab === "launch-readiness" && <LaunchReadinessView />}
-      {activeTab === "session-timeline" && <SessionTimelineView />}
-      {activeTab === "callability" && <CallabilityView />}
-      {activeTab === "intents" && <IntentTestingTab />}
+      {activeTab === "voice-hud" && (
+        <ErrorBoundary viewName="Voice HUD">
+          <VoiceHudView />
+        </ErrorBoundary>
+      )}
+      {activeTab === "radio-panel" && (
+        <ErrorBoundary viewName="Radio Panel">
+          <RadioPanelView />
+        </ErrorBoundary>
+      )}
+      {activeTab === "action-feedback" && (
+        <ErrorBoundary viewName="Action Feedback">
+          <ActionFeedbackView />
+        </ErrorBoundary>
+      )}
+      {activeTab === "system-health" && (
+        <ErrorBoundary viewName="System Health">
+          <SystemHealthView />
+        </ErrorBoundary>
+      )}
+      {activeTab === "launch-readiness" && (
+        <ErrorBoundary viewName="Launch Readiness">
+          <LaunchReadinessView />
+        </ErrorBoundary>
+      )}
+      {activeTab === "session-timeline" && (
+        <ErrorBoundary viewName="Session Timeline">
+          <SessionTimelineView />
+        </ErrorBoundary>
+      )}
+      {activeTab === "callability" && (
+        <ErrorBoundary viewName="Callability">
+          <CallabilityView />
+        </ErrorBoundary>
+      )}
+      {activeTab === "intents" && (
+        <ErrorBoundary viewName="Intents">
+          <IntentTestingTab />
+        </ErrorBoundary>
+      )}
 
       <ToastContainer />
       <StateViewerModal

@@ -380,8 +380,8 @@ export class CoreStateClient {
     let frame: StreamFrame;
     try {
       frame = JSON.parse(parsed.data) as StreamFrame;
-    } catch {
-      log.error("Failed to parse SSE data");
+    } catch (err) {
+      log.error({ err }, "Failed to parse SSE data");
       return;
     }
 
@@ -530,8 +530,8 @@ export class CoreStateClient {
               this.state = fullState;
               this.notifyStateChange();
               log.info({ revision: fullState.revision }, "Full state synced");
-            } catch {
-              log.error("Failed to parse /v1/state response");
+            } catch (err) {
+              log.error({ err }, "Failed to parse /v1/state response");
             }
             resolve();
           });

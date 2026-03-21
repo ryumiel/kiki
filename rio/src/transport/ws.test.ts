@@ -475,6 +475,7 @@ describe("Agent WS handler malformed messages", () => {
       messageHandlers.message?.(Buffer.from("not json")),
     ).not.toThrow();
     expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.any(Error) }),
       expect.stringContaining("Failed to parse incoming message"),
     );
   });
