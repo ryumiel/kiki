@@ -20,20 +20,20 @@ operational posture of a running Kiki instance remains too opaque to validate or
 
 ## Current Status
 
-Logging has improved: `init_logging()` now includes timestamps, levels, and module paths in output.
-The Agent Service (rio/) uses structured pino logging throughout. However, the majority of Rust
-diagnostic output still uses `println!` and `eprintln!` rather than `log::*` or `tracing`. The
-`tracing` crate appears in only two files and has no `tracing_subscriber` initialization, so
-structured trace output is not available in practice.
+**Logging** is complete: `init_logging()` includes timestamps, levels, and module paths. The Agent
+Service (rio/) uses structured pino logging throughout. Workspace-wide Rust logging migration
+(Waves 1-2, PRs #29-30) and TypeScript migration (Wave 3, PR #31) are done.
 
-Network binding posture is now consistent: the Rust Core and both Node WebSocket servers (Agent WS,
-Audio WS) default to `127.0.0.1` via `CORE_BIND_ADDR`, and configuring a non-loopback address
-produces a visible log warning on both sides. No IPC endpoint currently requires authentication.
+**Network binding** is complete: all listeners default to `127.0.0.1` via `CORE_BIND_ADDR`, with
+visible log warnings on non-loopback (PRs #29, #32).
 
-The `/health` endpoint reports only status and version. It does not reflect subsystem liveness such
-as DCS-BIOS connectivity, speech engine state, or agent process health. Runtime metrics exposed
-through `/v1/debug/metrics` cover only uptime, revision, and agent connection state. Dependency
-auditing is not part of the CI pipeline.
+**CI auditing** is complete: `cargo audit` and `npm audit` run in CI (PR #33).
+
+**IPC authentication** is complete: all IPC endpoints require a startup-generated auth token
+(`KIKI_IPC_TOKEN`), except `/health`. See [ADR-011](../adr/adr-011-ipc-auth-token.md).
+
+**Remaining:** The `/health` endpoint reports only status and version. It does not yet reflect
+subsystem liveness such as DCS-BIOS connectivity, speech engine state, or agent process health.
 
 ## Pilot-Visible Outcomes
 

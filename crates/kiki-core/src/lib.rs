@@ -10,6 +10,7 @@ pub mod dotenv;
 pub mod error;
 pub mod frequency;
 pub mod intents;
+pub mod ipc_token;
 pub mod logging;
 pub mod mission;
 pub mod overlay;

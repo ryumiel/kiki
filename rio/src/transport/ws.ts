@@ -10,6 +10,7 @@ import {
 import { createLogger } from "../logging";
 import { createToolSchemaValidator } from "../validation/tool-schema";
 import { resolveBindHost } from "./bind";
+import { verifyToken } from "./token";
 
 const log = createLogger("rio:transport-ws");
 
@@ -19,6 +20,7 @@ export type AgentEnvelope =
       version: string;
       role: "agent" | "core";
       capability_stream_v1?: boolean;
+      auth_token?: string;
     }
   | { type: "tool_request"; payload: ToolRequest }
   | { type: "tool_response"; payload: ToolResponse }
@@ -48,6 +50,7 @@ export type AgentEnvelope =
 
 export type AgentServerOptions = {
   port: number;
+  token?: string | null;
 };
 
 const isHandshake = (
@@ -74,7 +77,7 @@ const isToolResponse = (
 ): message is AgentEnvelope & { type: "tool_response" } =>
   message.type === "tool_response";
 
-export const startAgentServer = ({ port }: AgentServerOptions): void => {
+export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
   const host = resolveBindHost();
   const server = new WebSocketServer({ host, port });
   const validator = createToolSchemaValidator();
@@ -87,6 +90,8 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
     };
 
     socket.send(JSON.stringify(handshake));
+
+    let handshakeComplete = false;
 
     socket.on("message", (data) => {
       let parsed: unknown;
@@ -105,7 +110,14 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
       }
       const payload = parsed as AgentEnvelope;
 
+      if (token && !handshakeComplete && !isHandshake(payload)) {
+        log.warn("IPC auth failed: message received before handshake");
+        socket.close(1008, "Unauthorized");
+        return;
+      }
+
       if (isHandshake(payload)) {
+        if (handshakeComplete) return; // already authenticated, ignore duplicate
         if (payload.version !== CONTRACT_VERSION) {
           socket.close(1008, "Version mismatch");
           return;
@@ -114,6 +126,17 @@ export const startAgentServer = ({ port }: AgentServerOptions): void => {
           socket.close(1008, "Unexpected role");
           return;
         }
+        if (token) {
+          const provided =
+            typeof payload.auth_token === "string" ? payload.auth_token : "";
+          if (!verifyToken(token, provided)) {
+            log.warn("IPC auth failed: invalid token");
+            socket.close(1008, "Unauthorized");
+            return;
+          }
+          log.debug("IPC auth succeeded");
+        }
+        handshakeComplete = true;
       }
 
       if (isTranscript(payload)) {

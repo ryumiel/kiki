@@ -242,6 +242,58 @@ The Core maintains a small ring buffer of recent frames. Clients can reconnect w
 }
 ```
 
+## IPC Authentication
+
+All IPC endpoints require a startup-generated auth token, except `/health` which
+remains unauthenticated as a readiness probe. See
+[ADR-011](../adr/adr-011-ipc-auth-token.md) for the full decision record.
+
+### Token Distribution
+
+At startup, the Core either uses the `KIKI_IPC_TOKEN` environment variable
+(if set) or generates a new 32-byte random token. When a `data_dir` is
+configured, the token is written to `<data_dir>/ipc-token` regardless of
+source. Consumers resolve the token from `KIKI_IPC_TOKEN` (takes precedence)
+or from the `<data_dir>/ipc-token` file.
+
+### HTTP Authentication (Port 7201)
+
+All `/v1/*` endpoints require the `Authorization: Bearer <token>` header.
+Requests without a valid token receive HTTP 401:
+
+```json
+{"error":{"code":"AUTH_REQUIRED","message":"Valid Authorization: Bearer <token> header required"}}
+```
+
+### WebSocket Authentication (Ports 7200, 7210)
+
+The `auth_token` field is an additive optional field on the existing
+`AgentEnvelope::Handshake` message. Clients include it; servers validate it.
+The server's outbound handshake does not include `auth_token` (client-to-server
+only).
+
+```json
+{
+  "type": "handshake",
+  "version": "1.0.0",
+  "role": "agent",
+  "capability_stream_v1": true,
+  "auth_token": "<token>"
+}
+```
+
+Invalid or missing tokens cause connection termination (rio Agent WS closes with code `1008`; Rust Core WS drops the connection).
+
+### Audio WebSocket Authentication (Port 8080)
+
+The Audio WS accepts the token as a query parameter on the upgrade URL:
+
+```
+ws://127.0.0.1:8080/?token=<token>
+```
+
+Connections without a valid token are closed with code `1008`.
+
 ## Invariants & Edge Cases
 
 - **Port**: The Rust Core listens on the canonical WebSocket port `7200`.

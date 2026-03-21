@@ -61,6 +61,8 @@ pub(super) struct InboundDispatchCtx<'a> {
     pub(super) agent_connected: &'a Arc<AtomicBool>,
     pub(super) capability_peer_supported: &'a Arc<AtomicBool>,
     pub(super) counters: &'a mut InboundCounters,
+    pub(super) expected_token: &'a Option<Arc<str>>,
+    pub(super) authenticated: bool,
 }
 
 pub(super) fn is_inbound_text_oversized(text_len: usize) -> bool {
@@ -119,11 +121,18 @@ pub(super) async fn handle_inbound_envelope(
     ctx: &mut InboundDispatchCtx<'_>,
     envelope: AgentEnvelope,
 ) -> DispatchOutcome {
+    // Reject all non-handshake messages until the client has authenticated.
+    if !ctx.authenticated && !matches!(envelope, AgentEnvelope::Handshake { .. }) {
+        warn!("Rejecting message before handshake authentication");
+        return DispatchOutcome::Disconnect;
+    }
+
     match envelope {
         AgentEnvelope::Handshake {
             version,
             role,
             capability_stream_v1,
+            auth_token,
         } => {
             if version != CONTRACT_VERSION {
                 warn!("Version mismatch: {} vs {}", version, CONTRACT_VERSION);
@@ -131,6 +140,17 @@ pub(super) async fn handle_inbound_envelope(
                 return DispatchOutcome::Disconnect;
             }
 
+            if let Some(expected) = ctx.expected_token.as_ref() {
+                let provided = auth_token.as_deref().unwrap_or("");
+                if !kiki_core::ipc_token::verify_token(expected, provided) {
+                    let role_display: String = role.chars().take(32).collect();
+                    warn!("IPC auth failed: invalid token from {}", role_display);
+                    return DispatchOutcome::Disconnect;
+                }
+                debug!("IPC auth succeeded for {}", role);
+            }
+
+            ctx.authenticated = true;
             info!("Client handshake: role={}", role);
             if role == "agent" {
                 ctx.agent_connected.store(true, Ordering::SeqCst);
@@ -372,6 +392,7 @@ mod tests {
                 version,
                 role,
                 capability_stream_v1,
+                ..
             }) => {
                 assert_eq!(version, CONTRACT_VERSION);
                 assert_eq!(role, "agent");
@@ -444,6 +465,7 @@ mod tests {
                 version: CONTRACT_VERSION.to_string(),
                 role: "agent".to_string(),
                 capability_stream_v1: Some(true),
+                auth_token: None,
             },
             AgentEnvelope::ToolRequest {
                 payload: tool_request,
@@ -527,6 +549,8 @@ mod tests {
             agent_connected: &agent_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
+            expected_token: &None,
+            authenticated: true,
         };
 
         let outcome = handle_inbound_envelope(
@@ -535,6 +559,7 @@ mod tests {
                 version: "999.0.0".to_string(),
                 role: "agent".to_string(),
                 capability_stream_v1: Some(true),
+                auth_token: None,
             },
         )
         .await;
@@ -564,6 +589,8 @@ mod tests {
             agent_connected: &agent_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
+            expected_token: &None,
+            authenticated: true,
         };
 
         let outcome = handle_inbound_envelope(
@@ -603,6 +630,8 @@ mod tests {
             agent_connected: &agent_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
+            expected_token: &None,
+            authenticated: true,
         };
 
         let outcome = handle_inbound_envelope(
@@ -643,6 +672,8 @@ mod tests {
             agent_connected: &agent_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
+            expected_token: &None,
+            authenticated: true,
         };
 
         let outcome = handle_inbound_envelope(
@@ -692,6 +723,8 @@ mod tests {
             agent_connected: &agent_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
+            expected_token: &None,
+            authenticated: true,
         };
 
         let _ = handle_inbound_envelope(
@@ -716,5 +749,235 @@ mod tests {
         assert!(!should_log_count(2));
         assert!(should_log_count(100));
         assert!(should_log_count(200));
+    }
+
+    // Test helper mirrors InboundDispatchCtx fields 1:1; argument count is unavoidable.
+    #[allow(clippy::too_many_arguments)]
+    fn make_ctx<'a>(
+        runtime: &'a Arc<RwLock<CoreRuntime>>,
+        world_model: &'a Arc<RwLock<WorldModel>>,
+        response_tx: &'a mpsc::Sender<String>,
+        capability_request_tx: &'a mpsc::Sender<String>,
+        transcript_tx: &'a broadcast::Sender<TranscriptEvent>,
+        agent_status_tx: &'a broadcast::Sender<String>,
+        agent_connected: &'a Arc<AtomicBool>,
+        capability_peer_supported: &'a Arc<AtomicBool>,
+        counters: &'a mut InboundCounters,
+        expected_token: &'a Option<Arc<str>>,
+        authenticated: bool,
+    ) -> InboundDispatchCtx<'a> {
+        InboundDispatchCtx {
+            runtime,
+            world_model,
+            response_tx,
+            capability_request_tx,
+            transcript_tx,
+            agent_status_tx,
+            agent_connected,
+            capability_peer_supported,
+            counters,
+            expected_token,
+            authenticated,
+        }
+    }
+
+    #[tokio::test]
+    async fn auth_handshake_with_correct_token_succeeds() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
+        let (capability_request_tx, _) = mpsc::channel(8);
+        let (transcript_tx, _) = broadcast::channel(8);
+        let (agent_status_tx, _) = broadcast::channel(8);
+        let agent_connected = Arc::new(AtomicBool::new(false));
+        let capability_peer_supported = Arc::new(AtomicBool::new(false));
+        let mut counters = InboundCounters::default();
+        let token: Option<Arc<str>> = Some(Arc::from("correct-token"));
+
+        let mut ctx = make_ctx(
+            &runtime,
+            &world_model,
+            &response_tx,
+            &capability_request_tx,
+            &transcript_tx,
+            &agent_status_tx,
+            &agent_connected,
+            &capability_peer_supported,
+            &mut counters,
+            &token,
+            false,
+        );
+
+        let outcome = handle_inbound_envelope(
+            &mut ctx,
+            AgentEnvelope::Handshake {
+                version: CONTRACT_VERSION.to_string(),
+                role: "agent".to_string(),
+                capability_stream_v1: None,
+                auth_token: Some("correct-token".to_string()),
+            },
+        )
+        .await;
+
+        assert_eq!(outcome, DispatchOutcome::Continue);
+        assert!(ctx.authenticated);
+    }
+
+    #[tokio::test]
+    async fn auth_handshake_with_wrong_token_disconnects() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
+        let (capability_request_tx, _) = mpsc::channel(8);
+        let (transcript_tx, _) = broadcast::channel(8);
+        let (agent_status_tx, _) = broadcast::channel(8);
+        let agent_connected = Arc::new(AtomicBool::new(false));
+        let capability_peer_supported = Arc::new(AtomicBool::new(false));
+        let mut counters = InboundCounters::default();
+        let token: Option<Arc<str>> = Some(Arc::from("correct-token"));
+
+        let mut ctx = make_ctx(
+            &runtime,
+            &world_model,
+            &response_tx,
+            &capability_request_tx,
+            &transcript_tx,
+            &agent_status_tx,
+            &agent_connected,
+            &capability_peer_supported,
+            &mut counters,
+            &token,
+            false,
+        );
+
+        let outcome = handle_inbound_envelope(
+            &mut ctx,
+            AgentEnvelope::Handshake {
+                version: CONTRACT_VERSION.to_string(),
+                role: "agent".to_string(),
+                capability_stream_v1: None,
+                auth_token: Some("wrong-token".to_string()),
+            },
+        )
+        .await;
+
+        assert_eq!(outcome, DispatchOutcome::Disconnect);
+        assert!(!ctx.authenticated);
+    }
+
+    #[tokio::test]
+    async fn auth_handshake_with_missing_token_disconnects() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
+        let (capability_request_tx, _) = mpsc::channel(8);
+        let (transcript_tx, _) = broadcast::channel(8);
+        let (agent_status_tx, _) = broadcast::channel(8);
+        let agent_connected = Arc::new(AtomicBool::new(false));
+        let capability_peer_supported = Arc::new(AtomicBool::new(false));
+        let mut counters = InboundCounters::default();
+        let token: Option<Arc<str>> = Some(Arc::from("correct-token"));
+
+        let mut ctx = make_ctx(
+            &runtime,
+            &world_model,
+            &response_tx,
+            &capability_request_tx,
+            &transcript_tx,
+            &agent_status_tx,
+            &agent_connected,
+            &capability_peer_supported,
+            &mut counters,
+            &token,
+            false,
+        );
+
+        let outcome = handle_inbound_envelope(
+            &mut ctx,
+            AgentEnvelope::Handshake {
+                version: CONTRACT_VERSION.to_string(),
+                role: "agent".to_string(),
+                capability_stream_v1: None,
+                auth_token: None,
+            },
+        )
+        .await;
+
+        assert_eq!(outcome, DispatchOutcome::Disconnect);
+        assert!(!ctx.authenticated);
+    }
+
+    #[tokio::test]
+    async fn non_handshake_before_auth_disconnects() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
+        let (capability_request_tx, _) = mpsc::channel(8);
+        let (transcript_tx, _) = broadcast::channel(8);
+        let (agent_status_tx, _) = broadcast::channel(8);
+        let agent_connected = Arc::new(AtomicBool::new(false));
+        let capability_peer_supported = Arc::new(AtomicBool::new(false));
+        let mut counters = InboundCounters::default();
+        let token: Option<Arc<str>> = Some(Arc::from("correct-token"));
+
+        let mut ctx = make_ctx(
+            &runtime,
+            &world_model,
+            &response_tx,
+            &capability_request_tx,
+            &transcript_tx,
+            &agent_status_tx,
+            &agent_connected,
+            &capability_peer_supported,
+            &mut counters,
+            &token,
+            false,
+        );
+
+        let outcome = handle_inbound_envelope(
+            &mut ctx,
+            AgentEnvelope::Health {
+                timestamp: "now".to_string(),
+            },
+        )
+        .await;
+
+        assert_eq!(outcome, DispatchOutcome::Disconnect);
+    }
+
+    #[tokio::test]
+    async fn no_token_configured_skips_auth_check() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
+        let (capability_request_tx, _) = mpsc::channel(8);
+        let (transcript_tx, _) = broadcast::channel(8);
+        let (agent_status_tx, _) = broadcast::channel(8);
+        let agent_connected = Arc::new(AtomicBool::new(false));
+        let capability_peer_supported = Arc::new(AtomicBool::new(false));
+        let mut counters = InboundCounters::default();
+        let no_token: Option<Arc<str>> = None;
+
+        let mut ctx = make_ctx(
+            &runtime,
+            &world_model,
+            &response_tx,
+            &capability_request_tx,
+            &transcript_tx,
+            &agent_status_tx,
+            &agent_connected,
+            &capability_peer_supported,
+            &mut counters,
+            &no_token,
+            true, // pre-authenticated when no token configured
+        );
+
+        let outcome = handle_inbound_envelope(
+            &mut ctx,
+            AgentEnvelope::Handshake {
+                version: CONTRACT_VERSION.to_string(),
+                role: "agent".to_string(),
+                capability_stream_v1: None,
+                auth_token: None,
+            },
+        )
+        .await;
+
+        assert_eq!(outcome, DispatchOutcome::Continue);
     }
 }

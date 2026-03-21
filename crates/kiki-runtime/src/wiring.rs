@@ -142,6 +142,8 @@ struct BootstrapStageOutputs {
     overlay_tx: broadcast::Sender<kiki_core::contracts::OverlayPayload>,
     transcript_tx: broadcast::Sender<crate::runtime::TranscriptEvent>,
     agent_status_tx: broadcast::Sender<String>,
+    ipc_token_dir: Option<PathBuf>,
+    ipc_token: Option<Arc<str>>,
 }
 
 struct ContextStageOutputs {
@@ -196,6 +198,9 @@ pub struct RuntimeWiring {
     /// `start_services()` to emit user-visible feedback once the event sink is wired.
     pub(crate) startup_speech_error: Option<String>,
     pub(crate) feedback_tx: broadcast::Sender<crate::ptt::feedback_event::PttFeedbackEvent>,
+    /// Path to the data directory where the IPC token file was written.
+    /// Used by `shutdown()` to remove the token file without re-resolving AppPaths.
+    ipc_token_dir: Option<PathBuf>,
     // Ownership anchor — the GrammarManager is shared via Arc into the
     // SpeechHandle; keeping it here ensures the allocation survives.
     #[allow(dead_code)]
@@ -263,10 +268,10 @@ impl RuntimeWiring {
     /// * `rt` — a Tokio runtime handle used for async initialisation.
     pub fn new(rt: tokio::runtime::Handle) -> Result<Self, WiringError> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
-        let session_dir = kiki_core::paths::AppPaths::resolve()
-            .ok()
-            .map(|p| p.sessions);
-        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir);
+        let app_paths = kiki_core::paths::AppPaths::resolve().ok();
+        let session_dir = app_paths.as_ref().map(|p| p.sessions.clone());
+        let data_dir = app_paths.as_ref().map(|p| p.root.clone());
+        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir, data_dir);
 
         // ── Stage CONTEXT — Workspace and Model Context ─────────────
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
@@ -280,6 +285,7 @@ impl RuntimeWiring {
             &context.intent_dir,
             &context.workspace_path,
             &services.audio_capture,
+            bootstrap.ipc_token.clone(),
         )?;
 
         // ── Stage SPEECH_HEALTH — Speech Health Gate ────────────────
@@ -335,12 +341,14 @@ impl RuntimeWiring {
             feedback_tx,
             aircraft_ptt_store,
             world_state_tx,
+            ipc_token_dir: bootstrap.ipc_token_dir,
         })
     }
 
     fn build_stage_bootstrap(
         rt: &tokio::runtime::Handle,
         session_dir: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
     ) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let runtime_handles = rt.block_on(async {
@@ -348,6 +356,7 @@ impl RuntimeWiring {
                 CoreRuntimeConfig {
                     vaicom_mode: true,
                     session_dir,
+                    data_dir,
                 },
                 shutdown_rx,
             )
@@ -362,6 +371,8 @@ impl RuntimeWiring {
             overlay_tx: runtime_handles.overlay_tx,
             transcript_tx: runtime_handles.transcript_tx,
             agent_status_tx: runtime_handles.agent_status_tx,
+            ipc_token_dir: runtime_handles.ipc_token_dir,
+            ipc_token: runtime_handles.ipc_token,
         }
     }
 
@@ -435,6 +446,7 @@ impl RuntimeWiring {
         intent_dir: &Path,
         workspace_path: &Path,
         audio_capture: &Arc<AudioCapture>,
+        ipc_token: Option<Arc<str>>,
     ) -> Result<SpeechPipelineStageOutputs, WiringError> {
         let catalog = Arc::new(IntentCatalog::load(intent_dir)?);
         let intent_catalog = Arc::clone(&catalog);
@@ -442,7 +454,7 @@ impl RuntimeWiring {
         let recipient_resolver = RecipientResolver::load(intent_dir)?;
         let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
-        let fallback_sender = AgentAudioSender::new(DEFAULT_AGENT_URL.to_string());
+        let fallback_sender = AgentAudioSender::new(DEFAULT_AGENT_URL.to_string(), ipc_token);
 
         rt.spawn(async move {
             while let Some(request) = fallback_rx.recv().await {
@@ -967,6 +979,13 @@ impl RuntimeWiring {
     /// Sends the shutdown signal to all subsystems.
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(());
+        // Clean up the IPC token file so stale tokens are not left on disk.
+        // Use the path captured at bootstrap rather than re-resolving AppPaths.
+        if let Some(data_dir) = &self.ipc_token_dir {
+            if let Err(e) = kiki_core::ipc_token::remove_token_file(data_dir) {
+                log::warn!("Failed to remove IPC token file: {}", e);
+            }
+        }
     }
 }
 
@@ -1173,6 +1192,7 @@ mod tests {
                 CoreRuntimeConfig {
                     vaicom_mode: true,
                     session_dir: None,
+                    data_dir: None,
                 },
                 shutdown_rx,
             )

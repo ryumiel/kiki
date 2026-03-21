@@ -2,11 +2,13 @@ import { WebSocketServer } from "ws";
 import { createLogger } from "../logging";
 import { decodeBinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE } from "./binary-audio";
 import { resolveBindHost } from "./bind";
+import { verifyToken } from "./token";
 
 const log = createLogger("rio:transport-audio");
 
 type AudioServerOptions = {
   port: number;
+  token?: string | null;
   onAudio?: (
     audioBuffer: Buffer,
     channel: PttChannelContext | null,
@@ -110,11 +112,36 @@ let currentSessionId: number | string | null = null;
 let currentPttStartMs: number | null = null;
 
 export const startAudioServer = (options: AudioServerOptions): void => {
-  const { port } = options;
+  const { port, token } = options;
   const host = resolveBindHost();
   const server = new WebSocketServer({ host, port });
 
-  server.on("connection", (socket) => {
+  server.on("connection", (socket, req) => {
+    if (token) {
+      // Auth via query param (?token=) is intentional: WebSocket upgrade requests
+      // cannot carry custom headers from all clients. The audio WS client is the
+      // Rust desktop process (localhost-only in practice). Consider switching to
+      // header-based auth in the future if all clients support it.
+      let provided = "";
+      try {
+        const url = new URL(
+          req.url ?? "",
+          `http://${req.headers.host ?? "localhost"}`,
+        );
+        provided = url.searchParams.get("token") ?? "";
+      } catch (err) {
+        log.warn({ err }, "Audio WS auth failed: malformed URL");
+        socket.close(1008, "Unauthorized");
+        return;
+      }
+      if (!verifyToken(token, provided)) {
+        log.warn("Audio WS auth failed: invalid token");
+        socket.close(1008, "Unauthorized");
+        return;
+      }
+      log.debug("Audio WS auth succeeded");
+    }
+
     let currentChannel: PttChannelContext | null = null;
 
     socket.on("message", (data) => {

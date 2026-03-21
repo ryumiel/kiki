@@ -34,6 +34,7 @@
 - Where are intent routing and radio gating rules documented? → [docs/adr/adr-007-intent-routing-radio-gating.md](docs/adr/adr-007-intent-routing-radio-gating.md)
 - Where is the DCS source-selection policy documented? → [docs/adr/adr-008-dcs-source-selection.md](docs/adr/adr-008-dcs-source-selection.md)
 - Where is the aircraft data architecture decision documented? → [docs/adr/adr-009-aircraft-data-architecture.md](docs/adr/adr-009-aircraft-data-architecture.md)
+- Where is the IPC auth token decision documented? → [docs/adr/adr-011-ipc-auth-token.md](docs/adr/adr-011-ipc-auth-token.md)
 - Where is external harness integration documented? → [docs/harness/external-harness-boundary.md](docs/harness/external-harness-boundary.md)
 - Where is known structural debt tracked? → [docs/tech-debt/README.md](docs/tech-debt/README.md)
 

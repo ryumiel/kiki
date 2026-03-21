@@ -80,6 +80,8 @@ pub struct RuntimeHandles {
     pub overlay_tx: broadcast::Sender<OverlayPayload>,
     pub transcript_tx: broadcast::Sender<TranscriptEvent>,
     pub agent_status_tx: broadcast::Sender<String>,
+    pub ipc_token_dir: Option<std::path::PathBuf>,
+    pub ipc_token: Option<Arc<str>>,
 }
 
 pub struct CoreRuntime {
@@ -103,6 +105,7 @@ pub struct CoreRuntime {
 pub struct CoreRuntimeConfig {
     pub vaicom_mode: bool,
     pub session_dir: Option<std::path::PathBuf>,
+    pub data_dir: Option<std::path::PathBuf>,
 }
 
 impl CoreRuntime {
@@ -338,6 +341,65 @@ impl CoreRuntime {
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> RuntimeHandles {
+        // Generate IPC auth token before spawning any server tasks.
+        // Only enforce auth when the token can actually be distributed.
+        let ipc_token: Option<Arc<str>> = if std::env::var(kiki_core::ipc_token::ENV_VAR_NAME)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .is_some()
+        {
+            // Explicit env var override — always enforce auth.
+            // Also write the token file when data_dir is available so that
+            // file-based IPC clients can obtain the same token.
+            let token = kiki_core::ipc_token::resolve_token();
+            if let Some(data_dir) = &config.data_dir {
+                if let Err(e) = kiki_core::ipc_token::write_token_file(&token, data_dir) {
+                    warn!(
+                        "Failed to write IPC token file for env-provided token: {}. Auth remains enabled via KIKI_IPC_TOKEN.",
+                        e
+                    );
+                }
+            }
+            Some(Arc::from(token.as_str()))
+        } else if let Some(data_dir) = &config.data_dir {
+            // Generate and write token file.
+            // Only enforce auth if the file write succeeded; otherwise clients
+            // cannot obtain the token and would be permanently locked out.
+            let token = kiki_core::ipc_token::resolve_token();
+            match kiki_core::ipc_token::write_token_file(&token, data_dir) {
+                Ok(_) => Some(Arc::from(token.as_str())),
+                Err(e) => {
+                    warn!("Failed to write IPC token file: {}. IPC auth disabled.", e);
+                    None
+                }
+            }
+        } else {
+            // No data_dir and no env var — cannot distribute token, skip auth
+            warn!("IPC auth disabled: no data_dir configured and KIKI_IPC_TOKEN not set");
+            None
+        };
+
+        if ipc_token.is_none() {
+            if let Ok(bind_addr) = std::env::var("CORE_BIND_ADDR") {
+                let is_loopback = match bind_addr.parse::<std::net::IpAddr>() {
+                    Ok(ip) => ip.is_loopback(),
+                    Err(_) => {
+                        warn!(
+                            "CORE_BIND_ADDR={} is not a valid IP address; loopback status could not be verified",
+                            bind_addr
+                        );
+                        false
+                    }
+                };
+                if !is_loopback {
+                    warn!(
+                        "IPC auth is disabled but CORE_BIND_ADDR={} — server is network-accessible without authentication",
+                        bind_addr
+                    );
+                }
+            }
+        }
+
         let (command_tx, command_rx) = mpsc::channel::<DcsCommand>(32);
         let (radio_message_tx, mut radio_message_rx) = mpsc::channel::<RadioMessage>(32);
         let (overlay_tx, _) = broadcast::channel::<OverlayPayload>(64);
@@ -474,6 +536,7 @@ impl CoreRuntime {
             ws_transcript_tx,
             ws_agent_status_tx,
             ws_agent_connected,
+            ipc_token.clone(),
         )));
 
         let http_runtime: Arc<RwLock<dyn ApiRuntime>> = runtime.clone();
@@ -487,6 +550,7 @@ impl CoreRuntime {
             http_stream,
             http_agent_connected,
             http_shutdown,
+            ipc_token.clone(),
         )));
 
         let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
@@ -517,6 +581,8 @@ impl CoreRuntime {
             overlay_tx,
             transcript_tx,
             agent_status_tx,
+            ipc_token_dir: config.data_dir.clone(),
+            ipc_token,
         }
     }
 
@@ -530,6 +596,12 @@ impl CoreRuntime {
     }
 }
 
+/// Headless entrypoint used by kiki-tools (`kiki-runtime` standalone binary).
+///
+/// `data_dir: None` is intentional: the headless path has no writable data directory,
+/// so no IPC token file is written and IPC auth is disabled. There is therefore no
+/// token file to clean up on shutdown. The GUI path (RuntimeWiring) provides a
+/// data_dir and calls RuntimeWiring::shutdown() which removes the token file.
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     info!("Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
@@ -537,6 +609,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         CoreRuntimeConfig {
             vaicom_mode: true,
             session_dir: None,
+            data_dir: None,
         },
         shutdown_rx,
     )

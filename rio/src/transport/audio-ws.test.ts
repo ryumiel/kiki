@@ -20,9 +20,17 @@ vi.mock("./bind", () => ({
   resolveBindHost: () => "127.0.0.1",
 }));
 
-type ConnectionHandler = (socket: {
+type MockSocket = {
   on: (event: string, handler: (data: Buffer | string) => void) => void;
-}) => void;
+  close?: ReturnType<typeof vi.fn>;
+};
+
+type MockReq = {
+  url: string;
+  headers: { host: string };
+};
+
+type ConnectionHandler = (socket: MockSocket, req?: MockReq) => void;
 
 const mockState: {
   connectionHandler: ConnectionHandler | null;
@@ -31,6 +39,8 @@ const mockState: {
   connectionHandler: null,
   serverOptions: null,
 };
+
+const defaultReq: MockReq = { url: "/", headers: { host: "127.0.0.1:8080" } };
 
 vi.mock("ws", () => {
   type MockWebSocketServerInstance = {
@@ -44,7 +54,8 @@ vi.mock("ws", () => {
     mockState.serverOptions = options;
     this.on = (event: string, handler: ConnectionHandler): void => {
       if (event === "connection") {
-        mockState.connectionHandler = handler;
+        mockState.connectionHandler = (socket: MockSocket, req?: MockReq) =>
+          handler(socket, req);
       }
     };
   }
@@ -565,5 +576,92 @@ describe("audio-ws", () => {
     expect(decoded?.sampleRate).toBe(24000);
     expect(decoded?.isFinal).toBe(true);
     expect(decoded?.payload.length).toBe(0);
+  });
+
+  // --- Auth token tests ---
+
+  it("rejects connection when token required but not provided", async () => {
+    const { startAudioServer } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080, token: "test-secret" });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+      close: vi.fn(),
+    };
+
+    const req: MockReq = { url: "/", headers: { host: "127.0.0.1:8080" } };
+    mockState.connectionHandler?.(socket, req);
+
+    expect(socket.close).toHaveBeenCalledWith(1008, "Unauthorized");
+    expect(messageHandlers.message).toBeUndefined();
+  });
+
+  it("rejects connection when wrong token is provided", async () => {
+    const { startAudioServer } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080, token: "test-secret" });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+      close: vi.fn(),
+    };
+
+    const req: MockReq = {
+      url: "/?token=wrong",
+      headers: { host: "127.0.0.1:8080" },
+    };
+    mockState.connectionHandler?.(socket, req);
+
+    expect(socket.close).toHaveBeenCalledWith(1008, "Unauthorized");
+    expect(messageHandlers.message).toBeUndefined();
+  });
+
+  it("accepts connection when correct token is provided", async () => {
+    const { startAudioServer } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080, token: "test-secret" });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+      close: vi.fn(),
+    };
+
+    const req: MockReq = {
+      url: "/?token=test-secret",
+      headers: { host: "127.0.0.1:8080" },
+    };
+    mockState.connectionHandler?.(socket, req);
+
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(messageHandlers.message).toBeTypeOf("function");
+  });
+
+  it("accepts connection when no token is configured", async () => {
+    const { startAudioServer } = await import("./audio-ws");
+
+    startAudioServer({ port: 8080 });
+
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+      close: vi.fn(),
+    };
+
+    mockState.connectionHandler?.(socket, defaultReq);
+
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(messageHandlers.message).toBeTypeOf("function");
   });
 });

@@ -14,6 +14,7 @@ import { loadLiveKitConfig, loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
 import { createLogger } from "./logging";
 import { getSessionContext, startAudioServer } from "./transport/audio-ws";
+import { loadIpcToken } from "./transport/token";
 import { startAgentServer } from "./transport/ws";
 
 const log = createLogger("rio:index");
@@ -88,10 +89,12 @@ const audioPort = Number(process.env.AUDIO_WS_PORT ?? "8080");
 const coreUrl = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
 const coreHttpUrl = process.env.CORE_HTTP_URL ?? "http://127.0.0.1:7201";
 
-const coordinator = new AgentCoordinator(coreUrl);
+const ipcToken = loadIpcToken();
+
+const coordinator = new AgentCoordinator(coreUrl, { token: ipcToken });
 const jesterHandler = new JesterHandler(coordinator);
 
-const stateClient = new CoreStateClient(coreHttpUrl);
+const stateClient = new CoreStateClient(coreHttpUrl, { token: ipcToken });
 stateClient.onConnectionChanged((connected) => {
   log.info({ connected }, `SSE ${connected ? "connected" : "disconnected"}`);
 });
@@ -272,7 +275,7 @@ if (liveKitConfig) {
   log.info("LiveKit config not set; skipping connection.");
 }
 
-startAgentServer({ port });
+startAgentServer({ port, token: ipcToken });
 
 let pttActive = false;
 let audioSentSinceCommit = false;
@@ -290,6 +293,7 @@ function setAgentState(newState: typeof agentState): void {
 
 startAudioServer({
   port: audioPort,
+  token: ipcToken,
   onAudio: (audioBuffer, channel, isLast) => {
     const session = getSessionContext();
     const sid = session.sessionId ?? "?";

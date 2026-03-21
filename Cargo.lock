@@ -3220,6 +3220,7 @@ dependencies = [
  "serde_json",
  "thiserror 1.0.69",
  "tokio",
+ "tower",
  "uuid",
 ]
 
@@ -3231,9 +3232,11 @@ dependencies = [
  "hex",
  "jsonschema",
  "log",
+ "rand 0.8.5",
  "serde",
  "serde_json",
  "serial_test",
+ "subtle",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -5463,9 +5466,9 @@ dependencies = [
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.9"
+version = "0.103.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7df23109aa6c1567d1c575b9952556388da57401e4ace1d15f79eedad0d8f53"
+checksum = "df33b2b81ac578cabaf06b89b0631153a3f416b0a886e8a7a1707fb51abbd1ef"
 dependencies = [
  "ring",
  "rustls-pki-types",

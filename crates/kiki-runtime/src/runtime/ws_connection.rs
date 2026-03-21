@@ -30,6 +30,7 @@ pub(super) struct WsConnectionDeps {
     pub(super) transcript_tx: broadcast::Sender<TranscriptEvent>,
     pub(super) agent_status_tx: broadcast::Sender<String>,
     pub(super) agent_connected: Arc<AtomicBool>,
+    pub(super) expected_token: Option<Arc<str>>,
 }
 
 fn log_invalid_inbound_text(classification: &InboundTextClassification, text: &str) {
@@ -104,6 +105,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
         transcript_tx,
         agent_status_tx,
         agent_connected,
+        expected_token,
     } = deps;
 
     let ws_stream = match tokio_tungstenite::accept_async(stream).await {
@@ -120,6 +122,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
         version: CONTRACT_VERSION.to_string(),
         role: "core".to_string(),
         capability_stream_v1: Some(capability_stream_enabled()),
+        auth_token: None, // Server MUST NOT include auth_token (client-to-server only)
     };
     let handshake_json = serde_json::to_string(&handshake).unwrap();
     if write.send(Message::Text(handshake_json)).await.is_err() {
@@ -165,6 +168,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
     );
 
     let mut inbound_counters = InboundCounters::default();
+    let mut authenticated = expected_token.is_none(); // pre-authenticated if no token configured
     loop {
         tokio::select! {
             msg = read.next() => {
@@ -193,6 +197,8 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                                     agent_connected: &agent_connected,
                                     capability_peer_supported: &capability_peer_supported,
                                     counters: &mut inbound_counters,
+                                    expected_token: &expected_token,
+                                    authenticated,
                                 };
 
                                 if handle_inbound_envelope(&mut dispatch_ctx, envelope).await
@@ -200,8 +206,14 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                                 {
                                     break;
                                 }
+                                // Persist authenticated state across messages
+                                authenticated = dispatch_ctx.authenticated;
                             }
                             InboundTextClassification::UnknownType { envelope_type } => {
+                                if !authenticated && expected_token.is_some() {
+                                    warn!("Disconnecting unauthenticated client: unknown envelope type '{}'", envelope_type);
+                                    break;
+                                }
                                 inbound_counters.unknown_envelope_count =
                                     inbound_counters.unknown_envelope_count.saturating_add(1);
                                 if should_log_count(inbound_counters.unknown_envelope_count) {
@@ -214,11 +226,20 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                             }
                             InboundTextClassification::InvalidJson
                             | InboundTextClassification::InvalidEnvelope => {
+                                if !authenticated && expected_token.is_some() {
+                                    warn!("Disconnecting unauthenticated client: invalid frame");
+                                    break;
+                                }
                                 log_invalid_inbound_text(&classification, &text);
                             }
                         }
                     }
                     Some(Ok(Message::Binary(data))) => {
+                        if !authenticated {
+                            warn!("Rejecting binary frame before handshake authentication");
+                            agent_connected.store(false, Ordering::SeqCst);
+                            break;
+                        }
                         handle_inbound_binary(&runtime, &data).await;
                     }
                     Some(Ok(Message::Close(_))) | None => {
@@ -302,6 +323,7 @@ mod tests {
                     transcript_tx,
                     agent_status_tx,
                     agent_connected,
+                    expected_token: None,
                 },
             )
             .await;
@@ -326,6 +348,7 @@ mod tests {
             version: CONTRACT_VERSION.to_string(),
             role: "agent".to_string(),
             capability_stream_v1: Some(true),
+            auth_token: None,
         };
 
         let handshake_json = serde_json::to_string(&handshake).unwrap();
