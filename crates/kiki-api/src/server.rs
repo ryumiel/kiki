@@ -204,10 +204,10 @@ async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
     let agent_connected = state.agent_connected.load(Ordering::SeqCst);
     let uptime_seconds = state.started_at.elapsed().as_secs();
 
-    let dcs_bios = source_status_for_health(wm.sources.get(SOURCE_DCS_BIOS));
-    let dcs_lua = source_status_for_health(wm.sources.get(SOURCE_DCS_LUA));
-    let vaicom_state = source_status_for_health(wm.sources.get(SOURCE_VAICOM_STATE));
-    let vaicom_events = source_status_for_health(wm.sources.get(SOURCE_VAICOM_EVENTS));
+    let dcs_bios = source_status_to_response(wm.sources.get(SOURCE_DCS_BIOS));
+    let dcs_lua = source_status_to_response(wm.sources.get(SOURCE_DCS_LUA));
+    let vaicom_state = source_status_to_response(wm.sources.get(SOURCE_VAICOM_STATE));
+    let vaicom_events = source_status_to_response(wm.sources.get(SOURCE_VAICOM_EVENTS));
 
     let any_source_live = dcs_bios.connected
         || dcs_lua.connected
@@ -409,28 +409,13 @@ async fn subscriptions_handler(
     }
 }
 
-fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusResponse {
-    match status {
-        Some(s) => SourceStatusResponse {
-            connected: s.connected,
-            stale: s.stale,
-            epoch: s.epoch,
-        },
-        None => SourceStatusResponse {
-            connected: false,
-            stale: true,
-            epoch: 0,
-        },
-    }
-}
-
 /// Compute source status at read time using [`SourceStatus::realtime_stale`].
 ///
-/// Unlike [`source_status_to_response`] (which reads the stored `stale`
-/// field), this function derives staleness from `last_seen_at.elapsed()`.
-/// A source that was once connected but stopped sending data will
-/// correctly report `stale: true` and `connected: false`.
-fn source_status_for_health(status: Option<&SourceStatus>) -> SourceStatusResponse {
+/// Staleness is derived from `last_seen_at.elapsed()` rather than the
+/// stored `stale` field (which is never reset to `true` when a source
+/// goes silent).  A source that was once connected but stopped sending
+/// data will correctly report `stale: true` and `connected: false`.
+fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusResponse {
     match status {
         Some(s) => {
             let stale = s.realtime_stale();
@@ -887,7 +872,7 @@ mod tests {
                 connected: true,
                 stale: false,
                 epoch: 1,
-                last_seen_at: None,
+                last_seen_at: Some(std::time::Instant::now()),
             },
         );
         let value = build_unified_state(&world_model, false, None);
