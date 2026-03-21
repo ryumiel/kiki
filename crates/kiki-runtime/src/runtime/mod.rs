@@ -381,10 +381,16 @@ impl CoreRuntime {
 
         if ipc_token.is_none() {
             if let Ok(bind_addr) = std::env::var("CORE_BIND_ADDR") {
-                let is_loopback = bind_addr
-                    .parse::<std::net::IpAddr>()
-                    .map(|ip| ip.is_loopback())
-                    .unwrap_or(bind_addr == "localhost");
+                let is_loopback = match bind_addr.parse::<std::net::IpAddr>() {
+                    Ok(ip) => ip.is_loopback(),
+                    Err(_) => {
+                        warn!(
+                            "CORE_BIND_ADDR={} is not a valid IP address; loopback status could not be verified",
+                            bind_addr
+                        );
+                        false
+                    }
+                };
                 if !is_loopback {
                     warn!(
                         "IPC auth is disabled but CORE_BIND_ADDR={} — server is network-accessible without authentication",

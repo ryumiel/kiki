@@ -127,7 +127,8 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
           return;
         }
         if (token) {
-          const provided = payload.auth_token ?? "";
+          const provided =
+            typeof payload.auth_token === "string" ? payload.auth_token : "";
           if (!verifyToken(token, provided)) {
             log.warn("IPC auth failed: invalid token");
             socket.close(1008, "Unauthorized");

@@ -504,3 +504,108 @@ describe("Agent WS handler malformed messages", () => {
     ).not.toThrow();
   });
 });
+
+// --- Auth token tests ---
+
+describe("Agent WS handler auth token", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockServerState.connectionHandler = null;
+    mockServerState.serverOptions = null;
+    vi.resetModules();
+  });
+
+  function createMockSocket() {
+    const messageHandlers: Record<string, (data: Buffer | string) => void> = {};
+    const socket = {
+      on: (event: string, handler: (data: Buffer | string) => void) => {
+        messageHandlers[event] = handler;
+      },
+      send: vi.fn(),
+      close: vi.fn(),
+    };
+    return { socket, messageHandlers };
+  }
+
+  it("rejects non-handshake message before handshake when token configured", async () => {
+    const { startAgentServer } = await import("./ws");
+
+    startAgentServer({ port: 7210, token: "test-secret" });
+
+    const { socket, messageHandlers } = createMockSocket();
+    mockServerState.connectionHandler?.(socket);
+
+    // Send a transcript message before completing handshake
+    const transcriptMsg = JSON.stringify({ type: "transcript", text: "hello" });
+    messageHandlers.message?.(Buffer.from(transcriptMsg));
+
+    expect(socket.close).toHaveBeenCalledWith(1008, "Unauthorized");
+  });
+
+  it("rejects handshake with wrong token", async () => {
+    const { startAgentServer } = await import("./ws");
+
+    startAgentServer({ port: 7211, token: "test-secret" });
+
+    const { socket, messageHandlers } = createMockSocket();
+    mockServerState.connectionHandler?.(socket);
+
+    const handshakeMsg = JSON.stringify({
+      type: "handshake",
+      version: CONTRACT_VERSION,
+      role: "core",
+      auth_token: "wrong",
+    });
+    messageHandlers.message?.(Buffer.from(handshakeMsg));
+
+    expect(socket.close).toHaveBeenCalledWith(1008, "Unauthorized");
+  });
+
+  it("accepts handshake with correct token", async () => {
+    const { startAgentServer } = await import("./ws");
+
+    startAgentServer({ port: 7212, token: "test-secret" });
+
+    const { socket, messageHandlers } = createMockSocket();
+    mockServerState.connectionHandler?.(socket);
+
+    const handshakeMsg = JSON.stringify({
+      type: "handshake",
+      version: CONTRACT_VERSION,
+      role: "core",
+      auth_token: "test-secret",
+    });
+    messageHandlers.message?.(Buffer.from(handshakeMsg));
+
+    // Socket must not be closed after a valid handshake
+    expect(socket.close).not.toHaveBeenCalled();
+
+    // Subsequent non-handshake messages must be processed (not rejected)
+    const healthMsg = JSON.stringify({
+      type: "health",
+      timestamp: new Date().toISOString(),
+    });
+    messageHandlers.message?.(Buffer.from(healthMsg));
+
+    // health message triggers a health_ack send (in addition to the initial handshake send)
+    expect(socket.send).toHaveBeenCalledTimes(2);
+    const lastCall = socket.send.mock.calls[1][0] as string;
+    expect(JSON.parse(lastCall)).toMatchObject({ type: "health_ack" });
+  });
+
+  it("accepts messages without token when no token configured", async () => {
+    const { startAgentServer } = await import("./ws");
+
+    startAgentServer({ port: 7213 });
+
+    const { socket, messageHandlers } = createMockSocket();
+    mockServerState.connectionHandler?.(socket);
+
+    // Send a transcript message without performing any handshake first
+    const transcriptMsg = JSON.stringify({ type: "transcript", text: "hello" });
+    messageHandlers.message?.(Buffer.from(transcriptMsg));
+
+    // No auth rejection — socket should remain open
+    expect(socket.close).not.toHaveBeenCalled();
+  });
+});
