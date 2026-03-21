@@ -1240,7 +1240,7 @@ mod tests {
     // ── CORS tests ──────────────────────────────────────────────────────────
 
     #[tokio::test]
-    async fn cors_rejects_cross_origin_request() {
+    async fn cors_omits_acao_for_cross_origin_request() {
         use tower::ServiceExt;
 
         let app = build_test_router(Some(Arc::from("secret-token")));
@@ -1253,6 +1253,7 @@ mod tests {
         let resp = app.oneshot(req).await.unwrap();
         // CORS layer does not block the request at HTTP level; it omits the
         // Access-Control-Allow-Origin header, causing the browser to reject.
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
         assert!(
             resp.headers().get("access-control-allow-origin").is_none(),
             "cross-origin request must not receive Access-Control-Allow-Origin"
