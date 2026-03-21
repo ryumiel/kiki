@@ -3,8 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(),
+  invoke: vi.fn().mockResolvedValue(undefined),
 }));
+
+import { invoke } from "@tauri-apps/api/core";
 
 function ThrowOnRender({ message }: { message: string }): never {
   throw new Error(message);
@@ -39,6 +41,11 @@ describe("ErrorBoundary (root)", () => {
     expect(screen.getByText("kaboom")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
 
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith(
+      "log_frontend_error",
+      expect.objectContaining({ message: "kaboom", source: "root" }),
+    );
+
     vi.mocked(console.error).mockRestore();
   });
 });
@@ -56,6 +63,14 @@ describe("ErrorBoundary (view)", () => {
     expect(screen.getByText("Something went wrong in Dashboard")).toBeTruthy();
     expect(screen.getByText("view broke")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith(
+      "log_frontend_error",
+      expect.objectContaining({
+        message: "view broke",
+        source: "Dashboard",
+      }),
+    );
 
     vi.mocked(console.error).mockRestore();
   });

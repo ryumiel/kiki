@@ -22,8 +22,9 @@ function logErrorToBackend(
     message: error.message,
     source: viewName ?? "root",
     componentStack: errorInfo.componentStack ?? null,
-  }).catch(() => {
+  }).catch((e: unknown) => {
     // Best-effort — if the backend is unreachable we already logged to console.
+    console.warn("Failed to log error to backend:", e);
   });
 }
 
