@@ -44,7 +44,7 @@ export function loadIpcToken(): string | null {
     }
   }
 
-  log.info("No IPC token available (neither env var nor file found)");
+  log.debug("No IPC token available (neither env var nor file found)");
   return null;
 }
 
@@ -67,9 +67,9 @@ export function reloadIpcToken(): string | null {
 export function verifyToken(expected: string, provided: string): boolean {
   const expectedBuf = Buffer.from(expected);
   const providedBuf = Buffer.from(provided);
-  // Length check is not constant-time, but this is acceptable: generated tokens
-  // are always 64 hex characters (fixed, deterministic from source code), so
-  // the length carries no secret information.
+  // Length check is not constant-time. This may reveal the token length, but
+  // we accept this tradeoff to cheaply reject clearly invalid inputs; the
+  // actual contents are still compared in constant time when lengths match.
   if (expectedBuf.byteLength !== providedBuf.byteLength) return false;
   return timingSafeEqual(expectedBuf, providedBuf);
 }

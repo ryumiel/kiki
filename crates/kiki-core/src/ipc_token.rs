@@ -96,10 +96,10 @@ pub fn verify_token(expected: &str, provided: &str) -> bool {
     let expected_bytes = expected.as_bytes();
     let provided_bytes = provided.as_bytes();
 
-    // Length comparison is not constant-time, but this is acceptable:
-    // generated tokens are always 64 hex characters (fixed, deterministic
-    // from TOKEN_BYTES in source code). No secret information is leaked by
-    // the length check — an attacker already knows the expected length.
+    // Length comparison is not constant-time. This may reveal the token
+    // length, but we accept this tradeoff to cheaply reject clearly invalid
+    // inputs; the actual contents are still compared in constant time when
+    // the lengths match.
     if expected_bytes.len() != provided_bytes.len() {
         return false;
     }
