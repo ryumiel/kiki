@@ -58,7 +58,7 @@ impl RuntimeEventBus for TauriEventBus {
                     log::warn!("[TauriEventBus] Failed to emit 'transcript-event': {e}");
                 }
             }
-            RuntimeEvent::AgentStatus(state) => {
+            RuntimeEvent::RioStatus(state) => {
                 #[derive(Clone, serde::Serialize)]
                 struct RioStatusPayload {
                     state: String,

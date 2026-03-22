@@ -25,7 +25,7 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 - `handshake` — version/role negotiation at connection start, plus optional `capability_stream_v1` feature negotiation.
 - `tool_request` / `tool_response` — command execution path; see request/response schemas.
 - `transcript` — Rio-to-Core transcript streaming.
-- `agent_status` — Rio-side lifecycle state (`idle`, `listening`, `processing`, `responding`).
+- `rio_status` — Rio-side lifecycle state (`idle`, `listening`, `processing`, `responding`).
 - `health` / `health_ack` — liveness and status signaling.
 - `capability_request` / `capability_snapshot` / `capability_delta` — optional WS capability mirror when both sides negotiate support.
 - `overlay` — Core-originated compatibility envelope; current `rio` coordinator does not actively consume it.

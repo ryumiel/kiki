@@ -1,4 +1,4 @@
-//! Agent audio routing logic extracted from the recognition orchestrator.
+//! Rio audio routing logic extracted from the recognition orchestrator.
 //!
 //! Encapsulates the rio-fallback guard (`enabled`) and the channel send
 //! into a single struct so the orchestrator does not need to manage both

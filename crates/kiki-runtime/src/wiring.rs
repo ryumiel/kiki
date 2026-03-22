@@ -955,11 +955,11 @@ impl RuntimeWiring {
 
         // ── Agent status ─────────────────────────────────────────────
         {
-            let mut agent_status_rx = self.rio_status_tx.subscribe();
+            let mut rio_status_rx = self.rio_status_tx.subscribe();
             let bus = event_bus.clone();
             self.rt.spawn(async move {
-                while let Ok(state) = agent_status_rx.recv().await {
-                    bus.on_event(RuntimeEvent::AgentStatus(&state));
+                while let Ok(state) = rio_status_rx.recv().await {
+                    bus.on_event(RuntimeEvent::RioStatus(&state));
                 }
             });
         }

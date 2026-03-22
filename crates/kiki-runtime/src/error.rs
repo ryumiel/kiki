@@ -22,19 +22,19 @@ pub enum RuntimeError {
     #[error("rio already running")]
     RioAlreadyRunning,
 
-    #[error("failed to spawn agent process: {source}")]
+    #[error("failed to spawn rio process: {source}")]
     ProcessSpawn {
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to kill agent process: {source}")]
+    #[error("failed to kill rio process: {source}")]
     ProcessKill {
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to wait for agent process: {source}")]
+    #[error("failed to wait for rio process: {source}")]
     ProcessWait {
         #[source]
         source: std::io::Error,
