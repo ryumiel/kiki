@@ -219,7 +219,8 @@ let should_connect = {
 };
 
 if should_connect {
-    let new_connection = BridgeClient::connect_ws(...).await?;
+    let url = { /* clone connect_url from locked client, then drop lock */ };
+    let new_connection = BridgeClient::connect_ws(&url).await?;
     let mut client = bridge_events.lock().await;
     if client.is_connected_and_alive() {
         // Concurrent connection won, abort new one

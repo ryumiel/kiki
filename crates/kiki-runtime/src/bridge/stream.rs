@@ -349,13 +349,14 @@ impl BridgeClient {
         self.chunk_observer = observer;
     }
 
-    /// Returns the WebSocket URL this client connects to (for logging).
+    /// Returns the WebSocket URL this client connects to.
+    /// Callers should clone the URL, drop the lock, then pass to `connect_ws`.
     pub fn connect_url(&self) -> &str {
         &self.connect_url
     }
 
     pub async fn connect_ws(
-        &self,
+        url: &str,
     ) -> Result<
         (
             mpsc::Sender<WriterControl>,
@@ -364,7 +365,6 @@ impl BridgeClient {
         ),
         String,
     > {
-        let url = &self.connect_url;
         let connect_result = timeout(Duration::from_secs(10), connect_async(url))
             .await
             .map_err(|_| format!("Failed to connect: timeout after 10s ({url})"))?;
@@ -586,6 +586,35 @@ mod tests {
     use tokio::time::{sleep, timeout};
 
     const TEST_SESSION_ID: u64 = 1;
+
+    #[test]
+    fn build_audio_ws_url_no_token() {
+        assert_eq!(build_audio_ws_url(None), RIO_AUDIO_WS_URL);
+    }
+
+    #[test]
+    fn build_audio_ws_url_simple_token() {
+        let url = build_audio_ws_url(Some("abc123"));
+        assert_eq!(url, format!("{RIO_AUDIO_WS_URL}?token=abc123"));
+    }
+
+    #[test]
+    fn build_audio_ws_url_percent_encodes_special_chars() {
+        let url = build_audio_ws_url(Some("a b&c=d"));
+        assert_eq!(url, format!("{RIO_AUDIO_WS_URL}?token=a%20b%26c%3Dd"));
+    }
+
+    #[test]
+    fn build_audio_ws_url_preserves_unreserved_chars() {
+        let url = build_audio_ws_url(Some("az-AZ_09.~"));
+        assert_eq!(url, format!("{RIO_AUDIO_WS_URL}?token=az-AZ_09.~"));
+    }
+
+    #[test]
+    fn build_audio_ws_url_empty_token() {
+        let url = build_audio_ws_url(Some(""));
+        assert_eq!(url, format!("{RIO_AUDIO_WS_URL}?token="));
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum ChannelSinkError {
