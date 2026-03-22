@@ -119,13 +119,34 @@ if (xaiConfig) {
     coordinator.sendTranscript(text, "pilot", isFinal);
   });
 
+  // Audio batching — accumulate PCM16 until we have >= one resampler chunk
+  // (480 samples * 2 bytes = 960 bytes at 24 kHz), reducing WS frame count
+  // and aligning with the Core resampler's input chunk size.
+  const BATCH_THRESHOLD = 960;
+  let audioBatchBuffer = Buffer.alloc(0);
+
   client.onAudio((audioBase64) => {
     setRioState("responding");
-    coordinator.sendAudioResponse(audioBase64, 24000, false);
+    const decoded = Buffer.from(audioBase64, "base64");
+    audioBatchBuffer = Buffer.concat([audioBatchBuffer, decoded]);
+
+    while (audioBatchBuffer.length >= BATCH_THRESHOLD) {
+      coordinator.sendAudioResponseBinary(
+        audioBatchBuffer.subarray(0, BATCH_THRESHOLD),
+        24000,
+        false,
+      );
+      audioBatchBuffer = audioBatchBuffer.subarray(BATCH_THRESHOLD);
+    }
   });
 
   client.onAudioDone(() => {
-    coordinator.sendAudioResponse("", 24000, true);
+    if (audioBatchBuffer.length > 0) {
+      coordinator.sendAudioResponseBinary(audioBatchBuffer, 24000, true);
+    } else {
+      coordinator.sendAudioResponse("", 24000, true);
+    }
+    audioBatchBuffer = Buffer.alloc(0);
   });
 
   client.onResponseText((text, isFinal) => {
@@ -137,6 +158,9 @@ if (xaiConfig) {
     const session = getSessionContext();
     const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
     log.info({ deltaMs: delta }, "Response complete");
+    // Defence-in-depth: clear batch buffer in case onAudioDone was missed
+    // (e.g. connection drop mid-stream).
+    audioBatchBuffer = Buffer.alloc(0);
     setRioState("idle");
   });
 

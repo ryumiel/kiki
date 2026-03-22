@@ -29,9 +29,12 @@ on demand). All lanes mix through a single CPAL output stream.
   callback.
 - `finish(Agent)` drains the leftover chunk with zero-pad and resets the resampler;
   `finish(Sfx/System)` is a no-op.
-- Mixer lives inside `Arc<Mutex<AudioMixer>>`; `set_output_device` rebuilds the entire mixer
-  and reloads `SfxBank` using the new device sample rate, keeping the stable `MixerHandle`
-  sink for `CoreRuntime` across hot device changes.
+- Mixer state is held in `Mutex<RioWriteState>` (writer side); the CPAL callback reads
+  from lock-free SPSC `HeapRb` ring buffers — one per lane — with no mutex acquisition on
+  the hot path.
+- `set_output_device` creates a new mixer, swaps the `Arc` pointer, then drops the old
+  mixer; the stable `MixerHandle` sink for `CoreRuntime` is preserved across hot device
+  changes without holding any lock during the swap.
 - Code: `crates/kiki-runtime/src/audio/mixer.rs`, `crates/kiki-runtime/src/audio/sfx.rs`
 
 ### 2. Audio Capture and Resampling
@@ -165,13 +168,15 @@ Transcripts flow: Rio → Core WS (`TranscriptEvent` broadcast channel) → Taur
 ### 8. Audio Buffer and Playback Resampling
 
 The playback path resamples 24 kHz audio to the device's native rate using `SincFixedIn` in
-480-sample chunks with a leftover buffer for partial chunks.
+480-sample chunks with a leftover buffer for partial chunks. Resampling is performed on the
+writer side (before the SPSC ring buffer push), not inside the CPAL callback.
 
 - `flush()` and `stop()` must clear `leftover_buffer` alongside other cleanup.
 - Base64 PCM16 decoding: decode to bytes, parse `i16` via `from_le_bytes` per 2-byte chunk,
   convert to f32 as `sample as f32 / 32768.0`.
-- The cpal output stream ring buffer uses `HeapRb` split into producer/consumer; the CPAL
-  callback pops samples and fills silence (0.0) on underrun.
+- Each lane's SPSC ring buffer uses `HeapRb` split into producer/consumer; the CPAL callback
+  uses `try_pop()` on each lane's consumer with zero mutex acquisitions, filling silence (0.0)
+  on underrun.
 - Code: `crates/kiki-runtime/src/audio/` (`playback.rs` replacement lives in `mixer.rs`)
 
 ## Common Pitfalls

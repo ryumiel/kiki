@@ -358,6 +358,24 @@ export class RioCoordinator {
     this.coreSocket.send(frame);
   }
 
+  sendAudioResponseBinary(
+    pcmBuffer: Buffer,
+    sampleRate: number,
+    isFinal: boolean,
+  ): void {
+    if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    const frame = encodeBinaryAudioFrame(
+      MSG_TYPE_AUDIO_DATA,
+      sampleRate,
+      isFinal,
+      pcmBuffer,
+    );
+    this.coreSocket.send(frame);
+  }
+
   sendTranscript(text: string, speaker: string, isFinal: boolean): void {
     if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
       return;

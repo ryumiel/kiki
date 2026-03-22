@@ -1,32 +1,50 @@
 use crate::runtime::AudioPlaybackSink;
 use parking_lot::Mutex;
-use std::sync::Arc;
 
-use super::{AudioLane, AudioMixer};
+use super::mixer::RioWriteState;
 
+/// Owns the Rio audio lane's writer-side state behind a single `Mutex`.
+///
+/// The sole normal contender is the WebSocket inbound handler (single writer =
+/// zero real contention).  Device hot-swap calls [`swap_state`] which is the
+/// only other contender (rare, brief hold).  The CPAL callback never touches
+/// this mutex.
 pub struct MixerHandle {
-    pub(crate) mixer: Arc<Mutex<AudioMixer>>,
+    state: Mutex<RioWriteState>,
 }
 
 impl MixerHandle {
-    pub fn new(mixer: Arc<Mutex<AudioMixer>>) -> Self {
-        Self { mixer }
+    pub fn new(state: RioWriteState) -> Self {
+        Self {
+            state: Mutex::new(state),
+        }
+    }
+
+    /// Replace the Rio write state during a device hot-swap.
+    ///
+    /// Callers must follow this ordering:
+    /// 1. Create new `AudioMixer` (new CPAL stream starts, new consumers drain)
+    /// 2. Call `swap_state` (new producer installed, writes flow to new buffer)
+    /// 3. Drop old `AudioMixer` (old stream stops, old consumers dropped)
+    pub fn swap_state(&self, new_state: RioWriteState) {
+        let mut state = self.state.lock();
+        *state = new_state;
     }
 }
 
 impl AudioPlaybackSink for MixerHandle {
     fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        let mixer = self.mixer.lock();
-        Ok(mixer.write_samples(AudioLane::Rio, pcm16_bytes)?)
+        let mut state = self.state.lock();
+        state.write_samples(pcm16_bytes)
     }
 
     fn finish(&self) {
-        let mixer = self.mixer.lock();
-        mixer.finish(AudioLane::Rio);
+        let mut state = self.state.lock();
+        state.finish();
     }
 
     fn flush(&self) {
-        let mixer = self.mixer.lock();
-        mixer.flush(AudioLane::Rio);
+        let mut state = self.state.lock();
+        state.flush();
     }
 }
