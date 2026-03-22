@@ -27,7 +27,7 @@
 
 - What is the overall system architecture? → [docs/arch/overview.md](docs/arch/overview.md)
 - Where is the unified DCS data plane architecture? → [docs/arch/unified-dcs-data-plane.md](docs/arch/unified-dcs-data-plane.md)
-- Where is the Core vs Agent boundary? → [docs/arch/agent-service-boundary.md](docs/arch/agent-service-boundary.md)
+- Where is the Core vs Rio boundary? → [docs/arch/rio-boundary.md](docs/arch/rio-boundary.md)
 - Where are accepted architecture decisions? → [docs/adr/README.md](docs/adr/README.md)
 - Why does headless mode live in `kiki-runtime` + `kiki-headless`? → [docs/adr/adr-005-headless-core-mode.md](docs/adr/adr-005-headless-core-mode.md)
 - What are the normative PTT channel assignment rules? → [docs/adr/adr-006-channel-assignment-rules.md](docs/adr/adr-006-channel-assignment-rules.md)
@@ -48,8 +48,8 @@
 - Where is the F-14 Jester commands contract? → [contracts/aircraft/f-14/commands.json](contracts/aircraft/f-14/commands.json)
 - Where is the aircraft definition schema? → [contracts/schemas/aircraft-definition.schema.json](contracts/schemas/aircraft-definition.schema.json)
 - Where is the aircraft commands schema? → [contracts/schemas/aircraft-commands.schema.json](contracts/schemas/aircraft-commands.schema.json)
-- How do the Core and Agent communicate? → [docs/ipc/core-agent.md](docs/ipc/core-agent.md)
-- How does desktop-to-agent audio streaming work? → [docs/ipc/desktop-agent-audio.md](docs/ipc/desktop-agent-audio.md)
+- How do the Core and Rio communicate? → [docs/ipc/core-rio.md](docs/ipc/core-rio.md)
+- How does desktop-to-Rio audio streaming work? → [docs/ipc/desktop-rio-audio.md](docs/ipc/desktop-rio-audio.md)
 - Where is the VAICOM <-> DCS UDP transport documented? → [docs/ipc/vaicom-dcs-udp.md](docs/ipc/vaicom-dcs-udp.md)
 - How does VR shared memory IPC work? → [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md)
 - Where is the unified world-model contract? → [contracts/unified-state.schema.json](contracts/unified-state.schema.json)
@@ -98,7 +98,7 @@
 - Where is F-14 Jester device routing documented? → [crates/kiki-dcs/src/vaicom/jester/architecture.md](crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - Where is the VR compositor documented? → [crates/kiki-vr-compositor/README.md](crates/kiki-vr-compositor/README.md)
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
-- Where is the Agent Service documented? → [rio/README.md](rio/README.md)
+- Where is Rio documented? → [rio/README.md](rio/README.md)
 
 ## Codegen
 

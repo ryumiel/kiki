@@ -6,7 +6,6 @@
 
 pub mod actor;
 pub mod addressing_policy;
-pub mod agent_audio_router;
 pub mod audio_buffer;
 pub mod callsign;
 mod circuit_breaker;
@@ -22,6 +21,7 @@ pub mod ptt_dispatcher;
 pub mod radio_session;
 pub mod recipient_resolver;
 pub mod resampler;
+pub mod rio_audio_router;
 pub mod session_state;
 pub mod structured_payload;
 pub mod universal_resolver;
@@ -79,7 +79,7 @@ pub enum RecognitionResult {
     Error(String),
 }
 
-/// Request to send audio to the Agent Service for fallback recognition.
+/// Request to send audio to Rio for fallback recognition.
 #[derive(Debug, Clone)]
 pub struct FallbackRequest {
     pub audio_samples: Vec<i16>,
@@ -100,7 +100,7 @@ pub enum PttPressOutcome {
     Error(String),
 }
 
-/// Context metadata sent alongside fallback audio to the Agent Service.
+/// Context metadata sent alongside fallback audio to Rio.
 ///
 /// Used when local Vosk recognition fails or is unavailable.
 /// Provides session tracking and recipient classification for intent routing.

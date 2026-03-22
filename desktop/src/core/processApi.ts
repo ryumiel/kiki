@@ -15,16 +15,16 @@ export async function getProcessStatus(): Promise<ProcessStatus[]> {
   return invoke<ProcessStatus[]>("get_process_status");
 }
 
-export async function startAgent(): Promise<void> {
-  await invoke("start_agent");
+export async function startRio(): Promise<void> {
+  await invoke("start_rio");
 }
 
-export async function stopAgent(): Promise<void> {
-  await invoke("stop_agent");
+export async function stopRio(): Promise<void> {
+  await invoke("stop_rio");
 }
 
-export async function restartAgent(): Promise<void> {
-  await invoke("restart_agent");
+export async function restartRio(): Promise<void> {
+  await invoke("restart_rio");
 }
 
 export async function getAppMode(): Promise<string> {

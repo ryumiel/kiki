@@ -16,7 +16,7 @@ function makeUnifiedState(audio?: AudioHealthSnapshot): UnifiedState {
       vaicomState: { connected: false, stale: false, epoch: 0 },
       vaicomEvents: { connected: false, stale: false, epoch: 0 },
       dcsLua: { connected: false, stale: false, epoch: 0 },
-      agent: { connected: false, stale: false, epoch: 0 },
+      rio: { connected: false, stale: false, epoch: 0 },
     },
     snapshot: { kinematics: {}, phase: "startup", phase_confidence: 0 },
     audio,

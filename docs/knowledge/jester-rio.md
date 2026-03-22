@@ -110,10 +110,10 @@ Files: `crates/kiki-dcs/src/vaicom/jester/mod.rs`
 
 ### 7. Intent Routing Through the Tool Bridge
 
-Jester intents flow from the Agent Service voice pipeline through the Core's `ToolBridge`:
+Jester intents flow from Rio's voice pipeline through the Core's `ToolBridge`:
 
 1. xAI Grok recognizes a `execute_jester` function call
-2. `JesterHandler` (Agent Service) validates the intent against `contracts/aircraft/f-14/commands.json`
+2. `JesterHandler` (Rio) validates the intent against `contracts/aircraft/f-14/commands.json`
 3. A `tool_request` IPC message is sent to the Core on WebSocket port 7200
 4. `ToolBridge::execute()` (Rust) routes `JESTER.*` intents to `evaluate_jester()`
 5. `JesterController::execute()` resolves the command and sends device actions via `VaicomClient`
@@ -179,7 +179,7 @@ Adding a new intent requires:
   Example: `let seq: &[u8] = &[1, 2, 3];` before building a tuple array.
 
 - **Intent naming collision in TypeScript**: `JesterIntent` exists both as an interface in
-  `rio/src/agent/jester.ts` and as a type in `rio/src/contracts/index.ts`. Use import aliases
+  `rio/src/coordinator/jester.ts` and as a type in `rio/src/contracts/index.ts`. Use import aliases
   when both are needed in the same file.
 
 ## Related Docs

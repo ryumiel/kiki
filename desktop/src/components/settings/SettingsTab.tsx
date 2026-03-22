@@ -4,7 +4,7 @@ import { showToast } from "../../stores/toastStore";
 import { VrOverlaySettings } from "./VrOverlaySettings";
 
 interface SettingsTabProps {
-  onAgentRestart: () => void;
+  onRioRestart: () => void;
 }
 
 interface Settings {
@@ -22,7 +22,7 @@ interface Settings {
     output_device?: string | null;
     input_volume?: number | null;
     output_volume?: number | null;
-    agent_volume?: number | null;
+    rio_volume?: number | null;
     sfx_volume?: number | null;
     system_volume?: number | null;
   } | null;
@@ -110,7 +110,7 @@ function DcsPathEditor({
   );
 }
 
-export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
+export function SettingsTab({ onRioRestart }: SettingsTabProps) {
   const [activeSubTab, setActiveSubTab] = useState<"general" | "vr">("general");
   const [configKeys, setConfigKeys] = useState<ConfigKeyInfo[]>([]);
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -144,11 +144,9 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
               audio?.output_volume != null
                 ? audio.output_volume.toString()
                 : null;
-          if (copy.key === "audio.agent-volume")
+          if (copy.key === "audio.rio-volume")
             copy.current_value =
-              audio?.agent_volume != null
-                ? audio.agent_volume.toString()
-                : null;
+              audio?.rio_volume != null ? audio.rio_volume.toString() : null;
           if (copy.key === "audio.sfx-volume")
             copy.current_value =
               audio?.sfx_volume != null ? audio.sfx_volume.toString() : null;
@@ -192,7 +190,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
         (k.key.startsWith("xai.") || k.key.startsWith("livekit.")) && !k.secret,
     ),
     Network: configKeys.filter(
-      (k) => k.key.startsWith("agent.") || k.key.startsWith("core."),
+      (k) => k.key.startsWith("rio.") || k.key.startsWith("core."),
     ),
     "DCS Paths": configKeys.filter((k) => k.key.startsWith("dcs.")),
     Services: configKeys.filter((k) => k.key.startsWith("services.")),
@@ -215,7 +213,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
     try {
       if (key.file === "env") {
         await settingsApi.setEnvValue(key.key, editValue);
-        if (key.key === "xai.api-key") onAgentRestart();
+        if (key.key === "xai.api-key") onRioRestart();
       } else {
         // Settings file keys — read current, update specific field, save back
         const current = await settingsApi.getSettings<Settings>();
@@ -246,10 +244,10 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
               output_volume: editValue ? parseFloat(editValue) : null,
             };
             break;
-          case "audio.agent-volume":
+          case "audio.rio-volume":
             updated.audio = {
               ...updated.audio,
-              agent_volume: editValue ? parseFloat(editValue) : null,
+              rio_volume: editValue ? parseFloat(editValue) : null,
             };
             break;
           case "audio.sfx-volume":

@@ -1,9 +1,9 @@
 # Vosk Intent Recognizer
 
 > **Status:** Implemented (including two-stage grammar swap)
-> **Implementation:** `crates/kiki-speech/`, `crates/kiki-runtime/src/agent_audio_sender.rs`, `rio/`
+> **Implementation:** `crates/kiki-speech/`, `crates/kiki-runtime/src/rio_audio_sender.rs`, `rio/`
 > **Priority:** HIGH
-> **Component:** crates/kiki-speech, crates/kiki-runtime/src/agent_audio_sender.rs, rio/
+> **Component:** crates/kiki-speech, crates/kiki-runtime/src/rio_audio_sender.rs, rio/
 
 This supporting subsystem note captures the recognizer boundary, worker model,
 and grammar mechanics behind Kiki's speech stack. The canonical cross-module
@@ -11,7 +11,7 @@ architecture remains in [../../docs/arch/overview.md](../../docs/arch/overview.m
 
 ## Problem
 
-Kiki requires low-latency, privacy-preserving, and reliable speech recognition for primary communication intents. While the Agent Service (xAI Grok) provides powerful natural language understanding, it introduces network latency and cost for every transmission. Local recognition using Vosk allows for:
+Kiki requires low-latency, privacy-preserving, and reliable speech recognition for primary communication intents. While Rio (xAI Grok) provides powerful natural language understanding, it introduces network latency and cost for every transmission. Local recognition using Vosk allows for:
 
 1. **Near-zero latency** for standard radio calls.
 2. **Offline capability** for core flight functions.
@@ -34,7 +34,7 @@ values rather than `Result<_, String>`.
 - **RecognitionOrchestrator (`crates/kiki-speech/src/orchestrator.rs`):** Coordinates PTT lifecycle, grammar selection via `IntentCatalog`, and fallback behavior while being driven from actor-owned async context.
 - **GrammarManager (`crates/kiki-speech/src/grammar.rs`):** Generates Vosk-compatible JSON grammars from the `IntentCatalog` for each `RecipientClass`.
 - **AgentAudioBuffer (`crates/kiki-speech/src/audio_buffer.rs`):** Retains 24 kHz fallback audio while 16 kHz recognition audio arrives on the separate direct path.
-- **AgentAudioSender (`crates/kiki-runtime/src/agent_audio_sender.rs`):** Handles the handoff to rio when local recognition fails or is unavailable. Uses `FallbackContext` from `crates/kiki-speech/src/lib.rs` to track session and recipient information.
+- **RioAudioSender (`crates/kiki-runtime/src/rio_audio_sender.rs`):** Handles the handoff to rio when local recognition fails or is unavailable. Uses `FallbackContext` from `crates/kiki-speech/src/lib.rs` to track session and recipient information.
 - **IntentCatalog (`crates/kiki-core/src/intents/catalog.rs`):** Authoritative source of intent definitions and phrases, used to map transcribed text back to canonical `IntentId`s.
 
 ### Implementation Details
@@ -84,7 +84,7 @@ PTT Press → SpeechHandle.press() → RecipientClass session
 Audio callback / drain thread → SpeechHandle.push_audio_chunk_24k() (bounded try_send)
   ↓
 AgentAudioBuffer.push_chunk_24k_only()
-    └─ 24k Ring Buffer ──────────────────────→ (on fallback) AgentAudioSender
+    └─ 24k Ring Buffer ──────────────────────→ (on fallback) RioAudioSender
 ```
 
 1. **PTT Press:** The pilot activates a radio or ICS. The `main.rs` PTT loop identifies the `RecipientClass` based on the PTT channel.
@@ -95,7 +95,7 @@ AgentAudioBuffer.push_chunk_24k_only()
 4. **Recognition:** The worker processes audio against the constrained grammar.
 5. **Outcome:**
     - **Intent:** `RecognitionOrchestrator` resolves the canonical intent through the catalog/finalizer path and returns a structured `RecognitionResult`.
-    - **Unknown/Timeout/Overloaded/Error:** The 24kHz audio buffer is drained and sent to the Agent Service via `AgentAudioSender::send_audio_for_recognition()`.
+    - **Unknown/Timeout/Overloaded/Error:** The 24kHz audio buffer is drained and sent to Rio via `RioAudioSender::send_audio_for_recognition()`.
 
 ## Two-Stage Grammar Swap
 
@@ -171,7 +171,7 @@ PTT Release → backend.end_session() → Intent { raw_text = parameter }
 ## Key Decisions
 
 1. **Dedicated Worker Thread:** Vosk is CPU-intensive and synchronous. We use a long-lived `std::thread` with bounded channels instead of `tokio::spawn_blocking` to ensure predictable performance and avoid executor starvation.
-2. **Bounded Channels:** Interaction with the worker thread uses bounded channels (size 32). If the worker is overloaded, the system immediately falls back to the Agent Service.
+2. **Bounded Channels:** Interaction with the worker thread uses bounded channels (size 32). If the worker is overloaded, the system immediately falls back to Rio.
 3. **Dual-path ingest:** production recognition uses a direct 16kHz path from the runtime drain thread while retaining a 24kHz fallback buffer for cloud handoff.
 4. **Retained resampler utility:** the 24kHz→16kHz polyphase resampler remains available for standalone processing and validation, but it is no longer the hot-path production ingest step.
 5. **Session-Locked Grammar:** The grammar is fixed at the start of the PTT start. Rapid re-presses or state changes during a transmission do not affect the current recognition session.
@@ -184,7 +184,7 @@ PTT Release → backend.end_session() → Intent { raw_text = parameter }
 - **Session Isolation:** Only one recognition session can be active at a time per Core instance.
 - **No AIRIO/Jester Support:** Jester commands use a different menu-based approach and are not yet integrated into the constrained grammar system.
 - **Windows Path:** `libvosk.dll` must be present in the system PATH or application directory on Windows.
-- **Grammar Constraints:** Phrases not explicitly in the `contracts/intents` JSON files will be treated as `[unk]` and fall back to the Agent Service.
+- **Grammar Constraints:** Phrases not explicitly in the `contracts/intents` JSON files will be treated as `[unk]` and fall back to Rio.
 
 ## Future Work
 

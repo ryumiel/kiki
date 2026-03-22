@@ -1,6 +1,6 @@
-//! Agent audio routing logic extracted from the recognition orchestrator.
+//! Rio audio routing logic extracted from the recognition orchestrator.
 //!
-//! Encapsulates the agent-fallback guard (`enabled`) and the channel send
+//! Encapsulates the rio-fallback guard (`enabled`) and the channel send
 //! into a single struct so the orchestrator does not need to manage both
 //! the flag and the sender directly.
 
@@ -9,22 +9,22 @@ use tokio::sync::mpsc;
 
 use crate::{FallbackContext, FallbackRequest};
 
-/// Routes failed-recognition audio to the Agent Service fallback channel.
+/// Routes failed-recognition audio to the Rio fallback channel.
 ///
 /// Owns the `mpsc::Sender<FallbackRequest>` and an `enabled` guard.  When
 /// disabled, [`send_if_enabled`](Self::send_if_enabled) is a silent no-op,
 /// which keeps conditional checks out of the orchestrator.
-pub(super) struct AgentAudioRouter {
+pub(super) struct RioAudioRouter {
     tx: mpsc::Sender<FallbackRequest>,
     enabled: bool,
 }
 
-impl AgentAudioRouter {
+impl RioAudioRouter {
     pub fn new(tx: mpsc::Sender<FallbackRequest>) -> Self {
         Self { tx, enabled: true }
     }
 
-    /// Control whether the agent service is used as a fallback when local
+    /// Control whether Rio is used as a fallback when local
     /// recognition fails.  Defaults to `true`.
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
@@ -46,7 +46,7 @@ impl AgentAudioRouter {
             context,
         };
         if let Err(err) = self.tx.try_send(request) {
-            warn!("[speech::orchestrator] agent audio enqueue failed: {err}");
+            warn!("[speech::orchestrator] rio audio enqueue failed: {err}");
         }
     }
 }
@@ -66,14 +66,14 @@ mod tests {
     #[test]
     fn default_enabled() {
         let (tx, _rx) = mpsc::channel(8);
-        let router = AgentAudioRouter::new(tx);
+        let router = RioAudioRouter::new(tx);
         assert!(router.is_enabled());
     }
 
     #[test]
     fn send_when_enabled_delivers() {
         let (tx, mut rx) = mpsc::channel(8);
-        let router = AgentAudioRouter::new(tx);
+        let router = RioAudioRouter::new(tx);
         router.send_if_enabled(vec![1, 2, 3], make_context());
 
         let req = rx.try_recv().expect("should receive request");
@@ -84,7 +84,7 @@ mod tests {
     #[test]
     fn send_when_disabled_is_noop() {
         let (tx, mut rx) = mpsc::channel(8);
-        let mut router = AgentAudioRouter::new(tx);
+        let mut router = RioAudioRouter::new(tx);
         router.set_enabled(false);
         router.send_if_enabled(vec![1, 2, 3], make_context());
 
@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn set_enabled_toggles() {
         let (tx, _rx) = mpsc::channel(8);
-        let mut router = AgentAudioRouter::new(tx);
+        let mut router = RioAudioRouter::new(tx);
         assert!(router.is_enabled());
 
         router.set_enabled(false);

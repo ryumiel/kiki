@@ -7,7 +7,7 @@
 
 ## Overview
 
-This supporting implementation note defines the DCS data source integration strategy, building upon the accepted source-selection policy in [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md). It addresses the technical requirements for multi-source reconciliation, unit normalization, and cold-dark detection to provide a robust world model for the Agent Service.
+This supporting implementation note defines the DCS data source integration strategy, building upon the accepted source-selection policy in [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md). It addresses the technical requirements for multi-source reconciliation, unit normalization, and cold-dark detection to provide a robust world model for Rio.
 
 Unlike [unified-dcs-data-plane.md](unified-dcs-data-plane.md), which owns the stable publication boundary and state-plane contract, this companion document stays focused on source-merge behavior, section ownership, and implementation-facing reconciliation details.
 
@@ -140,7 +140,7 @@ cargo test --workspace          # All Rust tests
 cargo test dcs_bios             # Catalog validates all new control IDs
 cargo test stream               # SSE stream integration tests
 cargo test world_model          # Multi-source merge tests
-cd rio && npm test    # Agent Service tests
+cd rio && npm test    # Rio tests
 cd rio && npm run validate:contracts  # Schema validation
 ```
 

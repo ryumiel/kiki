@@ -76,10 +76,10 @@ pub struct RuntimeHandles {
     pub core_runtime: Arc<RwLock<CoreRuntime>>,
     pub world_model: Arc<RwLock<WorldModel>>,
     pub task_handles: Vec<JoinHandle<()>>,
-    pub agent_connected: Arc<AtomicBool>,
+    pub rio_connected: Arc<AtomicBool>,
     pub overlay_tx: broadcast::Sender<OverlayPayload>,
     pub transcript_tx: broadcast::Sender<TranscriptEvent>,
-    pub agent_status_tx: broadcast::Sender<String>,
+    pub rio_status_tx: broadcast::Sender<String>,
     pub ipc_token_dir: Option<std::path::PathBuf>,
     pub ipc_token: Option<Arc<str>>,
 }
@@ -412,8 +412,8 @@ impl CoreRuntime {
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         let stream_broadcaster = StreamBroadcaster::new();
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
-        let (agent_status_tx, _) = broadcast::channel::<String>(16);
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let (rio_status_tx, _) = broadcast::channel::<String>(16);
+        let rio_connected = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
 
         // Spawn radio message processing task
@@ -526,29 +526,29 @@ impl CoreRuntime {
         let ws_shutdown = shutdown_rx.resubscribe();
         let ws_overlay_tx = overlay_tx.clone();
         let ws_transcript_tx = transcript_tx.clone();
-        let ws_agent_status_tx = agent_status_tx.clone();
-        let ws_agent_connected = agent_connected.clone();
+        let ws_rio_status_tx = rio_status_tx.clone();
+        let ws_rio_connected = rio_connected.clone();
         handles.push(tokio::spawn(run_ws_server(
             ws_runtime,
             ws_world_model,
             ws_shutdown,
             ws_overlay_tx,
             ws_transcript_tx,
-            ws_agent_status_tx,
-            ws_agent_connected,
+            ws_rio_status_tx,
+            ws_rio_connected,
             ipc_token.clone(),
         )));
 
         let http_runtime: Arc<RwLock<dyn ApiRuntime>> = runtime.clone();
         let http_world_model = world_model.clone();
         let http_stream = stream_broadcaster.clone();
-        let http_agent_connected = agent_connected.clone();
+        let http_rio_connected = rio_connected.clone();
         let http_shutdown = shutdown_rx.resubscribe();
         handles.push(tokio::spawn(run_http_server(
             http_runtime,
             http_world_model,
             http_stream,
-            http_agent_connected,
+            http_rio_connected,
             http_shutdown,
             ipc_token.clone(),
         )));
@@ -577,10 +577,10 @@ impl CoreRuntime {
             core_runtime: runtime,
             world_model,
             task_handles: handles,
-            agent_connected,
+            rio_connected,
             overlay_tx,
             transcript_tx,
-            agent_status_tx,
+            rio_status_tx,
             ipc_token_dir: config.data_dir.clone(),
             ipc_token,
         }

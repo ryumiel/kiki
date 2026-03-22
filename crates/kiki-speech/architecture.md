@@ -29,7 +29,7 @@ Outcome? (dispatched in core via PttDispatcher::dispatch from speech::ptt_dispat
      │    RecipientResolver.resolve(token) → RecipientClass
      │    ↓
      │    PttDispatcher::dispatch() → dispatch_tool_request() → ToolRequest → VAICOM Intent Execution
-     └→ Unknown/Timeout/Error → send_fallback(audio_24k, FallbackContext) → Agent Service
+     └→ Unknown/Timeout/Error → send_fallback(audio_24k, FallbackContext) → Rio
 ```
 
 ### Dual-Path Audio Architecture
@@ -160,10 +160,10 @@ When local recognition is insufficient, the system leverages cloud-based AI:
 
 1. **Trigger**: `RecognitionOutcome` is `Unknown`, `Timeout`, `Overloaded`, or `Error`.
 2. **Buffering**: `AgentAudioBuffer` drains its 24 kHz ring buffer containing the full utterance (all audio is stored unconditionally, independent of VAD).
-3. **Context**: `FallbackContext` (defined in `lib.rs`) captures session ID and recipient class for the Agent Service.
-4. **Dispatch**: `AgentAudioSender` spawns a fire-and-forget task.
-5. **Transmission**: `FallbackContext` sent as JSON text frame, then audio as two binary frames (data with `is_final=false`, empty sentinel with `is_final=true`) to Agent Service via WebSocket. The two-frame protocol aligns with the Agent Service `onAudio` state machine's setup/teardown contract.
-6. **Resolution**: Agent Service performs cloud recognition and sends a `tool_request` back to the Core's command port.
+3. **Context**: `FallbackContext` (defined in `lib.rs`) captures session ID and recipient class for Rio.
+4. **Dispatch**: `RioAudioSender` spawns a fire-and-forget task.
+5. **Transmission**: `FallbackContext` sent as JSON text frame, then audio as two binary frames (data with `is_final=false`, empty sentinel with `is_final=true`) to Rio via WebSocket. The two-frame protocol aligns with Rio's `onAudio` state machine's setup/teardown contract.
+6. **Resolution**: Rio performs cloud recognition and sends a `tool_request` back to the Core's command port.
 
 ## Addressing Policy and Structured Command Parsing
 

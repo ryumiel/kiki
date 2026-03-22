@@ -45,7 +45,7 @@ struct HttpServerState {
     runtime: Arc<RwLock<dyn ApiRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
     stream_broadcaster: Arc<StreamBroadcaster>,
-    agent_connected: Arc<AtomicBool>,
+    rio_connected: Arc<AtomicBool>,
     started_at: Arc<Instant>,
     token: Option<Arc<str>>,
 }
@@ -74,7 +74,7 @@ pub struct StatusResponse {
     pub vaicom_events: SourceStatusResponse,
     #[serde(rename = "dcsLua")]
     pub dcs_lua: SourceStatusResponse,
-    pub agent: SourceStatusResponse,
+    pub rio: SourceStatusResponse,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,7 +134,7 @@ pub async fn run_http_server(
     runtime: Arc<RwLock<dyn ApiRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
     stream_broadcaster: Arc<StreamBroadcaster>,
-    agent_connected: Arc<AtomicBool>,
+    rio_connected: Arc<AtomicBool>,
     mut shutdown: broadcast::Receiver<()>,
     token: Option<Arc<str>>,
 ) {
@@ -162,7 +162,7 @@ pub async fn run_http_server(
         runtime,
         world_model,
         stream_broadcaster,
-        agent_connected,
+        rio_connected,
         started_at: Arc::new(Instant::now()),
         token,
     };
@@ -206,7 +206,7 @@ pub async fn run_http_server(
 
 async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
     let wm = state.world_model.read().await;
-    let agent_connected = state.agent_connected.load(Ordering::SeqCst);
+    let rio_connected = state.rio_connected.load(Ordering::SeqCst);
     let uptime_seconds = state.started_at.elapsed().as_secs();
 
     let dcs_bios = source_status_to_response(wm.sources.get(SOURCE_DCS_BIOS));
@@ -218,7 +218,7 @@ async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
         || dcs_lua.connected
         || vaicom_state.connected
         || vaicom_events.connected;
-    let ready = agent_connected && any_source_live;
+    let ready = rio_connected && any_source_live;
 
     Json(json!({
         "status": "ok",
@@ -231,9 +231,9 @@ async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
             "dcsLua": dcs_lua,
             "vaicomState": vaicom_state,
             "vaicomEvents": vaicom_events,
-            "agent": SourceStatusResponse {
-                connected: agent_connected,
-                stale: !agent_connected,
+            "rio": SourceStatusResponse {
+                connected: rio_connected,
+                stale: !rio_connected,
                 epoch: 0,
             },
         }
@@ -274,8 +274,8 @@ async fn auth_middleware(
 
 async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {
     let world_model = state.world_model.read().await;
-    let agent_connected = state.agent_connected.load(Ordering::SeqCst);
-    Json(build_unified_state(&world_model, agent_connected, None))
+    let rio_connected = state.rio_connected.load(Ordering::SeqCst);
+    Json(build_unified_state(&world_model, rio_connected, None))
 }
 
 /// Build the full unified state response as a typed struct.
@@ -285,7 +285,7 @@ async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {
 /// accessible; the HTTP handler passes `None`.
 pub fn build_unified_state_typed(
     world_model: &WorldModel,
-    agent_connected: bool,
+    rio_connected: bool,
     audio: Option<AudioHealthSnapshot>,
 ) -> UnifiedStateResponse {
     let snapshot = &world_model.snapshot_v2;
@@ -296,9 +296,9 @@ pub fn build_unified_state_typed(
         vaicom_state: source_status_to_response(world_model.sources.get(SOURCE_VAICOM_STATE)),
         vaicom_events: source_status_to_response(world_model.sources.get(SOURCE_VAICOM_EVENTS)),
         dcs_lua: source_status_to_response(world_model.sources.get(SOURCE_DCS_LUA)),
-        agent: SourceStatusResponse {
-            connected: agent_connected,
-            stale: !agent_connected,
+        rio: SourceStatusResponse {
+            connected: rio_connected,
+            stale: !rio_connected,
             epoch: 0,
         },
     };
@@ -337,15 +337,11 @@ pub fn build_unified_state_typed(
 /// desktop process, not the core HTTP server process).
 pub fn build_unified_state(
     world_model: &WorldModel,
-    agent_connected: bool,
+    rio_connected: bool,
     audio: Option<AudioHealthSnapshot>,
 ) -> Value {
-    serde_json::to_value(build_unified_state_typed(
-        world_model,
-        agent_connected,
-        audio,
-    ))
-    .unwrap_or_default()
+    serde_json::to_value(build_unified_state_typed(world_model, rio_connected, audio))
+        .unwrap_or_default()
 }
 
 async fn stream_handler(
@@ -643,14 +639,14 @@ async fn transcripts_handler(
         Some(comms) => {
             let category_filter = match query.category.as_deref() {
                 Some("in_game" | "ingame") => Some(TranscriptCategory::InGame),
-                Some("agent") => Some(TranscriptCategory::Agent),
+                Some("rio") => Some(TranscriptCategory::Rio),
                 Some("local_recognition") => Some(TranscriptCategory::LocalRecognition),
                 Some("all") | None => None,
                 Some(unknown) => {
                     return error_response(
                         StatusCode::BAD_REQUEST,
                         "INVALID_CATEGORY",
-                        "Valid categories: in_game, agent, local_recognition, all",
+                        "Valid categories: in_game, rio, local_recognition, all",
                         Value::String(unknown.to_string()),
                     );
                 }
@@ -677,7 +673,7 @@ async fn transcripts_handler(
         .map(|e| {
             let cat = match e.category {
                 TranscriptCategory::InGame => "in_game",
-                TranscriptCategory::Agent => "agent",
+                TranscriptCategory::Rio => "rio",
                 TranscriptCategory::LocalRecognition => "local_recognition",
             };
             TranscriptEntryResponse {
@@ -726,13 +722,13 @@ async fn briefing_handler(State(state): State<HttpServerState>) -> Json<Briefing
 async fn debug_metrics_handler(State(state): State<HttpServerState>) -> Json<Value> {
     let wm = state.world_model.read().await;
     let uptime_seconds = state.started_at.elapsed().as_secs();
-    let agent_connected = state.agent_connected.load(Ordering::SeqCst);
+    let rio_connected = state.rio_connected.load(Ordering::SeqCst);
     let stream_clients = state.stream_broadcaster.client_count();
     Json(json!({
         "uptime_seconds": uptime_seconds,
         "world_model_revision": wm.revision,
         "sources": wm.sources.keys().collect::<Vec<_>>(),
-        "agent_connected": agent_connected,
+        "rio_connected": rio_connected,
         "stream_clients": stream_clients,
     }))
 }
@@ -1047,7 +1043,7 @@ mod tests {
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: Arc::new(RwLock::new(world_model)),
             stream_broadcaster: crate::stream::StreamBroadcaster::new(),
-            agent_connected: Arc::new(AtomicBool::new(false)),
+            rio_connected: Arc::new(AtomicBool::new(false)),
             started_at: Arc::new(std::time::Instant::now()),
             token,
         };
@@ -1139,7 +1135,7 @@ mod tests {
 
     struct HealthTestHarness {
         world_model: Arc<tokio::sync::RwLock<WorldModel>>,
-        agent_connected: Arc<AtomicBool>,
+        rio_connected: Arc<AtomicBool>,
         router: axum::Router,
     }
 
@@ -1149,14 +1145,14 @@ mod tests {
 
         let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
         let world_model = Arc::new(RwLock::new(world_model));
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let rio_connected = Arc::new(AtomicBool::new(false));
 
         let state = HttpServerState {
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: world_model.clone(),
             stream_broadcaster: crate::stream::StreamBroadcaster::new(),
-            agent_connected: agent_connected.clone(),
+            rio_connected: rio_connected.clone(),
             started_at: Arc::new(std::time::Instant::now()),
             token: None,
         };
@@ -1170,7 +1166,7 @@ mod tests {
 
         HealthTestHarness {
             world_model,
-            agent_connected,
+            rio_connected,
             router,
         }
     }
@@ -1201,7 +1197,7 @@ mod tests {
         assert!(json["ready"].is_boolean());
 
         let subs = &json["subsystems"];
-        for key in &["dcsBios", "dcsLua", "vaicomState", "vaicomEvents", "agent"] {
+        for key in &["dcsBios", "dcsLua", "vaicomState", "vaicomEvents", "rio"] {
             assert!(subs[key].is_object(), "missing subsystem key: {}", key);
             assert!(
                 subs[key]["connected"].is_boolean(),
@@ -1216,7 +1212,7 @@ mod tests {
     #[tokio::test]
     async fn health_ready_true_when_agent_and_source_connected() {
         let harness = build_health_test_harness();
-        harness.agent_connected.store(true, Ordering::SeqCst);
+        harness.rio_connected.store(true, Ordering::SeqCst);
         {
             let mut wm = harness.world_model.write().await;
             wm.sources.insert(
@@ -1236,7 +1232,7 @@ mod tests {
     #[tokio::test]
     async fn health_ready_false_when_agent_disconnected() {
         let harness = build_health_test_harness();
-        // agent_connected defaults to false
+        // rio_connected defaults to false
         {
             let mut wm = harness.world_model.write().await;
             wm.sources.insert(
@@ -1256,7 +1252,7 @@ mod tests {
     #[tokio::test]
     async fn health_ready_false_when_no_sources_connected() {
         let harness = build_health_test_harness();
-        harness.agent_connected.store(true, Ordering::SeqCst);
+        harness.rio_connected.store(true, Ordering::SeqCst);
         // No sources inserted — all default to disconnected
         let json = get_health_json(harness.router).await;
         assert_eq!(json["ready"], false);

@@ -12,8 +12,8 @@ behind system actions. The pilot-facing behavior is defined in
 
 ```mermaid
 flowchart LR
-  Pilot[Voice or external caller] --> Agent[Agent service or direct ToolRequest client]
-  Agent --> Request[SYS.* ToolRequest]
+  Pilot[Voice or external caller] --> Rio[Rio or direct ToolRequest client]
+  Rio --> Request[SYS.* ToolRequest]
   Request --> Bridge[ToolBridge in kiki-runtime]
   Config[SystemConfig<br/>kill switch + cooldowns] --> Bridge
   Bridge -->|SYS.RESET_SEAT_POSITION| Seat[Windows F12 keypress path]
@@ -46,9 +46,9 @@ Implemented action paths:
 - `SYS.RESET_SEAT_POSITION` sends a hardcoded `VK_F12` press and release on Windows
 - `SYS.TOGGLE_PERF_OVERLAY` currently logs a placeholder path and returns success without desktop IPC
 
-## Agent Recognition Surface
+## Rio Recognition Surface
 
-`rio` no longer exposes system actions as a regex-owned intent table. The current agent surface is the `system_action` realtime function definition, which accepts the enum values `reset_seat` and `toggle_overlay` and maps them to `SYS.RESET_SEAT_POSITION` and `SYS.TOGGLE_PERF_OVERLAY` before sending a `ToolRequest` to Core.
+`rio` no longer exposes system actions as a regex-owned intent table. The current Rio surface is the `system_action` realtime function definition, which accepts the enum values `reset_seat` and `toggle_overlay` and maps them to `SYS.RESET_SEAT_POSITION` and `SYS.TOGGLE_PERF_OVERLAY` before sending a `ToolRequest` to Core.
 
 ## Platform Notes
 

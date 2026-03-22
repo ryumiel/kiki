@@ -23,11 +23,11 @@ vi.mock("./bind", () => ({
   resolveBindHost: () => "127.0.0.1",
 }));
 
-type AgentEnvelope =
+type RioEnvelope =
   | {
       type: "handshake";
       version: string;
-      role: "agent" | "core";
+      role: "rio" | "core";
       auth_token?: string;
     }
   | { type: "tool_request"; payload: ToolRequest }
@@ -40,21 +40,21 @@ type AgentEnvelope =
       is_final: boolean;
       trace_id?: string;
     }
-  | { type: "agent_status"; state: string }
+  | { type: "rio_status"; state: string }
   | { type: "health"; timestamp: string }
   | { type: "health_ack"; timestamp: string };
 
-const parseEnvelope = (json: string): AgentEnvelope => JSON.parse(json);
-const serializeEnvelope = (envelope: AgentEnvelope): string =>
+const parseEnvelope = (json: string): RioEnvelope => JSON.parse(json);
+const serializeEnvelope = (envelope: RioEnvelope): string =>
   JSON.stringify(envelope);
 
 describe("IPC Protocol", () => {
   describe("envelope serialization", () => {
     it("serializes handshake envelope", () => {
-      const envelope: AgentEnvelope = {
+      const envelope: RioEnvelope = {
         type: "handshake",
         version: CONTRACT_VERSION,
-        role: "agent",
+        role: "rio",
       };
 
       const json = serializeEnvelope(envelope);
@@ -62,12 +62,12 @@ describe("IPC Protocol", () => {
 
       expect(parsed.type).toBe("handshake");
       expect(parsed).toHaveProperty("version", CONTRACT_VERSION);
-      expect(parsed).toHaveProperty("role", "agent");
+      expect(parsed).toHaveProperty("role", "rio");
     });
 
     it("serializes tool_request envelope", () => {
       const traceId = randomUUID();
-      const envelope: AgentEnvelope = {
+      const envelope: RioEnvelope = {
         type: "tool_request",
         payload: {
           version: CONTRACT_VERSION,
@@ -89,7 +89,7 @@ describe("IPC Protocol", () => {
     });
 
     it("serializes tool_response envelope", () => {
-      const envelope: AgentEnvelope = {
+      const envelope: RioEnvelope = {
         type: "tool_response",
         payload: {
           version: CONTRACT_VERSION,
@@ -109,7 +109,7 @@ describe("IPC Protocol", () => {
     });
 
     it("serializes transcript envelope", () => {
-      const envelope: AgentEnvelope = {
+      const envelope: RioEnvelope = {
         type: "transcript",
         text: "Texaco, Viper 1, request refuel",
       };
@@ -124,7 +124,7 @@ describe("IPC Protocol", () => {
     });
 
     it("serializes transcript envelope with speaker and is_final", () => {
-      const envelope: AgentEnvelope = {
+      const envelope: RioEnvelope = {
         type: "transcript",
         text: "Texaco, Viper 1, request refuel",
         speaker: "pilot",
@@ -145,7 +145,7 @@ describe("IPC Protocol", () => {
     it("serializes audio_response envelope", () => {
       const traceId = randomUUID();
       const audioBase64 = "SGVsbG8gV29ybGQ=";
-      const envelope: AgentEnvelope = {
+      const envelope: RioEnvelope = {
         type: "audio_response",
         audio: audioBase64,
         sample_rate: 24000,
@@ -167,7 +167,7 @@ describe("IPC Protocol", () => {
 
     it("serializes health envelope", () => {
       const timestamp = new Date().toISOString();
-      const envelope: AgentEnvelope = {
+      const envelope: RioEnvelope = {
         type: "health",
         timestamp,
       };
@@ -182,7 +182,7 @@ describe("IPC Protocol", () => {
     });
 
     it("serializes health_ack envelope", () => {
-      const envelope: AgentEnvelope = {
+      const envelope: RioEnvelope = {
         type: "health_ack",
         timestamp: new Date().toISOString(),
       };
@@ -305,19 +305,19 @@ describe("IPC Protocol", () => {
   });
 
   describe("handshake protocol", () => {
-    it("agent sends version and role=agent", () => {
-      const agentHandshake: AgentEnvelope = {
+    it("rio sends version and role=rio", () => {
+      const rioHandshake: RioEnvelope = {
         type: "handshake",
         version: CONTRACT_VERSION,
-        role: "agent",
+        role: "rio",
       };
 
-      expect(agentHandshake.version).toBe(CONTRACT_VERSION);
-      expect(agentHandshake.role).toBe("agent");
+      expect(rioHandshake.version).toBe(CONTRACT_VERSION);
+      expect(rioHandshake.role).toBe("rio");
     });
 
     it("core responds with version and role=core", () => {
-      const coreHandshake: AgentEnvelope = {
+      const coreHandshake: RioEnvelope = {
         type: "handshake",
         version: CONTRACT_VERSION,
         role: "core",
@@ -328,10 +328,10 @@ describe("IPC Protocol", () => {
     });
 
     it("version mismatch should be detectable", () => {
-      const agentVersion: string = "0.1.0";
+      const rioVersion: string = "0.1.0";
       const coreVersion: string = "0.2.0";
 
-      expect(agentVersion !== coreVersion).toBe(true);
+      expect(rioVersion !== coreVersion).toBe(true);
     });
   });
 
@@ -352,7 +352,7 @@ describe("IPC Protocol", () => {
         timestamp,
       };
 
-      const requestEnvelope: AgentEnvelope = {
+      const requestEnvelope: RioEnvelope = {
         type: "tool_request",
         payload: request,
       };
@@ -370,7 +370,7 @@ describe("IPC Protocol", () => {
         timestamp: new Date().toISOString(),
       };
 
-      const responseEnvelope: AgentEnvelope = {
+      const responseEnvelope: RioEnvelope = {
         type: "tool_response",
         payload: response,
       };
@@ -419,7 +419,7 @@ vi.mock("ws", () => {
   return { WebSocketServer: MockWebSocketServer };
 });
 
-describe("Agent WS server startup", () => {
+describe("Rio WS server startup", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockServerState.connectionHandler = null;
@@ -428,9 +428,9 @@ describe("Agent WS server startup", () => {
   });
 
   it("starts server with loopback host and provided port", async () => {
-    const { startAgentServer } = await import("./ws");
+    const { startRioServer } = await import("./ws");
 
-    startAgentServer({ port: 7201 });
+    startRioServer({ port: 7201 });
 
     expect(mockServerState.serverOptions).toEqual({
       host: "127.0.0.1",
@@ -439,7 +439,7 @@ describe("Agent WS server startup", () => {
   });
 });
 
-describe("Agent WS handler malformed messages", () => {
+describe("Rio WS handler malformed messages", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockServerState.connectionHandler = null;
@@ -460,9 +460,9 @@ describe("Agent WS handler malformed messages", () => {
   }
 
   it("drops non-JSON messages without crashing", async () => {
-    const { startAgentServer } = await import("./ws");
+    const { startRioServer } = await import("./ws");
 
-    startAgentServer({ port: 7201 });
+    startRioServer({ port: 7201 });
 
     const { socket, messageHandlers } = createMockSocket();
     mockServerState.connectionHandler?.(socket);
@@ -481,9 +481,9 @@ describe("Agent WS handler malformed messages", () => {
   });
 
   it("drops messages with null parsed value without crashing", async () => {
-    const { startAgentServer } = await import("./ws");
+    const { startRioServer } = await import("./ws");
 
-    startAgentServer({ port: 7202 });
+    startRioServer({ port: 7202 });
 
     const { socket, messageHandlers } = createMockSocket();
     mockServerState.connectionHandler?.(socket);
@@ -493,9 +493,9 @@ describe("Agent WS handler malformed messages", () => {
   });
 
   it("drops messages without a string type field", async () => {
-    const { startAgentServer } = await import("./ws");
+    const { startRioServer } = await import("./ws");
 
-    startAgentServer({ port: 7203 });
+    startRioServer({ port: 7203 });
 
     const { socket, messageHandlers } = createMockSocket();
     mockServerState.connectionHandler?.(socket);
@@ -513,7 +513,7 @@ describe("Agent WS handler malformed messages", () => {
 
 // --- Auth token tests ---
 
-describe("Agent WS handler auth token", () => {
+describe("Rio WS handler auth token", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockServerState.connectionHandler = null;
@@ -534,9 +534,9 @@ describe("Agent WS handler auth token", () => {
   }
 
   it("rejects non-handshake message before handshake when token configured", async () => {
-    const { startAgentServer } = await import("./ws");
+    const { startRioServer } = await import("./ws");
 
-    startAgentServer({ port: 7210, token: "test-secret" });
+    startRioServer({ port: 7210, token: "test-secret" });
 
     const { socket, messageHandlers } = createMockSocket();
     mockServerState.connectionHandler?.(socket);
@@ -549,9 +549,9 @@ describe("Agent WS handler auth token", () => {
   });
 
   it("rejects handshake with wrong token", async () => {
-    const { startAgentServer } = await import("./ws");
+    const { startRioServer } = await import("./ws");
 
-    startAgentServer({ port: 7211, token: "test-secret" });
+    startRioServer({ port: 7211, token: "test-secret" });
 
     const { socket, messageHandlers } = createMockSocket();
     mockServerState.connectionHandler?.(socket);
@@ -568,9 +568,9 @@ describe("Agent WS handler auth token", () => {
   });
 
   it("accepts handshake with correct token", async () => {
-    const { startAgentServer } = await import("./ws");
+    const { startRioServer } = await import("./ws");
 
-    startAgentServer({ port: 7212, token: "test-secret" });
+    startRioServer({ port: 7212, token: "test-secret" });
 
     const { socket, messageHandlers } = createMockSocket();
     mockServerState.connectionHandler?.(socket);
@@ -600,9 +600,9 @@ describe("Agent WS handler auth token", () => {
   });
 
   it("accepts messages without token when no token configured", async () => {
-    const { startAgentServer } = await import("./ws");
+    const { startRioServer } = await import("./ws");
 
-    startAgentServer({ port: 7213 });
+    startRioServer({ port: 7213 });
 
     const { socket, messageHandlers } = createMockSocket();
     mockServerState.connectionHandler?.(socket);

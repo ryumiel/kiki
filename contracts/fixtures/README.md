@@ -4,7 +4,7 @@ This directory contains shared binary fixture files consumed by both the Rust an
 
 ## What These Fixtures Are
 
-The Rust `AgentAudioSender` sends binary WebSocket frames to the TypeScript rio service. Both sides have independent codec implementations:
+The Rust `RioAudioSender` sends binary WebSocket frames to the TypeScript rio service. Both sides have independent codec implementations:
 
 - **Rust**: `crates/kiki-dcs/src/adapters/transport/binary_audio.rs` — `encode()` / `decode()`
 - **TS**: `rio/src/transport/binary-audio.ts` — `encodeBinaryAudioFrame()` / `decodeBinaryAudioFrame()`

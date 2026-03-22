@@ -56,11 +56,11 @@ pub async fn get_app_mode() -> Result<String, DesktopCommandError> {
 #[tauri::command]
 pub async fn get_core_state(state: State<'_, AppState>) -> Result<Value, DesktopCommandError> {
     let world_model = state.world_model.read().await;
-    let agent_connected = state.agent_connected.load(Ordering::SeqCst);
+    let rio_connected = state.rio_connected.load(Ordering::SeqCst);
     let audio_snapshot = Some(state.audio_capture.health_snapshot());
     Ok(build_unified_state(
         &world_model,
-        agent_connected,
+        rio_connected,
         audio_snapshot,
     ))
 }

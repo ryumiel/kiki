@@ -5,7 +5,7 @@
 
 /**
  * Test mode determines how the test is executed
- * - "ipc": Direct IPC chain test (agent-service → Core)
+ * - "ipc": Direct IPC chain test (Rio → Core)
  * - "xai": xAI intent recognition test (voice → Grok → tool call)
  * - "regression": Regression harness test (historical transcript validation)
  */

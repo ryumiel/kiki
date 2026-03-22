@@ -12,6 +12,21 @@ members = [
     "crates/kiki-headless",
     "crates/kiki-elevated-helper",
 ]
+# elevated-helper requires Windows admin privileges (embedded manifest) and
+# cannot be tested by normal `cargo test --workspace` runs.  Exclude it from
+# default-members so `cargo test` still works; build it explicitly when needed.
+default-members = [
+    "crates/kiki-core",
+    "crates/kiki-speech",
+    "crates/kiki-dcs",
+    "crates/kiki-api",
+    "crates/kiki-runtime",
+    "crates/kiki-vr-compositor",
+    "crates/kiki-vr",
+    "crates/kiki-tools",
+    "crates/kiki-desktop",
+    "crates/kiki-headless",
+]
 resolver = "2"
 
 [workspace.dependencies]

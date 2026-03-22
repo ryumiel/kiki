@@ -65,12 +65,12 @@ export const SystemHealthView: React.FC = () => {
       detail: vaicomConnected ? "Connected" : "Disconnected",
     });
 
-    // Agent service
-    const agentConnected = coreState?.status?.agent?.connected ?? false;
+    // Rio
+    const rioConnected = coreState?.status?.rio?.connected ?? false;
     items.push({
-      label: "Agent Service",
-      ok: agentConnected,
-      detail: agentConnected ? "Connected" : "Disconnected",
+      label: "Rio",
+      ok: rioConnected,
+      detail: rioConnected ? "Connected" : "Disconnected",
     });
 
     // Audio capture

@@ -17,16 +17,16 @@ impl MixerHandle {
 impl AudioPlaybackSink for MixerHandle {
     fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         let mixer = self.mixer.lock();
-        Ok(mixer.write_samples(AudioLane::Agent, pcm16_bytes)?)
+        Ok(mixer.write_samples(AudioLane::Rio, pcm16_bytes)?)
     }
 
     fn finish(&self) {
         let mixer = self.mixer.lock();
-        mixer.finish(AudioLane::Agent);
+        mixer.finish(AudioLane::Rio);
     }
 
     fn flush(&self) {
         let mixer = self.mixer.lock();
-        mixer.flush(AudioLane::Agent);
+        mixer.flush(AudioLane::Rio);
     }
 }

@@ -1,11 +1,11 @@
 import type { Intent } from "../contracts/index";
-import type { AgentCoordinator } from "./coordinator";
+import type { RioCoordinator } from "./coordinator";
 import type { JesterIntentsData } from "./jester";
 import type { JesterHandler as JesterHandlerClass } from "./jester-handler";
 
 const mockCoordinator = {
   sendToolRequest: vi.fn(),
-} as unknown as AgentCoordinator;
+} as unknown as RioCoordinator;
 
 describe("JesterHandler", () => {
   let JesterHandler: typeof import("./jester-handler").JesterHandler;
@@ -45,7 +45,7 @@ describe("JesterHandler", () => {
   });
 
   it("executes valid intent and returns voice feedback", async () => {
-    const response: Awaited<ReturnType<AgentCoordinator["sendToolRequest"]>> = {
+    const response: Awaited<ReturnType<RioCoordinator["sendToolRequest"]>> = {
       version: "1.0.0",
       executed: true,
     };
@@ -67,7 +67,7 @@ describe("JesterHandler", () => {
   });
 
   it("handles blocked response from coordinator", async () => {
-    const response: Awaited<ReturnType<AgentCoordinator["sendToolRequest"]>> = {
+    const response: Awaited<ReturnType<RioCoordinator["sendToolRequest"]>> = {
       version: "1.0.0",
       executed: false,
       blockedReason: "CORE_UNAVAILABLE",
@@ -81,7 +81,7 @@ describe("JesterHandler", () => {
   });
 
   it("sends correct intent to coordinator", async () => {
-    const response: Awaited<ReturnType<AgentCoordinator["sendToolRequest"]>> = {
+    const response: Awaited<ReturnType<RioCoordinator["sendToolRequest"]>> = {
       version: "1.0.0",
       executed: true,
     };

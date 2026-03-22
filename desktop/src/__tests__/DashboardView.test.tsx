@@ -12,9 +12,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 vi.mock("../core/processApi", () => ({
-  startAgent: vi.fn(),
-  stopAgent: vi.fn(),
-  restartAgent: vi.fn(),
+  startRio: vi.fn(),
+  stopRio: vi.fn(),
+  restartRio: vi.fn(),
   getProcessStatus: vi.fn(),
   getAppMode: vi.fn(),
 }));

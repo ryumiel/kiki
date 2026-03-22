@@ -1,9 +1,9 @@
-# Core-Agent IPC
+# Core-Rio IPC
 
 ## Purpose
-The Core-Agent IPC connects the local runtime WebSocket server in `kiki-runtime` to the `rio`
-agent service. It carries handshake and tool-execution traffic, transcript and agent-status
-signals, optional capability snapshots and deltas, and agent-to-core audio playback frames.
+The Core-Rio IPC connects the local runtime WebSocket server in `kiki-runtime` to `rio`.
+It carries handshake and tool-execution traffic, transcript and rio-status
+signals, optional capability snapshots and deltas, and rio-to-core audio playback frames.
 High-rate world-state publication now lives on the HTTP/SSE surface at port `7201` rather than
 on the command socket itself.
 
@@ -24,31 +24,31 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 ## Message Types
 - `handshake` — version/role negotiation at connection start, plus optional `capability_stream_v1` feature negotiation.
 - `tool_request` / `tool_response` — command execution path; see request/response schemas.
-- `transcript` — Agent-to-Core transcript streaming.
-- `agent_status` — agent-side lifecycle state (`idle`, `listening`, `processing`, `responding`).
+- `transcript` — Rio-to-Core transcript streaming.
+- `rio_status` — Rio-side lifecycle state (`idle`, `listening`, `processing`, `responding`).
 - `health` / `health_ack` — liveness and status signaling.
 - `capability_request` / `capability_snapshot` / `capability_delta` — optional WS capability mirror when both sides negotiate support.
 - `overlay` — Core-originated compatibility envelope; current `rio` coordinator does not actively consume it.
 - `audio_response` — legacy JSON/base64 audio envelope still accepted by Core.
-- `audio_data` — live Agent-to-Core binary audio frame type (`msg_type = 0x01`).
+- `audio_data` — live Rio-to-Core binary audio frame type (`msg_type = 0x01`).
 
 Examples in this document are illustrative and non-authoritative; schema files in `contracts/` define canonical fields.
 
 ## Sequences
 
 ### Handshake Sequence
-1. Core and Agent exchange `handshake` envelopes.
+1. Core and Rio exchange `handshake` envelopes.
 2. Both sides validate supported version and role.
-3. `capability_stream_v1` is negotiated during the handshake. Capability snapshots only flow when both peers advertise support, `CORE_ENABLE_CAPABILITY_STREAM` enables runtime emission, and the `rio` side has `AGENT_ENABLE_CAPABILITY_STREAM` enabled.
+3. `capability_stream_v1` is negotiated during the handshake. Capability snapshots only flow when both peers advertise support, `CORE_ENABLE_CAPABILITY_STREAM` enables runtime emission, and the `rio` side has `RIO_ENABLE_CAPABILITY_STREAM` enabled.
 4. On mismatch, connection is rejected.
 
 ### Tool Execution
-1. Agent Service sends a `tool_request` with a unique `traceId`.
+1. Rio sends a `tool_request` with a unique `traceId`.
 2. Core processes the request (e.g., interacting with DCS-BIOS).
 3. Core returns a `tool_response` with the matching `traceId`.
 
 **Bypass & Contexts:**
-- `contextId: "xai-voice"`: Current `rio` coordinator path for live agent-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
+- `contextId: "xai-voice"`: Current `rio` coordinator path for live Rio-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
 - `contextId: "voice"`: Legacy or test-server path still used by simpler `rio` transport examples and tests.
 - `contextId: "cli"`: Bypass path used by the Core CLI; skips most gating checks for debugging.
 
@@ -57,7 +57,7 @@ If execution fails due to gating, the `tool_response` will include a `blockedRea
 
 **Example:**
 ```json
-// Tool Request (Agent -> Core)
+// Tool Request (Rio -> Core)
 {
   "type": "tool_request",
   "payload": {
@@ -73,7 +73,7 @@ If execution fails due to gating, the `tool_response` will include a `blockedRea
   }
 }
 
-// Tool Response (Core -> Agent)
+// Tool Response (Core -> Rio)
 {
   "type": "tool_response",
   "payload": {
@@ -88,7 +88,7 @@ If execution fails due to gating, the `tool_response` will include a `blockedRea
 ### Overlay Envelope
 The Rust runtime can broadcast `overlay` envelopes on this socket, but the current `rio`
 coordinator path does not actively consume them. Desktop and VR overlays are driven locally,
-outside the agent WebSocket loop.
+outside the Rio WebSocket loop.
 
 **Example:**
 ```json
@@ -106,7 +106,7 @@ outside the agent WebSocket loop.
 ```
 
 ### Transcript Streaming
-The Agent Service sends `transcript` messages to relay voice transcription.
+Rio sends `transcript` messages to relay voice transcription.
 For canonical shape and downstream query payloads, use [transcripts-response.schema.json](../../contracts/transcripts-response.schema.json).
 
 **Example (delta):**
@@ -120,7 +120,7 @@ For canonical shape and downstream query payloads, use [transcripts-response.sch
 ```
 
 > **Note:** The Core stores received transcripts in a `TranscriptBuffer` (ring buffer, capacity 500).
-> Both Agent-originated transcripts and in-game radio messages (via VAICOM events)
+> Both Rio-originated transcripts and in-game radio messages (via VAICOM events)
 > are stored and queryable via `GET /v1/transcripts`. See [transcripts-response.schema.json](../../contracts/transcripts-response.schema.json).
 
 **Example (final done — text may be omitted):**
@@ -135,14 +135,14 @@ For canonical shape and downstream query payloads, use [transcripts-response.sch
 ### Audio Response Streaming
 The live `rio` path sends synthesized voice audio to the Core using **binary WebSocket frames**
 (`Message::Binary`). The Core also still accepts the legacy JSON `audio_response` envelope with a
-base64 payload for compatibility, but the current agent coordinator emits binary frames.
+base64 payload for compatibility, but the current Rio coordinator emits binary frames.
 
 #### Binary Frame Notes (non-authoritative)
 
 Audio frames use a fixed header followed by PCM16 payload. Implementation details are maintained in code and may evolve independently from prose docs:
 - Core binary receiver path: `crates/kiki-runtime/src/runtime/ws_connection.rs`
 - Core legacy JSON compatibility path: `crates/kiki-runtime/src/runtime/ws_inbound.rs`
-- Agent sender path: `rio/src/agent/coordinator.ts`
+- Rio sender path: `rio/src/coordinator/coordinator.ts`
 
 Quick reference (non-authoritative):
 
@@ -203,7 +203,7 @@ Clients can update their subscribed DCS-BIOS control IDs without reconnecting th
 When `capability_stream_v1` is enabled on both peers, the command socket also carries a lightweight
 mirror of current callability state.
 
-In the current `rio` implementation, `AgentCoordinator` keeps a local capability mirror,
+In the current `rio` implementation, `RioCoordinator` keeps a local capability mirror,
 requests a fresh snapshot on session start, and asks for resync if snapshot/delta sequence
 numbers become invalid.
 
@@ -268,7 +268,7 @@ Requests without a valid token receive HTTP 401:
 ### WebSocket Authentication (Ports 7200, 7210)
 
 The `auth_token` field is an additive optional field on the existing
-`AgentEnvelope::Handshake` message. Clients include it; servers validate it.
+`RioEnvelope::Handshake` message. Clients include it; servers validate it.
 The server's outbound handshake does not include `auth_token` (client-to-server
 only).
 
@@ -282,7 +282,7 @@ only).
 }
 ```
 
-Invalid or missing tokens cause connection termination (rio Agent WS closes with code `1008`; Rust Core WS drops the connection).
+Invalid or missing tokens cause connection termination (rio WS closes with code `1008`; Rust Core WS drops the connection).
 
 ### Audio WebSocket Authentication (Port 8080)
 
@@ -298,7 +298,7 @@ Connections without a valid token are closed with code `1008`.
 
 - **Port**: The Rust Core listens on the canonical WebSocket port `7200`.
 - **Trace Correlation**: All request-response pairs MUST share the same `traceId`.
-- **Reconnect Behavior**: The Agent Service should implement exponential backoff if the connection to the Core is dropped.
+- **Reconnect Behavior**: Rio should implement exponential backoff if the connection to the Core is dropped.
 - **Port Conflicts**: If port `7200` is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.
 
 For field-level validation, always defer to schemas in [contracts/](../../contracts/).

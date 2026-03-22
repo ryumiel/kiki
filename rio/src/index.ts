@@ -5,9 +5,9 @@ const appPaths = resolveAppPaths();
 ensureDirs(appPaths);
 loadApiKeyFromEnvFile(appPaths);
 
-import { AgentCoordinator } from "./agent/coordinator";
-import { JesterHandler } from "./agent/jester-handler";
 import type { BlockedReason, Intent } from "./contracts/index";
+import { RioCoordinator } from "./coordinator/coordinator";
+import { JesterHandler } from "./coordinator/jester-handler";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 import { LiveKitClient } from "./livekit/client";
 import { loadLiveKitConfig, loadXaiConfig } from "./livekit/config";
@@ -15,7 +15,7 @@ import { XaiRealtimeClient } from "./livekit/xai-realtime";
 import { createLogger } from "./logging";
 import { getSessionContext, startAudioServer } from "./transport/audio-ws";
 import { loadIpcToken } from "./transport/token";
-import { startAgentServer } from "./transport/ws";
+import { startRioServer } from "./transport/ws";
 
 const log = createLogger("rio:index");
 
@@ -73,7 +73,7 @@ function getBlockedReasonMessage(
     case "FREQ_MISMATCH":
       return "No radio is tuned to that recipient's frequency.";
 
-    // Agent-internal reasons (from coordinator.ts)
+    // Rio-internal reasons (from coordinator.ts)
     case "CORE_UNAVAILABLE":
       return "Core is not connected. Please check the connection.";
     case "TIMEOUT":
@@ -84,14 +84,14 @@ function getBlockedReasonMessage(
   }
 }
 
-const port = Number(process.env.AGENT_WS_PORT ?? "7210");
+const port = Number(process.env.RIO_WS_PORT ?? "7210");
 const audioPort = Number(process.env.AUDIO_WS_PORT ?? "8080");
 const coreUrl = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
 const coreHttpUrl = process.env.CORE_HTTP_URL ?? "http://127.0.0.1:7201";
 
 const ipcToken = loadIpcToken();
 
-const coordinator = new AgentCoordinator(coreUrl, { token: ipcToken });
+const coordinator = new RioCoordinator(coreUrl, { token: ipcToken });
 const jesterHandler = new JesterHandler(coordinator);
 
 const stateClient = new CoreStateClient(coreHttpUrl, { token: ipcToken });
@@ -120,7 +120,7 @@ if (xaiConfig) {
   });
 
   client.onAudio((audioBase64) => {
-    setAgentState("responding");
+    setRioState("responding");
     coordinator.sendAudioResponse(audioBase64, 24000, false);
   });
 
@@ -129,7 +129,7 @@ if (xaiConfig) {
   });
 
   client.onResponseText((text, isFinal) => {
-    setAgentState("responding");
+    setRioState("responding");
     coordinator.sendTranscript(text || "", "kiki", isFinal);
   });
 
@@ -137,7 +137,7 @@ if (xaiConfig) {
     const session = getSessionContext();
     const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
     log.info({ deltaMs: delta }, "Response complete");
-    setAgentState("idle");
+    setRioState("idle");
   });
 
   client.onFunctionCall(async (name, args, _callId) => {
@@ -243,7 +243,7 @@ if (xaiConfig) {
     })
     .then(() => {
       log.info({ status: client.getStatus() }, "xAI Realtime connected");
-      setAgentState("idle");
+      setRioState("idle");
     })
     .catch((error) => {
       log.warn({ err: error }, "Connection failed");
@@ -275,19 +275,19 @@ if (liveKitConfig) {
   log.info("LiveKit config not set; skipping connection.");
 }
 
-startAgentServer({ port, token: ipcToken });
+startRioServer({ port, token: ipcToken });
 
 let pttActive = false;
 let audioSentSinceCommit = false;
 let fallbackInProgress = false; // true when a fallback session owns pttActive
-let agentState: "idle" | "listening" | "processing" | "responding" = "idle";
+let rioState: "idle" | "listening" | "processing" | "responding" = "idle";
 let audioChunkCount = 0;
 let audioTotalBytes = 0;
 
-function setAgentState(newState: typeof agentState): void {
-  if (agentState !== newState) {
-    agentState = newState;
-    coordinator.sendAgentStatus(newState);
+function setRioState(newState: typeof rioState): void {
+  if (rioState !== newState) {
+    rioState = newState;
+    coordinator.sendRioStatus(newState);
   }
 }
 
@@ -349,7 +349,7 @@ startAudioServer({
         pttActive = false;
         fallbackInProgress = false;
         audioSentSinceCommit = false;
-        setAgentState("idle");
+        setRioState("idle");
       }
       log.warn(
         { sid, state: xaiClient.getStatus().state },
@@ -389,7 +389,7 @@ startAudioServer({
         ? Date.now() - session.pttStartMs
         : null;
       log.info({ sid, deltaMs: firstDelta }, "First audio");
-      setAgentState("listening");
+      setRioState("listening");
     }
 
     if (base64Audio) {
@@ -413,13 +413,13 @@ startAudioServer({
       pttActive = false;
       fallbackInProgress = false;
       if (!audioSentSinceCommit) {
-        setAgentState("idle");
+        setRioState("idle");
         return;
       }
 
       xaiClient.commitAndRespond();
       audioSentSinceCommit = false;
-      setAgentState("processing");
+      setRioState("processing");
     }
   },
 });

@@ -40,7 +40,7 @@ vi.mock("../core/pttApi", () => ({
 
 vi.mock("../core/processApi", () => ({
   getAppMode: vi.fn().mockResolvedValue("normal"),
-  restartAgent: vi.fn().mockResolvedValue(undefined),
+  restartRio: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../core/audioApi", () => ({
@@ -90,7 +90,7 @@ beforeEach(() => {
       startMs: null,
     },
     partialText: "",
-    agentStatus: "idle",
+    rioStatus: "idle",
   });
   useUiStore.setState({
     devPttOverrides: { TX1: false, TX2: false, TX3: false, TX4: false },

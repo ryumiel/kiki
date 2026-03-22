@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
-
-import { recognizeIntent } from "../agent/intent";
 import {
   CONTRACT_VERSION,
   type ToolRequest,
   type ToolResponse,
 } from "../contracts/index";
+import { recognizeIntent } from "../coordinator/intent";
 import { createLogger } from "../logging";
 import { createToolSchemaValidator } from "../validation/tool-schema";
 import { resolveBindHost } from "./bind";
@@ -14,11 +13,11 @@ import { verifyToken } from "./token";
 
 const log = createLogger("rio:transport-ws");
 
-export type AgentEnvelope =
+export type RioEnvelope =
   | {
       type: "handshake";
       version: string;
-      role: "agent" | "core";
+      role: "rio" | "core";
       capability_stream_v1?: boolean;
       auth_token?: string;
     }
@@ -48,45 +47,45 @@ export type AgentEnvelope =
     }
   | { type: "capability_request"; reason: string };
 
-export type AgentServerOptions = {
+export type RioServerOptions = {
   port: number;
   token?: string | null;
 };
 
 const isHandshake = (
-  message: AgentEnvelope,
-): message is AgentEnvelope & { type: "handshake" } =>
+  message: RioEnvelope,
+): message is RioEnvelope & { type: "handshake" } =>
   message.type === "handshake";
 
 const isToolRequest = (
-  message: AgentEnvelope,
-): message is AgentEnvelope & { type: "tool_request" } =>
+  message: RioEnvelope,
+): message is RioEnvelope & { type: "tool_request" } =>
   message.type === "tool_request";
 
 const isTranscript = (
-  message: AgentEnvelope,
-): message is AgentEnvelope & { type: "transcript" } =>
+  message: RioEnvelope,
+): message is RioEnvelope & { type: "transcript" } =>
   message.type === "transcript";
 
 const isHealth = (
-  message: AgentEnvelope,
-): message is AgentEnvelope & { type: "health" } => message.type === "health";
+  message: RioEnvelope,
+): message is RioEnvelope & { type: "health" } => message.type === "health";
 
 const isToolResponse = (
-  message: AgentEnvelope,
-): message is AgentEnvelope & { type: "tool_response" } =>
+  message: RioEnvelope,
+): message is RioEnvelope & { type: "tool_response" } =>
   message.type === "tool_response";
 
-export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
+export const startRioServer = ({ port, token }: RioServerOptions): void => {
   const host = resolveBindHost();
   const server = new WebSocketServer({ host, port });
   const validator = createToolSchemaValidator();
 
   server.on("connection", (socket) => {
-    const handshake: AgentEnvelope = {
+    const handshake: RioEnvelope = {
       type: "handshake",
       version: CONTRACT_VERSION,
-      role: "agent",
+      role: "rio",
     };
 
     socket.send(JSON.stringify(handshake));
@@ -108,7 +107,7 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
       ) {
         return;
       }
-      const payload = parsed as AgentEnvelope;
+      const payload = parsed as RioEnvelope;
 
       if (token && !handshakeComplete && !isHandshake(payload)) {
         log.warn("IPC auth failed: message received before handshake");
@@ -170,7 +169,7 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
             JSON.stringify({
               type: "tool_request",
               payload: request,
-            } satisfies AgentEnvelope),
+            } satisfies RioEnvelope),
           );
         }
 
@@ -178,7 +177,7 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
       }
 
       if (isHealth(payload)) {
-        const response: AgentEnvelope = {
+        const response: RioEnvelope = {
           type: "health_ack",
           timestamp: new Date().toISOString(),
         };
@@ -216,7 +215,7 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
           JSON.stringify({
             type: "tool_response",
             payload: response,
-          } satisfies AgentEnvelope),
+          } satisfies RioEnvelope),
         );
         return;
       }
@@ -239,5 +238,5 @@ export const startAgentServer = ({ port, token }: AgentServerOptions): void => {
     });
   });
 
-  log.info({ host, port }, "Agent WS server listening");
+  log.info({ host, port }, "Rio WS server listening");
 };

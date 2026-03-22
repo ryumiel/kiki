@@ -174,7 +174,7 @@ pub fn set_lane_volume(
     volume: f32,
 ) -> Result<(), DesktopCommandError> {
     let audio_lane = match lane.as_str() {
-        "agent" => AudioLane::Agent,
+        "rio" => AudioLane::Rio,
         "sfx" => AudioLane::Sfx,
         "system" => AudioLane::System,
         _ => {
@@ -190,7 +190,7 @@ pub fn set_lane_volume(
     if let Err(e) = (|| -> Result<(), DesktopCommandError> {
         let mut settings = crate::settings::get_settings()?;
         match audio_lane {
-            AudioLane::Agent => settings.audio.agent_volume = volume,
+            AudioLane::Rio => settings.audio.rio_volume = volume,
             AudioLane::Sfx => settings.audio.sfx_volume = volume,
             AudioLane::System => settings.audio.system_volume = volume,
         }

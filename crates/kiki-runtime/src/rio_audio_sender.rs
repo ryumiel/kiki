@@ -1,7 +1,7 @@
-//! Agent Service fallback channel for speech recognition.
+//! Rio fallback channel for speech recognition.
 //!
 //! When Vosk local recognition fails or is unavailable, this module sends
-//! buffered audio to the Agent Service (port 8080) for cloud-based recognition
+//! buffered audio to Rio (port 8080) for cloud-based recognition
 //! via xAI Grok. The result comes back asynchronously as a `tool_request`
 //! on the Core's WebSocket port (7200).
 //!
@@ -18,40 +18,40 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::RuntimeError;
 
-/// Default Agent Service WebSocket URL for audio fallback.
-pub const DEFAULT_AGENT_URL: &str = "ws://127.0.0.1:8080";
+/// Default Rio WebSocket URL for audio fallback.
+pub const DEFAULT_RIO_URL: &str = "ws://127.0.0.1:8080";
 
-/// Fire-and-forget sender that forwards audio to the Agent Service
+/// Fire-and-forget sender that forwards audio to Rio
 /// when local Vosk recognition fails or is unavailable.
 ///
 /// Connection is lazy — no WebSocket connection is established until
 /// `send_audio_for_recognition` is called.
-pub struct AgentAudioSender {
-    agent_url: String,
+pub struct RioAudioSender {
+    rio_url: String,
     token: Option<Arc<str>>,
 }
 
-impl AgentAudioSender {
-    /// Create a new fallback sender targeting the given Agent Service URL.
+impl RioAudioSender {
+    /// Create a new fallback sender targeting the given Rio URL.
     ///
     /// No connection is established at construction time.
-    pub fn new(agent_url: String, token: Option<Arc<str>>) -> Self {
-        log::debug!("[AgentAudio] Created sender targeting {agent_url}");
-        Self { agent_url, token }
+    pub fn new(rio_url: String, token: Option<Arc<str>>) -> Self {
+        log::debug!("[RioAudio] Created sender targeting {rio_url}");
+        Self { rio_url, token }
     }
 
-    /// Create a fallback sender using the default Agent Service URL with no auth token.
+    /// Create a fallback sender using the default Rio URL with no auth token.
     pub fn default_url() -> Self {
-        Self::new(DEFAULT_AGENT_URL.to_string(), None)
+        Self::new(DEFAULT_RIO_URL.to_string(), None)
     }
 
-    /// Send buffered 24 kHz PCM16 audio to the Agent Service for recognition.
+    /// Send buffered 24 kHz PCM16 audio to Rio for recognition.
     ///
     /// This is fire-and-forget: a tokio task is spawned to handle the connection
     /// and transmission. The caller is never blocked. If the connection or send
     /// fails, the error is logged but `Ok(())` is returned.
     ///
-    /// The Agent Service will process the audio and send the recognition result
+    /// Rio will process the audio and send the recognition result
     /// back via a `tool_request` on the Core's WebSocket port (7200).
     pub fn send_audio_for_recognition(
         &self,
@@ -61,8 +61,8 @@ impl AgentAudioSender {
         let connect_url = match &self.token {
             Some(token) => {
                 // Percent-encode non-unreserved characters (RFC 3986 §2.3).
-                // Assumes agent_url has no existing query string (true for
-                // DEFAULT_AGENT_URL; callers with custom URLs should verify).
+                // Assumes rio_url has no existing query string (true for
+                // DEFAULT_RIO_URL; callers with custom URLs should verify).
                 let mut encoded = String::new();
                 for b in token.as_ref().bytes() {
                     if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'~'
@@ -72,15 +72,15 @@ impl AgentAudioSender {
                         encoded.push_str(&format!("%{:02X}", b));
                     }
                 }
-                format!("{}?token={}", self.agent_url, encoded)
+                format!("{}?token={}", self.rio_url, encoded)
             }
-            None => self.agent_url.clone(),
+            None => self.rio_url.clone(),
         };
-        let base_url = self.agent_url.clone();
+        let base_url = self.rio_url.clone();
         let sample_count = audio_24k.len();
 
         log::info!(
-            "[AgentAudio] Queuing audio for Agent Service: {} samples, {}",
+            "[RioAudio] Queuing audio for Rio: {} samples, {}",
             sample_count,
             context
         );
@@ -89,10 +89,7 @@ impl AgentAudioSender {
 
         handle.spawn(async move {
             if let Err(e) = send_audio_task(&connect_url, &base_url, audio_24k, &context).await {
-                log::warn!(
-                    "[AgentAudio] Failed to send audio to Agent Service: {e} ({})",
-                    context
-                );
+                log::warn!("[RioAudio] Failed to send audio to Rio: {e} ({})", context);
             }
         });
 
@@ -122,18 +119,18 @@ async fn send_audio_task(
         connect_async(connect_url),
     )
     .await
-    .map_err(|_| RuntimeError::AgentAudio(format!("connection timeout after 5s to {base_url}")))?;
+    .map_err(|_| RuntimeError::RioAudio(format!("connection timeout after 5s to {base_url}")))?;
 
     let (ws_stream, _) = connect_result
-        .map_err(|error| RuntimeError::AgentAudio(format!("WebSocket connect failed: {error}")))?;
+        .map_err(|error| RuntimeError::RioAudio(format!("WebSocket connect failed: {error}")))?;
     let (mut sink, _read) = ws_stream.split();
 
     let metadata = build_metadata_json(context);
     sink.send(Message::Text(metadata))
         .await
-        .map_err(|error| RuntimeError::AgentAudio(format!("failed to send metadata: {error}")))?;
+        .map_err(|error| RuntimeError::RioAudio(format!("failed to send metadata: {error}")))?;
 
-    // Frame 1: audio data with is_final=false — triggers setup (updateChannelContext) on agent side
+    // Frame 1: audio data with is_final=false — triggers setup (updateChannelContext) on rio side
     let payload = pcm16_to_bytes(&audio_24k);
     let data_frame = BinaryAudioFrame {
         msg_type: MSG_TYPE_AUDIO_CAPTURE,
@@ -144,10 +141,10 @@ async fn send_audio_task(
     sink.send(Message::Binary(encode(&data_frame)))
         .await
         .map_err(|error| {
-            RuntimeError::AgentAudio(format!("failed to send audio data frame: {error}"))
+            RuntimeError::RioAudio(format!("failed to send audio data frame: {error}"))
         })?;
 
-    // Frame 2: empty sentinel with is_final=true — triggers teardown (commitAndRespond) on agent side
+    // Frame 2: empty sentinel with is_final=true — triggers teardown (commitAndRespond) on rio side
     let sentinel_frame = BinaryAudioFrame {
         msg_type: MSG_TYPE_AUDIO_CAPTURE,
         sample_rate: 24000,
@@ -157,13 +154,13 @@ async fn send_audio_task(
     sink.send(Message::Binary(encode(&sentinel_frame)))
         .await
         .map_err(|error| {
-            RuntimeError::AgentAudio(format!("failed to send sentinel frame: {error}"))
+            RuntimeError::RioAudio(format!("failed to send sentinel frame: {error}"))
         })?;
 
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sink.close()).await;
 
     log::info!(
-        "[AgentAudio] Audio sent successfully: {} samples to {} ({})",
+        "[RioAudio] Audio sent successfully: {} samples to {} ({})",
         audio_24k.len(),
         base_url,
         context
@@ -182,14 +179,14 @@ mod tests {
 
     #[test]
     fn test_new_does_not_connect() {
-        let sender = AgentAudioSender::new("ws://127.0.0.1:9999".to_string(), None);
-        assert_eq!(sender.agent_url, "ws://127.0.0.1:9999");
+        let sender = RioAudioSender::new("ws://127.0.0.1:9999".to_string(), None);
+        assert_eq!(sender.rio_url, "ws://127.0.0.1:9999");
     }
 
     #[test]
     fn test_default_url() {
-        let sender = AgentAudioSender::default_url();
-        assert_eq!(sender.agent_url, DEFAULT_AGENT_URL);
+        let sender = RioAudioSender::default_url();
+        assert_eq!(sender.rio_url, DEFAULT_RIO_URL);
     }
 
     #[test]
@@ -239,7 +236,7 @@ mod tests {
 
     #[test]
     fn test_send_audio_without_runtime_returns_error() {
-        let sender = AgentAudioSender::new("ws://127.0.0.1:1".to_string(), None);
+        let sender = RioAudioSender::new("ws://127.0.0.1:1".to_string(), None);
         let ctx = FallbackContext {
             session_id: "no-runtime".to_string(),
             recipient_class: RecipientClass::ATC,
@@ -251,7 +248,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_audio_empty_does_not_panic() {
-        let sender = AgentAudioSender::new("ws://127.0.0.1:1".to_string(), None);
+        let sender = RioAudioSender::new("ws://127.0.0.1:1".to_string(), None);
         let ctx = FallbackContext {
             session_id: "test".to_string(),
             recipient_class: RecipientClass::ATC,
@@ -265,7 +262,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_audio_with_samples_does_not_panic() {
-        let sender = AgentAudioSender::new("ws://127.0.0.1:1".to_string(), None);
+        let sender = RioAudioSender::new("ws://127.0.0.1:1".to_string(), None);
         let ctx = FallbackContext {
             session_id: "test-with-audio".to_string(),
             recipient_class: RecipientClass::Carrier,
@@ -279,8 +276,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fallback_integration_agent_fallback_sender_constructs_without_connecting() {
-        let sender = AgentAudioSender::new("ws://127.0.0.1:19999".to_string(), None);
+    async fn fallback_integration_rio_fallback_sender_constructs_without_connecting() {
+        let sender = RioAudioSender::new("ws://127.0.0.1:19999".to_string(), None);
         let context = FallbackContext {
             session_id: "no-server".to_string(),
             recipient_class: RecipientClass::ATC,
@@ -296,7 +293,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fallback_integration_agent_fallback_sender_sends_audio_to_mock_ws() {
+    async fn fallback_integration_rio_fallback_sender_sends_audio_to_mock_ws() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener should bind");
@@ -332,7 +329,7 @@ mod tests {
             (metadata, data_frame, sentinel_frame)
         });
 
-        let sender = AgentAudioSender::new(format!("ws://{addr}"), None);
+        let sender = RioAudioSender::new(format!("ws://{addr}"), None);
         let samples = vec![123i16, -456, 789, -1024];
         let expected_payload = pcm16_to_bytes(&samples);
         let context = FallbackContext {

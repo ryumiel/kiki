@@ -11,7 +11,7 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - React frontend lives under `desktop/src/`.
 - Tauri backend commands and desktop integration live under `crates/kiki-desktop/src/`.
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
-- Desktop-to-agent audio transport is documented in [docs/ipc/desktop-agent-audio.md](../docs/ipc/desktop-agent-audio.md).
+- Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
 ## Current UI Model
 
@@ -32,7 +32,7 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Setup, run modes, verification, and troubleshooting: [docs/getting-started.md](../docs/getting-started.md)
 - Desktop backend command surface and subsystems: [crates/kiki-desktop/src/README.md](../crates/kiki-desktop/src/README.md)
 - Shared runtime services, supervision, and PTT runtime: [crates/kiki-runtime/README.md](../crates/kiki-runtime/README.md)
-- Audio bridge behavior and failure modes: [docs/ipc/desktop-agent-audio.md](../docs/ipc/desktop-agent-audio.md)
+- Audio bridge behavior and failure modes: [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md)
 - UI feedback surfaces and signal ownership: [docs/arch/ui-observability.md](../docs/arch/ui-observability.md)
 - VAICOM adapter and DCS integration: [crates/kiki-dcs/src/vaicom/README.md](../crates/kiki-dcs/src/vaicom/README.md)
 
@@ -66,5 +66,5 @@ Notes:
 ## Troubleshooting
 
 - Bring-up issues, mode selection, and port/process conflicts: [docs/getting-started.md](../docs/getting-started.md#troubleshooting)
-- Audio bridge failure modes: [docs/ipc/desktop-agent-audio.md](../docs/ipc/desktop-agent-audio.md#failure-modes)
+- Audio bridge failure modes: [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md#failure-modes)
 - VR shared-memory transport: [docs/ipc/vr-overlay-shmem.md](../docs/ipc/vr-overlay-shmem.md)

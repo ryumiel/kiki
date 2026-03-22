@@ -114,5 +114,5 @@ Initial priorities include:
 - [persona-boundaries.md](persona-boundaries.md) for persona constraints
 - [../arch/overview.md](../arch/overview.md) for current system architecture and lane ownership
 - [comms-intents.md](comms-intents.md) for comm intent and checklist specs
-- [../ipc/core-agent.md](../ipc/core-agent.md) for Core and Agent interaction sequences
+- [../ipc/core-rio.md](../ipc/core-rio.md) for Core and Rio interaction sequences
 - [../../contracts/tool-request.schema.json](../../contracts/tool-request.schema.json) for tool request contracts

@@ -37,18 +37,18 @@ pub fn stop_core(state: State<AppState>) -> Result<(), DesktopCommandError> {
 }
 
 #[tauri::command]
-pub fn start_agent(state: State<AppState>) -> Result<(), DesktopCommandError> {
-    Ok(state.process_manager.start_agent()?)
+pub fn start_rio(state: State<AppState>) -> Result<(), DesktopCommandError> {
+    Ok(state.process_manager.start_rio()?)
 }
 
 #[tauri::command]
-pub fn stop_agent(state: State<AppState>) -> Result<(), DesktopCommandError> {
-    Ok(state.process_manager.stop_agent()?)
+pub fn stop_rio(state: State<AppState>) -> Result<(), DesktopCommandError> {
+    Ok(state.process_manager.stop_rio()?)
 }
 
 #[tauri::command]
-pub async fn restart_agent(state: State<'_, AppState>) -> Result<(), DesktopCommandError> {
-    Ok(state.process_manager.restart_agent().await?)
+pub async fn restart_rio(state: State<'_, AppState>) -> Result<(), DesktopCommandError> {
+    Ok(state.process_manager.restart_rio().await?)
 }
 
 #[tauri::command]

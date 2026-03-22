@@ -176,7 +176,7 @@ test.describe("Kiki Launcher - Audio & PTT", () => {
       return slider;
     };
 
-    await checkSlider("Agent Voice");
+    await checkSlider("Rio Voice");
     await checkSlider("SFX");
     await checkSlider("System");
   });

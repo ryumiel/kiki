@@ -1,10 +1,10 @@
-# Agent Service Architecture
+# Rio Architecture
 
 ## Data Flow
 1. **Pilot Voice**: Captured from the desktop/runtime audio path and streamed to the current
    xAI Grok Realtime client.
 2. **Transcript/Tool Call**: xAI returns a transcript or a function call representing an intent.
-3. **Intent Handling**: The `AgentCoordinator` maps the intent to a structured `tool_request`.
+3. **Intent Handling**: The `RioCoordinator` maps the intent to a structured `tool_request`.
 4. **IPC Dispatch**: The request is wrapped in an envelope and sent to the Core over WebSocket.
 5. **Feedback Loop**: `tool_response` messages from the Core update the agent state and/or trigger TTS feedback.
 
@@ -21,7 +21,7 @@
 - **Envelope Pattern**: All IPC messages must follow the `{ type, payload }` structure.
 
 ## Failure Modes & Observability
-- **CORE_UNAVAILABLE**: Handled by `AgentCoordinator` with exponential backoff reconnection.
+- **CORE_UNAVAILABLE**: Handled by `RioCoordinator` with exponential backoff reconnection.
 - **TIMEOUT**: Requests pending for >10s are automatically failed with a `TIMEOUT` reason.
 - **LOW_CONFIDENCE**: Intents below the execution threshold are blocked and surfaced via the overlay.
 - **Contract Mismatch**: Version checks during handshake prevent incompatible IPC communication.

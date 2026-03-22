@@ -3,12 +3,12 @@
 > **Status:** Living document reflecting current implementation state.
 > **Last Updated:** March 8, 2026 (AFDS architecture promotion pass)
 
-This document defines the stable runtime-side data plane that reconciles DCS-BIOS, VAICOM, and the optional DCS Lua export into one world model and exposes that state to local runtime consumers and the Agent Service. [ADR-008](../adr/adr-008-dcs-source-selection.md) owns the durable source-selection policy; this document owns the system shape, invariants, and publication surfaces that implement that policy.
+This document defines the stable runtime-side data plane that reconciles DCS-BIOS, VAICOM, and the optional DCS Lua export into one world model and exposes that state to local runtime consumers and Rio. [ADR-008](../adr/adr-008-dcs-source-selection.md) owns the durable source-selection policy; this document owns the system shape, invariants, and publication surfaces that implement that policy.
 
 ## Boundary
 
 - Core owns source reconciliation, unit normalization, freshness/staleness, recipient identity, and derived gating fields.
-- Agent Service consumes Core-produced state through contracts and does not recreate DCS-specific semantics. See [agent-service-boundary.md](agent-service-boundary.md).
+- Rio consumes Core-produced state through contracts and does not recreate DCS-specific semantics. See [rio-boundary.md](rio-boundary.md).
 - `docs/arch/` owns the current cross-module data-plane architecture. External-system integration notes are indexed from [../knowledge/README.md](../knowledge/README.md).
 
 ## Sources and Responsibilities
@@ -49,7 +49,7 @@ Freshness is explicit. Each source tracks whether it is connected, when it was l
 
 - Contract: [../../contracts/stream-frame.schema.json](../../contracts/stream-frame.schema.json)
 - Frame lanes: `telemetry`, `state`, `event`, `status`
-- Used by the Agent Service to maintain an authoritative local cache without re-deriving DCS semantics
+- Used by Rio to maintain an authoritative local cache without re-deriving DCS semantics
 
 ### Subscription Surface
 
@@ -62,7 +62,7 @@ The stream registration path and the explicit update path are both implemented.
 
 State publication is separate from command execution.
 
-- WebSocket `7200` remains the command and response channel described in [../ipc/core-agent.md](../ipc/core-agent.md)
+- WebSocket `7200` remains the command and response channel described in [../ipc/core-rio.md](../ipc/core-rio.md)
 - `POST /v1/command` remains the HTTP execution surface
 - The data plane defines state and event publication, not an alternate command protocol
 
@@ -79,12 +79,12 @@ The state stream is reconnect-safe and bounded.
 
 - Core is the only layer allowed to normalize frequency units, deduplicate recipients, and reconcile overlapping sources
 - Source-specific adapters may project raw data into the world model, but they do not redefine external contracts on their own
-- Agent-facing reasoning uses Core-produced state rather than duplicating DCS-BIOS or VAICOM parsing in TypeScript
+- Rio-facing reasoning uses Core-produced state rather than duplicating DCS-BIOS or VAICOM parsing in TypeScript
 
 ## Related Docs
 
 - [overview.md](overview.md) — system topology and runtime shape
-- [agent-service-boundary.md](agent-service-boundary.md) — Core vs Agent contract rules
+- [rio-boundary.md](rio-boundary.md) — Core vs Rio contract rules
 - [../adr/adr-008-dcs-source-selection.md](../adr/adr-008-dcs-source-selection.md) — durable source-selection rationale
 - [../knowledge/README.md](../knowledge/README.md) — external-system integration notes
 - [dcs-data-source-implementation.md](dcs-data-source-implementation.md) — implementation-specific merge and rollout notes

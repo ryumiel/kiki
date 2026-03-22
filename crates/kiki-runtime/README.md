@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`kiki-runtime` owns the reusable runtime services shared by the desktop launcher and the headless binary. It contains `CoreRuntime`, audio capture and mixing, PTT handling, speech wiring, the agent bridge, settings, process supervision, and runtime event sinks without taking a dependency on Tauri.
+`kiki-runtime` owns the reusable runtime services shared by the desktop launcher and the headless binary. It contains `CoreRuntime`, audio capture and mixing, PTT handling, speech wiring, the Rio bridge, settings, process supervision, and runtime event sinks without taking a dependency on Tauri.
 
 This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime layer while `kiki-core` remains a lower layer. See [ADR-005](../../docs/adr/adr-005-headless-core-mode.md) for the boundary rationale and [docs/arch/overview.md](../../docs/arch/overview.md) for the system view.
 
@@ -19,7 +19,7 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 
 - `audio/` — capture, mixer, codecs, sound effects, and null audio implementations.
 - `ptt/` — PTT handler, joystick listener, event loop, channel resolution, per-aircraft binding store, and earcon feedback events.
-- `bridge/` and `agent_audio_sender.rs` — agent-service WebSocket bridge and fallback audio handoff.
+- `bridge/` and `rio_audio_sender.rs` — Rio WebSocket bridge and fallback audio handoff.
 - `runtime/` — `CoreRuntime`, HTTP and WebSocket serving, telemetry ingestion, and VAICOM/DCS task orchestration.
 - `settings.rs` — settings I/O, `VrSettingsCompat`, and persisted runtime configuration.
 - `supervisor/` — external process lifecycle and health management.

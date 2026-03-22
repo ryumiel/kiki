@@ -250,7 +250,7 @@ export interface UnifiedState {
     vaicomState: SourceStatus;
     vaicomEvents: SourceStatus;
     dcsLua: SourceStatus;
-    agent: SourceStatus;
+    rio: SourceStatus;
   };
   snapshot: SnapshotState;
   comms?: {

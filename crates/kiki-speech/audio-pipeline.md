@@ -8,8 +8,8 @@ behavior, observability boundaries, and fixture-based validation. It is the
 canonical home for speech-pipeline deep dives that previously lived in the
 retired `.context/` bucket.
 
-Cross-process WebSocket streaming to the Agent Service remains documented in
-[../../docs/ipc/desktop-agent-audio.md](../../docs/ipc/desktop-agent-audio.md).
+Cross-process WebSocket streaming to Rio remains documented in
+[../../docs/ipc/desktop-rio-audio.md](../../docs/ipc/desktop-rio-audio.md).
 The higher-level module topology stays in [architecture.md](architecture.md).
 
 ## Pipeline Topology
@@ -217,4 +217,4 @@ calls, so they catch grammar, buffering, and finalization regressions together.
 - [README.md](README.md)
 - [architecture.md](architecture.md)
 - [vosk-intent-recognizer.md](vosk-intent-recognizer.md)
-- [../../docs/ipc/desktop-agent-audio.md](../../docs/ipc/desktop-agent-audio.md)
+- [../../docs/ipc/desktop-rio-audio.md](../../docs/ipc/desktop-rio-audio.md)

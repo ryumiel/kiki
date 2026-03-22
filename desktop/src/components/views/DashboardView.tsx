@@ -33,14 +33,14 @@ export const DashboardView: React.FC = () => {
       ? "ok"
       : "error"
     : "warning";
-  const agentConnected = coreState?.status?.agent?.connected ?? false;
-  const agentStatusLabel = coreConnected
-    ? agentConnected
+  const rioConnected = coreState?.status?.rio?.connected ?? false;
+  const rioStatusLabel = coreConnected
+    ? rioConnected
       ? "Connected"
       : "Disconnected"
     : "Unknown";
-  const agentStatusClass = coreConnected
-    ? agentConnected
+  const rioStatusClass = coreConnected
+    ? rioConnected
       ? "ok"
       : "error"
     : "warning";
@@ -177,10 +177,10 @@ export const DashboardView: React.FC = () => {
           {renderCoreServiceRow()}
           <div className="process-item">
             <div className="process-details">
-              <span className="label">Agent Service</span>
+              <span className="label">Rio</span>
               <div className="status-line">
-                <span className={`value ${agentStatusClass}`}>
-                  {agentStatusLabel}
+                <span className={`value ${rioStatusClass}`}>
+                  {rioStatusLabel}
                 </span>
               </div>
             </div>
@@ -190,14 +190,14 @@ export const DashboardView: React.FC = () => {
                 className="control-btn start"
                 onClick={async () => {
                   try {
-                    await processApi.startAgent();
+                    await processApi.startRio();
                   } catch (e) {
-                    console.error("Failed to start agent:", e);
+                    console.error("Failed to start Rio:", e);
                     addMessage({
                       id: getNextMsgId(),
                       timestamp: Date.now(),
                       speaker: "System",
-                      text: `Agent start failed: ${e}`,
+                      text: `Rio start failed: ${e}`,
                       isFinal: true,
                     });
                   }
@@ -210,9 +210,9 @@ export const DashboardView: React.FC = () => {
                 className="control-btn stop"
                 onClick={async () => {
                   try {
-                    await processApi.stopAgent();
+                    await processApi.stopRio();
                   } catch (e) {
-                    console.error("Failed to stop agent:", e);
+                    console.error("Failed to stop Rio:", e);
                   }
                 }}
               >

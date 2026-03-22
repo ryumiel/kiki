@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 
 use kiki_api::world_model::WorldModel;
 use kiki_core::intents::capabilities::CallabilityEntry;
-use kiki_dcs::transport::AgentEnvelope;
+use kiki_dcs::transport::RioEnvelope;
 
 use super::CoreRuntime;
 
@@ -86,7 +86,7 @@ pub(super) fn spawn_capability_stream_task(
 
                     if force_snapshot || last_digest.is_empty() {
                         seq = seq.saturating_add(1);
-                        let envelope = AgentEnvelope::CapabilitySnapshot {
+                        let envelope = RioEnvelope::CapabilitySnapshot {
                             seq,
                             digest: digest.clone(),
                             entries: entries.clone(),
@@ -141,7 +141,7 @@ pub(super) fn spawn_capability_stream_task(
 
                     if !changed.is_empty() {
                         seq = seq.saturating_add(1);
-                        let envelope = AgentEnvelope::CapabilityDelta {
+                        let envelope = RioEnvelope::CapabilityDelta {
                             seq,
                             digest: digest.clone(),
                             changed,

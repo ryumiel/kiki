@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Audio Response (DEPRECATED FOR IPC)",
-  "description": "DEPRECATED: Audio responses now use binary WebSocket frames (Message::Binary) for IPC between Agent and Core. This schema documents the xAI Realtime API format only. See docs/ipc/core-agent.md for the binary frame specification.",
+  "description": "DEPRECATED: Audio responses now use binary WebSocket frames (Message::Binary) for IPC between Rio and Core. This schema documents the xAI Realtime API format only. See docs/ipc/core-rio.md for the binary frame specification.",
   "type": "object",
   "additionalProperties": false,
   "properties": {

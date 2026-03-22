@@ -87,8 +87,8 @@ try {
     exit 1
   }
 
-  # --- Start agent, pointing it at the core's random port ---
-  Write-Host "Starting agent service (connecting to core on port $coreWsPort)..."
+  # --- Start Rio, pointing it at the core's random port ---
+  Write-Host "Starting Rio (connecting to core on port $coreWsPort)..."
   $agentErrorPath = Join-Path $logDir "agent-error.log"
   $env:CORE_WS_URL = "ws://127.0.0.1:$coreWsPort"
   $env:CORE_HTTP_URL = "http://127.0.0.1:0"
@@ -103,10 +103,10 @@ try {
     }
     $coreMatch = $false
     if (Test-Path $coreLog) {
-      $coreMatch = Select-String -Path $coreLog -Pattern "Client handshake: role=agent" -Quiet
+      $coreMatch = Select-String -Path $coreLog -Pattern "Client handshake: role=rio" -Quiet
     }
     if (-not $coreMatch -and (Test-Path $coreErrorLog)) {
-      $coreMatch = Select-String -Path $coreErrorLog -Pattern "Client handshake: role=agent" -Quiet
+      $coreMatch = Select-String -Path $coreErrorLog -Pattern "Client handshake: role=rio" -Quiet
     }
     if ($agentMatch -and $coreMatch) {
       Write-Host "IPC smoke test passed."

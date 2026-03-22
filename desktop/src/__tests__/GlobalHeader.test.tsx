@@ -10,13 +10,13 @@ function makeState(
     coreConnected?: boolean;
     dcsConnected?: boolean;
     vaicomConnected?: boolean;
-    agentConnected?: boolean;
+    rioConnected?: boolean;
   } = {},
 ): { coreConnected: boolean; coreState: UnifiedState } {
   const {
     dcsConnected = false,
     vaicomConnected = false,
-    agentConnected = false,
+    rioConnected = false,
   } = overrides;
   return {
     coreConnected: overrides.coreConnected ?? false,
@@ -28,7 +28,7 @@ function makeState(
         vaicomState: { connected: vaicomConnected, stale: false, epoch: 0 },
         vaicomEvents: { connected: false, stale: false, epoch: 0 },
         dcsLua: { connected: false, stale: false, epoch: 0 },
-        agent: { connected: agentConnected, stale: false, epoch: 0 },
+        rio: { connected: rioConnected, stale: false, epoch: 0 },
       },
       snapshot: { kinematics: {}, phase: "startup", phase_confidence: 0 },
       engine: {},
@@ -47,7 +47,7 @@ function seedStores(opts: {
   coreConnected?: boolean;
   dcsConnected?: boolean;
   vaicomConnected?: boolean;
-  agentConnected?: boolean;
+  rioConnected?: boolean;
   appVersion?: string;
   appMode?: string;
 }) {
@@ -83,7 +83,7 @@ describe("GlobalHeader status pills", () => {
     expect(getPillEl("Core").classList.contains("waiting")).toBe(true);
     expect(getPillEl("DCS").classList.contains("waiting")).toBe(true);
     expect(getPillEl("VAICOM").classList.contains("waiting")).toBe(true);
-    expect(getPillEl("Agent").classList.contains("waiting")).toBe(true);
+    expect(getPillEl("Rio").classList.contains("waiting")).toBe(true);
   });
 
   it("all connected → all pills have ok class", () => {
@@ -91,13 +91,13 @@ describe("GlobalHeader status pills", () => {
       coreConnected: true,
       dcsConnected: true,
       vaicomConnected: true,
-      agentConnected: true,
+      rioConnected: true,
     });
     render(<GlobalHeader />);
     expect(getPillEl("Core").classList.contains("ok")).toBe(true);
     expect(getPillEl("DCS").classList.contains("ok")).toBe(true);
     expect(getPillEl("VAICOM").classList.contains("ok")).toBe(true);
-    expect(getPillEl("Agent").classList.contains("ok")).toBe(true);
+    expect(getPillEl("Rio").classList.contains("ok")).toBe(true);
   });
 
   it("coreConnected true then false → Core pill has error, others waiting", () => {
@@ -112,7 +112,7 @@ describe("GlobalHeader status pills", () => {
     expect(getPillEl("Core").classList.contains("error")).toBe(true);
     expect(getPillEl("DCS").classList.contains("waiting")).toBe(true);
     expect(getPillEl("VAICOM").classList.contains("waiting")).toBe(true);
-    expect(getPillEl("Agent").classList.contains("waiting")).toBe(true);
+    expect(getPillEl("Rio").classList.contains("waiting")).toBe(true);
   });
 
   it("VAICOM disconnected after connection → warning class (not error)", () => {

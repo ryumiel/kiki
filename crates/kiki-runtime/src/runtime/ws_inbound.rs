@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 
 use kiki_api::world_model::WorldModel;
 use kiki_core::contracts::CONTRACT_VERSION;
-use kiki_dcs::transport::AgentEnvelope;
+use kiki_dcs::transport::RioEnvelope;
 
 use super::{CoreRuntime, TranscriptEvent};
 
@@ -24,7 +24,7 @@ const KNOWN_ENVELOPE_TYPES: &[&str] = &[
     "health",
     "health_ack",
     "overlay",
-    "agent_status",
+    "rio_status",
     "capability_snapshot",
     "capability_delta",
     "capability_request",
@@ -32,7 +32,7 @@ const KNOWN_ENVELOPE_TYPES: &[&str] = &[
 
 #[derive(Debug)]
 pub(super) enum InboundTextClassification {
-    Envelope(AgentEnvelope),
+    Envelope(RioEnvelope),
     UnknownType { envelope_type: String },
     InvalidJson,
     InvalidEnvelope,
@@ -42,7 +42,7 @@ pub(super) enum InboundTextClassification {
 pub(super) struct InboundCounters {
     pub(super) overlay_ignore_count: u64,
     pub(super) unknown_envelope_count: u64,
-    pub(super) ignored_capability_from_agent_count: u64,
+    pub(super) ignored_capability_from_rio_count: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +57,8 @@ pub(super) struct InboundDispatchCtx<'a> {
     pub(super) response_tx: &'a mpsc::Sender<String>,
     pub(super) capability_request_tx: &'a mpsc::Sender<String>,
     pub(super) transcript_tx: &'a broadcast::Sender<TranscriptEvent>,
-    pub(super) agent_status_tx: &'a broadcast::Sender<String>,
-    pub(super) agent_connected: &'a Arc<AtomicBool>,
+    pub(super) rio_status_tx: &'a broadcast::Sender<String>,
+    pub(super) rio_connected: &'a Arc<AtomicBool>,
     pub(super) capability_peer_supported: &'a Arc<AtomicBool>,
     pub(super) counters: &'a mut InboundCounters,
     pub(super) expected_token: &'a Option<Arc<str>>,
@@ -73,10 +73,10 @@ fn is_capability_request_reason_valid(reason: &str) -> bool {
     reason.len() <= MAX_CAPABILITY_REQUEST_REASON_LEN
 }
 
-fn is_agent_originated_capability_envelope(envelope: &AgentEnvelope) -> bool {
+fn is_rio_originated_capability_envelope(envelope: &RioEnvelope) -> bool {
     matches!(
         envelope,
-        AgentEnvelope::CapabilitySnapshot { .. } | AgentEnvelope::CapabilityDelta { .. }
+        RioEnvelope::CapabilitySnapshot { .. } | RioEnvelope::CapabilityDelta { .. }
     )
 }
 
@@ -101,7 +101,7 @@ pub(super) fn classify_inbound_text(text: &str) -> InboundTextClassification {
         };
     }
 
-    match serde_json::from_value::<AgentEnvelope>(raw_value) {
+    match serde_json::from_value::<RioEnvelope>(raw_value) {
         Ok(envelope) => InboundTextClassification::Envelope(envelope),
         Err(_) => InboundTextClassification::InvalidEnvelope,
     }
@@ -119,16 +119,16 @@ pub(super) fn invalid_inbound_branch_label(
 
 pub(super) async fn handle_inbound_envelope(
     ctx: &mut InboundDispatchCtx<'_>,
-    envelope: AgentEnvelope,
+    envelope: RioEnvelope,
 ) -> DispatchOutcome {
     // Reject all non-handshake messages until the client has authenticated.
-    if !ctx.authenticated && !matches!(envelope, AgentEnvelope::Handshake { .. }) {
+    if !ctx.authenticated && !matches!(envelope, RioEnvelope::Handshake { .. }) {
         warn!("Rejecting message before handshake authentication");
         return DispatchOutcome::Disconnect;
     }
 
     match envelope {
-        AgentEnvelope::Handshake {
+        RioEnvelope::Handshake {
             version,
             role,
             capability_stream_v1,
@@ -136,7 +136,7 @@ pub(super) async fn handle_inbound_envelope(
         } => {
             if version != CONTRACT_VERSION {
                 warn!("Version mismatch: {} vs {}", version, CONTRACT_VERSION);
-                ctx.agent_connected.store(false, Ordering::SeqCst);
+                ctx.rio_connected.store(false, Ordering::SeqCst);
                 return DispatchOutcome::Disconnect;
             }
 
@@ -152,20 +152,20 @@ pub(super) async fn handle_inbound_envelope(
 
             ctx.authenticated = true;
             info!("Client handshake: role={}", role);
-            if role == "agent" {
-                ctx.agent_connected.store(true, Ordering::SeqCst);
+            if role == "rio" {
+                ctx.rio_connected.store(true, Ordering::SeqCst);
                 ctx.capability_peer_supported
                     .store(capability_stream_v1.unwrap_or(false), Ordering::SeqCst);
             }
         }
-        AgentEnvelope::ToolRequest { payload } => {
+        RioEnvelope::ToolRequest { payload } => {
             let validation_ctx = {
                 let wm = ctx.world_model.read().await;
                 wm.validation_context()
             };
             let mut rt = ctx.runtime.write().await;
             let response = rt.process_tool_request(&validation_ctx, payload);
-            let response_envelope = AgentEnvelope::ToolResponse { payload: response };
+            let response_envelope = RioEnvelope::ToolResponse { payload: response };
             match serde_json::to_string(&response_envelope) {
                 Ok(response_json) => {
                     let _ = ctx.response_tx.send(response_json).await;
@@ -175,8 +175,8 @@ pub(super) async fn handle_inbound_envelope(
                 }
             }
         }
-        AgentEnvelope::Health { timestamp } => {
-            let ack = AgentEnvelope::HealthAck { timestamp };
+        RioEnvelope::Health { timestamp } => {
+            let ack = RioEnvelope::HealthAck { timestamp };
             match serde_json::to_string(&ack) {
                 Ok(ack_json) => {
                     let _ = ctx.response_tx.send(ack_json).await;
@@ -186,7 +186,7 @@ pub(super) async fn handle_inbound_envelope(
                 }
             }
         }
-        AgentEnvelope::AudioResponse {
+        RioEnvelope::AudioResponse {
             audio,
             sample_rate,
             is_final,
@@ -231,7 +231,7 @@ pub(super) async fn handle_inbound_envelope(
                 );
             }
         }
-        AgentEnvelope::Transcript {
+        RioEnvelope::Transcript {
             text,
             speaker,
             is_final,
@@ -254,7 +254,7 @@ pub(super) async fn handle_inbound_envelope(
                     comms.transcripts.push(TranscriptEntry {
                         text: text_str.clone(),
                         speaker: speaker.clone(),
-                        category: TranscriptCategory::Agent,
+                        category: TranscriptCategory::Rio,
                         timestamp: ts,
                         is_final,
                         confidence: None,
@@ -274,11 +274,11 @@ pub(super) async fn handle_inbound_envelope(
 
             let _ = ctx.transcript_tx.send(event);
         }
-        AgentEnvelope::AgentStatus { state } => {
-            info!("Agent status: {}", state);
-            let _ = ctx.agent_status_tx.send(state);
+        RioEnvelope::RioStatus { state } => {
+            info!("Rio status: {}", state);
+            let _ = ctx.rio_status_tx.send(state);
         }
-        AgentEnvelope::CapabilityRequest { reason } => {
+        RioEnvelope::CapabilityRequest { reason } => {
             if !is_capability_request_reason_valid(&reason) {
                 warn!(
                     "Ignoring capability_request with oversized reason ({} > {})",
@@ -292,19 +292,19 @@ pub(super) async fn handle_inbound_envelope(
                 .send("agent-request".to_string())
                 .await;
         }
-        envelope if is_agent_originated_capability_envelope(&envelope) => {
-            ctx.counters.ignored_capability_from_agent_count = ctx
+        envelope if is_rio_originated_capability_envelope(&envelope) => {
+            ctx.counters.ignored_capability_from_rio_count = ctx
                 .counters
-                .ignored_capability_from_agent_count
+                .ignored_capability_from_rio_count
                 .saturating_add(1);
-            if should_log_count(ctx.counters.ignored_capability_from_agent_count) {
+            if should_log_count(ctx.counters.ignored_capability_from_rio_count) {
                 warn!(
                     "Ignoring agent-originated capability snapshot/delta (count: {})",
-                    ctx.counters.ignored_capability_from_agent_count
+                    ctx.counters.ignored_capability_from_rio_count
                 );
             }
         }
-        AgentEnvelope::Overlay { payload: _ } => {
+        RioEnvelope::Overlay { payload: _ } => {
             ctx.counters.overlay_ignore_count = ctx.counters.overlay_ignore_count.saturating_add(1);
             if should_log_count(ctx.counters.overlay_ignore_count) {
                 warn!(
@@ -335,7 +335,7 @@ mod tests {
         (runtime, world_model)
     }
 
-    fn sample_envelope_type(envelope: &AgentEnvelope) -> String {
+    fn sample_envelope_type(envelope: &RioEnvelope) -> String {
         serde_json::to_value(envelope)
             .expect("sample envelope must serialize in tests")
             .get("type")
@@ -361,23 +361,23 @@ mod tests {
 
     #[test]
     fn detects_agent_originated_capability_envelopes() {
-        let snapshot = AgentEnvelope::CapabilitySnapshot {
+        let snapshot = RioEnvelope::CapabilitySnapshot {
             seq: 1,
             digest: "abc".to_string(),
             entries: Vec::new(),
         };
-        let delta = AgentEnvelope::CapabilityDelta {
+        let delta = RioEnvelope::CapabilityDelta {
             seq: 2,
             digest: "def".to_string(),
             changed: Vec::new(),
         };
-        let request = AgentEnvelope::CapabilityRequest {
+        let request = RioEnvelope::CapabilityRequest {
             reason: "session_start".to_string(),
         };
 
-        assert!(is_agent_originated_capability_envelope(&snapshot));
-        assert!(is_agent_originated_capability_envelope(&delta));
-        assert!(!is_agent_originated_capability_envelope(&request));
+        assert!(is_rio_originated_capability_envelope(&snapshot));
+        assert!(is_rio_originated_capability_envelope(&delta));
+        assert!(!is_rio_originated_capability_envelope(&request));
     }
 
     #[test]
@@ -388,7 +388,7 @@ mod tests {
         );
 
         match classify_inbound_text(&text) {
-            InboundTextClassification::Envelope(AgentEnvelope::Handshake {
+            InboundTextClassification::Envelope(RioEnvelope::Handshake {
                 version,
                 role,
                 capability_stream_v1,
@@ -461,36 +461,36 @@ mod tests {
         };
 
         let samples = vec![
-            AgentEnvelope::Handshake {
+            RioEnvelope::Handshake {
                 version: CONTRACT_VERSION.to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: Some(true),
                 auth_token: None,
             },
-            AgentEnvelope::ToolRequest {
+            RioEnvelope::ToolRequest {
                 payload: tool_request,
             },
-            AgentEnvelope::ToolResponse {
+            RioEnvelope::ToolResponse {
                 payload: tool_response,
             },
-            AgentEnvelope::Transcript {
+            RioEnvelope::Transcript {
                 text: Some("hello".to_string()),
                 speaker: Some("agent".to_string()),
                 is_final: Some(true),
             },
-            AgentEnvelope::AudioResponse {
+            RioEnvelope::AudioResponse {
                 audio: "".to_string(),
                 sample_rate: 16000,
                 is_final: true,
                 trace_id: None,
             },
-            AgentEnvelope::Health {
+            RioEnvelope::Health {
                 timestamp: "now".to_string(),
             },
-            AgentEnvelope::HealthAck {
+            RioEnvelope::HealthAck {
                 timestamp: "now".to_string(),
             },
-            AgentEnvelope::Overlay {
+            RioEnvelope::Overlay {
                 payload: OverlayPayload::Subtitle {
                     version: CONTRACT_VERSION.to_string(),
                     text: "hello".to_string(),
@@ -498,20 +498,20 @@ mod tests {
                     trace_id: None,
                 },
             },
-            AgentEnvelope::AgentStatus {
+            RioEnvelope::RioStatus {
                 state: "ready".to_string(),
             },
-            AgentEnvelope::CapabilitySnapshot {
+            RioEnvelope::CapabilitySnapshot {
                 seq: 1,
                 digest: "abc".to_string(),
                 entries: Vec::new(),
             },
-            AgentEnvelope::CapabilityDelta {
+            RioEnvelope::CapabilityDelta {
                 seq: 2,
                 digest: "def".to_string(),
                 changed: Vec::new(),
             },
-            AgentEnvelope::CapabilityRequest {
+            RioEnvelope::CapabilityRequest {
                 reason: "session_start".to_string(),
             },
         ];
@@ -534,8 +534,8 @@ mod tests {
         let (response_tx, _response_rx) = mpsc::channel(8);
         let (capability_request_tx, _capability_request_rx) = mpsc::channel(8);
         let (transcript_tx, _transcript_rx) = broadcast::channel(8);
-        let (agent_status_tx, _agent_status_rx) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(true));
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(true));
         let capability_peer_supported = Arc::new(AtomicBool::new(false));
         let mut counters = InboundCounters::default();
 
@@ -545,8 +545,8 @@ mod tests {
             response_tx: &response_tx,
             capability_request_tx: &capability_request_tx,
             transcript_tx: &transcript_tx,
-            agent_status_tx: &agent_status_tx,
-            agent_connected: &agent_connected,
+            rio_status_tx: &rio_status_tx,
+            rio_connected: &rio_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
             expected_token: &None,
@@ -555,9 +555,9 @@ mod tests {
 
         let outcome = handle_inbound_envelope(
             &mut ctx,
-            AgentEnvelope::Handshake {
+            RioEnvelope::Handshake {
                 version: "999.0.0".to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: Some(true),
                 auth_token: None,
             },
@@ -565,7 +565,7 @@ mod tests {
         .await;
 
         assert_eq!(outcome, DispatchOutcome::Disconnect);
-        assert!(!agent_connected.load(Ordering::SeqCst));
+        assert!(!rio_connected.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -574,8 +574,8 @@ mod tests {
         let (response_tx, _response_rx) = mpsc::channel(8);
         let (capability_request_tx, mut capability_request_rx) = mpsc::channel(8);
         let (transcript_tx, _transcript_rx) = broadcast::channel(8);
-        let (agent_status_tx, _agent_status_rx) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(true));
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(true));
         let capability_peer_supported = Arc::new(AtomicBool::new(false));
         let mut counters = InboundCounters::default();
 
@@ -585,8 +585,8 @@ mod tests {
             response_tx: &response_tx,
             capability_request_tx: &capability_request_tx,
             transcript_tx: &transcript_tx,
-            agent_status_tx: &agent_status_tx,
-            agent_connected: &agent_connected,
+            rio_status_tx: &rio_status_tx,
+            rio_connected: &rio_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
             expected_token: &None,
@@ -595,7 +595,7 @@ mod tests {
 
         let outcome = handle_inbound_envelope(
             &mut ctx,
-            AgentEnvelope::CapabilityRequest {
+            RioEnvelope::CapabilityRequest {
                 reason: "a".repeat(MAX_CAPABILITY_REQUEST_REASON_LEN + 1),
             },
         )
@@ -615,8 +615,8 @@ mod tests {
         let (capability_request_tx, capability_request_rx) = mpsc::channel::<String>(1);
         drop(capability_request_rx);
         let (transcript_tx, _transcript_rx) = broadcast::channel(8);
-        let (agent_status_tx, _agent_status_rx) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(true));
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(true));
         let capability_peer_supported = Arc::new(AtomicBool::new(false));
         let mut counters = InboundCounters::default();
 
@@ -626,8 +626,8 @@ mod tests {
             response_tx: &response_tx,
             capability_request_tx: &capability_request_tx,
             transcript_tx: &transcript_tx,
-            agent_status_tx: &agent_status_tx,
-            agent_connected: &agent_connected,
+            rio_status_tx: &rio_status_tx,
+            rio_connected: &rio_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
             expected_token: &None,
@@ -636,14 +636,14 @@ mod tests {
 
         let outcome = handle_inbound_envelope(
             &mut ctx,
-            AgentEnvelope::CapabilityRequest {
+            RioEnvelope::CapabilityRequest {
                 reason: "session_start".to_string(),
             },
         )
         .await;
 
         assert_eq!(outcome, DispatchOutcome::Continue);
-        assert!(agent_connected.load(Ordering::SeqCst));
+        assert!(rio_connected.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -657,8 +657,8 @@ mod tests {
         let (response_tx, _response_rx) = mpsc::channel(8);
         let (capability_request_tx, _capability_request_rx) = mpsc::channel(8);
         let (transcript_tx, mut transcript_rx) = broadcast::channel(8);
-        let (agent_status_tx, _agent_status_rx) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(true));
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(true));
         let capability_peer_supported = Arc::new(AtomicBool::new(false));
         let mut counters = InboundCounters::default();
 
@@ -668,8 +668,8 @@ mod tests {
             response_tx: &response_tx,
             capability_request_tx: &capability_request_tx,
             transcript_tx: &transcript_tx,
-            agent_status_tx: &agent_status_tx,
-            agent_connected: &agent_connected,
+            rio_status_tx: &rio_status_tx,
+            rio_connected: &rio_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
             expected_token: &None,
@@ -678,7 +678,7 @@ mod tests {
 
         let outcome = handle_inbound_envelope(
             &mut ctx,
-            AgentEnvelope::Transcript {
+            RioEnvelope::Transcript {
                 text: Some("marshal, 10 miles".to_string()),
                 speaker: Some("Marshal".to_string()),
                 is_final: Some(true),
@@ -703,13 +703,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_originated_overlay_counter_increments() {
+    async fn rio_originated_overlay_counter_increments() {
         let (runtime, world_model) = test_runtime_and_world_model();
         let (response_tx, _response_rx) = mpsc::channel(8);
         let (capability_request_tx, _capability_request_rx) = mpsc::channel(8);
         let (transcript_tx, _transcript_rx) = broadcast::channel(8);
-        let (agent_status_tx, _agent_status_rx) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(true));
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(true));
         let capability_peer_supported = Arc::new(AtomicBool::new(false));
         let mut counters = InboundCounters::default();
 
@@ -719,8 +719,8 @@ mod tests {
             response_tx: &response_tx,
             capability_request_tx: &capability_request_tx,
             transcript_tx: &transcript_tx,
-            agent_status_tx: &agent_status_tx,
-            agent_connected: &agent_connected,
+            rio_status_tx: &rio_status_tx,
+            rio_connected: &rio_connected,
             capability_peer_supported: &capability_peer_supported,
             counters: &mut counters,
             expected_token: &None,
@@ -729,7 +729,7 @@ mod tests {
 
         let _ = handle_inbound_envelope(
             &mut ctx,
-            AgentEnvelope::Overlay {
+            RioEnvelope::Overlay {
                 payload: OverlayPayload::Subtitle {
                     version: CONTRACT_VERSION.to_string(),
                     text: "ignored".to_string(),
@@ -759,8 +759,8 @@ mod tests {
         response_tx: &'a mpsc::Sender<String>,
         capability_request_tx: &'a mpsc::Sender<String>,
         transcript_tx: &'a broadcast::Sender<TranscriptEvent>,
-        agent_status_tx: &'a broadcast::Sender<String>,
-        agent_connected: &'a Arc<AtomicBool>,
+        rio_status_tx: &'a broadcast::Sender<String>,
+        rio_connected: &'a Arc<AtomicBool>,
         capability_peer_supported: &'a Arc<AtomicBool>,
         counters: &'a mut InboundCounters,
         expected_token: &'a Option<Arc<str>>,
@@ -772,8 +772,8 @@ mod tests {
             response_tx,
             capability_request_tx,
             transcript_tx,
-            agent_status_tx,
-            agent_connected,
+            rio_status_tx,
+            rio_connected,
             capability_peer_supported,
             counters,
             expected_token,
@@ -787,8 +787,8 @@ mod tests {
         let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
         let (capability_request_tx, _) = mpsc::channel(8);
         let (transcript_tx, _) = broadcast::channel(8);
-        let (agent_status_tx, _) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let (rio_status_tx, _) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
         let capability_peer_supported = Arc::new(AtomicBool::new(false));
         let mut counters = InboundCounters::default();
         let token: Option<Arc<str>> = Some(Arc::from("correct-token"));
@@ -799,8 +799,8 @@ mod tests {
             &response_tx,
             &capability_request_tx,
             &transcript_tx,
-            &agent_status_tx,
-            &agent_connected,
+            &rio_status_tx,
+            &rio_connected,
             &capability_peer_supported,
             &mut counters,
             &token,
@@ -809,9 +809,9 @@ mod tests {
 
         let outcome = handle_inbound_envelope(
             &mut ctx,
-            AgentEnvelope::Handshake {
+            RioEnvelope::Handshake {
                 version: CONTRACT_VERSION.to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: Some("correct-token".to_string()),
             },
@@ -828,8 +828,8 @@ mod tests {
         let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
         let (capability_request_tx, _) = mpsc::channel(8);
         let (transcript_tx, _) = broadcast::channel(8);
-        let (agent_status_tx, _) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let (rio_status_tx, _) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
         let capability_peer_supported = Arc::new(AtomicBool::new(false));
         let mut counters = InboundCounters::default();
         let token: Option<Arc<str>> = Some(Arc::from("correct-token"));
@@ -840,8 +840,8 @@ mod tests {
             &response_tx,
             &capability_request_tx,
             &transcript_tx,
-            &agent_status_tx,
-            &agent_connected,
+            &rio_status_tx,
+            &rio_connected,
             &capability_peer_supported,
             &mut counters,
             &token,
@@ -850,9 +850,9 @@ mod tests {
 
         let outcome = handle_inbound_envelope(
             &mut ctx,
-            AgentEnvelope::Handshake {
+            RioEnvelope::Handshake {
                 version: CONTRACT_VERSION.to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: Some("wrong-token".to_string()),
             },
@@ -869,8 +869,8 @@ mod tests {
         let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
         let (capability_request_tx, _) = mpsc::channel(8);
         let (transcript_tx, _) = broadcast::channel(8);
-        let (agent_status_tx, _) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let (rio_status_tx, _) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
         let capability_peer_supported = Arc::new(AtomicBool::new(false));
         let mut counters = InboundCounters::default();
         let token: Option<Arc<str>> = Some(Arc::from("correct-token"));
@@ -881,8 +881,8 @@ mod tests {
             &response_tx,
             &capability_request_tx,
             &transcript_tx,
-            &agent_status_tx,
-            &agent_connected,
+            &rio_status_tx,
+            &rio_connected,
             &capability_peer_supported,
             &mut counters,
             &token,
@@ -891,9 +891,9 @@ mod tests {
 
         let outcome = handle_inbound_envelope(
             &mut ctx,
-            AgentEnvelope::Handshake {
+            RioEnvelope::Handshake {
                 version: CONTRACT_VERSION.to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: None,
             },
@@ -910,8 +910,8 @@ mod tests {
         let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
         let (capability_request_tx, _) = mpsc::channel(8);
         let (transcript_tx, _) = broadcast::channel(8);
-        let (agent_status_tx, _) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let (rio_status_tx, _) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
         let capability_peer_supported = Arc::new(AtomicBool::new(false));
         let mut counters = InboundCounters::default();
         let token: Option<Arc<str>> = Some(Arc::from("correct-token"));
@@ -922,8 +922,8 @@ mod tests {
             &response_tx,
             &capability_request_tx,
             &transcript_tx,
-            &agent_status_tx,
-            &agent_connected,
+            &rio_status_tx,
+            &rio_connected,
             &capability_peer_supported,
             &mut counters,
             &token,
@@ -932,7 +932,7 @@ mod tests {
 
         let outcome = handle_inbound_envelope(
             &mut ctx,
-            AgentEnvelope::Health {
+            RioEnvelope::Health {
                 timestamp: "now".to_string(),
             },
         )
@@ -947,8 +947,8 @@ mod tests {
         let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
         let (capability_request_tx, _) = mpsc::channel(8);
         let (transcript_tx, _) = broadcast::channel(8);
-        let (agent_status_tx, _) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let (rio_status_tx, _) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
         let capability_peer_supported = Arc::new(AtomicBool::new(false));
         let mut counters = InboundCounters::default();
         let no_token: Option<Arc<str>> = None;
@@ -959,8 +959,8 @@ mod tests {
             &response_tx,
             &capability_request_tx,
             &transcript_tx,
-            &agent_status_tx,
-            &agent_connected,
+            &rio_status_tx,
+            &rio_connected,
             &capability_peer_supported,
             &mut counters,
             &no_token,
@@ -969,9 +969,9 @@ mod tests {
 
         let outcome = handle_inbound_envelope(
             &mut ctx,
-            AgentEnvelope::Handshake {
+            RioEnvelope::Handshake {
                 version: CONTRACT_VERSION.to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: None,
             },

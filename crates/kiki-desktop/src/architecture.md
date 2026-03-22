@@ -77,10 +77,10 @@ while let Ok(next) = rx.try_recv() {  // non-blocking drain
 
 The bridge does **not** connect at startup. Instead:
 - Connection attempt made only when PTT is pressed (`should_connect` flag)
-- If agent service is not running, graceful error: "audio bridge will connect on PTT press"
+- If Rio is not running, graceful error: "audio bridge will connect on PTT press"
 - Reconnection is transparent to user
 
-**Why**: Agent service may not be ready at desktop-app startup. Lazy connect decouples the desktop app from agent readiness.
+**Why**: Rio may not be ready at desktop-app startup. Lazy connect decouples the desktop app from Rio readiness.
 
 ### 3. Two-Stage Grammar Swap
 
@@ -123,7 +123,7 @@ tauri::async_runtime::spawn(async move {
 impl AudioPlaybackSink for MixerHandle {
     fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         let mixer = self.mixer.lock();  // parking_lot::Mutex — very fast
-        mixer.write_samples(AudioLane::Agent, pcm16_bytes)
+        mixer.write_samples(AudioLane::Rio, pcm16_bytes)
     }
 }
 ```

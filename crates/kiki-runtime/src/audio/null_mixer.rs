@@ -6,7 +6,7 @@ use crate::RuntimeError;
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub enum AudioLane {
-    Agent,
+    Rio,
     Sfx,
     System,
 }
@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn null_mixer_write_samples_noop() {
         let mixer = NullAudioMixer::new(None).unwrap();
-        assert!(mixer.write_samples(AudioLane::Agent, &[0u8; 32]).is_ok());
+        assert!(mixer.write_samples(AudioLane::Rio, &[0u8; 32]).is_ok());
         assert!(mixer.write_samples(AudioLane::Sfx, &[]).is_ok());
         assert!(mixer.write_samples(AudioLane::System, &[1, 2, 3]).is_ok());
     }
@@ -76,7 +76,7 @@ mod tests {
     #[test]
     fn null_mixer_write_f32_noop() {
         let mixer = NullAudioMixer::new(None).unwrap();
-        mixer.write_f32_samples(AudioLane::Agent, &[0.0, 0.5, -0.5]);
+        mixer.write_f32_samples(AudioLane::Rio, &[0.0, 0.5, -0.5]);
     }
 
     #[test]
@@ -88,14 +88,14 @@ mod tests {
     #[test]
     fn null_mixer_finish_flush_noop() {
         let mixer = NullAudioMixer::new(None).unwrap();
-        mixer.finish(AudioLane::Agent);
+        mixer.finish(AudioLane::Rio);
         mixer.flush(AudioLane::Sfx);
     }
 
     #[test]
     fn null_mixer_set_volume_noop() {
         let mixer = NullAudioMixer::new(None).unwrap();
-        mixer.set_volume(AudioLane::Agent, 0.5);
+        mixer.set_volume(AudioLane::Rio, 0.5);
         mixer.set_volume(AudioLane::Sfx, 0.0);
         mixer.set_volume(AudioLane::System, 1.0);
     }

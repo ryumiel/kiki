@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { AgentCoordinator } from "../agent/coordinator";
+import { RioCoordinator } from "../coordinator/coordinator";
 
 vi.mock("ws", () => {
   const MockWebSocket = vi.fn();
@@ -15,7 +15,7 @@ vi.mock("ws", () => {
   return { default: MockWebSocket };
 });
 
-type AgentState = "idle" | "listening" | "processing" | "responding";
+type RioState = "idle" | "listening" | "processing" | "responding";
 type MockSocket = WebSocket & {
   readyState: number;
   send: ReturnType<typeof vi.fn>;
@@ -25,7 +25,7 @@ type CoordinatorInternals = {
 };
 
 function createStateTracker() {
-  const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+  const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
   const mockWs = new WebSocket("ws://fake") as unknown as MockSocket;
   mockWs.readyState = WebSocket.OPEN;
   const mockSend = vi.fn();
@@ -33,77 +33,77 @@ function createStateTracker() {
   const internals = coordinator as unknown as CoordinatorInternals;
   internals.coreSocket = mockWs;
 
-  let agentState: AgentState = "idle";
-  const transitions: AgentState[] = [];
+  let rioState: RioState = "idle";
+  const transitions: RioState[] = [];
 
-  function setAgentState(newState: AgentState): void {
-    if (agentState !== newState) {
-      agentState = newState;
+  function setRioState(newState: RioState): void {
+    if (rioState !== newState) {
+      rioState = newState;
       transitions.push(newState);
-      coordinator.sendAgentStatus(newState);
+      coordinator.sendRioStatus(newState);
     }
   }
 
   return {
     coordinator,
     mockSend,
-    getState: () => agentState,
+    getState: () => rioState,
     getTransitions: () => transitions,
-    setAgentState,
+    setRioState,
   };
 }
 
-describe("Agent state transitions", () => {
+describe("Rio state transitions", () => {
   it("starts in idle state", () => {
     const { getState } = createStateTracker();
     expect(getState()).toBe("idle");
   });
 
   it("transitions idle → listening on PTT audio start", () => {
-    const { setAgentState, getState } = createStateTracker();
+    const { setRioState, getState } = createStateTracker();
 
-    setAgentState("listening");
+    setRioState("listening");
 
     expect(getState()).toBe("listening");
   });
 
   it("transitions listening → processing on PTT release with audio", () => {
-    const { setAgentState, getState } = createStateTracker();
+    const { setRioState, getState } = createStateTracker();
 
-    setAgentState("listening");
-    setAgentState("processing");
+    setRioState("listening");
+    setRioState("processing");
 
     expect(getState()).toBe("processing");
   });
 
   it("transitions processing → responding on xAI response", () => {
-    const { setAgentState, getState } = createStateTracker();
+    const { setRioState, getState } = createStateTracker();
 
-    setAgentState("listening");
-    setAgentState("processing");
-    setAgentState("responding");
+    setRioState("listening");
+    setRioState("processing");
+    setRioState("responding");
 
     expect(getState()).toBe("responding");
   });
 
   it("transitions responding → idle on response done", () => {
-    const { setAgentState, getState } = createStateTracker();
+    const { setRioState, getState } = createStateTracker();
 
-    setAgentState("listening");
-    setAgentState("processing");
-    setAgentState("responding");
-    setAgentState("idle");
+    setRioState("listening");
+    setRioState("processing");
+    setRioState("responding");
+    setRioState("idle");
 
     expect(getState()).toBe("idle");
   });
 
   it("completes full lifecycle: idle → listening → processing → responding → idle", () => {
-    const { setAgentState, getTransitions } = createStateTracker();
+    const { setRioState, getTransitions } = createStateTracker();
 
-    setAgentState("listening");
-    setAgentState("processing");
-    setAgentState("responding");
-    setAgentState("idle");
+    setRioState("listening");
+    setRioState("processing");
+    setRioState("responding");
+    setRioState("idle");
 
     expect(getTransitions()).toEqual([
       "listening",
@@ -113,13 +113,13 @@ describe("Agent state transitions", () => {
     ]);
   });
 
-  it("sends agent_status on each transition", () => {
-    const { setAgentState, mockSend } = createStateTracker();
+  it("sends rio_status on each transition", () => {
+    const { setRioState, mockSend } = createStateTracker();
 
-    setAgentState("listening");
-    setAgentState("processing");
-    setAgentState("responding");
-    setAgentState("idle");
+    setRioState("listening");
+    setRioState("processing");
+    setRioState("responding");
+    setRioState("idle");
 
     expect(mockSend).toHaveBeenCalledTimes(4);
 
@@ -130,49 +130,49 @@ describe("Agent state transitions", () => {
   });
 
   it("does not send duplicate status when state unchanged", () => {
-    const { setAgentState, mockSend } = createStateTracker();
+    const { setRioState, mockSend } = createStateTracker();
 
-    setAgentState("listening");
-    setAgentState("listening");
-    setAgentState("listening");
+    setRioState("listening");
+    setRioState("listening");
+    setRioState("listening");
 
     expect(mockSend).toHaveBeenCalledTimes(1);
   });
 
   it("transitions listening → idle when PTT released without audio", () => {
-    const { setAgentState, getState, getTransitions } = createStateTracker();
+    const { setRioState, getState, getTransitions } = createStateTracker();
 
-    setAgentState("listening");
-    setAgentState("idle");
+    setRioState("listening");
+    setRioState("idle");
 
     expect(getState()).toBe("idle");
     expect(getTransitions()).toEqual(["listening", "idle"]);
   });
 
   it("must transition out of listening on PTT release — never stays stuck (regression)", () => {
-    const { setAgentState, getState } = createStateTracker();
+    const { setRioState, getState } = createStateTracker();
 
-    setAgentState("listening");
+    setRioState("listening");
 
     const validNextStates = ["processing", "idle"];
-    setAgentState("processing");
+    setRioState("processing");
 
     expect(validNextStates).toContain(getState());
     expect(getState()).not.toBe("listening");
   });
 
   it("second interaction works after first completes (regression)", () => {
-    const { setAgentState, getTransitions } = createStateTracker();
+    const { setRioState, getTransitions } = createStateTracker();
 
-    setAgentState("listening");
-    setAgentState("processing");
-    setAgentState("responding");
-    setAgentState("idle");
+    setRioState("listening");
+    setRioState("processing");
+    setRioState("responding");
+    setRioState("idle");
 
-    setAgentState("listening");
-    setAgentState("processing");
-    setAgentState("responding");
-    setAgentState("idle");
+    setRioState("listening");
+    setRioState("processing");
+    setRioState("responding");
+    setRioState("idle");
 
     expect(getTransitions()).toEqual([
       "listening",

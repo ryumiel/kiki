@@ -1,14 +1,14 @@
-# Desktop -> Agent Audio Streaming
+# Desktop -> Rio Audio Streaming
 
 ## Purpose
 
-Kiki Desktop streams PTT-gated audio from the pilot's microphone to the Agent Service for voice recognition. Each steady-state PTT session begins with a `ptt_start` JSON frame that carries channel context (radio, frequency, recipient) sourced from the `WorldModel`; subsequent binary audio frames reuse that session context on the agent side.
+Kiki Desktop streams PTT-gated audio from the pilot's microphone to Rio for voice recognition. Each steady-state PTT session begins with a `ptt_start` JSON frame that carries channel context (radio, frequency, recipient) sourced from the `WorldModel`; subsequent binary audio frames reuse that session context on the Rio side.
 
 The same audio WebSocket is also used by the runtime fallback sender when local Vosk recognition
 fails or is unavailable. That fallback path sends metadata first, then the same binary
 `audio_capture` frames used by the steady-state PTT stream.
 
-This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). Kiki Desktop connects directly to the Agent Service's audio server.
+This is a **separate WebSocket pathway** from the Core-Rio IPC (port 7200). Kiki Desktop connects directly to Rio's audio server.
 
 ## Contract(s)
 
@@ -23,7 +23,7 @@ This is a **separate WebSocket pathway** from the Core-Agent IPC (port 7200). Ki
 |-----------|-------|
 | Protocol | WebSocket (JSON + Binary) |
 | Endpoint | `ws://localhost:8080/audio` |
-| Direction | Desktop -> Agent Service |
+| Direction | Desktop -> Rio |
 | Trigger | PTT joystick button press, plus fallback handoff on local-recognition miss |
 
 ## Message Format
@@ -69,7 +69,7 @@ All subsequent audio chunks (including pre-roll) are sent as binary frames.
 
 ### 3. Fallback Audio Metadata (JSON, fallback path only)
 
-When local Vosk recognition fails or is unavailable, `AgentAudioSender` opens the same audio
+When local Vosk recognition fails or is unavailable, `RioAudioSender` opens the same audio
 WebSocket and sends a `fallback_audio` metadata frame before the binary audio frames.
 
 ```json
@@ -80,7 +80,7 @@ WebSocket and sends a `fallback_audio` metadata frame before the binary audio fr
 }
 ```
 
-The agent uses this metadata to synthesize a fallback channel context with `is_fallback: true`
+Rio uses this metadata to synthesize a fallback channel context with `is_fallback: true`
 before processing the following `audio_capture` frames.
 
 Unlike the steady-state PTT writer path, this fallback `session_id` comes from the speech-layer
@@ -123,12 +123,12 @@ Joystick ──button press──► PttHandler ──PttEvent::Pressed(slot)─
                                                                via BridgeClient  "No listener"
                                                                     │
                                                                ┌─────────────┐
-                                                               │  ptt_start  │──JSON WS──► Agent Service
+                                                               │  ptt_start  │──JSON WS──► Rio
                                                                │   (JSON)    │             (port 8080)
                                                                └──────┬──────┘
                                                                        │
                                                                 ┌──────┴──────┐
-                                                                │ audio_frame │──Binary───► Agent Service
+                                                                │ audio_frame │──Binary───► Rio
                                                                 │  (Binary)   │             (port 8080)
                                                                 └─────────────┘
 ```
@@ -137,7 +137,7 @@ The `WorldModel` serves as the single source of truth for channel context. When 
 
 ### Channel-Aware AI Prompting
 
-The Agent Service uses `PttChannelContext` to build a system prompt for the AI:
+Rio uses `PttChannelContext` to build a system prompt for the AI:
 
 | Channel Type | AI Behavior |
 |-------------|-------------|
@@ -149,7 +149,7 @@ The Agent Service uses `PttChannelContext` to build a system prompt for the AI:
 ## Invariants
 
 - **No-Listener Gating**: If `has_listener()` returns false for the resolved channel, audio is NOT streamed. An overlay notification is shown instead.
-- **Lazy Connection**: The desktop app attempts connection to the Agent audio server on first PTT press if not already connected.
+- **Lazy Connection**: The desktop app attempts connection to Rio's audio server on first PTT press if not already connected.
 - **First-Press-Wins**: Only one PTT channel can be active at a time. If a button is already held, subsequent presses are ignored.
 - **Pre-roll**: Audio capture runs continuously with a 500ms ring buffer. On PTT press, the buffer is drained as the first audio chunk to avoid clipping the first syllable.
 - **Single Writer**: Only one task sends frames to the WS. No shared mutex on the socket.
@@ -157,7 +157,7 @@ The Agent Service uses `PttChannelContext` to build a system prompt for the AI:
 
 ## Related
 
-- [Core-Agent IPC](core-agent.md) — Tool execution and telemetry (port 7200)
+- [Core-Rio IPC](core-rio.md) — Tool execution and telemetry (port 7200)
 - [Desktop frontend README](../../desktop/README.md) — desktop app entry point, runbook links, and troubleshooting pointers
 
 ## Concurrency Model
@@ -203,11 +203,11 @@ timestamp from local receipt time.
 
 Operationally useful log boundaries:
 
-- PTT start receipt at the agent boundary
+- PTT start receipt at the Rio boundary
 - first audio arrival for a session
 - final transcript completion
 - PTT end and total bytes sent
-- response completion from the agent side
+- response completion from the Rio side
 
 These are the lowest-rot places to debug end-to-end audio latency without
 instrumenting every individual chunk send.
@@ -217,7 +217,7 @@ instrumenting every individual chunk send.
 | Failure | Detection | Recovery |
 |---------|-----------|----------|
 | WS connection lost during streaming | Timeout on `ws.send()` (5s) | Writer exits, bridge marks disconnected, next PTT press reconnects |
-| Agent-service backpressure (slow consumer) | Timeout fires, WS closed | Clean reconnect on next press |
+| Rio backpressure (slow consumer) | Timeout fires, WS closed | Clean reconnect on next press |
 | Rapid PTT toggle (stale chunks) | Session ID mismatch | Writer discards chunks not matching current session |
 | Bridge writer task death | `writer_handle.is_finished()` check | Bridge clears senders + streaming flag, lazy-reconnect on next press |
 

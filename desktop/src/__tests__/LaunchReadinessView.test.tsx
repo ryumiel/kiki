@@ -30,7 +30,7 @@ vi.mock("../core/settingsApi", () => ({
       output_device: null,
       input_volume: 0.7,
       output_volume: 0.8,
-      agent_volume: 1.0,
+      rio_volume: 1.0,
       sfx_volume: 1.0,
       system_volume: 1.0,
     },
@@ -68,7 +68,7 @@ function makeState(overrides: Partial<UnifiedState> = {}): UnifiedState {
       vaicomState: { connected: false, stale: false, epoch: 0 },
       vaicomEvents: { connected: false, stale: false, epoch: 0 },
       dcsLua: { connected: false, stale: false, epoch: 0 },
-      agent: { connected: false, stale: false, epoch: 0 },
+      rio: { connected: false, stale: false, epoch: 0 },
     },
     snapshot: { kinematics: {}, phase: "startup", phase_confidence: 0 },
     audio: undefined,
@@ -189,7 +189,7 @@ describe("LaunchReadinessView — rendering", () => {
           vaicomState: { connected: true, stale: false, epoch: 0 },
           vaicomEvents: { connected: true, stale: false, epoch: 0 },
           dcsLua: { connected: true, stale: false, epoch: 0 },
-          agent: { connected: true, stale: false, epoch: 0 },
+          rio: { connected: true, stale: false, epoch: 0 },
         },
       }),
       makeAudioHealth({
@@ -228,7 +228,7 @@ describe("LaunchReadinessView — Go Fly button", () => {
           vaicomState: { connected: true, stale: false, epoch: 0 },
           vaicomEvents: { connected: true, stale: false, epoch: 0 },
           dcsLua: { connected: true, stale: false, epoch: 0 },
-          agent: { connected: true, stale: false, epoch: 0 },
+          rio: { connected: true, stale: false, epoch: 0 },
         },
       }),
       makeAudioHealth({
@@ -325,7 +325,7 @@ describe("SettingsView — scroll-to behavior", () => {
     const { SettingsView } = await import("../components/views/SettingsView");
     useUiStore.setState({ settingsScrollTarget: "audio" });
 
-    render(<SettingsView onAgentRestart={async () => {}} />);
+    render(<SettingsView onRioRestart={async () => {}} />);
 
     await new Promise((r) => setTimeout(r, 50));
     expect(getSpy).toHaveBeenCalledWith("settings-audio");

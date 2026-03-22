@@ -106,15 +106,15 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
     },
     // ===== ENVIRONMENT ADVANCED (3) =====
     ConfigKey {
-        key: "agent.ws-port",
+        key: "rio.ws-port",
         file: ConfigFile::Env,
         value_type: ConfigType::Int,
         secret: false,
-        description: "Agent WS server port (AGENT_WS_PORT, default 7210)",
+        description: "Rio WS server port (RIO_WS_PORT, default 7210)",
         default_value: Some("7210"),
     },
     ConfigKey {
-        key: "agent.audio-port",
+        key: "rio.audio-port",
         file: ConfigFile::Env,
         value_type: ConfigType::Int,
         secret: false,
@@ -163,11 +163,11 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         default_value: None,
     },
     ConfigKey {
-        key: "audio.agent-volume",
+        key: "audio.rio-volume",
         file: ConfigFile::Settings,
         value_type: ConfigType::Float,
         secret: false,
-        description: "Agent voice volume (0.0-1.0, AudioSettings.agent_volume)",
+        description: "Rio voice volume (0.0-1.0, AudioSettings.rio_volume)",
         default_value: None,
     },
     ConfigKey {
@@ -380,8 +380,8 @@ pub fn dot_key_to_env_var(dot_key: &str) -> Option<&'static str> {
         "livekit.api-key" => Some("LIVEKIT_API_KEY"),
         "livekit.api-secret" => Some("LIVEKIT_API_SECRET"),
         "livekit.url" => Some("LIVEKIT_URL"),
-        "agent.ws-port" => Some("AGENT_WS_PORT"),
-        "agent.audio-port" => Some("AUDIO_WS_PORT"),
+        "rio.ws-port" => Some("RIO_WS_PORT"),
+        "rio.audio-port" => Some("AUDIO_WS_PORT"),
         "core.ws-url" => Some("CORE_WS_URL"),
         _ => None,
     }
@@ -438,7 +438,7 @@ pub fn all_keys() -> &'static [ConfigKey] {
 /// assert!(validate_value("audio.input-volume", "0.5").is_ok());
 /// assert!(validate_value("audio.input-volume", "invalid").is_err());
 /// assert!(validate_value("dcs.auto-detect", "true").is_ok());
-/// assert!(validate_value("agent.ws-port", "7210").is_ok());
+/// assert!(validate_value("rio.ws-port", "7210").is_ok());
 /// ```
 pub fn validate_value(key: &str, value: &str) -> Result<(), CoreError> {
     let config_key = find_key(key).ok_or_else(|| CoreError::ConfigUnknownKey(key.to_string()))?;
@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(keys.len(), 38);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
-        assert!(keys.iter().any(|k| k.key == "audio.agent-volume"));
+        assert!(keys.iter().any(|k| k.key == "audio.rio-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.sfx-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.system-volume"));
         assert!(keys.iter().any(|k| k.key == "services.start-on-boot"));
@@ -587,11 +587,11 @@ mod tests {
 
     #[test]
     fn test_validate_value_int() {
-        assert!(validate_value("agent.ws-port", "7210").is_ok());
-        assert!(validate_value("agent.ws-port", "8080").is_ok());
-        assert!(validate_value("agent.ws-port", "0").is_ok());
-        assert!(validate_value("agent.ws-port", "invalid").is_err());
-        assert!(validate_value("agent.ws-port", "7.5").is_err());
+        assert!(validate_value("rio.ws-port", "7210").is_ok());
+        assert!(validate_value("rio.ws-port", "8080").is_ok());
+        assert!(validate_value("rio.ws-port", "0").is_ok());
+        assert!(validate_value("rio.ws-port", "invalid").is_err());
+        assert!(validate_value("rio.ws-port", "7.5").is_err());
     }
 
     #[test]
@@ -719,7 +719,7 @@ mod tests {
         for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("livekit.")) {
             assert_eq!(key.file, ConfigFile::Env);
         }
-        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("agent.")) {
+        for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("rio.")) {
             assert_eq!(key.file, ConfigFile::Env);
         }
         for key in CONFIG_KEYS.iter().filter(|k| k.key.starts_with("core.")) {
@@ -778,10 +778,10 @@ mod tests {
 
     #[test]
     fn test_type_mapping_ports() {
-        let agent_port = find_key("agent.ws-port").unwrap();
-        assert_eq!(agent_port.value_type, ConfigType::Int);
+        let rio_port = find_key("rio.ws-port").unwrap();
+        assert_eq!(rio_port.value_type, ConfigType::Int);
 
-        let audio_port = find_key("agent.audio-port").unwrap();
+        let audio_port = find_key("rio.audio-port").unwrap();
         assert_eq!(audio_port.value_type, ConfigType::Int);
     }
 
@@ -805,11 +805,11 @@ mod tests {
             "Should have exactly 18 keys with None default_value"
         );
 
-        let agent_ws_port = find_key("agent.ws-port").unwrap();
-        assert_eq!(agent_ws_port.default_value, Some("7210"));
+        let rio_ws_port = find_key("rio.ws-port").unwrap();
+        assert_eq!(rio_ws_port.default_value, Some("7210"));
 
-        let agent_audio_port = find_key("agent.audio-port").unwrap();
-        assert_eq!(agent_audio_port.default_value, Some("8080"));
+        let rio_audio_port = find_key("rio.audio-port").unwrap();
+        assert_eq!(rio_audio_port.default_value, Some("8080"));
 
         let core_ws_url = find_key("core.ws-url").unwrap();
         assert_eq!(core_ws_url.default_value, Some("ws://127.0.0.1:7200"));

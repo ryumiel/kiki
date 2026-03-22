@@ -8,7 +8,7 @@ use tokio::sync::{broadcast, RwLock};
 use kiki_api::world_model::WorldModel;
 use kiki_core::contracts::OverlayPayload;
 
-use super::ws_connection::{handle_agent_connection, WsConnectionDeps};
+use super::ws_connection::{handle_rio_connection, WsConnectionDeps};
 use super::{ws_server_port, CoreRuntime, TranscriptEvent};
 
 // Each argument is a distinct channel/handle with a different type; grouping
@@ -21,8 +21,8 @@ pub async fn run_ws_server(
     mut shutdown: broadcast::Receiver<()>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
     transcript_tx: broadcast::Sender<TranscriptEvent>,
-    agent_status_tx: broadcast::Sender<String>,
-    agent_connected: Arc<AtomicBool>,
+    rio_status_tx: broadcast::Sender<String>,
+    rio_connected: Arc<AtomicBool>,
     expected_token: Option<Arc<str>>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
@@ -53,14 +53,14 @@ pub async fn run_ws_server(
                 match result {
                     Ok((stream, peer)) => {
                         info!("Client connected from {}", peer);
-                        tokio::spawn(handle_agent_connection(stream, WsConnectionDeps {
+                        tokio::spawn(handle_rio_connection(stream, WsConnectionDeps {
                             runtime: runtime.clone(),
                             world_model: world_model.clone(),
                             shutdown: shutdown.resubscribe(),
                             overlay_rx: overlay_tx.subscribe(),
                             transcript_tx: transcript_tx.clone(),
-                            agent_status_tx: agent_status_tx.clone(),
-                            agent_connected: agent_connected.clone(),
+                            rio_status_tx: rio_status_tx.clone(),
+                            rio_connected: rio_connected.clone(),
                             expected_token: expected_token.clone(),
                         }));
                     }

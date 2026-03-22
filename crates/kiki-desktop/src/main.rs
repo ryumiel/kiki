@@ -54,7 +54,7 @@ pub(crate) struct AppState {
     // original allocations alive for the lifetime of the app.
     pub(crate) core_runtime: Arc<RwLock<CoreRuntime>>,
     pub(crate) world_model: Arc<RwLock<WorldModel>>,
-    pub(crate) agent_connected: Arc<AtomicBool>,
+    pub(crate) rio_connected: Arc<AtomicBool>,
     pub(crate) speech_handle: Arc<SpeechHandle>,
     pub(crate) intent_catalog: Arc<IntentCatalog>,
     pub(crate) session_owner: Arc<Mutex<SessionOwner>>,
@@ -162,7 +162,7 @@ fn ensure_tcp_port_available(port: u16) -> Result<(), DesktopBootstrapError> {
 fn coordinate_shutdown(app: &AppHandle) {
     let state = app.state::<AppState>();
     let _ = state.shutdown_tx.send(());
-    let _ = state.process_manager.stop_agent();
+    let _ = state.process_manager.stop_rio();
 }
 
 fn main() {
@@ -243,9 +243,9 @@ fn main() {
             commands::process::hide_window,
             commands::process::start_core,
             commands::process::stop_core,
-            commands::process::start_agent,
-            commands::process::stop_agent,
-            commands::process::restart_agent,
+            commands::process::start_rio,
+            commands::process::stop_rio,
+            commands::process::restart_rio,
             commands::process::get_process_status,
             commands::status::detect_dcs_paths,
             commands::audio::start_audio_capture,

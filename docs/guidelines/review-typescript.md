@@ -11,7 +11,7 @@ Each item is tagged with a priority level from the
 
 ## 1) Type safety — P1
 
-The agent service (`rio/`) uses TypeScript with strict mode. Do not use `any`
+Rio (`rio/`) uses TypeScript with strict mode. Do not use `any`
 in production code. Prefer narrowing and discriminated unions over type
 assertions.
 
@@ -46,5 +46,5 @@ Review WebSocket code specifically for:
 
 ## 4) Dependencies — P3
 
-New runtime dependencies need justification. The agent service is intentionally
+New runtime dependencies need justification. Rio is intentionally
 lightweight. Prefer Node built-ins over adding packages for simple tasks.

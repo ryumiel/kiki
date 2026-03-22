@@ -71,16 +71,16 @@ describe("error payload contract", () => {
     // This mirrors the Rust test `serialization_produces_exact_contract_shape`
     const rustPayload = {
       kind: "runtime",
-      code: "agent_already_running",
-      message: "agent already running",
+      code: "rio_already_running",
+      message: "rio already running",
     };
 
     const error = normalizeCommandError(rustPayload);
 
     expect(error).toBeInstanceOf(CommandError);
     expect(error.kind).toBe("runtime");
-    expect(error.code).toBe("agent_already_running");
-    expect(error.message).toBe("agent already running");
+    expect(error.code).toBe("rio_already_running");
+    expect(error.message).toBe("rio already running");
     expect(Object.keys(rustPayload)).toEqual(["kind", "code", "message"]);
   });
 

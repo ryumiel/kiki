@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
-import { AgentCoordinator, type CallabilityEntry } from "./coordinator";
+import { type CallabilityEntry, RioCoordinator } from "./coordinator";
 
 const mockLogger = vi.hoisted(() => ({
   info: vi.fn(),
@@ -42,15 +42,15 @@ type CoordinatorInternals = {
   sendToolRequest(intent: string, args: Record<string, unknown>): void;
 };
 
-function asInternals(coordinator: AgentCoordinator): CoordinatorInternals {
+function asInternals(coordinator: RioCoordinator): CoordinatorInternals {
   return coordinator as unknown as CoordinatorInternals;
 }
 
 function createConnectedCoordinator(): {
-  coordinator: AgentCoordinator;
+  coordinator: RioCoordinator;
   mockSend: ReturnType<typeof vi.fn>;
 } {
-  const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+  const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
 
   const mockWs = new WebSocket("ws://fake") as MockSocket;
   mockWs.readyState = WebSocket.OPEN;
@@ -62,7 +62,7 @@ function createConnectedCoordinator(): {
   return { coordinator, mockSend };
 }
 
-describe("AgentCoordinator", () => {
+describe("RioCoordinator", () => {
   describe("sendAudioResponse", () => {
     it("sends binary frame instead of JSON", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
@@ -109,7 +109,7 @@ describe("AgentCoordinator", () => {
     });
 
     it("does nothing when Core WS is not connected", () => {
-      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
       expect(() =>
         coordinator.sendAudioResponse("data", 24000, false),
       ).not.toThrow();
@@ -156,7 +156,7 @@ describe("AgentCoordinator", () => {
     });
 
     it("does nothing when Core WS is not connected", () => {
-      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
       expect(() =>
         coordinator.sendTranscript("test", "pilot", true),
       ).not.toThrow();
@@ -176,15 +176,15 @@ describe("AgentCoordinator", () => {
     });
   });
 
-  describe("sendAgentStatus", () => {
-    it("sends correctly formatted agent_status envelope to Core WS", () => {
+  describe("sendRioStatus", () => {
+    it("sends correctly formatted rio_status envelope to Core WS", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
 
-      coordinator.sendAgentStatus("listening");
+      coordinator.sendRioStatus("listening");
 
       expect(mockSend).toHaveBeenCalledTimes(1);
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
-      expect(sent.type).toBe("agent_status");
+      expect(sent.type).toBe("rio_status");
       expect(sent.state).toBe("listening");
     });
 
@@ -194,17 +194,17 @@ describe("AgentCoordinator", () => {
 
       for (const state of states) {
         const { coordinator, mockSend } = createConnectedCoordinator();
-        coordinator.sendAgentStatus(state);
+        coordinator.sendRioStatus(state);
 
         const sent = JSON.parse(mockSend.mock.calls[0][0]);
-        expect(sent.type).toBe("agent_status");
+        expect(sent.type).toBe("rio_status");
         expect(sent.state).toBe(state);
       }
     });
 
     it("does nothing when Core WS is not connected", () => {
-      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
-      expect(() => coordinator.sendAgentStatus("idle")).not.toThrow();
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
+      expect(() => coordinator.sendRioStatus("idle")).not.toThrow();
     });
 
     it("does nothing when Core WS is not OPEN", () => {
@@ -215,7 +215,7 @@ describe("AgentCoordinator", () => {
       }
       coreSocket.readyState = WebSocket.CLOSED;
 
-      coordinator.sendAgentStatus("idle");
+      coordinator.sendRioStatus("idle");
 
       expect(mockSend).not.toHaveBeenCalled();
     });
@@ -343,7 +343,7 @@ describe("AgentCoordinator", () => {
     });
 
     it("warns once when input falls back to radio without capability metadata", () => {
-      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
 
       const internals = asInternals(coordinator);
       const first = internals.resolveInputSource("COMMS.TANKER_REQUEST_REFUEL");
@@ -373,7 +373,7 @@ describe("AgentCoordinator", () => {
     });
 
     it("schedules reconnect with exponential backoff capped at 30s", () => {
-      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
       const setTimeoutSpy = vi.spyOn(global, "setTimeout");
       const internals = asInternals(coordinator);
 
@@ -421,7 +421,7 @@ describe("AgentCoordinator", () => {
     });
 
     it("resets backoff delay on disconnect", () => {
-      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
       const internals = asInternals(coordinator);
 
       internals.shouldReconnect = true;
@@ -435,7 +435,7 @@ describe("AgentCoordinator", () => {
     });
 
     it("clears pending reconnect timer on disconnect", () => {
-      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
       const internals = asInternals(coordinator);
 
       // Start a reconnect timer
@@ -449,7 +449,7 @@ describe("AgentCoordinator", () => {
     });
 
     it("disconnect suppresses reconnect from close event", () => {
-      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
       const setTimeoutSpy = vi.spyOn(global, "setTimeout");
       const callsBefore = setTimeoutSpy.mock.calls.length;
       const internals = asInternals(coordinator);
@@ -464,7 +464,7 @@ describe("AgentCoordinator", () => {
     });
 
     it("connectToCore after disconnect re-enables reconnect", () => {
-      const coordinator = new AgentCoordinator("ws://127.0.0.1:7200");
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
       const internals = asInternals(coordinator);
 
       coordinator.disconnect();

@@ -70,7 +70,7 @@ The module implements a layered architecture:
 3. **Recognition**: Local engine (Vosk) matches speech against a context-specific grammar.
 4. **Structured Parsing**: Recognized text is parsed into `StructuredCommand` (recipient token, sender, cue, command phrase, appendices).
 5. **Resolution**: `RecipientResolver` maps tokens to `RecipientClass`; `CommandParser` extracts command structure.
-6. **Fallback**: On failure or uncertainty, buffered 24 kHz audio is forwarded to the Agent Service.
+6. **Fallback**: On failure or uncertainty, buffered 24 kHz audio is forwarded to Rio.
 
 See [architecture.md](./architecture.md) for detailed data flow, thread models,
 recipient-addressing rules, structured command handling, and the implemented
@@ -84,7 +84,7 @@ documentation cleanup and now live only in git history.
 - **`dispatch`** — `dispatch_tool_request()`, `IntentExecutor` trait, and `ToolDispatchResult`, ToolRequest construction
 - **`session_state`** — session lifecycle types extracted from orchestrator
 - **`finalizer`** — `SessionFinalizer`, session finalization logic extracted from orchestrator
-- **`agent_audio_router`** — `AgentAudioRouter`, fallback audio routing guard
+- **`rio_audio_router`** — `RioAudioRouter`, fallback audio routing guard
 - **`vad`** — Adaptive Voice Activity Detection pre-filter (`VadState` with EMA noise tracking, `rms_energy`)
 - **`metrics`** — `SessionMetrics` and `SessionOutcome` for session observability
 - **`vosk_preflight`** — Pre-flight Vosk model directory validation (`validate_vosk_prerequisites()`)

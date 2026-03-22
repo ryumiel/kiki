@@ -4,7 +4,7 @@ import { useWorldStore } from "../../stores/worldStore";
 
 export const GlobalStatusBar: React.FC = () => {
   const pttState = useWorldStore((s) => s.pttState);
-  const agentStatus = useSessionStore((s) => s.agentStatus);
+  const rioStatus = useSessionStore((s) => s.rioStatus);
 
   const isTx = !!pttState?.active_channel;
   const isListening = pttState?.is_listening;
@@ -29,8 +29,8 @@ export const GlobalStatusBar: React.FC = () => {
         </div>
       </div>
       <div className="status-bar-right">
-        <div className={`agent-state ${agentStatus}`}>
-          Agent: {agentStatus.toUpperCase()}
+        <div className={`rio-state ${rioStatus}`}>
+          Rio: {rioStatus.toUpperCase()}
         </div>
       </div>
     </footer>

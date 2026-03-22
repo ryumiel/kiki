@@ -1,6 +1,6 @@
-import { gradeIntent } from "../../src/agent/grading";
-import { recognizeIntent } from "../../src/agent/intent";
-import { renderGoldLine } from "../../src/agent/templates";
+import { gradeIntent } from "../../src/coordinator/grading";
+import { recognizeIntent } from "../../src/coordinator/intent";
+import { renderGoldLine } from "../../src/coordinator/templates";
 import { loadIntentDefinitions } from "../../src/data/intent-definitions";
 
 const { intents } = loadIntentDefinitions();

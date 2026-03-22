@@ -116,8 +116,8 @@ Field-level schema ownership stays in `contracts/`:
 
 Transport narratives that complement those contracts:
 
-- [../ipc/core-agent.md](../ipc/core-agent.md)
-- [../ipc/desktop-agent-audio.md](../ipc/desktop-agent-audio.md)
+- [../ipc/core-rio.md](../ipc/core-rio.md)
+- [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md)
 - [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md)
 
 ## Related Owning Docs

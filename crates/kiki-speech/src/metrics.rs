@@ -143,7 +143,7 @@ pub enum SessionOutcome {
     DispatchedWithParameter,
     /// Intent matched via universal/structured grammar with resolved recipient.
     DispatchedStructured,
-    /// No intent matched; session routed to fallback (Agent Service or silent).
+    /// No intent matched; session routed to fallback (Rio or silent).
     Fallback,
     /// Recognition backend returned an error.
     Error,

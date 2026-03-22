@@ -19,22 +19,22 @@ pub enum RuntimeError {
     #[error("{0} lock poisoned")]
     ProcessLockPoisoned(&'static str),
 
-    #[error("agent already running")]
-    AgentAlreadyRunning,
+    #[error("rio already running")]
+    RioAlreadyRunning,
 
-    #[error("failed to spawn agent process: {source}")]
+    #[error("failed to spawn rio process: {source}")]
     ProcessSpawn {
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to kill agent process: {source}")]
+    #[error("failed to kill rio process: {source}")]
     ProcessKill {
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to wait for agent process: {source}")]
+    #[error("failed to wait for rio process: {source}")]
     ProcessWait {
         #[source]
         source: std::io::Error,
@@ -112,10 +112,10 @@ pub enum RuntimeError {
     #[error("invalid aircraft id: {0}")]
     InvalidAircraftId(String),
 
-    #[error("agent audio send failed: {0}")]
-    AgentAudio(String),
+    #[error("rio audio send failed: {0}")]
+    RioAudio(String),
 
-    #[error("agent audio sender requires an active Tokio runtime")]
+    #[error("rio audio sender requires an active Tokio runtime")]
     MissingTokioRuntime,
 }
 

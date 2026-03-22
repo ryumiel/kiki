@@ -14,7 +14,7 @@
           "speaker": { "type": ["string", "null"] },
           "category": {
             "type": "string",
-            "enum": ["in_game", "agent", "local_recognition"]
+            "enum": ["in_game", "rio", "local_recognition"]
           },
           "timestamp": { "type": "integer", "minimum": 0 },
           "is_final": { "type": ["boolean", "null"] },

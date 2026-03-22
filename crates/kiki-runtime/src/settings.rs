@@ -421,8 +421,8 @@ pub struct AudioSettings {
     pub output_device: Option<String>,
     pub input_volume: f32,
     pub output_volume: f32,
-    #[serde(default = "default_volume")]
-    pub agent_volume: f32,
+    #[serde(default = "default_volume", alias = "agent_volume")]
+    pub rio_volume: f32,
     #[serde(default = "default_volume")]
     pub sfx_volume: f32,
     #[serde(default = "default_volume")]
@@ -440,7 +440,7 @@ impl Default for AudioSettings {
             output_device: None,
             input_volume: 1.0,
             output_volume: 1.0,
-            agent_volume: 1.0,
+            rio_volume: 1.0,
             sfx_volume: 1.0,
             system_volume: 1.0,
         }
@@ -776,7 +776,7 @@ mod tests {
         let v1_json = r#"{
             "version": 1,
             "settings_folder": null,
-            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "agent_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
+            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "rio_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
             "ptt": {"enabled": true, "binding": {"binding_type": "keyboard", "key": "F1"}},
             "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
             "services": {"auto_start": true, "start_on_boot": false}
@@ -961,7 +961,7 @@ mod tests {
         let json = r#"{
             "version": 2,
             "settings_folder": null,
-            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "agent_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
+            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "rio_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
             "ptt": {"enabled": true, "bindings": {}},
             "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
             "services": {"auto_start": true, "start_on_boot": false},
@@ -978,7 +978,7 @@ mod tests {
         let json = r#"{
             "version": 2,
             "settings_folder": null,
-            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "agent_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
+            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "rio_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
             "ptt": {"enabled": true, "bindings": {}},
             "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
             "services": {"auto_start": true, "start_on_boot": false}
@@ -1014,7 +1014,7 @@ mod tests {
         let json = r#"{
             "version": 2,
             "settings_folder": null,
-            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "agent_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
+            "audio": {"input_device": null, "output_device": null, "input_volume": 1.0, "output_volume": 1.0, "rio_volume": 1.0, "sfx_volume": 1.0, "system_volume": 1.0},
             "ptt": {"enabled": true, "bindings": {}},
             "dcs": {"install_path": null, "saved_games_path": null, "auto_detect": true},
             "services": {"auto_start": true, "start_on_boot": false}
@@ -1058,13 +1058,13 @@ mod tests {
             "output_device": null,
             "input_volume": 1.0,
             "output_volume": 1.0,
-            "agent_volume": 0.7,
+            "rio_volume": 0.7,
             "sfx_volume": 0.9,
             "system_volume": 0.5
         }"#;
 
         let audio: AudioSettings = serde_json::from_str(json).unwrap();
-        assert_eq!(audio.agent_volume, 0.7);
+        assert_eq!(audio.rio_volume, 0.7);
         assert_eq!(audio.sfx_volume, 0.9);
         assert_eq!(audio.system_volume, 0.5);
     }
@@ -1079,7 +1079,7 @@ mod tests {
         }"#;
 
         let audio: AudioSettings = serde_json::from_str(json).unwrap();
-        assert_eq!(audio.agent_volume, 1.0);
+        assert_eq!(audio.rio_volume, 1.0);
         assert_eq!(audio.sfx_volume, 1.0);
         assert_eq!(audio.system_volume, 1.0);
     }
@@ -1091,7 +1091,7 @@ mod tests {
             output_device: None,
             input_volume: 1.0,
             output_volume: 1.0,
-            agent_volume: 0.7,
+            rio_volume: 0.7,
             sfx_volume: 0.9,
             system_volume: 0.5,
         };
@@ -1099,7 +1099,7 @@ mod tests {
         let json = serde_json::to_string(&audio).unwrap();
         let parsed: AudioSettings = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(parsed.agent_volume, 0.7);
+        assert_eq!(parsed.rio_volume, 0.7);
         assert_eq!(parsed.sfx_volume, 0.9);
         assert_eq!(parsed.system_volume, 0.5);
     }
@@ -1107,7 +1107,7 @@ mod tests {
     #[test]
     fn test_audio_settings_default_lane_volumes() {
         let audio = AudioSettings::default();
-        assert_eq!(audio.agent_volume, 1.0);
+        assert_eq!(audio.rio_volume, 1.0);
         assert_eq!(audio.sfx_volume, 1.0);
         assert_eq!(audio.system_volume, 1.0);
     }

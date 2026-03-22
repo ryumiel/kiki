@@ -18,4 +18,4 @@ cargo check -p kiki-runtime --no-default-features
 ## Notes
 
 - Default features enable audio, gamepad, and local speech surfaces; `--no-default-features` is the quickest compile-time boundary check for headless-safe builds.
-- These tests use runtime-local fakes and mocks; they do not require DCS, the desktop frontend, or a running Agent Service.
+- These tests use runtime-local fakes and mocks; they do not require DCS, the desktop frontend, or a running Rio instance.

@@ -27,9 +27,9 @@ The Core generates a 32-byte cryptographically random token at startup using
 receive a 401 JSON error with code `AUTH_REQUIRED`.
 
 **WebSocket endpoints** (ports 7200, 7210) validate `auth_token` in the existing
-`AgentEnvelope::Handshake` message (additive optional field, client-to-server
+`RioEnvelope::Handshake` message (additive optional field, client-to-server
 only). The server handshake does not include the token. Invalid or missing tokens
-cause connection termination (rio Agent WS closes with code `1008`; Rust Core WS
+cause connection termination (rio WS closes with code `1008`; Rust Core WS
 drops the connection).
 
 **Audio WebSocket** (port 8080) accepts the token as a `?token=<value>` query

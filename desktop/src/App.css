@@ -215,17 +215,17 @@ body {
   box-shadow: 0 0 8px var(--success);
 }
 
-.agent-state {
+.rio-state {
   font-weight: bold;
   color: var(--text-secondary);
 }
-.agent-state.listening {
+.rio-state.listening {
   color: var(--success);
 }
-.agent-state.processing {
+.rio-state.processing {
   color: var(--warning);
 }
-.agent-state.responding {
+.rio-state.responding {
   color: var(--accent);
 }
 

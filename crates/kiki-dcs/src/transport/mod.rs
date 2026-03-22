@@ -1,5 +1,5 @@
 pub mod binary_audio;
 pub mod ws;
 
-pub use ws::AgentClient;
-pub use ws::AgentEnvelope;
+pub use ws::RioClient;
+pub use ws::RioEnvelope;

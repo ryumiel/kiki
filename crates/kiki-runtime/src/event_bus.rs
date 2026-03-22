@@ -16,7 +16,7 @@ pub enum RuntimeEvent<'a> {
     ProcessStatusChanged(&'a [ProcessStatus]),
     AudioHealth(&'a AudioHealthPayload),
     TranscriptEvent(&'a crate::runtime::TranscriptEvent),
-    AgentStatus(&'a str),
+    RioStatus(&'a str),
     PttStateChanged(&'a PttState),
 }
 
@@ -37,8 +37,8 @@ impl RuntimeEventBus for LoggingEventBus {
             RuntimeEvent::TranscriptEvent(e) => {
                 log::info!("[headless] transcript: {}", e.text);
             }
-            RuntimeEvent::AgentStatus(state) => {
-                log::info!("[headless] agent status: {state}");
+            RuntimeEvent::RioStatus(state) => {
+                log::info!("[headless] rio status: {state}");
             }
             // World model polls at 100ms — too noisy; silent drain.
             _ => {}
@@ -74,7 +74,7 @@ mod tests {
         };
         bus.on_event(RuntimeEvent::TranscriptEvent(&transcript));
 
-        bus.on_event(RuntimeEvent::AgentStatus("idle"));
+        bus.on_event(RuntimeEvent::RioStatus("idle"));
 
         let ptt = PttState::default();
         bus.on_event(RuntimeEvent::PttStateChanged(&ptt));

@@ -51,7 +51,7 @@ $file1 = $hdr_not_final + $payload1
 [System.IO.File]::WriteAllBytes("$base\data-frame-single-sample.bin", $file1)
 Write-Host "data-frame-single-sample.bin: $($file1.Length) bytes = $(($file1 | ForEach-Object { '{0:x2}' -f $_ }) -join '')"
 
-# fallback-metadata.json - exact compact format matching build_metadata_json() in agent_audio_sender.rs
+# fallback-metadata.json - exact compact format matching build_metadata_json() in rio_audio_sender.rs
 $meta = '{"type":"fallback_audio","session_id":"550e8400-e29b-41d4-a716-446655440000","recipient_class":"Tanker"}'
 $utf8NoBOM = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText("$base\fallback-metadata.json", $meta, $utf8NoBOM)

@@ -93,7 +93,7 @@ When this roadmap item closes:
 - [../../contracts/](../../contracts/) — authoritative schema directory and fixture pattern
 - [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml)
 - [../../rio/scripts/validate-contracts.js](../../rio/scripts/validate-contracts.js)
-- [../ipc/core-agent.md](../ipc/core-agent.md) — capability stream contract definition
+- [../ipc/core-rio.md](../ipc/core-rio.md) — capability stream contract definition
 
 ## Exit Criteria
 

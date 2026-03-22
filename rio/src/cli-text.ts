@@ -15,8 +15,8 @@ ensureDirs(appPaths);
 loadApiKeyFromEnvFile(appPaths);
 
 import * as readline from "node:readline";
-import { AgentCoordinator } from "./agent/coordinator";
 import type { Intent } from "./contracts/index";
+import { RioCoordinator } from "./coordinator/coordinator";
 import { loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
 
@@ -26,7 +26,7 @@ const xaiOverrides = loadXaiSettingsFromSettingsJson(appPaths);
 const xaiConfig = loadXaiConfig(xaiOverrides);
 if (!xaiConfig) {
   log.error(
-    "XAI_API_KEY is not set. Set it via core config (writes <app-data>/config/.env) or as an environment variable (launcher injects it when starting the Agent Service).",
+    "XAI_API_KEY is not set. Set it via core config (writes <app-data>/config/.env) or as an environment variable (launcher injects it when starting Rio).",
   );
   process.exit(1);
 }
@@ -34,7 +34,7 @@ if (!xaiConfig) {
 const client = new XaiRealtimeClient(xaiConfig);
 
 const coreUrl = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
-const coordinator = new AgentCoordinator(coreUrl);
+const coordinator = new RioCoordinator(coreUrl);
 let coreConnected = false;
 
 coordinator

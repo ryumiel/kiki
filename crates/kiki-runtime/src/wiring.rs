@@ -17,13 +17,13 @@
 //! | SPEECH_HEALTH      | `RuntimeWiring::new()`      |
 //! | INTEGRATION        | `RuntimeWiring::new()`      |
 
-use crate::agent_audio_sender::{AgentAudioSender, DEFAULT_AGENT_URL};
 #[cfg(feature = "audio-hardware")]
 use crate::audio::{resolve_sfx_dir, MixerHandle};
 use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank, SfxId};
 use crate::bridge::stream::BridgeClient;
 use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
 use crate::ptt::{ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, PttHandler};
+use crate::rio_audio_sender::{RioAudioSender, DEFAULT_RIO_URL};
 use crate::runtime::{CoreRuntime, CoreRuntimeConfig};
 use crate::supervisor::ProcessManager;
 use crate::ux_events::UxEventSink;
@@ -65,7 +65,7 @@ async fn watch_process_status(
 /// Extracted for testability — writes to a broadcast::Sender instead of app.emit().
 async fn watch_world_model(
     world_model: Arc<RwLock<WorldModel>>,
-    agent_connected: Arc<AtomicBool>,
+    rio_connected: Arc<AtomicBool>,
     audio_capture: Arc<AudioCapture>,
     tx: broadcast::Sender<kiki_api::UnifiedStateResponse>,
 ) {
@@ -82,7 +82,7 @@ async fn watch_world_model(
             continue;
         }
         last_revision = current_revision;
-        let connected = agent_connected.load(std::sync::atomic::Ordering::SeqCst);
+        let connected = rio_connected.load(std::sync::atomic::Ordering::SeqCst);
         let audio = Some(audio_capture.health_snapshot());
         let state = kiki_api::build_unified_state_typed(&wm, connected, audio);
         drop(wm);
@@ -138,10 +138,10 @@ struct BootstrapStageOutputs {
     shutdown_tx: broadcast::Sender<()>,
     core_runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
-    agent_connected: Arc<AtomicBool>,
+    rio_connected: Arc<AtomicBool>,
     overlay_tx: broadcast::Sender<kiki_core::contracts::OverlayPayload>,
     transcript_tx: broadcast::Sender<crate::runtime::TranscriptEvent>,
-    agent_status_tx: broadcast::Sender<String>,
+    rio_status_tx: broadcast::Sender<String>,
     ipc_token_dir: Option<PathBuf>,
     ipc_token: Option<Arc<str>>,
 }
@@ -184,14 +184,14 @@ pub struct RuntimeWiring {
     pub bridge_client: Arc<TokioMutex<BridgeClient>>,
     pub core_runtime: Arc<RwLock<CoreRuntime>>,
     pub world_model: Arc<RwLock<WorldModel>>,
-    pub agent_connected: Arc<AtomicBool>,
+    pub rio_connected: Arc<AtomicBool>,
     pub speech_handle: Arc<SpeechHandle>,
     pub intent_catalog: Arc<IntentCatalog>,
     pub session_owner: Arc<Mutex<SessionOwner>>,
     pub workspace_path: PathBuf,
     pub overlay_tx: broadcast::Sender<kiki_core::contracts::OverlayPayload>,
     pub(crate) transcript_tx: broadcast::Sender<crate::runtime::TranscriptEvent>,
-    pub(crate) agent_status_tx: broadcast::Sender<String>,
+    pub(crate) rio_status_tx: broadcast::Sender<String>,
     /// Takes the sender once in `start_services` — wrapped in Option so it can be consumed.
     pub(crate) active_tx_tx: Mutex<Option<watch::Sender<ActiveTx>>>,
     /// Startup speech-engine error detected during `new()`. Read by
@@ -327,14 +327,14 @@ impl RuntimeWiring {
             bridge_client,
             core_runtime: bootstrap.core_runtime,
             world_model: bootstrap.world_model,
-            agent_connected: bootstrap.agent_connected,
+            rio_connected: bootstrap.rio_connected,
             speech_handle: speech_pipeline.speech_handle,
             intent_catalog: speech_pipeline.intent_catalog,
             session_owner: Arc::new(Mutex::new(SessionOwner::Idle)),
             workspace_path: context.workspace_path,
             overlay_tx: bootstrap.overlay_tx,
             transcript_tx: bootstrap.transcript_tx,
-            agent_status_tx: bootstrap.agent_status_tx,
+            rio_status_tx: bootstrap.rio_status_tx,
             active_tx_tx: Mutex::new(Some(context.active_tx_tx)),
             grammar_manager: speech_pipeline.grammar_manager,
             startup_speech_error,
@@ -367,10 +367,10 @@ impl RuntimeWiring {
             shutdown_tx,
             core_runtime: runtime_handles.core_runtime,
             world_model: runtime_handles.world_model,
-            agent_connected: runtime_handles.agent_connected,
+            rio_connected: runtime_handles.rio_connected,
             overlay_tx: runtime_handles.overlay_tx,
             transcript_tx: runtime_handles.transcript_tx,
-            agent_status_tx: runtime_handles.agent_status_tx,
+            rio_status_tx: runtime_handles.rio_status_tx,
             ipc_token_dir: runtime_handles.ipc_token_dir,
             ipc_token: runtime_handles.ipc_token,
         }
@@ -454,7 +454,7 @@ impl RuntimeWiring {
         let recipient_resolver = RecipientResolver::load(intent_dir)?;
         let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
-        let fallback_sender = AgentAudioSender::new(DEFAULT_AGENT_URL.to_string(), ipc_token);
+        let fallback_sender = RioAudioSender::new(DEFAULT_RIO_URL.to_string(), ipc_token);
 
         rt.spawn(async move {
             while let Some(request) = fallback_rx.recv().await {
@@ -621,7 +621,7 @@ impl RuntimeWiring {
                 crate::settings::restore_ptt_bindings(&self.ptt_handler, &saved_settings);
                 {
                     let mixer = self.audio_mixer.lock();
-                    mixer.set_volume(AudioLane::Agent, saved_settings.audio.agent_volume);
+                    mixer.set_volume(AudioLane::Rio, saved_settings.audio.rio_volume);
                     mixer.set_volume(AudioLane::Sfx, saved_settings.audio.sfx_volume);
                     mixer.set_volume(AudioLane::System, saved_settings.audio.system_volume);
                 }
@@ -811,7 +811,7 @@ impl RuntimeWiring {
                 }
                 Err(_) => {
                     log::info!(
-                        "[Bridge] Agent Service not running at ws://localhost:8080; audio bridge will connect on PTT press"
+                        "[Bridge] Rio not running at ws://localhost:8080; audio bridge will connect on PTT press"
                     );
                 }
             }
@@ -897,7 +897,7 @@ impl RuntimeWiring {
             let mut world_rx = self.world_state_tx.subscribe();
             self.rt.spawn(watch_world_model(
                 self.world_model.clone(),
-                self.agent_connected.clone(),
+                self.rio_connected.clone(),
                 self.audio_capture.clone(),
                 world_tx,
             ));
@@ -955,11 +955,11 @@ impl RuntimeWiring {
 
         // ── Agent status ─────────────────────────────────────────────
         {
-            let mut agent_status_rx = self.agent_status_tx.subscribe();
+            let mut rio_status_rx = self.rio_status_tx.subscribe();
             let bus = event_bus.clone();
             self.rt.spawn(async move {
-                while let Ok(state) = agent_status_rx.recv().await {
-                    bus.on_event(RuntimeEvent::AgentStatus(&state));
+                while let Ok(state) = rio_status_rx.recv().await {
+                    bus.on_event(RuntimeEvent::RioStatus(&state));
                 }
             });
         }
@@ -1200,9 +1200,9 @@ mod tests {
         });
         assert!(
             !handles
-                .agent_connected
+                .rio_connected
                 .load(std::sync::atomic::Ordering::Relaxed),
-            "Agent should not be connected at init"
+            "Rio should not be connected at init"
         );
         // Clean shutdown
         let _ = shutdown_tx.send(());
@@ -1292,14 +1292,14 @@ mod tests {
     #[tokio::test]
     async fn watch_world_model_emits_on_revision_change() {
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let rio_connected = Arc::new(AtomicBool::new(false));
         let audio_capture = Arc::new(AudioCapture::new());
         let (tx, mut rx) = broadcast::channel(16);
 
         let wm_clone = world_model.clone();
         let handle = tokio::spawn(watch_world_model(
             wm_clone,
-            agent_connected,
+            rio_connected,
             audio_capture,
             tx,
         ));
