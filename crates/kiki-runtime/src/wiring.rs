@@ -67,6 +67,7 @@ async fn watch_world_model(
     world_model: Arc<RwLock<WorldModel>>,
     rio_connected: Arc<AtomicBool>,
     audio_capture: Arc<AudioCapture>,
+    audio_mixer: Arc<Mutex<AudioMixer>>,
     tx: broadcast::Sender<kiki_api::UnifiedStateResponse>,
 ) {
     let mut last_revision: u64 = 0;
@@ -83,7 +84,13 @@ async fn watch_world_model(
         }
         last_revision = current_revision;
         let connected = rio_connected.load(std::sync::atomic::Ordering::SeqCst);
-        let audio = Some(audio_capture.health_snapshot());
+        let audio = Some({
+            let mut snap = audio_capture.health_snapshot();
+            let mixer = audio_mixer.lock();
+            snap.mixer_error_flag = mixer.has_mixer_error();
+            snap.mixer_last_error = mixer.mixer_last_error();
+            snap
+        });
         let state = kiki_api::build_unified_state_typed(&wm, connected, audio);
         drop(wm);
         let _ = tx.send(state);
@@ -919,6 +926,7 @@ impl RuntimeWiring {
                 self.world_model.clone(),
                 self.rio_connected.clone(),
                 self.audio_capture.clone(),
+                self.audio_mixer.clone(),
                 world_tx,
             ));
             let bus = event_bus.clone();
@@ -1318,6 +1326,8 @@ mod tests {
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         let rio_connected = Arc::new(AtomicBool::new(false));
         let audio_capture = Arc::new(AudioCapture::new());
+        let (audio_mixer, _rio_write) = AudioMixer::new_test(48_000);
+        let audio_mixer = Arc::new(Mutex::new(audio_mixer));
         let (tx, mut rx) = broadcast::channel(16);
 
         let wm_clone = world_model.clone();
@@ -1325,6 +1335,7 @@ mod tests {
             wm_clone,
             rio_connected,
             audio_capture,
+            audio_mixer,
             tx,
         ));
 
