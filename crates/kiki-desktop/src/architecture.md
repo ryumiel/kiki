@@ -122,8 +122,8 @@ tauri::async_runtime::spawn(async move {
 ```rust
 impl AudioPlaybackSink for MixerHandle {
     fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        let state = self.write_state.lock();  // Mutex<RioWriteState> — writer side only
-        state.push_samples(pcm16_bytes)       // resamples then pushes to SPSC ring buffer
+        let mut state = self.state.lock();     // Mutex<RioWriteState> — writer side only
+        state.write_samples(pcm16_bytes)      // resamples then pushes to SPSC ring buffer
     }
 }
 ```
@@ -178,7 +178,7 @@ the consumer side of the SPSC `HeapRb` with zero mutex acquisitions per frame.
 The callback invoked by `CoreRuntime::set_audio_playback()` is called from the speech recognition thread:
 
 ```rust
-let playback_handle = Arc::new(MixerHandle { write_state: rio_write_state.clone() });
+let playback_handle = Arc::new(MixerHandle::new(rio_write_state));
 tauri::async_runtime::block_on(async {
     let mut rt = core_runtime.write().await;
     rt.set_audio_playback(Some(playback_handle));

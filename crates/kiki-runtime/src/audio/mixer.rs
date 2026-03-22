@@ -198,8 +198,9 @@ impl AudioMixer {
                         let mut mixed = 0.0f32;
                         for lane_idx in 0..3 {
                             if cb_flush_flags[lane_idx].load(Ordering::Acquire) {
-                                // Drain the entire ring buffer (rare: only on flush)
-                                while consumers[lane_idx].try_pop().is_some() {}
+                                // O(1) clear: advances the read pointer without
+                                // per-element pop — safe in real-time callback.
+                                consumers[lane_idx].clear();
                                 cb_flush_flags[lane_idx].store(false, Ordering::Release);
                                 continue;
                             }
@@ -423,7 +424,7 @@ impl AudioMixer {
             for lane_idx in 0..3 {
                 let mut cons = consumers[lane_idx].lock();
                 if self.flush_flags[lane_idx].load(Ordering::Acquire) {
-                    while cons.try_pop().is_some() {}
+                    cons.clear();
                     self.flush_flags[lane_idx].store(false, Ordering::Release);
                     continue;
                 }
@@ -456,8 +457,7 @@ impl AudioMixer {
             .expect("drain_flush_for_test requires new_test()");
         for lane_idx in 0..3 {
             if self.flush_flags[lane_idx].load(Ordering::Acquire) {
-                let mut cons = consumers[lane_idx].lock();
-                while cons.try_pop().is_some() {}
+                consumers[lane_idx].lock().clear();
                 self.flush_flags[lane_idx].store(false, Ordering::Release);
             }
         }

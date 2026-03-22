@@ -83,7 +83,7 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 
 - `crates/kiki-runtime/src/audio/mixer.rs` — AudioMixer core; lock-free SPSC ring buffers per lane, `Mutex<RioWriteState>` writer side, `try_pop()` callback
 - `crates/kiki-runtime/src/audio/sfx.rs` — SfxBank preloader (258 lines, 6 tests)
-- `crates/kiki-desktop/src/main.rs` — MixerHandle (`write_state: Mutex<RioWriteState>`), AppState, play_voice_sample, PTT SFX trigger
+- `crates/kiki-desktop/src/main.rs` — MixerHandle (`state: Mutex<RioWriteState>`), AppState, play_voice_sample, PTT SFX trigger
 - `crates/kiki-desktop/src/settings.rs` — XaiSettings, lane volume fields
 - `crates/kiki-core/src/config_registry.rs` — xai.voice → Settings, 3 lane volume keys
 - `desktop/src/components/audio/AudioPttTab.tsx` — Volume sliders UI
