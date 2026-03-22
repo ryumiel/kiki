@@ -729,16 +729,19 @@ impl AudioCapture {
                         drain_thread_handle.unpark();
                     }));
                     if let Err(panic_info) = result {
-                        let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
-                            format!("capture callback panic: {s}")
-                        } else if let Some(s) = panic_info.downcast_ref::<String>() {
-                            format!("capture callback panic: {s}")
-                        } else {
-                            "capture callback panic (non-string payload)".to_string()
-                        };
-                        log::error!("[audio] {msg}");
-                        *cb_last_error.lock() = Some(msg);
-                        cb_error_flag.store(true, Ordering::Release);
+                        // Only record/log the first panic to avoid repeated
+                        // allocations and logging on the real-time audio thread.
+                        if !cb_error_flag.swap(true, Ordering::AcqRel) {
+                            let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
+                                format!("capture callback panic: {s}")
+                            } else if let Some(s) = panic_info.downcast_ref::<String>() {
+                                format!("capture callback panic: {s}")
+                            } else {
+                                "capture callback panic (non-string payload)".to_string()
+                            };
+                            log::error!("[audio] {msg}");
+                            *cb_last_error.lock() = Some(msg);
+                        }
                     }
                 },
                 move |err| {
