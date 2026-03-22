@@ -703,7 +703,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_originated_overlay_counter_increments() {
+    async fn rio_originated_overlay_counter_increments() {
         let (runtime, world_model) = test_runtime_and_world_model();
         let (response_tx, _response_rx) = mpsc::channel(8);
         let (capability_request_tx, _capability_request_rx) = mpsc::channel(8);

@@ -51,8 +51,8 @@ struct ManagedProcess {
 }
 
 pub struct ProcessManager {
-    agent_process: Arc<Mutex<Option<ManagedProcess>>>,
-    agent_state: Arc<Mutex<ProcessState>>,
+    rio_process: Arc<Mutex<Option<ManagedProcess>>>,
+    rio_state: Arc<Mutex<ProcessState>>,
     workspace_path: PathBuf,
     #[cfg(windows)]
     job_handle: HANDLE,
@@ -91,15 +91,15 @@ impl ProcessManager {
     }
 
     fn reset_starting_state(&self) {
-        *Self::recover_cleanup_lock(&self.agent_state, "agent state") = ProcessState::Stopped;
+        *Self::recover_cleanup_lock(&self.rio_state, "rio state") = ProcessState::Stopped;
     }
 
     fn set_cleanup_state(&self, state: ProcessState) {
-        *Self::recover_cleanup_lock(&self.agent_state, "agent state") = state;
+        *Self::recover_cleanup_lock(&self.rio_state, "rio state") = state;
     }
 
     fn take_managed_process_for_cleanup(&self) -> Option<ManagedProcess> {
-        Self::recover_cleanup_lock(&self.agent_process, "agent process").take()
+        Self::recover_cleanup_lock(&self.rio_process, "rio process").take()
     }
 
     #[cfg(unix)]
@@ -159,8 +159,8 @@ impl ProcessManager {
         };
 
         Ok(Self {
-            agent_process: Arc::new(Mutex::new(None)),
-            agent_state: Arc::new(Mutex::new(ProcessState::Stopped)),
+            rio_process: Arc::new(Mutex::new(None)),
+            rio_state: Arc::new(Mutex::new(ProcessState::Stopped)),
             workspace_path,
             #[cfg(windows)]
             job_handle,
@@ -232,11 +232,11 @@ impl ProcessManager {
     pub fn start_rio(&self) -> Result<(), RuntimeError> {
         {
             let mut state = self
-                .agent_state
+                .rio_state
                 .lock()
-                .map_err(|_| RuntimeError::ProcessLockPoisoned("agent state"))?;
+                .map_err(|_| RuntimeError::ProcessLockPoisoned("rio state"))?;
             if *state == ProcessState::Running {
-                return Err(RuntimeError::AgentAlreadyRunning);
+                return Err(RuntimeError::RioAlreadyRunning);
             }
 
             *state = ProcessState::Starting;
@@ -339,11 +339,11 @@ impl ProcessManager {
         }
 
         {
-            let mut process = match self.agent_process.lock() {
+            let mut process = match self.rio_process.lock() {
                 Ok(process) => process,
                 Err(_) => {
                     self.cleanup_failed_start(&mut child);
-                    return Err(RuntimeError::ProcessLockPoisoned("agent process"));
+                    return Err(RuntimeError::ProcessLockPoisoned("rio process"));
                 }
             };
             *process = Some(ManagedProcess {
@@ -353,9 +353,9 @@ impl ProcessManager {
         }
 
         {
-            let mut state = self.agent_state.lock().map_err(|_| {
+            let mut state = self.rio_state.lock().map_err(|_| {
                 self.cleanup_failed_managed_start();
-                RuntimeError::ProcessLockPoisoned("agent state")
+                RuntimeError::ProcessLockPoisoned("rio state")
             })?;
             *state = ProcessState::Running;
         }
@@ -401,20 +401,20 @@ impl ProcessManager {
     }
 
     pub fn get_status(&self) -> Vec<ProcessStatus> {
-        let agent_state = match self.agent_state.lock() {
+        let rio_state = match self.rio_state.lock() {
             Ok(state) => state.clone(),
-            Err(_) => ProcessState::Failed("Agent state lock poisoned".to_string()),
+            Err(_) => ProcessState::Failed("Rio state lock poisoned".to_string()),
         };
 
-        let agent_process = self.agent_process.lock().ok();
+        let rio_process = self.rio_process.lock().ok();
 
         vec![ProcessStatus {
-            name: "Agent".to_string(),
-            state: agent_state,
-            pid: agent_process
+            name: "Rio".to_string(),
+            state: rio_state,
+            pid: rio_process
                 .as_ref()
                 .and_then(|process| process.as_ref().map(|m| m.child.id())),
-            uptime_seconds: agent_process
+            uptime_seconds: rio_process
                 .as_ref()
                 .and_then(|process| process.as_ref().map(|m| m.started_at.elapsed().as_secs())),
         }]
@@ -504,7 +504,7 @@ mod tests {
         let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
         let status = manager.get_status();
         assert_eq!(status.len(), 1);
-        assert_eq!(status[0].name, "Agent");
+        assert_eq!(status[0].name, "Rio");
     }
 
     #[cfg(unix)]
@@ -616,7 +616,7 @@ mod tests {
             let child = spawn_long_running_child();
             let pid = child.id();
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-                let mut process = manager.agent_process.lock().unwrap();
+                let mut process = manager.rio_process.lock().unwrap();
                 *process = Some(ManagedProcess {
                     child,
                     started_at: Instant::now(),
@@ -629,7 +629,7 @@ mod tests {
         #[cfg(windows)]
         let _ = panic::catch_unwind(AssertUnwindSafe(|| {
             let child = spawn_long_running_child();
-            let mut process = manager.agent_process.lock().unwrap();
+            let mut process = manager.rio_process.lock().unwrap();
             *process = Some(ManagedProcess {
                 child,
                 started_at: Instant::now(),
@@ -643,7 +643,7 @@ mod tests {
             .expect("assign_to_job should succeed");
 
         let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-            let mut state = manager.agent_state.lock().unwrap();
+            let mut state = manager.rio_state.lock().unwrap();
             *state = ProcessState::Starting;
             panic!("poison agent state");
         }));
@@ -651,7 +651,7 @@ mod tests {
         manager.cleanup_failed_managed_start();
 
         let state = manager
-            .agent_state
+            .rio_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
@@ -659,7 +659,7 @@ mod tests {
 
         let leftover_process = {
             let mut process = manager
-                .agent_process
+                .rio_process
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             match process.take() {
@@ -721,7 +721,7 @@ mod tests {
             let child = spawn_long_running_child();
             let pid = child.id();
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-                let mut process = manager.agent_process.lock().unwrap();
+                let mut process = manager.rio_process.lock().unwrap();
                 *process = Some(ManagedProcess {
                     child,
                     started_at: Instant::now(),
@@ -734,7 +734,7 @@ mod tests {
         #[cfg(windows)]
         let _ = panic::catch_unwind(AssertUnwindSafe(|| {
             let child = spawn_long_running_child();
-            let mut process = manager.agent_process.lock().unwrap();
+            let mut process = manager.rio_process.lock().unwrap();
             *process = Some(ManagedProcess {
                 child,
                 started_at: Instant::now(),
@@ -748,7 +748,7 @@ mod tests {
             .expect("assign_to_job should succeed");
 
         let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-            let mut state = manager.agent_state.lock().unwrap();
+            let mut state = manager.rio_state.lock().unwrap();
             *state = ProcessState::Running;
             panic!("poison agent state");
         }));
@@ -758,7 +758,7 @@ mod tests {
             .expect("stop_rio should recover poisoned cleanup locks");
 
         let state = manager
-            .agent_state
+            .rio_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
@@ -766,7 +766,7 @@ mod tests {
 
         let leftover_process = {
             let process = manager
-                .agent_process
+                .rio_process
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             process.is_some()

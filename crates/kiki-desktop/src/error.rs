@@ -125,7 +125,7 @@ pub fn runtime_error_code(error: &RuntimeError) -> &'static str {
         RuntimeError::AppPaths { .. } => "app_paths",
         RuntimeError::ProcessJobObject(_) => "process_job_object",
         RuntimeError::ProcessLockPoisoned(_) => "process_lock_poisoned",
-        RuntimeError::AgentAlreadyRunning => "agent_already_running",
+        RuntimeError::RioAlreadyRunning => "rio_already_running",
         RuntimeError::ProcessSpawn { .. } => "process_spawn",
         RuntimeError::ProcessKill { .. } => "process_kill",
         RuntimeError::ProcessWait { .. } => "process_wait",
@@ -169,12 +169,12 @@ mod tests {
 
     #[test]
     fn runtime_error_maps_to_structured_payload() {
-        let error = DesktopCommandError::from(RuntimeError::AgentAlreadyRunning);
+        let error = DesktopCommandError::from(RuntimeError::RioAlreadyRunning);
         let json = serde_json::to_value(&error).expect("serialize command error");
 
         assert_eq!(json["kind"], "runtime");
-        assert_eq!(json["code"], "agent_already_running");
-        assert_eq!(json["message"], "agent already running");
+        assert_eq!(json["code"], "rio_already_running");
+        assert_eq!(json["message"], "rio already running");
     }
 
     #[test]
@@ -204,15 +204,15 @@ mod tests {
     /// See desktop/src/__tests__/invoke.test.ts — "error payload contract".
     #[test]
     fn serialization_produces_exact_contract_shape() {
-        let error = DesktopCommandError::runtime("agent_already_running", "agent already running");
+        let error = DesktopCommandError::runtime("rio_already_running", "rio already running");
         let json = serde_json::to_value(&error).expect("serialize");
         let obj = json.as_object().expect("should be object");
 
         // Exactly 3 keys — no extra fields that could confuse the frontend normalizer
         assert_eq!(obj.len(), 3);
         assert_eq!(obj["kind"], "runtime");
-        assert_eq!(obj["code"], "agent_already_running");
-        assert_eq!(obj["message"], "agent already running");
+        assert_eq!(obj["code"], "rio_already_running");
+        assert_eq!(obj["message"], "rio already running");
     }
 
     #[test]

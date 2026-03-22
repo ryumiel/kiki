@@ -8,7 +8,7 @@ use tokio::sync::{broadcast, RwLock};
 use kiki_api::world_model::WorldModel;
 use kiki_core::contracts::OverlayPayload;
 
-use super::ws_connection::{handle_agent_connection, WsConnectionDeps};
+use super::ws_connection::{handle_rio_connection, WsConnectionDeps};
 use super::{ws_server_port, CoreRuntime, TranscriptEvent};
 
 // Each argument is a distinct channel/handle with a different type; grouping
@@ -53,7 +53,7 @@ pub async fn run_ws_server(
                 match result {
                     Ok((stream, peer)) => {
                         info!("Client connected from {}", peer);
-                        tokio::spawn(handle_agent_connection(stream, WsConnectionDeps {
+                        tokio::spawn(handle_rio_connection(stream, WsConnectionDeps {
                             runtime: runtime.clone(),
                             world_model: world_model.clone(),
                             shutdown: shutdown.resubscribe(),

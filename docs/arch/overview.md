@@ -224,13 +224,13 @@ The Core uses a lane-based `AudioMixer` to support simultaneous playback of mult
 
 ```mermaid
 flowchart LR
-    AGENT["rio audio frames (Rio lane, 24k PCM16)"]
+    RIO_AUDIO["rio audio frames (Rio lane, 24k PCM16)"]
     SFX["SFX bank (SFX lane, pre-resampled)"]
     SYSTEM["Voice samples (System lane, pre-resampled)"]
     MIX["AudioMixer (sum + clamp)"]
     CPAL[cpal output stream]
 
-    AGENT --> MIX
+    RIO_AUDIO --> MIX
     SFX --> MIX
     SYSTEM --> MIX
     MIX --> CPAL

@@ -6,7 +6,7 @@ The audio subsystem captures pilot voice via a CPAL input stream, resamples to 2
 PCM16, and streams to Rio over a WebSocket audio bridge. Rio
 forwards audio to the xAI Grok Realtime API and streams the spoken response back as binary
 PCM16 frames. A lane-based `AudioMixer` (`crates/kiki-runtime/src/audio/mixer.rs`) routes three
-concurrent audio sources — agent voice, SFX, and system samples — through a single CPAL output
+concurrent audio sources — Rio voice, SFX, and system samples — through a single CPAL output
 stream. PTT (push-to-talk) is handled by a multi-channel `PttHandler` polled by a gilrs
 joystick listener.
 
@@ -16,7 +16,7 @@ This note complements the canonical architecture and integration docs in [overvi
 
 ### 1. Lane-Based AudioMixer Architecture
 
-The mixer has exactly three fixed lanes: Agent (24 kHz PCM16 with runtime resampler), SFX
+The mixer has exactly three fixed lanes: Rio (24 kHz PCM16 with runtime resampler), SFX
 (pre-resampled Ogg Opus loaded at startup), and System (pre-resampled voice samples decoded
 on demand). All lanes mix through a single CPAL output stream.
 
@@ -61,7 +61,7 @@ Audio is transmitted as binary WebSocket frames with a 6-byte fixed header:
 - **Path A (uplink)**: first frame is JSON `{"type":"ptt_start","ptt_channel":...}`, subsequent
   frames are binary (`MSG_TYPE_AUDIO_CAPTURE = 0x02`). `ptt_channel` is sent once, not
   repeated.
-- **Path B (downlink)**: all agent audio frames are binary (`MSG_TYPE_AUDIO_DATA = 0x01`).
+- **Path B (downlink)**: all Rio audio frames are binary (`MSG_TYPE_AUDIO_DATA = 0x01`).
 - xAI delivers audio as base64; conversion to raw bytes happens once at the rio
   coordinator boundary (`Buffer.from(audio, 'base64')`). Core receives raw binary.
 - The `ws` Node library auto-detects `Buffer` type and sends as a binary frame; no explicit

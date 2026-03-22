@@ -19,8 +19,8 @@ pub enum RuntimeError {
     #[error("{0} lock poisoned")]
     ProcessLockPoisoned(&'static str),
 
-    #[error("agent already running")]
-    AgentAlreadyRunning,
+    #[error("rio already running")]
+    RioAlreadyRunning,
 
     #[error("failed to spawn agent process: {source}")]
     ProcessSpawn {

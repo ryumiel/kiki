@@ -96,7 +96,7 @@ async fn handle_inbound_binary(runtime: &Arc<RwLock<CoreRuntime>>, data: &[u8]) 
     }
 }
 
-pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectionDeps) {
+pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionDeps) {
     let WsConnectionDeps {
         runtime,
         world_model,
@@ -313,7 +313,7 @@ mod tests {
 
         let server_task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            handle_agent_connection(
+            handle_rio_connection(
                 stream,
                 WsConnectionDeps {
                     runtime,
@@ -333,7 +333,7 @@ mod tests {
         (client, server_task)
     }
 
-    async fn complete_agent_handshake(
+    async fn complete_rio_handshake(
         client: &mut tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<TcpStream>,
         >,
@@ -388,7 +388,7 @@ mod tests {
         )
         .await;
 
-        complete_agent_handshake(&mut client).await;
+        complete_rio_handshake(&mut client).await;
         wait_for_rio_connected(&rio_connected).await;
 
         client
@@ -433,7 +433,7 @@ mod tests {
         )
         .await;
 
-        complete_agent_handshake(&mut client).await;
+        complete_rio_handshake(&mut client).await;
         wait_for_rio_connected(&rio_connected).await;
 
         for index in 0..256 {
@@ -526,7 +526,7 @@ mod tests {
         )
         .await;
 
-        complete_agent_handshake(&mut client).await;
+        complete_rio_handshake(&mut client).await;
 
         let (write, mut read) = client.split();
         let writer = Arc::new(tokio::sync::Mutex::new(write));

@@ -60,12 +60,12 @@ impl RuntimeEventBus for TauriEventBus {
             }
             RuntimeEvent::AgentStatus(state) => {
                 #[derive(Clone, serde::Serialize)]
-                struct AgentStatusPayload {
+                struct RioStatusPayload {
                     state: String,
                 }
                 if let Err(e) = self.0.emit(
                     "rio-status",
-                    AgentStatusPayload {
+                    RioStatusPayload {
                         state: state.to_string(),
                     },
                 ) {

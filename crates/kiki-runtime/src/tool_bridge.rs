@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_valid_recipient_with_matching_category_executes() {
+    fn rio_valid_recipient_with_matching_category_executes() {
         let mut bridge = make_bridge();
         let ctx = test_ctx(
             ActiveTx::None,
@@ -492,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_unknown_recipient_is_blocked() {
+    fn rio_unknown_recipient_is_blocked() {
         let mut bridge = make_bridge();
         let ctx = test_ctx(
             ActiveTx::None,
@@ -514,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_recipient_with_wrong_category_is_blocked() {
+    fn rio_recipient_with_wrong_category_is_blocked() {
         let mut bridge = make_bridge();
         let ctx = test_ctx(
             ActiveTx::None,
@@ -537,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_recipient_with_no_radio_tuned_is_blocked() {
+    fn rio_recipient_with_no_radio_tuned_is_blocked() {
         let mut bridge = make_bridge();
         let ctx = test_ctx(
             ActiveTx::None,

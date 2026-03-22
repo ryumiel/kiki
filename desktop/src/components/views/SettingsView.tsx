@@ -24,7 +24,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onRioRestart }) => {
 
   return (
     <div className="tab-content settings-view" ref={containerRef}>
-      <div id="settings-agent">
+      <div id="settings-rio">
         <SettingsTab onRioRestart={onRioRestart} />
       </div>
 

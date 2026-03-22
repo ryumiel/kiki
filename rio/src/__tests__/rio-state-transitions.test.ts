@@ -113,7 +113,7 @@ describe("Agent state transitions", () => {
     ]);
   });
 
-  it("sends agent_status on each transition", () => {
+  it("sends rio_status on each transition", () => {
     const { setRioState, mockSend } = createStateTracker();
 
     setRioState("listening");

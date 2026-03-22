@@ -139,11 +139,11 @@ jobs:
           cache: 'npm'
           cache-dependency-path: rio/package-lock.json
 
-      - name: Install agent dependencies
+      - name: Install Rio dependencies
         run: npm ci
         working-directory: rio
 
-      - name: Build agent
+      - name: Build Rio
         run: npm run build
         working-directory: rio
 
