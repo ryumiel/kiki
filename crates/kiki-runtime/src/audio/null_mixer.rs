@@ -115,6 +115,13 @@ mod tests {
     }
 
     #[test]
+    fn null_mixer_health_defaults() {
+        let mixer = NullAudioMixer::new(None).unwrap();
+        assert!(!mixer.has_mixer_error());
+        assert!(mixer.mixer_last_error().is_none());
+    }
+
+    #[test]
     fn null_audio_mixer_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<NullAudioMixer>();

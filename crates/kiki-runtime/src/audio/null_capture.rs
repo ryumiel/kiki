@@ -147,6 +147,8 @@ mod tests {
         assert!(!snap.ptt_active);
         assert!(!snap.error_flag);
         assert!(snap.last_error.is_none());
+        assert!(!snap.mixer_error_flag);
+        assert!(snap.mixer_last_error.is_none());
         assert_eq!(snap.rms_level, 0.0);
     }
 
