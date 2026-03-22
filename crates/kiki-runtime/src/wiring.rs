@@ -621,7 +621,7 @@ impl RuntimeWiring {
                 crate::settings::restore_ptt_bindings(&self.ptt_handler, &saved_settings);
                 {
                     let mixer = self.audio_mixer.lock();
-                    mixer.set_volume(AudioLane::Agent, saved_settings.audio.agent_volume);
+                    mixer.set_volume(AudioLane::Rio, saved_settings.audio.rio_volume);
                     mixer.set_volume(AudioLane::Sfx, saved_settings.audio.sfx_volume);
                     mixer.set_volume(AudioLane::System, saved_settings.audio.system_volume);
                 }

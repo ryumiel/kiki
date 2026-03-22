@@ -22,7 +22,7 @@ interface Settings {
     output_device?: string | null;
     input_volume?: number | null;
     output_volume?: number | null;
-    agent_volume?: number | null;
+    rio_volume?: number | null;
     sfx_volume?: number | null;
     system_volume?: number | null;
   } | null;
@@ -144,11 +144,9 @@ export function SettingsTab({ onRioRestart }: SettingsTabProps) {
               audio?.output_volume != null
                 ? audio.output_volume.toString()
                 : null;
-          if (copy.key === "audio.agent-volume")
+          if (copy.key === "audio.rio-volume")
             copy.current_value =
-              audio?.agent_volume != null
-                ? audio.agent_volume.toString()
-                : null;
+              audio?.rio_volume != null ? audio.rio_volume.toString() : null;
           if (copy.key === "audio.sfx-volume")
             copy.current_value =
               audio?.sfx_volume != null ? audio.sfx_volume.toString() : null;
@@ -246,10 +244,10 @@ export function SettingsTab({ onRioRestart }: SettingsTabProps) {
               output_volume: editValue ? parseFloat(editValue) : null,
             };
             break;
-          case "audio.agent-volume":
+          case "audio.rio-volume":
             updated.audio = {
               ...updated.audio,
-              agent_volume: editValue ? parseFloat(editValue) : null,
+              rio_volume: editValue ? parseFloat(editValue) : null,
             };
             break;
           case "audio.sfx-volume":

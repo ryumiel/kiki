@@ -30,7 +30,7 @@ vi.mock("../core/settingsApi", () => ({
       output_device: null,
       input_volume: 0.7,
       output_volume: 0.8,
-      agent_volume: 1.0,
+      rio_volume: 1.0,
       sfx_volume: 1.0,
       system_volume: 1.0,
     },

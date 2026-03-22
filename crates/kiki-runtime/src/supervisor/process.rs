@@ -229,7 +229,7 @@ impl ProcessManager {
         Ok(())
     }
 
-    pub fn start_agent(&self) -> Result<(), RuntimeError> {
+    pub fn start_rio(&self) -> Result<(), RuntimeError> {
         {
             let mut state = self
                 .agent_state
@@ -367,7 +367,7 @@ impl ProcessManager {
         Ok(())
     }
 
-    pub fn stop_agent(&self) -> Result<(), RuntimeError> {
+    pub fn stop_rio(&self) -> Result<(), RuntimeError> {
         if let Some(mut managed) = self.take_managed_process_for_cleanup() {
             self.set_cleanup_state(ProcessState::Stopping);
 
@@ -394,10 +394,10 @@ impl ProcessManager {
         Ok(())
     }
 
-    pub async fn restart_agent(&self) -> Result<(), RuntimeError> {
-        self.stop_agent()?;
+    pub async fn restart_rio(&self) -> Result<(), RuntimeError> {
+        self.stop_rio()?;
         sleep(Duration::from_millis(500)).await;
-        self.start_agent()
+        self.start_rio()
     }
 
     pub fn get_status(&self) -> Vec<ProcessStatus> {
@@ -421,7 +421,7 @@ impl ProcessManager {
     }
 
     pub fn stop_all(&self) {
-        let _ = self.stop_agent();
+        let _ = self.stop_rio();
     }
 }
 
@@ -697,13 +697,13 @@ mod tests {
     }
 
     #[test]
-    fn test_start_agent_spawn_failure_resets_state_and_status() {
+    fn test_start_rio_spawn_failure_resets_state_and_status() {
         let missing_workspace =
             std::env::temp_dir().join(format!("kiki-runtime-missing-rio-{}", uuid::Uuid::new_v4()));
         let manager = ProcessManager::new(missing_workspace).unwrap();
 
         let error = manager
-            .start_agent()
+            .start_rio()
             .expect_err("missing rio workspace should fail to spawn");
         assert!(matches!(error, RuntimeError::ProcessSpawn { .. }));
 
@@ -713,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn test_stop_agent_recovers_poisoned_cleanup_locks() {
+    fn test_stop_rio_recovers_poisoned_cleanup_locks() {
         let manager = ProcessManager::new(PathBuf::from(".")).unwrap();
 
         #[cfg(unix)]
@@ -754,8 +754,8 @@ mod tests {
         }));
 
         manager
-            .stop_agent()
-            .expect("stop_agent should recover poisoned cleanup locks");
+            .stop_rio()
+            .expect("stop_rio should recover poisoned cleanup locks");
 
         let state = manager
             .agent_state
@@ -773,7 +773,7 @@ mod tests {
         };
         assert!(
             !leftover_process,
-            "stop_agent should clear managed child even after poison"
+            "stop_rio should clear managed child even after poison"
         );
 
         #[cfg(unix)]
@@ -787,7 +787,7 @@ mod tests {
             };
             assert!(
                 !leftover_process_group,
-                "stop_agent should clear process group even after poison"
+                "stop_rio should clear process group even after poison"
             );
         }
     }

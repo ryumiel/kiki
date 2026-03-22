@@ -163,11 +163,11 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         default_value: None,
     },
     ConfigKey {
-        key: "audio.agent-volume",
+        key: "audio.rio-volume",
         file: ConfigFile::Settings,
         value_type: ConfigType::Float,
         secret: false,
-        description: "Agent voice volume (0.0-1.0, AudioSettings.agent_volume)",
+        description: "Rio voice volume (0.0-1.0, AudioSettings.rio_volume)",
         default_value: None,
     },
     ConfigKey {
@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(keys.len(), 38);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
-        assert!(keys.iter().any(|k| k.key == "audio.agent-volume"));
+        assert!(keys.iter().any(|k| k.key == "audio.rio-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.sfx-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.system-volume"));
         assert!(keys.iter().any(|k| k.key == "services.start-on-boot"));

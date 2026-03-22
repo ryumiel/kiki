@@ -20,7 +20,7 @@ const DEFAULT_PLAYBACK_CHUNK: usize = 480;
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub enum AudioLane {
-    Agent,
+    Rio,
     Sfx,
     System,
 }
@@ -274,7 +274,7 @@ impl AudioMixer {
 
     fn lane(&self, lane: AudioLane) -> &Lane {
         match lane {
-            AudioLane::Agent => &self.lanes[0],
+            AudioLane::Rio => &self.lanes[0],
             AudioLane::Sfx => &self.lanes[1],
             AudioLane::System => &self.lanes[2],
         }
@@ -282,7 +282,7 @@ impl AudioMixer {
 
     fn build_lanes(device_rate: u32) -> Result<[Lane; 3], RuntimeError> {
         Ok([
-            Lane::new_agent(device_rate)?,
+            Lane::new_rio(device_rate)?,
             Lane::new_passthrough(),
             Lane::new_passthrough(),
         ])
@@ -290,7 +290,7 @@ impl AudioMixer {
 }
 
 impl Lane {
-    fn new_agent(device_rate: u32) -> Result<Self, RuntimeError> {
+    fn new_rio(device_rate: u32) -> Result<Self, RuntimeError> {
         let params = SincInterpolationParameters {
             sinc_len: 256,
             f_cutoff: 0.95,
@@ -361,17 +361,17 @@ mod tests {
     fn mixer_create_with_three_lanes() {
         let mixer = AudioMixer::new_test(48_000);
         assert_eq!(mixer.device_sample_rate(), 48_000);
-        assert!(mixer.lane_has_resampler(AudioLane::Agent));
+        assert!(mixer.lane_has_resampler(AudioLane::Rio));
     }
 
     #[test]
-    fn mixer_write_pcm16_to_agent_resamples_into_buffer() {
+    fn mixer_write_pcm16_to_rio_resamples_into_buffer() {
         let mixer = AudioMixer::new_test(48_000);
         let pcm = pcm16_bytes(&vec![16_000; 480]);
         mixer
-            .write_samples(AudioLane::Agent, &pcm)
-            .expect("agent write should succeed");
-        assert!(mixer.lane_buffer_len(AudioLane::Agent) > 0);
+            .write_samples(AudioLane::Rio, &pcm)
+            .expect("rio write should succeed");
+        assert!(mixer.lane_buffer_len(AudioLane::Rio) > 0);
     }
 
     #[test]
@@ -382,38 +382,38 @@ mod tests {
     }
 
     #[test]
-    fn mixer_write_to_agent_and_sfx_populates_both_lanes() {
+    fn mixer_write_to_rio_and_sfx_populates_both_lanes() {
         let mixer = AudioMixer::new_test(48_000);
         let pcm = pcm16_bytes(&vec![8_000; 480]);
         mixer
-            .write_samples(AudioLane::Agent, &pcm)
-            .expect("agent write should succeed");
+            .write_samples(AudioLane::Rio, &pcm)
+            .expect("rio write should succeed");
         mixer.write_f32_samples(AudioLane::Sfx, &[0.1, 0.2, 0.3]);
-        assert!(mixer.lane_buffer_len(AudioLane::Agent) > 0);
+        assert!(mixer.lane_buffer_len(AudioLane::Rio) > 0);
         assert_eq!(mixer.lane_buffer_len(AudioLane::Sfx), 3);
     }
 
     #[test]
-    fn mixer_flush_agent_clears_only_agent_lane() {
+    fn mixer_flush_rio_clears_only_rio_lane() {
         let mixer = AudioMixer::new_test(48_000);
-        mixer.write_f32_samples(AudioLane::Agent, &[0.2, 0.3]);
+        mixer.write_f32_samples(AudioLane::Rio, &[0.2, 0.3]);
         mixer.write_f32_samples(AudioLane::Sfx, &[0.8, 0.9]);
-        mixer.flush(AudioLane::Agent);
-        assert_eq!(mixer.lane_buffer_len(AudioLane::Agent), 0);
+        mixer.flush(AudioLane::Rio);
+        assert_eq!(mixer.lane_buffer_len(AudioLane::Rio), 0);
         assert_eq!(mixer.lane_buffer_len(AudioLane::Sfx), 2);
     }
 
     #[test]
-    fn mixer_finish_agent_drains_resampler_leftover() {
+    fn mixer_finish_rio_drains_resampler_leftover() {
         let mixer = AudioMixer::new_test(48_000);
         let pcm = pcm16_bytes(&vec![10_000; 120]);
         mixer
-            .write_samples(AudioLane::Agent, &pcm)
-            .expect("agent write should succeed");
-        assert!(mixer.lane_leftover_len(AudioLane::Agent) > 0);
-        mixer.finish(AudioLane::Agent);
-        assert_eq!(mixer.lane_leftover_len(AudioLane::Agent), 0);
-        assert!(mixer.lane_buffer_len(AudioLane::Agent) > 0);
+            .write_samples(AudioLane::Rio, &pcm)
+            .expect("rio write should succeed");
+        assert!(mixer.lane_leftover_len(AudioLane::Rio) > 0);
+        mixer.finish(AudioLane::Rio);
+        assert_eq!(mixer.lane_leftover_len(AudioLane::Rio), 0);
+        assert!(mixer.lane_buffer_len(AudioLane::Rio) > 0);
     }
 
     #[test]

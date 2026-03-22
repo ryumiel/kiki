@@ -54,7 +54,7 @@ export async function setOutputDevice(deviceName: string): Promise<void> {
 }
 
 export async function setLaneVolume(
-  lane: "agent" | "sfx" | "system",
+  lane: "rio" | "sfx" | "system",
   volume: number,
 ): Promise<void> {
   await invoke("set_lane_volume", { lane, volume });

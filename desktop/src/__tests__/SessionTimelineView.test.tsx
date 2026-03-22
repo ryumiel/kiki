@@ -40,7 +40,7 @@ vi.mock("../core/pttApi", () => ({
 
 vi.mock("../core/processApi", () => ({
   getAppMode: vi.fn().mockResolvedValue("normal"),
-  restartAgent: vi.fn().mockResolvedValue(undefined),
+  restartRio: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../core/audioApi", () => ({

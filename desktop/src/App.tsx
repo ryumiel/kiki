@@ -115,10 +115,10 @@ function App() {
           <SettingsView
             onRioRestart={async () => {
               try {
-                await processApi.restartAgent();
+                await processApi.restartRio();
               } catch (e) {
-                console.error("Failed to restart agent:", e);
-                showToast("error", "Failed to restart agent");
+                console.error("Failed to restart Rio:", e);
+                showToast("error", "Failed to restart Rio");
               }
             }}
           />

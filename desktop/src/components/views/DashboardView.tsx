@@ -190,9 +190,9 @@ export const DashboardView: React.FC = () => {
                 className="control-btn start"
                 onClick={async () => {
                   try {
-                    await processApi.startAgent();
+                    await processApi.startRio();
                   } catch (e) {
-                    console.error("Failed to start agent:", e);
+                    console.error("Failed to start Rio:", e);
                     addMessage({
                       id: getNextMsgId(),
                       timestamp: Date.now(),
@@ -210,9 +210,9 @@ export const DashboardView: React.FC = () => {
                 className="control-btn stop"
                 onClick={async () => {
                   try {
-                    await processApi.stopAgent();
+                    await processApi.stopRio();
                   } catch (e) {
-                    console.error("Failed to stop agent:", e);
+                    console.error("Failed to stop Rio:", e);
                   }
                 }}
               >

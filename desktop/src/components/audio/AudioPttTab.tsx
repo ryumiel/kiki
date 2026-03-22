@@ -26,7 +26,7 @@ interface Settings {
     output_device: string | null;
     input_volume: number;
     output_volume: number;
-    agent_volume?: number;
+    rio_volume?: number;
     sfx_volume?: number;
     system_volume?: number;
   };
@@ -79,7 +79,7 @@ export function AudioPttTab() {
             rawOut > 1.0 ? Math.round(rawOut) : Math.round(rawOut * 100),
           );
 
-          setRioVolume(Math.round((settings.audio.agent_volume ?? 1.0) * 100));
+          setRioVolume(Math.round((settings.audio.rio_volume ?? 1.0) * 100));
           setSfxVolume(Math.round((settings.audio.sfx_volume ?? 1.0) * 100));
           setSystemVolume(
             Math.round((settings.audio.system_volume ?? 1.0) * 100),
@@ -127,7 +127,7 @@ export function AudioPttTab() {
           output_device: selectedOutputDevice,
           input_volume: inputVolume / 100,
           output_volume: outputVolume / 100,
-          agent_volume: rioVolume / 100,
+          rio_volume: rioVolume / 100,
           sfx_volume: sfxVolume / 100,
           system_volume: systemVolume / 100,
         },
@@ -203,10 +203,10 @@ export function AudioPttTab() {
   };
 
   const handleLaneVolumeChange = async (
-    lane: "agent" | "sfx" | "system",
+    lane: "rio" | "sfx" | "system",
     value: number,
   ) => {
-    if (lane === "agent") setRioVolume(value);
+    if (lane === "rio") setRioVolume(value);
     if (lane === "sfx") setSfxVolume(value);
     if (lane === "system") setSystemVolume(value);
 
@@ -469,7 +469,7 @@ export function AudioPttTab() {
                 max="100"
                 value={rioVolume}
                 onChange={(e) =>
-                  handleLaneVolumeChange("agent", Number(e.target.value))
+                  handleLaneVolumeChange("rio", Number(e.target.value))
                 }
                 style={{ flex: 1 }}
               />
