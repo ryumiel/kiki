@@ -30,7 +30,7 @@ Rio runs two WebSocket servers:
    - The Launcher injects `XAI_API_KEY` into Rio on startup.
 3. Configure xAI preferences in `<app-data>/config/settings.json`:
    - `xai.voice` (e.g., `"Ara"`)
-   - `xai.model` (e.g., `"grok-2-realtime"`)
+   - `xai.model` (optional — the Voice Agent API selects the model automatically)
 4. Run:
    ```bash
    npm install
