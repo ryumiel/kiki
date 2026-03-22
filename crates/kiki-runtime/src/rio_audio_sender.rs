@@ -58,24 +58,8 @@ impl RioAudioSender {
         audio_24k: Vec<i16>,
         context: FallbackContext,
     ) -> Result<(), RuntimeError> {
-        let connect_url = match &self.token {
-            Some(token) => {
-                // Percent-encode non-unreserved characters (RFC 3986 §2.3).
-                // Assumes rio_url has no existing query string (true for
-                // DEFAULT_RIO_URL; callers with custom URLs should verify).
-                let mut encoded = String::new();
-                for b in token.as_ref().bytes() {
-                    if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'~'
-                    {
-                        encoded.push(b as char);
-                    } else {
-                        encoded.push_str(&format!("%{:02X}", b));
-                    }
-                }
-                format!("{}?token={}", self.rio_url, encoded)
-            }
-            None => self.rio_url.clone(),
-        };
+        let connect_url =
+            kiki_core::ipc_token::append_token_query(&self.rio_url, self.token.as_deref());
         let base_url = self.rio_url.clone();
         let sample_count = audio_24k.len();
 
