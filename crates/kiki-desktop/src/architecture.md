@@ -123,14 +123,19 @@ tauri::async_runtime::spawn(async move {
 impl AudioPlaybackSink for MixerHandle {
     fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         let mut state = self.state.lock();     // Mutex<RioWriteState> — writer side only
-        state.write_samples(pcm16_bytes)      // resamples then pushes to SPSC ring buffer
+        state.write_samples(pcm16_bytes)      // resamples then pushes to VecDeque (Rio) or SPSC (SFX/System)
     }
 }
 ```
 
-**Why**: Core audio processing must not block on UI/device I/O. The writer side holds a
-`Mutex<RioWriteState>` for resampling and ring buffer push; the CPAL callback reads from
-the consumer side of the SPSC `HeapRb` with zero mutex acquisitions per frame.
+**Why**: Core audio processing must not block on UI/device I/O. For the Rio lane, the
+writer side holds a `Mutex<RioWriteState>` for resampling and pushes resampled f32 samples
+into an unbounded `VecDeque` — this call never blocks regardless of output device state.
+The dedicated `rio-audio-drain` thread then feeds the SPSC `HeapRb` ring buffer with
+backpressure, parking when the ring buffer is full rather than dropping samples. The CPAL
+callback reads from the consumer side of the SPSC `HeapRb` with zero mutex acquisitions
+per frame. SFX and System lanes push directly to their SPSC ring buffers without a drain
+thread.
 
 ### 6. Current Ownership Boundary
 
@@ -244,6 +249,7 @@ if should_connect {
 | Bridge writer (async task)               | Exclusive WebSocket write half          | mpsc channels                                      |
 | Audio capture drain (dedicated thread)   | Resamples + distributes chunks (24kHz/16kHz) | parking_lot::Mutex, ring buffer                |
 | CPAL audio callback (OS callback)        | Mic input → ring buffer                 | ringbuf producer                                   |
+| `rio-audio-drain` (dedicated thread)     | Feeds Rio `VecDeque` → SPSC `HeapRb` with backpressure (`park_timeout 5ms` when full) | `VecDeque`, `HeapRb` producer, `AtomicBool` flush flag |
 | CPAL output stream (OS callback)         | Mixer lane mixing → speaker output      | lock-free SPSC ring buffer (`HeapRb` consumers)    |
 | VR overlay receiver (async task, Windows)| overlay_tx → VrCommand dispatching      | broadcast channel                                  |
 | Joystick listener (dedicated thread)     | gilrs button polling → PttHandler events| mpsc event channel                                 |

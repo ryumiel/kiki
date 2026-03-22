@@ -25,27 +25,40 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                     AudioMixer                          │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐ │
-│  │ Agent Lane   │  │  SFX Lane    │  │ System Lane  │ │
-│  │ (24kHz PCM16)│  │ (pre-loaded) │  │ (48kHz Opus) │ │
-│  │              │  │              │  │              │ │
-│  │ Writer-side  │  │ Writer-side  │  │ Writer-side  │ │
-│  │ Resampler    │  │ (pre-resampl)│  │ (pre-resampl)│ │
-│  │ ↓            │  │ ↓            │  │ ↓            │ │
-│  │ HeapRb SPSC  │  │ HeapRb SPSC  │  │ HeapRb SPSC  │ │
-│  │ ring buffer  │  │ ring buffer  │  │ ring buffer  │ │
-│  │ × volume     │  │ × volume     │  │ × volume     │ │
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘ │
-│         └──────────────────┴──────────────────┘         │
-│              CPAL callback: try_pop() × 3 lanes          │
-│                    (zero mutex acquisitions)              │
-│                           ↓                              │
-│                    Sum + Clamp [-1.0, 1.0]             │
-│                           ↓                              │
-│                    cpal Output Stream                    │
-└─────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│                          AudioMixer                             │
+│                                                                 │
+│  Rio Lane (24kHz PCM16)                                         │
+│  ┌─────────────────────────────────────────────────────────┐   │
+│  │ Writer (WS inbound)                                     │   │
+│  │   → resample (SincFixedIn, writer side)                 │   │
+│  │   → VecDeque<f32> (unbounded, never blocks)             │   │
+│  │          ↓                                              │   │
+│  │   rio-audio-drain thread                                │   │
+│  │     park_timeout(5ms) when HeapRb full (backpressure)   │   │
+│  │          ↓                                              │   │
+│  │   HeapRb SPSC (48K / 1s)  × volume                     │   │
+│  └──────────────────────────────┬──────────────────────────┘   │
+│                                 │                               │
+│  ┌──────────────┐  ┌────────────┴──┐                           │
+│  │  SFX Lane    │  │ System Lane   │                           │
+│  │ (pre-loaded) │  │ (48kHz Opus)  │                           │
+│  │ Writer-side  │  │ Writer-side   │                           │
+│  │ (pre-resampl)│  │ (pre-resampl) │                           │
+│  │ direct push  │  │ direct push   │  ← no drain thread        │
+│  │ ↓            │  │ ↓             │                           │
+│  │ HeapRb SPSC  │  │ HeapRb SPSC   │                           │
+│  │ × volume     │  │ × volume      │                           │
+│  └──────┬───────┘  └──────┬────────┘                           │
+│         └────────┬─────────┘                                    │
+│                  │  (+ Rio lane consumer above)                 │
+│       CPAL callback: try_pop() × 3 lanes                        │
+│               (zero mutex acquisitions)                          │
+│                        ↓                                        │
+│               Sum + Clamp [-1.0, 1.0]                          │
+│                        ↓                                        │
+│               cpal Output Stream                                │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 ## Lanes
@@ -70,7 +83,8 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 3. **Single cpal stream**: All lanes mix into one output stream (no conflicts)
 4. **SFX as Ogg Opus (`.opus`)**: Reuse existing `opusic-c` decoder, no new dependencies (extension per RFC 7845)
 5. **No audio ducking**: Out of scope (volume 0 = mute)
-6. **Lock-free CPAL callback**: Per-lane `HeapRb` SPSC ring buffers replace `VecDeque<f32>` behind `parking_lot::Mutex`. Writer side holds `Mutex<RioWriteState>` for resampling; callback side uses only `try_pop()` with no mutex acquisition per frame. Eliminates mutex contention risk on the audio hot path.
+6. **Lock-free CPAL callback**: Per-lane `HeapRb` SPSC ring buffers. Writer side holds `Mutex<RioWriteState>` for resampling; callback side uses only `try_pop()` with no mutex acquisition per frame. Eliminates mutex contention risk on the audio hot path.
+7. **Drain thread for Rio lane (backpressure over drop-newest)**: Rather than dropping samples when the SPSC ring buffer is full, the dedicated `rio-audio-drain` thread parks (`park_timeout(5ms)`) until space is available. This mirrors the capture-side drain pattern in `capture.rs` and guarantees zero sample drops even when the output device stalls. SFX and System lanes use direct SPSC push because their ring buffers are fed at low and bursty rates where a full buffer is transient. The Rio lane needs the drain thread because TTS frames can arrive faster than the device pulls them during a stall. Ring buffer capacity is 48K samples (1 second); the drain thread paces the feed so a larger buffer is not needed. A `log::warn` fires when the pending `VecDeque` exceeds 144K samples (3 seconds) to surface a stalled output device.
 
 ## Implementation Notes
 

@@ -20,11 +20,24 @@ The mixer has exactly three fixed lanes: Rio (24 kHz PCM16 with runtime resample
 (pre-resampled Ogg Opus loaded at startup), and System (pre-resampled voice samples decoded
 on demand). All lanes mix through a single CPAL output stream.
 
-- **Rio lane** (`AudioLane::Rio`): `SincFixedIn<f64>` resampler configured only when `device_rate != 24_000`;
-  bypass path avoids resampling overhead on native-24 kHz devices. Params: sinc_len 256,
-  f_cutoff 0.95, Linear, oversampling 256, BlackmanHarris2.
-- **SFX / System lanes**: pre-resampled at load time; the CPAL callback hot-path is a pure
-  sum+volume+clamp with no resampling.
+- **Rio lane** (`AudioLane::Rio`): uses a dedicated `rio-audio-drain` thread that mirrors
+  the capture-side drain pattern in `capture.rs`. The writer pushes resampled f32 samples
+  into an unbounded `VecDeque` (never blocks). The drain thread reads from that `VecDeque`
+  and feeds the SPSC `HeapRb` ring buffer with backpressure: it parks (via
+  `park_timeout(5ms)`) when the ring buffer is full, ensuring zero sample drops. The CPAL
+  callback reads from the SPSC consumer via `try_pop()` — zero mutex acquisitions on the
+  hot path. `SincFixedIn<f64>` resampling is configured only when `device_rate != 24_000`;
+  a bypass path avoids resampling overhead on native-24 kHz devices. Params: sinc_len 256,
+  f_cutoff 0.95, Linear, oversampling 256, BlackmanHarris2. Ring buffer capacity is 48K
+  samples (1 second); the drain thread paces delivery so a larger buffer is not needed.
+  `log::warn` fires when the pending `VecDeque` exceeds 144K samples (3 s), which surfaces
+  a stalled output device.
+- **Flush**: an `AtomicBool` flag is set by the writer (Release ordering) before it clears
+  the `VecDeque`. The drain thread and the CPAL callback both check it (Acquire ordering)
+  to coordinate a clean flush without races.
+- **SFX / System lanes**: pre-resampled at load time; these lanes use direct SPSC push
+  (no drain thread). The CPAL callback hot-path is a pure sum+volume+clamp with no
+  resampling and no mutex acquisition.
 - Volume stored per lane in `AtomicU32` using `f32::to_bits()` for lock-free reads in the
   callback.
 - `finish(Agent)` drains the leftover chunk with zero-pad and resets the resampler;
@@ -169,11 +182,16 @@ Transcripts flow: Rio → Core WS (`TranscriptEvent` broadcast channel) → Taur
 
 The playback path resamples 24 kHz audio to the device's native rate using `SincFixedIn` in
 480-sample chunks with a leftover buffer for partial chunks. Resampling is performed on the
-writer side (before the SPSC ring buffer push), not inside the CPAL callback.
+writer side (before the intermediate `VecDeque` push), not inside the CPAL callback.
 
-- `flush()` and `stop()` must clear `leftover_buffer` alongside other cleanup.
+- `flush()` and `stop()` must clear `leftover_buffer` alongside other cleanup. The flush
+  `AtomicBool` is set (Release) by the writer **before** clearing the `VecDeque`; the drain
+  thread and CPAL callback check it (Acquire) to drain without races.
 - Base64 PCM16 decoding: decode to bytes, parse `i16` via `from_le_bytes` per 2-byte chunk,
   convert to f32 as `sample as f32 / 32768.0`.
+- Rio lane: resampled f32 samples land in an unbounded `VecDeque`; the `rio-audio-drain`
+  thread feeds them into the SPSC `HeapRb`. SFX/System lanes push directly to their SPSC
+  ring buffers with no intermediate queue.
 - Each lane's SPSC ring buffer uses `HeapRb` split into producer/consumer; the CPAL callback
   uses `try_pop()` on each lane's consumer with zero mutex acquisitions, filling silence (0.0)
   on underrun.
