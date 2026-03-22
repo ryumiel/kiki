@@ -137,12 +137,13 @@ impl RioWriteState {
         if let Some(resampler) = self.resampler.as_mut() {
             resampler.reset();
         }
-        // Clear pending samples waiting for the drain thread
+        // Set flush flag FIRST so the drain thread sees it before processing
+        // any data it may have already swapped into its local buffer.
+        self.flush_flag.store(true, Ordering::Release);
+        // Then clear pending samples waiting for the drain thread
         if let RioWriteTarget::Pending { pending, .. } = &self.target {
             pending.lock().clear();
         }
-        // Signal callback to clear the SPSC ring buffer
-        self.flush_flag.store(true, Ordering::Release);
     }
 
     /// Push resampled f32 samples toward the SPSC ring buffer.
@@ -159,7 +160,18 @@ impl RioWriteState {
                 pending,
                 drain_thread,
             } => {
-                pending.lock().extend(samples.iter().copied());
+                let mut p = pending.lock();
+                p.extend(samples.iter().copied());
+                // Warn if pending grows beyond 3 seconds (output device may be stalled)
+                const PENDING_WARN_THRESHOLD: usize = 144_000; // 3s at 48 kHz
+                if p.len() > PENDING_WARN_THRESHOLD {
+                    log::warn!(
+                        "[audio] Rio pending buffer large: {} samples ({:.1}s) — output device may be stalled",
+                        p.len(),
+                        p.len() as f64 / 48_000.0
+                    );
+                }
+                drop(p);
                 drain_thread.unpark();
             }
         }
@@ -604,11 +616,12 @@ fn rio_drain_loop(
             break;
         }
 
-        // Swap pending into local buffer (one brief Mutex acquisition)
+        // Append pending into local buffer, preserving FIFO ordering
+        // with any residual samples from a previous backpressure stall.
         {
             let mut p = pending.lock();
             if !p.is_empty() {
-                std::mem::swap(&mut local, &mut *p);
+                local.extend(p.drain(..));
             }
         }
 
@@ -622,8 +635,9 @@ fn rio_drain_loop(
             if stop.load(Ordering::Acquire) {
                 return;
             }
-            // On flush: discard stale local samples
-            if flush.load(Ordering::Relaxed) {
+            // On flush: discard stale local samples (Acquire pairs with
+            // the Release store in RioWriteState::flush)
+            if flush.load(Ordering::Acquire) {
                 local.clear();
                 break;
             }
