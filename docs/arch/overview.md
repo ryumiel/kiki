@@ -238,11 +238,11 @@ flowchart LR
 
 Key design decisions:
 - **AudioMixer (mixer.rs)**: Manages 3 fixed lanes (Rio, SFX, System) with per-lane volume control.
-- **Rio Lane**: Plays binary WebSocket frames from Rio. Resampled at runtime from 24kHz to device rate using `rubato::SincFixedIn`.
-- **SFX Lane**: Plays pre-loaded sound effects (PTT clicks, UI feedback). SFX are pre-resampled at load time to minimize callback latency.
-- **System Lane**: Plays voice samples for settings verification. Pre-resampled at decode time.
-- **Volume Control**: Per-lane volume (0.0-1.0) is multiplied by the master `output_volume` setting.
-- **Non-blocking**: All playback methods return immediately; mixing happens in the high-priority `cpal` audio callback.
+- **Rio Lane**: Plays binary WebSocket frames from Rio. The writer resamples 24 kHz PCM16 to f32 at device rate and pushes into an unbounded `VecDeque`. A dedicated `rio-audio-drain` thread paces delivery by feeding the SPSC `HeapRb` ring buffer with backpressure (parks when full), decoupling TTS write rate from CPAL pull rate and ensuring zero sample drops. Ring buffer capacity is 48K samples (~1s at 48 kHz; actual duration depends on the output device rate).
+- **SFX Lane**: Plays pre-loaded sound effects (PTT clicks, UI feedback). SFX are pre-resampled at load time; samples push directly to the SPSC ring buffer (no drain thread).
+- **System Lane**: Plays voice samples for settings verification. Pre-resampled at decode time; samples push directly to the SPSC ring buffer (no drain thread).
+- **Volume Control**: Per-lane volume (0.0-1.0) is multiplied by the master `output_volume` setting. Volume is stored in `AtomicU32` for lock-free reads in the callback.
+- **Lock-free callback**: The CPAL output callback uses `try_pop()` on each lane's SPSC `HeapRb` consumer with zero mutex acquisitions per frame. Silence (0.0) is filled on underrun.
 
 ## Speech Recognition Pipeline
 

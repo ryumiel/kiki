@@ -20,7 +20,7 @@
 | | CI/CD & Release | 2.8 / 5 | +0.3 | HIGH | Validation CI is stronger with desktop E2E and wider codegen drift checks; release automation is still absent |
 | **3. Runtime Operations** | Resilience | 3.4 / 5 | +0.2 | MEDIUM | Desktop failure containment improved materially; core restart and recovery gaps remain |
 | | Observability | 3.8 / 5 | +0.3 | HIGH | Frontend crash logging and richer rio error logs landed; `/health` still omits speech and audio |
-| **4. Real-time & Performance** | Performance & Latency | 3.0 / 5 | — | MEDIUM | Audio capture pipeline solid; VR render untimed, mixer locks in callback |
+| **4. Real-time & Performance** | Performance & Latency | 3.2 / 5 | +0.2 | MEDIUM | Audio capture pipeline solid; mixer callback now lock-free (SPSC ring buffers); VR render still untimed |
 | | Real-time Budget Compliance | 3.0 / 5 | — | MEDIUM | Speech finalization budget enforced; 4 of 5 paths still uninstrumented |
 | **5. Security** | Security | 3.9 / 5 | +0.9 | HIGH | Loopback + auth + CORS + restrictive CSP close all prior HIGH findings on the local IPC surface |
 | **6. Domain & Safety** | Voice Accuracy & Safety | 3.0 / 5 | — | MEDIUM | 205-intent grammar fully reachable; confidence score is still captured but never gated |
@@ -212,7 +212,6 @@ Desktop-side failure containment includes a root `<ErrorBoundary>`, 12 per-view 
 
 | Issue | Constraint | Status |
 |-------|-----------|--------|
-| Audio output mixer: 3 `parking_lot::Mutex::lock()` per frame in CPAL callback | Hard real-time (must not block) | RISK — glitches under contention |
 | VR atlas render: 2048x2048 BGRA clear + CPU rasterize + 16MB memcpy | <16ms (60fps) | UNMEASURED — settings-update rebuild is timed, but per-frame render cost is not |
 | UDP telemetry: 2 write locks per DCS-BIOS packet | <2ms per packet | UNMEASURED |
 | Vosk model load: synchronous blocking, no timeout | Before first PTT | RISK — no progress indication |
@@ -412,15 +411,14 @@ radar-beta
 ### This Sprint
 
 1. **Add timing instrumentation to VR full_render()** — 16MB memset + Direct2D with zero timing under hard real-time constraint
-2. **Measure output mixer lock contention** — 3 mutex locks per frame in CPAL callback
-3. **Add Dependabot / Renovate** — completes supply-chain security picture alongside cargo/npm audit
-4. **Add safety classification to intent definitions** — tag intents with `safety_level` (info/action/destructive) to enable tiered confirmation
-5. **Add cooldowns to Jester direct commands** — eject and countermeasure actions still lack a stronger confirmation/safety tier
-6. **Extract `kiki-world-model` from `kiki-api`** — unblocks multi-aircraft support and cleaner API testing
-7. **Generalize telemetry pipeline** — `AircraftTelemetry` trait replacing `F14Telemetry`
-8. **Create unified dev startup script** — reduce three-terminal friction
-9. **Create provider interface for AI voice** — reduce xAI vendor lock-in
-10. **Add agent process crash detection + auto-restart**
+2. **Add Dependabot / Renovate** — completes supply-chain security picture alongside cargo/npm audit
+3. **Add safety classification to intent definitions** — tag intents with `safety_level` (info/action/destructive) to enable tiered confirmation
+4. **Add cooldowns to Jester direct commands** — eject and countermeasure actions still lack a stronger confirmation/safety tier
+5. **Extract `kiki-world-model` from `kiki-api`** — unblocks multi-aircraft support and cleaner API testing
+6. **Generalize telemetry pipeline** — `AircraftTelemetry` trait replacing `F14Telemetry`
+7. **Create unified dev startup script** — reduce three-terminal friction
+8. **Create provider interface for AI voice** — reduce xAI vendor lock-in
+9. **Add agent process crash detection + auto-restart**
 
 ### Planned
 
@@ -492,7 +490,6 @@ radar-beta
 ### Stable Ratings Since Prior Baseline
 
 - Expandability: 3.0 / 5
-- Performance & Latency: 3.0 / 5
 - Real-time Budget Compliance: 3.0 / 5
 - Voice Accuracy & Safety: 3.0 / 5
 - Roles & Responsibilities: 4.1 / 5

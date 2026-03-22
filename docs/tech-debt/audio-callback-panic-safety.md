@@ -13,9 +13,14 @@ Very low panic risk. The closure body is pure arithmetic, an SPSC ring buffer pu
 
 The capture side already has `error_flag`, `last_error`, and `health_snapshot()` in `AudioHealthSnapshot`, but these cover cpal error callbacks only, not panics inside the data callback.
 
-### Mixer callback (mixer.rs:70-91)
+### Mixer callback (mixer.rs)
 
-Slightly higher panic risk than capture. The mixer acquires a `parking_lot::Mutex` lock per lane on every callback invocation. `parking_lot::Mutex::lock()` does not poison but can theoretically panic under extreme conditions. The error callback only does `eprintln!` — no health flag is set, so mixer errors produce no observable signal beyond a log line.
+Low panic risk. The mixer callback is now lock-free: it uses `try_pop()` on per-lane SPSC
+`HeapRb` consumers with no mutex acquisitions. The previous `parking_lot::Mutex` per-lane
+lock has been eliminated, removing the main theoretical panic source in this path. The
+error callback only does `eprintln!` — no health flag is set, so mixer errors produce no
+observable signal beyond a log line. `catch_unwind` may still be a useful safety net but
+the mutex-induced panic risk is gone.
 
 ### Detection gap
 
@@ -37,6 +42,10 @@ The audio callbacks were implemented with the assumption that their hot paths wo
 - Optionally add a heartbeat timestamp (updated on each callback invocation) so a watchdog can detect a stalled thread even without a panic.
 - Surface audio thread death as a status event through the existing health/overlay pipeline.
 - Migrate `std::sync::Mutex` on `chunk_rx` to `parking_lot::Mutex`.
+
+Note: the mixer callback no longer acquires any mutex per frame (lock-free SPSC ring buffers
+replaced the previous `parking_lot::Mutex` per-lane pattern). Mutex-related panic risk for
+the mixer is eliminated; the remaining cleanup items above are for capture and detection gap.
 
 **Critical prereq:** verify that `[profile.release]` does not set `panic = "abort"`. If it does, `catch_unwind` is a no-op and the fix must be preceded by switching to `panic = "unwind"` for the audio thread (or using a separate process boundary).
 

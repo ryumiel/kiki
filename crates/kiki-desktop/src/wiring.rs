@@ -154,6 +154,7 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
         shutdown_tx: wiring.shutdown_tx.clone(),
         audio_capture: wiring.audio_capture.clone(),
         audio_mixer: wiring.audio_mixer.clone(),
+        mixer_handle: wiring.mixer_handle.clone(),
         sfx_bank: wiring.sfx_bank.clone(),
         ptt_handler: wiring.ptt_handler.clone(),
         bridge_client: wiring.bridge_client.clone(),

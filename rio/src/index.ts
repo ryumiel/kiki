@@ -119,13 +119,62 @@ if (xaiConfig) {
     coordinator.sendTranscript(text, "pilot", isFinal);
   });
 
+  // Audio batching — accumulate PCM16 until we have >= one resampler chunk
+  // (480 samples * 2 bytes = 960 bytes at 24 kHz), reducing WS frame count
+  // and aligning with the Core resampler's input chunk size.
+  //
+  // Uses an array-of-buffers accumulator to avoid O(n²) Buffer.concat on
+  // every callback.  Only concatenates when we have enough data to emit a
+  // chunk, amortising the copy cost.
+  const BATCH_THRESHOLD = 960;
+  let batchParts: Buffer[] = [];
+  let batchLen = 0;
+
+  function drainBatchChunks(isFinal: boolean): void {
+    if (batchLen < BATCH_THRESHOLD && !isFinal) return;
+
+    // Single concat of accumulated parts
+    let buf =
+      batchLen > 0 ? Buffer.concat(batchParts, batchLen) : Buffer.alloc(0);
+    batchParts = [];
+    batchLen = 0;
+
+    // Emit aligned chunks
+    while (buf.length >= BATCH_THRESHOLD) {
+      coordinator.sendAudioResponseBinary(
+        buf.subarray(0, BATCH_THRESHOLD),
+        24000,
+        false,
+      );
+      buf = buf.subarray(BATCH_THRESHOLD);
+    }
+
+    if (isFinal) {
+      // Flush remaining sub-chunk bytes (or empty final frame)
+      if (buf.length > 0) {
+        coordinator.sendAudioResponseBinary(buf, 24000, true);
+      } else {
+        coordinator.sendAudioResponseBinary(Buffer.alloc(0), 24000, true);
+      }
+    } else if (buf.length > 0) {
+      // Carry over partial chunk for next callback.
+      // Copy via Buffer.from() to release the large backing store
+      // from the concat/subarray chain.
+      batchParts.push(Buffer.from(buf));
+      batchLen = buf.length;
+    }
+  }
+
   client.onAudio((audioBase64) => {
     setRioState("responding");
-    coordinator.sendAudioResponse(audioBase64, 24000, false);
+    const decoded = Buffer.from(audioBase64, "base64");
+    batchParts.push(decoded);
+    batchLen += decoded.length;
+    drainBatchChunks(false);
   });
 
   client.onAudioDone(() => {
-    coordinator.sendAudioResponse("", 24000, true);
+    drainBatchChunks(true);
   });
 
   client.onResponseText((text, isFinal) => {
@@ -137,6 +186,10 @@ if (xaiConfig) {
     const session = getSessionContext();
     const delta = session.pttStartMs ? Date.now() - session.pttStartMs : null;
     log.info({ deltaMs: delta }, "Response complete");
+    // Defence-in-depth: clear batch buffer in case onAudioDone was missed
+    // (e.g. connection drop mid-stream).
+    batchParts = [];
+    batchLen = 0;
     setRioState("idle");
   });
 

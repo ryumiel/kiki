@@ -158,6 +158,8 @@ struct ServicesStageOutputs {
     audio_mixer: Arc<Mutex<AudioMixer>>,
     sfx_bank: Arc<Mutex<SfxBank>>,
     ptt_handler: Arc<PttHandler>,
+    #[cfg(feature = "audio-hardware")]
+    mixer_handle: Arc<MixerHandle>,
 }
 
 struct SpeechPipelineStageOutputs {
@@ -179,6 +181,8 @@ pub struct RuntimeWiring {
     pub shutdown_tx: broadcast::Sender<()>,
     pub audio_capture: Arc<AudioCapture>,
     pub audio_mixer: Arc<Mutex<AudioMixer>>,
+    #[cfg(feature = "audio-hardware")]
+    pub mixer_handle: Arc<MixerHandle>,
     pub sfx_bank: Arc<Mutex<SfxBank>>,
     pub ptt_handler: Arc<PttHandler>,
     pub bridge_client: Arc<TokioMutex<BridgeClient>>,
@@ -300,10 +304,18 @@ impl RuntimeWiring {
             &rt,
             &services.audio_capture,
             &speech_pipeline.speech_handle,
-            &services.audio_mixer,
-            &bootstrap.core_runtime,
             bootstrap.ipc_token.as_deref(),
         );
+
+        // Wire audio playback sink (MixerHandle → CoreRuntime)
+        #[cfg(feature = "audio-hardware")]
+        {
+            let playback_handle = services.mixer_handle.clone();
+            rt.block_on(async {
+                let mut core_rt = bootstrap.core_runtime.write().await;
+                core_rt.set_audio_playback(Some(playback_handle));
+            });
+        }
 
         let (feedback_tx, _feedback_rx) =
             broadcast::channel::<crate::ptt::feedback_event::PttFeedbackEvent>(64);
@@ -323,6 +335,8 @@ impl RuntimeWiring {
             shutdown_tx: bootstrap.shutdown_tx,
             audio_capture: services.audio_capture,
             audio_mixer: services.audio_mixer,
+            #[cfg(feature = "audio-hardware")]
+            mixer_handle: services.mixer_handle,
             sfx_bank: services.sfx_bank,
             ptt_handler: services.ptt_handler,
             bridge_client,
@@ -426,12 +440,17 @@ impl RuntimeWiring {
     fn build_stage_services(workspace_path: &Path) -> Result<ServicesStageOutputs, WiringError> {
         let process_manager = Arc::new(ProcessManager::new(workspace_path.to_path_buf())?);
         let audio_capture = Arc::new(AudioCapture::new());
+        #[cfg(feature = "audio-hardware")]
+        let (initial_mixer, rio_write_state) = AudioMixer::new(None)?;
+        #[cfg(not(feature = "audio-hardware"))]
         let initial_mixer = AudioMixer::new(None)?;
         #[cfg(feature = "audio-hardware")]
         let initial_sfx_bank =
             SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_sfx_bank = SfxBank;
+        #[cfg(feature = "audio-hardware")]
+        let mixer_handle = Arc::new(MixerHandle::new(rio_write_state));
 
         Ok(ServicesStageOutputs {
             process_manager,
@@ -439,6 +458,8 @@ impl RuntimeWiring {
             audio_mixer: Arc::new(Mutex::new(initial_mixer)),
             sfx_bank: Arc::new(Mutex::new(initial_sfx_bank)),
             ptt_handler: Arc::new(PttHandler::new()),
+            #[cfg(feature = "audio-hardware")]
+            mixer_handle,
         })
     }
 
@@ -534,13 +555,10 @@ impl RuntimeWiring {
         startup_speech_error
     }
 
-    #[allow(unused_variables)]
     fn build_stage_integration(
         rt: &tokio::runtime::Handle,
         audio_capture: &Arc<AudioCapture>,
         speech_handle: &Arc<SpeechHandle>,
-        audio_mixer: &Arc<Mutex<AudioMixer>>,
-        core_runtime: &Arc<RwLock<CoreRuntime>>,
         ipc_token: Option<&str>,
     ) -> Arc<TokioMutex<BridgeClient>> {
         let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(
@@ -565,16 +583,6 @@ impl RuntimeWiring {
                         }
                     }
                 })));
-            });
-        }
-
-        #[cfg(feature = "audio-hardware")]
-        {
-            let playback_handle = Arc::new(MixerHandle::new(Arc::clone(audio_mixer)));
-            rt.block_on(async {
-                let mut core_rt: tokio::sync::RwLockWriteGuard<'_, CoreRuntime> =
-                    core_runtime.write().await;
-                core_rt.set_audio_playback(Some(playback_handle));
             });
         }
 
@@ -1141,6 +1149,9 @@ mod tests {
 
     #[test]
     fn smoke_audio_mixer_creates_successfully() {
+        #[cfg(feature = "audio-hardware")]
+        let mixer = AudioMixer::new(None).map(|(m, _)| m);
+        #[cfg(not(feature = "audio-hardware"))]
         let mixer = AudioMixer::new(None);
         if mixer.is_err() {
             // No audio output device available (headless CI) — skip gracefully.
@@ -1152,7 +1163,7 @@ mod tests {
     #[cfg(feature = "audio-hardware")]
     fn smoke_sfx_bank_loads() {
         let mixer = match AudioMixer::new(None) {
-            Ok(m) => m,
+            Ok((m, _rio_state)) => m,
             Err(_) => {
                 // No audio output device available (headless CI) — skip gracefully.
                 eprintln!("smoke_sfx_bank_loads: skipped — no audio output device");

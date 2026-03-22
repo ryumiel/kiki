@@ -25,31 +25,47 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                     AudioMixer                          │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐ │
-│  │ Agent Lane   │  │  SFX Lane    │  │ System Lane  │ │
-│  │ (24kHz PCM16)│  │ (pre-loaded) │  │ (48kHz Opus) │ │
-│  │              │  │              │  │              │ │
-│  │ Runtime      │  │ No runtime   │  │ No runtime   │ │
-│  │ Resampler    │  │ resampler    │  │ resampler    │ │
-│  │ ↓            │  │ ↓            │  │ ↓            │ │
-│  │ VecDeque<f32>│  │ VecDeque<f32>│  │ VecDeque<f32>│ │
-│  │ × volume     │  │ × volume     │  │ × volume     │ │
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘ │
-│         └──────────────────┴──────────────────┘         │
-│                           ↓                              │
-│                    Sum + Clamp [-1.0, 1.0]             │
-│                           ↓                              │
-│                    cpal Output Stream                    │
-└─────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│                          AudioMixer                             │
+│                                                                 │
+│  Rio Lane (24kHz PCM16)                                         │
+│  ┌─────────────────────────────────────────────────────────┐   │
+│  │ Writer (WS inbound)                                     │   │
+│  │   → resample (SincFixedIn, writer side)                 │   │
+│  │   → VecDeque<f32> (unbounded, no backpressure)           │   │
+│  │          ↓                                              │   │
+│  │   rio-audio-drain thread                                │   │
+│  │     park_timeout(5ms) when HeapRb full (backpressure)   │   │
+│  │          ↓                                              │   │
+│  │   HeapRb SPSC (48K / 1s)  × volume                     │   │
+│  └──────────────────────────────┬──────────────────────────┘   │
+│                                 │                               │
+│  ┌──────────────┐  ┌────────────┴──┐                           │
+│  │  SFX Lane    │  │ System Lane   │                           │
+│  │ (pre-loaded) │  │ (48kHz Opus)  │                           │
+│  │ Writer-side  │  │ Writer-side   │                           │
+│  │ (pre-resampl)│  │ (pre-resampl) │                           │
+│  │ direct push  │  │ direct push   │  ← no drain thread        │
+│  │ ↓            │  │ ↓             │                           │
+│  │ HeapRb SPSC  │  │ HeapRb SPSC   │                           │
+│  │ × volume     │  │ × volume      │                           │
+│  └──────┬───────┘  └──────┬────────┘                           │
+│         └────────┬─────────┘                                    │
+│                  │  (+ Rio lane consumer above)                 │
+│       CPAL callback: try_pop() × 3 lanes                        │
+│               (zero mutex acquisitions)                          │
+│                        ↓                                        │
+│               Sum + Clamp [-1.0, 1.0]                          │
+│                        ↓                                        │
+│               cpal Output Stream                                │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 ## Lanes
 
 | Lane | Source Rate | Purpose | Resampling Strategy |
 |------|-------------|---------|---------------------|
-| **Agent** | 24kHz PCM16 | Agent TTS from rio | Runtime resampler (SincFixedIn) |
+| **Rio** | 24kHz PCM16 | TTS from Rio | Runtime resampler (SincFixedIn) |
 | **SFX** | 48kHz Opus | Sound effects (PTT, error, confirmed) | Pre-resampled at load time (SfxBank) |
 | **System** | 48kHz Opus | Voice samples (play_voice_sample) | Pre-resampled at decode time |
 
@@ -67,6 +83,8 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 3. **Single cpal stream**: All lanes mix into one output stream (no conflicts)
 4. **SFX as Ogg Opus (`.opus`)**: Reuse existing `opusic-c` decoder, no new dependencies (extension per RFC 7845)
 5. **No audio ducking**: Out of scope (volume 0 = mute)
+6. **Lock-free CPAL callback**: Per-lane `HeapRb` SPSC ring buffers. Writer side holds `Mutex<RioWriteState>` for resampling; callback side uses only `try_pop()` with no mutex acquisition per frame. Eliminates mutex contention risk on the audio hot path.
+7. **Drain thread for Rio lane (backpressure over drop-newest)**: Rather than dropping samples when the SPSC ring buffer is full, the dedicated `rio-audio-drain` thread parks (`park_timeout(5ms)`) until space is available. This mirrors the capture-side drain pattern in `capture.rs` and guarantees zero sample drops even when the output device stalls. SFX and System lanes use direct SPSC push because their ring buffers are fed at low and bursty rates where a full buffer is transient. The Rio lane needs the drain thread because TTS frames can arrive faster than the device pulls them during a stall. Ring buffer capacity is 48K samples (~1s at 48 kHz; actual duration depends on the output device rate); the drain thread paces the feed so a larger buffer is not needed. A `log::warn` fires when the pending `VecDeque` exceeds ~3 seconds of device-rate samples to surface a stalled output device.
 
 ## Implementation Notes
 
@@ -77,9 +95,9 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 
 ## Files Modified
 
-- `crates/kiki-runtime/src/audio/mixer.rs` — AudioMixer core (426 lines, 10 tests)
+- `crates/kiki-runtime/src/audio/mixer.rs` — AudioMixer core; lock-free SPSC ring buffers per lane, `Mutex<RioWriteState>` writer side, `try_pop()` callback
 - `crates/kiki-runtime/src/audio/sfx.rs` — SfxBank preloader (258 lines, 6 tests)
-- `crates/kiki-desktop/src/main.rs` — MixerHandle, AppState, play_voice_sample, PTT SFX trigger
+- `crates/kiki-desktop/src/main.rs` — MixerHandle (`state: Mutex<RioWriteState>`), AppState, play_voice_sample, PTT SFX trigger
 - `crates/kiki-desktop/src/settings.rs` — XaiSettings, lane volume fields
 - `crates/kiki-core/src/config_registry.rs` — xai.voice → Settings, 3 lane volume keys
 - `desktop/src/components/audio/AudioPttTab.tsx` — Volume sliders UI

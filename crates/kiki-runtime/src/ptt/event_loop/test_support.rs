@@ -418,7 +418,8 @@ pub(crate) fn make_test_context_with_config(
         None,
     )));
 
-    let audio_mixer = Arc::new(ParkingMutex::new(AudioMixer::new_test(48000)));
+    let (test_mixer, _rio_state) = AudioMixer::new_test(48000);
+    let audio_mixer = Arc::new(ParkingMutex::new(test_mixer));
     let sfx_bank = Arc::new(ParkingMutex::new(SfxBank::empty()));
 
     let event_sink = Arc::new(CollectingEventSink::new());

@@ -141,7 +141,8 @@ pub fn set_output_device(
         Some(device_name.clone())
     };
 
-    let new_mixer = AudioMixer::new(selected_device.as_deref()).map_err(|e| {
+    // Step 1: Create new mixer (new CPAL stream starts, new consumers drain)
+    let (new_mixer, new_rio_state) = AudioMixer::new(selected_device.as_deref()).map_err(|e| {
         DesktopCommandError::runtime(
             "set_output_device",
             format!("Failed to set output device: {}", e),
@@ -155,6 +156,9 @@ pub fn set_output_device(
             )
         })?;
 
+    // Step 2: Swap Rio write state (new producer installed, writes flow to new buffer)
+    state.mixer_handle.swap_state(new_rio_state);
+    // Step 3: Replace old mixer (old stream stops, old consumers dropped)
     {
         let mut mixer = state.audio_mixer.lock();
         *mixer = new_mixer;

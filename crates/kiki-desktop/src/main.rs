@@ -14,7 +14,7 @@ mod supervisor;
 mod ux_events;
 mod wiring;
 
-use audio::{AudioCapture, AudioMixer, SfxBank};
+use audio::{AudioCapture, AudioMixer, MixerHandle, SfxBank};
 use bridge::stream::BridgeClient;
 use error::DesktopBootstrapError;
 use kiki_runtime::ptt::AircraftPttStore;
@@ -44,6 +44,7 @@ pub(crate) struct AppState {
     pub(crate) shutdown_tx: broadcast::Sender<()>,
     pub(crate) audio_capture: Arc<AudioCapture>,
     pub(crate) audio_mixer: Arc<Mutex<AudioMixer>>,
+    pub(crate) mixer_handle: Arc<MixerHandle>,
     pub(crate) sfx_bank: Arc<Mutex<SfxBank>>,
     pub(crate) ptt_handler: Arc<PttHandler>,
     // Ownership anchor — the bridge client Arc is shared into the PTT event

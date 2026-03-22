@@ -122,13 +122,20 @@ tauri::async_runtime::spawn(async move {
 ```rust
 impl AudioPlaybackSink for MixerHandle {
     fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        let mixer = self.mixer.lock();  // parking_lot::Mutex — very fast
-        mixer.write_samples(AudioLane::Rio, pcm16_bytes)
+        let mut state = self.state.lock();     // Mutex<RioWriteState> — writer side only
+        state.write_samples(pcm16_bytes)      // resamples then pushes to VecDeque (Rio) or SPSC (SFX/System)
     }
 }
 ```
 
-**Why**: Core audio processing must not block on UI/device I/O. Mixer queue decouples core from playback timing.
+**Why**: Core audio processing must not block on UI/device I/O. For the Rio lane, the
+writer side holds a `Mutex<RioWriteState>` for resampling and pushes resampled f32 samples
+into an unbounded `VecDeque` — this call never blocks regardless of output device state.
+The dedicated `rio-audio-drain` thread then feeds the SPSC `HeapRb` ring buffer with
+backpressure, parking when the ring buffer is full rather than dropping samples. The CPAL
+callback reads from the consumer side of the SPSC `HeapRb` with zero mutex acquisitions
+per frame. SFX and System lanes push directly to their SPSC ring buffers without a drain
+thread.
 
 ### 6. Current Ownership Boundary
 
@@ -176,7 +183,7 @@ impl AudioPlaybackSink for MixerHandle {
 The callback invoked by `CoreRuntime::set_audio_playback()` is called from the speech recognition thread:
 
 ```rust
-let playback_handle = Arc::new(MixerHandle { mixer: audio_mixer.clone() });
+let playback_handle = Arc::new(MixerHandle::new(rio_write_state));
 tauri::async_runtime::block_on(async {
     let mut rt = core_runtime.write().await;
     rt.set_audio_playback(Some(playback_handle));
@@ -242,7 +249,8 @@ if should_connect {
 | Bridge writer (async task)               | Exclusive WebSocket write half          | mpsc channels                                      |
 | Audio capture drain (dedicated thread)   | Resamples + distributes chunks (24kHz/16kHz) | parking_lot::Mutex, ring buffer                |
 | CPAL audio callback (OS callback)        | Mic input → ring buffer                 | ringbuf producer                                   |
-| CPAL output stream (OS callback)         | Mixer lane mixing → speaker output      | parking_lot::Mutex                                 |
+| `rio-audio-drain` (dedicated thread)     | Feeds Rio `VecDeque` → SPSC `HeapRb` with backpressure (`park_timeout 5ms` when full) | `VecDeque`, `HeapRb` producer, `AtomicBool` flush flag |
+| CPAL output stream (OS callback)         | Mixer lane mixing → speaker output      | lock-free SPSC ring buffer (`HeapRb` consumers)    |
 | VR overlay receiver (async task, Windows)| overlay_tx → VrCommand dispatching      | broadcast channel                                  |
 | Joystick listener (dedicated thread)     | gilrs button polling → PttHandler events| mpsc event channel                                 |
 | Fallback sender (async task)             | Sends audio to agent for fallback       | mpsc channel                                       |
