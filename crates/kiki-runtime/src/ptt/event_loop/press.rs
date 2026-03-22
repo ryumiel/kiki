@@ -1,5 +1,4 @@
 use crate::audio::{AudioLane, SfxId};
-use crate::bridge::stream::BridgeClient;
 use crate::ux_events::{AudioCaptureFailedPayload, PttSessionBeginPayload, PttSessionState};
 use crate::SessionOwner;
 
@@ -252,12 +251,14 @@ pub(crate) async fn handle_pressed(
     };
 
     if should_connect {
-        log::info!(
-            "[Bridge] Not connected — initiating background connection to ws://localhost:8080/audio"
-        );
+        log::info!("[Bridge] Not connected — initiating background connection");
         let bridge_for_ws = ctx.bridge_client.clone();
         tokio::spawn(async move {
-            match BridgeClient::connect_ws("ws://localhost:8080/audio").await {
+            let result = {
+                let client = bridge_for_ws.lock().await;
+                client.connect_ws().await
+            };
+            match result {
                 Ok((control_tx, audio_tx, writer_handle)) => {
                     let mut client = bridge_for_ws.lock().await;
                     if client.is_connected_and_alive() {

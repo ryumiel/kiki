@@ -413,7 +413,10 @@ pub(crate) fn make_test_context_with_config(
     let (audio_source, audio_chunk_tx) = MockAudioSource::new();
     let audio_capture: Arc<dyn AudioSource> = audio_source.clone();
 
-    let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(audio_capture.clone())));
+    let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(
+        audio_capture.clone(),
+        None,
+    )));
 
     let audio_mixer = Arc::new(ParkingMutex::new(AudioMixer::new_test(48000)));
     let sfx_bank = Arc::new(ParkingMutex::new(SfxBank::empty()));
