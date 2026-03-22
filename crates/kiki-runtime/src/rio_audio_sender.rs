@@ -106,7 +106,7 @@ async fn send_audio_task(
     .map_err(|_| RuntimeError::RioAudio(format!("connection timeout after 5s to {base_url}")))?;
 
     let (ws_stream, _) = connect_result
-        .map_err(|error| RuntimeError::RioAudio(format!("WebSocket connect failed: {error}")))?;
+        .map_err(|_| RuntimeError::RioAudio(format!("WebSocket connect to {base_url} failed")))?;
     let (mut sink, _read) = ws_stream.split();
 
     let metadata = build_metadata_json(context);
