@@ -256,7 +256,9 @@ pub(crate) async fn handle_pressed(
             let client = ctx.bridge_client.lock().await;
             client.connect_url().to_owned()
         };
-        log::info!("[Bridge] Not connected — initiating background connection to {url}");
+        // Log only the base URL — the full connect_url may contain an auth token.
+        let log_url = url.split('?').next().unwrap_or(&url);
+        log::info!("[Bridge] Not connected — initiating background connection to {log_url}");
         let bridge_for_ws = ctx.bridge_client.clone();
         tokio::spawn(async move {
             match BridgeClient::connect_ws(&url).await {
