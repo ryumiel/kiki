@@ -88,7 +88,7 @@ export const useSessionStore = create<SessionState>((set) => ({
     unlisteners.push(unlistenTranscript);
 
     // rio-status
-    const unlistenAgentStatus = await listen<{
+    const unlistenRioStatus = await listen<{
       state: "idle" | "listening" | "processing" | "responding";
     }>("rio-status", (event) => {
       const { state: rioStatus } = event.payload;
@@ -140,7 +140,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         return { rioStatus, messages: trimmed };
       });
     });
-    unlisteners.push(unlistenAgentStatus);
+    unlisteners.push(unlistenRioStatus);
 
     // ux-event
     const unlistenUxEvent = await listen<UxEvent>(UX_EVENT_CHANNEL, (event) => {

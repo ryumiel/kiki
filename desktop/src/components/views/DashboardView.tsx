@@ -197,7 +197,7 @@ export const DashboardView: React.FC = () => {
                       id: getNextMsgId(),
                       timestamp: Date.now(),
                       speaker: "System",
-                      text: `Agent start failed: ${e}`,
+                      text: `Rio start failed: ${e}`,
                       isFinal: true,
                     });
                   }

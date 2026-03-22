@@ -145,7 +145,7 @@ export const TranscriptView: React.FC = () => {
         >
           <div className="status-indicator"></div>
           <div className="status-text">
-            {!rioConnected && "Agent Disconnected"}
+            {!rioConnected && "Rio Disconnected"}
             {rioConnected && rioStatus === "idle" && "Ready"}
             {rioConnected && rioStatus === "listening" && "Listening..."}
             {rioConnected && rioStatus === "processing" && "Thinking..."}

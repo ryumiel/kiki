@@ -57,7 +57,7 @@ export function AudioPttTab() {
 
   const [inputVolume, setInputVolume] = useState(70);
   const [outputVolume, setOutputVolume] = useState(80);
-  const [agentVolume, setAgentVolume] = useState(100);
+  const [rioVolume, setRioVolume] = useState(100);
   const [sfxVolume, setSfxVolume] = useState(100);
   const [systemVolume, setSystemVolume] = useState(100);
   const [sampleError, setSampleError] = useState<string | null>(null);
@@ -79,9 +79,7 @@ export function AudioPttTab() {
             rawOut > 1.0 ? Math.round(rawOut) : Math.round(rawOut * 100),
           );
 
-          setAgentVolume(
-            Math.round((settings.audio.agent_volume ?? 1.0) * 100),
-          );
+          setRioVolume(Math.round((settings.audio.agent_volume ?? 1.0) * 100));
           setSfxVolume(Math.round((settings.audio.sfx_volume ?? 1.0) * 100));
           setSystemVolume(
             Math.round((settings.audio.system_volume ?? 1.0) * 100),
@@ -101,7 +99,7 @@ export function AudioPttTab() {
     () => ({
       inputVolume,
       outputVolume,
-      agentVolume,
+      rioVolume,
       sfxVolume,
       systemVolume,
       selectedDevice,
@@ -110,7 +108,7 @@ export function AudioPttTab() {
     [
       inputVolume,
       outputVolume,
-      agentVolume,
+      rioVolume,
       sfxVolume,
       systemVolume,
       selectedDevice,
@@ -129,7 +127,7 @@ export function AudioPttTab() {
           output_device: selectedOutputDevice,
           input_volume: inputVolume / 100,
           output_volume: outputVolume / 100,
-          agent_volume: agentVolume / 100,
+          agent_volume: rioVolume / 100,
           sfx_volume: sfxVolume / 100,
           system_volume: systemVolume / 100,
         },
@@ -208,7 +206,7 @@ export function AudioPttTab() {
     lane: "agent" | "sfx" | "system",
     value: number,
   ) => {
-    if (lane === "agent") setAgentVolume(value);
+    if (lane === "agent") setRioVolume(value);
     if (lane === "sfx") setSfxVolume(value);
     if (lane === "system") setSystemVolume(value);
 
@@ -458,25 +456,25 @@ export function AudioPttTab() {
 
           <div style={{ marginBottom: "15px" }}>
             <label
-              htmlFor="audio-agent-volume"
+              htmlFor="audio-rio-volume"
               style={{ display: "block", marginBottom: "5px" }}
             >
-              Agent Voice
+              Rio Voice
             </label>
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
               <input
-                id="audio-agent-volume"
+                id="audio-rio-volume"
                 type="range"
                 min="0"
                 max="100"
-                value={agentVolume}
+                value={rioVolume}
                 onChange={(e) =>
                   handleLaneVolumeChange("agent", Number(e.target.value))
                 }
                 style={{ flex: 1 }}
               />
               <span style={{ minWidth: "40px", textAlign: "right" }}>
-                {agentVolume}%
+                {rioVolume}%
               </span>
             </div>
           </div>

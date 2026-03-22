@@ -113,7 +113,7 @@ function App() {
       {activeTab === "settings" && (
         <ErrorBoundary viewName="Settings">
           <SettingsView
-            onAgentRestart={async () => {
+            onRioRestart={async () => {
               try {
                 await processApi.restartAgent();
               } catch (e) {

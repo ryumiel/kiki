@@ -30,7 +30,7 @@ export const GlobalStatusBar: React.FC = () => {
       </div>
       <div className="status-bar-right">
         <div className={`rio-state ${rioStatus}`}>
-          Agent: {rioStatus.toUpperCase()}
+          Rio: {rioStatus.toUpperCase()}
         </div>
       </div>
     </footer>

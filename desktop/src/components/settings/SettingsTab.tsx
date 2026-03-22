@@ -4,7 +4,7 @@ import { showToast } from "../../stores/toastStore";
 import { VrOverlaySettings } from "./VrOverlaySettings";
 
 interface SettingsTabProps {
-  onAgentRestart: () => void;
+  onRioRestart: () => void;
 }
 
 interface Settings {
@@ -110,7 +110,7 @@ function DcsPathEditor({
   );
 }
 
-export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
+export function SettingsTab({ onRioRestart }: SettingsTabProps) {
   const [activeSubTab, setActiveSubTab] = useState<"general" | "vr">("general");
   const [configKeys, setConfigKeys] = useState<ConfigKeyInfo[]>([]);
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -192,7 +192,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
         (k.key.startsWith("xai.") || k.key.startsWith("livekit.")) && !k.secret,
     ),
     Network: configKeys.filter(
-      (k) => k.key.startsWith("agent.") || k.key.startsWith("core."),
+      (k) => k.key.startsWith("rio.") || k.key.startsWith("core."),
     ),
     "DCS Paths": configKeys.filter((k) => k.key.startsWith("dcs.")),
     Services: configKeys.filter((k) => k.key.startsWith("services.")),
@@ -215,7 +215,7 @@ export function SettingsTab({ onAgentRestart }: SettingsTabProps) {
     try {
       if (key.file === "env") {
         await settingsApi.setEnvValue(key.key, editValue);
-        if (key.key === "xai.api-key") onAgentRestart();
+        if (key.key === "xai.api-key") onRioRestart();
       } else {
         // Settings file keys — read current, update specific field, save back
         const current = await settingsApi.getSettings<Settings>();

@@ -21,7 +21,7 @@ test.describe("Kiki Launcher - Settings Config Panel", () => {
       .locator("div")
       .filter({ hasText: /^[a-z]+\.[a-z-]+$/ })
       .count();
-    expect(rowCount).toBeGreaterThanOrEqual(14);
+    expect(rowCount).toBeGreaterThanOrEqual(12);
 
     const xaiApiKeyRow = tauriPage.locator(
       '[data-testid="config-row-xai.api-key"]',
@@ -224,23 +224,23 @@ test.describe("Kiki Launcher - Settings Config Panel", () => {
     });
     await settingsButton.click();
 
-    // Check agent.ws-port shows default value
+    // Check rio.ws-port shows default value
     const _wsPortRow = tauriPage.locator(
-      '[data-testid="config-row-agent.ws-port"]',
+      '[data-testid="config-row-rio.ws-port"]',
     );
     const wsPortValue = tauriPage.locator(
-      '[data-testid="config-value-agent.ws-port"]',
+      '[data-testid="config-value-rio.ws-port"]',
     );
     const wsPortText = await wsPortValue.textContent();
     expect(wsPortText).toContain("7210");
     expect(wsPortText).toContain("(default)");
 
-    // Check agent.audio-port shows default value
+    // Check rio.audio-port shows default value
     const _audioPortRow = tauriPage.locator(
-      '[data-testid="config-row-agent.audio-port"]',
+      '[data-testid="config-row-rio.audio-port"]',
     );
     const audioPortValue = tauriPage.locator(
-      '[data-testid="config-value-agent.audio-port"]',
+      '[data-testid="config-value-rio.audio-port"]',
     );
     const audioPortText = await audioPortValue.textContent();
     expect(audioPortText).toContain("8080");

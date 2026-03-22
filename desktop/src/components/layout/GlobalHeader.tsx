@@ -70,7 +70,7 @@ export const GlobalHeader: React.FC = () => {
           <div className={`status-pill ${vaicomPill}`}>
             VAICOM: {vaicomLabel}
           </div>
-          <div className={`status-pill ${rioPill}`}>Agent: {rioLabel}</div>
+          <div className={`status-pill ${rioPill}`}>Rio: {rioLabel}</div>
         </div>
       </header>
       {reconnecting && (

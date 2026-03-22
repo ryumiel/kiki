@@ -5,12 +5,10 @@ import { AudioPttTab } from "../audio/AudioPttTab";
 import { SettingsTab } from "../settings/SettingsTab";
 
 interface SettingsViewProps {
-  onAgentRestart: () => Promise<void>;
+  onRioRestart: () => Promise<void>;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({
-  onAgentRestart,
-}) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({ onRioRestart }) => {
   const settingsScrollTarget = useUiStore((s) => s.settingsScrollTarget);
   const setSettingsScrollTarget = useUiStore((s) => s.setSettingsScrollTarget);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -27,7 +25,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="tab-content settings-view" ref={containerRef}>
       <div id="settings-agent">
-        <SettingsTab onAgentRestart={onAgentRestart} />
+        <SettingsTab onRioRestart={onRioRestart} />
       </div>
 
       <div id="settings-audio" style={{ marginTop: "2rem" }}>
