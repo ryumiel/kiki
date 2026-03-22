@@ -20,8 +20,10 @@ use crate::RuntimeError;
 /// The Rio lane uses a dedicated drain thread that paces the transfer from
 /// an unbounded `VecDeque` into this ring buffer, so the capacity only needs
 /// to cover the gap between drain cycles and CPAL callback pops.
-/// SFX/System lanes push directly (short pre-loaded clips, never bursty).
+/// SFX/System lanes push directly and need a larger buffer to hold
+/// multi-second voice clips without truncation (3 s at 48 kHz).
 const RING_BUFFER_SAMPLES: usize = 48_000;
+const PASSTHROUGH_RING_BUFFER_SAMPLES: usize = 144_000;
 const DEFAULT_SOURCE_RATE: u32 = 24_000;
 const DEFAULT_PLAYBACK_CHUNK: usize = 480;
 
@@ -62,6 +64,8 @@ pub struct RioWriteState {
     /// Shared with the CPAL callback.  When set, the callback clears the
     /// SPSC ring buffer and the drain thread discards stale local data.
     pub(crate) flush_flag: Arc<AtomicBool>,
+    /// Device sample rate — used to compute pending-warn threshold and log duration.
+    device_sample_rate: u32,
     /// Rate-limits the pending-buffer-large warning to fire only once per
     /// stall episode.  Reset to `false` in [`flush`] so a new episode logs.
     pending_warned: AtomicBool,
@@ -167,16 +171,16 @@ impl RioWriteState {
             } => {
                 let mut p = pending.lock();
                 p.extend(samples.iter().copied());
-                // Warn once when pending first exceeds 3 seconds (output device may be stalled).
+                // Warn once when pending first exceeds 3 seconds at device rate.
                 // Uses fetch_or to log only on the 0→1 transition, avoiding log spam.
-                const PENDING_WARN_THRESHOLD: usize = 144_000; // 3s at 48 kHz
-                if p.len() > PENDING_WARN_THRESHOLD
+                let warn_threshold = self.device_sample_rate as usize * 3;
+                if p.len() > warn_threshold
                     && !self.pending_warned.fetch_or(true, Ordering::Relaxed)
                 {
                     log::warn!(
                         "[audio] Rio pending buffer large: {} samples ({:.1}s) — output device may be stalled",
                         p.len(),
-                        p.len() as f64 / 48_000.0
+                        p.len() as f64 / self.device_sample_rate as f64
                     );
                 }
                 drop(p);
@@ -315,6 +319,7 @@ impl AudioMixer {
             playback_chunk: parts.playback_chunk,
             drops: Arc::clone(&parts.rio_drops),
             flush_flag: Arc::clone(&parts.flush_flags[0]),
+            device_sample_rate,
             pending_warned: AtomicBool::new(false),
         };
 
@@ -390,6 +395,7 @@ impl AudioMixer {
             playback_chunk: parts.playback_chunk,
             drops: Arc::clone(&parts.rio_drops),
             flush_flag: Arc::clone(&parts.flush_flags[0]),
+            device_sample_rate: device_rate,
             pending_warned: AtomicBool::new(false),
         };
 
@@ -482,9 +488,9 @@ impl AudioMixer {
         // SPSC ring buffers — one per lane
         let rio_rb = HeapRb::<f32>::new(RING_BUFFER_SAMPLES);
         let (rio_producer, rio_consumer) = rio_rb.split();
-        let sfx_rb = HeapRb::<f32>::new(RING_BUFFER_SAMPLES);
+        let sfx_rb = HeapRb::<f32>::new(PASSTHROUGH_RING_BUFFER_SAMPLES);
         let (sfx_producer, sfx_consumer) = sfx_rb.split();
-        let sys_rb = HeapRb::<f32>::new(RING_BUFFER_SAMPLES);
+        let sys_rb = HeapRb::<f32>::new(PASSTHROUGH_RING_BUFFER_SAMPLES);
         let (sys_producer, sys_consumer) = sys_rb.split();
 
         // Rio resampler (24 kHz → device rate)

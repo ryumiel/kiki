@@ -13,7 +13,7 @@ Very low panic risk. The closure body is pure arithmetic, an SPSC ring buffer pu
 
 The capture side already has `error_flag`, `last_error`, and `health_snapshot()` in `AudioHealthSnapshot`, but these cover cpal error callbacks only, not panics inside the data callback.
 
-### Mixer callback (mixer.rs:70-91)
+### Mixer callback (mixer.rs)
 
 Low panic risk. The mixer callback is now lock-free: it uses `try_pop()` on per-lane SPSC
 `HeapRb` consumers with no mutex acquisitions. The previous `parking_lot::Mutex` per-lane
