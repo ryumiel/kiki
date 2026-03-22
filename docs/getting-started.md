@@ -266,7 +266,7 @@ cargo run --bin kiki-cli
 [INFO] Naval Aviation Core starting...
 [INFO] DCS-BIOS listener bound to 239.255.50.10:5010
 [INFO] WebSocket server listening on ws://127.0.0.1:7200
-[INFO] Waiting for agent connection...
+[INFO] Waiting for Rio connection...
 ```
 
 ### Alternative: Headless Runtime (Full Mode)
@@ -307,7 +307,7 @@ npm run dev
 
 **Expected output:**
 ```
-[INFO] Agent service starting...
+[INFO] Rio starting...
 [INFO] Connecting to core at ws://127.0.0.1:7200
 [INFO] Connected to core
 [INFO] xAI Realtime client initializing...
@@ -352,7 +352,7 @@ powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
 **Linux/Manual:**
 Start Rio in one terminal (`cd rio && npm run dev`) and `kiki-cli` in another (`cargo run --bin kiki-cli`). Look for:
 - Rio: `[INFO] Connected to core`
-- Core: `[INFO] Agent connection established`
+- Core: `[INFO] Rio connection established`
 
 ### 2. Test with DCS World
 

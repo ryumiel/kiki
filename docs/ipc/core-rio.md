@@ -39,7 +39,7 @@ Examples in this document are illustrative and non-authoritative; schema files i
 ### Handshake Sequence
 1. Core and Agent exchange `handshake` envelopes.
 2. Both sides validate supported version and role.
-3. `capability_stream_v1` is negotiated during the handshake. Capability snapshots only flow when both peers advertise support, `CORE_ENABLE_CAPABILITY_STREAM` enables runtime emission, and the `rio` side has `AGENT_ENABLE_CAPABILITY_STREAM` enabled.
+3. `capability_stream_v1` is negotiated during the handshake. Capability snapshots only flow when both peers advertise support, `CORE_ENABLE_CAPABILITY_STREAM` enables runtime emission, and the `rio` side has `RIO_ENABLE_CAPABILITY_STREAM` enabled.
 4. On mismatch, connection is rejected.
 
 ### Tool Execution
@@ -203,7 +203,7 @@ Clients can update their subscribed DCS-BIOS control IDs without reconnecting th
 When `capability_stream_v1` is enabled on both peers, the command socket also carries a lightweight
 mirror of current callability state.
 
-In the current `rio` implementation, `AgentCoordinator` keeps a local capability mirror,
+In the current `rio` implementation, `RioCoordinator` keeps a local capability mirror,
 requests a fresh snapshot on session start, and asks for resync if snapshot/delta sequence
 numbers become invalid.
 
@@ -268,7 +268,7 @@ Requests without a valid token receive HTTP 401:
 ### WebSocket Authentication (Ports 7200, 7210)
 
 The `auth_token` field is an additive optional field on the existing
-`AgentEnvelope::Handshake` message. Clients include it; servers validate it.
+`RioEnvelope::Handshake` message. Clients include it; servers validate it.
 The server's outbound handshake does not include `auth_token` (client-to-server
 only).
 

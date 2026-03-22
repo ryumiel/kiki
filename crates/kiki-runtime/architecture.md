@@ -10,8 +10,8 @@ RuntimeWiring::new()
   │   └─ CoreRuntime::start_with_runtime()
   │      ├─ core_runtime
   │      ├─ world_model
-  │      ├─ overlay_tx / transcript_tx / agent_status_tx
-  │      └─ agent_connected
+  │      ├─ overlay_tx / transcript_tx / rio_status_tx
+  │      └─ rio_connected
   ├─ Stage CONTEXT
   │   ├─ resolve workspace root
   │   ├─ locate contracts/intents/
@@ -71,7 +71,7 @@ The runtime validates the Vosk model path and performs a bounded health probe, b
 
 ### 4. Broadcast and watch channels are the integration seam
 
-`overlay_tx`, `transcript_tx`, `agent_status_tx`, and the `ActiveTx` watch channel are the stable way for desktop and headless callers to attach observers without reaching through the runtime into core internals.
+`overlay_tx`, `transcript_tx`, `rio_status_tx`, and the `ActiveTx` watch channel are the stable way for desktop and headless callers to attach observers without reaching through the runtime into core internals.
 
 ## Non-Obvious Constraints
 

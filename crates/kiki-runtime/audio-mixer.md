@@ -57,7 +57,7 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 
 - **Per-lane volume**: 0.0-1.0 (stored in AtomicU32 for lock-free access)
 - **Master volume**: Existing `output_volume` in AudioSettings (applied on top of lane volumes)
-- **Persistence**: Lane volumes saved to `settings.json` (agent_volume, sfx_volume, system_volume)
+- **Persistence**: Lane volumes saved to `settings.json` (rio_volume, sfx_volume, system_volume)
 - **UI**: 3 sliders in Audio & PTT tab (0-100%, maps to 0.0-1.0)
 
 ## Key Decisions

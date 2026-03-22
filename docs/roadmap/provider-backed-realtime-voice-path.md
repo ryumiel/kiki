@@ -42,7 +42,7 @@ What is still incomplete or misleading:
   the callback but is never registered as a tool.
 - the xAI Realtime WebSocket has confirmed zero reconnection logic. If the connection drops due to
   a network hiccup, API rate limit, or server timeout, the voice AI lane dies permanently until the
-  Rio is restarted. Both `AgentCoordinator` and `CoreStateClient` already implement
+  Rio is restarted. Both `RioCoordinator` and `CoreStateClient` already implement
   reconnection with exponential backoff — the same pattern should be applied here.
 - the stale checklist enum includes `"taxi"` and `"shutdown"` which do not exist in the
   `CHECKLIST_INTENTS` contract (only `startup`, `takeoff`, `landing`, and `refuel` are defined).

@@ -123,7 +123,7 @@ tauri::async_runtime::spawn(async move {
 impl AudioPlaybackSink for MixerHandle {
     fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         let mixer = self.mixer.lock();  // parking_lot::Mutex — very fast
-        mixer.write_samples(AudioLane::Agent, pcm16_bytes)
+        mixer.write_samples(AudioLane::Rio, pcm16_bytes)
     }
 }
 ```

@@ -161,7 +161,7 @@ When local recognition is insufficient, the system leverages cloud-based AI:
 1. **Trigger**: `RecognitionOutcome` is `Unknown`, `Timeout`, `Overloaded`, or `Error`.
 2. **Buffering**: `AgentAudioBuffer` drains its 24 kHz ring buffer containing the full utterance (all audio is stored unconditionally, independent of VAD).
 3. **Context**: `FallbackContext` (defined in `lib.rs`) captures session ID and recipient class for Rio.
-4. **Dispatch**: `AgentAudioSender` spawns a fire-and-forget task.
+4. **Dispatch**: `RioAudioSender` spawns a fire-and-forget task.
 5. **Transmission**: `FallbackContext` sent as JSON text frame, then audio as two binary frames (data with `is_final=false`, empty sentinel with `is_final=true`) to Rio via WebSocket. The two-frame protocol aligns with Rio's `onAudio` state machine's setup/teardown contract.
 6. **Resolution**: Rio performs cloud recognition and sends a `tool_request` back to the Core's command port.
 

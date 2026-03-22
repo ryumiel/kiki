@@ -16,7 +16,7 @@ dependency on a VS Developer Shell for all Rust builds and CI jobs.
 
 2. **Config registry has 18 keys across five categories.**
    The authoritative registry is at `crates/kiki-core/src/config_registry.rs`. Three keys carry meaningful
-   defaults (`agent.ws-port` -> `"7210"`, `agent.audio-port` -> `"8080"`, `core.ws-url` ->
+   defaults (`rio.ws-port` -> `"7210"`, `rio.audio-port` -> `"8080"`, `core.ws-url` ->
    `"ws://127.0.0.1:7200"`). Secrets (`xai.api-key`, `livekit.*`) always get `None` defaults.
    The `ConfigKey` struct holds `default_value: Option<&'static str>` for zero-copy efficiency.
 

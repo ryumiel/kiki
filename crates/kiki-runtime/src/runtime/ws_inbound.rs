@@ -42,7 +42,7 @@ pub(super) enum InboundTextClassification {
 pub(super) struct InboundCounters {
     pub(super) overlay_ignore_count: u64,
     pub(super) unknown_envelope_count: u64,
-    pub(super) ignored_capability_from_agent_count: u64,
+    pub(super) ignored_capability_from_rio_count: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +73,7 @@ fn is_capability_request_reason_valid(reason: &str) -> bool {
     reason.len() <= MAX_CAPABILITY_REQUEST_REASON_LEN
 }
 
-fn is_agent_originated_capability_envelope(envelope: &RioEnvelope) -> bool {
+fn is_rio_originated_capability_envelope(envelope: &RioEnvelope) -> bool {
     matches!(
         envelope,
         RioEnvelope::CapabilitySnapshot { .. } | RioEnvelope::CapabilityDelta { .. }
@@ -152,7 +152,7 @@ pub(super) async fn handle_inbound_envelope(
 
             ctx.authenticated = true;
             info!("Client handshake: role={}", role);
-            if role == "agent" {
+            if role == "rio" {
                 ctx.rio_connected.store(true, Ordering::SeqCst);
                 ctx.capability_peer_supported
                     .store(capability_stream_v1.unwrap_or(false), Ordering::SeqCst);
@@ -275,7 +275,7 @@ pub(super) async fn handle_inbound_envelope(
             let _ = ctx.transcript_tx.send(event);
         }
         RioEnvelope::RioStatus { state } => {
-            info!("Agent status: {}", state);
+            info!("Rio status: {}", state);
             let _ = ctx.rio_status_tx.send(state);
         }
         RioEnvelope::CapabilityRequest { reason } => {
@@ -292,15 +292,15 @@ pub(super) async fn handle_inbound_envelope(
                 .send("agent-request".to_string())
                 .await;
         }
-        envelope if is_agent_originated_capability_envelope(&envelope) => {
-            ctx.counters.ignored_capability_from_agent_count = ctx
+        envelope if is_rio_originated_capability_envelope(&envelope) => {
+            ctx.counters.ignored_capability_from_rio_count = ctx
                 .counters
-                .ignored_capability_from_agent_count
+                .ignored_capability_from_rio_count
                 .saturating_add(1);
-            if should_log_count(ctx.counters.ignored_capability_from_agent_count) {
+            if should_log_count(ctx.counters.ignored_capability_from_rio_count) {
                 warn!(
                     "Ignoring agent-originated capability snapshot/delta (count: {})",
-                    ctx.counters.ignored_capability_from_agent_count
+                    ctx.counters.ignored_capability_from_rio_count
                 );
             }
         }
@@ -375,9 +375,9 @@ mod tests {
             reason: "session_start".to_string(),
         };
 
-        assert!(is_agent_originated_capability_envelope(&snapshot));
-        assert!(is_agent_originated_capability_envelope(&delta));
-        assert!(!is_agent_originated_capability_envelope(&request));
+        assert!(is_rio_originated_capability_envelope(&snapshot));
+        assert!(is_rio_originated_capability_envelope(&delta));
+        assert!(!is_rio_originated_capability_envelope(&request));
     }
 
     #[test]
@@ -463,7 +463,7 @@ mod tests {
         let samples = vec![
             RioEnvelope::Handshake {
                 version: CONTRACT_VERSION.to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: Some(true),
                 auth_token: None,
             },
@@ -557,7 +557,7 @@ mod tests {
             &mut ctx,
             RioEnvelope::Handshake {
                 version: "999.0.0".to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: Some(true),
                 auth_token: None,
             },
@@ -811,7 +811,7 @@ mod tests {
             &mut ctx,
             RioEnvelope::Handshake {
                 version: CONTRACT_VERSION.to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: Some("correct-token".to_string()),
             },
@@ -852,7 +852,7 @@ mod tests {
             &mut ctx,
             RioEnvelope::Handshake {
                 version: CONTRACT_VERSION.to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: Some("wrong-token".to_string()),
             },
@@ -893,7 +893,7 @@ mod tests {
             &mut ctx,
             RioEnvelope::Handshake {
                 version: CONTRACT_VERSION.to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: None,
             },
@@ -971,7 +971,7 @@ mod tests {
             &mut ctx,
             RioEnvelope::Handshake {
                 version: CONTRACT_VERSION.to_string(),
-                role: "agent".to_string(),
+                role: "rio".to_string(),
                 capability_stream_v1: None,
                 auth_token: None,
             },

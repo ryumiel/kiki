@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "FallbackAudio",
-  "description": "Sent by Rust AgentAudioSender when Vosk local recognition fails. Contains buffered audio context for cloud STT recovery via xAI Grok.",
+  "description": "Sent by Rust RioAudioSender when Vosk local recognition fails. Contains buffered audio context for cloud STT recovery via xAI Grok.",
   "type": "object",
   "additionalProperties": false,
   "properties": {

@@ -239,5 +239,5 @@ export const startRioServer = ({ port, token }: RioServerOptions): void => {
     });
   });
 
-  log.info({ host, port }, "Agent WS server listening");
+  log.info({ host, port }, "Rio WS server listening");
 };

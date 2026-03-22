@@ -36,7 +36,7 @@ async function run() {
             JSON.stringify({
               type: "handshake",
               version: CONTRACT_VERSION,
-              role: "agent",
+              role: "rio",
             }),
           );
 

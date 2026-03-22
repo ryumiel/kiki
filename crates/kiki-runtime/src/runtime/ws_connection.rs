@@ -346,7 +346,7 @@ mod tests {
 
         let handshake = RioEnvelope::Handshake {
             version: CONTRACT_VERSION.to_string(),
-            role: "agent".to_string(),
+            role: "rio".to_string(),
             capability_stream_v1: Some(true),
             auth_token: None,
         };

@@ -42,9 +42,9 @@ All `#[tauri::command]` functions are exported to the frontend via IPC:
 - `run_ptt_smoke(channel: PttTxSlot, hold_ms: Option<u64>)` → `PttSmokeResult` — Automated PTT press/release cycle for testing
 
 ### Process Management
-- `start_agent()` — Launch Rio subprocess
-- `stop_agent()` — Terminate agent
-- `restart_agent()` — Restart agent
+- `start_rio()` — Launch Rio subprocess
+- `stop_rio()` — Terminate Rio
+- `restart_rio()` — Restart Rio
 - `get_process_status()` → `Vec<ProcessStatus>`
 - `detect_dcs_paths()` → `DcsPathsResult` (registry scan)
 

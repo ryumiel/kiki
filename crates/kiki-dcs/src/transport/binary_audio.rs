@@ -388,7 +388,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
 
         // Expected exact bytes from build_metadata_json() with fixed test values.
-        // This is the exact compact JSON format emitted by build_metadata_json() in agent_audio_sender.rs:
+        // This is the exact compact JSON format emitted by build_metadata_json() in rio_audio_sender.rs:
         //   format!(r#"{{"type":"fallback_audio","session_id":"{}","recipient_class":"{}"}}"#, ...)
         let expected = r#"{"type":"fallback_audio","session_id":"550e8400-e29b-41d4-a716-446655440000","recipient_class":"Tanker"}"#;
 

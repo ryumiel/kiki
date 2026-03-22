@@ -69,7 +69,7 @@ All subsequent audio chunks (including pre-roll) are sent as binary frames.
 
 ### 3. Fallback Audio Metadata (JSON, fallback path only)
 
-When local Vosk recognition fails or is unavailable, `AgentAudioSender` opens the same audio
+When local Vosk recognition fails or is unavailable, `RioAudioSender` opens the same audio
 WebSocket and sends a `fallback_audio` metadata frame before the binary audio frames.
 
 ```json
@@ -80,7 +80,7 @@ WebSocket and sends a `fallback_audio` metadata frame before the binary audio fr
 }
 ```
 
-The agent uses this metadata to synthesize a fallback channel context with `is_fallback: true`
+Rio uses this metadata to synthesize a fallback channel context with `is_fallback: true`
 before processing the following `audio_capture` frames.
 
 Unlike the steady-state PTT writer path, this fallback `session_id` comes from the speech-layer

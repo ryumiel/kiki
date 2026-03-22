@@ -8,7 +8,7 @@
 
 The Core WS server accepts any `role` value in the handshake as long as the
 auth token (if configured) is valid. A client could authenticate with
-`role="core"` or an arbitrary string, which would leave `agent_connected` false
+`role="core"` or an arbitrary string, which would leave `rio_connected` false
 while still allowing further messages. This is a protocol correctness gap, not
 a security issue — auth gating already prevents unauthenticated traffic.
 
