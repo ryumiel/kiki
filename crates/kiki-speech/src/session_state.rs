@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use crate::audio_buffer::AgentAudioBuffer;
+use crate::audio_buffer::RioAudioBuffer;
 use crate::command_parser::CommandParserConfig;
 use crate::vad::{VadConfig, VadState};
 use crate::SpeechError;
@@ -50,7 +50,7 @@ pub(super) enum RecognitionStage {
 pub(super) struct ActiveSession {
     pub handle: SessionHandle,
     pub context: FallbackContext,
-    pub audio_buffer: AgentAudioBuffer,
+    pub audio_buffer: RioAudioBuffer,
     pub stage: RecognitionStage,
     /// Counter of 16 kHz chunks pushed since last partial poll.
     pub chunks_since_poll: u32,
@@ -105,7 +105,7 @@ impl ActiveSession {
                 session_id,
                 recipient_class,
             },
-            audio_buffer: AgentAudioBuffer::new(),
+            audio_buffer: RioAudioBuffer::new(),
             stage: RecognitionStage::Command,
             chunks_since_poll: 0,
             swap_attempted: false,

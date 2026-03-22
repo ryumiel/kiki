@@ -8,7 +8,7 @@
 
 use log::error;
 
-use crate::audio_buffer::AgentAudioBuffer;
+use crate::audio_buffer::RioAudioBuffer;
 use crate::command_parser::CommandParserConfig;
 use crate::grammar::GrammarManager;
 use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
@@ -25,7 +25,7 @@ use super::rio_audio_router::RioAudioRouter;
 /// Avoids long argument lists on `finalize_command_session` and
 /// `finalize_universal` by grouping the per-call values together.
 pub(super) struct FinalizationContext {
-    pub audio_buffer: AgentAudioBuffer,
+    pub audio_buffer: RioAudioBuffer,
     pub universal_mode: bool,
     pub parser_config: Option<CommandParserConfig>,
     pub require_explicit_recipient: bool,
@@ -111,7 +111,7 @@ impl<'a> SessionFinalizer<'a> {
         &self,
         handle: SessionHandle,
         context: FallbackContext,
-        audio_buffer: &mut AgentAudioBuffer,
+        audio_buffer: &mut RioAudioBuffer,
         intent_id: String,
         session_id: Option<String>,
     ) -> RecognitionResult {
@@ -287,7 +287,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let buf = AgentAudioBuffer::new();
+        let buf = RioAudioBuffer::new();
 
         let mut fin = FinalizationContext {
             audio_buffer: buf,
@@ -322,7 +322,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let buf = AgentAudioBuffer::new();
+        let buf = RioAudioBuffer::new();
 
         let mut fin = FinalizationContext {
             audio_buffer: buf,
@@ -345,7 +345,7 @@ mod tests {
         let mut h = FinalizerHarness::new(catalog, vec![Ok(RecognitionOutcome::Timeout)]);
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let buf = AgentAudioBuffer::new();
+        let buf = RioAudioBuffer::new();
 
         let mut fin = FinalizationContext {
             audio_buffer: buf,
@@ -368,7 +368,7 @@ mod tests {
         let mut h = FinalizerHarness::new(catalog, vec![Ok(RecognitionOutcome::Overloaded)]);
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let buf = AgentAudioBuffer::new();
+        let buf = RioAudioBuffer::new();
 
         let mut fin = FinalizationContext {
             audio_buffer: buf,
@@ -394,7 +394,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let buf = AgentAudioBuffer::new();
+        let buf = RioAudioBuffer::new();
 
         let mut fin = FinalizationContext {
             audio_buffer: buf,
@@ -420,7 +420,7 @@ mod tests {
         let mut h = FinalizerHarness::new(catalog, vec![Err(crate::SpeechError::WorkerOffline)]);
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let buf = AgentAudioBuffer::new();
+        let buf = RioAudioBuffer::new();
 
         let mut fin = FinalizationContext {
             audio_buffer: buf,
@@ -453,7 +453,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let buf = AgentAudioBuffer::new();
+        let buf = RioAudioBuffer::new();
 
         let mut fin = FinalizationContext {
             audio_buffer: buf,
@@ -489,7 +489,7 @@ mod tests {
         let mut h = FinalizerHarness::new(catalog, vec![Ok(RecognitionOutcome::Timeout)]);
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AgentAudioBuffer::new();
+        let mut buf = RioAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_parameter_session(
             handle,
@@ -522,7 +522,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AgentAudioBuffer::new();
+        let mut buf = RioAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_parameter_session(
             handle,
@@ -555,7 +555,7 @@ mod tests {
         );
         let handle = SessionHandle::new(1);
         let ctx = h.make_context();
-        let mut buf = AgentAudioBuffer::new();
+        let mut buf = RioAudioBuffer::new();
 
         let result = run_async(h.finalizer().finalize_parameter_session(
             handle,

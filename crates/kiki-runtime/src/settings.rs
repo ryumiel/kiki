@@ -421,7 +421,7 @@ pub struct AudioSettings {
     pub output_device: Option<String>,
     pub input_volume: f32,
     pub output_volume: f32,
-    #[serde(default = "default_volume")]
+    #[serde(default = "default_volume", alias = "agent_volume")]
     pub rio_volume: f32,
     #[serde(default = "default_volume")]
     pub sfx_volume: f32,
