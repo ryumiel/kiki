@@ -85,7 +85,7 @@ function extractPorts() {
 
   // TypeScript source
   extract("rio/src/index.ts", [
-    { re: /AGENT_WS_PORT\s*\?\?\s*"(\d+)"/, name: "AGENT_WS_PORT" },
+    { re: /RIO_WS_PORT\s*\?\?\s*"(\d+)"/, name: "RIO_WS_PORT" },
     { re: /AUDIO_WS_PORT\s*\?\?\s*"(\d+)"/, name: "AUDIO_WS_PORT" },
   ]);
 

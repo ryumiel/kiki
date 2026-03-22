@@ -21,7 +21,7 @@ const MAX_MESSAGES = 1000;
 export interface SessionState {
   // Event stream state
   messages: LogMessage[];
-  agentStatus: "idle" | "listening" | "processing" | "responding";
+  rioStatus: "idle" | "listening" | "processing" | "responding";
   uxEvents: UxEvent[];
   pttSession: PttSessionState;
   partialText: string;
@@ -40,7 +40,7 @@ const INITIAL_PTT_SESSION: PttSessionState = {
 
 export const useSessionStore = create<SessionState>((set) => ({
   messages: [],
-  agentStatus: "idle",
+  rioStatus: "idle",
   uxEvents: [],
   pttSession: INITIAL_PTT_SESSION,
   partialText: "",
@@ -87,17 +87,17 @@ export const useSessionStore = create<SessionState>((set) => ({
     );
     unlisteners.push(unlistenTranscript);
 
-    // agent-status
+    // rio-status
     const unlistenAgentStatus = await listen<{
       state: "idle" | "listening" | "processing" | "responding";
-    }>("agent-status", (event) => {
-      const { state: agentStatus } = event.payload;
+    }>("rio-status", (event) => {
+      const { state: rioStatus } = event.payload;
       set((prev) => {
         const updated = [...prev.messages];
         const lastMsg = updated[updated.length - 1];
         if (lastMsg?.isStatus) updated.pop();
 
-        if (agentStatus === "listening") {
+        if (rioStatus === "listening") {
           updated.push({
             id: getNextMsgId(),
             timestamp: Date.now(),
@@ -106,7 +106,7 @@ export const useSessionStore = create<SessionState>((set) => ({
             isFinal: false,
             isStatus: true,
           });
-        } else if (agentStatus === "processing") {
+        } else if (rioStatus === "processing") {
           updated.push({
             id: getNextMsgId(),
             timestamp: Date.now(),
@@ -115,7 +115,7 @@ export const useSessionStore = create<SessionState>((set) => ({
             isFinal: false,
             isStatus: true,
           });
-        } else if (agentStatus === "responding") {
+        } else if (rioStatus === "responding") {
           const currentLast = updated[updated.length - 1];
           if (
             !currentLast ||
@@ -137,7 +137,7 @@ export const useSessionStore = create<SessionState>((set) => ({
           updated.length > MAX_MESSAGES
             ? updated.slice(updated.length - MAX_MESSAGES)
             : updated;
-        return { agentStatus, messages: trimmed };
+        return { rioStatus, messages: trimmed };
       });
     });
     unlisteners.push(unlistenAgentStatus);

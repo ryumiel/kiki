@@ -54,7 +54,7 @@ pub(crate) struct AppState {
     // original allocations alive for the lifetime of the app.
     pub(crate) core_runtime: Arc<RwLock<CoreRuntime>>,
     pub(crate) world_model: Arc<RwLock<WorldModel>>,
-    pub(crate) agent_connected: Arc<AtomicBool>,
+    pub(crate) rio_connected: Arc<AtomicBool>,
     pub(crate) speech_handle: Arc<SpeechHandle>,
     pub(crate) intent_catalog: Arc<IntentCatalog>,
     pub(crate) session_owner: Arc<Mutex<SessionOwner>>,

@@ -90,7 +90,7 @@ beforeEach(() => {
       startMs: null,
     },
     partialText: "",
-    agentStatus: "idle",
+    rioStatus: "idle",
   });
   useUiStore.setState({
     devPttOverrides: { TX1: false, TX2: false, TX3: false, TX4: false },

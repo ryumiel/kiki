@@ -14,17 +14,17 @@ export const GlobalHeader: React.FC = () => {
 
   const dcsConnected = coreState?.status?.dcsBios?.connected ?? false;
   const vaicomConnected = coreState?.status?.vaicomState?.connected ?? false;
-  const agentConnected = coreState?.status?.agent?.connected ?? false;
+  const rioConnected = coreState?.status?.rio?.connected ?? false;
 
   const wasCoreSeen = useRef(false);
   const wasDcsSeen = useRef(false);
   const wasVaicomSeen = useRef(false);
-  const wasAgentSeen = useRef(false);
+  const wasRioSeen = useRef(false);
 
   if (coreConnected) wasCoreSeen.current = true;
   if (dcsConnected) wasDcsSeen.current = true;
   if (vaicomConnected) wasVaicomSeen.current = true;
-  if (agentConnected) wasAgentSeen.current = true;
+  if (rioConnected) wasRioSeen.current = true;
 
   const corePill = coreConnected
     ? "ok"
@@ -41,9 +41,9 @@ export const GlobalHeader: React.FC = () => {
     : wasVaicomSeen.current
       ? "warning"
       : "waiting";
-  const agentPill = agentConnected
+  const rioPill = rioConnected
     ? "ok"
-    : wasAgentSeen.current
+    : wasRioSeen.current
       ? "error"
       : "waiting";
 
@@ -54,11 +54,7 @@ export const GlobalHeader: React.FC = () => {
     : wasVaicomSeen.current
       ? "LOST"
       : "...";
-  const agentLabel = agentConnected
-    ? "OK"
-    : wasAgentSeen.current
-      ? "ERR"
-      : "...";
+  const rioLabel = rioConnected ? "OK" : wasRioSeen.current ? "ERR" : "...";
 
   return (
     <>
@@ -74,7 +70,7 @@ export const GlobalHeader: React.FC = () => {
           <div className={`status-pill ${vaicomPill}`}>
             VAICOM: {vaicomLabel}
           </div>
-          <div className={`status-pill ${agentPill}`}>Agent: {agentLabel}</div>
+          <div className={`status-pill ${rioPill}`}>Agent: {rioLabel}</div>
         </div>
       </header>
       {reconnecting && (

@@ -434,7 +434,7 @@ async fn run_actor(
                         orchestrator.set_active_session_16k_capture_drops(count_16k);
                     }
                     ControlCommand::StartTest { class, reply } => {
-                        orchestrator.set_agent_fallback_enabled(false);
+                        orchestrator.set_rio_fallback_enabled(false);
                         let grammar_json = grammar_manager.get_grammar_json(class).to_string();
                         let outcome = orchestrator
                             .on_ptt_start_async(SessionMode::PerClass {
@@ -448,7 +448,7 @@ async fn run_actor(
                             timeout_deadline = Some(tokio::time::Instant::now() + session_timeout);
                             active_session_id = Some(session_id.clone());
                         } else {
-                            orchestrator.set_agent_fallback_enabled(true);
+                            orchestrator.set_rio_fallback_enabled(true);
                             session_active.store(false, Ordering::SeqCst);
                             active_session_id = None;
                         }
@@ -458,10 +458,10 @@ async fn run_actor(
                         timeout_deadline = None;
                         let result = if session_active.swap(false, Ordering::SeqCst) {
                             let result = orchestrator.on_ptt_release_async(false).await;
-                            orchestrator.set_agent_fallback_enabled(true);
+                            orchestrator.set_rio_fallback_enabled(true);
                             result
                         } else {
-                            orchestrator.set_agent_fallback_enabled(true);
+                            orchestrator.set_rio_fallback_enabled(true);
                             RecognitionResult::Error("no active recognition session".to_string())
                         };
                         active_session_id = None;

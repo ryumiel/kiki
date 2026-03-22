@@ -12,7 +12,7 @@ use tokio_tungstenite::tungstenite::Message;
 use kiki_api::world_model::WorldModel;
 use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
 use kiki_dcs::transport::binary_audio::{decode, MSG_TYPE_AUDIO_DATA};
-use kiki_dcs::transport::AgentEnvelope;
+use kiki_dcs::transport::RioEnvelope;
 
 use super::ws_capability_stream::{capability_stream_enabled, spawn_capability_stream_task};
 use super::ws_inbound::{
@@ -28,8 +28,8 @@ pub(super) struct WsConnectionDeps {
     pub(super) shutdown: broadcast::Receiver<()>,
     pub(super) overlay_rx: broadcast::Receiver<OverlayPayload>,
     pub(super) transcript_tx: broadcast::Sender<TranscriptEvent>,
-    pub(super) agent_status_tx: broadcast::Sender<String>,
-    pub(super) agent_connected: Arc<AtomicBool>,
+    pub(super) rio_status_tx: broadcast::Sender<String>,
+    pub(super) rio_connected: Arc<AtomicBool>,
     pub(super) expected_token: Option<Arc<str>>,
 }
 
@@ -103,8 +103,8 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
         mut shutdown,
         mut overlay_rx,
         transcript_tx,
-        agent_status_tx,
-        agent_connected,
+        rio_status_tx,
+        rio_connected,
         expected_token,
     } = deps;
 
@@ -118,7 +118,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
 
     let (mut write, mut read) = ws_stream.split();
 
-    let handshake = AgentEnvelope::Handshake {
+    let handshake = RioEnvelope::Handshake {
         version: CONTRACT_VERSION.to_string(),
         role: "core".to_string(),
         capability_stream_v1: Some(capability_stream_enabled()),
@@ -147,7 +147,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                     }
                 }
                 Ok(overlay_payload) = overlay_rx.recv() => {
-                    let envelope = AgentEnvelope::Overlay { payload: overlay_payload };
+                    let envelope = RioEnvelope::Overlay { payload: overlay_payload };
                     if let Ok(json) = serde_json::to_string(&envelope) {
                         if write.send(Message::Text(json)).await.is_err() {
                             break;
@@ -180,7 +180,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                                 text.len(),
                                 MAX_INBOUND_TEXT_BYTES
                             );
-                            agent_connected.store(false, Ordering::SeqCst);
+                            rio_connected.store(false, Ordering::SeqCst);
                             break;
                         }
 
@@ -193,8 +193,8 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                                     response_tx: &response_tx,
                                     capability_request_tx: &capability_request_tx,
                                     transcript_tx: &transcript_tx,
-                                    agent_status_tx: &agent_status_tx,
-                                    agent_connected: &agent_connected,
+                                    rio_status_tx: &rio_status_tx,
+                                    rio_connected: &rio_connected,
                                     capability_peer_supported: &capability_peer_supported,
                                     counters: &mut inbound_counters,
                                     expected_token: &expected_token,
@@ -237,19 +237,19 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
                     Some(Ok(Message::Binary(data))) => {
                         if !authenticated {
                             warn!("Rejecting binary frame before handshake authentication");
-                            agent_connected.store(false, Ordering::SeqCst);
+                            rio_connected.store(false, Ordering::SeqCst);
                             break;
                         }
                         handle_inbound_binary(&runtime, &data).await;
                     }
                     Some(Ok(Message::Close(_))) | None => {
                         info!("Client disconnected.");
-                        agent_connected.store(false, Ordering::SeqCst);
+                        rio_connected.store(false, Ordering::SeqCst);
                         break;
                     }
                     Some(Err(e)) => {
                         error!("Read error: {}", e);
-                        agent_connected.store(false, Ordering::SeqCst);
+                        rio_connected.store(false, Ordering::SeqCst);
                         break;
                     }
                     _ => {}
@@ -257,7 +257,7 @@ pub(super) async fn handle_agent_connection(stream: TcpStream, deps: WsConnectio
             }
             _ = shutdown.recv() => {
                 info!("Connection shutdown.");
-                agent_connected.store(false, Ordering::SeqCst);
+                rio_connected.store(false, Ordering::SeqCst);
                 break;
             }
         }
@@ -302,8 +302,8 @@ mod tests {
         shutdown_rx: broadcast::Receiver<()>,
         overlay_rx: broadcast::Receiver<OverlayPayload>,
         transcript_tx: broadcast::Sender<TranscriptEvent>,
-        agent_status_tx: broadcast::Sender<String>,
-        agent_connected: Arc<AtomicBool>,
+        rio_status_tx: broadcast::Sender<String>,
+        rio_connected: Arc<AtomicBool>,
     ) -> (
         tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
         tokio::task::JoinHandle<()>,
@@ -321,8 +321,8 @@ mod tests {
                     shutdown: shutdown_rx,
                     overlay_rx,
                     transcript_tx,
-                    agent_status_tx,
-                    agent_connected,
+                    rio_status_tx,
+                    rio_connected,
                     expected_token: None,
                 },
             )
@@ -344,7 +344,7 @@ mod tests {
             .expect("core handshake stream ended")
             .expect("core handshake message error");
 
-        let handshake = AgentEnvelope::Handshake {
+        let handshake = RioEnvelope::Handshake {
             version: CONTRACT_VERSION.to_string(),
             role: "agent".to_string(),
             capability_stream_v1: Some(true),
@@ -358,14 +358,14 @@ mod tests {
             .expect("failed to send agent handshake");
     }
 
-    async fn wait_for_agent_connected(agent_connected: &Arc<AtomicBool>) {
+    async fn wait_for_rio_connected(rio_connected: &Arc<AtomicBool>) {
         timeout(Duration::from_secs(1), async {
-            while !agent_connected.load(Ordering::SeqCst) {
+            while !rio_connected.load(Ordering::SeqCst) {
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("agent_connected was not set true in time");
+        .expect("rio_connected was not set true in time");
     }
 
     #[tokio::test]
@@ -374,8 +374,8 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
         let (overlay_tx, overlay_rx) = broadcast::channel(8);
         let (transcript_tx, _transcript_rx) = broadcast::channel(8);
-        let (agent_status_tx, _agent_status_rx) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
 
         let (mut client, server_task) = connect_with_server(
             runtime,
@@ -383,13 +383,13 @@ mod tests {
             shutdown_rx,
             overlay_rx,
             transcript_tx,
-            agent_status_tx,
-            agent_connected.clone(),
+            rio_status_tx,
+            rio_connected.clone(),
         )
         .await;
 
         complete_agent_handshake(&mut client).await;
-        wait_for_agent_connected(&agent_connected).await;
+        wait_for_rio_connected(&rio_connected).await;
 
         client
             .send(Message::Text(
@@ -403,7 +403,7 @@ mod tests {
             .expect("connection task should terminate after oversized frame")
             .expect("connection task join failed");
 
-        assert!(!agent_connected.load(Ordering::SeqCst));
+        assert!(!rio_connected.load(Ordering::SeqCst));
         let _ = shutdown_tx.send(());
         let _ = overlay_tx.send(OverlayPayload::Subtitle {
             version: CONTRACT_VERSION.to_string(),
@@ -419,8 +419,8 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
         let (overlay_tx, overlay_rx) = broadcast::channel(512);
         let (transcript_tx, _transcript_rx) = broadcast::channel(8);
-        let (agent_status_tx, _agent_status_rx) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
 
         let (mut client, server_task) = connect_with_server(
             runtime,
@@ -428,13 +428,13 @@ mod tests {
             shutdown_rx,
             overlay_rx,
             transcript_tx,
-            agent_status_tx,
-            agent_connected.clone(),
+            rio_status_tx,
+            rio_connected.clone(),
         )
         .await;
 
         complete_agent_handshake(&mut client).await;
-        wait_for_agent_connected(&agent_connected).await;
+        wait_for_rio_connected(&rio_connected).await;
 
         for index in 0..256 {
             let _ = overlay_tx.send(OverlayPayload::Subtitle {
@@ -445,7 +445,7 @@ mod tests {
             });
         }
 
-        let capability_request = AgentEnvelope::CapabilityRequest {
+        let capability_request = RioEnvelope::CapabilityRequest {
             reason: "session_start".to_string(),
         };
         client
@@ -462,7 +462,7 @@ mod tests {
             .expect("connection task should terminate on shutdown")
             .expect("connection task join failed");
 
-        assert!(!agent_connected.load(Ordering::SeqCst));
+        assert!(!rio_connected.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -471,8 +471,8 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(8);
         let (_overlay_tx, overlay_rx) = broadcast::channel(8);
         let (transcript_tx, _transcript_rx) = broadcast::channel(8);
-        let (agent_status_tx, _agent_status_rx) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
 
         let (mut client, server_task) = connect_with_server(
             runtime,
@@ -480,8 +480,8 @@ mod tests {
             shutdown_rx,
             overlay_rx,
             transcript_tx,
-            agent_status_tx,
-            agent_connected.clone(),
+            rio_status_tx,
+            rio_connected.clone(),
         )
         .await;
 
@@ -498,7 +498,7 @@ mod tests {
             .expect("connection task should terminate during startup-time shutdown")
             .expect("connection task join failed");
 
-        assert!(!agent_connected.load(Ordering::SeqCst));
+        assert!(!rio_connected.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -512,8 +512,8 @@ mod tests {
         let (_shutdown_tx, shutdown_rx) = broadcast::channel(8);
         let (_overlay_tx, overlay_rx) = broadcast::channel(8);
         let (transcript_tx, mut transcript_rx) = broadcast::channel(8);
-        let (agent_status_tx, _agent_status_rx) = broadcast::channel(8);
-        let agent_connected = Arc::new(AtomicBool::new(false));
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
 
         let (mut client, server_task) = connect_with_server(
             runtime,
@@ -521,8 +521,8 @@ mod tests {
             shutdown_rx,
             overlay_rx,
             transcript_tx,
-            agent_status_tx,
-            agent_connected,
+            rio_status_tx,
+            rio_connected,
         )
         .await;
 
@@ -531,7 +531,7 @@ mod tests {
         let (write, mut read) = client.split();
         let writer = Arc::new(tokio::sync::Mutex::new(write));
 
-        let tool_request = AgentEnvelope::ToolRequest {
+        let tool_request = RioEnvelope::ToolRequest {
             payload: ToolRequest {
                 version: CONTRACT_VERSION.to_string(),
                 intent: "COMMS.TEST".to_string(),
@@ -541,7 +541,7 @@ mod tests {
                 timestamp: None,
             },
         };
-        let transcript = AgentEnvelope::Transcript {
+        let transcript = RioEnvelope::Transcript {
             text: Some("marshal, 10 miles".to_string()),
             speaker: Some("Marshal".to_string()),
             is_final: Some(true),

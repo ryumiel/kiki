@@ -1,5 +1,5 @@
 import type { Intent } from "../contracts/index";
-import type { AgentCoordinator } from "./coordinator";
+import type { RioCoordinator } from "./coordinator";
 import {
   type JesterIntent as JesterIntentDefinition,
   loadJesterIntents,
@@ -15,7 +15,7 @@ export interface JesterResult {
 export class JesterHandler {
   private intents: Map<string, JesterIntentDefinition>;
 
-  constructor(private coordinator: AgentCoordinator) {
+  constructor(private coordinator: RioCoordinator) {
     const data = loadJesterIntents();
     this.intents = new Map(data.commands.map((i) => [i.id, i]));
   }

@@ -64,12 +64,12 @@ impl RuntimeEventBus for TauriEventBus {
                     state: String,
                 }
                 if let Err(e) = self.0.emit(
-                    "agent-status",
+                    "rio-status",
                     AgentStatusPayload {
                         state: state.to_string(),
                     },
                 ) {
-                    log::warn!("[TauriEventBus] Failed to emit 'agent-status': {e}");
+                    log::warn!("[TauriEventBus] Failed to emit 'rio-status': {e}");
                 }
             }
             RuntimeEvent::PttStateChanged(state) => {
@@ -159,7 +159,7 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
         bridge_client: wiring.bridge_client.clone(),
         core_runtime: wiring.core_runtime.clone(),
         world_model: wiring.world_model.clone(),
-        agent_connected: wiring.agent_connected.clone(),
+        rio_connected: wiring.rio_connected.clone(),
         speech_handle: wiring.speech_handle.clone(),
         intent_catalog: wiring.intent_catalog.clone(),
         session_owner: wiring.session_owner.clone(),

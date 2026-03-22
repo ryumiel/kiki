@@ -21,8 +21,8 @@ pub async fn run_ws_server(
     mut shutdown: broadcast::Receiver<()>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
     transcript_tx: broadcast::Sender<TranscriptEvent>,
-    agent_status_tx: broadcast::Sender<String>,
-    agent_connected: Arc<AtomicBool>,
+    rio_status_tx: broadcast::Sender<String>,
+    rio_connected: Arc<AtomicBool>,
     expected_token: Option<Arc<str>>,
 ) {
     let bind_host = std::env::var("CORE_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
@@ -59,8 +59,8 @@ pub async fn run_ws_server(
                             shutdown: shutdown.resubscribe(),
                             overlay_rx: overlay_tx.subscribe(),
                             transcript_tx: transcript_tx.clone(),
-                            agent_status_tx: agent_status_tx.clone(),
-                            agent_connected: agent_connected.clone(),
+                            rio_status_tx: rio_status_tx.clone(),
+                            rio_connected: rio_connected.clone(),
                             expected_token: expected_token.clone(),
                         }));
                     }

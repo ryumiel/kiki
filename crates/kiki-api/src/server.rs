@@ -74,7 +74,7 @@ pub struct StatusResponse {
     pub vaicom_events: SourceStatusResponse,
     #[serde(rename = "dcsLua")]
     pub dcs_lua: SourceStatusResponse,
-    pub agent: SourceStatusResponse,
+    pub rio: SourceStatusResponse,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -231,7 +231,7 @@ async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
             "dcsLua": dcs_lua,
             "vaicomState": vaicom_state,
             "vaicomEvents": vaicom_events,
-            "agent": SourceStatusResponse {
+            "rio": SourceStatusResponse {
                 connected: agent_connected,
                 stale: !agent_connected,
                 epoch: 0,
@@ -296,7 +296,7 @@ pub fn build_unified_state_typed(
         vaicom_state: source_status_to_response(world_model.sources.get(SOURCE_VAICOM_STATE)),
         vaicom_events: source_status_to_response(world_model.sources.get(SOURCE_VAICOM_EVENTS)),
         dcs_lua: source_status_to_response(world_model.sources.get(SOURCE_DCS_LUA)),
-        agent: SourceStatusResponse {
+        rio: SourceStatusResponse {
             connected: agent_connected,
             stale: !agent_connected,
             epoch: 0,
@@ -643,14 +643,14 @@ async fn transcripts_handler(
         Some(comms) => {
             let category_filter = match query.category.as_deref() {
                 Some("in_game" | "ingame") => Some(TranscriptCategory::InGame),
-                Some("agent") => Some(TranscriptCategory::Agent),
+                Some("agent") => Some(TranscriptCategory::Rio),
                 Some("local_recognition") => Some(TranscriptCategory::LocalRecognition),
                 Some("all") | None => None,
                 Some(unknown) => {
                     return error_response(
                         StatusCode::BAD_REQUEST,
                         "INVALID_CATEGORY",
-                        "Valid categories: in_game, agent, local_recognition, all",
+                        "Valid categories: in_game, rio, local_recognition, all",
                         Value::String(unknown.to_string()),
                     );
                 }
@@ -677,7 +677,7 @@ async fn transcripts_handler(
         .map(|e| {
             let cat = match e.category {
                 TranscriptCategory::InGame => "in_game",
-                TranscriptCategory::Agent => "agent",
+                TranscriptCategory::Rio => "rio",
                 TranscriptCategory::LocalRecognition => "local_recognition",
             };
             TranscriptEntryResponse {
@@ -1201,7 +1201,7 @@ mod tests {
         assert!(json["ready"].is_boolean());
 
         let subs = &json["subsystems"];
-        for key in &["dcsBios", "dcsLua", "vaicomState", "vaicomEvents", "agent"] {
+        for key in &["dcsBios", "dcsLua", "vaicomState", "vaicomEvents", "rio"] {
             assert!(subs[key].is_object(), "missing subsystem key: {}", key);
             assert!(
                 subs[key]["connected"].is_boolean(),

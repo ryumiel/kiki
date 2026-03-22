@@ -147,7 +147,7 @@ pub fn runtime_error_code(error: &RuntimeError) -> &'static str {
         RuntimeError::SettingsDeserialize { .. } => "settings_deserialize",
         RuntimeError::SettingsSerialize { .. } => "settings_serialize",
         RuntimeError::InvalidAircraftId(_) => "invalid_aircraft_id",
-        RuntimeError::AgentAudio(_) => "agent_audio",
+        RuntimeError::RioAudio(_) => "rio_audio",
         RuntimeError::MissingTokioRuntime => "missing_tokio_runtime",
         _ => "runtime_error",
     }

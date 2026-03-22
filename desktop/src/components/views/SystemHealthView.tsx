@@ -66,11 +66,11 @@ export const SystemHealthView: React.FC = () => {
     });
 
     // Rio
-    const agentConnected = coreState?.status?.agent?.connected ?? false;
+    const rioConnected = coreState?.status?.rio?.connected ?? false;
     items.push({
       label: "Rio",
-      ok: agentConnected,
-      detail: agentConnected ? "Connected" : "Disconnected",
+      ok: rioConnected,
+      detail: rioConnected ? "Connected" : "Disconnected",
     });
 
     // Audio capture

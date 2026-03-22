@@ -33,14 +33,14 @@ export const DashboardView: React.FC = () => {
       ? "ok"
       : "error"
     : "warning";
-  const agentConnected = coreState?.status?.agent?.connected ?? false;
-  const agentStatusLabel = coreConnected
-    ? agentConnected
+  const rioConnected = coreState?.status?.rio?.connected ?? false;
+  const rioStatusLabel = coreConnected
+    ? rioConnected
       ? "Connected"
       : "Disconnected"
     : "Unknown";
-  const agentStatusClass = coreConnected
-    ? agentConnected
+  const rioStatusClass = coreConnected
+    ? rioConnected
       ? "ok"
       : "error"
     : "warning";
@@ -179,8 +179,8 @@ export const DashboardView: React.FC = () => {
             <div className="process-details">
               <span className="label">Rio</span>
               <div className="status-line">
-                <span className={`value ${agentStatusClass}`}>
-                  {agentStatusLabel}
+                <span className={`value ${rioStatusClass}`}>
+                  {rioStatusLabel}
                 </span>
               </div>
             </div>

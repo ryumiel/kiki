@@ -9,8 +9,8 @@ pub const DEFAULT_TRANSCRIPT_CAPACITY: usize = 500;
 pub enum TranscriptCategory {
     /// In-game radio message from VAICOM RadioEvent
     InGame,
-    /// Agent voice orchestration transcript
-    Agent,
+    /// Rio voice orchestration transcript
+    Rio,
     /// Local Vosk speech recognition result
     LocalRecognition,
 }
@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn push_and_retrieve_entries() {
         let mut buf = TranscriptBuffer::new(10);
-        buf.push(make_entry("hello", TranscriptCategory::Agent, 1));
+        buf.push(make_entry("hello", TranscriptCategory::Rio, 1));
         buf.push(make_entry("tower", TranscriptCategory::InGame, 2));
 
         assert_eq!(buf.len(), 2);
@@ -137,11 +137,7 @@ mod tests {
     fn capacity_eviction_multiple_rounds() {
         let mut buf = TranscriptBuffer::new(2);
         for i in 0..10 {
-            buf.push(make_entry(
-                &format!("msg-{i}"),
-                TranscriptCategory::Agent,
-                i,
-            ));
+            buf.push(make_entry(&format!("msg-{i}"), TranscriptCategory::Rio, i));
         }
         assert_eq!(buf.len(), 2);
         assert_eq!(buf.entries()[0].text, "msg-8");
@@ -152,16 +148,16 @@ mod tests {
     fn filter_by_category_returns_matching_only() {
         let mut buf = TranscriptBuffer::new(10);
         buf.push(make_entry("radio 1", TranscriptCategory::InGame, 1));
-        buf.push(make_entry("agent 1", TranscriptCategory::Agent, 2));
+        buf.push(make_entry("agent 1", TranscriptCategory::Rio, 2));
         buf.push(make_entry("radio 2", TranscriptCategory::InGame, 3));
-        buf.push(make_entry("agent 2", TranscriptCategory::Agent, 4));
+        buf.push(make_entry("agent 2", TranscriptCategory::Rio, 4));
 
         let in_game = buf.filter_by_category(&TranscriptCategory::InGame);
         assert_eq!(in_game.len(), 2);
         assert_eq!(in_game[0].text, "radio 1");
         assert_eq!(in_game[1].text, "radio 2");
 
-        let agent = buf.filter_by_category(&TranscriptCategory::Agent);
+        let agent = buf.filter_by_category(&TranscriptCategory::Rio);
         assert_eq!(agent.len(), 2);
         assert_eq!(agent[0].text, "agent 1");
         assert_eq!(agent[1].text, "agent 2");
@@ -172,7 +168,7 @@ mod tests {
         let mut buf = TranscriptBuffer::new(10);
         buf.push(make_entry("radio", TranscriptCategory::InGame, 1));
 
-        let agent = buf.filter_by_category(&TranscriptCategory::Agent);
+        let agent = buf.filter_by_category(&TranscriptCategory::Rio);
         assert!(agent.is_empty());
     }
 

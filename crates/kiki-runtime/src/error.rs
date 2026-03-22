@@ -112,10 +112,10 @@ pub enum RuntimeError {
     #[error("invalid aircraft id: {0}")]
     InvalidAircraftId(String),
 
-    #[error("agent audio send failed: {0}")]
-    AgentAudio(String),
+    #[error("rio audio send failed: {0}")]
+    RioAudio(String),
 
-    #[error("agent audio sender requires an active Tokio runtime")]
+    #[error("rio audio sender requires an active Tokio runtime")]
     MissingTokioRuntime,
 }
 

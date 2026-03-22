@@ -17,8 +17,8 @@ use crate::{
 };
 use kiki_core::intents::catalog::IntentCatalog;
 
-use super::agent_audio_router::AgentAudioRouter;
 use super::orchestrator::RecognitionResult;
+use super::rio_audio_router::RioAudioRouter;
 
 /// Parameters bundled for a single recognition session finalization.
 ///
@@ -41,7 +41,7 @@ pub(super) struct SessionFinalizer<'a> {
     pub catalog: &'a IntentCatalog,
     pub grammar_manager: &'a GrammarManager,
     pub universal_resolver: &'a UniversalResolver,
-    pub fallback_router: &'a AgentAudioRouter,
+    pub fallback_router: &'a RioAudioRouter,
 }
 
 impl<'a> SessionFinalizer<'a> {
@@ -226,7 +226,7 @@ mod tests {
         catalog: Arc<IntentCatalog>,
         grammar_manager: Arc<GrammarManager>,
         universal_resolver: UniversalResolver,
-        fallback_router: AgentAudioRouter,
+        fallback_router: RioAudioRouter,
         fallback_rx: mpsc::Receiver<FallbackRequest>,
     }
 
@@ -241,7 +241,7 @@ mod tests {
             let recipient_resolver = RecipientResolver::new();
             let universal_resolver = UniversalResolver::new(recipient_resolver, catalog.clone());
             let (fallback_tx, fallback_rx) = mpsc::channel::<FallbackRequest>(4);
-            let fallback_router = AgentAudioRouter::new(fallback_tx);
+            let fallback_router = RioAudioRouter::new(fallback_tx);
             Self {
                 backend,
                 catalog,
@@ -586,7 +586,7 @@ mod tests {
         let recipient_resolver = RecipientResolver::new();
         let universal_resolver = UniversalResolver::new(recipient_resolver, catalog.clone());
         let (fallback_tx, _rx) = mpsc::channel::<FallbackRequest>(1);
-        let fallback_router = AgentAudioRouter::new(fallback_tx);
+        let fallback_router = RioAudioRouter::new(fallback_tx);
         let state = Arc::new(MockState::new(vec![]));
         let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend { state });
 
@@ -610,7 +610,7 @@ mod tests {
         let recipient_resolver = RecipientResolver::new();
         let universal_resolver = UniversalResolver::new(recipient_resolver, catalog.clone());
         let (fallback_tx, _rx) = mpsc::channel::<FallbackRequest>(1);
-        let fallback_router = AgentAudioRouter::new(fallback_tx);
+        let fallback_router = RioAudioRouter::new(fallback_tx);
         let state = Arc::new(MockState::new(vec![]));
         let backend: Box<dyn RecognizerBackend> = Box::new(MockBackend { state });
 

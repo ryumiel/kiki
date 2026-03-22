@@ -18,7 +18,7 @@ use log::debug;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum AgentEnvelope {
+pub enum RioEnvelope {
     Handshake {
         version: String,
         role: String,
@@ -57,7 +57,7 @@ pub enum AgentEnvelope {
     Overlay {
         payload: OverlayPayload,
     },
-    AgentStatus {
+    RioStatus {
         state: String,
     },
     CapabilitySnapshot {
@@ -82,17 +82,17 @@ pub struct LatencyReport {
     pub round_trip_ms: u128,
 }
 
-pub struct AgentClient {
+pub struct RioClient {
     url: Url,
     validator: ToolSchemaValidator,
 }
 
-pub struct AgentSession {
+pub struct RioSession {
     socket: WebSocket<MaybeTlsStream<TcpStream>>,
     validator: ToolSchemaValidator,
 }
 
-impl AgentClient {
+impl RioClient {
     pub fn new(url: &str) -> Result<Self, url::ParseError> {
         Ok(Self {
             url: Url::parse(url)?,
@@ -100,9 +100,9 @@ impl AgentClient {
         })
     }
 
-    pub fn open_session(&self) -> Result<AgentSession, DcsError> {
+    pub fn open_session(&self) -> Result<RioSession, DcsError> {
         let socket = self.open_socket()?;
-        Ok(AgentSession {
+        Ok(RioSession {
             socket,
             validator: ToolSchemaValidator::new(),
         })
@@ -120,11 +120,11 @@ impl AgentClient {
         }
 
         let start = Instant::now();
-        session.send_envelope(AgentEnvelope::ToolRequest { payload: request })?;
+        session.send_envelope(RioEnvelope::ToolRequest { payload: request })?;
         let response = session.read_envelope()?;
 
         match response {
-            AgentEnvelope::ToolResponse { payload } => {
+            RioEnvelope::ToolResponse { payload } => {
                 if let Err(errors) = session.validator.validate_response_struct(&payload) {
                     return Err(DcsError::SchemaValidation { errors });
                 }
@@ -163,7 +163,7 @@ impl AgentClient {
         let server_handshake = read_envelope(&mut socket)?;
 
         match server_handshake {
-            AgentEnvelope::Handshake {
+            RioEnvelope::Handshake {
                 version,
                 role,
                 capability_stream_v1: _,
@@ -172,7 +172,7 @@ impl AgentClient {
                 if version != CONTRACT_VERSION {
                     return Err(DcsError::HandshakeVersionMismatch);
                 }
-                if role != "agent" {
+                if role != "rio" {
                     return Err(DcsError::HandshakeRoleMismatch);
                 }
             }
@@ -183,7 +183,7 @@ impl AgentClient {
             }
         }
 
-        let handshake = AgentEnvelope::Handshake {
+        let handshake = RioEnvelope::Handshake {
             version: CONTRACT_VERSION.to_string(),
             role: "core".to_string(),
             capability_stream_v1: Some(false),
@@ -227,9 +227,9 @@ impl AgentClient {
     }
 }
 
-impl AgentSession {
+impl RioSession {
     pub fn send_transcript(&mut self, text: &str) -> Result<(), DcsError> {
-        let payload = AgentEnvelope::Transcript {
+        let payload = RioEnvelope::Transcript {
             text: Some(text.to_string()),
             speaker: None,
             is_final: None,
@@ -239,7 +239,7 @@ impl AgentSession {
 
     pub fn receive_tool_request(&mut self) -> Result<ToolRequest, DcsError> {
         match self.read_envelope()? {
-            AgentEnvelope::ToolRequest { payload } => {
+            RioEnvelope::ToolRequest { payload } => {
                 if let Err(errors) = self.validator.validate_request_struct(&payload) {
                     return Err(DcsError::SchemaValidation { errors });
                 }
@@ -255,21 +255,21 @@ impl AgentSession {
         if let Err(errors) = self.validator.validate_response_struct(&response) {
             return Err(DcsError::SchemaValidation { errors });
         }
-        self.send_envelope(AgentEnvelope::ToolResponse { payload: response })
+        self.send_envelope(RioEnvelope::ToolResponse { payload: response })
     }
 
-    fn send_envelope(&mut self, envelope: AgentEnvelope) -> Result<(), DcsError> {
+    fn send_envelope(&mut self, envelope: RioEnvelope) -> Result<(), DcsError> {
         write_envelope(&mut self.socket, &envelope)
     }
 
-    fn read_envelope(&mut self) -> Result<AgentEnvelope, DcsError> {
+    fn read_envelope(&mut self) -> Result<RioEnvelope, DcsError> {
         read_envelope(&mut self.socket)
     }
 }
 
 fn read_envelope(
     socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
-) -> Result<AgentEnvelope, DcsError> {
+) -> Result<RioEnvelope, DcsError> {
     let message = socket.read()?;
     let text = match message {
         Message::Text(text) => text,
@@ -285,7 +285,7 @@ fn read_envelope(
 
 fn write_envelope(
     socket: &mut WebSocket<MaybeTlsStream<TcpStream>>,
-    envelope: &AgentEnvelope,
+    envelope: &RioEnvelope,
 ) -> Result<(), DcsError> {
     let payload = serde_json::to_string(envelope)?;
     socket.send(Message::Text(payload))?;
@@ -332,7 +332,7 @@ mod tests {
     fn test_capability_snapshot_matches_contract_schema() {
         let compiled = compile_envelope_schema("capability-snapshot.schema.json");
 
-        let envelope = AgentEnvelope::CapabilitySnapshot {
+        let envelope = RioEnvelope::CapabilitySnapshot {
             seq: 1,
             digest: "abc123".to_string(),
             entries: vec![
@@ -365,7 +365,7 @@ mod tests {
     fn test_capability_delta_matches_contract_schema() {
         let compiled = compile_envelope_schema("capability-delta.schema.json");
 
-        let envelope = AgentEnvelope::CapabilityDelta {
+        let envelope = RioEnvelope::CapabilityDelta {
             seq: 2,
             digest: "def456".to_string(),
             changed: vec![CallabilityEntry {
@@ -387,7 +387,7 @@ mod tests {
     fn test_capability_request_matches_contract_schema() {
         let compiled = compile_envelope_schema("capability-request.schema.json");
 
-        let envelope = AgentEnvelope::CapabilityRequest {
+        let envelope = RioEnvelope::CapabilityRequest {
             reason: "session_start".to_string(),
         };
 
@@ -447,18 +447,17 @@ mod tests {
 
     #[test]
     fn test_transcript_with_speaker_and_is_final() {
-        let envelope = AgentEnvelope::Transcript {
+        let envelope = RioEnvelope::Transcript {
             text: Some("Texaco, Viper 1, request refuel".to_string()),
             speaker: Some("pilot".to_string()),
             is_final: Some(true),
         };
 
         let json = serde_json::to_string(&envelope).expect("Failed to serialize");
-        let deserialized: AgentEnvelope =
-            serde_json::from_str(&json).expect("Failed to deserialize");
+        let deserialized: RioEnvelope = serde_json::from_str(&json).expect("Failed to deserialize");
 
         match deserialized {
-            AgentEnvelope::Transcript {
+            RioEnvelope::Transcript {
                 text,
                 speaker,
                 is_final,
@@ -473,18 +472,17 @@ mod tests {
 
     #[test]
     fn test_transcript_without_optional_fields() {
-        let envelope = AgentEnvelope::Transcript {
+        let envelope = RioEnvelope::Transcript {
             text: Some("Simple transcript".to_string()),
             speaker: None,
             is_final: None,
         };
 
         let json = serde_json::to_string(&envelope).expect("Failed to serialize");
-        let deserialized: AgentEnvelope =
-            serde_json::from_str(&json).expect("Failed to deserialize");
+        let deserialized: RioEnvelope = serde_json::from_str(&json).expect("Failed to deserialize");
 
         match deserialized {
-            AgentEnvelope::Transcript {
+            RioEnvelope::Transcript {
                 text,
                 speaker,
                 is_final,
@@ -498,66 +496,65 @@ mod tests {
     }
 
     #[test]
-    fn test_agent_status_serialization_roundtrip() {
-        let envelope = AgentEnvelope::AgentStatus {
+    fn test_rio_status_serialization_roundtrip() {
+        let envelope = RioEnvelope::RioStatus {
             state: "listening".to_string(),
         };
 
         let json = serde_json::to_string(&envelope).expect("Failed to serialize");
-        let deserialized: AgentEnvelope =
-            serde_json::from_str(&json).expect("Failed to deserialize");
+        let deserialized: RioEnvelope = serde_json::from_str(&json).expect("Failed to deserialize");
 
         match deserialized {
-            AgentEnvelope::AgentStatus { state } => {
+            RioEnvelope::RioStatus { state } => {
                 assert_eq!(state, "listening");
             }
-            _ => panic!("Expected AgentStatus variant"),
+            _ => panic!("Expected RioStatus variant"),
         }
     }
 
     #[test]
-    fn test_agent_status_all_states() {
+    fn test_rio_status_all_states() {
         for state_str in &["idle", "listening", "processing", "responding"] {
-            let envelope = AgentEnvelope::AgentStatus {
+            let envelope = RioEnvelope::RioStatus {
                 state: state_str.to_string(),
             };
 
             let json = serde_json::to_string(&envelope).expect("Failed to serialize");
-            let deserialized: AgentEnvelope =
+            let deserialized: RioEnvelope =
                 serde_json::from_str(&json).expect("Failed to deserialize");
 
             match deserialized {
-                AgentEnvelope::AgentStatus { state } => {
+                RioEnvelope::RioStatus { state } => {
                     assert_eq!(state, *state_str);
                 }
-                _ => panic!("Expected AgentStatus variant for state {}", state_str),
+                _ => panic!("Expected RioStatus variant for state {}", state_str),
             }
         }
     }
 
     #[test]
-    fn test_agent_status_json_format() {
-        let envelope = AgentEnvelope::AgentStatus {
+    fn test_rio_status_json_format() {
+        let envelope = RioEnvelope::RioStatus {
             state: "processing".to_string(),
         };
 
         let json = serde_json::to_string(&envelope).expect("Failed to serialize");
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(parsed["type"], "agent_status");
+        assert_eq!(parsed["type"], "rio_status");
         assert_eq!(parsed["state"], "processing");
     }
 
     #[test]
-    fn test_agent_status_deserialization_from_raw_json() {
-        let raw = r#"{"type":"agent_status","state":"responding"}"#;
-        let deserialized: AgentEnvelope = serde_json::from_str(raw).expect("Failed to deserialize");
+    fn test_rio_status_deserialization_from_raw_json() {
+        let raw = r#"{"type":"rio_status","state":"responding"}"#;
+        let deserialized: RioEnvelope = serde_json::from_str(raw).expect("Failed to deserialize");
 
         match deserialized {
-            AgentEnvelope::AgentStatus { state } => {
+            RioEnvelope::RioStatus { state } => {
                 assert_eq!(state, "responding");
             }
-            _ => panic!("Expected AgentStatus variant"),
+            _ => panic!("Expected RioStatus variant"),
         }
     }
 
@@ -566,11 +563,11 @@ mod tests {
         // Test deserialization of transcript JSON with is_final field
         let ts_json =
             r#"{"type":"transcript","text":"Copy that","speaker":"Kiki","is_final":true}"#;
-        let deserialized: AgentEnvelope =
+        let deserialized: RioEnvelope =
             serde_json::from_str(ts_json).expect("Failed to deserialize TS JSON");
 
         match deserialized {
-            AgentEnvelope::Transcript {
+            RioEnvelope::Transcript {
                 text,
                 speaker,
                 is_final,
@@ -587,11 +584,11 @@ mod tests {
     fn test_transcript_from_ts_json_no_final() {
         // Test deserialization of transcript JSON without is_final field
         let ts_json = r#"{"type":"transcript","text":"Partial text","speaker":"Pilot"}"#;
-        let deserialized: AgentEnvelope =
+        let deserialized: RioEnvelope =
             serde_json::from_str(ts_json).expect("Failed to deserialize TS JSON");
 
         match deserialized {
-            AgentEnvelope::Transcript {
+            RioEnvelope::Transcript {
                 text,
                 speaker,
                 is_final,
@@ -608,11 +605,11 @@ mod tests {
     fn test_transcript_from_ts_json_no_text() {
         // Test deserialization of final transcript with no text field (xAI done event)
         let ts_json = r#"{"type":"transcript","speaker":"kiki","is_final":true}"#;
-        let deserialized: AgentEnvelope =
+        let deserialized: RioEnvelope =
             serde_json::from_str(ts_json).expect("Failed to deserialize TS JSON");
 
         match deserialized {
-            AgentEnvelope::Transcript {
+            RioEnvelope::Transcript {
                 text,
                 speaker,
                 is_final,

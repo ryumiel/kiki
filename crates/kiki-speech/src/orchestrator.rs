@@ -36,9 +36,9 @@ pub enum SessionMode {
 
 pub use super::{FallbackRequest, RecognitionResult};
 
-use super::agent_audio_router::AgentAudioRouter;
 use super::finalizer::SessionFinalizer;
 use super::metrics::{SessionMetrics, SessionOutcome};
+use super::rio_audio_router::RioAudioRouter;
 use super::session_state::{elapsed_ms, ActiveSession, RecognitionStage, StageAction};
 use super::vad::VadConfig;
 
@@ -53,7 +53,7 @@ pub struct RecognitionOrchestrator {
     session_start_instant: Option<Instant>,
     /// Universal resolver used in universal-grammar mode.
     universal_resolver: UniversalResolver,
-    fallback_router: AgentAudioRouter,
+    fallback_router: RioAudioRouter,
     last_partial_text: Option<String>,
 }
 
@@ -93,7 +93,7 @@ impl RecognitionOrchestrator {
             active_session: None,
             session_start_instant: None,
             universal_resolver,
-            fallback_router: AgentAudioRouter::new(fallback_tx),
+            fallback_router: RioAudioRouter::new(fallback_tx),
             last_partial_text: None,
         }
     }
@@ -101,7 +101,7 @@ impl RecognitionOrchestrator {
     /// Control whether Rio is used as a fallback when local
     /// recognition fails (Unknown/Timeout/Error). Defaults to `true`.
     /// Set to `false` for test sessions to prevent audio leaking to Rio.
-    pub fn set_agent_fallback_enabled(&mut self, enabled: bool) {
+    pub fn set_rio_fallback_enabled(&mut self, enabled: bool) {
         self.fallback_router.set_enabled(enabled);
     }
 

@@ -39,7 +39,7 @@ type PendingRequest = {
   timeout: NodeJS.Timeout;
 };
 
-export class AgentCoordinator {
+export class RioCoordinator {
   private coreSocket: WebSocket | null = null;
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private coreUrl: string;
@@ -59,7 +59,7 @@ export class AgentCoordinator {
   ) {
     this.coreUrl = coreUrl;
     this.token = options?.token ?? null;
-    const flag = process.env.AGENT_ENABLE_CAPABILITY_STREAM;
+    const flag = process.env.RIO_ENABLE_CAPABILITY_STREAM;
     this.capabilityStreamEnabled =
       !!flag && ["1", "true", "yes", "on"].includes(flag.toLowerCase());
   }
@@ -96,7 +96,7 @@ export class AgentCoordinator {
       const msg: Record<string, unknown> = {
         type: "handshake",
         version: CONTRACT_VERSION,
-        role: "agent",
+        role: "rio",
         capability_stream_v1: this.capabilityStreamEnabled,
       };
       if (this.token) {
@@ -373,7 +373,7 @@ export class AgentCoordinator {
     );
   }
 
-  sendAgentStatus(
+  sendRioStatus(
     state: "idle" | "listening" | "processing" | "responding",
   ): void {
     if (!this.coreSocket || this.coreSocket.readyState !== WebSocket.OPEN) {
@@ -382,7 +382,7 @@ export class AgentCoordinator {
 
     this.coreSocket.send(
       JSON.stringify({
-        type: "agent_status",
+        type: "rio_status",
         state,
       }),
     );

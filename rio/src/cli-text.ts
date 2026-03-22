@@ -15,7 +15,7 @@ ensureDirs(appPaths);
 loadApiKeyFromEnvFile(appPaths);
 
 import * as readline from "node:readline";
-import { AgentCoordinator } from "./agent/coordinator";
+import { RioCoordinator } from "./agent/coordinator";
 import type { Intent } from "./contracts/index";
 import { loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
@@ -34,7 +34,7 @@ if (!xaiConfig) {
 const client = new XaiRealtimeClient(xaiConfig);
 
 const coreUrl = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
-const coordinator = new AgentCoordinator(coreUrl);
+const coordinator = new RioCoordinator(coreUrl);
 let coreConnected = false;
 
 coordinator

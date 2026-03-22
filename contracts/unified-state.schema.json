@@ -15,9 +15,9 @@
         "vaicomState": { "$ref": "#/$defs/sourceStatus" },
         "vaicomEvents": { "$ref": "#/$defs/sourceStatus" },
         "dcsLua": { "$ref": "#/$defs/sourceStatus" },
-        "agent": { "$ref": "#/$defs/sourceStatus" }
+        "rio": { "$ref": "#/$defs/sourceStatus" }
       },
-      "required": ["dcsBios", "vaicomState", "vaicomEvents", "dcsLua", "agent"]
+      "required": ["dcsBios", "vaicomState", "vaicomEvents", "dcsLua", "rio"]
     },
     "snapshot": { "$ref": "#/$defs/snapshotState" },
     "comms": {

@@ -41,11 +41,11 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({
               </span>
             </div>
             <div className="state-row">
-              <span className="key">Agent:</span>
+              <span className="key">Rio:</span>
               <span
-                className={`val ${coreState.status?.agent?.connected ? "ok" : "error"}`}
+                className={`val ${coreState.status?.rio?.connected ? "ok" : "error"}`}
               >
-                {coreState.status?.agent?.connected
+                {coreState.status?.rio?.connected
                   ? "Connected"
                   : "Disconnected"}
               </span>

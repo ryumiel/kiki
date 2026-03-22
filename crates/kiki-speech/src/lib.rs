@@ -6,7 +6,6 @@
 
 pub mod actor;
 pub mod addressing_policy;
-pub mod agent_audio_router;
 pub mod audio_buffer;
 pub mod callsign;
 mod circuit_breaker;
@@ -22,6 +21,7 @@ pub mod ptt_dispatcher;
 pub mod radio_session;
 pub mod recipient_resolver;
 pub mod resampler;
+pub mod rio_audio_router;
 pub mod session_state;
 pub mod structured_payload;
 pub mod universal_resolver;

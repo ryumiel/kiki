@@ -8,9 +8,9 @@ import { useWorldStore } from "../../stores/worldStore";
 
 export const TranscriptView: React.FC = () => {
   const messages = useSessionStore((s) => s.messages);
-  const agentStatus = useSessionStore((s) => s.agentStatus);
+  const rioStatus = useSessionStore((s) => s.rioStatus);
   const coreState = useWorldStore((s) => s.coreState);
-  const agentConnected = coreState?.status?.agent?.connected ?? false;
+  const rioConnected = coreState?.status?.rio?.connected ?? false;
   const devPttOverrides = useUiStore((s) => s.devPttOverrides);
   const toggleDevPtt = useUiStore((s) => s.toggleDevPtt);
   const [showDevControls, setShowDevControls] = useState(false);
@@ -140,16 +140,16 @@ export const TranscriptView: React.FC = () => {
         }}
       >
         <div
-          className={`status-bar ${agentConnected ? agentStatus : "disconnected"}`}
+          className={`status-bar ${rioConnected ? rioStatus : "disconnected"}`}
           style={{ flexShrink: 0 }}
         >
           <div className="status-indicator"></div>
           <div className="status-text">
-            {!agentConnected && "Agent Disconnected"}
-            {agentConnected && agentStatus === "idle" && "Ready"}
-            {agentConnected && agentStatus === "listening" && "Listening..."}
-            {agentConnected && agentStatus === "processing" && "Thinking..."}
-            {agentConnected && agentStatus === "responding" && "Speaking..."}
+            {!rioConnected && "Agent Disconnected"}
+            {rioConnected && rioStatus === "idle" && "Ready"}
+            {rioConnected && rioStatus === "listening" && "Listening..."}
+            {rioConnected && rioStatus === "processing" && "Thinking..."}
+            {rioConnected && rioStatus === "responding" && "Speaking..."}
           </div>
         </div>
         <h2 style={{ flexShrink: 0 }}>Kiki Message Log</h2>
