@@ -238,7 +238,7 @@ export class CoreStateClient {
         vaicomState: source(),
         vaicomEvents: source(),
         dcsLua: source(),
-        agent: source(),
+        rio: source(),
       },
       snapshot: {
         kinematics: {},
