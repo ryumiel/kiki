@@ -134,7 +134,8 @@ if (xaiConfig) {
     if (batchLen < BATCH_THRESHOLD && !isFinal) return;
 
     // Single concat of accumulated parts
-    let buf = batchLen > 0 ? Buffer.concat(batchParts) : Buffer.alloc(0);
+    let buf =
+      batchLen > 0 ? Buffer.concat(batchParts, batchLen) : Buffer.alloc(0);
     batchParts = [];
     batchLen = 0;
 
@@ -153,7 +154,7 @@ if (xaiConfig) {
       if (buf.length > 0) {
         coordinator.sendAudioResponseBinary(buf, 24000, true);
       } else {
-        coordinator.sendAudioResponse("", 24000, true);
+        coordinator.sendAudioResponseBinary(Buffer.alloc(0), 24000, true);
       }
     } else if (buf.length > 0) {
       // Carry over partial chunk for next callback.

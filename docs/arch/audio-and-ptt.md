@@ -29,9 +29,9 @@ on demand). All lanes mix through a single CPAL output stream.
   hot path. `SincFixedIn<f64>` resampling is configured only when `device_rate != 24_000`;
   a bypass path avoids resampling overhead on native-24 kHz devices. Params: sinc_len 256,
   f_cutoff 0.95, Linear, oversampling 256, BlackmanHarris2. Ring buffer capacity is 48K
-  samples (1 second); the drain thread paces delivery so a larger buffer is not needed.
-  `log::warn` fires when the pending `VecDeque` exceeds 144K samples (3 s), which surfaces
-  a stalled output device.
+  samples (~1s at 48 kHz; actual duration depends on the output device rate); the drain
+  thread paces delivery so a larger buffer is not needed. `log::warn` fires when the pending
+  `VecDeque` exceeds ~3 seconds of device-rate samples, which surfaces a stalled output device.
 - **Flush**: an `AtomicBool` flag is set by the writer (Release ordering) before it clears
   the `VecDeque`. The drain thread and the CPAL callback both check it (Acquire ordering)
   to coordinate a clean flush without races.
