@@ -106,15 +106,16 @@ pub fn percent_encode_token(token: &str) -> String {
     encoded
 }
 
-/// Build a URL with an appended `?token=<percent-encoded>` query parameter.
+/// Build a URL with an appended `token=<percent-encoded>` query parameter.
 ///
 /// Returns the base URL unchanged when `token` is `None`.
-///
-/// **Precondition:** `base_url` must not contain an existing query string.
-/// Both current callers use hardcoded constants without query strings.
+/// Uses `&` as the separator when `base_url` already contains a query string.
 pub fn append_token_query(base_url: &str, token: Option<&str>) -> String {
     match token {
-        Some(tok) => format!("{base_url}?token={}", percent_encode_token(tok)),
+        Some(tok) => {
+            let sep = if base_url.contains('?') { '&' } else { '?' };
+            format!("{base_url}{sep}token={}", percent_encode_token(tok))
+        }
         None => base_url.to_string(),
     }
 }
@@ -269,6 +270,14 @@ mod tests {
         assert_eq!(
             append_token_query("ws://host", Some("a b")),
             "ws://host?token=a%20b"
+        );
+    }
+
+    #[test]
+    fn append_token_query_existing_query_string() {
+        assert_eq!(
+            append_token_query("ws://host?foo=1", Some("abc")),
+            "ws://host?foo=1&token=abc"
         );
     }
 

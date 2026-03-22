@@ -802,8 +802,11 @@ impl RuntimeWiring {
 
         // 3. Background WS connect
         let bridge_connect = self.bridge_client.clone();
-        let connect_url = bridge_connect.blocking_lock().connect_url().to_owned();
         self.rt.spawn(async move {
+            let connect_url = {
+                let client = bridge_connect.lock().await;
+                client.connect_url().to_owned()
+            };
             match BridgeClient::connect_ws(&connect_url).await {
                 Ok((control_tx, audio_tx, writer_handle)) => {
                     let mut client = bridge_connect.lock().await;
