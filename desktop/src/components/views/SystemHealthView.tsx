@@ -65,7 +65,7 @@ export const SystemHealthView: React.FC = () => {
       detail: vaicomConnected ? "Connected" : "Disconnected",
     });
 
-    // Agent service
+    // Rio
     const agentConnected = coreState?.status?.agent?.connected ?? false;
     items.push({
       label: "Rio",

@@ -73,7 +73,7 @@ function getBlockedReasonMessage(
     case "FREQ_MISMATCH":
       return "No radio is tuned to that recipient's frequency.";
 
-    // Agent-internal reasons (from coordinator.ts)
+    // Rio-internal reasons (from coordinator.ts)
     case "CORE_UNAVAILABLE":
       return "Core is not connected. Please check the connection.";
     case "TIMEOUT":

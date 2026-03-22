@@ -134,7 +134,7 @@ export const LaunchReadinessView: React.FC = () => {
       onClick: () => setActiveTab("telemetry"),
     });
 
-    // Agent
+    // Rio
     const agentConnected = coreState?.status?.agent?.connected ?? false;
     items.push({
       label: "Rio",
