@@ -38,7 +38,7 @@ impl RuntimeEventBus for LoggingEventBus {
                 log::info!("[headless] transcript: {}", e.text);
             }
             RuntimeEvent::RioStatus(state) => {
-                log::info!("[headless] agent status: {state}");
+                log::info!("[headless] rio status: {state}");
             }
             // World model polls at 100ms — too noisy; silent drain.
             _ => {}

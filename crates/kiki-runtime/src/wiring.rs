@@ -1202,7 +1202,7 @@ mod tests {
             !handles
                 .rio_connected
                 .load(std::sync::atomic::Ordering::Relaxed),
-            "Agent should not be connected at init"
+            "Rio should not be connected at init"
         );
         // Clean shutdown
         let _ = shutdown_tx.send(());

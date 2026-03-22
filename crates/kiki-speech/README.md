@@ -84,7 +84,7 @@ documentation cleanup and now live only in git history.
 - **`dispatch`** — `dispatch_tool_request()`, `IntentExecutor` trait, and `ToolDispatchResult`, ToolRequest construction
 - **`session_state`** — session lifecycle types extracted from orchestrator
 - **`finalizer`** — `SessionFinalizer`, session finalization logic extracted from orchestrator
-- **`agent_audio_router`** — `AgentAudioRouter`, fallback audio routing guard
+- **`rio_audio_router`** — `RioAudioRouter`, fallback audio routing guard
 - **`vad`** — Adaptive Voice Activity Detection pre-filter (`VadState` with EMA noise tracking, `rms_energy`)
 - **`metrics`** — `SessionMetrics` and `SessionOutcome` for session observability
 - **`vosk_preflight`** — Pre-flight Vosk model directory validation (`validate_vosk_prerequisites()`)

@@ -32,7 +32,7 @@ auth middleware can reject them (browsers do not send credentials on preflight).
 1. Close the remaining HIGH security finding (no CORS on HTTP API)
 2. Defense in depth — CORS complements loopback binding and IPC auth tokens
 3. OPTIONS preflight must bypass auth middleware
-4. All legitimate callers (rio agent, CLI tools) are same-origin or non-browser
+4. All legitimate callers (Rio, CLI tools) are same-origin or non-browser
 
 ### Alternatives Considered
 **Hand-rolled CORS middleware via `axum::middleware::from_fn`** — rejected.
