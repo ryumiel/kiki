@@ -7,18 +7,21 @@ use ringbuf::{HeapCons, HeapProd, HeapRb};
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use crate::RuntimeError;
 
-/// Ring buffer capacity per lane (3 seconds at 48 kHz).
+/// SPSC ring buffer capacity per lane (1 second at 48 kHz).
 ///
-/// Must accommodate bursty TTS delivery: xAI sends audio faster than
-/// real-time, so the ring buffer must hold the full response while the
-/// CPAL callback drains at playback rate.  Matches the old VecDeque's
-/// `MAX_BUFFER_SAMPLES` cap (144,000).
-const RING_BUFFER_SAMPLES: usize = 144_000;
+/// The Rio lane uses a dedicated drain thread that paces the transfer from
+/// an unbounded `VecDeque` into this ring buffer, so the capacity only needs
+/// to cover the gap between drain cycles and CPAL callback pops.
+/// SFX/System lanes push directly (short pre-loaded clips, never bursty).
+const RING_BUFFER_SAMPLES: usize = 48_000;
 const DEFAULT_SOURCE_RATE: u32 = 24_000;
 const DEFAULT_PLAYBACK_CHUNK: usize = 480;
 
@@ -30,6 +33,20 @@ pub enum AudioLane {
     System,
 }
 
+// ── Rio write target ────────────────────────────────────────────────
+
+/// How resampled f32 samples reach the SPSC ring buffer.
+enum RioWriteTarget {
+    /// Direct push to SPSC producer (test mode — synchronous, no drain thread).
+    Direct(HeapProd<f32>),
+    /// Push to shared `VecDeque`; a dedicated drain thread feeds the SPSC
+    /// ring buffer with backpressure (parks when full, zero sample drops).
+    Pending {
+        pending: Arc<Mutex<VecDeque<f32>>>,
+        drain_thread: Arc<thread::Thread>,
+    },
+}
+
 /// Writer-side state for the Rio audio lane.
 ///
 /// Extracted from `AudioMixer` during construction so that `MixerHandle` can
@@ -37,26 +54,24 @@ pub enum AudioLane {
 /// The CPAL callback never touches this struct — it only reads from the
 /// corresponding SPSC ring buffer consumer.
 pub struct RioWriteState {
-    pub(crate) producer: HeapProd<f32>,
+    target: RioWriteTarget,
     pub(crate) resampler: Option<SincFixedIn<f64>>,
     pub(crate) leftover: Vec<f64>,
     pub(crate) playback_chunk: usize,
     pub(crate) drops: Arc<AtomicU64>,
-    /// Shared with the CPAL callback.  When set, the callback drains and
-    /// discards all buffered Rio samples, then clears the flag.
+    /// Shared with the CPAL callback.  When set, the callback clears the
+    /// SPSC ring buffer and the drain thread discards stale local data.
     pub(crate) flush_flag: Arc<AtomicBool>,
 }
 
 impl RioWriteState {
-    /// Decode PCM-16 bytes, resample (if needed), and push to the SPSC ring
-    /// buffer.  Resampling runs on the caller's thread, outside any lock the
-    /// CPAL callback touches.
+    /// Decode PCM-16 bytes, resample (if needed), and push toward the SPSC
+    /// ring buffer.  In production the samples land in an unbounded VecDeque
+    /// and the drain thread feeds them to the ring buffer with backpressure.
     pub fn write_samples(&mut self, pcm16: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         if pcm16.len() < 2 {
             return Ok(());
         }
-
-        let drops_before = self.drops.load(Ordering::Relaxed);
 
         let samples_i16: Vec<i16> = pcm16
             .chunks_exact(2)
@@ -68,34 +83,22 @@ impl RioWriteState {
             self.leftover.extend_from_slice(&samples_f64);
 
             let chunk_size = self.playback_chunk;
+            let mut resampled_f32: Vec<f32> = Vec::new();
             while self.leftover.len() >= chunk_size {
                 let chunk: Vec<f64> = self.leftover.drain(..chunk_size).collect();
                 let resampled = resampler
                     .process(&[chunk], None)
                     .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })?;
                 if let Some(channel) = resampled.first() {
-                    for &s in channel {
-                        if self.producer.try_push(s as f32).is_err() {
-                            self.drops.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
+                    resampled_f32.extend(channel.iter().map(|&s| s as f32));
                 }
+            }
+            if !resampled_f32.is_empty() {
+                self.push_f32(&resampled_f32);
             }
         } else {
-            for &s in &samples_i16 {
-                if self.producer.try_push(s as f32 / 32768.0).is_err() {
-                    self.drops.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        }
-
-        let drops_after = self.drops.load(Ordering::Relaxed);
-        if drops_after > drops_before {
-            log::warn!(
-                "[audio] Rio ring buffer overflow: {} samples dropped (total {})",
-                drops_after - drops_before,
-                drops_after
-            );
+            let f32_samples: Vec<f32> = samples_i16.iter().map(|&s| s as f32 / 32768.0).collect();
+            self.push_f32(&f32_samples);
         }
 
         Ok(())
@@ -104,35 +107,62 @@ impl RioWriteState {
     /// Flush the resampler leftover (padding to chunk size), push any final
     /// resampled audio, and reset the resampler.
     pub fn finish(&mut self) {
-        if let Some(resampler) = self.resampler.as_mut() {
+        let final_samples = if let Some(resampler) = self.resampler.as_mut() {
+            let mut result = Vec::new();
             if !self.leftover.is_empty() {
                 let chunk_size = self.playback_chunk;
                 self.leftover.resize(chunk_size, 0.0);
                 let chunk: Vec<f64> = self.leftover.drain(..).collect();
                 if let Ok(resampled) = resampler.process(&[chunk], None) {
                     if let Some(channel) = resampled.first() {
-                        for &s in channel {
-                            if self.producer.try_push(s as f32).is_err() {
-                                self.drops.fetch_add(1, Ordering::Relaxed);
-                            }
-                        }
+                        result.extend(channel.iter().map(|&s| s as f32));
                     }
                 }
             }
             resampler.reset();
+            result
         } else {
             self.leftover.clear();
+            Vec::new()
+        };
+        if !final_samples.is_empty() {
+            self.push_f32(&final_samples);
         }
     }
 
-    /// Discard writer-side state and signal the CPAL callback to drain the
-    /// ring buffer.
+    /// Discard writer-side state and signal the CPAL callback + drain thread
+    /// to discard buffered audio.
     pub fn flush(&mut self) {
         self.leftover.clear();
         if let Some(resampler) = self.resampler.as_mut() {
             resampler.reset();
         }
+        // Clear pending samples waiting for the drain thread
+        if let RioWriteTarget::Pending { pending, .. } = &self.target {
+            pending.lock().clear();
+        }
+        // Signal callback to clear the SPSC ring buffer
         self.flush_flag.store(true, Ordering::Release);
+    }
+
+    /// Push resampled f32 samples toward the SPSC ring buffer.
+    fn push_f32(&mut self, samples: &[f32]) {
+        match &mut self.target {
+            RioWriteTarget::Direct(producer) => {
+                for &s in samples {
+                    if producer.try_push(s).is_err() {
+                        self.drops.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            RioWriteTarget::Pending {
+                pending,
+                drain_thread,
+            } => {
+                pending.lock().extend(samples.iter().copied());
+                drain_thread.unpark();
+            }
+        }
     }
 
     #[cfg(test)]
@@ -146,31 +176,59 @@ impl RioWriteState {
     }
 }
 
+// ── AudioMixer ──────────────────────────────────────────────────────
+
 pub struct AudioMixer {
     lanes: [Lane; 3],
     flush_flags: [Arc<AtomicBool>; 3],
     _stream: Option<cpal::Stream>,
     device_sample_rate: u32,
+    /// Stop flag for the Rio drain thread.
+    rio_drain_stop: Arc<AtomicBool>,
+    /// Join handle for the Rio drain thread (None in test mode).
+    rio_drain_thread: Option<thread::JoinHandle<()>>,
     /// Test-only: consumers that would normally live inside the CPAL callback.
     #[cfg(test)]
     test_consumers: Option<Vec<Mutex<HeapCons<f32>>>>,
 }
 
+impl Drop for AudioMixer {
+    fn drop(&mut self) {
+        self.rio_drain_stop.store(true, Ordering::Release);
+        if let Some(handle) = self.rio_drain_thread.take() {
+            handle.thread().unpark();
+            let _ = handle.join();
+        }
+    }
+}
+
 struct Lane {
     /// Writer-side SPSC producer.  `None` for the Rio lane whose producer
-    /// lives in [`RioWriteState`].
+    /// lives in the drain thread (production) or in [`RioWriteState`] (test).
     producer: Option<Mutex<HeapProd<f32>>>,
     volume: Arc<AtomicU32>,
     drops: Arc<AtomicU64>,
+}
+
+/// Intermediate parts from [`AudioMixer::build_components`], before the
+/// Rio write target is decided (drain thread vs direct).
+struct MixerComponents {
+    lanes: [Lane; 3],
+    consumers: [HeapCons<f32>; 3],
+    rio_producer: HeapProd<f32>,
+    resampler: Option<SincFixedIn<f64>>,
+    playback_chunk: usize,
+    flush_flags: [Arc<AtomicBool>; 3],
+    rio_drops: Arc<AtomicU64>,
 }
 
 #[allow(dead_code)]
 impl AudioMixer {
     /// Create a new mixer attached to the given output device.
     ///
-    /// Returns the mixer (which owns the CPAL stream and ring buffer
-    /// consumers) together with the Rio lane's writer-side state for
-    /// `MixerHandle` to own.
+    /// Returns the mixer (which owns the CPAL stream, ring buffer consumers,
+    /// and the Rio drain thread) together with the Rio lane's writer-side
+    /// state for `MixerHandle` to own.
     pub fn new(device_name: Option<&str>) -> Result<(Self, RioWriteState), RuntimeError> {
         let host = cpal::default_host();
         let device = if let Some(name) = device_name {
@@ -197,15 +255,55 @@ impl AudioMixer {
         let config: cpal::StreamConfig = supported_config.into();
         let channels = config.channels as usize;
 
-        let (lanes, mut consumers, rio_write_state, flush_flags) =
-            Self::build_components(device_sample_rate)?;
+        let parts = Self::build_components(device_sample_rate)?;
 
-        let lane_volumes: [Arc<AtomicU32>; 3] =
-            std::array::from_fn(|idx| lanes[idx].volume.clone());
-        let cb_flush_flags: [Arc<AtomicBool>; 3] =
-            std::array::from_fn(|idx| flush_flags[idx].clone());
+        // ── Spawn Rio drain thread ──
+        let rio_drain_stop = Arc::new(AtomicBool::new(false));
+        let pending: Arc<Mutex<VecDeque<f32>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(RING_BUFFER_SAMPLES)));
+
+        let (drain_thread_tx, drain_thread_rx) = std::sync::mpsc::sync_channel::<thread::Thread>(0);
+
+        let drain_pending = Arc::clone(&pending);
+        let drain_stop = Arc::clone(&rio_drain_stop);
+        let drain_flush = Arc::clone(&parts.flush_flags[0]);
+        let drain_producer = parts.rio_producer;
+
+        let drain_handle = thread::Builder::new()
+            .name("rio-audio-drain".to_string())
+            .spawn(move || {
+                let _ = drain_thread_tx.send(thread::current());
+                rio_drain_loop(drain_pending, drain_producer, drain_stop, drain_flush);
+            })
+            .map_err(|e| {
+                RuntimeError::AudioHardware(format!("failed to spawn rio-audio-drain: {e}"))
+            })?;
+
+        let drain_thread_handle = drain_thread_rx.recv().map_err(|e| {
+            rio_drain_stop.store(true, Ordering::Release);
+            // drain_handle dropped here → thread detaches, stop flag tells it to exit
+            RuntimeError::AudioHardware(format!("drain thread handle recv failed: {e}"))
+        })?;
+
+        let rio_write_state = RioWriteState {
+            target: RioWriteTarget::Pending {
+                pending,
+                drain_thread: Arc::new(drain_thread_handle),
+            },
+            resampler: parts.resampler,
+            leftover: Vec::new(),
+            playback_chunk: parts.playback_chunk,
+            drops: Arc::clone(&parts.rio_drops),
+            flush_flag: Arc::clone(&parts.flush_flags[0]),
+        };
 
         // ── CPAL output callback — ZERO mutex acquisitions ──
+        let mut consumers = parts.consumers;
+        let lane_volumes: [Arc<AtomicU32>; 3] =
+            std::array::from_fn(|idx| parts.lanes[idx].volume.clone());
+        let cb_flush_flags: [Arc<AtomicBool>; 3] =
+            std::array::from_fn(|idx| parts.flush_flags[idx].clone());
+
         let output_stream = device
             .build_output_stream(
                 &config,
@@ -245,10 +343,12 @@ impl AudioMixer {
 
         Ok((
             Self {
-                lanes,
-                flush_flags,
+                lanes: parts.lanes,
+                flush_flags: parts.flush_flags,
                 _stream: Some(output_stream),
                 device_sample_rate,
+                rio_drain_stop,
+                rio_drain_thread: Some(drain_handle),
                 #[cfg(test)]
                 test_consumers: None,
             },
@@ -256,17 +356,31 @@ impl AudioMixer {
         ))
     }
 
+    /// Test constructor — no CPAL stream, no drain thread.  Rio lane uses
+    /// direct SPSC push for synchronous, deterministic test behaviour.
     pub fn new_test(device_rate: u32) -> (Self, RioWriteState) {
-        let (lanes, _consumers, rio_write_state, flush_flags) = Self::build_components(device_rate)
+        let parts = Self::build_components(device_rate)
             .expect("failed to initialize test lanes for AudioMixer");
+
+        let rio_write_state = RioWriteState {
+            target: RioWriteTarget::Direct(parts.rio_producer),
+            resampler: parts.resampler,
+            leftover: Vec::new(),
+            playback_chunk: parts.playback_chunk,
+            drops: Arc::clone(&parts.rio_drops),
+            flush_flag: Arc::clone(&parts.flush_flags[0]),
+        };
+
         (
             Self {
-                lanes,
-                flush_flags,
+                lanes: parts.lanes,
+                flush_flags: parts.flush_flags,
                 _stream: None,
                 device_sample_rate: device_rate,
+                rio_drain_stop: Arc::new(AtomicBool::new(false)),
+                rio_drain_thread: None,
                 #[cfg(test)]
-                test_consumers: Some(_consumers.into_iter().map(Mutex::new).collect()),
+                test_consumers: Some(parts.consumers.into_iter().map(Mutex::new).collect()),
             },
             rio_write_state,
         )
@@ -333,21 +447,10 @@ impl AudioMixer {
         }
     }
 
-    /// Build all ring buffers, lanes, and the Rio write state.
-    ///
-    /// Returns `(lanes, consumers, rio_write_state, flush_flags)`.
-    #[allow(clippy::type_complexity)]
-    fn build_components(
-        device_rate: u32,
-    ) -> Result<
-        (
-            [Lane; 3],
-            [HeapCons<f32>; 3],
-            RioWriteState,
-            [Arc<AtomicBool>; 3],
-        ),
-        RuntimeError,
-    > {
+    /// Build ring buffers, lanes, and resampler.  The Rio producer is
+    /// returned separately — callers wrap it in either a drain thread
+    /// (production) or a direct `RioWriteTarget` (test).
+    fn build_components(device_rate: u32) -> Result<MixerComponents, RuntimeError> {
         let flush_flags: [Arc<AtomicBool>; 3] =
             std::array::from_fn(|_| Arc::new(AtomicBool::new(false)));
         let rio_drops = Arc::new(AtomicU64::new(0));
@@ -365,20 +468,11 @@ impl AudioMixer {
         // Rio resampler (24 kHz → device rate)
         let (resampler, playback_chunk) = Self::build_rio_resampler(device_rate)?;
 
-        let rio_write_state = RioWriteState {
-            producer: rio_producer,
-            resampler,
-            leftover: Vec::new(),
-            playback_chunk,
-            drops: Arc::clone(&rio_drops),
-            flush_flag: Arc::clone(&flush_flags[0]),
-        };
-
         let lanes = [
             Lane {
-                producer: None, // Rio producer lives in RioWriteState
+                producer: None, // Rio producer goes to drain thread or RioWriteTarget::Direct
                 volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
-                drops: rio_drops,
+                drops: Arc::clone(&rio_drops),
             },
             Lane {
                 producer: Some(Mutex::new(sfx_producer)),
@@ -394,7 +488,15 @@ impl AudioMixer {
 
         let consumers = [rio_consumer, sfx_consumer, sys_consumer];
 
-        Ok((lanes, consumers, rio_write_state, flush_flags))
+        Ok(MixerComponents {
+            lanes,
+            consumers,
+            rio_producer,
+            resampler,
+            playback_chunk,
+            flush_flags,
+            rio_drops,
+        })
     }
 
     fn build_rio_resampler(
@@ -480,6 +582,66 @@ impl AudioMixer {
     }
 }
 
+// ── Rio drain thread ────────────────────────────────────────────────
+
+/// Drain loop for the Rio audio lane.  Mirrors the capture-side drain
+/// pattern (`capture.rs`): pops from an unbounded intermediary and feeds
+/// the SPSC ring buffer with backpressure.  Parks when the ring buffer
+/// is full, allowing the CPAL callback to drain at playback rate.
+///
+/// Zero sample drops in normal operation — backpressure absorbs bursty
+/// TTS delivery of any length.
+fn rio_drain_loop(
+    pending: Arc<Mutex<VecDeque<f32>>>,
+    mut producer: HeapProd<f32>,
+    stop: Arc<AtomicBool>,
+    flush: Arc<AtomicBool>,
+) {
+    let mut local: VecDeque<f32> = VecDeque::new();
+
+    loop {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+
+        // Swap pending into local buffer (one brief Mutex acquisition)
+        {
+            let mut p = pending.lock();
+            if !p.is_empty() {
+                std::mem::swap(&mut local, &mut *p);
+            }
+        }
+
+        if local.is_empty() {
+            thread::park_timeout(Duration::from_millis(5));
+            continue;
+        }
+
+        // Feed SPSC ring buffer with backpressure
+        while let Some(&sample) = local.front() {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            // On flush: discard stale local samples
+            if flush.load(Ordering::Relaxed) {
+                local.clear();
+                break;
+            }
+            match producer.try_push(sample) {
+                Ok(()) => {
+                    local.pop_front();
+                }
+                Err(_) => {
+                    // Ring buffer full — wait for CPAL callback to drain
+                    thread::park_timeout(Duration::from_millis(2));
+                }
+            }
+        }
+    }
+}
+
+// ── Tests ───────────────────────────────────────────────────────────
+
 #[cfg(test)]
 mod tests {
     use super::{AudioLane, AudioMixer};
@@ -531,10 +693,8 @@ mod tests {
     #[test]
     fn mixer_flush_rio_clears_only_rio_lane() {
         let (mixer, mut rio_state) = AudioMixer::new_test(48_000);
-        // Push directly to Rio producer (bypasses resampler for test simplicity)
-        use ringbuf::traits::Producer as _;
-        let _ = rio_state.producer.try_push(0.2);
-        let _ = rio_state.producer.try_push(0.3);
+        // In test mode (Direct target), push_f32 goes straight to SPSC
+        rio_state.push_f32(&[0.2, 0.3]);
         mixer.write_f32_samples(AudioLane::Sfx, &[0.8, 0.9]);
 
         rio_state.flush();
@@ -591,16 +751,23 @@ mod tests {
     }
 
     #[test]
-    fn ring_buffer_overflow_drops_newest() {
+    fn ring_buffer_overflow_drops_newest_in_direct_mode() {
         let (_mixer, mut rio_state) = AudioMixer::new_test(48_000);
-        use ringbuf::traits::{Observer as _, Producer as _};
-        let capacity = rio_state.producer.vacant_len() + rio_state.producer.occupied_len();
-        // Fill to capacity
-        for _ in 0..capacity {
-            assert!(rio_state.producer.try_push(0.1).is_ok());
+        use ringbuf::traits::Observer as _;
+        // In Direct mode, push_f32 goes straight to SPSC
+        if let super::RioWriteTarget::Direct(ref producer) = rio_state.target {
+            let capacity = producer.vacant_len() + producer.occupied_len();
+            // Fill to capacity
+            let samples: Vec<f32> = vec![0.1; capacity];
+            rio_state.push_f32(&samples);
+            // Buffer full — further pushes drop
+            rio_state.push_f32(&[0.5]);
+            assert_eq!(
+                rio_state.drops.load(std::sync::atomic::Ordering::Relaxed),
+                1
+            );
+        } else {
+            panic!("new_test should use Direct target");
         }
-        // Buffer full — further pushes rejected (drop-newest policy)
-        assert!(rio_state.producer.try_push(0.5).is_err());
-        assert_eq!(rio_state.producer.occupied_len(), capacity);
     }
 }
