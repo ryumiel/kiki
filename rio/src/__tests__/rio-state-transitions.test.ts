@@ -53,7 +53,7 @@ function createStateTracker() {
   };
 }
 
-describe("Agent state transitions", () => {
+describe("Rio state transitions", () => {
   it("starts in idle state", () => {
     const { getState } = createStateTracker();
     expect(getState()).toBe("idle");

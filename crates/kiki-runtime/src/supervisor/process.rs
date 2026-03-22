@@ -242,23 +242,23 @@ impl ProcessManager {
             *state = ProcessState::Starting;
         }
 
-        let agent_path = self.workspace_path.join("rio");
+        let rio_path = self.workspace_path.join("rio");
         let (program, base_args): (&str, &[&str]) = if cfg!(windows) {
             ("cmd", &["/C", "npm", "run", "dev"])
         } else {
             ("npm", &["run", "dev"])
         };
         let mut cmd = Command::new(program);
-        cmd.args(base_args).current_dir(&agent_path);
+        cmd.args(base_args).current_dir(&rio_path);
 
         // Determine if running in dev mode
         let is_dev = std::env::var("KIKI_DEV").is_ok();
         if is_dev {
             cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
-            log::info!("[Supervisor] Agent stdio: inherited (dev mode)");
+            log::info!("[Supervisor] Rio stdio: inherited (dev mode)");
         } else {
             cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-            log::info!("[Supervisor] Agent stdio: piped with forwarding (prod mode)");
+            log::info!("[Supervisor] Rio stdio: piped with forwarding (prod mode)");
         }
 
         let app_paths = kiki_core::paths::AppPaths::resolve().map_err(|source| {
@@ -311,7 +311,7 @@ impl ProcessManager {
                         use std::io::BufRead;
                         let reader = std::io::BufReader::new(stdout);
                         for line in reader.lines().map_while(Result::ok) {
-                            log::info!("[Agent] {}", line);
+                            log::info!("[Rio] {}", line);
                         }
                     })
                     .map_err(|source| RuntimeError::ProcessThreadSpawn {
@@ -621,7 +621,7 @@ mod tests {
                     child,
                     started_at: Instant::now(),
                 });
-                panic!("poison agent process");
+                panic!("poison rio process");
             }));
             pid
         };
@@ -634,7 +634,7 @@ mod tests {
                 child,
                 started_at: Instant::now(),
             });
-            panic!("poison agent process");
+            panic!("poison rio process");
         }));
 
         #[cfg(unix)]
@@ -645,7 +645,7 @@ mod tests {
         let _ = panic::catch_unwind(AssertUnwindSafe(|| {
             let mut state = manager.rio_state.lock().unwrap();
             *state = ProcessState::Starting;
-            panic!("poison agent state");
+            panic!("poison rio state");
         }));
 
         manager.cleanup_failed_managed_start();
@@ -726,7 +726,7 @@ mod tests {
                     child,
                     started_at: Instant::now(),
                 });
-                panic!("poison agent process");
+                panic!("poison rio process");
             }));
             pid
         };
@@ -739,7 +739,7 @@ mod tests {
                 child,
                 started_at: Instant::now(),
             });
-            panic!("poison agent process");
+            panic!("poison rio process");
         }));
 
         #[cfg(unix)]
@@ -750,7 +750,7 @@ mod tests {
         let _ = panic::catch_unwind(AssertUnwindSafe(|| {
             let mut state = manager.rio_state.lock().unwrap();
             *state = ProcessState::Running;
-            panic!("poison agent state");
+            panic!("poison rio state");
         }));
 
         manager
