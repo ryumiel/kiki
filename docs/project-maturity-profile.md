@@ -275,7 +275,7 @@ Together, these changes close the last HIGH findings from the prior assessment.
 | `/health` | HTTP | Exempt (readiness probe) |
 | `/v1/*` (state, stream, command, etc.) | HTTP | `Authorization: Bearer <token>` (`server.rs:238–268`) |
 | Core WS (agent) | WS | `auth_token` in handshake envelope (`ws_inbound.rs:125`) |
-| rio Agent WS | WS | `auth_token` in handshake (`ws.ts:113–139`) |
+| rio WS | WS | `auth_token` in handshake (`ws.ts:113–139`) |
 | Audio WS | WS | `?token=<value>` query param (`audio-ws.ts:120–143`) |
 
 **Remaining open issues:** The intentional no-token dev path, the token file permissions race, and missing WS handshake role validation are now the main residual items. There are no remaining HIGH findings on the current local IPC surface.

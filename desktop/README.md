@@ -11,7 +11,7 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - React frontend lives under `desktop/src/`.
 - Tauri backend commands and desktop integration live under `crates/kiki-desktop/src/`.
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
-- Desktop-to-agent audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
+- Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
 ## Current UI Model
 

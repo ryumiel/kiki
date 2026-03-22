@@ -39,4 +39,4 @@ Low
 ## Related Docs
 
 - [ADR-011: IPC Auth Token](../adr/adr-011-ipc-auth-token.md)
-- [IPC Core-Agent protocol](../ipc/core-rio.md)
+- [IPC Core-Rio protocol](../ipc/core-rio.md)

@@ -20,7 +20,7 @@ The mixer has exactly three fixed lanes: Agent (24 kHz PCM16 with runtime resamp
 (pre-resampled Ogg Opus loaded at startup), and System (pre-resampled voice samples decoded
 on demand). All lanes mix through a single CPAL output stream.
 
-- **Agent lane**: `SincFixedIn<f64>` resampler configured only when `device_rate != 24_000`;
+- **Rio lane**: `SincFixedIn<f64>` resampler configured only when `device_rate != 24_000`;
   bypass path avoids resampling overhead on native-24 kHz devices. Params: sinc_len 256,
   f_cutoff 0.95, Linear, oversampling 256, BlackmanHarris2.
 - **SFX / System lanes**: pre-resampled at load time; the CPAL callback hot-path is a pure

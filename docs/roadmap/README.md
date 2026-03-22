@@ -152,7 +152,7 @@ risk; fixing the substrate first reduces that risk for everything that follows.
 ### Foundation and DCS Companion MVP
 
 - **Status:** `Complete`
-- **Outcome:** Kiki is a usable in-cockpit assistant for the F-14 with contract-defined Core-Agent
+- **Outcome:** Kiki is a usable in-cockpit assistant for the F-14 with contract-defined Core-Rio
   boundaries, telemetry-aware assistance, tool execution, and the baseline runtime surfaces needed
   for real mission use.
 - **Owning docs:** [../arch/overview.md](../arch/overview.md),

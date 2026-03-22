@@ -106,7 +106,7 @@ flowchart LR
         KVR["kiki-vr + kiki-vr-compositor (Windows VR overlay path)"]
     end
 
-    RIO["rio (Agent WS :7210, Audio WS :8080)"]
+    RIO["rio (Rio WS :7210, Audio WS :8080)"]
     XAI["xAI Realtime (current) / provider transport (follow-through)"]
     OXR[openxr-layer]
 
@@ -169,7 +169,7 @@ The runtime is a long-lived service boundary shared by the desktop and headless 
 - WebSocket command IPC and HTTP/SSE state surfaces
 - Speech, audio, PTT, and overlay wiring
 
-`kiki-runtime` updates both the local `CoreRuntime` snapshot used for rules and tool execution and the `kiki-api::WorldModel`, whose `snapshot_v2` drives HTTP/SSE publication and radio-context resolution. Agent disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
+`kiki-runtime` updates both the local `CoreRuntime` snapshot used for rules and tool execution and the `kiki-api::WorldModel`, whose `snapshot_v2` drives HTTP/SSE publication and radio-context resolution. Rio disconnects, transient source loss, or client resyncs are expected connection churn; they do not define the runtime lifecycle. Bounded channels and reconnect-safe state publication keep external consumers from stalling the runtime itself.
 
 ---
 
@@ -224,7 +224,7 @@ The Core uses a lane-based `AudioMixer` to support simultaneous playback of mult
 
 ```mermaid
 flowchart LR
-    AGENT["rio audio frames (Agent lane, 24k PCM16)"]
+    AGENT["rio audio frames (Rio lane, 24k PCM16)"]
     SFX["SFX bank (SFX lane, pre-resampled)"]
     SYSTEM["Voice samples (System lane, pre-resampled)"]
     MIX["AudioMixer (sum + clamp)"]
@@ -328,7 +328,7 @@ See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for z
 - **Unified DCS Data Plane**: See [unified-dcs-data-plane.md](unified-dcs-data-plane.md) for Core-owned source reconciliation, state snapshotting, and SSE stream semantics.
 - **VR Overlay Shared Memory**: See [VR overlay SHM IPC](../ipc/vr-overlay-shmem.md) for the atlas + layout shared memory protocol.
 - **HTTP REST API**: Port 7201 provides `/health`, `/v1/state`, `/v1/command`, `/v1/stream` (SSE), `/v1/transcripts`, and `/v1/briefing` endpoints. See `crates/kiki-api/src/server.rs`.
-- **Audio Streaming**: See [Desktop -> Agent Audio](../ipc/desktop-rio-audio.md) for PTT-gated audio streaming with channel context.
+- **Audio Streaming**: See [Desktop -> Rio Audio](../ipc/desktop-rio-audio.md) for PTT-gated audio streaming with channel context.
 - **Authoritative Contracts**: All message fields are defined in [contracts/](../../contracts/). Notable new contracts include [Unified State](../../contracts/unified-state.schema.json), [Stream Frame](../../contracts/stream-frame.schema.json), [Transcripts Response](../../contracts/transcripts-response.schema.json), and [Briefing Response](../../contracts/briefing-response.schema.json). **Do not restate schema fields here.**
 - **VAICOM Adapter**: Module entry and local ownership docs are in [crates/kiki-dcs/src/vaicom/README.md](../../crates/kiki-dcs/src/vaicom/README.md).
 - **Rio Boundary**: See [rio-boundary.md](rio-boundary.md) for the contract between Core and Rio.

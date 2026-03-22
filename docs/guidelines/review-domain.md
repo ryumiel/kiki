@@ -85,7 +85,7 @@ Any change to the elevated helper deserves heightened scrutiny:
 
 ---
 
-## 7) Core/Agent boundary — P1
+## 7) Core/Rio boundary — P1
 
 The Rust core and Rio communicate over IPC defined in
 `contracts/`. Do not let implementation details leak across this boundary.
