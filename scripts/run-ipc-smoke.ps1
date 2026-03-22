@@ -103,10 +103,10 @@ try {
     }
     $coreMatch = $false
     if (Test-Path $coreLog) {
-      $coreMatch = Select-String -Path $coreLog -Pattern "Client handshake: role=agent" -Quiet
+      $coreMatch = Select-String -Path $coreLog -Pattern "Client handshake: role=rio" -Quiet
     }
     if (-not $coreMatch -and (Test-Path $coreErrorLog)) {
-      $coreMatch = Select-String -Path $coreErrorLog -Pattern "Client handshake: role=agent" -Quiet
+      $coreMatch = Select-String -Path $coreErrorLog -Pattern "Client handshake: role=rio" -Quiet
     }
     if ($agentMatch -and $coreMatch) {
       Write-Host "IPC smoke test passed."

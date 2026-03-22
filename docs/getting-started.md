@@ -440,7 +440,7 @@ sudo apt install libasound2-dev pkg-config
 
 ```bash
 # Rust core tests (Cross-platform)
-cargo test --workspace
+cargo test --workspace --exclude kiki-elevated-helper
 
 # Rust core tests (Windows alternative)
 powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1

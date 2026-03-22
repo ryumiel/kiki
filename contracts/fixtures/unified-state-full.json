@@ -1,0 +1,172 @@
+{
+  "armament": {
+    "cannon_shells": null,
+    "weapon_stations": [
+      {
+        "count": 2,
+        "index": 1,
+        "weapon_name": "AIM-9L"
+      }
+    ]
+  },
+  "comms": {
+    "mission": {
+      "briefing": null,
+      "details": null,
+      "multiplayer": null,
+      "theatre": "Caucasus",
+      "title": null
+    },
+    "player": {
+      "airborne": null,
+      "callsign": "Sniper 1-1",
+      "coalition": null,
+      "unit_id": null,
+      "username": null
+    },
+    "radios": [
+      {
+        "device_id": 1,
+        "frequencyMhz": 251.0,
+        "guard": false,
+        "intercom": false,
+        "modulation": "AM",
+        "name": "UHF",
+        "volume": 1.0
+      }
+    ],
+    "recipients": {
+      "ATC": [
+        {
+          "altfreq": null,
+          "callsign": "Batumi Tower",
+          "coalition": null,
+          "freq": 251000000.0,
+          "fullname": null,
+          "id_": 1001,
+          "index": null,
+          "ishuman": null,
+          "mod": null,
+          "playerid": null,
+          "pos": null,
+          "range": null,
+          "type": null
+        }
+      ]
+    }
+  },
+  "controls": {
+    "flaps_normalized": null,
+    "gear": null,
+    "hook_down": null,
+    "speedbrake_normalized": 0.25,
+    "spoiler_il": null,
+    "spoiler_ir": null,
+    "weight_on_wheels": false,
+    "wing_sweep_emergency": null
+  },
+  "engine": {
+    "left": {
+      "afterburner_l": null,
+      "afterburner_r": null,
+      "afterburner_zone": null,
+      "ff_kgs": null,
+      "nozzle_pos": null,
+      "rpm_indicated": null,
+      "rpm_pct": 88.0,
+      "tit_c": null,
+      "tit_indicated": null
+    },
+    "right": {
+      "afterburner_l": null,
+      "afterburner_r": null,
+      "afterburner_zone": null,
+      "ff_kgs": null,
+      "nozzle_pos": null,
+      "rpm_indicated": null,
+      "rpm_pct": 87.0,
+      "tit_c": null,
+      "tit_indicated": null
+    }
+  },
+  "fuel": {
+    "bingo_lbs": null,
+    "external_kg": null,
+    "internal_kg": null,
+    "total_lbs": 12500.0,
+    "warn_bingo": null,
+    "warn_fuel_low_l": null,
+    "warn_fuel_low_r": null
+  },
+  "identity": {
+    "aircraft_type": "F-14B",
+    "mission_start_s": null,
+    "pilot_name": null
+  },
+  "power_state": "running",
+  "revision": 42,
+  "snapshot": {
+    "kinematics": {
+      "altitude_ft": 15000.0,
+      "aoa_deg": null,
+      "bank_rad": null,
+      "g_force": null,
+      "heading_rad": null,
+      "ias_kts": 350.0,
+      "mach_number": null,
+      "pitch_rad": null,
+      "radar_alt_ft": null,
+      "slip_ball": null,
+      "tas_ms": null,
+      "vs_fpm": null
+    },
+    "phase": "enroute",
+    "phase_confidence": 0.949999988079071
+  },
+  "status": {
+    "dcsBios": {
+      "connected": false,
+      "epoch": 0,
+      "stale": true
+    },
+    "dcsLua": {
+      "connected": false,
+      "epoch": 0,
+      "stale": true
+    },
+    "rio": {
+      "connected": true,
+      "epoch": 0,
+      "stale": false
+    },
+    "vaicomEvents": {
+      "connected": false,
+      "epoch": 0,
+      "stale": true
+    },
+    "vaicomState": {
+      "connected": false,
+      "epoch": 0,
+      "stale": true
+    }
+  },
+  "systems": {
+    "afcs_pitch": null,
+    "afcs_roll": null,
+    "emerg_gen_sw": null,
+    "gen_l_sw": null,
+    "gen_r_sw": null,
+    "gun_rate_high": null,
+    "gun_rate_low": null,
+    "hyd_press_comb": null,
+    "hyd_press_fly": null,
+    "master_arm": true,
+    "master_caution": null
+  },
+  "version": "0.1.0",
+  "warnings": {
+    "warnings": {
+      "master_caution": true
+    }
+  }
+}
