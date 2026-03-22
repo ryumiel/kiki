@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`kiki-runtime` owns the reusable runtime services shared by the desktop launcher and the headless binary. It contains `CoreRuntime`, audio capture and mixing, PTT handling, speech wiring, the agent bridge, settings, process supervision, and runtime event sinks without taking a dependency on Tauri.
+`kiki-runtime` owns the reusable runtime services shared by the desktop launcher and the headless binary. It contains `CoreRuntime`, audio capture and mixing, PTT handling, speech wiring, the Rio bridge, settings, process supervision, and runtime event sinks without taking a dependency on Tauri.
 
 This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime layer while `kiki-core` remains a lower layer. See [ADR-005](../../docs/adr/adr-005-headless-core-mode.md) for the boundary rationale and [docs/arch/overview.md](../../docs/arch/overview.md) for the system view.
 

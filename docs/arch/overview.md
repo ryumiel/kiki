@@ -237,8 +237,8 @@ flowchart LR
 ```
 
 Key design decisions:
-- **AudioMixer (mixer.rs)**: Manages 3 fixed lanes (Agent, SFX, System) with per-lane volume control.
-- **Agent Lane**: Plays binary WebSocket frames from Rio. Resampled at runtime from 24kHz to device rate using `rubato::SincFixedIn`.
+- **AudioMixer (mixer.rs)**: Manages 3 fixed lanes (Rio, SFX, System) with per-lane volume control.
+- **Rio Lane**: Plays binary WebSocket frames from Rio. Resampled at runtime from 24kHz to device rate using `rubato::SincFixedIn`.
 - **SFX Lane**: Plays pre-loaded sound effects (PTT clicks, UI feedback). SFX are pre-resampled at load time to minimize callback latency.
 - **System Lane**: Plays voice samples for settings verification. Pre-resampled at decode time.
 - **Volume Control**: Per-lane volume (0.0-1.0) is multiplied by the master `output_volume` setting.

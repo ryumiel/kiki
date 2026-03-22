@@ -643,7 +643,7 @@ async fn transcripts_handler(
         Some(comms) => {
             let category_filter = match query.category.as_deref() {
                 Some("in_game" | "ingame") => Some(TranscriptCategory::InGame),
-                Some("agent") => Some(TranscriptCategory::Rio),
+                Some("rio") => Some(TranscriptCategory::Rio),
                 Some("local_recognition") => Some(TranscriptCategory::LocalRecognition),
                 Some("all") | None => None,
                 Some(unknown) => {
