@@ -731,7 +731,9 @@ impl AudioCapture {
                     if let Err(panic_info) = result {
                         // Only record/log the first panic to avoid repeated
                         // allocations and logging on the real-time audio thread.
-                        if !cb_error_flag.swap(true, Ordering::AcqRel) {
+                        // Write message before flag so observers never see
+                        // error_flag=true with a stale/missing last_error.
+                        if !cb_error_flag.load(Ordering::Acquire) {
                             let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
                                 format!("capture callback panic: {s}")
                             } else if let Some(s) = panic_info.downcast_ref::<String>() {
@@ -741,6 +743,7 @@ impl AudioCapture {
                             };
                             log::error!("[audio] {msg}");
                             *cb_last_error.lock() = Some(msg);
+                            cb_error_flag.store(true, Ordering::Release);
                         }
                     }
                 },

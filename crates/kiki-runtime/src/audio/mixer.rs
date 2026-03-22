@@ -375,7 +375,9 @@ impl AudioMixer {
                     if let Err(panic_info) = result {
                         // Only record/log the first panic to avoid repeated
                         // allocations and logging on the real-time audio thread.
-                        if !cb_mixer_error_flag.swap(true, Ordering::AcqRel) {
+                        // Write message before flag so observers never see
+                        // mixer_error_flag=true with a stale/missing last_error.
+                        if !cb_mixer_error_flag.load(Ordering::Acquire) {
                             let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
                                 format!("mixer callback panic: {s}")
                             } else if let Some(s) = panic_info.downcast_ref::<String>() {
@@ -385,6 +387,7 @@ impl AudioMixer {
                             };
                             log::error!("[audio] {msg}");
                             *cb_mixer_last_error.lock() = Some(msg);
+                            cb_mixer_error_flag.store(true, Ordering::Release);
                         }
                         // Fill output with silence to avoid undefined audio
                         for sample in data.iter_mut() {
