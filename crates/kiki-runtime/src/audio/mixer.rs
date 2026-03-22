@@ -12,8 +12,13 @@ use std::sync::Arc;
 
 use crate::RuntimeError;
 
-/// Ring buffer capacity per lane (1 second at 48 kHz).
-const RING_BUFFER_SAMPLES: usize = 48_000;
+/// Ring buffer capacity per lane (3 seconds at 48 kHz).
+///
+/// Must accommodate bursty TTS delivery: xAI sends audio faster than
+/// real-time, so the ring buffer must hold the full response while the
+/// CPAL callback drains at playback rate.  Matches the old VecDeque's
+/// `MAX_BUFFER_SAMPLES` cap (144,000).
+const RING_BUFFER_SAMPLES: usize = 144_000;
 const DEFAULT_SOURCE_RATE: u32 = 24_000;
 const DEFAULT_PLAYBACK_CHUNK: usize = 480;
 
@@ -51,6 +56,8 @@ impl RioWriteState {
             return Ok(());
         }
 
+        let drops_before = self.drops.load(Ordering::Relaxed);
+
         let samples_i16: Vec<i16> = pcm16
             .chunks_exact(2)
             .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
@@ -80,6 +87,15 @@ impl RioWriteState {
                     self.drops.fetch_add(1, Ordering::Relaxed);
                 }
             }
+        }
+
+        let drops_after = self.drops.load(Ordering::Relaxed);
+        if drops_after > drops_before {
+            log::warn!(
+                "[audio] Rio ring buffer overflow: {} samples dropped (total {})",
+                drops_after - drops_before,
+                drops_after
+            );
         }
 
         Ok(())
