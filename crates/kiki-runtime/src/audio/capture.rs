@@ -729,7 +729,6 @@ impl AudioCapture {
                         drain_thread_handle.unpark();
                     }));
                     if let Err(panic_info) = result {
-                        cb_error_flag.store(true, Ordering::Release);
                         let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
                             format!("capture callback panic: {s}")
                         } else if let Some(s) = panic_info.downcast_ref::<String>() {
@@ -737,13 +736,15 @@ impl AudioCapture {
                         } else {
                             "capture callback panic (non-string payload)".to_string()
                         };
+                        log::error!("[audio] {msg}");
                         *cb_last_error.lock() = Some(msg);
+                        cb_error_flag.store(true, Ordering::Release);
                     }
                 },
                 move |err| {
                     log::error!("[audio] input stream error: {}", err);
-                    error_flag.store(true, Ordering::Release);
                     *last_error.lock() = Some(err.to_string());
+                    error_flag.store(true, Ordering::Release);
                 },
                 None,
             )
