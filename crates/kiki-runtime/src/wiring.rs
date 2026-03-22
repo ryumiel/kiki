@@ -1326,7 +1326,10 @@ mod tests {
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
         let rio_connected = Arc::new(AtomicBool::new(false));
         let audio_capture = Arc::new(AudioCapture::new());
+        #[cfg(feature = "audio-hardware")]
         let (audio_mixer, _rio_write) = AudioMixer::new_test(48_000);
+        #[cfg(not(feature = "audio-hardware"))]
+        let audio_mixer = AudioMixer::new_test(48_000);
         let audio_mixer = Arc::new(Mutex::new(audio_mixer));
         let (tx, mut rx) = broadcast::channel(16);
 
@@ -1356,7 +1359,10 @@ mod tests {
     #[tokio::test]
     async fn watch_audio_health_emits_at_idle_rate() {
         let audio_capture = Arc::new(AudioCapture::new());
+        #[cfg(feature = "audio-hardware")]
         let (audio_mixer, _rio_write) = AudioMixer::new_test(48_000);
+        #[cfg(not(feature = "audio-hardware"))]
+        let audio_mixer = AudioMixer::new_test(48_000);
         let audio_mixer = Arc::new(Mutex::new(audio_mixer));
         let ptt_handler = Arc::new(PttHandler::new());
         let (tx, mut rx) = broadcast::channel(16);
