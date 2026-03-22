@@ -25,13 +25,10 @@ export class XaiTestClient {
   } | null = null;
 
   private apiKey: string;
-  private model: string;
-
-  constructor(apiKey?: string, model: string = "grok-2-realtime") {
+  constructor(apiKey?: string) {
     const key = apiKey || process.env.XAI_API_KEY;
     if (!key) throw new Error("XAI_API_KEY required for XaiTestClient");
     this.apiKey = key;
-    this.model = model;
   }
 
   /**
@@ -39,7 +36,7 @@ export class XaiTestClient {
    * before resolving, ensuring sendText() is safe to call.
    */
   async connect(): Promise<void> {
-    const url = `wss://api.x.ai/v1/realtime?model=${this.model}`;
+    const url = "wss://api.x.ai/v1/realtime";
 
     return new Promise((resolve, reject) => {
       this.ws = new WebSocket(url, {
@@ -123,7 +120,6 @@ export class XaiTestClient {
     this.send({
       type: "session.update",
       session: {
-        model: this.model,
         modalities: ["text"],
         instructions:
           "You are a naval aviation voice assistant for F-14 Tomcat. " +

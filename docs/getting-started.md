@@ -166,7 +166,7 @@ cargo run --bin kiki-cli -- config get xai.api-key
 
 - Edit `<app-data>/config/settings.json` and set:
   - `xai.voice` (example: `"Ara"`)
-  - `xai.model` (example: `"grok-2-realtime"`)
+  - `xai.model` (optional — if set, sent via `session.update`; if omitted, the API uses its default)
 
 **Configure PTT speech timeout** (stored in `settings.json`):
 

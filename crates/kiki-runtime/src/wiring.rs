@@ -302,6 +302,7 @@ impl RuntimeWiring {
             &speech_pipeline.speech_handle,
             &services.audio_mixer,
             &bootstrap.core_runtime,
+            bootstrap.ipc_token.as_deref(),
         );
 
         let (feedback_tx, _feedback_rx) =
@@ -540,9 +541,11 @@ impl RuntimeWiring {
         speech_handle: &Arc<SpeechHandle>,
         audio_mixer: &Arc<Mutex<AudioMixer>>,
         core_runtime: &Arc<RwLock<CoreRuntime>>,
+        ipc_token: Option<&str>,
     ) -> Arc<TokioMutex<BridgeClient>> {
         let bridge_client = Arc::new(TokioMutex::new(BridgeClient::new(
             Arc::clone(audio_capture) as Arc<dyn AudioSource>,
+            ipc_token,
         )));
 
         {
@@ -800,7 +803,11 @@ impl RuntimeWiring {
         // 3. Background WS connect
         let bridge_connect = self.bridge_client.clone();
         self.rt.spawn(async move {
-            match BridgeClient::connect_ws("ws://localhost:8080/audio").await {
+            let connect_url = {
+                let client = bridge_connect.lock().await;
+                client.connect_url().to_owned()
+            };
+            match BridgeClient::connect_ws(&connect_url).await {
                 Ok((control_tx, audio_tx, writer_handle)) => {
                     let mut client = bridge_connect.lock().await;
                     if client.is_connected_and_alive() {
@@ -810,9 +817,7 @@ impl RuntimeWiring {
                     }
                 }
                 Err(_) => {
-                    log::info!(
-                        "[Bridge] Rio not running at ws://localhost:8080; audio bridge will connect on PTT press"
-                    );
+                    log::info!("[Bridge] Rio not running; audio bridge will connect on PTT press");
                 }
             }
         });
@@ -1175,7 +1180,7 @@ mod tests {
     #[test]
     fn smoke_bridge_client_constructs() {
         let capture = Arc::new(AudioCapture::new());
-        let client = BridgeClient::new(capture as Arc<dyn AudioSource>);
+        let client = BridgeClient::new(capture as Arc<dyn AudioSource>, None);
         // Client starts disconnected
         assert!(
             !client.is_connected_and_alive(),

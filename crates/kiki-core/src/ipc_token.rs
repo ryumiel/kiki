@@ -89,6 +89,45 @@ pub fn remove_token_file(data_dir: &Path) -> io::Result<()> {
     }
 }
 
+/// Percent-encode a token for use in a URL query parameter (RFC 3986 §2.3).
+///
+/// Unreserved characters (`A-Z a-z 0-9 - _ . ~`) pass through; all others
+/// are encoded as `%XX`. Shared by all IPC clients that authenticate via
+/// `?token=` query parameters.
+pub fn percent_encode_token(token: &str) -> String {
+    let mut encoded = String::new();
+    for b in token.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'~' {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    encoded
+}
+
+/// Build a URL with an appended `token=<percent-encoded>` query parameter.
+///
+/// Returns the base URL unchanged when `token` is `None`.
+/// Uses `&` as the separator when `base_url` already contains a query string.
+pub fn append_token_query(base_url: &str, token: Option<&str>) -> String {
+    match token {
+        Some(tok) => {
+            let sep = if base_url.contains('?') { '&' } else { '?' };
+            format!("{base_url}{sep}token={}", percent_encode_token(tok))
+        }
+        None => base_url.to_string(),
+    }
+}
+
+/// Strip the query string from a URL for safe logging.
+///
+/// Returns everything before the first `?`, so tokens in `?token=...` are
+/// never included in log output.
+pub fn redact_url_query(url: &str) -> &str {
+    url.split('?').next().unwrap_or(url)
+}
+
 /// Constant-time token comparison.
 ///
 /// Uses `subtle::ConstantTimeEq` to prevent timing side-channels.
@@ -196,5 +235,62 @@ mod tests {
         let read = read_token_file(&dir).expect("read");
         assert_eq!(read, token2);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn percent_encode_token_unreserved_passthrough() {
+        assert_eq!(percent_encode_token("az-AZ_09.~"), "az-AZ_09.~");
+    }
+
+    #[test]
+    fn percent_encode_token_special_chars() {
+        assert_eq!(percent_encode_token("a b&c=d"), "a%20b%26c%3Dd");
+    }
+
+    #[test]
+    fn percent_encode_token_empty() {
+        assert_eq!(percent_encode_token(""), "");
+    }
+
+    #[test]
+    fn append_token_query_none() {
+        assert_eq!(append_token_query("ws://host/path", None), "ws://host/path");
+    }
+
+    #[test]
+    fn append_token_query_some() {
+        assert_eq!(
+            append_token_query("ws://host/path", Some("abc123")),
+            "ws://host/path?token=abc123"
+        );
+    }
+
+    #[test]
+    fn append_token_query_encodes() {
+        assert_eq!(
+            append_token_query("ws://host", Some("a b")),
+            "ws://host?token=a%20b"
+        );
+    }
+
+    #[test]
+    fn append_token_query_existing_query_string() {
+        assert_eq!(
+            append_token_query("ws://host?foo=1", Some("abc")),
+            "ws://host?foo=1&token=abc"
+        );
+    }
+
+    #[test]
+    fn redact_url_query_strips_token() {
+        assert_eq!(
+            redact_url_query("ws://host/path?token=secret"),
+            "ws://host/path"
+        );
+    }
+
+    #[test]
+    fn redact_url_query_no_query() {
+        assert_eq!(redact_url_query("ws://host/path"), "ws://host/path");
     }
 }

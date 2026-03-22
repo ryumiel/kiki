@@ -64,6 +64,7 @@ struct PttStartMessage {
 }
 
 pub struct BridgeClient {
+    connect_url: String,
     control_tx: Option<mpsc::Sender<WriterControl>>,
     ws_audio_tx: Arc<StdMutex<Option<mpsc::Sender<AudioChunk>>>>,
     writer_handle: Option<JoinHandle<()>>,
@@ -305,9 +306,13 @@ async fn writer_loop<S>(
     close_sink_with_timeout(&mut sink).await;
 }
 
+/// Base WebSocket URL for the Rio audio endpoint (no token).
+pub(crate) const RIO_AUDIO_WS_URL: &str = "ws://localhost:8080/audio";
+
 impl BridgeClient {
-    pub fn new(audio_capture: Arc<dyn AudioSource>) -> Self {
+    pub fn new(audio_capture: Arc<dyn AudioSource>, ipc_token: Option<&str>) -> Self {
         Self {
+            connect_url: kiki_core::ipc_token::append_token_query(RIO_AUDIO_WS_URL, ipc_token),
             control_tx: None,
             ws_audio_tx: Arc::new(StdMutex::new(None)),
             writer_handle: None,
@@ -325,6 +330,12 @@ impl BridgeClient {
         self.chunk_observer = observer;
     }
 
+    /// Returns the WebSocket URL this client connects to.
+    /// Callers should clone the URL, drop the lock, then pass to `connect_ws`.
+    pub fn connect_url(&self) -> &str {
+        &self.connect_url
+    }
+
     pub async fn connect_ws(
         url: &str,
     ) -> Result<
@@ -335,11 +346,13 @@ impl BridgeClient {
         ),
         String,
     > {
+        let safe_url = kiki_core::ipc_token::redact_url_query(url);
         let connect_result = timeout(Duration::from_secs(10), connect_async(url))
             .await
-            .map_err(|_| format!("Failed to connect: timeout after 10s ({url})"))?;
+            .map_err(|_| format!("Failed to connect: timeout after 10s ({safe_url})"))?;
 
-        let (ws_stream, _) = connect_result.map_err(|e| format!("Failed to connect: {}", e))?;
+        let (ws_stream, _) =
+            connect_result.map_err(|_| format!("Failed to connect to {safe_url}"))?;
         let (write_half, _read_half) = ws_stream.split();
         let (control_tx, control_rx) = mpsc::channel(4);
         let (audio_tx, audio_rx) = mpsc::channel(32);
@@ -556,6 +569,23 @@ mod tests {
     use tokio::time::{sleep, timeout};
 
     const TEST_SESSION_ID: u64 = 1;
+
+    #[test]
+    fn bridge_client_url_no_token() {
+        let capture = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
+        let client = BridgeClient::new(capture, None);
+        assert_eq!(client.connect_url(), RIO_AUDIO_WS_URL);
+    }
+
+    #[test]
+    fn bridge_client_url_with_token() {
+        let capture = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
+        let client = BridgeClient::new(capture, Some("abc123"));
+        assert_eq!(
+            client.connect_url(),
+            format!("{RIO_AUDIO_WS_URL}?token=abc123")
+        );
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum ChannelSinkError {
@@ -908,7 +938,7 @@ mod tests {
     #[tokio::test]
     async fn test_stop_audio_streaming_completes_instantly() {
         let audio_capture = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
-        let mut client = BridgeClient::new(audio_capture);
+        let mut client = BridgeClient::new(audio_capture, None);
 
         timeout(Duration::from_millis(10), async {
             client.stop_audio_streaming();
@@ -920,7 +950,7 @@ mod tests {
     #[tokio::test]
     async fn test_rapid_ptt_toggle_100_cycles() {
         let audio_capture = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
-        let mut client = BridgeClient::new(audio_capture);
+        let mut client = BridgeClient::new(audio_capture, None);
 
         let (control_tx, audio_tx, _capture_rx, writer_handle) = spawn_capture_writer(16, 64, 2048);
         client.install_writer(control_tx, audio_tx, writer_handle);

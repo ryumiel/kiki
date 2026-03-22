@@ -209,8 +209,7 @@ export class XaiRealtimeClient {
   }
 
   async connect(): Promise<void> {
-    const model = (this.config.model || DEFAULT_SESSION_CONFIG.model).trim();
-    const url = `wss://api.x.ai/v1/realtime?model=${encodeURIComponent(model)}`;
+    const url = "wss://api.x.ai/v1/realtime";
 
     this.state = "connecting";
 
