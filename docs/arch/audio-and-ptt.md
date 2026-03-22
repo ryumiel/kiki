@@ -22,7 +22,8 @@ on demand). All lanes mix through a single CPAL output stream.
 
 - **Rio lane** (`AudioLane::Rio`): uses a dedicated `rio-audio-drain` thread that mirrors
   the capture-side drain pattern in `capture.rs`. The writer pushes resampled f32 samples
-  into an unbounded `VecDeque` (never blocks). The drain thread reads from that `VecDeque`
+  into an unbounded `VecDeque` (no backpressure from the output device; only brief
+  mutex contention with the drain thread). The drain thread reads from that `VecDeque`
   and feeds the SPSC `HeapRb` ring buffer with backpressure: it parks (via
   `park_timeout(5ms)`) when the ring buffer is full, ensuring zero sample drops. The CPAL
   callback reads from the SPSC consumer via `try_pop()` — zero mutex acquisitions on the

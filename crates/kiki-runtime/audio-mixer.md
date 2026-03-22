@@ -32,7 +32,7 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 │  ┌─────────────────────────────────────────────────────────┐   │
 │  │ Writer (WS inbound)                                     │   │
 │  │   → resample (SincFixedIn, writer side)                 │   │
-│  │   → VecDeque<f32> (unbounded, never blocks)             │   │
+│  │   → VecDeque<f32> (unbounded, no backpressure)           │   │
 │  │          ↓                                              │   │
 │  │   rio-audio-drain thread                                │   │
 │  │     park_timeout(5ms) when HeapRb full (backpressure)   │   │

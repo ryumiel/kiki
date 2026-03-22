@@ -642,13 +642,18 @@ fn rio_drain_loop(
             continue;
         }
 
-        // Append pending into local buffer, preserving FIFO ordering
-        // with any residual samples from a previous backpressure stall.
-        {
+        // Swap pending out under the lock in O(1), then extend local
+        // outside the lock to avoid holding the mutex during O(n) drain.
+        let drained = {
             let mut p = pending.lock();
-            if !p.is_empty() {
-                local.extend(p.drain(..));
+            if p.is_empty() {
+                None
+            } else {
+                Some(std::mem::take(&mut *p))
             }
+        };
+        if let Some(d) = drained {
+            local.extend(d);
         }
 
         if local.is_empty() {
