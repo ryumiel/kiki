@@ -352,7 +352,7 @@ impl BridgeClient {
             .map_err(|_| format!("Failed to connect: timeout after 10s ({safe_url})"))?;
 
         let (ws_stream, _) =
-            connect_result.map_err(|e| format!("Failed to connect to {safe_url}: {e}"))?;
+            connect_result.map_err(|_| format!("Failed to connect to {safe_url}"))?;
         let (write_half, _read_half) = ws_stream.split();
         let (control_tx, control_rx) = mpsc::channel(4);
         let (audio_tx, audio_rx) = mpsc::channel(32);
