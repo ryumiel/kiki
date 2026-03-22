@@ -142,7 +142,7 @@ base64 payload for compatibility, but the current Rio coordinator emits binary f
 Audio frames use a fixed header followed by PCM16 payload. Implementation details are maintained in code and may evolve independently from prose docs:
 - Core binary receiver path: `crates/kiki-runtime/src/runtime/ws_connection.rs`
 - Core legacy JSON compatibility path: `crates/kiki-runtime/src/runtime/ws_inbound.rs`
-- Agent sender path: `rio/src/agent/coordinator.ts`
+- Rio sender path: `rio/src/coordinator/coordinator.ts`
 
 Quick reference (non-authoritative):
 

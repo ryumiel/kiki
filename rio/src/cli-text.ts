@@ -15,8 +15,8 @@ ensureDirs(appPaths);
 loadApiKeyFromEnvFile(appPaths);
 
 import * as readline from "node:readline";
-import { RioCoordinator } from "./agent/coordinator";
 import type { Intent } from "./contracts/index";
+import { RioCoordinator } from "./coordinator/coordinator";
 import { loadXaiConfig } from "./livekit/config";
 import { XaiRealtimeClient } from "./livekit/xai-realtime";
 

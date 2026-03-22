@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { RioCoordinator } from "../agent/coordinator";
+import { RioCoordinator } from "../coordinator/coordinator";
 
 vi.mock("ws", () => {
   const MockWebSocket = vi.fn();

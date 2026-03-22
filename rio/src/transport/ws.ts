@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
-
-import { recognizeIntent } from "../agent/intent";
 import {
   CONTRACT_VERSION,
   type ToolRequest,
   type ToolResponse,
 } from "../contracts/index";
+import { recognizeIntent } from "../coordinator/intent";
 import { createLogger } from "../logging";
 import { createToolSchemaValidator } from "../validation/tool-schema";
 import { resolveBindHost } from "./bind";

@@ -5,9 +5,9 @@ const appPaths = resolveAppPaths();
 ensureDirs(appPaths);
 loadApiKeyFromEnvFile(appPaths);
 
-import { RioCoordinator } from "./agent/coordinator";
-import { JesterHandler } from "./agent/jester-handler";
 import type { BlockedReason, Intent } from "./contracts/index";
+import { RioCoordinator } from "./coordinator/coordinator";
+import { JesterHandler } from "./coordinator/jester-handler";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 import { LiveKitClient } from "./livekit/client";
 import { loadLiveKitConfig, loadXaiConfig } from "./livekit/config";

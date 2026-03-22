@@ -179,7 +179,7 @@ Adding a new intent requires:
   Example: `let seq: &[u8] = &[1, 2, 3];` before building a tuple array.
 
 - **Intent naming collision in TypeScript**: `JesterIntent` exists both as an interface in
-  `rio/src/agent/jester.ts` and as a type in `rio/src/contracts/index.ts`. Use import aliases
+  `rio/src/coordinator/jester.ts` and as a type in `rio/src/contracts/index.ts`. Use import aliases
   when both are needed in the same file.
 
 ## Related Docs
