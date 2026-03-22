@@ -156,8 +156,10 @@ if (xaiConfig) {
         coordinator.sendAudioResponse("", 24000, true);
       }
     } else if (buf.length > 0) {
-      // Carry over partial chunk for next callback
-      batchParts.push(buf);
+      // Carry over partial chunk for next callback.
+      // Copy via Buffer.from() to release the large backing store
+      // from the concat/subarray chain.
+      batchParts.push(Buffer.from(buf));
       batchLen = buf.length;
     }
   }

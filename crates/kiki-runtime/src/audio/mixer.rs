@@ -62,6 +62,9 @@ pub struct RioWriteState {
     /// Shared with the CPAL callback.  When set, the callback clears the
     /// SPSC ring buffer and the drain thread discards stale local data.
     pub(crate) flush_flag: Arc<AtomicBool>,
+    /// Rate-limits the pending-buffer-large warning to fire only once per
+    /// stall episode.  Reset to `false` in [`flush`] so a new episode logs.
+    pending_warned: AtomicBool,
 }
 
 impl RioWriteState {
@@ -140,6 +143,8 @@ impl RioWriteState {
         // Set flush flag FIRST so the drain thread sees it before processing
         // any data it may have already swapped into its local buffer.
         self.flush_flag.store(true, Ordering::Release);
+        // Reset warn flag so a new stall episode can log again.
+        self.pending_warned.store(false, Ordering::Relaxed);
         // Then clear pending samples waiting for the drain thread
         if let RioWriteTarget::Pending { pending, .. } = &self.target {
             pending.lock().clear();
@@ -162,9 +167,12 @@ impl RioWriteState {
             } => {
                 let mut p = pending.lock();
                 p.extend(samples.iter().copied());
-                // Warn if pending grows beyond 3 seconds (output device may be stalled)
+                // Warn once when pending first exceeds 3 seconds (output device may be stalled).
+                // Uses fetch_or to log only on the 0→1 transition, avoiding log spam.
                 const PENDING_WARN_THRESHOLD: usize = 144_000; // 3s at 48 kHz
-                if p.len() > PENDING_WARN_THRESHOLD {
+                if p.len() > PENDING_WARN_THRESHOLD
+                    && !self.pending_warned.fetch_or(true, Ordering::Relaxed)
+                {
                     log::warn!(
                         "[audio] Rio pending buffer large: {} samples ({:.1}s) — output device may be stalled",
                         p.len(),
@@ -307,6 +315,7 @@ impl AudioMixer {
             playback_chunk: parts.playback_chunk,
             drops: Arc::clone(&parts.rio_drops),
             flush_flag: Arc::clone(&parts.flush_flags[0]),
+            pending_warned: AtomicBool::new(false),
         };
 
         // ── CPAL output callback — ZERO mutex acquisitions ──
@@ -381,6 +390,7 @@ impl AudioMixer {
             playback_chunk: parts.playback_chunk,
             drops: Arc::clone(&parts.rio_drops),
             flush_flag: Arc::clone(&parts.flush_flags[0]),
+            pending_warned: AtomicBool::new(false),
         };
 
         (
@@ -614,6 +624,16 @@ fn rio_drain_loop(
     loop {
         if stop.load(Ordering::Acquire) {
             break;
+        }
+
+        // Check flush BEFORE draining pending — avoid pulling post-flush
+        // samples into local where they would be discarded when the inner
+        // loop observes the flag.  New samples stay in pending until the
+        // CPAL callback resets the flag (~10ms).
+        if flush.load(Ordering::Acquire) {
+            local.clear();
+            thread::park_timeout(Duration::from_millis(5));
+            continue;
         }
 
         // Append pending into local buffer, preserving FIFO ordering

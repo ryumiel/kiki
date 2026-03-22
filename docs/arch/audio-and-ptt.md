@@ -40,7 +40,7 @@ on demand). All lanes mix through a single CPAL output stream.
   resampling and no mutex acquisition.
 - Volume stored per lane in `AtomicU32` using `f32::to_bits()` for lock-free reads in the
   callback.
-- `finish(Agent)` drains the leftover chunk with zero-pad and resets the resampler;
+- `finish(Rio)` drains the leftover chunk with zero-pad and resets the resampler;
   `finish(Sfx/System)` is a no-op.
 - Mixer state is held in `Mutex<RioWriteState>` (writer side); the CPAL callback reads
   from lock-free SPSC `HeapRb` ring buffers — one per lane — with no mutex acquisition on

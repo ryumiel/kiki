@@ -129,6 +129,43 @@ describe("RioCoordinator", () => {
     });
   });
 
+  describe("sendAudioResponseBinary", () => {
+    it("sends raw PCM buffer as binary frame", () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+      const pcmBuffer = Buffer.from([0x00, 0x80, 0xff, 0x7f]);
+
+      coordinator.sendAudioResponseBinary(pcmBuffer, 24000, false);
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sentData = mockSend.mock.calls[0][0];
+      expect(Buffer.isBuffer(sentData)).toBe(true);
+      expect(sentData[0]).toBe(MSG_TYPE_AUDIO_DATA);
+      expect(sentData.readUInt32LE(1)).toBe(24000);
+      expect(sentData[5]).toBe(0x00); // not final
+      expect(sentData.length).toBe(6 + 4);
+      expect(sentData[6]).toBe(0x00);
+      expect(sentData[7]).toBe(0x80);
+    });
+
+    it("sets isFinal flag in binary frame", () => {
+      const { coordinator, mockSend } = createConnectedCoordinator();
+
+      coordinator.sendAudioResponseBinary(Buffer.alloc(0), 24000, true);
+
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      const sentData = mockSend.mock.calls[0][0];
+      expect(sentData[5]).toBe(0x01);
+      expect(sentData.length).toBe(6); // header only
+    });
+
+    it("does nothing when Core WS is not connected", () => {
+      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
+      expect(() =>
+        coordinator.sendAudioResponseBinary(Buffer.from([0x01]), 24000, false),
+      ).not.toThrow();
+    });
+  });
+
   describe("sendTranscript", () => {
     it("sends correctly formatted transcript envelope to Core WS", () => {
       const { coordinator, mockSend } = createConnectedCoordinator();
