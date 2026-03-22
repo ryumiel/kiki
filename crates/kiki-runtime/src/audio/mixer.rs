@@ -374,7 +374,13 @@ impl AudioMixer {
                     }));
                     if let Err(panic_info) = result {
                         cb_mixer_error_flag.store(true, Ordering::Release);
-                        let msg = format!("mixer callback panic: {:?}", panic_info);
+                        let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
+                            format!("mixer callback panic: {s}")
+                        } else if let Some(s) = panic_info.downcast_ref::<String>() {
+                            format!("mixer callback panic: {s}")
+                        } else {
+                            "mixer callback panic (non-string payload)".to_string()
+                        };
                         *cb_mixer_last_error.lock() = Some(msg);
                         // Fill output with silence to avoid undefined audio
                         for sample in data.iter_mut() {

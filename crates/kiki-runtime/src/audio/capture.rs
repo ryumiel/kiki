@@ -730,7 +730,13 @@ impl AudioCapture {
                     }));
                     if let Err(panic_info) = result {
                         cb_error_flag.store(true, Ordering::Release);
-                        let msg = format!("capture callback panic: {:?}", panic_info);
+                        let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
+                            format!("capture callback panic: {s}")
+                        } else if let Some(s) = panic_info.downcast_ref::<String>() {
+                            format!("capture callback panic: {s}")
+                        } else {
+                            "capture callback panic (non-string payload)".to_string()
+                        };
                         *cb_last_error.lock() = Some(msg);
                     }
                 },
